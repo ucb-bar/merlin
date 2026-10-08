@@ -69,6 +69,15 @@ from .runner_config import (
 # injection; late lookup preserves existing monkeypatches of _sim_engine_adapters.
 _oracle_policy.bind_sim_oracle_adapters("chipyard", lambda target: _sim_engine_adapters("chipyard", target))
 
+
+def _spike_adapters(target: str) -> dict:
+    from . import spike_full_call
+
+    return spike_full_call.sim_adapters(target)
+
+
+_oracle_policy.bind_sim_oracle_adapters("spike", _spike_adapters)
+
 # Most capsules the suite will run SERIALLY to price the tier ladder before fanning out. Small:
 # the loop stops as soon as a capsule prices nothing new, and this only bounds the pathological
 # case where each early capsule is refuted by a different tier.
@@ -1118,6 +1127,18 @@ def _sim_engine_adapters(sim_via: str, target: str) -> dict[str, Callable]:
     DERIVED from the target's contract, never assumed."""
     if sim_via == "chipyard":
         adapters: dict[str, Callable] = {"L2": simulator_adapter("spike", target)}
+        from merlin.common.paths import repo_root
+        from merlin.targetgen.plugins import load_module
+        from merlin.targetgen.target_experiment import load_capability_manifest
+
+        runner = load_capability_manifest(target).contract.get("runner") or {}
+        provider_path = runner.get("full_call_provider")
+        if provider_path:
+            provider_path = Path(provider_path)
+            if not provider_path.is_absolute():
+                provider_path = repo_root() / provider_path
+            provider = load_module(provider_path.parent, provider_path.name, package_name="full_call_execution")
+            adapters["L2"] = provider.full_call_oracle(target)
         plan = _oracle_policy.chipyard_tier_plan(target)
         if plan.selection is None:
             # Reported, not substituted. A tier that cannot run must come back absent; resolving it to
@@ -4927,6 +4948,21 @@ def run_capsule(
     required = set(capsule.get("required_oracle_tiers", []))
 
     paths = make_run_paths(runs_root, run_id, suite=cfg.suite, target=cfg.target, dtype=cfg.dtype, benchmark=name)
+
+    from . import core_aten_capsules
+
+    if core_aten_capsules.is_full_call(capsule):
+        return core_aten_capsules.run_capsule(
+            capsule,
+            package_dir,
+            paths=paths,
+            config=cfg,
+            adapters=adapters,
+            pkg=pkg,
+            contract=contract,
+            timeout=timeout,
+            no_oracle=no_oracle,
+        )
 
     # Whole-model capsule: graded end to end by compiling the captured model through the merlin
     # whole-model flow (compile_rvv) and gating vs its golden — NOT the per-op tier ladder. Write the
