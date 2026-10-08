@@ -30,8 +30,10 @@ _EXPECTED_DTYPES = {
 
 
 def _complex_values(value: Any) -> Any:
+    if isinstance(value, Mapping) and value.get("kind") == "float":
+        return float(value["value"])
     if isinstance(value, Mapping) and value.get("kind") == "complex":
-        return complex(value["real"], value["imag"])
+        return complex(_complex_values(value["real"]), _complex_values(value["imag"]))
     if isinstance(value, list):
         return [_complex_values(item) for item in value]
     return value
@@ -52,19 +54,18 @@ def _leaves(document: Any) -> list[Any]:
 def _grade_output(raw: bytes, abi: Mapping[str, Any], expected: Any, case: Mapping[str, Any]) -> dict[str, Any]:
     dtype = str(abi["dtype"])
     shape = tuple(int(dim) for dim in abi["shape"])
-    if dtype == "complex<f32>":
-        physical = np.frombuffer(raw, dtype=np.float32)
+    if dtype in {"complex<f32>", "complex<f64>"}:
+        complex_dtype = np.complex64 if dtype == "complex<f32>" else np.complex128
         count = int(np.prod(shape)) if shape else 1
-        if len(physical) != count * 2:
-            return {"status": "mismatch", "reason": f"complex result has {len(raw)} bytes; expected {count * 8}"}
-        actual = (physical.reshape((*shape, 2))[..., 0] + 1j * physical.reshape((*shape, 2))[..., 1]).astype(
-            np.complex64
-        )
+        nbytes = count * np.dtype(complex_dtype).itemsize
+        if len(raw) != nbytes:
+            return {"status": "mismatch", "reason": f"complex result has {len(raw)} bytes; expected {nbytes}"}
+        actual = np.frombuffer(raw, dtype=complex_dtype).reshape(shape)
         if not isinstance(expected, Mapping) or expected.get("kind") != "tensor":
             return {"status": "ungradable", "reason": "complex result lacks a canonical tensor document"}
-        if expected.get("dtype") != "complex64" or tuple(expected.get("shape", ())) != shape:
+        if expected.get("dtype") != np.dtype(complex_dtype).name or tuple(expected.get("shape", ())) != shape:
             return {"status": "mismatch", "reason": "output dtype or shape differs from canonical complex result"}
-        reference = np.asarray(_complex_values(expected.get("values")), dtype=np.complex64).reshape(shape)
+        reference = np.asarray(_complex_values(expected.get("values")), dtype=complex_dtype).reshape(shape)
         parameters = case.get("comparison_parameters") or {}
         equal = np.isclose(
             actual,
@@ -132,7 +133,7 @@ def _grade_output(raw: bytes, abi: Mapping[str, Any], expected: Any, case: Mappi
     else:
         expected_value = expected
     try:
-        reference = np.asarray(expected_value, dtype=_DTYPES[dtype]).reshape(shape)
+        reference = np.asarray(_complex_values(expected_value), dtype=_DTYPES[dtype]).reshape(shape)
     except (TypeError, ValueError) as exc:
         return {"status": "ungradable", "reason": f"cannot decode canonical expected value: {exc}"}
     parameters = case.get("comparison_parameters") or {}
@@ -160,6 +161,7 @@ def grade_core_aten_batch(
     output_bytes: Sequence[bytes] | None = None,
     *,
     execution_error: str | None = None,
+    output_shapes: Sequence[Sequence[int]] | None = None,
 ) -> dict[str, Any]:
     """Return a complete pass/mismatch/unavailable ledger, including noncaptured cases.
 
@@ -168,7 +170,7 @@ def grade_core_aten_batch(
     """
     verdicts: dict[str, dict[str, Any]] = {}
     for record in batch_map["cases"]:
-        overload = str(record["overload"])
+        overload = str(record.get("case_id") or record["overload"])
         if record["status"] != "bundled":
             verdicts[overload] = {"status": record["status"], "reason": record.get("reason", "")}
             continue
@@ -187,10 +189,19 @@ def grade_core_aten_batch(
         if any(index >= len(output_bytes) for index in indices):
             verdicts[overload] = {"status": "execution_failed", "reason": "hardware did not emit all result indices"}
             continue
-        details = [
-            _grade_output(output_bytes[index], abi, item, record["case"])
-            for index, abi, item in zip(indices, abis, expected)
-        ]
+        details = []
+        for index, abi, item in zip(indices, abis, expected):
+            if output_shapes is not None:
+                shape = list(output_shapes[index])
+                declared = abi.get("declared_shape", abi["shape"])
+                if len(shape) != len(declared) or any(d >= 0 and d != s for d, s in zip(declared, shape)):
+                    details.append({"status": "mismatch", "reason": "runtime shape differs from declared result"})
+                    continue
+                abi = {**abi, "shape": shape}
+            elif any(d < 0 for d in abi.get("declared_shape", abi["shape"])):
+                details.append({"status": "ungradable", "reason": "dynamic result lacks runtime extent evidence"})
+                continue
+            details.append(_grade_output(output_bytes[index], abi, item, record["case"]))
         if all(item["status"] == "pass" for item in details):
             status = "pass"
         elif any(item["status"] == "mismatch" for item in details):
@@ -198,14 +209,51 @@ def grade_core_aten_batch(
         else:
             status = "ungradable"
         verdicts[overload] = {"status": status, "results": details, "output_indices": indices}
+    for record in batch_map["cases"]:
+        identifier = str(record.get("case_id") or record["overload"])
+        verdict = verdicts[identifier]
+        routing = dict(record.get("routing") or {"lane": "host", "routed": False, "reason": "scalar mode"})
+        verdict.update(
+            overload=record["overload"],
+            routing=routing,
+            routing_reason=routing.get("reason", ""),
+            **{key: value for key, value in routing.items() if key != "reason"},
+        )
+        if record.get("source_preparation"):
+            verdict["source_preparation"] = record["source_preparation"]
+        if routing.get("lane") == "device" and record["status"] == "bundled":
+            evidence = routing.get("execution_evidence") or {}
+            count = evidence.get("executed_instructions")
+            from merlin.targetgen.core_aten_device import verify_execution_evidence
+
+            if (
+                routing.get("routed") is not True
+                or not routing.get("routed_operations")
+                or sum(case["status"] == "bundled" for case in batch_map["cases"]) != 1
+                or evidence.get("case_id") != identifier
+                or evidence.get("status") != "measured"
+                or evidence.get("attribution") != "single_case_shard"
+                or type(count) is not int
+                or count < 1
+                or evidence.get("target") != routing.get("target")
+                or not verify_execution_evidence(evidence)
+            ):
+                verdict.update(status="execution_failed", reason="device execution evidence missing or empty")
     counts: dict[str, int] = {}
     for item in verdicts.values():
         counts[item["status"]] = counts.get(item["status"], 0) + 1
+    from merlin.targetgen.core_aten_provenance import batch_provenance
+
     return {
+        "provenance": batch_map.get("provenance") or batch_provenance(),
         "schema_version": 1,
         "case_count": len(verdicts),
         "passed_count": counts.get("pass", 0),
         "status_counts": dict(sorted(counts.items())),
         "cases": verdicts,
+        "passed_by_lane": {
+            lane: sum(v["status"] == "pass" and v["lane"] == lane for v in verdicts.values())
+            for lane in ("host", "device")
+        },
         "scope": "final result values only; mutation, aliases, and strides are not observed",
     }
