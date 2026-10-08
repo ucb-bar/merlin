@@ -495,6 +495,7 @@ def build(
     output_sha256: bool = False,
     execution_memory_map: MemoryMapBinding | None = None,
     execution_memory_reservations: tuple[MemoryReservation, ...] = (),
+    dump_all_outputs: bool = False,
 ) -> dict:
     """Build the whole-model bare-metal ELF (spike, or any board with no RTOS).
 
@@ -509,6 +510,9 @@ def build(
     traces for caller-selected C symbols. Each must resolve to the selected
     byte-pinned math archive; the default link and receipt are unchanged. This
     does not prove source-call routing or numerical equivalence.
+
+    ``dump_all_outputs`` emits every result as lossless storage bytes in result order.
+    It replaces the bounded prefix protocol and is opt-in.
 
     ``output_dump_cap`` limits raw output values printed after model timing. Set
     it to the full output size for whole-output target correctness validation.
@@ -659,6 +663,10 @@ def build(
         or not 1 <= output_dump_cap <= 2**31 - 1
     ):
         raise ValueError("output_dump_cap must be a positive signed 32-bit integer")
+    if not isinstance(dump_all_outputs, bool):
+        raise ValueError("dump_all_outputs must be a bool")
+    if dump_all_outputs and output_sha256:
+        raise ValueError("dump_all_outputs conflicts with output_sha256")
     if not isinstance(output_sha256, bool):
         raise ValueError("output_sha256 must be a bool")
     from ..host_math import build_host_math, host_math_recipe
@@ -854,6 +862,8 @@ def build(
             "entry_projection": entry_projection_plan,
             "entry_projection_source": entry_projection_source,
         }
+    if dump_all_outputs:
+        projection_options["dump_all_outputs"] = True
     info = c_runtime.generate(model_dir, cgen, inputs_npz, prepared_dir=work, **projection_options)
     if output_sha256 and info.get("out_dt") != "f32":
         raise SpikeModelError("full-output SHA256 evidence requires f32 output")
@@ -1110,6 +1120,8 @@ def build(
         f"op_profile={bool(op_profile)} heartbeat={int(prof_heartbeat_cycles)} output_dump_cap={output_dump_cap}"
     )
     _hh.update(profile_flags.encode())
+    if dump_all_outputs:
+        _hh.update(b"dump_all_outputs=True")
     if output_sha256:
         _hh.update(b"output_sha256=True")
     build_hash = _hh.hexdigest()[:12]
@@ -1263,8 +1275,17 @@ def run(
     isa: str = "rv64gcv_zfh_zvfh",
     timeout: int = 3600,
     vlen: int | None = None,
+    extension: str | None = None,
+    extlib: str | Path | None = None,
+    path_prepend: Sequence[str | Path] = (),
+    spike_binary: str | Path | None = None,
+    trace_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Run the ELF on spike; parse the HTIF output. Returns {outputs, metrics, console}.
+    """Run the ELF on spike; parse the HTIF output.
+
+    Providers may select ``extension``, ``extlib``, ``spike_binary`` and tool
+    ``path_prepend`` (for dtc). ``trace_path`` streams Spike's instruction log to
+    disk. The byte-readback protocol returns ``output_bytes`` in result order.
 
     ``mem_bytes`` must cover 0x80000000 .. weights_base + weights size (use the value
     returned by :func:`build`).
@@ -1284,20 +1305,90 @@ def run(
         want = f"zvl{int(vlen)}b"
         if want not in isa:
             isa = f"{isa}_{want}"
-    cmd = [_spike.spike_path(), f"--isa={isa}", f"-p{harts}", f"-m{hex(DRAM_BASE)}:{hex(mem_bytes)}", str(elf)]
+    cmd = [
+        spike_binary or _spike.spike_path(),
+        f"--isa={isa}",
+        f"-p{harts}",
+        f"-m{hex(DRAM_BASE)}:{hex(mem_bytes)}",
+        str(elf),
+    ]
+    options = []
+    if extlib is not None:
+        options.append(f"--extlib={extlib}")
+    if extension is not None:
+        options.append(f"--extension={extension}")
+    if trace_path is not None:
+        options.append("-l")
+    cmd[1:1] = options
+    env = None
+    if path_prepend:
+        env = dict(os.environ)
+        env["PATH"] = os.pathsep.join([*(str(path) for path in path_prepend), env.get("PATH", "")])
     # Capture BYTES and decode leniently. `text=True` raises UnicodeDecodeError on the first invalid byte
     # and takes the WHOLE console with it -- and an image that is failing is exactly the one that emits
     # stray bytes, so the log was being destroyed precisely when it was needed. A replacement character in
     # a garbled region is strictly better than losing every OUT/METRIC/DONE line that preceded it.
-    proc = subprocess.run([str(c) for c in cmd], capture_output=True, timeout=timeout)
-    console = (proc.stdout or b"").decode("utf-8", errors="replace") + (proc.stderr or b"").decode(
-        "utf-8", errors="replace"
-    )
+    if trace_path is None:
+        proc = subprocess.run([str(c) for c in cmd], capture_output=True, timeout=timeout, env=env)
+        stderr = proc.stderr or b""
+    else:
+        # Stream instruction logs to disk: a scalar fallback can execute millions of instructions.
+        with Path(trace_path).open("wb") as trace:
+            proc = subprocess.run([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=trace, timeout=timeout, env=env)
+        stderr = b""
+        if proc.returncode:
+            with Path(trace_path).open("rb") as trace:
+                trace.seek(max(0, trace.seek(0, os.SEEK_END) - 2000))
+                stderr = trace.read()
+    console = (proc.stdout or b"").decode("utf-8", errors="replace") + stderr.decode("utf-8", errors="replace")
     if proc.returncode != 0:
         raise SpikeModelError(
             f"spike exited {proc.returncode} even though it may have printed OUT/DONE:\n{console[-2000:]}"
         )
     return parse_console(console)
+
+
+def parse_all_output_bytes(console: str) -> list[bytes]:
+    """Decode ordered result frames without interpreting their storage dtype.
+
+    This frame decoder also accepts an unterminated fragment for diagnostics.
+    The execution parser separately requires a single terminal DONE.
+    """
+    outputs = []
+    for line in console.splitlines():
+        parts = line.split()
+        if not parts or parts[0] != "OUT_BYTES":
+            continue
+        try:
+            index, count = int(parts[1]), int(parts[2])
+            values = [int(value) for value in parts[3:]]
+            if index != len(outputs) or count < 0 or len(values) != count:
+                raise ValueError("result index or byte count disagrees with frame")
+            outputs.append(bytes(values))
+        except (IndexError, ValueError, OverflowError) as exc:
+            raise SpikeModelError("malformed OUT_BYTES result index, count or bytes") from exc
+    return outputs
+
+
+def _parse_bytes_console(console: str) -> dict[str, Any]:
+    lines = console.splitlines()
+    done = [i for i, line in enumerate(lines) if line.strip() == "DONE"]
+    frames = [i for i, line in enumerate(lines) if line.split()[:1] == ["OUT_BYTES"]]
+    if len(done) != 1 or not frames or frames[-1] >= done[0]:
+        raise SpikeModelError("run requires ordered OUT_BYTES followed by exactly one DONE")
+    if any(line.startswith(("OUT ", "OUT_I64 ", "OUT_I1 ")) for line in lines):
+        raise SpikeModelError("mixed model output protocols")
+    metrics = {}
+    for line in lines:
+        if line.startswith("METRIC "):
+            parts = line.split()
+            if len(parts) != 3 or parts[1] in metrics:
+                raise SpikeModelError("malformed or duplicate model METRIC")
+            try:
+                metrics[parts[1]] = parts[2] if parts[1] == "build_hash" else int(parts[2])
+            except ValueError:
+                metrics[parts[1]] = parts[2]
+    return {"output_bytes": parse_all_output_bytes(console), "metrics": metrics, "console": console}
 
 
 def parse_console(console: str) -> dict[str, Any]:
@@ -1307,6 +1398,8 @@ def parse_console(console: str) -> dict[str, Any]:
     larger tensor. Process success and hardware provenance belong to the caller.
     Duplicate, truncated, or malformed output must never qualify a run.
     """
+    if any(line.split()[:1] == ["OUT_BYTES"] for line in console.splitlines()):
+        return _parse_bytes_console(console)
     lines = console.splitlines()
     out_lines = [line for line in lines if line.startswith(("OUT ", "OUT_I64 ", "OUT_I1 "))]
     done_lines = [line for line in lines if line.strip() == "DONE"]
@@ -1343,7 +1436,7 @@ def parse_console(console: str) -> dict[str, Any]:
             # Not every metric is a number: `build_hash` is a hex digest. Keeping the string beats
             # crashing the parse of an otherwise complete run.
             try:
-                metrics[k] = int(v)
+                metrics[k] = v if k == "build_hash" else int(v)
             except ValueError:
                 metrics[k] = v
         elif line.startswith("ARGMAX "):
