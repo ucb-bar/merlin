@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from merlin.targetgen.capsule_common import load_capsule
-from merlin.targetgen.core_aten_batch import build_core_aten_batch
+from merlin.targetgen.core_aten_batch import build_core_aten_batch, caller_boundary_layouts
 from merlin.targetgen.core_aten_batch_grade import grade_core_aten_batch
 from merlin.targetgen.core_aten_capture import case_capture_name
 from merlin.targetgen.core_aten_cover import _provenance_ops
@@ -246,11 +246,16 @@ def runtime_bundle(capsule: dict, destination: Path) -> dict:
     shutil.copyfile(root / "capsule.interface.mlir", destination / "model.mlir")
     for filename in ("inputs.npz", "input_order.json", "weights.safetensors.manifest.json"):
         shutil.copyfile(root / filename, destination / filename)
-    _json(destination / "semantic_io.json", golden["semantic_io"])
+    # Reconstruct caller layouts also for previously sealed normalized captures.
+    # The sealed records remain immutable; only runtime boundary metadata changes.
+    semantic_io = caller_boundary_layouts(
+        (destination / "model.mlir").read_text(), golden["semantic_io"], golden["batch_map"]["cases"]
+    )
+    _json(destination / "semantic_io.json", semantic_io)
     return golden["batch_map"]
 
 
-def run_capsule(capsule, package_dir, *, paths, config, adapters, pkg, contract, timeout, no_oracle):
+def run_capsule(capsule, package_dir, paths, config, adapters, pkg, contract, timeout, no_oracle):
     """Compile through the standard package ABI; compare executed candidate boundary bytes.
 
     An adapter may implement ``run_full_call(bundle, llvm_mlir, target, timeout)`` for
@@ -311,6 +316,7 @@ def run_capsule(capsule, package_dir, *, paths, config, adapters, pkg, contract,
                     "mandatory": True,
                     "not_run_is_not_pass": True,
                     "detail": "selected oracle does not implement full-call boundary execution",
+                    "reason": "selected oracle does not implement full-call boundary execution",
                 }
                 result["failure"] = {"plane": "oracle_unavailable", "category": "NOT_RUN_IS_NOT_PASS", "tier": tier}
                 break
@@ -337,6 +343,7 @@ def run_capsule(capsule, package_dir, *, paths, config, adapters, pkg, contract,
                 provenance=run["provenance"],
             )
             row = next(iter(verdict["cases"].values()))
+            execution_failed = row["status"] == "execution_failed"
             passed = row["status"] == "pass"
             if capsule.get("lane_expectation") == "device":
                 passed = passed and result["lane"] == "device" and result["executed_instructions"] > 0
@@ -350,24 +357,32 @@ def run_capsule(capsule, package_dir, *, paths, config, adapters, pkg, contract,
                 "engine": run.get("engine"),
                 "semantic_scope": row.get("semantic_scope"),
                 "provenance": run["provenance"],
+                "reason": row["reason"]
+                if execution_failed
+                else None
+                if passed
+                else "compiled full-call boundary or execution lane differs from the call contract",
             }
             result["numeric"] = {
-                "status": "pass" if passed else "fail",
+                "status": "skipped" if execution_failed else "pass" if passed else "fail",
                 "semantic_scope": row.get("semantic_scope"),
             }
             if tier in config.rtl_tiers and run.get("derived_from_rtl") is not True:
                 result["tiers"][tier]["status"] = "unavailable"
                 result["tiers"][tier]["not_run_is_not_pass"] = True
+                result["tiers"][tier]["reason"] = "selected oracle did not derive execution from RTL"
                 result["failure"] = {"plane": "oracle_unavailable", "category": "NOT_RUN_IS_NOT_PASS", "tier": tier}
                 break
             if not passed:
                 result["status"] = "fail"
                 # Full observations and expected values remain exclusively in the private runtime.
                 result["failure"] = {
-                    "plane": "numeric",
-                    "category": "NUMERIC_MISMATCH",
+                    "plane": "compile" if execution_failed else "numeric",
+                    "category": "PROTOCOL_VIOLATION" if execution_failed else "NUMERIC_MISMATCH",
                     "tier": tier,
-                    "detail": "compiled full-call boundary differs from the call contract",
+                    "detail": row["reason"]
+                    if execution_failed
+                    else "compiled full-call boundary differs from the call contract",
                 }
                 _json(bundle / "private-verdict.json", verdict)
                 break

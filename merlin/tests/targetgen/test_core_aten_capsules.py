@@ -202,3 +202,175 @@ def test_source_bundle_scoring_requires_device_evidence_and_reports_guards(packa
     observation.update(lane="host", executed_instructions=0)
     result = C.run_capsule(capsule, tmp_path, adapters={"L2": adapter}, **options)
     assert result["status"] == "pass" and result["cohort"] == "guard" and result["scored"] is False
+
+
+def test_two_snapshot_backends_grade_consecutively_in_one_process(packaged, tmp_path, monkeypatch):
+    from merlin.common.paths import repo_root
+    from merlin.llvmlower import toolchain
+    from merlin.system import offload
+    from merlin.targetgen.plugins import load_module
+
+    provider = load_module(
+        repo_root() / "examples" / "gemmini" / "phase0" / "core_aten",
+        "execution_provider.py",
+        package_name="test_snapshot_execution_provider",
+    )
+    monkeypatch.setattr(offload, "device_dtype_triples", lambda _: [("i8", "i8", "i32")])
+    monkeypatch.setattr(toolchain, "llvm_install", lambda: tmp_path)
+    capsule, raw, readback, _, _ = packaged
+    packages = []
+    for marker in ("first", "second"):
+        package = tmp_path / marker / "submission"
+        module = package / "mlir_oot"
+        module.mkdir(parents=True)
+        (module / "identity.py").write_text(f"MARKER = {marker!r}\n")
+        (module / "golden_device_catalog.py").write_text(
+            "from .identity import MARKER\n"
+            "def build_catalog(source):\n"
+            "    return None, {'covered_contractions': [MARKER]}\n"
+            "def merlin_builder(tools):\n"
+            "    return MARKER\n"
+        )
+        packages.append(package)
+    loaded = []
+
+    def execute(*, bundle, package_dir, **kwargs):
+        routing = provider.routing(
+            bundle,
+            target="test_target",
+            package=package_dir,
+            facts={},
+            eligible=[(None, SimpleNamespace(dtypes=("i8", "i8", "i32")))],
+        )
+        loaded.append(routing.catalog_builder)
+        return dict(output_bytes=raw, semantic_readback=readback, provenance={"scope": "test"})
+
+    config = SimpleNamespace(target="test_target", fourth_output_name="lowered.mlir", rtl_tiers=set())
+    adapter = SimpleNamespace(run_full_call=execute, compiles_source_bundle=True)
+    # Revisit the first snapshot too: cached imports must retain their original identity.
+    for index, package in enumerate([*packages, packages[0]]):
+        result = C.run_capsule(
+            capsule,
+            package,
+            paths=SimpleNamespace(run_path=tmp_path / f"grade-{index}"),
+            config=config,
+            adapters={"L2": adapter},
+            pkg=None,
+            contract=None,
+            timeout=1,
+            no_oracle=False,
+        )
+        assert result["status"] == "pass", result["failure"]
+    assert loaded == ["first", "second", "first"]
+
+
+@pytest.mark.parametrize(
+    "error", ["PluginError: two packages claim the namespace 'backend'", "ValueError: build refused", None]
+)
+def test_execution_refusal_preserves_tier_reason_and_compile_category(packaged, tmp_path, error):
+    from merlin.targetgen.tier_integrity import reason_for
+
+    capsule, _, _, _, _ = packaged
+    adapter = SimpleNamespace(
+        compiles_source_bundle=True,
+        run_full_call=lambda **_: dict(output_bytes=None, execution_error=error, provenance={"scope": "test"}),
+    )
+    result = C.run_capsule(
+        capsule,
+        tmp_path,
+        paths=SimpleNamespace(run_path=tmp_path / "grade"),
+        config=SimpleNamespace(target="test_target", fourth_output_name="lowered.mlir", rtl_tiers=set()),
+        adapters={"L2": adapter},
+        pkg=None,
+        contract=None,
+        timeout=1,
+        no_oracle=False,
+    )
+    reason = error or "no hardware output"
+    assert result["status"] == "fail"
+    assert result["failure"] == dict(plane="compile", category="PROTOCOL_VIOLATION", tier="L2", detail=reason)
+    assert result["numeric"]["status"] == "skipped"
+    assert result["tiers"]["L2"]["reason"] == reason
+    assert reason_for("L2", result["tiers"]["L2"]) == reason
+    assert json.loads((tmp_path / "grade" / "capsule_result.json").read_text())["tiers"]["L2"]["reason"] == reason
+
+
+def test_packaging_and_sealed_runtime_preserve_transposed_caller(tmp_path):
+    values = np.arange(6, dtype=np.float32).reshape(2, 3).T
+    tensor = dict(
+        kind="tensor",
+        dtype="float32",
+        shape=[3, 2],
+        stride=[1, 3],
+        storage_offset=0,
+        requires_grad=False,
+        values=values.tolist(),
+    )
+    arguments = dict(args=dict(kind="tuple", items=[tensor]), kwargs={})
+    expected = {**tensor, "stride": [2, 1], "values": (-values).tolist()}
+    case = dict(
+        overload="aten.neg.default",
+        arguments=arguments,
+        post_arguments=copy.deepcopy(arguments),
+        expected=expected,
+        comparison="torch_close",
+        comparison_parameters={"rtol": 0, "atol": 0},
+        mutated_arguments=[],
+        output_input_aliases=[],
+    )
+    source = tmp_path / "captures" / case_capture_name(case)
+    source.mkdir(parents=True)
+    meta = {key: value for key, value in expected.items() if key not in {"kind", "values"}}
+    capture = dict(
+        overload=case["overload"],
+        status="captured_exact",
+        capture_meta=dict(
+            ok=True,
+            opaque=0,
+            input_abi=[dict(dtype="f32", shape=[3, 2])],
+            output_abi=[dict(dtype="f32", shape=[3, 2])],
+            result_contract=dict(
+                authority="same_conversion_exported_program",
+                inputs=[meta],
+                results=[dict(meta, role="user_output", alias_inputs=[])],
+            ),
+        ),
+    )
+    (source / "capture.json").write_text(json.dumps(capture))
+    (source / "inputs.json").write_text(json.dumps([values.tolist()]))
+    (source / "golden.json").write_text(json.dumps(expected["values"]))
+    (source / "capsule.pytorch.py").write_text("# loader fixture\n")
+    (source / "capsule.linalg.mlir").write_text("""builtin.module {
+      func.func @forward(%x: tensor<3x2xf32>) -> tensor<3x2xf32> {
+        %out = tensor.empty() : tensor<3x2xf32>
+        %y = linalg.generic {indexing_maps = [affine_map<(d0,d1)->(d0,d1)>,
+          affine_map<(d0,d1)->(d0,d1)>], iterator_types = ["parallel", "parallel"],
+          prov.aten = "aten.neg.default"}
+          ins(%x : tensor<3x2xf32>) outs(%out : tensor<3x2xf32>) {
+          ^bb0(%a: f32, %b: f32):
+            %n = arith.negf %a : f32
+            linalg.yield %n : f32
+          } -> tensor<3x2xf32>
+        func.return %y : tensor<3x2xf32>
+      }
+    }""")
+    public, private = tmp_path / "public", tmp_path / "_private" / "public"
+    manifest = C.write_capsules({"cases": [case]}, source.parent, public, private)
+    capsule = capsule_common.load_capsule(public / manifest["capsules"][0]["id"])
+    golden = C.load_private(capsule)
+    assert golden["semantic_io"]["outputs"][1]["stride"] == [1, 3]
+    # Simulate an older sealed contract without editing its files or commitments.
+    legacy = copy.deepcopy(golden)
+    legacy["semantic_io"]["outputs"][1]["stride"] = [2, 1]
+    from unittest.mock import patch
+
+    with patch.object(C, "load_private", return_value=legacy):
+        C.runtime_bundle(capsule, tmp_path / "runtime")
+    boundary = json.loads((tmp_path / "runtime" / "semantic_io.json").read_text())
+    assert boundary["outputs"][1]["stride"] == [1, 3]
+    raw = [(-values).tobytes(), values.tobytes()]
+    readback = dict(metadata=boundary["outputs"], aliases=[[], [1]], pre_bytes={"0": raw[1].hex()})
+    verdict = C.grade_readback(capsule, raw, semantic_readback=readback, provenance={"scope": "test"})
+    assert verdict["passed_count"] == 1
+    assert next(iter(verdict["cases"].values()))["semantic_scope"] == "full"
+    assert legacy["semantic_io"]["outputs"][1]["stride"] == [2, 1]
