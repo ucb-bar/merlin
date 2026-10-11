@@ -77,12 +77,15 @@ def _bf16_bits(f32: np.ndarray) -> np.ndarray:
     """Round float32 to bfloat16 (round-to-nearest-even) and return the raw uint16 bit patterns.
 
     numpy has no native bf16, so do it by hand: bf16 is the top 16 bits of the f32 encoding; RNE
-    adds the round bias 0x7FFF + (lsb of the kept mantissa) before truncating. NaNs are preserved
-    (their exponent is all-ones and mantissa nonzero, which survives the shift)."""
+    adds the round bias 0x7FFF + (lsb of the kept mantissa) before truncating.
+    Nonfinite encodings bypass that bias; NaNs retain a nonzero quiet payload."""
     u = f32.astype(np.float32).view(np.uint32)
     lsb = (u >> 16) & np.uint32(1)
     rounded = (u + np.uint32(0x7FFF) + lsb) >> np.uint32(16)
-    return rounded.astype(np.uint16)
+    nonfinite = (u & np.uint32(0x7F800000)) == np.uint32(0x7F800000)
+    nan = (u & np.uint32(0x007FFFFF)) != 0
+    special = (u >> np.uint32(16)) | np.where(nan, np.uint32(0x40), np.uint32(0))
+    return np.where(nonfinite, special, rounded).astype(np.uint16)
 
 
 def _embed_array(arr: np.ndarray, dt: str) -> str:
@@ -232,7 +235,7 @@ def generate(
     stub_zero_offsets: dict[int, int] = {}  # byte length -> offset of a shared zero region
 
     out_specs = _out_specs(model_dir / "model.mlir")
-    returned_descriptors = any(dim < 0 for shape, _ in out_specs for dim in shape)
+    returned_descriptors = dump_all_outputs or any(dim < 0 for shape, _ in out_specs for dim in shape)
     if returned_descriptors and not dump_all_outputs:
         raise ValueError("dynamic results require descriptor byte readback")
     out_shape, out_dt = out_specs[0]
@@ -684,7 +687,7 @@ def generate(
     if returned_descriptors:
         # A ranked memref C result is returned through the first pointer. Multiple
         # results use a struct of rank-exact descriptors, never max-rank storage.
-        call_c = ["#include <stddef.h>", "#include <stdint.h>", "#include <stdlib.h>"]
+        call_c = ["#include <stddef.h>", "#include <stdint.h>", "#include <stdlib.h>", "#include <string.h>"]
         for i, (shape, _) in enumerate(out_specs):
             rank = len(shape)
             arrays = f"int64_t sizes[{rank}], strides[{rank}];" if rank else ""
@@ -696,35 +699,59 @@ def generate(
                 f"static void *result_ptrs[{len(out_specs)}];",
                 f"size_t MERLIN_OUTPUT_NBYTES[{len(out_specs)}];",
                 "void **merlin_result_ptrs(void) { return result_ptrs; }",
-                "long merlin_result_extent(int output, int axis) { switch(output) {",
+                "const void *merlin_result_descriptor(int output) { switch(output) {",
             ]
         )
-        for i, (shape, _) in enumerate(out_specs):
-            if shape:
-                call_c.append(f"case {i}: return results.r{i}.sizes[axis];")
+        for i in range(len(out_specs)):
+            call_c.append(f"case {i}: return &results.r{i};")
         call_c.extend(
             [
-                "default: return 0; } }",
+                "default: abort(); } }",
+                "long merlin_result_extent(int output, int axis) {",
+                "const int64_t *words = (const int64_t *)merlin_result_descriptor(output);",
+                "return words[3+axis]; }",
                 f"extern void _mlir_ciface_{ciface_name}({','.join(['void*'] * (n_sig_args + 1))});",
                 f"void {invoke_name}(void **d) {{",
                 f"_mlir_ciface_{ciface_name}(&results{''.join(f',d[{i}]' for i in range(n_sig_args))});",
             ]
         )
         for i, (shape, dt) in enumerate(out_specs):
-            call_c.append(f"size_t count_{i} = 1, stride_{i} = 1;")
+            call_c.append(f"size_t count_{i} = 1;")
             for axis in reversed(range(len(shape))):
                 call_c.extend(
                     [
-                        f"if (results.r{i}.sizes[{axis}] < 0 || results.r{i}.strides[{axis}] != (int64_t)stride_{i}) abort();",
+                        f"if (results.r{i}.sizes[{axis}] < 0 || results.r{i}.strides[{axis}] < 0) abort();",
                         f"if (results.r{i}.sizes[{axis}] && count_{i} > SIZE_MAX / (size_t)results.r{i}.sizes[{axis}]) abort();",
-                        f"count_{i} *= results.r{i}.sizes[{axis}]; stride_{i} = count_{i};",
+                        f"count_{i} *= results.r{i}.sizes[{axis}];",
                     ]
                 )
             call_c.extend(
                 [
                     f"if (count_{i} > SIZE_MAX / {DT_BYTES[dt]}) abort();",
                     f"MERLIN_OUTPUT_NBYTES[{i}] = count_{i} * {DT_BYTES[dt]};",
-                    f"result_ptrs[{i}] = (char *)results.r{i}.aligned + results.r{i}.offset * {DT_BYTES[dt]};",
+                    f"if (results.r{i}.offset < 0 || (uint64_t)results.r{i}.offset > SIZE_MAX / {DT_BYTES[dt]}) abort();",
+                    f"if (MERLIN_OUTPUT_NBYTES[{i}] == SIZE_MAX) abort();",
+                    f"unsigned char *packed_{i} = malloc(MERLIN_OUTPUT_NBYTES[{i}]+1);",
+                    f"if (!packed_{i}) abort();",
+                    f"for (size_t n=0; n<count_{i}; n++) {{",
+                    f"size_t linear=n, at=(size_t)results.r{i}.offset;",
+                ]
+            )
+            for axis in reversed(range(len(shape))):
+                call_c.extend(
+                    [
+                        f"size_t coord_{i}_{axis}=linear % results.r{i}.sizes[{axis}];",
+                        f"linear /= results.r{i}.sizes[{axis}];",
+                        f"if (results.r{i}.strides[{axis}] && coord_{i}_{axis} > (SIZE_MAX-at)/(size_t)results.r{i}.strides[{axis}]) abort();",
+                        f"at += coord_{i}_{axis} * results.r{i}.strides[{axis}];",
+                    ]
+                )
+            call_c.extend(
+                [
+                    f"if (at > SIZE_MAX / {DT_BYTES[dt]}) abort();",
+                    f"memcpy(packed_{i}+n*{DT_BYTES[dt]}, (char *)results.r{i}.aligned+at*{DT_BYTES[dt]}, {DT_BYTES[dt]});",
+                    "}",
+                    f"result_ptrs[{i}] = packed_{i};",
                 ]
             )
         call_c.append("}")

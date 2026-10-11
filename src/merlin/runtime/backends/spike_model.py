@@ -795,7 +795,7 @@ def build(
         model_cflags = compiler_plan["model_cflags"]
         selected_clang = index_observation["compiler_resolved"]
         clang = Path(selected_clang)
-        runtime_compiler = _mlir_runtime_compiler(clang, gcc, gcc_cflags)
+        runtime_compiler = _mlir_runtime_compiler(clang, gcc, model_cflags)
         res = lower_model_file(
             prepared_path,
             work / "lower",
@@ -813,6 +813,7 @@ def build(
             masked_contraction_effects=masked_contraction_effects,
             source_observation_effects=source_observation_effects,
             source_scalar_carrier=source_scalar_carrier,
+            preserve_result_descriptors=dump_all_outputs,
         )  # produce only the .ll
     # BACKEND-level feature flags, on the MODEL OBJECT ONLY (the GCC-built harness units keep
     # `gcc_cflags`): a feature like the register-group width is an LLVM backend query no tile size
