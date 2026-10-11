@@ -45,13 +45,26 @@ def stamp(args):
         "src/merlin/targetgen/core_aten_batch.py",
         "src/merlin/targetgen/core_aten_batch_grade.py",
         "src/merlin/targetgen/core_aten_semantics.py",
+        "src/merlin/targetgen/core_aten_eval.py",
+        "src/merlin/targetgen/core_aten_numeric.py",
+        "src/merlin/targetgen/core_aten_w8a8_reference.py",
+        "src/merlin/llvmlower/contraction_quantization.py",
+        "src/merlin/llvmlower/torchao_affine.py",
         "src/merlin/targetgen/core_aten_device.py",
         "src/merlin/runtime/semantic_readback.py",
         "src/merlin/llvmlower/semantic_io.py",
+        "src/merlin/llvmlower/result_layout.py",
+        "src/merlin/llvmlower/pipeline.py",
+        "src/merlin/llvmlower/result_buffers.py",
+        "src/merlin/llvmlower/c_runtime.py",
+        "merlin/runtime/abi/mlir_runtime.c",
+        "src/merlin/runtime/backends/spike_model.py",
     ):
         sources.append(args.repo / relative)
     if args.facts:
         sources.append(args.facts)
+    if args.execution_provider:
+        sources.append(args.execution_provider)
     pins = {name: provenance.verify(name) for name in args.pin}
     diff = subprocess.check_output(["git", "diff", "HEAD"], cwd=args.repo)
     untracked = subprocess.check_output(
@@ -72,6 +85,9 @@ def stamp(args):
             "merlin_diff_sha256": hashlib.sha256(diff).hexdigest(),
             "model2mlir_commit": git(args.m2m_dir, "rev-parse", "HEAD"),
             "device_package_commit": git(args.device_package, "rev-parse", "HEAD") if args.device_package else None,
+            "execution_provider_sha256": provenance.file_digest(args.execution_provider)
+            if args.execution_provider
+            else None,
             "target": args.target,
             "execution_kind": "functional_simulator",
             "suite_sha256": hashlib.sha256(args.suite.read_bytes()).hexdigest(),
@@ -136,7 +152,9 @@ def execute(args, case, block):
                 arena_mb=args.arena_mb,
                 timeout=args.execution_timeout,
                 target=args.target,
+                numeric_policy=args.numeric_policy,
                 device_package=args.device_package,
+                execution_provider=args.execution_provider,
                 rtl_facts=args.facts,
             )
             grade = grades["cases"][case["case_id"]]
@@ -147,8 +165,11 @@ def execute(args, case, block):
                 ]
                 shapes = json.loads((directory / "spike-output-shapes.json").read_text())
                 numeric = grade_portable_outputs(batch, outputs, output_shapes=shapes)["cases"][case["case_id"]]
-            if execution["status"] == "failed" and not (directory / "spike-build" / "model.elf").exists():
-                grade["status"] = "compile_lowering_failed"
+            if execution["status"] == "failed":
+                if execution.get("stage") == "numeric_preparation":
+                    grade["status"] = "numeric_policy_refused"
+                elif execution.get("stage") == "build" and not (directory / "spike-build" / "model.elf").exists():
+                    grade["status"] = "compile_lowering_failed"
             evidence = {
                 "lane": grade.get("lane", "host"),
                 "numeric_verdict": numeric,
@@ -164,6 +185,8 @@ def execute(args, case, block):
                 "reason": f"{type(exc).__name__}: {exc}",
                 "evidence": {"lane": "unassigned"},
             }
+    observation["numeric_policy"] = args.numeric_policy
+    observation["scales"] = observation.get("evidence", {}).get("numeric_verdict", {}).get("scales", [])
     # Existing runner writes verdict-bearing documents; stamp them before completion.
     for filename in ("core_aten_batch_map.json", "core_aten_batch_verdict.json", "spike-execution.json"):
         path = directory / filename
@@ -178,6 +201,7 @@ def execute(args, case, block):
             "case_sha256": case_digest(case),
             "observation": observation,
             "seconds": time.time() - started,
+            "numeric_policy": args.numeric_policy,
             "provenance": block,
         },
     )
@@ -190,12 +214,8 @@ def launch(args, phase, case, block):
     if completion.exists():
         saved = json.loads(completion.read_text())
         receipt = saved.get("provenance", {})
-        if (
-            saved.get("case_sha256") == case_digest(case)
-            and receipt.get("source_digest") == block.get("source_digest")
-            and receipt.get("merlin_diff_sha256") == block.get("merlin_diff_sha256")
-            and receipt.get("model2mlir_commit") == block.get("model2mlir_commit")
-        ):
+        policy_matches = phase == "capture" or saved.get("numeric_policy", "fp32") == args.numeric_policy
+        if saved.get("case_sha256") == case_digest(case) and policy_matches and receipt == block:
             return "cached"
     directory.mkdir(parents=True, exist_ok=True)
     request = directory / "request.json"
@@ -211,7 +231,13 @@ def launch(args, phase, case, block):
             code = "timeout"
     if code != 0 or not completion.exists():
         reason = f"{phase} worker {code}; " + (directory / "worker.log").read_text(errors="replace")[-3000:]
-        record = {"case_id": case["case_id"], "case_sha256": case_digest(case), "provenance": block}
+        record = {
+            "case_id": case["case_id"],
+            "case_sha256": case_digest(case),
+            "provenance": block,
+            "numeric_policy": args.numeric_policy,
+            "scales": [],
+        }
         if phase == "capture":
             record.update(status="capture_failed", reason=reason)
         else:
@@ -383,7 +409,7 @@ def main():
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--label", required=True)
     p.add_argument("--target")
-    for name in ("device-package", "facts", "extension-library"):
+    for name in ("device-package", "execution-provider", "facts", "extension-library"):
         p.add_argument("--" + name, type=Path)
     p.add_argument("--pin", action="append", default=[])
     p.add_argument("--workers", type=int, default=48)
@@ -396,24 +422,37 @@ def main():
     p.add_argument("--worker", choices=["capture", "execute"])
     p.add_argument("--case", type=Path)
     p.add_argument("--evaluate-only", action="store_true")
+    p.add_argument("--numeric-policy", choices=("fp32", "int8_w8a8"), default="fp32")
     args = p.parse_args()
+    if args.numeric_policy == "int8_w8a8" and not args.target:
+        p.error("--numeric-policy int8_w8a8 requires --target")
     if args.evaluate_only:
         try:
             __import__("torch")
         except ModuleNotFoundError as exc:
             if exc.name != "torch":
                 raise
+    if args.target:
+        from merlin.targetgen.core_aten_device import load_execution_provider
+
+        try:
+            provider = load_execution_provider(args.target, args.execution_provider)
+        except ValueError as exc:
+            p.error(str(exc))
+        args.execution_provider = Path(provider.__file__)
     if not 1 <= args.workers <= 96:
         p.error("workers must be between 1 and 96")
     block_path = args.output / args.label / "provenance.json"
     if args.worker:
         block = json.loads(block_path.read_text())
-        block["worker_adapter_sources"] = provenance.record(
+        # Supplementary worker diagnostics are separate from the immutable cache stamp.
+        worker_sources = provenance.record(
             sources=[
                 Path(__file__),
                 Path(__import__("merlin.targetgen.core_aten_bounded_runner", fromlist=["x"]).__file__),
             ]
         )
+        atomic_json(args.case.parent / "worker-sources.json", worker_sources)
         case = json.loads(args.case.read_text())
         (capture if args.worker == "capture" else execute)(args, case, block)
         return
@@ -481,8 +520,16 @@ def main():
         validate_live_denominator=False,
         validate_eager_oracles=False,
         validate_solver_certificate=False,
+        allow_unobserved_autograd=True,
     )
     report["provenance"] = block
+    report["numeric_policy"] = args.numeric_policy
+    for item in report["cases"].values():
+        numeric = item.get("evidence", {}).get("numeric_verdict", {})
+        item["numeric_policy"] = args.numeric_policy
+        item["scales"] = numeric.get("scales", [])
+        if "fp32_error" in numeric:
+            item["fp32_error"] = numeric["fp32_error"]
     report["campaign_complete"] = len(document["results"]) == len(corpus["selected_cases"]) and not any(
         item["status"] in {"not_run", "missing_result", "adapter_error"} for item in report["cases"].values()
     )

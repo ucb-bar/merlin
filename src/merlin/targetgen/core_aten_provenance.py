@@ -16,6 +16,7 @@ def batch_provenance(
     package: Path | None = None,
     runner_options: dict[str, Any] | None = None,
     rtl_facts: Path | None = None,
+    execution_provider: Path | None = None,
 ) -> dict[str, Any]:
     from merlin.integrations.model2mlir import root as m2m_root
     from merlin.runtime.backends.spike import spike_path
@@ -39,6 +40,11 @@ def batch_provenance(
         repo_root() / "src/merlin" / path
         for path in (
             "targetgen/core_aten_batch.py",
+            "targetgen/core_aten_numeric.py",
+            "targetgen/core_aten_w8a8_reference.py",
+            "llvmlower/contraction_quantization.py",
+            "llvmlower/torchao_affine.py",
+            "llvmlower/passes_xdsl.py",
             "targetgen/core_aten_semantics.py",
             "targetgen/_m2m_capture_worker.py",
             "targetgen/_capture_result_contract.py",
@@ -49,12 +55,15 @@ def batch_provenance(
             "targetgen/core_aten_device.py",
             "targetgen/core_aten_provenance.py",
             "llvmlower/result_buffers.py",
+            "llvmlower/result_layout.py",
             "llvmlower/pipeline.py",
             "llvmlower/c_runtime.py",
             "runtime/backends/spike_model.py",
         )
     ]
     sources.append(repo_root() / "merlin/runtime/baremetal/spike/model_main.c")
+    if execution_provider is not None:
+        sources.append(execution_provider)
     options = runner_options or {}
     artifacts = {}
     simulator = Path(options.get("spike_binary") or spike_path())
@@ -69,7 +78,15 @@ def batch_provenance(
         sources.append(facts)
         artifacts["rtl_facts"] = facts
     if directory:
-        for name in ("model.mlir", "inputs.npz", "semantic_io.json", "spike-build/model.elf"):
+        for name in (
+            "model.mlir",
+            "inputs.npz",
+            "semantic_io.json",
+            "spike-build/model.elf",
+            "model.before_w8a8.mlir",
+            "w8a8-request.json",
+            "w8a8-reference.json",
+        ):
             path = directory / name
             if path.is_file():
                 artifacts[name] = path
