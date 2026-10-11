@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from merlin.common import provenance
+from merlin.targetgen.core_aten_batch_grade import numeric_policy_counts
 from merlin.targetgen.core_aten_bounded_runner import (
     SavedResponseAdapter,
     atomic_json,
@@ -48,12 +49,14 @@ def stamp(args):
         "src/merlin/targetgen/core_aten_eval.py",
         "src/merlin/targetgen/core_aten_numeric.py",
         "src/merlin/targetgen/core_aten_w8a8_reference.py",
+        "src/merlin/targetgen/core_aten_spec_int8.py",
         "src/merlin/llvmlower/contraction_quantization.py",
         "src/merlin/llvmlower/torchao_affine.py",
         "src/merlin/targetgen/core_aten_device.py",
         "src/merlin/runtime/semantic_readback.py",
         "src/merlin/llvmlower/semantic_io.py",
         "src/merlin/llvmlower/result_layout.py",
+        "src/merlin/llvmlower/input_layout.py",
         "src/merlin/llvmlower/pipeline.py",
         "src/merlin/llvmlower/result_buffers.py",
         "src/merlin/llvmlower/c_runtime.py",
@@ -65,6 +68,9 @@ def stamp(args):
         sources.append(args.facts)
     if args.execution_provider:
         sources.append(args.execution_provider)
+    for path in (args.software_spec, args.host_capabilities):
+        if path:
+            sources.append(path)
     pins = {name: provenance.verify(name) for name in args.pin}
     diff = subprocess.check_output(["git", "diff", "HEAD"], cwd=args.repo)
     untracked = subprocess.check_output(
@@ -89,6 +95,10 @@ def stamp(args):
             if args.execution_provider
             else None,
             "target": args.target,
+            "software_spec_sha256": provenance.file_digest(args.software_spec) if args.software_spec else None,
+            "host_capabilities_sha256": provenance.file_digest(args.host_capabilities)
+            if args.host_capabilities
+            else None,
             "execution_kind": "functional_simulator",
             "suite_sha256": hashlib.sha256(args.suite.read_bytes()).hexdigest(),
         },
@@ -156,6 +166,8 @@ def execute(args, case, block):
                 device_package=args.device_package,
                 execution_provider=args.execution_provider,
                 rtl_facts=args.facts,
+                software_spec=args.software_spec,
+                host_capabilities=args.host_capabilities,
             )
             grade = grades["cases"][case["case_id"]]
             numeric = {"status": "unavailable"}
@@ -268,6 +280,7 @@ def summarize(args, corpus, report, block, timings):
     numeric = Counter()
     numeric_overloads = defaultdict(Counter)
     numeric_lanes = defaultdict(Counter)
+    policy_verdicts = []
     for case in corpus["selected_cases"]:
         item = report["cases"][case["case_id"]]
         status = item["status"]
@@ -275,6 +288,15 @@ def summarize(args, corpus, report, block, timings):
         by_overload[case["overload"]][status] += 1
         lanes[evidence.get("lane", "unassigned")][status] += 1
         grade = evidence.get("numeric_verdict", {})
+        policy_verdicts.append(
+            {
+                **evidence.get("semantic_verdict", {}),
+                "numeric_policy": item.get("numeric_policy", "fp32"),
+                "numeric_status": grade.get("status", "unavailable"),
+                "status": status,
+                "lane": evidence.get("lane", "unassigned"),
+            }
+        )
         numeric[grade.get("status", "unavailable")] += 1
         numeric_overloads[case["overload"]][grade.get("status", "unavailable")] += 1
         numeric_lanes[evidence.get("lane", "unassigned")][grade.get("status", "unavailable")] += 1
@@ -324,6 +346,7 @@ def summarize(args, corpus, report, block, timings):
         ),
         "numeric_only_passed_count": numeric.get("pass", 0),
         "numeric_count_policy": "secondary output-only matches, including full-contract passes",
+        **numeric_policy_counts(policy_verdicts),
         "delta_by_status": status_delta,
         "delta_by_family": family_delta,
         "device_lane_evidence": {
@@ -368,6 +391,11 @@ def summarize(args, corpus, report, block, timings):
         f"Lanes: {dict(lanes)}",
         "",
         f"Numeric results by lane: {dict(numeric_lanes)}",
+        "",
+        f"Executed numeric results by lane and policy: {summary['numeric_passed_by_lane_and_policy']}",
+        "",
+        f"Spec-int8 results: {summary['spec_int8_passed_count']}; original-host fallback matches under "
+        f"the requested spec-int8 policy: {summary['spec_int8_host_fallback_passed_count']}",
         "",
         "| Overload | Semantic pass | Numeric match | Total |",
         "| --- | ---: | ---: | ---: |",
@@ -422,16 +450,19 @@ def main():
     p.add_argument("--worker", choices=["capture", "execute"])
     p.add_argument("--case", type=Path)
     p.add_argument("--evaluate-only", action="store_true")
-    p.add_argument("--numeric-policy", choices=("fp32", "int8_w8a8"), default="fp32")
+    p.add_argument("--numeric-policy", choices=("fp32", "int8_w8a8", "spec_int8"), default="fp32")
+    p.add_argument("--software-spec", type=Path)
+    p.add_argument("--host-capabilities", type=Path)
     args = p.parse_args()
-    if args.numeric_policy == "int8_w8a8" and not args.target:
-        p.error("--numeric-policy int8_w8a8 requires --target")
+    if args.numeric_policy != "fp32" and not args.target:
+        p.error("integer numeric policies require --target")
     if args.evaluate_only:
         try:
             __import__("torch")
         except ModuleNotFoundError as exc:
             if exc.name != "torch":
                 raise
+            raise RuntimeError("--evaluate-only requires Torch in the selected interpreter") from exc
     if args.target:
         from merlin.targetgen.core_aten_device import load_execution_provider
 

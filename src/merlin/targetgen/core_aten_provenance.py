@@ -41,6 +41,8 @@ def batch_provenance(
         for path in (
             "targetgen/core_aten_batch.py",
             "targetgen/core_aten_numeric.py",
+            "targetgen/operation_numerics.py",
+            "targetgen/core_aten_spec_int8.py",
             "targetgen/core_aten_w8a8_reference.py",
             "llvmlower/contraction_quantization.py",
             "llvmlower/torchao_affine.py",
@@ -56,6 +58,7 @@ def batch_provenance(
             "targetgen/core_aten_provenance.py",
             "llvmlower/result_buffers.py",
             "llvmlower/result_layout.py",
+            "llvmlower/input_layout.py",
             "llvmlower/pipeline.py",
             "llvmlower/c_runtime.py",
             "runtime/backends/spike_model.py",
@@ -86,10 +89,20 @@ def batch_provenance(
             "model.before_w8a8.mlir",
             "w8a8-request.json",
             "w8a8-reference.json",
+            "w8a8-dispatch.json",
+            "spec-int8-admission.json",
         ):
             path = directory / name
             if path.is_file():
                 artifacts[name] = path
+    if directory and (directory / "w8a8-dispatch.json").is_file():
+        import json
+
+        dispatch = json.loads((directory / "w8a8-dispatch.json").read_text())
+        for i, site in enumerate(dispatch):
+            sources.append(Path(site["software_spec_path"]))
+            artifacts[f"w8a8_target_ir_{i}"] = Path(site["target_ir_path"])
+            artifacts[f"w8a8_device_object_{i}"] = Path(site["object_path"])
     return provenance.record(
         pins=pins,
         sources=sources,

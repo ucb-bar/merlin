@@ -5,6 +5,8 @@ from __future__ import annotations
 import inspect
 import json
 
+from .input_layout import refuse_overlapping_input_aliases
+
 ATTRIBUTE = "m2m.result_layout"
 
 
@@ -34,6 +36,7 @@ def _apply_result_layout(module, contract):
     from torch_mlir import ir
     from torch_mlir.dialects import arith, memref
 
+    refuse_overlapping_input_aliases(contract)
     functions = [
         op
         for op in module.body.operations
@@ -290,13 +293,21 @@ def _layout_stages(ctx, module, pipeline, erase, mid=(), late=(), post_openmp=()
     key = "m2m.result_layout"
     if key not in module.operation.attributes:
         return _layout_original_stages(ctx, module, pipeline, erase, mid, late, post_openmp, pre_generalize)
+    contract = json.loads(ir.StringAttr(module.operation.attributes[key]).value)
+    has_inputs = any(record is not None for record in contract.get("inputs", []))
     passes = _fg_split(pipeline)
     if any(p.startswith("buffer-results-to-out-params") for p in passes):
+        if has_inputs:
+            raise ValueError("cannot skip captured input-layout contract: pipeline uses buffer-results-to-out-params")
         return _layout_original_stages(ctx, module, pipeline, erase, mid, late, post_openmp, pre_generalize)
     buffers = [i for i, p in enumerate(passes) if p.startswith("one-shot-bufferize")]
     if not buffers:
+        if has_inputs:
+            raise ValueError("cannot skip captured input-layout contract: pipeline lacks one-shot-bufferize")
         return _layout_original_stages(ctx, module, pipeline, erase, mid, late, post_openmp, pre_generalize)
-    contract = json.loads(ir.StringAttr(module.operation.attributes[key]).value)
+    refuse_overlapping_input_aliases(contract)
+    with ctx:
+        _apply_input_layout(module, contract)
     del module.operation.attributes[key]
     # Ownership normalization may clone borrowed returns. Reconstruct the public
     # borrowed descriptors afterwards, and reclaim those discarded owned clones.
@@ -333,6 +344,18 @@ def _layout_stages(ctx, module, pipeline, erase, mid=(), late=(), post_openmp=()
 
 def inject(source: str) -> str:
     marker = "src_path, out_path, pipeline ="
-    binding = inspect.getsource(_apply_result_layout) + "\n" + inspect.getsource(_layout_stages)
+    from .input_layout import _apply_input_layout, has_overlapping_elements, refuse_overlapping_input_aliases
+
+    binding = (
+        inspect.getsource(has_overlapping_elements)
+        + "\n"
+        + inspect.getsource(refuse_overlapping_input_aliases)
+        + "\n"
+        + inspect.getsource(_apply_input_layout)
+        + "\n"
+        + inspect.getsource(_apply_result_layout)
+        + "\n"
+        + inspect.getsource(_layout_stages)
+    )
     binding += "\n_layout_original_stages = _run_stages\n_run_stages = _layout_stages\n"
     return source.replace(marker, binding + marker)

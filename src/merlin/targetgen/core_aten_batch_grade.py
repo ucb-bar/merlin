@@ -31,6 +31,31 @@ _EXPECTED_DTYPES = {
 }
 
 
+def numeric_policy_counts(verdicts):
+    """Count executed result policies; a requested int8 policy grants no result."""
+    policies = ("fp32", "int8_w8a8", "spec_int8", "original_host", "unqualified_spec_int8")
+    numeric = {lane: dict.fromkeys(policies, 0) for lane in ("host", "device", "unassigned")}
+    passed = {lane: dict.fromkeys(policies, 0) for lane in numeric}
+    for verdict in verdicts:
+        lane = verdict.get("lane", "unassigned")
+        requested = verdict.get("numeric_policy", "fp32")
+        policy = verdict.get("numeric_execution_policy", requested)
+        if requested == "spec_int8":
+            # No qualified static-i8 full-call provider exists yet. Even a
+            # successful device-shaped record cannot establish that contract.
+            policy = "original_host" if lane == "host" else "unqualified_spec_int8"
+        numeric.setdefault(lane, dict.fromkeys(policies, 0))
+        passed.setdefault(lane, dict.fromkeys(policies, 0))
+        numeric[lane][policy] = numeric[lane].get(policy, 0) + (verdict.get("numeric_status") == "pass")
+        passed[lane][policy] = passed[lane].get(policy, 0) + (verdict.get("status") == "pass")
+    return {
+        "numeric_passed_by_lane_and_policy": numeric,
+        "passed_by_lane_and_policy": passed,
+        "spec_int8_passed_count": sum(counts["spec_int8"] for counts in numeric.values()),
+        "spec_int8_host_fallback_passed_count": numeric["host"]["original_host"],
+    }
+
+
 def _decode_storage(raw: bytes, dtype: str) -> np.ndarray:
     values = np.frombuffer(raw, dtype=_DTYPES[dtype])
     if dtype == "bf16":
@@ -60,6 +85,12 @@ def _leaves(document: Any) -> list[Any]:
     return [document]
 
 
+def _storage_equal(actual, reference):
+    left = np.ascontiguousarray(actual).view(np.uint8).reshape(-1, actual.dtype.itemsize)
+    right = np.ascontiguousarray(reference).view(np.uint8).reshape(-1, reference.dtype.itemsize)
+    return np.all(left == right, axis=1).reshape(actual.shape)
+
+
 def _grade_output(raw: bytes, abi: Mapping[str, Any], expected: Any, case: Mapping[str, Any]) -> dict[str, Any]:
     dtype = str(abi["dtype"])
     shape = tuple(int(dim) for dim in abi["shape"])
@@ -76,12 +107,16 @@ def _grade_output(raw: bytes, abi: Mapping[str, Any], expected: Any, case: Mappi
             return {"status": "mismatch", "reason": "output dtype or shape differs from canonical complex result"}
         reference = np.asarray(_complex_values(expected.get("values")), dtype=complex_dtype).reshape(shape)
         parameters = case.get("comparison_parameters") or {}
-        equal = np.isclose(
-            actual,
-            reference,
-            rtol=float(parameters.get("rtol", 0.0)),
-            atol=float(parameters.get("atol", 0.0)),
-            equal_nan=bool(parameters.get("equal_nan", False)),
+        equal = (
+            _storage_equal(actual, reference)
+            if parameters.get("storage_bits")
+            else np.isclose(
+                actual,
+                reference,
+                rtol=float(parameters.get("rtol", 0.0)),
+                atol=float(parameters.get("atol", 0.0)),
+                equal_nan=bool(parameters.get("equal_nan", False)),
+            )
         )
         if bool(np.all(equal)):
             return {"status": "pass", "elements": count}
@@ -125,7 +160,11 @@ def _grade_output(raw: bytes, abi: Mapping[str, Any], expected: Any, case: Mappi
     if dtype.startswith("f") or dtype == "bf16":
         rtol = float(parameters.get("rtol", 0.0))
         atol = float(parameters.get("atol", 0.0))
-        equal = np.isclose(actual, reference, rtol=rtol, atol=atol, equal_nan=bool(parameters.get("equal_nan", False)))
+        equal = (
+            _storage_equal(actual, reference)
+            if parameters.get("storage_bits")
+            else np.isclose(actual, reference, rtol=rtol, atol=atol, equal_nan=bool(parameters.get("equal_nan", False)))
+        )
     else:
         equal = np.equal(actual, reference)
     if bool(np.all(equal)):
@@ -217,6 +256,11 @@ def grade_core_aten_batch(
         identifier = str(record.get("case_id") or record["overload"])
         verdict = verdicts[identifier]
         verdict["numeric_policy"] = record.get("numeric_policy", "fp32")
+        if verdict["numeric_policy"] == "int8_w8a8":
+            verdict["numeric_qualification"] = "diagnostic, not spec-conformant"
+        elif verdict["numeric_policy"] == "spec_int8":
+            verdict["numeric_admission"] = record.get("numeric_admission", {"status": "unknown"})
+            verdict["numeric_selection"] = record.get("numeric_selection", {})
         verdict["scales"] = record.get("scales", [])
         if record.get("reference_engine"):
             verdict["reference_engine"] = record["reference_engine"]
@@ -224,6 +268,19 @@ def grade_core_aten_batch(
             from merlin.targetgen.core_aten_numeric import fp32_error
 
             verdict["fp32_error"] = fp32_error(record, output_bytes)
+            from merlin.targetgen.core_aten_numeric import exact_w8a8_gate
+
+            gate = exact_w8a8_gate(record, output_bytes)
+            verdict["w8a8_policy"] = record["w8a8_policy"]
+            verdict["correctness_gate"] = gate
+            verdict["dispatch"] = record.get("w8a8_dispatch")
+            if not gate["passed"]:
+                verdict.update(
+                    status="mismatch",
+                    numeric_status="mismatch",
+                    values_mutation_status="mismatch",
+                    reason="raw i32 accumulator or final float storage bits differ from W8A8 reference",
+                )
         routing = dict(record.get("routing") or {"lane": "host", "routed": False, "reason": "scalar mode"})
         verdict.update(
             overload=record["overload"],
@@ -231,6 +288,13 @@ def grade_core_aten_batch(
             routing_reason=routing.get("reason", ""),
             **{key: value for key, value in routing.items() if key != "reason"},
         )
+        verdict["numeric_execution_policy"] = verdict["numeric_policy"]
+        if verdict["numeric_policy"] == "spec_int8":
+            host = routing.get("lane") == "host"
+            verdict["numeric_execution_policy"] = "original_host" if host else "unqualified_spec_int8"
+            verdict["numeric_qualification"] = (
+                "original host fallback; no spec-int8 result" if host else "unqualified spec-int8 execution"
+            )
         if record.get("source_preparation"):
             verdict["source_preparation"] = record["source_preparation"]
         if routing.get("lane") == "device" and record["status"] == "bundled":
@@ -283,5 +347,6 @@ def grade_core_aten_batch(
             v["status"] == "pass" and v.get("semantic_scope") == "numeric_only" for v in verdicts.values()
         ),
         "numeric_passed_count": sum(v.get("numeric_status") == "pass" for v in verdicts.values()),
+        **numeric_policy_counts(verdicts.values()),
         "scope": "compiled values, mutation, memref metadata and aliases; imposed fields excluded",
     }
