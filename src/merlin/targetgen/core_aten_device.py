@@ -226,6 +226,9 @@ def run_spike_bundle(
                         provider=provider,
                         package=device_package,
                     )
+                    if report["numeric_preparation"].get("fft_refusals"):
+                        stage = "numeric_admission"
+                        raise ValueError("; ".join(report["numeric_preparation"]["fft_refusals"]))
                 if numeric_policy == "int8_w8a8":
                     stage = "numeric_preparation"
                     from merlin.system.offload import device_contraction_ranks, device_dtype_triples
@@ -242,9 +245,13 @@ def run_spike_bundle(
                     preparation = prepare(directory, target=target, facts=facts)
                     report["source_preparation"] = preparation
                     bundled[0]["source_preparation"] = preparation
-                if numeric_policy == "spec_int8" and not report["numeric_preparation"]["quantized_contractions"]:
+                if numeric_policy == "spec_int8" and not (
+                    report["numeric_preparation"]["quantized_contractions"]
+                    or report["numeric_preparation"].get("native_contractions", 0)
+                ):
                     plan = report["numeric_preparation"]
                     reason = "; ".join(dict.fromkeys(reason for site in plan["sites"] for reason in site["reasons"]))
+                    reason = "; ".join(filter(None, (reason, *plan.get("fft_refusals", []))))
                     reason = reason or "no contraction in captured source; original host execution retained"
                 else:
                     routing, reason = routing_for_bundle(directory, target, device_package, provider, facts)

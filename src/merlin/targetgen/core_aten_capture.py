@@ -27,7 +27,7 @@ def _split_tensor_documents(value: Any, tensors: list[dict[str, Any]]) -> Any:
     return value
 
 
-def loader_source(case: dict[str, Any]) -> str:
+def loader_source(case: dict[str, Any], *, rng_seed: int | None = None) -> str:
     """Render a self-contained PyTorch module for one portable case document.
 
     Every tensor argument, including tensors nested in lists and keyword ``out`` values, is an
@@ -35,6 +35,7 @@ def loader_source(case: dict[str, Any]) -> str:
     static schema arguments.  The generated loader imports neither Merlin nor model2MLIR.
     """
 
+    seed_statement = "" if rng_seed is None else f"torch.manual_seed({int(rng_seed)})"
     tensors: list[dict[str, Any]] = []
     arguments = _split_tensor_documents(case["arguments"], tensors)
     parameters = ", ".join(f"input_{index}" for index in range(len(tensors)))
@@ -53,6 +54,7 @@ def loader_source(case: dict[str, Any]) -> str:
         separators=(",", ":"),
     )
     return f'''"""Generated from the versioned Core ATen case corpus; do not hand-edit."""
+import itertools
 import json
 import torch
 from torch import nn
@@ -75,7 +77,7 @@ def _decode(value, inputs=()):
     if kind == "device":
         return torch.device(value["value"])
     if kind == "complex":
-        return complex(value["real"], value["imag"])
+        return complex(_decode(value["real"]), _decode(value["imag"]))
     if kind == "float":
         return float(value["value"])
     if kind == "tensor":
@@ -86,7 +88,22 @@ def _decode(value, inputs=()):
         span = offset + (1 + sum((n - 1) * s for n, s in zip(shape, stride)) if all(shape) else 0)
         storage = torch.zeros(span, dtype=dtype)
         tensor = storage.as_strided(shape, stride, offset)
-        tensor.copy_(logical)
+        if torch._debug_has_internal_overlap(tensor) == 0:
+            tensor.copy_(logical)
+        else:
+            # Expanded inputs require scalar writes. Repeated physical addresses
+            # must carry identical recorded bytes, including signed zero and NaN.
+            seen = {{}}
+            for index in itertools.product(*(range(extent) for extent in shape)):
+                address = offset + sum(i * step for i, step in zip(index, stride))
+                scalar = logical[index]
+                if address in seen:
+                    previous = seen[address].contiguous().reshape(-1).view(torch.uint8)
+                    current = scalar.contiguous().reshape(-1).view(torch.uint8)
+                    if not torch.equal(previous, current):
+                        raise ValueError("recorded logical values are inconsistent with overlapping strides")
+                seen[address] = scalar
+                storage[address] = scalar
         return tensor.requires_grad_(value["requires_grad"])
     return {{key: _decode(child, inputs) for key, child in value.items()}}
 
@@ -100,6 +117,7 @@ def _op(name):
 class Model(nn.Module):
     def forward(self, {parameters}):
         inputs = ({inputs})
+        {seed_statement}
         arguments = _decode(_DOCUMENT["arguments"], inputs)
         result = _op(_DOCUMENT["overload"])(*arguments["args"], **arguments["kwargs"])
         {scalar_wrap}
