@@ -11,22 +11,347 @@ from pathlib import Path
 import numpy as np
 
 
-def prepare_spec_int8(
-    directory: Path, report: dict, *, target: str, facts: dict, software_spec: Path, host_capabilities: Path
-):
-    """Retain original source when the complete declared pipeline cannot be admitted."""
-    from merlin.frontends.linalg_mlir import parse_mlir_file
-    from merlin.targetgen.core_aten_spec_int8 import admission_plan, select_spec
+def map_reference_boundary(fresh, reference, output_count):
+    """Project independent user outputs and observed post-call inputs onto exported roles."""
+    outputs = [None] * output_count
+    for indices, values in (
+        (fresh["output_indices"], reference["outputs"]),
+        (fresh["semantic_boundary"]["post_indices"], reference["post_inputs"]),
+    ):
+        for index, value in zip(indices, values, strict=True):
+            if outputs[index] is not None and not np.array_equal(outputs[index], value, equal_nan=True):
+                raise ValueError("aliased user/post reference observations disagree")
+            outputs[index] = value
+    if any(value is None for value in outputs):
+        raise ValueError("independent reference does not cover the complete exported boundary")
+    return outputs
 
-    selection = select_spec(target, facts, software_spec, host_capabilities)
+
+def restore_caller_layouts(module, original, fresh, semantic_path):
+    """Retain source caller storage for inputs and their actual exported post-call observations."""
+    from xdsl.dialects.builtin import StringAttr
+
+    from merlin.llvmlower.result_layout import ATTRIBUTE
+    from merlin.targetgen.core_aten_batch import _tensor_documents
+
+    layout = json.loads(module.attributes[ATTRIBUTE].data)
+    arguments = _tensor_documents(original["case"]["arguments"])
+    if len(arguments) != len(layout["inputs"]):
+        raise ValueError("caller layout count differs from recaptured inputs")
+    boundary = json.loads(semantic_path.read_text())
+    function = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
+    returned = next(op for op in function.body.block.ops if op.name == "func.return")
+    for ordinal, document in enumerate(arguments):
+        caller = {
+            key: copy.deepcopy(document[key]) for key in ("dtype", "shape", "stride", "storage_offset", "requires_grad")
+        }
+        if any(caller[key] != layout["inputs"][ordinal][key] for key in ("dtype", "shape")):
+            raise ValueError("caller tensor type differs from recaptured input")
+        layout["inputs"][ordinal] = caller
+        index = fresh["semantic_boundary"]["post_indices"][ordinal]
+        entry = boundary["outputs"][index]
+        mutation = entry.get("role") == "user_input_mutation"
+        passthrough = returned.operands[index] is function.body.block.args[ordinal]
+        if mutation or passthrough:
+            if entry["shape"] != caller["shape"] or entry["dtype"] != caller["dtype"]:
+                raise ValueError("recaptured mutation changes the caller tensor type")
+            entry.update(caller)
+            layout["results"][index] = {**(layout["results"][index] or {}), **caller, "alias_inputs": [ordinal]}
+    module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
+    semantic_path.write_text(json.dumps(boundary, sort_keys=True) + "\n")
+
+
+def prepare_spec_int8(
+    directory: Path,
+    report: dict,
+    *,
+    target: str,
+    facts: dict,
+    software_spec: Path,
+    host_capabilities: Path,
+    provider=None,
+    package=None,
+):
+    """Emit admitted sites and preserve independently refused source contractions."""
     import hashlib
 
-    original_digest = hashlib.sha256((directory / "model.mlir").read_bytes()).hexdigest()
-    plan = admission_plan(parse_mlir_file(directory / "model.mlir"), selection)
-    plan["source_sha256_before"] = original_digest
+    from merlin.frontends.linalg_mlir import parse_mlir_file
+    from merlin.targetgen.core_aten_spec_int8 import admission_plan, host_readout_chain, select_spec
+
+    selection = select_spec(target, facts, software_spec, host_capabilities)
+    original = (directory / "model.mlir").read_bytes()
+    module = parse_mlir_file(directory / "model.mlir")
+    plan = admission_plan(module, selection)
+    plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
+    selected = [site for site in plan["sites"] if site["status"] == "admitted"]
+    recipes = [
+        r
+        for r in selection["recipes"]
+        if r["activation"]
+        and r["activation"]["dtype"] == "int8"
+        and r["activation"]["mode"] == "static"
+        and r["activation"]["granularity"] == "tensor"
+        and r["activation"]["symmetric"]
+        and (r["activation"]["quant_min"], r["activation"]["quant_max"]) == (-128, 127)
+    ]
+    if selected and (len(recipes) != 1 or provider is None or not hasattr(provider, "admit_numeric_schedule")):
+        for site in selected:
+            site.update(
+                status="refused",
+                reasons=["static activation recipe or qualified provider schedule binding unavailable"],
+            )
+        selected = []
+    reference = None
+    if selected:
+        (directory / "model.before_spec_int8.mlir").write_bytes(original)
+
+        def declaration_keys(site):
+            def key(step):
+                row = next(row for row in site["steps"] if row["step"] == step)
+                return json.dumps(
+                    {
+                        authority: row[authority]["declaration"]
+                        for authority in ("software", "host")
+                        if authority in row
+                    },
+                    sort_keys=True,
+                )
+
+            return dict(quantize=key(1), contraction=key(3), cast=key(5), mul=key(6))
+
+        from merlin.targetgen.capsule_source import NoEligibleCaptureOperations, PytorchRefSource
+        from merlin.targetgen.core_aten_batch import build_core_aten_batch
+        from merlin.targetgen.core_aten_capture import case_capture_name, loader_source
+        from merlin.targetgen.quant_recipe import digest
+
+        records = [r for r in report["cases"] if r["status"] == "bundled"]
+        if len(records) != 1:
+            raise ValueError("static capture needs single-case attribution")
+        source_case = records[0]["case"]
+        capture_root = directory / "capture-int8"
+        capture_dir = capture_root / case_capture_name(source_case)
+        capture_dir.mkdir(parents=True, exist_ok=True)
+        loader = capture_dir / "capsule.pytorch.py"
+        loader.write_text(loader_source(source_case))
+        recipe = dict(
+            recipes[0],
+            accumulator_dtype=selection["readout_facets"][0]["accumulator_dtype"],
+            software_admission=selection["spec"],
+            software_numerical_engine="integer_reference",
+            host_readout_declarations=declaration_keys(selected[0])["mul"],
+        )
+        recipe["recipe_sha256"] = digest(recipe)
+        try:
+            artifact = PytorchRefSource().capture_loader(loader, "int8", recipe=recipe, workdir=capture_dir / "work")
+        except NoEligibleCaptureOperations:
+            # Only this frontend-proved refusal grants original host fallback.
+            for site in selected:
+                site.update(
+                    status="refused",
+                    reasons=["no eligible contraction visible to PT2E; decomposition-only contractions stay on host"],
+                )
+            selected = []
+        if selected:
+            reference_path = Path(artifact.meta["weights_manifest"]).parent / "spec-int8-reference.json"
+            reference = json.loads(reference_path.read_text())
+            (directory / "spec-int8-reference.json").write_bytes(reference_path.read_bytes())
+            (capture_dir / "capsule.linalg.mlir").write_text(artifact.linalg_mlir)
+            (capture_dir / "inputs.json").write_text(json.dumps(artifact.inputs))
+            (capture_dir / "golden.json").write_text(json.dumps(artifact.golden))
+            (capture_dir / "capture.json").write_text(json.dumps({"capture_meta": artifact.meta}))
+            prepared_dir = directory / "capture-bundle"
+            prepared_report = build_core_aten_batch({"cases": [source_case]}, capture_root, prepared_dir)
+            prepared_module = parse_mlir_file(prepared_dir / "model.mlir")
+            captured_plan = admission_plan(prepared_module, selection, captured=True)
+            if any(site["status"] != "admitted" for site in captured_plan["sites"]):
+                # Refuse the complete capture before replacing the host source.
+                plan = captured_plan
+                selected = []
+                plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
+                plan["source_sha256_after"] = plan["source_sha256_before"]
+                document = {"selection": selection, **plan}
+                (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
+                records[0].update(numeric_admission=plan, numeric_selection=selection["identities"])
+                return document
+            selected = captured_plan["sites"]
+            if len(selected) != len(reference["scales"]):
+                raise ValueError("captured contractions and independent PT2E reference census differ")
+            module = prepared_module
+            plan = captured_plan
+            plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
+            plan["capture_recipe"] = recipe
+            plan["capture_meta"] = artifact.meta
+            observations = []
+            from xdsl.dialects.builtin import StringAttr
+
+            from merlin.kernels.shapes import observe_contractions
+
+            contractions = [op for op, _ in observe_contractions(module)]
+            for site, contraction in zip(selected, contractions, strict=True):
+                # Readout preserves two separately rounded frontend f32 multiplies.
+                cast, first_readout, readout = host_readout_chain(contraction)
+                site["host_readout_operation_ordinals"] = [
+                    list(module.walk()).index(o) for o in (first_readout, readout)
+                ]
+                keys = declaration_keys(site)
+                for op, key in ((contraction, "contraction"), (cast, "cast"), (first_readout, "mul"), (readout, "mul")):
+                    op.attributes["prov.declarations"] = StringAttr(keys[key])
+                contraction.attributes["prov.region_id"] = StringAttr(
+                    f"spec_int8_contraction_{site['source_operation_ordinal']}"
+                )
+                contraction.attributes["prov.operand_load"] = StringAttr("transfer_contracts.operand_load")
+                contraction.attributes["prov.accumulator_readout"] = StringAttr(
+                    "transfer_contracts.accumulator_readout"
+                )
+                readout.attributes["prov.role"] = StringAttr("spec_int8_host_readout")
+                observations.append((contraction.results[0], readout.results[0]))
+            operations = list(module.walk())
+            for row in plan["quantization_sites"]:
+                keys = {authority: row[authority]["declaration"] for authority in ("software", "host")}
+                operations[row["source_operation_ordinal"]].attributes["prov.declarations"] = StringAttr(
+                    json.dumps(keys, sort_keys=True)
+                )
+            proof = provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
+            plan["schedule_proof"] = proof
+            plan["quantized_contractions"] = len(selected)
+            plan["calibration"].update(
+                performed=True,
+                recipe=recipe,
+                graph="TorchAO PT2E prepared floating graph",
+                scales_frozen_before_conversion=True,
+            )
+            # Preserve caller-owned inputs; bind observed user and post-call
+            # values through the fresh conversion's actual output-role mapping.
+            fresh = prepared_report["cases"][0]
+            reference["outputs"] = map_reference_boundary(fresh, reference, prepared_report["output_count"])
+            restore_caller_layouts(module, records[0], fresh, prepared_dir / "semantic_io.json")
+            caller_case = records[0]["case"]
+            records[0].update(
+                {
+                    k: v
+                    for k, v in fresh.items()
+                    if k not in ("routing", "capture_directory", "case", "input_indices", "input_abi")
+                }
+            )
+            records[0]["case"] = caller_case
+            if prepared_report["input_count"] != report["input_count"]:
+                raise ValueError("PT2E recapture changed the caller input ABI")
+            for name in ("weights.safetensors.manifest.json", "semantic_io.json"):
+                path = prepared_dir / name
+                if path.exists():
+                    (directory / name).write_bytes(path.read_bytes())
+            report["output_count"] = prepared_report["output_count"]
+        if not selected:
+            plan["status"] = "refused"
+        if selected:
+            records = [r for r in report["cases"] if r["status"] == "bundled"]
+            if len(records) != 1:
+                raise ValueError("static int8 needs single-case attribution")
+            record = records[0]
+            record["fp32_case"] = copy.deepcopy(record["case"])
+            record["reference_engine"] = reference["engine"]
+            # Keep the full original result structure, including complex components.
+            from merlin.targetgen.core_aten_batch import _tensor_documents
+
+            record["case"] = copy.deepcopy(record["case"])
+
+            def values(document, index):
+                value = reference["outputs"][index]
+                if document["dtype"] in {"complex64", "complex128"}:
+
+                    def encode(v):
+                        if len(v) == 2 and all(isinstance(x, (int, float)) for x in v):
+                            return dict(kind="complex", real=v[0], imag=v[1])
+                        return [encode(x) for x in v]
+
+                    value = encode(value)
+                document["values"] = value
+
+            for document, index in zip(
+                _tensor_documents(record["case"]["expected"]), record["output_indices"], strict=True
+            ):
+                values(document, index)
+            if record.get("semantic_boundary"):
+                for document, index in zip(
+                    _tensor_documents(record["case"]["post_arguments"]),
+                    record["semantic_boundary"]["post_indices"],
+                    strict=True,
+                ):
+                    values(document, index)
+            record["case"]["comparison_parameters"] = dict(rtol=0.0, atol=0.0, equal_nan=True)
+            function = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
+            returned = next(op for op in function.body.block.ops if op.name == "func.return")
+            originals = list(returned.operands)
+            # Retain actual i32 and host readout buffers as additional grading outputs.
+            returned.operands = [*originals, *(v for pair in observations for v in pair)]
+            from xdsl.dialects.builtin import FunctionType
+
+            function.properties["function_type"] = FunctionType.from_lists(
+                [a.type for a in function.body.block.args], [v.type for v in returned.operands]
+            )
+            expected_bytes = {
+                str(i): np.asarray(v, dtype=np.float32).tobytes().hex()
+                for i, v in enumerate(reference["outputs"])
+                if str(originals[i].type.element_type) == "f32"
+            }
+            for i, (site, scale) in enumerate(zip(selected, reference["scales"], strict=True)):
+                acc_index = len(originals) + 2 * i
+                expected_bytes[str(acc_index)] = np.asarray(scale["accumulator"], np.int32).tobytes().hex()
+                expected_bytes[str(acc_index + 1)] = np.asarray(scale["readout"], np.float32).tobytes().hex()
+                binding = next(
+                    b
+                    for b in proof["bindings"]
+                    if b["region"] == f"spec_int8_contraction_{site['source_operation_ordinal']}"
+                )
+                schedule = next(k for k in proof["kernels"] if k["symbol"] == binding["symbol"])
+                actual_bound = (
+                    schedule["padded_primitive_k"]
+                    * scale["operands"][0]["quantized_max_abs"]
+                    * scale["operands"][1]["quantized_max_abs"]
+                )
+                site["accumulator_headroom"] = dict(
+                    mesh_uniform_bound=schedule["max_partial_sum_bound"],
+                    mesh_actual_operand_bound=actual_bound,
+                    mesh_positive_limit=schedule["mac_positive_limit"],
+                    uniform_headroom=schedule["headroom"],
+                    actual_operand_headroom=schedule["mac_positive_limit"] - actual_bound,
+                    full_i32_max_abs=scale["accumulator_max_abs"],
+                    full_i32_headroom=(1 << 31) - 1 - scale["accumulator_max_abs"],
+                    k_split=schedule["k_split"],
+                    padded_primitive_k=schedule["padded_primitive_k"],
+                )
+                site.update(
+                    accumulator_output_index=acc_index,
+                    readout_output_index=acc_index + 1,
+                    actual_dispatch="provider catalog with independently checked WS schedule",
+                    scales={k: v for k, v in scale.items() if k not in {"accumulator", "readout"}},
+                )
+            plan["integer_reference"] = dict(
+                status="prepared",
+                engine=reference["engine"],
+                expected_output_bytes=expected_bytes,
+                final_f32_comparison="exact bit patterns; signed zero distinct",
+                accumulator_comparison="exact i32",
+            )
+            plan["scales"] = [
+                {k: v for k, v in scale.items() if k not in {"accumulator", "readout"}} for scale in reference["scales"]
+            ]
+            record["scales"] = plan["scales"]
+            products = {scale["product"] for scale in plan["scales"]}
+            if len(products) == 1:
+                record["output_scale"] = next(iter(products))
+            report["output_count"] += 2 * len(observations)
+            from xdsl.dialects.builtin import StringAttr
+
+            from merlin.llvmlower.result_layout import ATTRIBUTE
+
+            if ATTRIBUTE in module.attributes:
+                layout = json.loads(module.attributes[ATTRIBUTE].data)
+                layout["results"].extend([None] * (2 * len(observations)))
+                module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
+            module.verify()
+            (directory / "model.mlir").write_text(str(module) + "\n")
     plan["source_sha256_after"] = hashlib.sha256((directory / "model.mlir").read_bytes()).hexdigest()
-    if plan["source_sha256_after"] != original_digest:
-        raise ValueError("refused numeric policy mutated original source")
     document = {"selection": selection, **plan}
     (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
     for case in report["cases"]:
@@ -349,6 +674,20 @@ def fp32_error(record, outputs) -> list[dict]:
                 output_lsb_error="not_applicable"
                 if not record.get("output_scale")
                 else float(np.max(difference, initial=0) / record["output_scale"]),
+                output_lsb_unit="contraction readout scale product; list gives each stage when no single scale exists",
+                contraction_output_lsb_errors=[
+                    dict(scale=scale["product"], max_error=float(np.max(difference, initial=0) / scale["product"]))
+                    for scale in record.get("scales", [])
+                    if "product" in scale
+                ],
+                output_f32_ulp_error=float(
+                    np.max(
+                        np.divide(difference, np.abs(np.spacing(golden.astype(np.float32))).astype(np.float64)),
+                        initial=0,
+                    )
+                )
+                if not complex_type
+                else "complex_components_reported_separately",
                 relative_error_at_zero=int(np.count_nonzero((golden == 0) & (difference != 0))),
             )
         )

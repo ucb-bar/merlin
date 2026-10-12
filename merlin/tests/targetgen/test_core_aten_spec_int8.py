@@ -1,4 +1,4 @@
-"""The current reviewed spec must fail closed without widening its declarations."""
+"""Exact per-site admission and static i32/f32 chain qualification."""
 
 import copy
 
@@ -27,7 +27,16 @@ def selection():
     spec = load_software_spec(base / "software-spec.yaml")
     resolved, record = resolve_spec(spec, {})
     return dict(
-        spec=resolved, host=validate_host_capabilities(load_yaml(base / "host-capabilities.yaml")), resolution=record
+        spec=resolved,
+        host=validate_host_capabilities(load_yaml(base / "host-capabilities.yaml")),
+        resolution=record,
+        identities={
+            name: {"path": str(base / filename)}
+            for name, filename in (
+                ("software_spec", "software-spec.yaml"),
+                ("host_capabilities", "host-capabilities.yaml"),
+            )
+        },
     )
 
 
@@ -55,16 +64,13 @@ def test_exact_quantize_parameters_and_typed_zero_point(selection):
         assert admit_operation(selection[authority], QUANTIZE, wrong, "host")["status"] != "admitted"
 
 
-def test_product_type_and_transfer_are_independent_blockers(selection):
+def test_raw_i32_chain_does_not_require_narrowing_product_semantics(selection):
     before = copy.deepcopy(selection)
-    reasons = pipeline_refusals(selection)
-    assert any("acc_scale_product_dtype" in reason for reason in reasons)
-    assert any("transfer" in reason for reason in reasons)
+    assert pipeline_refusals(selection) == []
     assert selection == before
-    # Fixture-only hypothetical declaration, never an edit to the reviewed spec.
     proposed = copy.deepcopy(selection)
-    proposed["spec"]["numerical_semantics"]["readout"]["acc_scale_product_dtype"] = "f32"
-    assert len(pipeline_refusals(proposed)) == 1
+    proposed["host"]["status"] = "unreviewed"
+    assert pipeline_refusals(proposed)
 
 
 def test_rank3_refusal_retains_float_source_and_numerical_bound(selection):
@@ -92,14 +98,17 @@ def test_rank3_refusal_retains_float_source_and_numerical_bound(selection):
     assert str(module) == before
     assert plan["quantized_contractions"] == 0
     assert plan["calibration"]["performed"] is False
-    assert plan["calibration"]["source"] == "calibration-on-input"
+    assert plan["calibration"]["source"] == "calibration-on-evaluation-input"
     (site,) = plan["sites"]
-    assert site["contraction_admission"]["status"] == "admitted"
-    assert site["proposed_signature"]["ordered_operand_dtypes"] == ["i8", "i8", "i32"]
+    contraction = next(row for row in site["steps"] if row["step"] == 3)
+    assert contraction["software"]["status"] == "admitted"
+    assert contraction["signature"]["ordered_operand_dtypes"] == ["i8", "i8", "i32"]
     assert site["source_dtypes"] == ["f32", "f32", "f32"]
     assert site["status"] == "refused"
     assert site["partial_sum_obligation"]["max_true_k"] == 31
-    assert site["actual_dispatch"].startswith("none")
+    assert len(site["reasons"]) == 1
+    assert "rank 3 not in [2]" in site["reasons"][0]
+    assert "host-capabilities.yaml:62" in site["reasons"][0]
 
 
 def test_dynamic_verdict_is_explicitly_diagnostic():
@@ -140,6 +149,50 @@ def test_spec_int8_host_pass_is_counted_only_as_original_host():
     assert result["spec_int8_host_fallback_passed_count"] == 1
 
 
+@pytest.mark.parametrize("evidence_valid", [False, True])
+def test_capture_spec_grade_keeps_dynamic_gate_and_host_counts_separate(monkeypatch, evidence_valid):
+    from merlin.targetgen.core_aten_batch_grade import grade_core_aten_batch
+
+    monkeypatch.setattr("merlin.targetgen.core_aten_device.verify_execution_evidence", lambda _: evidence_valid)
+    case = dict(expected=dict(kind="tensor", dtype="float32", shape=[1], values=[2.0]), comparison="torch_close")
+    raw = np.array([2.0], np.float32).tobytes()
+    record = dict(
+        overload="aten.mm.default",
+        status="bundled",
+        case=case,
+        fp32_case=copy.deepcopy(case),
+        numeric_policy="spec_int8",
+        output_indices=[0],
+        output_abi=[dict(dtype="f32", shape=[1])],
+        numeric_admission=dict(
+            status="admitted",
+            quantized_contractions=1,
+            integer_reference=dict(status="prepared", engine="independent", expected_output_bytes={"0": raw.hex()}),
+        ),
+        routing=dict(
+            lane="device",
+            routed=True,
+            target="gemmini",
+            routed_operations=[{}],
+            execution_evidence=dict(
+                case_id="aten.mm.default",
+                status="measured",
+                attribution="single_case_shard",
+                executed_instructions=1,
+                target="gemmini",
+            ),
+        ),
+    )
+    result = grade_core_aten_batch(dict(provenance={}, cases=[record]), [raw])
+    row = result["cases"][record["overload"]]
+    assert row["integer_reference"]["status"] == "pass"
+    assert row["fp32_error"][0]["max_abs"] == 0
+    assert "w8a8_policy" not in row
+    assert row["status"] == ("pass" if evidence_valid else "execution_failed")
+    assert result["spec_int8_passed_count"] == int(evidence_valid)
+    assert result["spec_int8_host_fallback_passed_count"] == 0
+
+
 def test_fp32_metrics_distinguish_zero_golden_and_zero_error():
     from merlin.targetgen.core_aten_numeric import fp32_error
 
@@ -154,3 +207,209 @@ def test_fp32_metrics_distinguish_zero_golden_and_zero_error():
     assert observed["rmse"] == pytest.approx(2**-0.5)
     assert observed["normalized_l2"] == 1.0
     assert observed["sqnr_db"] == 0.0
+
+
+def rank2_module():
+    return Parser(
+        make_context(),
+        """builtin.module {
+      func.func @forward(%a: tensor<3x40xf32>, %b: tensor<40x4xf32>) -> tensor<3x4xf32> {
+        %c = arith.constant 0.0 : f32
+        %e = tensor.empty() : tensor<3x4xf32>
+        %z = linalg.fill ins(%c : f32) outs(%e : tensor<3x4xf32>) -> tensor<3x4xf32>
+        %r = linalg.matmul ins(%a, %b : tensor<3x40xf32>, tensor<40x4xf32>)
+          outs(%z : tensor<3x4xf32>) -> tensor<3x4xf32>
+        func.return %r : tensor<3x4xf32>
+      }
+    }""",
+    ).parse_module()
+
+
+def test_rank2_chain_and_each_independent_host_rank_restriction(selection):
+    module = rank2_module()
+    plan = admission_plan(module, selection)
+    (site,) = plan["sites"]
+    assert site["status"] == "admitted", site["reasons"]
+    assert {row["step"] for row in site["steps"]} == {1, 2, 3, 4, 5, 6}
+    for identity, step in (
+        ("host_quantize_per_tensor_int8", 1),
+        ("host_i32_to_f32_cast", 5),
+        ("host_f32_elementwise_exact", 6),
+    ):
+        restricted = copy.deepcopy(selection)
+        row = next(row for row in restricted["host"]["operations"] if row["id"] == identity)
+        row["signature"]["ranks"] = [3]
+        (refused,) = admission_plan(module, restricted)["sites"]
+        assert refused["status"] == "refused"
+        assert all(f"step {step}" in r for r in refused["reasons"])
+
+
+def test_integer_reference_compares_signed_zero_bits():
+    from merlin.targetgen.core_aten_batch_grade import grade_core_aten_batch
+
+    record = dict(
+        case_id="test",
+        overload="test",
+        status="bundled",
+        numeric_policy="spec_int8",
+        output_indices=[],
+        output_abi=[],
+        case=dict(expected=[]),
+        numeric_admission=dict(
+            integer_reference=dict(
+                status="prepared",
+                engine="independent",
+                expected_output_bytes={"0": np.array([-0.0], np.float32).tobytes().hex()},
+            )
+        ),
+    )
+    result = grade_core_aten_batch(dict(provenance={}, cases=[record]), [np.array([0.0], np.float32).tobytes()])
+    assert result["cases"]["test"]["integer_reference"]["status"] == "mismatch"
+    assert result["cases"]["test"]["numeric_status"] == "mismatch"
+
+
+def test_static_capture_freezes_original_float_intermediate_scales(tmp_path, selection):
+    import os
+    import subprocess
+
+    python = os.environ.get("MERLIN_M2M_PYTHON")
+    if not python:
+        pytest.skip("TorchAO capture interpreter is not configured")
+    script = r"""
+import sys
+import torch
+import m2m
+from merlin.targetgen import _recipe_quantizer as quant
+from merlin.targetgen.core_aten_w8a8_reference import run_pt2e_reference
+from m2m.capture.pt2e_integerize import integerize_pt2e
+recipe = {
+    "schema": "quant_recipe_v1", "status": "derived", "families": ["contraction"],
+    "weight": {"dtype": "int8", "granularity": "tensor", "symmetric": True,
+               "quant_min": -127, "quant_max": 127},
+    "activation": {"dtype": "int8", "granularity": "tensor", "symmetric": True,
+                   "quant_min": -128, "quant_max": 127, "mode": "static"},
+}
+class Model(torch.nn.Module):
+    def forward(self, a, b, c):
+        return (a @ b) @ c
+inputs = (
+    torch.tensor([[1.25, -.91, .3], [.67, .15, -.79]]),
+    torch.tensor([[.93, -1.1], [-.76, .23], [.41, .87]]),
+    torch.tensor([[.7, -.1], [-.5, 1.1]]),
+)
+converted = quant.apply_recipe(Model().eval(), recipe, example_inputs=inputs)
+reference = run_pt2e_reference(converted, inputs)
+scale, observer = quant.observe_static_tensor(inputs[0] @ inputs[1], recipe["activation"])
+assert reference.sites[1]["lhs"] == scale.item()
+assert observer == "histogram"
+integer, receipt = integerize_pt2e(converted, inputs)
+assert torch.equal(integer(*inputs).view(torch.int32), reference.output.view(torch.int32))
+text = m2m.convert(integer, inputs, backend="fx_importer").mlir_text
+open(sys.argv[1], "w").write(text)
+"""
+    path = tmp_path / "captured.mlir"
+    result = subprocess.run([python, "-c", script, str(path)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr[-5000:]
+    module = Parser(make_context(), path.read_text()).parse_module()
+    plan = admission_plan(module, selection, captured=True)
+    assert len(plan["sites"]) == 2
+    assert len(plan["quantization_sites"]) == 4
+    assert all(
+        row[authority]["status"] == "admitted"
+        for row in plan["quantization_sites"]
+        for authority in ("software", "host")
+    )
+    assert all(site["status"] == "admitted" for site in plan["sites"]), plan
+    from merlin.kernels.shapes import observe_contractions
+    from merlin.targetgen.core_aten_spec_int8 import host_readout_chain
+
+    for contraction, _ in observe_contractions(module):
+        cast, first, second = host_readout_chain(contraction)
+        assert first.operands[0] is cast.results[0]
+        assert second.operands[0] is first.results[0]
+        casts = [use.operation for use in contraction.results[0].uses]
+        assert len(casts) == 1
+        assert [op.name for op in casts[0].body.block.ops] == ["arith.sitofp", "linalg.yield"]
+        readout = next(iter(casts[0].results[0].uses)).operation
+        assert [op.name for op in readout.body.block.ops] == ["arith.mulf", "linalg.yield"]
+        second = next(iter(readout.results[0].uses)).operation
+        assert [op.name for op in second.body.block.ops] == ["arith.mulf", "linalg.yield"]
+
+    malformed = Parser(make_context(), path.read_text().replace("arith.mulf", "arith.addf")).parse_module()
+    for contraction, _ in observe_contractions(malformed):
+        with pytest.raises(ValueError, match="unique closed direct cast"):
+            host_readout_chain(contraction)
+
+
+@pytest.mark.parametrize("authority,key", [("spec", "host_f32_elementwise"), ("host", "host_f32_elementwise_exact")])
+def test_readout_requires_authored_multiply_declaration(selection, authority, key):
+    from merlin.targetgen.core_aten_spec_int8 import declaration_location
+
+    changed = copy.deepcopy(selection)
+    row = next(r for r in changed[authority]["operations"] if r["id"] == key)
+    row["ops"].remove("aten.mul.Tensor")
+    location = declaration_location(selection, "software" if authority == "spec" else "host", key)
+    refusals = pipeline_refusals(changed)
+    assert any(f"{location['path']}:{location['line']}" in reason and key in reason for reason in refusals)
+    assert admission_plan(rank2_module(), changed)["sites"][0]["status"] == "refused"
+
+
+def test_readout_requires_declared_binary32_rounding(selection):
+    from merlin.targetgen.core_aten_spec_int8 import declaration_location
+
+    changed = copy.deepcopy(selection)
+    row = next(r for r in changed["host"]["operations"] if r["id"] == "host_f32_elementwise_exact")
+    row["numerical_contract"]["semantics"].pop("rounding")
+    location = declaration_location(selection, "host", row["id"], ("numerical_contract", "semantics", "rounding"))
+    assert any(f"{location['path']}:{location['line']}" in reason for reason in pipeline_refusals(changed))
+
+
+def test_reference_preserves_two_multiply_rounding_and_refuses_overflow():
+    import os
+    import subprocess
+
+    script = r"""
+import torch
+import torchao.quantization.pt2e
+from merlin.targetgen.core_aten_w8a8_reference import run_pt2e_reference
+
+def model(sa, sb):
+    graph = torch.fx.Graph()
+    a, b = graph.placeholder("a"), graph.placeholder("b")
+    dequant = torch.ops.quantized_decomposed.dequantize_per_tensor.default
+    x = graph.call_function(dequant, (a, sa, 0, -128, 127, torch.int8))
+    y = graph.call_function(dequant, (b, sb, 0, -128, 127, torch.int8))
+    result = graph.call_function(torch.ops.aten.mm.default, (x, y))
+    graph.output(result)
+    return torch.fx.GraphModule({}, graph)
+inputs = (torch.tensor([[3]], dtype=torch.int8), torch.tensor([[5]], dtype=torch.int8))
+sa, sb = 1.6571282148361206, 0.824306309223175
+reference = run_pt2e_reference(model(sa, sb), inputs)
+expected = (torch.tensor(15, dtype=torch.float32) * sa) * sb
+folded = torch.tensor(15, dtype=torch.float32) * torch.tensor(sa * sb, dtype=torch.float32)
+assert expected.item() != folded.item()
+assert reference.output.item() == expected.item()
+try:
+    run_pt2e_reference(model(1e38, 1e-38), inputs)
+except ValueError as exc:
+    assert "finite-input host f32 multiply 1 overflowed to inf" in str(exc)
+else:
+    raise AssertionError("overflow must refuse")
+"""
+    result = subprocess.run(
+        [os.environ["MERLIN_M2M_PYTHON"], "-c", script], capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("k,admitted", [(1024, True), (1025, False)])
+def test_cast_selection_enforces_declared_exact_range(selection, k, admitted):
+    module = rank2_module()
+    source = str(module).replace("40", str(k))
+    module = Parser(make_context(), source).parse_module()
+    (site,) = admission_plan(module, selection)["sites"]
+    assert (site["status"] == "admitted") is admitted
+    assert site["cast_exact_range_obligation"]["max_abs_bound"] == k * 128 * 128
+    assert site["cast_exact_range_obligation"]["exact_limit"] == 2**24
+    if not admitted:
+        assert any("host-capabilities.yaml:65" in reason and "exact_range" in reason for reason in site["reasons"])

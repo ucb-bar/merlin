@@ -1071,8 +1071,7 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
     )
     agreement = None
     if recipe is not None:
-        # THE TARGET'S OWN QUANTIZATION. The recipe was derived from what the hardware's readout
-        # holds; the quantizer that realises it is generic and lives beside this worker.
+        # Realize the target-derived recipe in the capture interpreter.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import _recipe_quantizer as RQ
         from m2m.capture.torchao_pipeline import QuantizationConfig
@@ -1091,24 +1090,32 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
             import copy
 
             reference = copy.deepcopy(mdl)  # quantize_ mutates in place
-        mdl = RQ.apply_recipe(
-            mdl,
-            recipe,
-            example_inputs=tuple(inputs),
-            calibration_inputs=calibration,
-            original_frontend_snapshot=original_snapshot if trace_supported else None,
-            source_layer_inventory=source_layer_inventory,
-        )
+        import copy
+
+        try:
+            mdl = RQ.apply_recipe(
+                mdl,
+                recipe,
+                example_inputs=copy.deepcopy(tuple(inputs)),
+                calibration_inputs=copy.deepcopy(calibration),
+                original_frontend_snapshot=original_snapshot if trace_supported else None,
+                source_layer_inventory=source_layer_inventory,
+            )
+        except RQ.NoEligibleRecipeOperations as exc:
+            (out / "refusal.json").write_text(
+                json.dumps(
+                    {"schema": "merlin.capture.refusal.v1", "code": "no_eligible_recipe_operations", "reason": str(exc)}
+                )
+                + "\n"
+            )
+            return 4
         quant_stats = getattr(mdl, "_recipe_quantization_stats", None)
         if fp32_staging is not None:
             fp32_staging["source_layer_plan_sha256"] = (
                 quant_stats.get("plan_sha256") if isinstance(quant_stats, dict) else None
             )
-        # The receipt: the recipe-quantized model against the floating-point one, on the
-        # calibration stream and the capture input. Recorded, not judged here.
+        # Diagnostic agreement on owned samples, independently of correctness.
         agreement = RQ.agreement(reference, mdl, [tuple(inputs), *(calibration or [])])
-        # The capture library is told which lowering family this graph is, and that the
-        # quantization is already applied; the numbers are the recipe's.
         formats = {str(recipe[part]["dtype"]) for part in ("activation", "weight")}
         if formats == {"int8"}:
             provenance_scheme = "int8_static_act_int8_weight" if static else "int8_dyn_act_int8_weight"
@@ -1142,29 +1149,26 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
         quant_stats = getattr(mdl, "_m2m_quantization_stats", None)
     integerization_receipt = None
     if q is not None and q.scheme == "int8_static_act_int8_weight" and not a.already_quantized:
-        # Account for every selected PT2E contraction: genuine integer work or
-        # an explicitly preserved non-FP32 floating Q/DQ operation. Preserving
-        # precision is not accelerator/host admission. The independent reference
-        # compares the complete output and counts only genuine integer work.
-        from m2m.capture.pt2e_integerize import integerize_pt2e
+        # Independently account for integer and preserved-float contractions.
+        from merlin.capture.integerization import integerize_static_pt2e
 
         selected_engine = recipe.get("software_numerical_engine") if recipe is not None else None
         if selected_engine not in (None, "integer_reference"):
             raise ValueError(f"static int8 capture cannot realize numerical engine {selected_engine!r}")
         with torch.no_grad():
-            portable_output = mdl(*inputs)
+            import copy
+
+            portable_output = mdl(*copy.deepcopy(inputs))
         independent = None
         independent_error = None
         independent_source = None
         if selected_engine == "integer_reference":
             try:
-                from m2m.capture import pt2e_integer_reference as integer_reference
+                from merlin.targetgen.core_aten_w8a8_reference import selected_pt2e_reference
 
-                source = Path(integer_reference.__file__).resolve()
-                if not source.is_file():
-                    raise RuntimeError("selected integer reference source is unavailable")
-                independent_source = {"path": str(source), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
-                independent = integer_reference.run_pt2e_integer_reference(mdl, tuple(inputs))
+                independent, independent_source = selected_pt2e_reference(
+                    mdl, tuple(inputs), declared_readout=recipe.get("host_readout_declarations") is not None
+                )
                 if not all(
                     hasattr(independent, field)
                     for field in ("contraction_count", "conv2d_count", "linear_count", "matmul_count")
@@ -1173,7 +1177,13 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
             except Exception as exc:  # noqa: BLE001 -- record a failed selected reference, never substitute portable
                 independent_error = f"{type(exc).__name__}: {exc}"[:2000]
                 independent = None
-        mdl, integerization_receipt = integerize_pt2e(mdl, tuple(inputs))
+        mdl, integerization_receipt = integerize_static_pt2e(mdl, tuple(inputs))
+        if recipe is not None and recipe.get("host_readout_declarations") is not None:
+            if independent is not None:
+                leaves, _ = _output_abi(independent.output)
+                from merlin.targetgen.core_aten_w8a8_reference import write_pt2e_reference
+
+                write_pt2e_reference(out / "spec-int8-reference.json", independent, leaves, independent_source)
         from merlin.capture.integerization import contraction_partition
 
         try:
@@ -1182,7 +1192,7 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
             integer_partition = None
             integerization_receipt["partition_error"] = str(exc)
         with torch.no_grad():
-            integer_output = mdl(*inputs)
+            integer_output = mdl(*copy.deepcopy(inputs))
         portable_agreement = _integerized_agreement(
             portable_output, integer_output, atol=a.agreement_atol, rtol=a.agreement_rtol
         )
@@ -1260,9 +1270,7 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
         act_census = AC.install(mdl)
     nl_census = None
     if a.integer_nonlinear:
-        # THE NONLINEAR LAYERS BETWEEN THE CONTRACTIONS, in integer arithmetic. Defined only on top of the
-        # int8 contractions (the softmax's int8 numerators are the next contraction's own operand), so it
-        # is refused without them rather than mixed into a floating-point program.
+        # Install the selected integer nonlinear layers over integer contractions.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import _integer_nonlinear as NL
 
