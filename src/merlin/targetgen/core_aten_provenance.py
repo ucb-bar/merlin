@@ -40,9 +40,14 @@ def batch_provenance(
         repo_root() / "src/merlin" / path
         for path in (
             "targetgen/core_aten_batch.py",
+            "targetgen/core_aten_capture.py",
+            "targetgen/core_aten_input_storage.py",
+            "targetgen/capture_refusals.py",
             "targetgen/core_aten_numeric.py",
             "targetgen/operation_numerics.py",
             "targetgen/core_aten_spec_int8.py",
+            "targetgen/software_spec.py",
+            "targetgen/core_aten_readout.py",
             "targetgen/_recipe_quantizer.py",
             "targetgen/quant_recipe.py",
             "targetgen/core_aten_w8a8_reference.py",
