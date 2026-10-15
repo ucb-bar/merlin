@@ -36,6 +36,9 @@ SPEC_QUALIFICATION_CHECKS = (
     "device_binding",
 )
 SPEC_EXECUTION_IDENTITY = ("case_sha256", "source_sha256", "elf_sha256", "trace_sha256")
+# Python caches imported provider/dependency modules by namespace. Refuse changed
+# owners in this process rather than executing old code against new source bytes.
+_FULL_CALL_SOURCE_IDENTITIES: dict[Path, str] = {}
 
 
 def unqualified_spec_device(reason: str, *, policy: str = "unknown") -> dict:
@@ -362,6 +365,7 @@ def full_call_adapter(
     engine: str = "spike",
     execution_provider: Path | None = None,
     rtl_facts: Path | None = None,
+    candidate_transport=None,
 ):
     """Build an oracle callable exposing ``run_full_call`` for one plain Spike target.
 
@@ -369,6 +373,11 @@ def full_call_adapter(
     ``runner_options`` may select ``spike_binary``, ``extension``, ``extlib`` and ``path_prepend``.
     """
     options = dict(runner_options or {})
+    if candidate_transport is not None:
+        from merlin_experiments.phase1.candidate_products import CandidateProductTransport
+
+        if type(candidate_transport) is not CandidateProductTransport:
+            raise TypeError("full-call compilation requires the selected candidate product transport")
 
     def run_full_call(
         *,
@@ -406,18 +415,51 @@ def full_call_adapter(
                     ):
                         prepare(bundle, target=target, facts=facts)
                     lane = (capsule or {}).get("lane_expectation")
+                    compile_products = None
+                    if candidate_transport is not None:
+                        from merlin_experiments.phase1.candidate_products import ProductSpec
+
+                        tools = candidate_transport.tool_substitutions()
+
+                        def compile_products(prepared, destination, *, inventory_only):
+                            names = provider.candidate_catalog_products(inventory_only=inventory_only)
+                            return candidate_transport.compile(
+                                Path(package_dir),
+                                Path(prepared),
+                                argv=provider.candidate_catalog_command(
+                                    python=tools["python"], inventory_only=inventory_only
+                                ),
+                                products=tuple(ProductSpec(name, 32 * 1024 * 1024) for name in names),
+                                destination=Path(destination),
+                                timeout_s=timeout,
+                                substitutions=tools,
+                                private_paths=(bundle,),
+                            )
+
                     if lane == "any":
-                        validate = getattr(provider, "validate_package", None)
+                        validate = getattr(
+                            provider,
+                            "validate_package_candidate_products"
+                            if compile_products is not None
+                            else "validate_package",
+                            None,
+                        )
                         if not callable(validate) or package_dir is None:
                             raise ValueError(
                                 "optional-device fallback requires independent provider package validation"
                             )
-                        if validate(bundle, target=target, package=Path(package_dir), facts=facts) is not None:
+                        validation = dict(target=target, package=Path(package_dir), facts=facts)
+                        if compile_products is not None:
+                            validation["compile_products"] = compile_products
+                        if validate(bundle, **validation) is not None:
                             raise ValueError("provider package validation must return None or raise")
                     if (capsule or {}).get("scored", True) or lane == "any":
                         if package_dir is None:
                             raise ValueError("source-bound execution requires the submitted package")
-                        routing, reason = routing_for_bundle(bundle, target, Path(package_dir), provider, facts)
+                        routing_options = {} if compile_products is None else {"compile_products": compile_products}
+                        routing, reason = routing_for_bundle(
+                            bundle, target, Path(package_dir), provider, facts, **routing_options
+                        )
                         # Only an ordinary structural/provider decline may fall
                         # back. Exceptions from source/catalog/binding checks
                         # remain execution errors; never catch and mask them.
@@ -524,6 +566,19 @@ def full_call_adapter(
 
     run.qualify_full_call = qualify_full_call
     run.compiles_source_bundle = execution_provider is not None
+    if candidate_transport is not None:
+        run._merlin_candidate_transport = candidate_transport
+    if execution_provider is not None:
+        run._merlin_with_candidate_transport = lambda transport: full_call_adapter(
+            target,
+            isa=isa,
+            backend=backend,
+            runner_options=options,
+            engine=engine,
+            execution_provider=execution_provider,
+            rtl_facts=rtl_facts,
+            candidate_transport=transport,
+        )
     run._merlin_simulator_engine = engine
     return run
 
@@ -544,28 +599,107 @@ def sim_adapters(target: str) -> dict:
 
 
 def declared(target: str):
-    """The L2 full-call oracle a target's contract selects through ``runner.full_call_provider``.
+    """Load an explicitly selected support-owned complete-call oracle.
 
-    The provider path is a declared contract fact (repo-relative or absolute) and the provider
-    module owns its ``full_call_oracle(target)``; None when the contract selects no provider.
+    Capability overlays cannot select executable code. Missing declarations keep
+    the generic adapter; malformed declared factories refuse rather than fallback.
     """
-    from merlin.common.paths import repo_root
-    from merlin.targetgen.plugins import load_module
-    from merlin.targetgen.target_experiment import load_capability_manifest
-    from merlin.targetgen.target_registry import TargetContractMissing
+    import inspect
+
+    from merlin.common.source_membership import file_members
+    from merlin.targetgen.plugins import load_module, resolve_support
+    from merlin.targetgen.providers import support_source_dependencies
+    from merlin.targetgen.target_registry import TargetContractMissing, resolve
 
     try:
-        contract = load_capability_manifest(target).contract
+        info = resolve(target)
+        contract = info._load_provider_contract()
     except TargetContractMissing:
-        return None  # No capability contract, so nothing selects a full-call provider.
-    provider_path = (contract.get("runner") or {}).get("full_call_provider")
-    if not provider_path:
         return None
-    provider_path = Path(provider_path)
-    if not provider_path.is_absolute():
-        provider_path = repo_root() / provider_path
-    provider = load_module(provider_path.parent, provider_path.name, package_name="full_call_execution")
-    return provider.full_call_oracle(target)
+    if not isinstance(contract, dict):
+        raise ValueError("full-call support contract is malformed")
+    runner = contract.get("runner")
+    if runner is None:
+        return None
+    if not isinstance(runner, dict):
+        raise ValueError("full-call runner declaration is malformed")
+    if "full_call_provider" not in runner:
+        return None
+    selected = resolve_support(target)
+    if (
+        selected.base.resolve() != info.base.resolve()
+        or selected.contract_path.resolve() != info.contract_path.resolve()
+    ):
+        raise ValueError("full-call support selection changed during resolution")
+    reference = runner["full_call_provider"]
+    if type(reference) is not str or not reference or "\\" in reference:
+        raise ValueError("full-call provider must name an ordinary owned Python file")
+    root = selected.base.resolve()
+    relative = Path(reference)
+    provider_path = relative if relative.is_absolute() else root / relative
+    if (
+        ".." in relative.parts
+        or provider_path.suffix != ".py"
+        or not provider_path.is_file()
+        or not provider_path.is_relative_to(root)
+        or any(path.is_symlink() for path in (provider_path, *provider_path.parents))
+        or provider_path.resolve(strict=True) != provider_path
+    ):
+        raise ValueError("full-call provider must name an ordinary contained Python file")
+    owners = (root, *support_source_dependencies(root).values())
+
+    def source_identities():
+        try:
+            return {
+                owner: hashlib.sha256(
+                    json.dumps(
+                        [
+                            (name, hashlib.sha256(path.read_bytes()).hexdigest())
+                            for name, path in file_members(owner).items()
+                        ]
+                    ).encode()
+                ).hexdigest()
+                for owner in owners
+            }
+        except (OSError, ValueError):
+            raise ValueError("full-call provider source inventory is unavailable") from None
+
+    identities = source_identities()
+    if any(_FULL_CALL_SOURCE_IDENTITIES.get(owner, digest) != digest for owner, digest in identities.items()):
+        raise ValueError("full-call provider source changed after process-local loading")
+    # Pin before importing: even a failed factory can leave imported helpers cached.
+    _FULL_CALL_SOURCE_IDENTITIES.update(identities)
+
+    def owned_function(value):
+        if not inspect.isfunction(value):
+            return False
+        filename = inspect.getsourcefile(value)
+        if filename is None:
+            return False
+        source = Path(filename)
+        return (
+            source.is_file()
+            and source.resolve() == source
+            and not any(path.is_symlink() for path in (source, *source.parents))
+            and (source == Path(__file__).resolve() or any(source.is_relative_to(owner) for owner in owners))
+        )
+
+    namespace = "full_call_execution_" + hashlib.sha256((str(root) + ":" + str(provider_path)).encode()).hexdigest()
+    try:
+        provider = load_module(root, provider_path.relative_to(root).as_posix(), package_name=namespace)
+        factory = getattr(provider, "full_call_oracle", None)
+        if not owned_function(factory) or Path(inspect.getsourcefile(factory)).resolve() != provider_path:
+            raise ValueError("invalid factory owner")
+        adapter = factory(target)
+    except Exception:  # noqa: BLE001 -- declared failures never become fallback or private diagnostic payloads
+        raise ValueError("declared full-call oracle could not be constructed") from None
+    if not owned_function(adapter) or not all(
+        owned_function(getattr(adapter, name, None)) for name in ("run_full_call", "qualify_full_call")
+    ):
+        raise ValueError("declared full-call oracle lacks owned execution and qualification callbacks")
+    if source_identities() != identities:
+        raise ValueError("full-call provider source changed during factory construction")
+    return adapter
 
 
 def sim_available(target: str) -> tuple[bool, str]:
