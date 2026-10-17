@@ -45,6 +45,7 @@ _SIGNATURE_FIELDS = frozenset(
         "ordered_result_dtypes",
         "compute_dtypes",
         "quantization_parameters",
+        "kinds",
     }
 )
 
@@ -284,6 +285,17 @@ def validate_software_spec(document: dict, target: str | None = None, *, source:
                 or any(not isinstance(value, str) or not value for value in signature[field])
             ):
                 raise ValueError(f"{source}: operation {row['id']!r} {field} must be a string list")
+        if "kinds" in signature:
+            from merlin.targetgen.compute_units import REDUCTION_KINDS
+
+            if (
+                not isinstance(signature["kinds"], list)
+                or not signature["kinds"]
+                or any(kind not in REDUCTION_KINDS for kind in signature["kinds"])
+            ):
+                raise ValueError(
+                    f"{source}: operation {row['id']!r} kinds must be reduction kinds from {sorted(REDUCTION_KINDS)}"
+                )
         if "ranks" in signature and (
             not isinstance(signature["ranks"], list)
             or any(type(value) is not int or value < 1 for value in signature["ranks"])
@@ -372,6 +384,109 @@ def software_spec_references(path: str | Path, document: dict | None = None) -> 
     return {"numerical_model": root.resolve()}
 
 
+#: The operand/result types that identify WHICH typed instance of an operation a row declares, each
+#: paired with the observed key it is compared to. An ordered list is compared element-wise; a
+#: choice list against one observed format. Accumulator, readout and compute precision are not
+#: here: they are how one typed instance is computed, so a mismatch there is that row's refusal.
+_ORDERED_PRECISION_FIELDS = ("ordered_operand_dtypes", "ordered_result_dtypes")
+_CHOICE_PRECISION_FIELDS = (("operand_dtypes", "operand_dtype"), ("dtypes", "operand_dtype"))
+
+
+def _precision(value):
+    """The registered format name, or the spelling itself (as ``admit_operation`` compares them)."""
+    from merlin.common.quant_formats import get as quant_format
+
+    try:
+        return quant_format(value).name
+    except (KeyError, ValueError, TypeError):
+        return value
+
+
+def _executable(value) -> bool:
+    return isinstance(value, str) and bool(value) and value != "unknown" and " " not in value
+
+
+def precision_disjoint(row: dict, signature: dict) -> list[str]:
+    """Why ``row``'s declared precision provably excludes the observed ``signature`` (empty if it may not).
+
+    Exactly the precision comparisons :func:`admit_operation` itself refuses on, restricted to
+    observed values: an absent observation, prose or ``unknown`` never proves disjointness, so the
+    row then keeps its exact-roster priority and screens the signature itself.
+    """
+    declared = row.get("signature") or {}
+    reasons = []
+    for key in _ORDERED_PRECISION_FIELDS:
+        expected, actual = declared.get(key), signature.get(key)
+        if not isinstance(expected, list) or not isinstance(actual, list):
+            continue
+        if not all(_executable(value) for value in [*expected, *actual]):
+            continue
+        expected_formats, actual_formats = [_precision(v) for v in expected], [_precision(v) for v in actual]
+        if expected_formats != actual_formats:
+            reasons.append(f"{key} {actual_formats} differs from declared {expected_formats}")
+    observed_operand = signature.get("operand_dtype")
+    expected = declared.get("ordered_operand_dtypes")
+    if (
+        _executable(observed_operand)
+        and isinstance(expected, list)
+        and expected
+        and all(_executable(value) for value in expected)
+        and _precision(observed_operand) not in [_precision(v) for v in expected]
+    ):
+        reasons.append(f"operand_dtype {_precision(observed_operand)!r} is no declared ordered operand format")
+    for key, observed_key in _CHOICE_PRECISION_FIELDS:
+        if key not in declared:
+            continue
+        choices = declared[key] if isinstance(declared[key], list) else [declared[key]]
+        observed = signature.get(observed_key)
+        if not choices or not _executable(observed) or not all(_executable(choice) for choice in choices):
+            continue
+        if _precision(observed) not in [_precision(choice) for choice in choices]:
+            reasons.append(f"{observed_key} {_precision(observed)!r} not in declared {key}")
+    return reasons
+
+
+def _names_operation(row: dict, op: str) -> bool:
+    """A row's explicit frontend roster names ``op``; a family-name query never matches an id."""
+    from merlin.targetgen.semantic_families import FAMILIES
+
+    if op in row.get("ops", []):
+        return True
+    # A list-form row without a roster may still be identified by the op it declares. A family
+    # name is not such an op: a row whose id merely equals a family name is a family declaration
+    # and is selected with that family's other rows, never in place of them.
+    return not row.get("ops") and row.get("id") == op and op not in FAMILIES
+
+
+def exact_declarations(spec: dict, op: str, signature: dict) -> tuple[list[dict], list[str]]:
+    """The exact-op rows that narrow admission of ``op`` at ``signature``, and the ids set aside.
+
+    A row is set aside only when it is a reviewed, fully executable HOST declaration (in a reviewed
+    spec) whose declared precision provably excludes the observed signature. Such a row describes a
+    different typed instance of the operation and cannot admit this one, so it must not shadow the
+    family declarations. Every other exact row -- an accelerator restriction, an unreviewed or
+    prose-qualified row, a row whose precision is unobserved or matches -- keeps its priority.
+    """
+    retained, ignored = [], []
+    for row in spec.get("operations") or []:
+        if not _names_operation(row, op):
+            continue
+        declared = row.get("signature") or {}
+        if (
+            row.get("placement") == "host"
+            and spec.get("status") == "reviewed"
+            and row.get("status", "reviewed") == "reviewed"
+            and "hardware" not in row
+            and not (set(declared) - _SIGNATURE_FIELDS)
+            and not ({"restriction", "semantics"} & set(declared))
+            and precision_disjoint(row, signature)
+        ):
+            ignored.append(row["id"])
+        else:
+            retained.append(row)
+    return retained, ignored
+
+
 def admit_operation(spec: dict, op: str, signature: dict, placement: str) -> dict:
     """Screen a concrete signature against authored constraints, never against target names.
 
@@ -386,9 +501,11 @@ def admit_operation(spec: dict, op: str, signature: dict, placement: str) -> dic
         raise ValueError("operation admission requires an observed signature and explicit placement")
     family = signature.get("family") or from_op(op)
     rows = spec.get("operations") or []
-    # An explicit frontend roster narrows this declaration, even when it also
-    # names a semantic family or its identifier happens to equal the observed op.
-    direct = [row for row in rows if op in row.get("ops", []) or (not row.get("ops") and row.get("id") == op)]
+    # An explicit frontend roster narrows this declaration, even when it also names a semantic
+    # family. A roster written for a provably different typed instance of the operation (for
+    # example the reviewed f32 host form of an op observed at int8) does not: it cannot admit this
+    # signature, so the operation falls through to its family declarations.
+    direct, ignored = exact_declarations(spec, op, signature)
     candidates = direct or [
         row
         for row in rows
@@ -401,7 +518,10 @@ def admit_operation(spec: dict, op: str, signature: dict, placement: str) -> dic
         )
     ]
     if not candidates:
-        return {"status": "unsupported", "reason": f"no SW operation declaration admits {op!r}", "op": op}
+        decision = {"status": "unsupported", "reason": f"no SW operation declaration admits {op!r}", "op": op}
+        if ignored:
+            decision["ignored_disjoint_declarations"] = ignored
+        return decision
     unresolved = sorted(row["id"] for row in candidates if "hardware" in row)
     if unresolved:
         raise ValueError(
@@ -473,6 +593,7 @@ def admit_operation(spec: dict, op: str, signature: dict, placement: str) -> dic
             ("broadcasting", "broadcasting"),
             ("aliasing", "aliasing"),
             ("scale_granularity", "scale_granularity"),
+            ("kinds", "kind"),
         ):
             if key not in constraints:
                 continue
@@ -584,59 +705,26 @@ def admit_operation(spec: dict, op: str, signature: dict, placement: str) -> dic
                 ),
             }
         )
-    return next(
+    decision = next(
         (row for row in decisions if row["status"] == "admitted"),
         next((row for row in decisions if row["status"] == "unknown"), decisions[0]),
     )
+    if ignored:
+        decision = {**decision, "ignored_disjoint_declarations": ignored}
+    return decision
 
 
 def admit_contraction_operation(spec: dict, op: str, signature: dict, placement: str) -> dict:
-    """Retain exact source-op priority for a separately typed integer MAC.
+    """Exact source-op priority for a separately typed integer MAC, as a view of :func:`admit_operation`.
 
-    Only an explicitly host f32/f32/f32->f32 source declaration is disjoint
-    from a proven i8/i8/i32->i32 signature. Unknown or matching host precision,
-    and every accelerator/source-op restriction, retain their normal priority.
-    This is a pure screening view; the authored specification is unchanged.
+    The disjoint-precision rule now lives in :func:`exact_declarations` and applies to every family;
+    this wrapper keeps the contraction callers' record of which host rows were set aside and whether
+    an exact source declaration still governs the decision. The authored specification is unchanged.
     """
-    from merlin.common.quant_formats import get as quant_format
-
-    def precision(value):
-        try:
-            return quant_format(value).name
-        except (KeyError, ValueError, TypeError):
-            return None
-
-    def ordered(values):
-        return [precision(value) for value in values] if isinstance(values, list) else None
-
-    def direct(row):
-        return op in row.get("ops", []) or (not row.get("ops") and row.get("id") == op)
-
-    integer = ordered(signature.get("ordered_operand_dtypes")) == ["int8", "int8", "int32"] and ordered(
-        signature.get("ordered_result_dtypes")
-    ) == ["int32"]
-    retained, ignored = [], []
-    for row in spec.get("operations", []):
-        declared = row.get("signature", {})
-        if (
-            integer
-            and direct(row)
-            and row.get("placement") == "host"
-            and spec.get("status") == "reviewed"
-            and row.get("status", "reviewed") == "reviewed"
-            and "hardware" not in row
-            and not (set(declared) - _SIGNATURE_FIELDS)
-            and not ({"restriction", "semantics"} & set(declared))
-            and ordered(declared.get("ordered_operand_dtypes")) == ["fp32", "fp32", "fp32"]
-            and ordered(declared.get("ordered_result_dtypes")) == ["fp32"]
-            and ("accumulator_dtype" not in declared or precision(declared["accumulator_dtype"]) == "fp32")
-        ):
-            ignored.append(row["id"])
-        else:
-            retained.append(row)
-    decision = admit_operation({**spec, "operations": retained}, op, signature, placement)
+    decision = admit_operation(spec, op, signature, placement)
+    retained, ignored = exact_declarations(spec, op, signature)
     return {
         **decision,
         "ignored_disjoint_host_precision_declarations": ignored,
-        "applicable_exact_source_declaration": op != signature.get("family") and any(direct(row) for row in retained),
+        "applicable_exact_source_declaration": op != signature.get("family") and bool(retained),
     }
