@@ -1,0 +1,197 @@
+"""Optional IEEE special readout, separate from exact finite component arithmetic."""
+
+
+def finite_values(values):
+    """Input-defined finite subproblem replaces each special by exact positive zero."""
+    from math import isfinite
+
+    return [value if isfinite(value) else 0 for value in values]
+
+
+def special(value, emit):
+    """Classify inf/NaN by bits without consuming or quieting the operand."""
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import IntegerAttr, IntegerType
+
+    from merlin.llvmlower.fixed_point_ir import FORMAT
+
+    fraction, exponent, _ = FORMAT[str(value.type)]
+    storage = IntegerType(1 + fraction + exponent)
+    raw = emit(arith.BitcastOp(value, storage))
+    mask = emit(arith.ConstantOp(IntegerAttr(((1 << exponent) - 1) << fraction, storage)))
+    field = emit(arith.AndIOp(raw, mask))
+    return emit(arith.CmpiOp(field, mask, "eq"))
+
+
+def finite_or_zero(value, emit):
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import FloatAttr
+
+    flag = special(value, emit)
+    zero = emit(arith.ConstantOp(FloatAttr(0.0, value.type)))
+    return emit(arith.SelectOp(flag, zero, value))
+
+
+def overlay(op, inputs, fallback, emit):
+    """Evaluate the original scalar source only on an affected output element.
+
+    No finite floating subproblem is replayed: the false branch returns the
+    exact integer readout. A closed parallel primitive is required by the caller.
+    The independent source/eager qualification and final bit grader remain gates.
+    """
+    from xdsl.dialects import arith, scf
+    from xdsl.ir import Block, Region
+
+    from merlin.llvmlower.fixed_point_ir import FORMAT
+
+    flags = [
+        special(value, emit)
+        for argument, value in zip(op.body.block.args[: len(op.inputs)], inputs, strict=True)
+        if argument.uses and str(value.type) in FORMAT
+    ]
+    if not flags:
+        return fallback
+    flag = flags[0]
+    for other in flags[1:]:
+        flag = emit(arith.OrIOp(flag, other))
+    mapping = dict(zip(op.body.block.args[: len(op.inputs)], inputs))
+    selected = Block()
+
+    def selected_emit(child):
+        selected.add_op(child)
+        return child.results[0]
+
+    for child in list(op.body.block.ops)[:-1]:
+        if child.name in {"arith.addf", "arith.subf", "arith.mulf", "arith.divf"}:
+            mapping[child.results[0]] = special_arithmetic(
+                child.name, [mapping[v] for v in child.operands], selected_emit
+            )
+        elif child.name in {"arith.extf", "arith.truncf"}:
+            mapping[child.results[0]] = special_conversion(
+                child.name, mapping[child.operands[0]], child.results[0].type, selected_emit
+            )
+        else:
+            copied = child.clone(value_mapper=mapping)
+            selected.add_op(copied)
+    yielded = op.body.block.last_op.operands[0]
+    selected.add_op(scf.YieldOp(mapping[yielded]))
+    retained = Block([scf.YieldOp(fallback)])
+    return emit(scf.IfOp(flag, [fallback.type], Region(selected), Region(retained)))
+
+
+def special_arithmetic(name, operands, emit):
+    """Closed x86 IEEE add/sub/mul/div propagation, expressed entirely in bits."""
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import IntegerAttr, IntegerType
+
+    from merlin.llvmlower.fixed_point_ir import FORMAT
+
+    typ = operands[0].type
+    fraction, exponent, _ = FORMAT[str(typ)]
+    integer = IntegerType(1 + fraction + exponent)
+
+    def c(value):
+        return emit(arith.ConstantOp(IntegerAttr(value, integer)))
+
+    def binary(cls, a, b):
+        return emit(cls(a, b))
+
+    def choose(flag, a, b):
+        return emit(arith.SelectOp(flag, a, b))
+
+    def eq(a, b):
+        return emit(arith.CmpiOp(a, b, "eq"))
+
+    sign_mask = c(1 << (fraction + exponent))
+    infinity = c(((1 << exponent) - 1) << fraction)
+    magnitude_mask = c((1 << (fraction + exponent)) - 1)
+    zero = c(0)
+    raws = [emit(arith.BitcastOp(value, integer)) for value in operands]
+    magnitudes = [binary(arith.AndIOp, raw, magnitude_mask) for raw in raws]
+    signs = [binary(arith.AndIOp, raw, sign_mask) for raw in raws]
+    nans = [emit(arith.CmpiOp(magnitude, infinity, "ugt")) for magnitude in magnitudes]
+    infs = [eq(magnitude, infinity) for magnitude in magnitudes]
+    quiet = c(1 << (fraction - 1))
+    default = c(
+        (((1 << exponent) - 1) << fraction)
+        | (1 << (fraction - 1))
+        | (0 if str(typ) == "bf16" else 1 << (fraction + exponent))
+    )
+    if name in {"arith.addf", "arith.subf"}:
+        right_sign = signs[1] if name == "arith.addf" else binary(arith.XOrIOp, signs[1], sign_mask)
+        opposite = emit(arith.CmpiOp(signs[0], right_sign, "ne"))
+        invalid = binary(arith.AndIOp, binary(arith.AndIOp, infs[0], infs[1]), opposite)
+        sign = choose(infs[0], signs[0], right_sign)
+    elif name == "arith.mulf":
+        invalid = binary(
+            arith.OrIOp,
+            binary(arith.AndIOp, infs[0], eq(magnitudes[1], zero)),
+            binary(arith.AndIOp, infs[1], eq(magnitudes[0], zero)),
+        )
+        sign = binary(arith.XOrIOp, signs[0], signs[1])
+    elif name == "arith.divf":
+        invalid = binary(arith.AndIOp, infs[0], infs[1])
+        sign = binary(arith.XOrIOp, signs[0], signs[1])
+    else:
+        raise ValueError("unproved IEEE scalar special operation: " + name)
+    raw = choose(invalid, default, binary(arith.OrIOp, infinity, sign))
+    if name == "arith.divf":
+        # A finite numerator divided by an infinite divisor yields signed zero.
+        raw = choose(binary(arith.AndIOp, infs[1], emit(arith.CmpiOp(magnitudes[0], infinity, "ult"))), sign, raw)
+    # The independent source audit refuses unequal competing NaN words; either
+    # operand then has the same propagated payload. BF16 opmath canonicalizes.
+    propagated = choose(nans[0], binary(arith.OrIOp, raws[0], quiet), binary(arith.OrIOp, raws[1], quiet))
+    if str(typ) == "bf16":
+        propagated = c(((1 << exponent) - 1) << fraction | (1 << (fraction - 1)))
+    raw = choose(binary(arith.OrIOp, *nans), propagated, raw)
+    return emit(arith.BitcastOp(raw, typ))
+
+
+def special_conversion(name, operand, destination, emit):
+    """Retain NaN sign/payload when RV floating conversions would canonicalize it."""
+    from xdsl.dialects import arith, scf
+    from xdsl.dialects.builtin import IntegerAttr, IntegerType, i64
+    from xdsl.ir import Block, Region
+
+    from merlin.llvmlower.fixed_point_ir import FORMAT
+
+    source_fraction, source_exponent, _ = FORMAT[str(operand.type)]
+    fraction, exponent, _ = FORMAT[str(destination)]
+    source_storage = IntegerType(1 + source_fraction + source_exponent)
+    storage = IntegerType(1 + fraction + exponent)
+    flag = special(operand, emit)
+    selected = Block()
+
+    def e(op):
+        selected.add_op(op)
+        return op.results[0]
+
+    def c(value):
+        return e(arith.ConstantOp(IntegerAttr(value, i64)))
+
+    raw = e(arith.BitcastOp(operand, source_storage))
+    if source_storage != i64:
+        raw = e(arith.ExtUIOp(raw, i64))
+    payload = e(arith.AndIOp(raw, c((1 << source_fraction) - 1)))
+    nan = e(arith.CmpiOp(payload, c(0), "ne"))
+    if fraction > source_fraction:
+        payload = e(arith.ShLIOp(payload, c(fraction - source_fraction)))
+    elif fraction < source_fraction:
+        payload = e(arith.ShRUIOp(payload, c(source_fraction - fraction)))
+    payload = e(arith.OrIOp(payload, c(1 << (fraction - 1))))
+    if str(destination) == "bf16":
+        payload = c(1 << (fraction - 1))
+    payload = e(arith.SelectOp(nan, payload, c(0)))
+    sign = e(arith.ShRUIOp(raw, c(source_fraction + source_exponent)))
+    sign = e(arith.ShLIOp(sign, c(fraction + exponent)))
+    if str(destination) == "bf16":
+        sign = e(arith.SelectOp(nan, c(0), sign))
+    raw = e(arith.OrIOp(e(arith.OrIOp(sign, c(((1 << exponent) - 1) << fraction))), payload))
+    if storage != i64:
+        raw = e(arith.TruncIOp(raw, storage))
+    value = e(arith.BitcastOp(raw, destination))
+    selected.add_op(scf.YieldOp(value))
+    finite = Block()
+    converted = (arith.ExtFOp if name == "arith.extf" else arith.TruncFOp)(operand, destination)
+    finite.add_ops([converted, scf.YieldOp(converted.result)])
+    return emit(scf.IfOp(flag, [destination], Region(selected), Region(finite)))

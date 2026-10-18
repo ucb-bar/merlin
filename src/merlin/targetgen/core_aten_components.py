@@ -23,6 +23,12 @@ def unlowered_data_reductions(module, limb_attribute):
 
     result = []
     for ordinal, op in enumerate(module.walk()):
+        # Exact component readout uses integer arithmetic. A retained math
+        # intrinsic is source computation, even when a conversion before it
+        # happened to produce an eligible integer device region.
+        if op.name.startswith("math."):
+            result.append(ordinal)
+            continue
         if op.name not in {"linalg.generic", "linalg.reduce", "scf.for"} or limb_attribute in op.attributes:
             continue
         children = list(op.walk())[1:]
@@ -115,12 +121,37 @@ def prepare_integer_components(directory, report, selection, provider, package, 
     )
     from merlin.targetgen.core_aten_exact_dtype import native_dtype_request
 
-    source_agreement_required = not order_dependent and native_dtype_request(report)
+    has_special_inputs = any(v.dtype.kind == "f" and not np.isfinite(v).all() for v in arrays)
+    ieee_pointwise = (
+        ieee_enabled
+        and selection["host"]["native_ieee_special_values"].get("pointwise_nonfinite")
+        == "affected_elements_source_ieee_only"
+        and has_special_inputs
+        and not order_dependent
+    )
+    source_agreement_required = not order_dependent and (native_dtype_request(report) or ieee_pointwise)
     closure_required = (
         order_dependent
         and any(dtype in {"f16", "bf16", "f64", "complex<f32>"} for dtype in native_types)
         and all(np.isfinite(value).all() for value in arrays)
     )
+    if closure_required:
+        from merlin.targetgen.core_aten_host_floor import native_boundary_has_nan
+
+        if native_boundary_has_nan(report):
+            (directory / "exact-dtype-refusal.json").write_text(
+                json.dumps(
+                    dict(
+                        family="F2",
+                        code="ieee_intermediate_nonfinite_policy_unproved",
+                        reason=(
+                            "finite native inputs produce CPU NaN; no rational error floor or closed overflow policy"
+                        ),
+                    )
+                )
+                + "\n"
+            )
+            return None
     if source_agreement_required or closure_required:
         from merlin.targetgen.core_aten_numeric import _source_reference
 
@@ -132,6 +163,21 @@ def prepare_integer_components(directory, report, selection, provider, package, 
             or closure.get("input_sha256") != hashlib.sha256((directory / "inputs.npz").read_bytes()).hexdigest()
         ):
             raise ValueError("source IEEE closure observation does not bind the current source and inputs")
+        if ieee_pointwise and (
+            "output_bytes" not in closure or closure.get("ieee_special_audit", {}).get("ambiguous_nan_payload", True)
+        ):
+            (directory / "exact-dtype-refusal.json").write_text(
+                json.dumps(
+                    dict(
+                        family="F2",
+                        code="ieee_pointwise_source_policy_unproved",
+                        reason="special propagation requires a complete source proof and unambiguous NaN payloads",
+                        source_ieee_policy=closure,
+                    )
+                )
+                + "\n"
+            )
+            return None
         if source_agreement_required and "output_bytes" in closure:
             from merlin.targetgen.core_aten_host_floor import grade_native_bits
 
@@ -158,7 +204,10 @@ def prepare_integer_components(directory, report, selection, provider, package, 
                     dict(
                         family="F2",
                         code="ieee_intermediate_nonfinite_policy_unproved",
-                        reason="finite source has IEEE overflow/invalid intermediates; native NaN propagation lacks a closed proof",
+                        reason=(
+                            "finite source has IEEE overflow/invalid intermediates; "
+                            "native NaN propagation lacks a closed proof"
+                        ),
                     )
                 )
                 + "\n"
@@ -214,6 +263,7 @@ def prepare_integer_components(directory, report, selection, provider, package, 
         widening = any(op.name == "arith.extf" and str(op.result.type) == "f64" for op in module.walk())
         if (
             not conversion_count
+            and not ieee_pointwise
             and not widening
             and not any(dtype in {"f16", "bf16", "f64", "complex<f32>"} for dtype in native_types)
         ):
@@ -222,20 +272,34 @@ def prepare_integer_components(directory, report, selection, provider, package, 
         from merlin.llvmlower.floating_components import rewrite_floating_components
 
         try:
-            grids = [finite_grid(value.flat) if value.dtype.kind == "f" else None for value in arrays]
+            grids = [
+                finite_grid(np.where(np.isfinite(value), value, 0).flat if ieee_pointwise else value.flat)
+                if value.dtype.kind == "f"
+                else None
+                for value in arrays
+            ]
         except ValueError as exc:
             (directory / "exact-dtype-refusal.json").write_text(json.dumps(dict(family="F2", reason=str(exc))) + "\n")
             return None
         complex_indices = [i for i, dtype in enumerate(native_types) if dtype == "complex<f32>"]
-        floating_bounds, floating_proofs = rewrite_floating_components(
-            module,
-            grids,
-            complex_inputs=complex_indices,
-            allow_reassociation=order_dependent,
-            known_grids=conversion_grids,
-            input_values=arrays,
-            zero_limbs=zero_limbs,
-        )
+        try:
+            floating_bounds, floating_proofs = rewrite_floating_components(
+                module,
+                grids,
+                complex_inputs=complex_indices,
+                allow_reassociation=order_dependent,
+                known_grids=conversion_grids,
+                input_values=arrays,
+                zero_limbs=zero_limbs,
+                ieee_pointwise=ieee_pointwise,
+            )
+        except ValueError as exc:
+            if str(exc) != "nonfinite source data require an explicit IEEE component policy":
+                raise
+            (directory / "exact-dtype-refusal.json").write_text(
+                json.dumps(dict(family="F2", code="ieee_source_policy_unproved", reason=str(exc))) + "\n"
+            )
+            return None
         known_bounds.update(floating_bounds)
         if not floating_proofs and not boolean_count:
             if conversion_count:
@@ -277,6 +341,9 @@ def prepare_integer_components(directory, report, selection, provider, package, 
     )
     if not plans:
         return None
+    from merlin.llvmlower.literal_zero_components import fold_literal_zero_components
+
+    folded_zero_producers = fold_literal_zero_components(module, limb_attribute)
     from merlin.llvmlower.entry_weight_projection import _pure_dce
 
     for function in functions:
@@ -288,7 +355,7 @@ def prepare_integer_components(directory, report, selection, provider, package, 
                 dict(
                     family="F2",
                     reason=(
-                        "native data reduction remains in host source; partial preludes do not place the operation"
+                        "native arithmetic remains in host source; partial preludes do not place the operation"
                     ),
                     source_operation_ordinals=remaining_products,
                 )
@@ -395,6 +462,7 @@ def prepare_integer_components(directory, report, selection, provider, package, 
     plan = dict(
         status="admitted",
         numerical_family="F5" if boolean_count else "F4" if any(p["family"] == "F4" for p in plans) else "F2",
+        literal_zero_producers_folded=folded_zero_producers,
         quantized_contractions=0,
         native_contractions=0,
         quantized_non_contraction_sites=0,
