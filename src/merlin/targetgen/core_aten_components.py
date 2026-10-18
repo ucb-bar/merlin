@@ -109,7 +109,8 @@ def prepare_integer_components(
     functions = [op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward"]
     if not functions:
         return None
-    native_types = [abi["dtype"] for record in report["cases"] for abi in record.get("input_abi", [])]
+    records = [record for record in report["cases"] if record.get("status") in {None, "bundled"}]
+    native_types = [abi["dtype"] for record in records for abi in record.get("input_abi", [])]
     ieee_policy = selection.get("host", {}).get("native_ieee_special_values", {})
     ieee_enabled = (
         ieee_policy.get("schema") == "merlin.native_ieee_special_values.v1" and ieee_policy.get("enabled") is True
@@ -144,6 +145,7 @@ def prepare_integer_components(
             "arith.mulf",
             "arith.divf",
             "arith.negf",
+            "math.fma",
             "linalg.matmul",
             "linalg.batch_matmul",
         }
@@ -176,7 +178,7 @@ def prepare_integer_components(
     if closure_required:
         from merlin.targetgen.core_aten_host_floor import native_boundary_has_nan
 
-        if native_boundary_has_nan(report):
+        if native_boundary_has_nan({**report, "cases": records}):
             (directory / "exact-dtype-refusal.json").write_text(
                 json.dumps(
                     dict(
@@ -196,13 +198,13 @@ def prepare_integer_components(
         observed = _source_reference(directory, "--native-source" if source_agreement_required else "--ieee-closure")
         closure_path = directory / "source-ieee-closure.json"
         closure = json.loads(closure_path.read_text()) if observed.returncode == 0 and closure_path.exists() else {}
-        if native_f32 and source_agreement_required and "output_bytes" not in closure:
+        if source_agreement_required and "output_bytes" not in closure:
             (directory / "exact-dtype-refusal.json").write_text(
                 json.dumps(
                     dict(
                         family="F2",
                         code="native_source_observation_unavailable",
-                        reason="native f32 fallback requires complete independent source bit observations",
+                        reason="native component qualification requires complete independent source bit observations",
                     )
                 )
                 + "\n"
@@ -238,7 +240,7 @@ def prepare_integer_components(
             else:
                 compare = grade_native_bits
             comparisons = [
-                compare(record, [bytes.fromhex(raw) for raw in closure["output_bytes"]]) for record in report["cases"]
+                compare(record, [bytes.fromhex(raw) for raw in closure["output_bytes"]]) for record in records
             ]
             if any(row["status"] != "pass" for row in comparisons):
                 (directory / "exact-dtype-refusal.json").write_text(
@@ -296,12 +298,19 @@ def prepare_integer_components(
     unquantizable_float_words = any(
         dtype == "f32" and not np.isfinite(value).all() for dtype, value in zip(native_types, arrays, strict=True)
     )
-    if unquantizable_float_words or (native_f32 and "f32" in native_types) or any(
-        dtype in {"i8", "i16", "i32", "i64", "f16", "bf16", "f64", "complex<f32>"} for dtype in native_types
+    mixed_finite_arithmetic = not has_special_inputs and any(
+        op.name in {"arith.addf", "arith.subf", "arith.mulf", "arith.divf", "math.fma"} for op in module.walk()
+    )
+    if (
+        unquantizable_float_words
+        or (native_f32 and "f32" in native_types)
+        or any(dtype in {"i8", "i16", "i32", "i64", "f16", "bf16", "f64", "complex<f32>"} for dtype in native_types)
     ):
         from merlin.llvmlower.native_sign_components import rewrite_native_sign_components
 
-        sign_bounds, sign_proofs = rewrite_native_sign_components(module, canonical_bf16_nan=ieee_enabled)
+        sign_bounds, sign_proofs = rewrite_native_sign_components(
+            module, canonical_bf16_nan=ieee_enabled, defer_floating_negation=mixed_finite_arithmetic
+        )
         known_bounds.update(sign_bounds)
     floating_proofs = []
     zero_limbs = {}
@@ -313,6 +322,7 @@ def prepare_integer_components(
             "arith.mulf",
             "arith.divf",
             "arith.negf",
+            "math.fma",
             "linalg.matmul",
             "linalg.batch_matmul",
         }
@@ -426,7 +436,7 @@ def prepare_integer_components(
         from merlin.targetgen.native_rational_reference import rational_outputs
 
         try:
-            for record in report["cases"]:
+            for record in records:
                 rational_outputs(record["case"], finite_subproblem=ieee_pointwise)
         except (ValueError, TypeError, OverflowError, ZeroDivisionError) as exc:
             (directory / "exact-dtype-refusal.json").write_text(
@@ -574,6 +584,6 @@ def prepare_integer_components(
     document = dict(selection=selection, **plan)
     (directory / "model.mlir").write_text(str(module) + "\n")
     (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
-    for record in report["cases"]:
+    for record in records:
         record.update(numeric_admission=plan, numeric_selection=selection["identities"])
     return document
