@@ -17,6 +17,34 @@ def require_component_identity(directory, plan):
         raise ValueError("exact component input bytes changed after the bound proof")
 
 
+def unlowered_data_products(module, limb_attribute):
+    """A device prelude cannot stand in for a source bilinear reduction."""
+    from xdsl.dialects.builtin import IntegerType
+
+    result = []
+    for ordinal, op in enumerate(module.walk()):
+        if op.name not in {"linalg.generic", "linalg.reduce", "scf.for"} or limb_attribute in op.attributes:
+            continue
+        children = list(op.walk())[1:]
+        reduction = (
+            op.name in {"linalg.reduce", "scf.for"}
+            or any(it.data.value == "reduction" for it in op.get_iterator_types())
+            or any(child.name == "scf.for" for child in children)
+        )
+        if not reduction:
+            continue
+        for child in children:
+            if child.name not in {"arith.mulf", "arith.muli"}:
+                continue
+            typ = child.results[0].type
+            if not isinstance(typ, IntegerType) and str(typ) not in {"f16", "bf16", "f32", "f64"}:
+                continue
+            if all(getattr(value.owner, "name", None) != "arith.constant" for value in child.operands):
+                result.append(ordinal)
+                break
+    return result
+
+
 def prepare_integer_components(directory, report, selection, provider, package, module, *, limb_attribute):
     import numpy as np
 
@@ -36,6 +64,8 @@ def prepare_integer_components(directory, report, selection, provider, package, 
             value = inputs[key]
             arrays.append(value.copy())
             bounds.append(max((abs(int(v)) for v in value.flat), default=0) if value.dtype.kind in "biu" else None)
+    recorded_integer_bounds = list(bounds)
+    grids = []
     # Float components have a distinct representation and must never inherit an integer cast.
     functions = [op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward"]
     if not functions:
@@ -63,12 +93,18 @@ def prepare_integer_components(directory, report, selection, provider, package, 
         for op in module.walk()
     )
     known_bounds, boolean_count = rewrite_boolean_components(module)
-    from merlin.llvmlower.integer_float_boundaries import rewrite_integer_float_boundaries
+    from merlin.llvmlower.integer_float_boundaries import has_literal_zero_divisor, rewrite_integer_float_boundaries
+
+    if has_literal_zero_divisor(module):
+        (directory / "exact-dtype-refusal.json").write_text(
+            json.dumps(dict(family="F2", reason="native zero-divisor readout lacks a CPU NaN-payload policy")) + "\n"
+        )
+        return None
 
     conversion_bounds, conversion_count = rewrite_integer_float_boundaries(module, bounds)
     known_bounds.update(conversion_bounds)
     sign_proofs = []
-    if any(dtype in {"f16", "bf16", "f64", "complex<f32>"} for dtype in native_types):
+    if any(dtype in {"i8", "i16", "i32", "i64", "f16", "bf16", "f64", "complex<f32>"} for dtype in native_types):
         from merlin.llvmlower.native_sign_components import rewrite_native_sign_components
 
         sign_bounds, sign_proofs = rewrite_native_sign_components(module)
@@ -102,7 +138,9 @@ def prepare_integer_components(directory, report, selection, provider, package, 
             (directory / "exact-dtype-refusal.json").write_text(json.dumps(dict(family="F2", reason=str(exc))) + "\n")
             return None
         complex_indices = [i for i, dtype in enumerate(native_types) if dtype == "complex<f32>"]
-        floating_bounds, floating_proofs = rewrite_floating_components(module, grids, complex_inputs=complex_indices)
+        floating_bounds, floating_proofs = rewrite_floating_components(
+            module, grids, complex_inputs=complex_indices, allow_reassociation=order_dependent
+        )
         known_bounds.update(floating_bounds)
         if not floating_proofs and not boolean_count:
             return None
@@ -122,11 +160,44 @@ def prepare_integer_components(directory, report, selection, provider, package, 
             )
             return None
         bounds = [0 if b is None else b for b in bounds]
+    if order_dependent and conversion_count and not (floating_proofs or boolean_count or sign_proofs):
+        (directory / "exact-dtype-refusal.json").write_text(
+            json.dumps(dict(family="F2", reason="integer conversion alone is not a device reduction")) + "\n"
+        )
+        return None
     plans = rewrite_integer_components(
         module, limb_attribute=limb_attribute, input_bounds=bounds, known_bounds=known_bounds
     )
     if not plans:
         return None
+    remaining_products = unlowered_data_products(module, limb_attribute)
+    if remaining_products:
+        (directory / "exact-dtype-refusal.json").write_text(
+            json.dumps(
+                dict(
+                    family="F2",
+                    reason=(
+                        "native bilinear reduction remains in host source; "
+                        "partial preludes do not place the operation"
+                    ),
+                    source_operation_ordinals=remaining_products,
+                )
+            )
+            + "\n"
+        )
+        return None
+    if order_dependent and floating_proofs:
+        from merlin.targetgen.native_rational_reference import rational_outputs
+
+        try:
+            for record in report["cases"]:
+                rational_outputs(record["case"])
+        except (ValueError, TypeError, OverflowError, ZeroDivisionError) as exc:
+            (directory / "exact-dtype-refusal.json").write_text(
+                json.dumps(dict(family="F2", reason="independent native reduction reference unavailable: " + str(exc)))
+                + "\n"
+            )
+            return None
     for origin, destination, dtype in (("host", "accelerator", "i8"), ("accelerator", "host", "i32")):
         decision = screen_transfer_contract(
             selection["spec"],
@@ -139,13 +210,28 @@ def prepare_integer_components(directory, report, selection, provider, package, 
         )
         if decision["status"] != "admitted":
             return None
-    proof = provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
+    try:
+        proof = provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
+    except ValueError as exc:
+        (directory / "exact-dtype-refusal.json").write_text(
+            json.dumps(
+                dict(
+                    family="F2",
+                    reason="selected provider refuses exact components: " + str(exc),
+                    source_sha256=hashlib.sha256(str(module).encode()).hexdigest(),
+                )
+            )
+            + "\n"
+        )
+        return None
     if (
         proof.get("status") != "proven"
         or proof.get("source_sha256") != hashlib.sha256(str(module).encode()).hexdigest()
     ):
         reason = proof.get("reason", "component provider proof unavailable")
-        (directory / "exact-dtype-refusal.json").write_text(json.dumps(dict(family="F2", reason=reason)) + "\n")
+        (directory / "exact-dtype-refusal.json").write_text(
+            json.dumps(dict(family="F2", reason=reason, provider_proof=proof)) + "\n"
+        )
         return None
     sites = []
     for ordinal, op in enumerate(module.walk()):
@@ -212,7 +298,11 @@ def prepare_integer_components(directory, report, selection, provider, package, 
         integer_float_boundaries={"count": conversion_count, "rounding": "source_sitofp_before_host_epilogue"},
         input_bound_proof=dict(
             method="complete_immutable_input_payload",
-            absolute_bounds=bounds,
+            absolute_bounds=recorded_integer_bounds,
+            dyadic_grids=[
+                None if value is None else dict(binary_exponent=value[0], integer_absolute_bound=value[1])
+                for value in grids
+            ],
             input_sha256=hashlib.sha256((directory / "inputs.npz").read_bytes()).hexdigest(),
         ),
         host_floor=dict(
