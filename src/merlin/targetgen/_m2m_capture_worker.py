@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
-"""model2MLIR capture worker — runs INSIDE the m2m venv (the only interpreter with torch), never inside
-the merlin venv. :mod:`merlin.targetgen.capsule_source` invokes it as a subprocess with the m2m venv's
-python and ingests the artifacts it writes.
+"""Capture worker invoked by capsule_source in the declared m2m interpreter.
 
-Given a request JSON on argv (a loader ``.py`` exposing ``get_model_and_inputs()``, a canonical dtype
-token, and an output dir) it:
-  1. builds the model + example inputs from the loader;
-  2. casts / torchAO-quantizes per the dtype token (the SAME scheme table ``workloads/capture.py`` uses);
-  3. lowers to linalg-on-tensors via ``m2m.convert`` (fx_importer backend), externalizing weights;
-  4. asserts 0 opaque ops (a capsule whose program still has opaque ops is not a valid input program);
-  5. runs the model EAGER on host CPU to produce the reference (golden) output;
-  6. writes ``linalg.mlir``, ``weights.safetensors`` and its argument manifest,
-     ``inputs.json``, ``golden.json``, ``meta.json``.
-
-This file carries no target-name dispatch. Scoped quantization recipes use the
-selected worker package's shared Merlin admission screen inside the m2m/torch process.
+Load inputs, apply the selected precision recipe, require a clean linalg capture,
+and write its bundle, independent reference and provenance. Recipe screening uses
+shared Merlin admission inside the m2m process without target-name dispatch.
 """
 
 from __future__ import annotations
@@ -33,7 +22,7 @@ from pathlib import Path
 
 # The worker is also executed as a standalone script in the capture interpreter.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from capture_refusals import refuse_integerization, write_exception_refusal  # noqa: E402
+from capture_refusals import refuse_integerization, write_exception_refusal, write_refusal  # noqa: E402
 
 # canonical dtype token -> (torchAO scheme | None, base-weight dtype cast | None). Mirrors
 # workloads/capture.py SCHEME + DTYPE_CAST so a capsule's precision matches how models are captured.
@@ -918,6 +907,11 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
             }
     elif a.already_quantized:
         original_snapshot["reason"] = "loader supplies an already-quantized graph; the original model was not captured"
+    from merlin.capture.static_metadata import specialize_static_metadata
+
+    static_metadata = None
+    if getattr(loader, "STATIC_METADATA_ONLY", False):
+        mdl, static_metadata = specialize_static_metadata(mdl, tuple(inputs))
     _scheme, cast = _SCHEME.get(a.dtype, (None, None))
     # THE FLOAT MODEL'S OWN OUTPUT, before any precision cast or quantization rewrites it. The golden
     # below is the transformed model -- what the compiler must reproduce -- and so can say nothing about
@@ -1106,6 +1100,18 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
         quant_stats = getattr(mdl, "_m2m_quantization_stats", None)
     integerization_receipt = None
     if q is not None and q.scheme == "int8_static_act_int8_weight" and not a.already_quantized:
+        if (
+            not isinstance(mdl, torch.fx.GraphModule)
+            or not isinstance(quant_stats, dict)
+            or quant_stats.get("api") != "pt2e"
+        ):
+            write_refusal(
+                out,
+                code="no_eligible_recipe_operations",
+                reason="static integer recipe did not produce a converted PT2E FX graph",
+                quantization_stats=quant_stats,
+            )
+            return 4
         # Independently account for integer and preserved-float contractions.
         from merlin.capture.integerization import (
             INTEGER_REFERENCE,
@@ -1123,11 +1129,8 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
             and isinstance(quant_stats, dict)
             and not quant_stats.get("annotated_contractions")
         )
-        # A core-aten spec_int8 capture (the recipe carries its software admission) always gets its
-        # independent reference file. Its contractions may not have been selected before the capture
-        # (a convolution_backward is generic loops at f32 and becomes GEMMs only when integerized), so
-        # there is no host-readout declaration; under the float readout the declared Q/DQ graph is
-        # still the reference, interpreted with the readout the integerizer emits.
+        # Software-admitted graphs require an independent declared-graph reference,
+        # including contractions discovered only after integerization.
         declared_graph = recipe is not None and (
             recipe.get("host_readout_declarations") is not None
             or contraction_free
@@ -1374,6 +1377,7 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
         "ok": bool(res.ok) and precision_exact,
         "precision_realization": precision if precision else {"status": "unknown"},
         "precision_conversion": precision_conversion,
+        **({"static_metadata_specialization": static_metadata} if static_metadata is not None else {}),
         **({"fp32_staging": fp32_staging} if fp32_staging is not None else {}),
         "opaque": int(n_opaque),
         "opaque_detail": opaque,
