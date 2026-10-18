@@ -61,6 +61,26 @@ def restore_caller_layouts(module, original, fresh, semantic_path):
             layout["results"][index] = {**(layout["results"][index] or {}), **caller, "alias_inputs": [ordinal]}
             if mutation:
                 layout["results"][index].update(role="user_input_mutation", input_index=ordinal)
+    expected = _tensor_documents(original["case"]["expected"]) if "expected" in original["case"] else []
+    for document, index in zip(expected, fresh["output_indices"] if expected else [], strict=True):
+        # A size-1 dimension's stride addresses nothing. An owned result the recapture lays out with a
+        # different stride only there (a permute's readout) is the same storage as the caller's result,
+        # so it keeps the caller's spelling.
+        record, entry = layout["results"][index], boundary["outputs"][index]
+        if record is None or record.get("alias_inputs") or entry.get("alias_inputs"):
+            continue
+        if (
+            any(record.get(key) != document.get(key) for key in ("dtype", "shape", "storage_offset"))
+            or record.get("stride") == document.get("stride")
+            or len(record.get("stride") or ()) != len(document["shape"])
+            or any(
+                size != 1 and ours != theirs
+                for size, ours, theirs in zip(document["shape"], record["stride"], document["stride"], strict=True)
+            )
+        ):
+            continue
+        record["stride"] = list(document["stride"])
+        entry["stride"] = list(document["stride"])
     module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
     semantic_path.write_text(json.dumps(boundary, sort_keys=True) + "\n")
 
@@ -175,6 +195,22 @@ def prepare_spec_int8(
     plan = admission_plan(module, selection)
     plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
     selected = [site for site in plan["sites"] if site["status"] == "admitted"]
+    # A program with no admitted contraction is still worth recapturing when its floating sites would
+    # be admitted as int8 work (affine maps, movements, window sums): the static recipe quantizes them.
+    from merlin.targetgen.core_aten_spec_int8 import non_contraction_sites
+
+    prospective = non_contraction_sites(
+        module, selection, contract=selection.get("capability_contract"), prospective=True
+    )
+    plan["prospective_non_contraction_sites"] = prospective
+    # A view result (permute, transpose) aliases its input: it is host metadata, and a recapture would
+    # materialize it as a fresh tensor and break the call's alias contract.
+    views = any(
+        (record.get("case") or {}).get("output_input_aliases")
+        for record in report["cases"]
+        if record["status"] == "bundled"
+    )
+    non_contraction = not selected and not views and any(site["status"] == "admitted" for site in prospective)
     recipes = [
         r
         for r in selection["recipes"]
@@ -185,6 +221,9 @@ def prepare_spec_int8(
         and r["activation"]["symmetric"]
         and (r["activation"]["quant_min"], r["activation"]["quant_max"]) == (-128, 127)
     ]
+    if non_contraction and len(recipes) != 1:
+        non_contraction = False
+        plan["refusal_code"] = "no_static_recipe"
     if selected and (len(recipes) != 1 or provider is None or not hasattr(provider, "admit_numeric_schedule")):
         for site in selected:
             site.update(
@@ -206,7 +245,7 @@ def prepare_spec_int8(
             fft_refusals=["FFT preflight needs one declared static activation recipe"],
         )
         needs_fft_preflight = False
-    if selected or needs_fft_preflight:
+    if selected or non_contraction or needs_fft_preflight:
         (directory / "model.before_spec_int8.mlir").write_bytes(original)
 
         def declaration_keys(site):
@@ -270,12 +309,13 @@ def prepare_spec_int8(
                     refusal_code=exc.code,
                     reasons=[str(exc)],
                 )
+            non_contraction = False
             plan["refusal_code"] = exc.code
             plan["refusal_details"] = exc.details
             if exc.code == "fft_admission_refused":
                 plan["fft_refusals"] = [str(exc)]
             selected = []
-        if selected:
+        if selected or non_contraction:
             reference_path = Path(artifact.meta["weights_manifest"]).parent / "spec-int8-reference.json"
             reference = json.loads(reference_path.read_text())
             (directory / "spec-int8-reference.json").write_bytes(reference_path.read_bytes())
@@ -296,8 +336,16 @@ def prepare_spec_int8(
                     site["status"] = "refused"
                     site["reasons"].append("exact source operator declaration was not preserved through integerization")
                 captured_plan["status"] = "refused"
-            if continuity["status"] != "preserved" or any(
-                site["status"] != "admitted" for site in captured_plan["sites"]
+            island_sites = [site for site in captured_plan["non_contraction_sites"] if site["quantized_island"]]
+            non_contraction_admitted = (
+                not captured_plan["sites"]
+                and bool(island_sites)
+                and all(site["status"] == "admitted" for site in island_sites)
+            )
+            if (
+                continuity["status"] != "preserved"
+                or any(site["status"] != "admitted" for site in captured_plan["sites"])
+                or (not captured_plan["sites"] and not non_contraction_admitted)
             ):
                 # Refuse the complete capture before replacing the host source.
                 plan = captured_plan
@@ -313,6 +361,8 @@ def prepare_spec_int8(
                 raise ValueError("captured contractions and independent PT2E reference census differ")
             module = prepared_module
             plan = captured_plan
+            if non_contraction_admitted:
+                plan["status"] = "admitted"
             plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
             plan["capture_recipe"] = recipe
             plan["capture_meta"] = artifact.meta
@@ -322,7 +372,24 @@ def prepare_spec_int8(
             from merlin.kernels.shapes import observe_contractions
 
             contractions = [op for op, _ in observe_contractions(module)]
-            for site, contraction in zip(selected, contractions, strict=True):
+            for site, contraction, scale in zip(selected, contractions, reference["scales"], strict=True):
+                keys = declaration_keys(site)
+                if scale.get("readout", ()) is None:
+                    # The reference states this GEMM's accumulator only: it reaches its readout through
+                    # further exact integer work (a convolution_backward's tap accumulation or layout
+                    # change), so there is no direct cast/multiply chain to bind, and the final outputs
+                    # are compared exactly instead.
+                    contraction.attributes["prov.declarations"] = StringAttr(keys["contraction"])
+                    contraction.attributes["prov.region_id"] = StringAttr(
+                        f"spec_int8_contraction_{site['source_operation_ordinal']}"
+                    )
+                    contraction.attributes["prov.operand_load"] = StringAttr("transfer_contracts.operand_load")
+                    contraction.attributes["prov.accumulator_readout"] = StringAttr(
+                        "transfer_contracts.accumulator_readout"
+                    )
+                    site["host_readout_bridge"] = {"status": "composed_integer_readout"}
+                    observations.append((contraction.results[0],))
+                    continue
                 # Readout preserves two separately rounded frontend f32 multiplies.
                 (cast, first_readout, readout), restored_readout, bridge = host_readout_chain(
                     contraction, with_bridge=True
@@ -331,7 +398,6 @@ def prepare_spec_int8(
                 site["host_readout_operation_ordinals"] = [
                     list(module.walk()).index(o) for o in (first_readout, readout)
                 ]
-                keys = declaration_keys(site)
                 for op, key in ((contraction, "contraction"), (cast, "cast"), (first_readout, "mul"), (readout, "mul")):
                     op.attributes["prov.declarations"] = StringAttr(keys[key])
                 contraction.attributes["prov.region_id"] = StringAttr(
@@ -349,9 +415,17 @@ def prepare_spec_int8(
                 operations[row["source_operation_ordinal"]].attributes["prov.declarations"] = StringAttr(
                     json.dumps(keys, sort_keys=True)
                 )
-            proof = provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
+            # The provider proves contraction schedules; a contraction-free program has none to prove.
+            proof = (
+                provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
+                if selected
+                else None
+            )
             plan["schedule_proof"] = proof
             plan["quantized_contractions"] = len(selected)
+            plan["quantized_non_contraction_sites"] = sum(
+                site["status"] == "admitted" and site["quantized_island"] for site in plan["non_contraction_sites"]
+            )
             plan["calibration"].update(
                 performed=True,
                 recipe=recipe,
@@ -379,9 +453,9 @@ def prepare_spec_int8(
                 if path.exists():
                     (directory / name).write_bytes(path.read_bytes())
             report["output_count"] = prepared_report["output_count"]
-        if not selected:
+        if not selected and not non_contraction:
             plan["status"] = "refused"
-        if selected:
+        if selected or non_contraction:
             records = [r for r in report["cases"] if r["status"] == "bundled"]
             if len(records) != 1:
                 raise ValueError("static int8 needs single-case attribution")
@@ -432,10 +506,11 @@ def prepare_spec_int8(
                 for i, v in enumerate(reference["outputs"])
                 if str(originals[i].type.element_type) == "f32"
             }
-            for i, (site, scale) in enumerate(zip(selected, reference["scales"], strict=True)):
-                acc_index = len(originals) + 2 * i
+            acc_index = len(originals)
+            for site, scale, observed in zip(selected, reference["scales"], observations, strict=True):
                 expected_bytes[str(acc_index)] = np.asarray(scale["accumulator"], np.int32).tobytes().hex()
-                expected_bytes[str(acc_index + 1)] = np.asarray(scale["readout"], np.float32).tobytes().hex()
+                if len(observed) == 2:
+                    expected_bytes[str(acc_index + 1)] = np.asarray(scale["readout"], np.float32).tobytes().hex()
                 binding = next(
                     b
                     for b in proof["bindings"]
@@ -460,10 +535,11 @@ def prepare_spec_int8(
                 )
                 site.update(
                     accumulator_output_index=acc_index,
-                    readout_output_index=acc_index + 1,
+                    readout_output_index=acc_index + 1 if len(observed) == 2 else None,
                     actual_dispatch="provider catalog with independently checked WS schedule",
                     scales={k: v for k, v in scale.items() if k not in {"accumulator", "readout"}},
                 )
+                acc_index += len(observed)
             plan["integer_reference"] = dict(
                 status="prepared",
                 engine=reference["engine"],
@@ -478,14 +554,15 @@ def prepare_spec_int8(
             products = {scale["product"] for scale in plan["scales"]}
             if len(products) == 1:
                 record["output_scale"] = next(iter(products))
-            report["output_count"] += 2 * len(observations)
+            observed_count = sum(len(observed) for observed in observations)
+            report["output_count"] += observed_count
             from xdsl.dialects.builtin import StringAttr
 
             from merlin.llvmlower.result_layout import ATTRIBUTE
 
             if ATTRIBUTE in module.attributes:
                 layout = json.loads(module.attributes[ATTRIBUTE].data)
-                layout["results"].extend([None] * (2 * len(observations)))
+                layout["results"].extend([None] * observed_count)
                 module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
             module.verify()
             (directory / "model.mlir").write_text(str(module) + "\n")
