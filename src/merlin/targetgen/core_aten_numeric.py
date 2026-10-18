@@ -146,6 +146,16 @@ def scalarized_contraction_candidates(module):
 def prepare_spec_int8(
     directory: Path,
     report: dict,
+    **kwargs,
+):
+    from merlin.targetgen.core_aten_profitability import prepare
+
+    return prepare(directory, report, _prepare_spec_int8, **kwargs)
+
+
+def _prepare_spec_int8(
+    directory: Path,
+    report: dict,
     *,
     target: str,
     facts: dict,
@@ -166,6 +176,23 @@ def prepare_spec_int8(
     empty = empty_host_plan(directory, report, selection)
     if empty is not None:
         return empty
+    module = parse_mlir_file(directory / "model.mlir")
+    if any("prov.input_metadata_mutation" in op.attributes for op in module.walk()):
+        # Resizing/restriding caller storage is a host descriptor effect. Device
+        # materialization cannot replace that effect or prove its alias ABI.
+        from merlin.targetgen.core_aten_exact_dtype import retain_native_host
+
+        (directory / "exact-dtype-refusal.json").write_text(
+            json.dumps(
+                dict(
+                    family="movement",
+                    code="input_metadata_mutation_requires_host",
+                    reason="input_metadata_mutation_requires_host",
+                )
+            )
+            + "\n"
+        )
+        return retain_native_host(directory, report, selection)
     original = (directory / "model.mlir").read_bytes()
     prepare = getattr(provider, "prepare_bundle", None)
     preparation = prepare(directory, target=target, facts=facts) if prepare is not None else {}
@@ -719,6 +746,29 @@ def prepare_spec_int8(
                 module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
             module.verify()
             (directory / "model.mlir").write_text(str(module) + "\n")
+    if plan.get("refusal_code") == "nonfinite_calibration" and (directory / "model.mlir").read_bytes() == original:
+        # A finite observer range can overflow in its own f32 subtraction.
+        # Native fixed-point components avoid calibration entirely; every
+        # result still requires the independent native bit/error-floor gate.
+        with np.load(directory / "inputs.npz") as inputs:
+            finite = all(np.isfinite(value).all() for value in inputs.values())
+        if finite:
+            components = prepare_integer_components(
+                directory,
+                report,
+                selection,
+                provider,
+                package,
+                parse_mlir_file(directory / "model.mlir"),
+                limb_attribute=f"{target}.limb",
+                native_f32=True,
+            )
+            if components is not None:
+                components["quantization_fallback"] = dict(
+                    refusal_code=plan["refusal_code"], method="native_exact_components_without_calibration"
+                )
+                (directory / "spec-int8-admission.json").write_text(json.dumps(components, indent=2) + "\n")
+                return components
     plan["source_sha256_after"] = hashlib.sha256((directory / "model.mlir").read_bytes()).hexdigest()
     document = {"selection": selection, **plan}
     (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
