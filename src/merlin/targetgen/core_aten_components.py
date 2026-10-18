@@ -19,7 +19,7 @@ def require_component_identity(directory, plan):
 
 def unlowered_data_reductions(module, limb_attribute):
     """A device prelude cannot stand in for any retained floating data reduction."""
-    from xdsl.dialects.builtin import IntegerType
+    from xdsl.dialects.builtin import IndexType, IntegerType
 
     result = []
     for ordinal, op in enumerate(module.walk()):
@@ -29,8 +29,28 @@ def unlowered_data_reductions(module, limb_attribute):
         if op.name.startswith("math."):
             result.append(ordinal)
             continue
-        if op.name in {"arith.addf", "arith.subf", "arith.mulf", "arith.divf", "arith.negf"}:
-            parent = op.parent_op()
+        if op.name in {
+            "arith.addf",
+            "arith.subf",
+            "arith.mulf",
+            "arith.divf",
+            "arith.negf",
+            "arith.cmpf",
+            "arith.cmpi",
+            "arith.maximumf",
+            "arith.minimumf",
+            "arith.maxnumf",
+            "arith.minnumf",
+            "arith.maxsi",
+            "arith.maxui",
+            "arith.minsi",
+            "arith.minui",
+        }:
+            # Index predicates select addresses or representation components;
+            # they are not retained numerical comparisons of tensor values.
+            if op.operands and all(isinstance(value.type, IndexType) for value in op.operands):
+                continue
+            parent = op
             while parent is not None and "merlin.exact_host_arithmetic" not in parent.attributes:
                 parent = parent.parent_op()
             if parent is None:

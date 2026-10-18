@@ -24,8 +24,13 @@ sizes, element/row widths, throughput rates, and the scalar-work cutoff. These
 are authored assumptions pending operator review, not timing measurements or
 numerical proofs. Workloads use contraction depth, reduction-window work,
 pointwise streams, or materialized movement bytes. They contain no overload list.
-A one-element result remains host according to the declared scalar cutoff;
-empty boundaries retain `empty_tensor_no_device_work`.
+A source whose reachable tensor data work has at most one element remains host
+according to the declared scalar cutoff; a reduction of multiple elements to one
+scalar still qualifies its arithmetic family.
+Logical scalar boundaries also stay host when export exposes their storage
+components as multiple real elements, as for a complex scalar. Representation
+width is not independent tensor work.
+Empty boundaries retain `empty_tensor_no_device_work`.
 
 Movement inspects typed index maps and slice strides. Contiguous selectors use
 reference logical rows. Element gathers pay a full selected RTL memory row per
@@ -35,6 +40,9 @@ stride congruence, and base/update selection. Reversed innermost selectors can
 therefore lose while a row copy or a different indexed merge wins. Outer-axis
 nonunit slice strides are conservatively treated as gathers as well. Unsupported
 or unavailable cost evidence retains host execution with a precise reason.
+An index expression is a constant fold only when its returned tensor has no
+live tensor-data argument dependency. Index-based component interleaving still
+selects input data and is classified as movement.
 
 `strict_per_shape` estimates the actual candidate dimensions, traffic, integer
 producer count, emitted F1 commands/fences, and full retained host work. It is
@@ -52,3 +60,17 @@ force. A conversion before host transcendental arithmetic cannot qualify its
 operation. A cost rejection restores original program, inputs, and result ABI.
 Reference-scale profitability makes no per-case latency claim; use the strict
 observation and independent timing measurements for that purpose.
+
+The reference declaration uses a common producer/traffic profile for each
+family. Actual dtype-specific limb multiplicity, integer widths, and complete
+retained epilogue instruction counts belong to the strict observation. A
+profitable reference family is a coverage-policy decision, not an assertion
+that every instantiated dtype or sample runs faster.
+
+Unqualified source comparisons and maxima/minima after a conversion also fail
+complete-operation coverage. Generated Boolean truth decoding and closed
+sign/clamp, integer RNE, signed-zero and IEEE special-value readouts carry their
+own exact host arithmetic proof markers. Index predicates select addresses or
+representation components; numerical comparisons of tensor values remain
+guarded. These readouts do not grant permission to retain arbitrary source
+predicates.

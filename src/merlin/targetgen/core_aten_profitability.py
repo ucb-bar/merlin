@@ -24,6 +24,13 @@ def prepare(directory, report, implementation, **kwargs):
     if policy not in {"reference_scale", "strict_per_shape"}:
         raise ValueError(f"unknown placement profitability policy: {policy}")
     plan = implementation(directory, report, **kwargs)
+    # One numeric candidate belongs only to bundled records. Some preparation
+    # paths annotate all retained corpus rows, including not-in-shard metadata;
+    # restore those rows before publishing this candidate's policy evidence.
+    for record, saved in zip(report["cases"], original_report["cases"], strict=True):
+        if saved.get("status") not in {None, "bundled"}:
+            record.clear()
+            record.update(saved)
     if not any(
         plan.get(key, 0)
         for key in (
@@ -44,7 +51,8 @@ def prepare(directory, report, implementation, **kwargs):
             ),
         )
         for record in report["cases"]:
-            record["numeric_admission"] = plan
+            if record.get("status") in {None, "bundled"}:
+                record["numeric_admission"] = plan
         (directory / "spec-int8-admission.json").write_text(json.dumps(plan, indent=2) + "\n")
         return plan
     strict = estimate(
@@ -55,8 +63,22 @@ def prepare(directory, report, implementation, **kwargs):
         kwargs["facts"],
     )
     strict["policy"] = "strict_per_shape"
+    boundary_shapes = [
+        entry["shape"]
+        for record in original_report["cases"]
+        if record.get("status") in {None, "bundled"}
+        for key in ("input_abi", "output_abi")
+        for entry in record.get(key, [])
+        if "shape" in entry
+    ]
     cost = (
-        estimate_reference(parse_mlir_text(original_files["model.mlir"].decode()), plan, declaration, kwargs["facts"])
+        estimate_reference(
+            parse_mlir_text(original_files["model.mlir"].decode()),
+            plan,
+            declaration,
+            kwargs["facts"],
+            logical_boundary_shapes=boundary_shapes,
+        )
         if policy == "reference_scale"
         else dict(strict)
     )
@@ -89,6 +111,7 @@ def prepare(directory, report, implementation, **kwargs):
             placement_cost=cost,
         )
     for record in report["cases"]:
-        record.update(numeric_admission=plan, numeric_selection=plan["selection"]["identities"])
+        if record.get("status") in {None, "bundled"}:
+            record.update(numeric_admission=plan, numeric_selection=plan["selection"]["identities"])
     (directory / "spec-int8-admission.json").write_text(json.dumps(plan, indent=2) + "\n")
     return plan

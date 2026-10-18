@@ -22,6 +22,8 @@ def movement_pattern(module):
 
     for op in module.walk():
         if op.name == "linalg.generic":
+            if any(child.name == "tensor.extract" for child in op.walk()):
+                evidence.append(dict(operation=op.name, reason="explicit_element_index_lookup"))
             maps = list(op.indexing_maps)
             for mapping, operand in zip(maps, op.operands, strict=True):
                 shape = operand.type.get_shape()
@@ -32,6 +34,14 @@ def movement_pattern(module):
                 if inner != output_inner:
                     index_operations += expression_cost(inner)
                     evidence.append(dict(operation=op.name, input_map=str(mapping), reason="nonunit_inner_selector"))
+        elif op.name == "linalg.transpose":
+            permutation = list(op.permutation.get_values())
+            if permutation and permutation[-1] != len(permutation) - 1:
+                evidence.append(dict(operation=op.name, reason="permuted_innermost_axis"))
+        elif op.name == "linalg.broadcast":
+            dimensions = list(op.dimensions.get_values())
+            if len(op.results[0].type.get_shape()) - 1 in dimensions:
+                evidence.append(dict(operation=op.name, reason="broadcast_innermost_axis"))
         elif op.name in {"tensor.extract_slice", "tensor.insert_slice"}:
             strides = op.properties.get("static_strides")
             if strides is None or any(s != 1 for s in strides.get_values()):
@@ -48,7 +58,7 @@ def movement_pattern(module):
     return ("element_gather" if evidence else "row_contiguous"), evidence, index_operations
 
 
-def estimate_reference(original, plan, declaration, facts):
+def estimate_reference(original, plan, declaration, facts, *, logical_boundary_shapes=()):
     """Compare declared family reference work; never use an overload roster."""
     result = dict(schema="merlin.placement_reference.v1", status="host", policy="reference_scale")
     try:
@@ -60,7 +70,36 @@ def estimate_reference(original, plan, declaration, facts):
         if not outputs:
             result.update(reason_code="no_materialized_output_work")
             return result
-        shapes = [v.type.get_shape() for v in outputs if hasattr(v.type, "get_shape")]
+        # Export can represent a complex scalar as a pair of real components.
+        # Count logical boundary elements before treating representation width
+        # as independent work. Multiple input elements reduced to a scalar do
+        # not satisfy this cutoff.
+        if logical_boundary_shapes and all(
+            all(type(d) is int and d >= 0 for d in shape)
+            and math.prod(shape) <= reference["scalar_max_elements"]
+            for shape in logical_boundary_shapes
+        ):
+            result.update(reason_code="scalar_work_retained_host", scalar_basis="logical_boundary_elements")
+            return result
+        # A reduction to one scalar can still read a large tensor. Follow
+        # source dependencies rather than mistaking its result extent for work.
+        dependencies = set(outputs)
+        pending = list(outputs)
+        while pending:
+            value = pending.pop()
+            owner = value.owner
+            operands = getattr(owner, "operands", ())
+            if getattr(owner, "name", None) == "tensor.reshape":
+                operands = operands[:1]  # The other tensor contains dimensions.
+            elif getattr(owner, "name", None) in {"tensor.dim", "tensor.rank"}:
+                operands = ()  # A descriptor query reads no tensor elements.
+            elif getattr(owner, "name", None) == "linalg.generic":
+                operands = [v for v, arg in zip(operands, owner.body.block.args, strict=True) if arg.uses]
+            for operand in operands:
+                if operand not in dependencies:
+                    dependencies.add(operand)
+                    pending.append(operand)
+        shapes = [v.type.get_shape() for v in dependencies if hasattr(v.type, "get_shape")]
         if not shapes or any(any(d < 0 for d in shape) for shape in shapes):
             raise ValueError("static materialized output extent unavailable")
         if all(math.prod(shape) <= reference["scalar_max_elements"] for shape in shapes):
@@ -72,13 +111,23 @@ def estimate_reference(original, plan, declaration, facts):
         families = {s.get("family") for s in sites}
         if not families:
             raise ValueError("no admitted semantic producer family")
-        if (
-            plan.get("quantized_contractions")
-            or plan.get("native_contractions")
-            or any(op.name in {"linalg.matmul", "linalg.batch_matmul"} for op in original.walk())
-        ):
+        from merlin.kernels.shapes import observe_contractions
+
+        source_contractions = bool(observe_contractions(original))
+        source_reductions = any(
+            op.name in {"linalg.reduce", "scf.for"}
+            or (op.name == "linalg.generic" and any(it.data.value == "reduction" for it in op.get_iterator_types()))
+            for op in original.walk()
+        )
+        if plan.get("numerical_family") in {"F2", "F4", "F5"}:
+            # A pointwise product may be packaged as K=1 GEMMs by component
+            # lowering. Its reference work is still one pointwise operation.
+            families = {
+                "contraction" if source_contractions else "reduction" if source_reductions else "elementwise_map"
+            }
+        elif source_contractions or plan.get("quantized_contractions") or plan.get("native_contractions"):
             families.add("contraction")
-        if any(op.name == "linalg.reduce" for op in original.walk()):
+        if source_reductions:
             families.add("reduction")
         family = (
             "movement"
@@ -89,6 +138,20 @@ def estimate_reference(original, plan, declaration, facts):
             if families & {"reduction", "window_mean"}
             else "elementwise_map"
         )
+        if (
+            family == "movement"
+            and any(op.name == "linalg.index" for op in original.walk())
+            and not any(op.name == "tensor.extract" for op in original.walk())
+            and not any(
+                hasattr(value.type, "get_shape") and not hasattr(value.owner, "name")
+                for value in dependencies
+            )
+        ):
+            # Static index-generated values were evaluated into a literal table
+            # by the byte-selector provider. Moving that table does none of the
+            # source arithmetic, so it is not an accelerated computation.
+            result.update(reason_code="index_generated_constant_host", family=family)
+            return result
         workload = reference["workloads"][family]
         if any(type(v) is not int or v <= 0 for v in workload.values()):
             raise ValueError("reference workload extents must be positive integers")
@@ -104,8 +167,7 @@ def estimate_reference(original, plan, declaration, facts):
             traffic = 2 * size
             host = traffic / rates["host_memcpy_bytes_per_cycle"]
             literal = any(
-                op.name in {"tensor.splat", "linalg.fill", "arith.constant"}
-                and any(hasattr(v.type, "get_shape") for v in op.results)
+                op.name in {"tensor.splat", "linalg.fill"} and any(hasattr(v.type, "get_shape") for v in op.results)
                 for op in original.walk()
             )
             if literal:

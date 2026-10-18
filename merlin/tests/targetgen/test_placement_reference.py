@@ -49,6 +49,50 @@ def test_scalar_work_is_still_host():
     )
 
 
+def test_logical_scalar_cutoff_does_not_count_complex_representation_components():
+    declaration, facts = inputs()
+    module = source(2)
+    plan = candidate(module)
+    assert estimate_reference(module, plan, declaration, facts)["status"] == "device"
+    result = estimate_reference(module, plan, declaration, facts, logical_boundary_shapes=[[], []])
+    assert result["reason_code"] == "scalar_work_retained_host"
+    assert result["scalar_basis"] == "logical_boundary_elements"
+    assert (
+        estimate_reference(module, plan, declaration, facts, logical_boundary_shapes=[[2], []])["status"]
+        == "device"
+    )
+
+
+def test_policy_uses_only_bundled_logical_boundary_shapes(tmp_path):
+    import yaml
+
+    from merlin.targetgen.core_aten_profitability import prepare
+
+    declaration, facts = inputs()
+    module = source(2)
+    (tmp_path / "model.mlir").write_text(str(module))
+    spec = tmp_path / "software.yaml"
+    spec.write_text(yaml.safe_dump(dict(placement_cost_model=declaration)))
+    scalar = dict(dtype="complex<f32>", shape=[])
+    report = dict(
+        cases=[
+            dict(status="bundled", input_abi=[scalar], output_abi=[scalar]),
+            dict(status="not_in_shard", input_abi=[dict(dtype="f32", shape=[99])]),
+        ]
+    )
+    plan = prepare(
+        tmp_path,
+        report,
+        lambda *a, **k: dict(candidate(module), exact_dtype_sites=1, selection=dict(identities={})),
+        software_spec=spec,
+        facts=facts,
+    )
+    assert plan["placement_cost"]["reason_code"] == "scalar_work_retained_host"
+    assert plan["placement_cost"]["strict_policy"]["status"] == "host"
+    assert report["cases"][0]["numeric_admission"] == plan
+    assert "numeric_admission" not in report["cases"][1]
+
+
 def test_rates_can_evict_a_reference_family_without_roster_exceptions():
     declaration, facts = inputs()
     declaration["reference_scale"]["rates"]["dma_bytes_per_cycle"] = 0.001
@@ -174,3 +218,146 @@ def test_unknown_policy_is_not_silently_replaced(tmp_path, monkeypatch):
         prepare(
             tmp_path, dict(cases=[]), lambda *a, **k: pytest.fail("must not prepare"), software_spec=spec, facts=facts
         )
+
+
+@pytest.mark.parametrize(
+    "text,reason",
+    [
+        (
+            """module { func.func @forward(%x: tensor<3x7xf32>, %e: tensor<7x3xf32>) -> tensor<7x3xf32> {
+      %v=linalg.transpose ins(%x : tensor<3x7xf32>) outs(%e : tensor<7x3xf32>) permutation=[1,0]
+      func.return %v : tensor<7x3xf32> }}""",
+            "permuted_innermost_axis",
+        ),
+        (
+            """module { func.func @forward(%x: tensor<3xf32>, %e: tensor<3x7xf32>) -> tensor<3x7xf32> {
+      %v=linalg.broadcast ins(%x : tensor<3xf32>) outs(%e : tensor<3x7xf32>) dimensions=[1]
+      func.return %v : tensor<3x7xf32> }}""",
+            "broadcast_innermost_axis",
+        ),
+    ],
+)
+def test_named_inner_axis_selectors_are_not_contiguous_dma(text, reason):
+    pattern, evidence, _ = movement_pattern(parse_mlir_text(text))
+    assert pattern == "element_gather"
+    assert evidence[0]["reason"] == reason
+
+
+def test_static_index_arithmetic_is_not_device_computation():
+    module = parse_mlir_text("""module {
+      func.func @forward(%e: tensor<7xi64>) -> tensor<7xi64> {
+        %r=linalg.generic {indexing_maps=[affine_map<(d0)->(d0)>], iterator_types=["parallel"]}
+          outs(%e : tensor<7xi64>) {
+          ^bb0(%unused: i64):
+            %i=linalg.index 0 : index
+            %v=arith.index_cast %i : index to i64
+            linalg.yield %v : i64
+          } -> tensor<7xi64>
+        func.return %r : tensor<7xi64>
+      }}""")
+    declaration, facts = inputs()
+    result = estimate_reference(module, candidate(module, "movement", "F1"), declaration, facts)
+    assert result["reason_code"] == "index_generated_constant_host"
+
+
+def test_index_selected_tensor_data_is_not_a_constant_table():
+    module = parse_mlir_text("""module {
+      func.func @forward(%x: tensor<7xi64>, %y: tensor<7xi64>) -> tensor<7xi64> {
+        %e=tensor.empty() : tensor<7xi64>
+        %r=linalg.generic {
+          indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],
+          iterator_types=["parallel"]
+        } ins(%x,%y : tensor<7xi64>,tensor<7xi64>) outs(%e : tensor<7xi64>) {
+          ^bb0(%a:i64,%b:i64,%unused:i64):
+            %i=linalg.index 0 : index
+            %zero=arith.constant 0 : index
+            %first=arith.cmpi eq, %i,%zero : index
+            %v=arith.select %first,%a,%b : i64
+            linalg.yield %v : i64
+          } -> tensor<7xi64>
+        func.return %r : tensor<7xi64>
+      }}""")
+    declaration, facts = inputs()
+    result = estimate_reference(module, candidate(module, "movement", "F1"), declaration, facts)
+    assert result["reason_code"] == "profitable_reference_family"
+
+
+def test_component_k_one_packaging_does_not_change_pointwise_reference_family():
+    declaration, facts = inputs()
+    module = source(7)
+    result = estimate_reference(module, candidate(module, "contraction", "F2"), declaration, facts)
+    assert result["family"] == "elementwise_map"
+    assert result["workload"]["operations_per_element"] == 1
+
+
+@pytest.mark.parametrize("admitted", [False, True])
+def test_policy_evidence_is_attributed_only_to_the_bundled_case(tmp_path, admitted):
+    import json
+
+    import yaml
+
+    from merlin.targetgen.core_aten_profitability import prepare
+
+    declaration, facts = inputs()
+    module = source(7)
+    (tmp_path / "model.mlir").write_text(str(module))
+    spec = tmp_path / "software.yaml"
+    spec.write_text(yaml.safe_dump(dict(placement_cost_model=declaration)))
+    report = dict(cases=[dict(status="bundled"), dict(status="not_in_shard", case_id="unselected")])
+    inactive = report["cases"][1]
+
+    def implementation(directory, report, **kwargs):
+        for row in report["cases"]:
+            row["numeric_admission"] = dict(candidate(module), exact_dtype_sites=1)
+        return dict(candidate(module), exact_dtype_sites=int(admitted), selection=dict(identities={}))
+
+    prepare(tmp_path, report, implementation, software_spec=spec, facts=facts)
+    assert inactive is report["cases"][1]
+    assert inactive == dict(status="not_in_shard", case_id="unselected")
+    assert "placement_cost" in report["cases"][0]["numeric_admission"]
+    json.dumps(report)
+
+
+def test_shape_literal_does_not_turn_a_row_copy_into_scalar_fill_work():
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import DenseIntOrFPElementsAttr, TensorType, i64
+
+    declaration, facts = inputs()
+    module = movement()
+    before = estimate_reference(module, candidate(module, "movement", "F1"), declaration, facts)
+    function = next(op for op in module.walk() if op.name == "func.func")
+    shape = arith.ConstantOp(DenseIntOrFPElementsAttr.from_list(TensorType(i64, [2]), [1, 7]))
+    function.body.block.insert_op_before(shape, function.body.block.first_op)
+    after = estimate_reference(module, candidate(module, "movement", "F1"), declaration, facts)
+    assert after == before
+
+
+@pytest.mark.parametrize("extent,status", [(1, "host"), (11, "device")])
+def test_scalar_output_reduction_is_not_confused_with_scalar_work(extent, status):
+    module = parse_mlir_text(f"""module {{
+      func.func @forward(%x: tensor<{extent}xf32>,%seed: tensor<f32>) -> tensor<f32> {{
+        %r=linalg.reduce ins(%x : tensor<{extent}xf32>) outs(%seed : tensor<f32>) dimensions=[0]
+          (%a: f32,%b: f32) {{
+            %v=arith.addf %a,%b : f32
+            linalg.yield %v : f32
+          }}
+        func.return %r : tensor<f32>
+      }} }}""")
+    plan = dict(numerical_family="F2", sites=[dict(status="admitted", family="reduction")])
+    declaration, facts = inputs()
+    result = estimate_reference(module, plan, declaration, facts)
+    assert result["status"] == status
+    if status == "device":
+        assert result["family"] == "reduction"
+
+
+def test_reshape_dimension_tensor_does_not_create_nonscalar_data_work():
+    module = parse_mlir_text("""module {
+      func.func @forward(%x: tensor<1xf32>) -> tensor<1x1xf32> {
+        %shape=arith.constant dense<[1,1]> : tensor<2xi64>
+        %r=tensor.reshape %x(%shape) : (tensor<1xf32>,tensor<2xi64>) -> tensor<1x1xf32>
+        func.return %r : tensor<1x1xf32>
+      }}""")
+    declaration, facts = inputs()
+    plan = dict(numerical_family="F1", sites=[dict(status="admitted", family="movement")])
+    assert estimate_reference(module, plan, declaration, facts)["reason_code"] == "scalar_work_retained_host"
