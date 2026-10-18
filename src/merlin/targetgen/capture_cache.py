@@ -37,6 +37,16 @@ def implementation_identity() -> dict:
         "merlin.targetgen._recipe_quantizer",
         "merlin.capture.integerization",
         "merlin.targetgen.core_aten_w8a8_reference",
+        "merlin.targetgen.exact_arithmetic",
+        "merlin.runtime.exact_readout",
+        "merlin.targetgen.exact_quantized_reference",
+        "merlin.targetgen.recipe_numerics",
+        "merlin.targetgen.quant_recipe",
+        "merlin.targetgen.readout_facet",
+        "merlin.xdsl_dialects.lowering.compute_groups",
+        "merlin.xdsl_dialects.lowering.window_sum",
+        "merlin.targetgen._recipe_integer",
+        "merlin.targetgen._capture_integer_agreement",
         "merlin.targetgen.quant_layer_plan",
         "merlin.targetgen.software_spec",
         "merlin.targetgen.transfer_contracts",
@@ -55,6 +65,11 @@ def implementation_identity() -> dict:
     for owner in owners:
         path = module_source_path(owner)
         result[owner] = {"path": str(path), "sha256": sha256_file(path)}
+    from merlin.common.paths import contract_dir
+
+    for name in ("quant_schema.json", "quant_schema_source.json"):
+        path = contract_dir() / name
+        result["contract/" + name] = {"path": str(path), "sha256": sha256_file(path)}
     return result
 
 

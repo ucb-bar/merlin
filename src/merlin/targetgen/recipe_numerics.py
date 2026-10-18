@@ -1,27 +1,8 @@
-"""Exact integer parameters for the non-contraction int8 recipes, and their bit-level semantics.
+"""Prove integer recipes against exact rational quantized arithmetic.
 
-A per-tensor symmetric int8 graph carries a floating scale on every edge. A non-contraction operation
-between two such edges is still integer work on an accumulate-into-int32, read-out-once datapath, but
-only if its floating coefficients are restated as INTEGERS applied in the int32 accumulator plus ONE
-rounding readout. Rounding each operand onto the int8 load path first (the obvious recipe) rounds twice
-and saturates whenever a coefficient exceeds one; measured on realistic data that is 50-95 % bit-exact
-where the single-rounding form is 99.99-100 %.
-
-This module is the target-agnostic arithmetic of those forms. It computes, from the edge scales:
-
-- :func:`linear_combination` -- ``y = a*s_a/s_o + b*s_b/s_o`` (add.Tensor / sub.Tensor) as signed
-  integer weights ``Wa, Wb`` (a best rational approximation of ``s_b/s_a``) and one readout scale;
-- :func:`affine` -- ``y = (x*s_x*k + c)/s_o`` (add/sub/mul/div.Scalar, neg, relu) as an integer gain
-  ``G`` (chosen so ``G*c/s_x`` is nearly an integer), an int32 accumulator constant ``B`` and one
-  readout scale, negative for a negation;
-- :func:`requantize` -- a movement (copy, cat input, pad interior) between two scales;
-- :func:`constant_code` -- a fill or pad value on the output grid;
-- :func:`window_mean_readout` -- the readout scale of an average pool or mean over a count.
-
-and :func:`readout` / :meth:`IntegerRecipe.evaluate` execute a form exactly as a readout does: int32
-accumulator, optional ReLU on the accumulator, ONE binary32 multiply, round half to even, saturate.
-Which hardware realises the integer weights (a constant ``c*I`` contraction, a scaled load, an
-accumulator seed) is a lowering decision and is not made here. Nothing here knows a target.
+Device operations are exact integer math with full int32 readout. The host
+performs one exact rational RNE quantization. Coefficients and seeds must be
+identical before quantization; output-code equivalence cannot license rounding.
 """
 
 from __future__ import annotations
@@ -31,9 +12,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from merlin.runtime.exact_readout import requantize_int32
+from merlin.targetgen.exact_arithmetic import quantize, rational
+
 #: The largest integer weight the forms use, as three signed int8 parts of at most 127 each. A weight
 #: is applied as ``sum(part * I)`` contractions into the int32 accumulator, so it never passes an int8
-#: load path. 381 gives a ratio error near 1e-5 for the scale pairs measured.
+#: load path. Every proposed form requires exact coefficient and seed equality.
 MAX_WEIGHT = 381
 MAX_PART = 127
 INT32 = (-(2**31), 2**31 - 1)
@@ -44,14 +28,10 @@ class RecipeNumericsError(ValueError):
 
 
 def _positive(name: str, value: float) -> float:
-    value = float(value)
+    value = rational(value)
     if not math.isfinite(value) or value <= 0:
         raise RecipeNumericsError(f"{name} must be a finite positive scale, got {value!r}")
     return value
-
-
-def _f32(value: float) -> float:
-    return float(np.float32(value))
 
 
 def split_weight(weight: int, part_max: int = MAX_PART) -> tuple[int, ...]:
@@ -69,28 +49,17 @@ def split_weight(weight: int, part_max: int = MAX_PART) -> tuple[int, ...]:
 
 
 def best_rational(ratio: float, *, max_weight: int = MAX_WEIGHT) -> tuple[int, int]:
-    """``(p, q)`` with ``q > 0``, ``|p|, q <= max_weight`` and ``p/q`` closest to ``ratio``.
-
-    Ties prefer the smaller ``q`` (fewer and smaller constant parts).
-    """
-    if not math.isfinite(ratio):
-        raise RecipeNumericsError("ratio must be finite")
-    best = None
-    for q in range(1, max_weight + 1):
-        p = round(ratio * q)
-        if abs(p) > max_weight:
-            continue
-        error = abs(p / q - ratio)
-        if best is None or error < best[0] - 1e-18:
-            best = (error, p, q)
-    if best is None:
-        raise RecipeNumericsError(f"no weight pair within {max_weight} approximates {ratio!r}")
-    return best[1], best[2]
+    """Exact ``(p, q)`` with ``q > 0`` and bounded weights; otherwise refuse."""
+    ratio = rational(ratio)
+    p, q = ratio.numerator, ratio.denominator
+    if abs(p) > max_weight or q > max_weight:
+        raise RecipeNumericsError("exact-arithmetic proof failed: exact coefficient weights exceed the bound")
+    return p, q
 
 
 @dataclass(frozen=True)
 class IntegerRecipe:
-    """``y = sat(RNE(f32(act(sum_i w_i * x_i + constant)) * f32(readout_scale)))``.
+    """``y = clamp(RNE(act(sum_i w_i * x_i + constant) * rational_scale))``.
 
     ``weights`` apply to the int8 operand codes in order; ``constant`` is the int32 accumulator seed;
     ``activation`` is ``none`` or ``relu`` and acts on the accumulator BEFORE the scale, as a readout
@@ -99,7 +68,7 @@ class IntegerRecipe:
 
     weights: tuple[int, ...]
     constant: int
-    readout_scale: float
+    readout_scale: object
     activation: str = "none"
     qmin: int = -128
     qmax: int = 127
@@ -107,14 +76,18 @@ class IntegerRecipe:
     form: str = ""
 
     def __post_init__(self) -> None:
+        if len(self.weights) not in (1, 2):
+            raise RecipeNumericsError("an affine recipe requires at most two tensor operands")
+        if not math.isfinite(self.readout_scale):
+            raise RecipeNumericsError("readout scale must be finite")
         if self.activation not in {"none", "relu"}:
             raise RecipeNumericsError(f"activation must be none or relu, got {self.activation!r}")
         if self.activation == "relu" and self.readout_scale < 0:
             # The readout applies ReLU before the scale: relu(x)*s with s < 0 is never relu(x*s).
             raise RecipeNumericsError("a readout ReLU cannot pair with a negative readout scale")
-        if not INT32[0] <= self.constant <= INT32[1]:
+        if type(self.constant) is not int or not INT32[0] <= self.constant <= INT32[1]:
             raise RecipeNumericsError("the accumulator constant exceeds int32")
-        if any(abs(weight) > MAX_WEIGHT for weight in self.weights):
+        if any(type(weight) is not int or abs(weight) > MAX_WEIGHT for weight in self.weights):
             raise RecipeNumericsError(f"an integer weight exceeds {MAX_WEIGHT}")
 
     def parts(self) -> tuple[tuple[int, ...], ...]:
@@ -143,24 +116,35 @@ class IntegerRecipe:
             "weights": list(self.weights),
             "weight_parts": [list(parts) for parts in self.parts()],
             "constant": self.constant,
-            "readout_scale": self.readout_scale,
+            "readout": "full_i32",
+            "requantization": "exact_rational_host",
+            "scale_numerator": str(rational(self.readout_scale).numerator),
+            "scale_denominator": str(rational(self.readout_scale).denominator),
+            "zero_point": 0,
+            "rounding": "half_to_even",
             "activation": self.activation,
             "quant_min": self.qmin,
             "quant_max": self.qmax,
-            "ratio_error": self.ratio_error,
+            "ratio_error": float(self.ratio_error),
         }
 
 
 def readout(accumulator, scale: float, *, relu: bool = False, qmin: int = -128, qmax: int = 127) -> np.ndarray:
-    """Accumulator -> int8 code: optional ReLU, one binary32 multiply, round half to even, saturate."""
-    values = np.asarray(accumulator, dtype=np.int64)
+    """Full-width int32 accumulator -> exact host RNE and saturation."""
+    values = np.asarray(accumulator)
     if relu:
         values = np.maximum(values, 0)
-    if np.any(np.abs(values) >= 2**24):
-        # binary32 holds every integer below 2^24 exactly; beyond it the conversion itself rounds.
-        raise RecipeNumericsError("accumulator values at or beyond 2^24 are not exact in binary32")
-    product = values.astype(np.float32) * np.float32(scale)
-    return np.clip(np.rint(product), qmin, qmax).astype(np.int64)
+    coefficient = rational(scale)
+    try:
+        return requantize_int32(
+            values,
+            scale_numerator=coefficient.numerator,
+            scale_denominator=coefficient.denominator,
+            quant_min=qmin,
+            quant_max=qmax,
+        )
+    except ValueError as exc:
+        raise RecipeNumericsError(str(exc)) from exc
 
 
 def linear_combination(
@@ -176,26 +160,29 @@ def linear_combination(
 ) -> IntegerRecipe:
     """``y = (s_a*a + sign_b*s_b*b)/s_out`` (add.Tensor, sub.Tensor with ``sign_b=-1``).
 
-    ``Wa/Wb`` is the best rational approximation of ``s_a/s_b`` within ``max_weight``; the minus of a
+    ``Wa/Wb`` is the exact rational representation of ``s_a/s_b`` within ``max_weight``; the minus of a
     subtraction is the sign of ``Wb``, applied in the int32 accumulator and never to an int8 operand
     (negating -128 on a load saturates). The readout scale is ``s_a/(s_out*Wa)``.
     """
-    s_a, s_b, s_out = _positive("s_a", s_a), _positive("s_b", s_b), _positive("s_out", s_out)
+    s_a, s_b, s_out = (
+        rational(_positive(name, value)) for name, value in (("s_a", s_a), ("s_b", s_b), ("s_out", s_out))
+    )
     if sign_b not in (1, -1):
         raise RecipeNumericsError("sign_b must be +1 or -1")
     wb, wa = best_rational(s_b / s_a, max_weight=max_weight)
     if wb == 0:
         raise RecipeNumericsError(f"s_b/s_a = {s_b / s_a!r} rounds to a zero weight within {max_weight}")
-    return IntegerRecipe(
+    recipe = IntegerRecipe(
         weights=(wa, sign_b * wb),
         constant=0,
-        readout_scale=_f32(s_a / (s_out * wa)),
+        readout_scale=s_a / (s_out * wa),
         activation=activation,
         qmin=qmin,
         qmax=qmax,
-        ratio_error=abs(wb / wa - s_b / s_a) / (s_b / s_a),
+        ratio_error=0,
         form="linear_combination",
     )
+    return prove_recipe(recipe, (s_a / s_out, sign_b * s_b / s_out))
 
 
 def affine(
@@ -208,78 +195,107 @@ def affine(
     qmin: int = -128,
     qmax: int = 127,
     max_weight: int = MAX_WEIGHT,
-    tolerance: float = 3e-5,
+    tolerance: float = 0,
 ) -> IntegerRecipe:
-    """``y = (gain*s_x*x + offset)/s_out`` (add.Scalar, sub.Scalar, mul.Scalar, div.Scalar, neg, relu).
+    """Propose integer weights/seed, then prove the complete code domain exactly.
 
-    With an offset the accumulator is ``G*x + B``: ``G`` is the smallest integer gain up to
-    ``max_weight`` for which ``G*offset/(gain*s_x)`` lies within ``tolerance`` input codes of an
-    integer (else the closest one), ``B`` is that integer as an int32 seed, and the readout scale is
-    ``gain*s_x/(s_out*G)``. Without an offset ``G = 1`` and the whole coefficient is the readout scale,
-    negative for a negation. A relu with a negative overall gain is refused (see IntegerRecipe).
+    A small coefficient error is insufficient: every rounded/clamped output
+    must equal rational evaluation of the original gain and offset.
     """
-    s_x, s_out = _positive("s_x", s_x), _positive("s_out", s_out)
+    s_x, s_out = rational(_positive("s_x", s_x)), rational(_positive("s_out", s_out))
+    gain, offset = rational(gain), rational(offset)
+    if tolerance != 0:
+        raise RecipeNumericsError("exact recipes do not permit an approximation tolerance")
     if not math.isfinite(gain) or gain == 0 or not math.isfinite(offset):
         raise RecipeNumericsError("gain must be finite and nonzero, and offset finite")
     shift = offset / (gain * s_x)  # the offset in input codes
     if shift == 0:
-        return IntegerRecipe(
+        recipe = IntegerRecipe(
             weights=(1,),
             constant=0,
-            readout_scale=_f32(gain * s_x / s_out),
+            readout_scale=gain * s_x / s_out,
             activation=activation,
             qmin=qmin,
             qmax=qmax,
             form="affine",
         )
-    best = None
-    for g in range(1, max_weight + 1):
-        seed = round(g * shift)
-        error = abs(g * shift - seed) / g
-        if best is None or error < best[0] - 1e-18:
-            best = (error, g, seed)
-        if error <= tolerance:
-            best = (error, g, seed)
-            break
-    error, g, seed = best
-    return IntegerRecipe(
+        return prove_recipe(recipe, (gain * s_x / s_out,), offset / s_out)
+    g, seed = shift.denominator, shift.numerator
+    if g > max_weight:
+        raise RecipeNumericsError("exact-arithmetic proof failed: affine seed requires unbounded integer weights")
+    error = 0
+    recipe = IntegerRecipe(
         weights=(g,),
         constant=int(seed),
-        readout_scale=_f32(gain * s_x / (s_out * g)),
+        readout_scale=gain * s_x / (s_out * g),
         activation=activation,
         qmin=qmin,
         qmax=qmax,
         ratio_error=error,
         form="affine",
     )
+    return prove_recipe(recipe, (gain * s_x / s_out,), offset / s_out)
 
 
-def requantize(s_in: float, s_out: float) -> dict:
+def prove_recipe(recipe, coefficients, offset=0):
+    """Require identical intermediate coefficients, then exhaust the signed-i8 code domain."""
+    factor = rational(recipe.readout_scale)
+    if (
+        any(rational(c) != w * factor for c, w in zip(coefficients, recipe.weights, strict=True))
+        or rational(offset) != recipe.constant * factor
+    ):
+        raise RecipeNumericsError("exact-arithmetic proof failed: intermediate arithmetic differs")
+    codes = np.arange(-128, 128)
+    inputs = np.meshgrid(*([codes] * len(coefficients)), indexing="ij")
+    values = np.full(inputs[0].shape, rational(offset), dtype=object)
+    for coefficient, code in zip(coefficients, inputs, strict=True):
+        values += rational(coefficient) * code
+    if recipe.activation == "relu":
+        values = np.maximum(values, 0)
+    expected = quantize(values, 1, quant_min=recipe.qmin, quant_max=recipe.qmax)
+    actual = recipe.evaluate(*inputs)
+    if not np.array_equal(actual, expected):
+        count = int(np.count_nonzero(actual != expected))
+        raise RecipeNumericsError(f"exact-arithmetic proof failed for {count} input codes")
+    return recipe
+
+
+def requantize(s_in: float, s_out: float, *, qmin=-128, qmax=127) -> dict:
     """A movement between two scales: an exact copy when equal, else one rounding at ``s_in/s_out``.
 
-    A load-path scale rounds once and saturates, which matches the reference requantization exactly
-    (cat with independent input scales measured 100 %), so a movement never needs the accumulator.
+    Scaling runs on the host in exact rational arithmetic; it is never an approximate MVIN scale.
     """
     s_in, s_out = _positive("s_in", s_in), _positive("s_out", s_out)
-    if s_in == s_out:
-        return {"form": "copy", "scale": 1.0}
-    return {"form": "scaled_copy", "scale": _f32(s_in / s_out)}
+    ratio = rational(s_in) / rational(s_out)
+    return dict(
+        form="copy" if ratio == 1 else "host_requant",
+        readout="full_i32",
+        scale_numerator=str(ratio.numerator),
+        scale_denominator=str(ratio.denominator),
+        zero_point=0,
+        quant_min=qmin,
+        quant_max=qmax,
+        rounding="half_to_even",
+    )
 
 
 def constant_code(value: float, s_out: float, *, qmin: int = -128, qmax: int = 127) -> int:
     """A fill or pad value on the output grid: ``sat(RNE(value/s_out))``, computed at compile time."""
     s_out = _positive("s_out", s_out)
+    if math.isnan(value):
+        raise RecipeNumericsError("a NaN fill has no exact rational code")
     if not math.isfinite(value):
         # -inf/+inf fills (masks) saturate to the rails, as the reference requantization does.
         return qmin if value < 0 else qmax
-    return int(min(qmax, max(qmin, round(value / s_out))))
+    return int(min(qmax, max(qmin, round(rational(value) / rational(s_out)))))
 
 
-def window_mean_readout(s_in: float, divisor: int, s_out: float) -> float:
+def window_mean_readout(s_in: float, divisor: int, s_out: float, *, qmin=-128, qmax=127) -> float:
     """Readout scale of an average pool / mean over ``divisor`` summed elements: ``s_in/(divisor*s_out)``."""
     if type(divisor) is not int or divisor < 1:
         raise RecipeNumericsError("divisor must be a positive integer count")
-    return _f32(_positive("s_in", s_in) / (divisor * _positive("s_out", s_out)))
+    ratio = rational(_positive("s_in", s_in)) / (divisor * rational(_positive("s_out", s_out)))
+    return ratio
 
 
 def narrow_range(qmax: int = 127) -> tuple[int, int]:
