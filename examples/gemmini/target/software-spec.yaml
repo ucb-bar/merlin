@@ -113,6 +113,54 @@ operations:
     broadcasting: [none, outer]
     layouts: [row_major_contiguous]
     aliasing: [disjoint_inputs_outputs]
+  movement_bitwise:
+    status: reviewed
+    families: [movement]
+    placement: accelerator
+    signature:
+      numerical_family: [F1]
+      operand_dtypes: [i1, int8, i16, f16, bf16, i32, f32, i64, f64, complex<f32>]
+      layouts: [row_major_contiguous]
+      aliasing: [disjoint_inputs_outputs]
+    numerical_contract:
+      family: F1
+      arithmetic: none
+      representation: opaque_little_endian_bytes
+      proof: closed_static_element_selectors
+      quantization: none
+      device_transfer_dtype: int8
+      comparison: native_eager_bits
+  component_linear:
+    status: reviewed
+    families: [elementwise_map, reduction]
+    placement: accelerator
+    signature:
+      numerical_family: [F2, F4, F5]
+      operand_dtypes: [int8]
+      accumulator_dtype: i32
+      readout_dtype: i32
+    numerical_contract:
+      representation: signed_radix_256_components
+      producer: closed_static_linear_integer
+      accumulation: exact_i32_with_all_partial_sums_bounded
+      readout: full_i32
+      recombination: retained_source_host_exact_integer
+  component_bilinear:
+    status: reviewed
+    families: [contraction]
+    placement: accelerator
+    signature:
+      numerical_family: [F2, F4, F5]
+      operand_dtypes: [int8]
+      accumulator_dtype: i32
+      readout_dtype: i32
+      ranks: [2, 3]
+    numerical_contract:
+      representation: signed_radix_256_components
+      producer: closed_static_bilinear_integer
+      accumulation: exact_i32_with_all_partial_sums_bounded
+      readout: full_i32
+      recombination: retained_source_host_exact_integer
   host_only:
     families: [reduction, normalization, attention, softmax]
     placement: host
