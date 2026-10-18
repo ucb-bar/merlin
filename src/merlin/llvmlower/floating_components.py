@@ -50,10 +50,35 @@ def rewrite_floating_components(
     function = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
     grids = dict(zip(function.body.block.args, input_grids))
     grids.update(known_grids or {})
-    wide_packing = any(g is not None and g[1].bit_length() > 52 for g in grids.values())
+    packing_grids = [g for g in grids.values() if g is not None and g[1]]
+    for op in function.walk():
+        if op.name != "arith.constant":
+            continue
+        typ = op.results[0].type
+        if str(getattr(typ, "element_type", typ)) not in FORMAT:
+            continue
+        attr = op.properties.get("value", op.attributes.get("value"))
+        values = list(attr.get_values()) if hasattr(attr, "get_values") else [attr.value.data]
+        constant_grid = finite_grid(finite_values(values) if ieee_pointwise else values)
+        if constant_grid[1]:
+            packing_grids.append(constant_grid)
+    common_exponent = min((e for e, b in packing_grids), default=0)
+    # A division can introduce the output format's smallest dyadic quantum,
+    # even when the input itself has a short integral representation.
+    aligned_bits = max(((b << (e - common_exponent)).bit_length() for e, b in packing_grids), default=0)
+    wide_packing = aligned_bits > 52 or any(
+        op.name == "arith.divf" and str(op.results[0].type) in {"bf16", "f32", "f64"} for op in function.walk()
+    )
     if wide_packing:
-        i64, i128 = IntegerType(512), IntegerType(1024)
-    packing_limit = 511 if wide_packing else 52
+        # A bilinear result may become a later linear producer's operand.
+        # Size that operand representation for both significands and carries,
+        # rather than proving the first GEMM and stranding its epilogue.
+        required_bits = aligned_bits + 2
+        if any(op.name == "arith.mulf" for op in function.walk()):
+            required_bits = max(required_bits, 2 * aligned_bits + 32)
+        packing_width = 1 << (max(512, required_bits) - 1).bit_length()
+        i64, i128 = IntegerType(packing_width), IntegerType(2 * packing_width)
+    packing_limit = i64.width.data - 1 if wide_packing else 52
     reconstruction_limit = i128.width.data - 8
 
     complex_sources = {function.body.block.args[i] for i in complex_inputs}
@@ -101,6 +126,7 @@ def rewrite_floating_components(
             "tensor.collapse_shape",
             "tensor.expand_shape",
             "tensor.cast",
+            "tensor.reshape",
             "linalg.copy",
             "linalg.broadcast",
             "linalg.transpose",
@@ -121,17 +147,17 @@ def rewrite_floating_components(
         return None
 
     def pack(value, exponent, operations):
-        if allow_reassociation and value in raw_forms:
+        if allow_reassociation and value in raw_forms and raw_forms[value][3] == 1:
             integer, source_exponent, bound, divisor = raw_forms[value]
-            if divisor != 1 or exponent > source_exponent:
+            if divisor != 1 or (bound and exponent > source_exponent):
                 raise ValueError("raw rational component cannot be packed as an integer")
-            aligned = bound << (source_exponent - exponent)
+            aligned = bound << (source_exponent - exponent) if bound else 0
             if aligned.bit_length() >= i64.width.data - 1:
                 raise ValueError("raw exact component exceeds the signed-i64 operand representation")
 
             def scalar(values, emit):
                 result = values[0]
-                if source_exponent != exponent:
+                if bound and source_exponent != exponent:
                     shift = emit(arith.ConstantOp(IntegerAttr(source_exponent - exponent, i128)))
                     result = emit(arith.ShLIOp(result, shift))
                 return emit(arith.TruncIOp(result, i64))
@@ -150,6 +176,22 @@ def rewrite_floating_components(
             raise ValueError("aligned fixed-point coefficient exceeds the exact binary64 packing bound")
         if not wide_packing and not -1023 <= exponent <= 1074:
             raise ValueError("exact binary64 packing scale is outside its representable exponent range")
+
+        from merlin.llvmlower.component_carriers import carry, data_operand_indices
+
+        def contains_raw(source):
+            if source in raw_forms:
+                return raw_forms[source][3] == 1
+            owner = source.owner
+            indices = data_operand_indices(owner) if hasattr(owner, "name") else []
+            return any(contains_raw(owner.operands[i]) for i in indices)
+
+        indices = data_operand_indices(value.owner) if hasattr(value.owner, "name") else []
+        if allow_reassociation and indices and contains_raw(value):
+            packed = [pack(value.owner.operands[i], exponent, operations)[0] for i in indices]
+            result = carry(value, packed, i64, operations)
+            bounds[result] = aligned
+            return result, aligned
 
         def scalar(args, emit):
             value = args[0]
@@ -201,6 +243,7 @@ def rewrite_floating_components(
         proofs=proofs,
         packing_limit=packing_limit,
         wide_packing=wide_packing,
+        source_grid=grid,
         ieee_pointwise=ieee_pointwise,
     )
     for op in list(function.body.block.ops):
@@ -243,6 +286,23 @@ def rewrite_floating_components(
                             digits += 1
                             capacity = 256 * capacity + 127
                         bound = (1 << 31) * sum(1 << (8 * j) for j in range(digits))
+                        from merlin.llvmlower.static_polynomials import PolynomialRefusal, analyze_static_polynomial
+
+                        try:
+                            atoms, rows = analyze_static_polynomial(op, require_bilinear=False)
+                            magnitudes = dict(zip(sources, (b for _, b in packed), strict=True))
+                            indexed_bound = max(
+                                (
+                                    sum(abs(c) * prod(magnitudes[atoms[i][0]] for i in key) for key, c in row.items())
+                                    for row in rows
+                                ),
+                                default=0,
+                            )
+                            if Fraction(indexed_bound).denominator != 1:
+                                raise PolynomialRefusal("additive component bound is not integral")
+                            bound = min(bound, int(indexed_bound))
+                        except (PolynomialRefusal, KeyError):
+                            pass
                         if bound.bit_length() < reconstruction_limit:
                             integer.attributes["merlin.exact_additive"] = StringAttr("closed_zero_seed_sum")
                             operations.extend(additive_ops)
