@@ -30,3 +30,44 @@ def test_native_conversion_does_not_grow_import_path():
     for _ in range(10):
         assert worker._to_native([[1], [2]]) == [[1], [2]]
     assert sys.path == before
+
+
+def test_scalar_complex_product_keeps_reduction_seed_in_loader():
+    """Normalizing the capture must preserve the original eager bits and ABI."""
+    from merlin.targetgen.core_aten_capture import loader_source
+
+    tensor = dict(
+        kind="tensor",
+        dtype="complex64",
+        shape=[],
+        stride=[],
+        storage_offset=0,
+        requires_grad=False,
+        values=dict(kind="complex", real=0.0, imag=0.0),
+    )
+    case = dict(
+        overload="aten.prod.default",
+        arguments=dict(args=dict(kind="tuple", items=[tensor]), kwargs={}),
+        expected=tensor,
+    )
+    source = loader_source(case)
+    script = f"""
+import torch
+scope={{}}
+exec({source!r},scope)
+model,inputs=scope['get_model_and_inputs']()
+for overload,tail,kwargs in [('default',[],{{}}),('dim_int',[0,False],{{}}),('dim_int',[-1,True],{{}})]:
+ scope['_DOCUMENT']['overload']='aten.prod.'+overload
+ scope['_DOCUMENT']['arguments']['args']['items'] = [{{'input_index':0}}, *tail]
+ scope['_DOCUMENT']['arguments']['kwargs'] = kwargs
+ for dtype in (torch.complex64,torch.complex128):
+  for real in (0.,-0.,1.,-2.,float('inf'),-float('inf'),float('nan')):
+   for imag in (0.,-0.,3.,float('inf'),float('nan')):
+    x=torch.tensor(complex(real,imag),dtype=dtype)
+    expected=getattr(torch.ops.aten.prod,overload)(x,*tail,**kwargs)
+    actual=model(x)
+    assert actual.shape == expected.shape == torch.Size([])
+    assert torch.equal(actual.reshape(-1).view(torch.uint8),expected.reshape(-1).view(torch.uint8)), (x,actual,expected)
+    assert actual.untyped_storage()._cdata != x.untyped_storage()._cdata
+"""
+    subprocess.run([str(capture_python()), "-c", script], check=True)
