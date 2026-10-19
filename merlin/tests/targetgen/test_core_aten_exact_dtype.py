@@ -143,6 +143,12 @@ def test_empty_boundary_decision_precedes_provider_and_quantized_capture(tmp_pat
         def prepare_bundle(self, *args, **kwargs):
             raise AssertionError("empty boundary must not ask the provider for work")
 
+    specification = tmp_path / "software.yaml"
+    specification.write_text(
+        "placement_cost_model: {}\n"
+        "numerical_semantics: {native_unit_contract: {excluded_constructions: []}}\n"
+    )
+    (tmp_path / "model.mlir").write_text("module {}")
     record = dict(
         status="bundled", input_abi=[dict(dtype="f16", shape=[0, 4])], output_abi=[dict(dtype="f16", shape=[0, 4])]
     )
@@ -151,7 +157,7 @@ def test_empty_boundary_decision_precedes_provider_and_quantized_capture(tmp_pat
         dict(cases=[record]),
         target="test",
         facts={},
-        software_spec=None,
+        software_spec=specification,
         host_capabilities=None,
         provider=Provider(),
         package=None,
@@ -160,7 +166,7 @@ def test_empty_boundary_decision_precedes_provider_and_quantized_capture(tmp_pat
     assert record["numeric_admission"]["status"] == "host"
 
 
-def test_data_specialized_bounds_reject_changed_input_or_source(tmp_path):
+def test_dtype_bounds_allow_new_inputs_but_bind_source(tmp_path):
     from merlin.targetgen.core_aten_components import require_component_identity
 
     source = "builtin.module {}"
@@ -169,12 +175,16 @@ def test_data_specialized_bounds_reject_changed_input_or_source(tmp_path):
     plan = dict(
         exact_dtype_sites=1,
         schedule_proof=dict(source_sha256=hashlib.sha256(source.encode()).hexdigest()),
-        input_bound_proof=dict(input_sha256=hashlib.sha256(b"complete recorded payload").hexdigest()),
+        input_bound_proof=dict(method="full_dtype_storage_domain", absolute_bounds=[1 << 31]),
+        native_semantic_proof=dict(status="proven"),
     )
     require_component_identity(tmp_path, plan)
     (tmp_path / "inputs.npz").write_bytes(b"different payload")
-    with pytest.raises(ValueError, match="input bytes changed"):
+    require_component_identity(tmp_path, plan)
+    plan["input_bound_proof"]["input_sha256"] = "legacy pin"
+    with pytest.raises(ValueError, match="input-independent"):
         require_component_identity(tmp_path, plan)
+    del plan["input_bound_proof"]["input_sha256"]
     (tmp_path / "model.mlir").write_text(source + " // changed\n")
     with pytest.raises(ValueError, match="source changed"):
         require_component_identity(tmp_path, plan)
