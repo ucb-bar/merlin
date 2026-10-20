@@ -3,7 +3,7 @@ title: General native dtype component proofs
 kind: design
 status: current
 owner: core
-last_verified: 2026-10-19
+last_verified: 2026-10-20
 related: [host_cpu_arithmetic, core_aten_bitwise_movement]
 code_refs: [src/merlin/targetgen/native_ieee_certificate.py, src/merlin/targetgen/native_typed_semantics.py, src/merlin/llvmlower/ieee_dyadic_ir.py, src/merlin/llvmlower/significand_products.py, src/merlin/llvmlower/integer_division_components.py]
 ---
@@ -156,3 +156,113 @@ pointwise component program, not an algebraic rewrite of arbitrary complex
 arithmetic. In particular, replacing multiple typed operations by one exact
 Gaussian expression would change rounding and is forbidden. Complex contractions
 retain the aggregate order/payload refusal until separately proved.
+
+## Integer aggregate and carrier closure
+
+A closed integer program uses the storage/modular theorem independently of any
+IEEE certificate. A positive literal signed divisor excludes both division by
+zero and signed minimum divided by minus one. Exact limb accumulation first
+reconstructs the original storage ring; its signed quotient then truncates toward
+zero. Moving that quotient before the storage wrap would change the program and
+is forbidden. Named additive reductions expose their dimension maps to the same
+limb sum producer as generic reductions. No floating proof is needed.
+
+A compile-time integer coefficient too wide for one bounded accumulator product
+is expanded into signed radix-256 literal planes. Each coefficient-plane/input-
+limb product fits the checked full signed-byte product domain, and the host
+recombines modulo the original result width. Terms whose exponent reaches that
+width vanish in the ring. Source constants, not runtime values, choose these planes.
+
+Literal-zero elimination is optional. If it would erase the complete device
+schedule, the compiler retains the original exact zero linear producers and
+unchanged typed/sign readout. In particular, multiplying a promoted signed integer
+by floating zero must preserve the input-dependent zero sign. It is neither an
+unsigned constant fill nor permission to drop the promotion boundary.
+
+Payload tracing recognizes a defined positive-literal quotient as arithmetic:
+it produces new values, propagates UNKNOWN from every input, and cannot certify
+an opaque carrier. This provenance rule grants no numerical or schedule proof;
+the separate modular/division gate remains mandatory. Boolean union stays a
+construction exclusion, including named reductions. Boolean storage carriers
+remain ordinary bitwise movement.
+
+IEEE float-to-float RNE narrowing is an explicit storage conversion. An affine
+addend before that boundary is not itself an offset-rounding implementation.
+The detector therefore does not treat typed narrowing as float-to-integer
+rounding. Integer rounding after a bias, magic-bias add/subtract constructions,
+and unknown storage forms retain their independent exclusions and proof gates.
+
+A reduction with no reduced axis, or only unit-extent reduced axes, has one
+contributing element per result. For an integer additive/Boolean-union monoid
+with a proved literal-zero seed, its complete body is the identity. The compiler
+rewrites this closed form to byte-preserving reshape before construction and
+movement admission. Multi-contribution Boolean unions still refuse. Captured
+scalar extraction/reassembly is storage structure and cannot impose an IEEE
+arithmetic obligation on integer reductions.
+
+## Exhaustive exceptional operand priority
+
+The version-2 CPU certificate enumerates every binary16 NaN storage word against
+all 65,536 words, in both operand orders, separately for addition and subtraction
+and for the scalar and AVX2 vector functors. Each form checks 268,173,312 ordered
+pairs, including both NaN signs, signaling and quiet payloads. The selected CPU
+returns the first operand's quieted NaN in the scalar functor and the second
+operand's quieted NaN in the vector functor when both are NaNs. A single NaN is
+quieted and propagated. The nonunit-stride checker forces the scalar functor;
+the existing single-element checks also cover its contiguous tail. The CPU
+library and loop/header content hashes bind these observations to this build.
+The checker compares every resulting word and refuses on the first difference.
+
+This certificate does not license arbitrary unguarded floating expressions.
+Captured typed programs retain their explicit invalid-result, operand-priority
+and index-path selects. For reduced-storage inputs, before the structural guard proof, a clone closes
+compile-time conversions and constant predicates to a fixed point. A constant
+predicate select aliases its chosen operand even when that operand is runtime
+data. This preserves the guard chain after a literal operand's `isnan` test has
+folded to false. The emitted program retains its original typed boundaries and
+selectors. Live runtime guards, unknown carriers and competing unprotected NaNs
+still refuse. Other storage paths retain their existing family screen; the
+float32 quantization policy remains separate. No tensor payload, example result or input identity enters this
+proof.
+
+## Static strided CPU readout
+
+For a static nonnegative shape and stride below the certified parallel grain,
+TensorIterator visits dimensions in increasing physical stride order, with
+broadcast strides leaving ordering to other operands. It coalesces adjacent
+dimensions only when the outer stride equals inner extent times inner stride
+for every operand. A gap or broadcast boundary ends that row. Storage offsets
+change the base address, never the row or vector/tail choice. Unit or broadcast
+inner steps permit the certified vector loop; other steps use the scalar
+functor. The vector prefix is the largest multiple of its certified block width
+not exceeding the row. Singleton dimensions contribute no ordering constraint.
+Functional output allocation is compact in that permutation.
+
+The joint layout proof uses the stable TensorIterator dimension comparison,
+right-aligned broadcasting and the coalescing equation for all input strides.
+Unknown overlapping non-broadcast layouts, negative strides, dynamic metadata
+and unproved parallel chunk boundaries refuse. Pure copies retain their
+separate scalar/vector conversion contract. The certificate executes complete
+storage-domain unary checks for dense, sliced, padded, partially broadcast and
+channels-last classes, including vector/tail seams and nonzero storage offsets.
+Joint-row checks cover every bfloat16 NaN payload at every output position for
+broadcast, sliced and mixed physical-order operands. Finite arithmetic is still
+covered by the typed IEEE theorem; these checks establish the special readout
+path, never a tolerance or a sampled placement decision.
+
+## Exact widening and non-finite grading
+
+Every finite binary32 word has at most 24 significand bits and exponents within
+binary64's normal range. Its embedding into 53-bit binary64 is exact, including
+binary32 subnormals. Signed zero retains its sign. Infinity retains its sign.
+NaN conversion retains the sign and left-aligns all 23 payload bits, setting the
+binary64 quiet bit. The executable integer conversion checker and the selected
+CPU scalar/vector conversion paths agree on every subnormal and special word,
+both signs, plus every normal binade's endpoints. Normal interiors follow the
+exact embedding argument. Each path checks 33,556,972 words. No binary64 input
+arithmetic or narrowing theorem is inferred from this widening certificate.
+
+An eager non-finite result has no rational error radius. A reduction-floor
+grader must require the same signed infinity or the contract's exact NaN word;
+only a finite eager expectation can authorize an exact rational error bound.
+This qualification rule grants no additional placement or reduction theorem.

@@ -247,6 +247,18 @@ def grade_core_aten_batch(
             from merlin.targetgen.core_aten_host_floor import grade_native_bits
 
             native_floor = grade_native_bits(record, output_bytes, execution_error=execution_error)
+        if record.get("numeric_admission", {}).get("quantized_contract"):
+            reference = record["numeric_admission"].get("integer_reference", {})
+            reference_bytes = reference.get("expected_output_bytes", {})
+            covered = bool(reference_bytes) and all(str(i) in reference_bytes for i in indices)
+            passed = covered and all(
+                i < len(output_bytes) and output_bytes[i].hex() == reference_bytes[str(i)] for i in indices
+            )
+            native_floor = dict(
+                status="pass" if passed else "mismatch",
+                comparison="independent_quantized_exact_rational_bits",
+                reason="quantized contract",
+            )
         details = []
         for index, abi, item in zip(indices, abis, expected):
             if output_shapes is not None:
@@ -298,6 +310,9 @@ def grade_core_aten_batch(
             verdict["numeric_admission"] = record.get("numeric_admission", {"status": "unknown"})
             verdict["numeric_selection"] = record.get("numeric_selection", {})
             admission = record.get("numeric_admission", {})
+            if admission.get("quantized_contract"):
+                verdict["precision_class"] = "b"
+                verdict["quantized_contract"] = admission["quantized_contract"]
             verdict["calibration"] = admission.get(
                 "calibration", {"source": "calibration-on-evaluation-input", "performed": False}
             )
@@ -318,7 +333,9 @@ def grade_core_aten_batch(
                         dict(
                             output_index=i,
                             status="pass" if actual.hex() == expected else "mismatch",
-                            comparison="exact_i32_or_f32_bits_signed_zero_distinct",
+                            comparison="independent_quantized_exact_rational_bytes"
+                            if admission.get("quantized_contract")
+                            else "exact_i32_or_f32_bits_signed_zero_distinct",
                             actual_sha256=__import__("hashlib").sha256(actual).hexdigest(),
                         )
                     )
