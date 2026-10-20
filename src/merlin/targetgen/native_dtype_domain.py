@@ -63,7 +63,7 @@ def dtype_domain(dtype):
     return dict(dtype=dtype, absolute_bound=None, finite_grid=(minimum, maximum), ieee_special_values=True)
 
 
-def component_semantics(module):
+def _storage_component_semantics(module):
     """Prove closed storage/ring primitives, or state the missing theorem.
 
     Integer add/sub/multiply and signed extensions are equations in Z/(2**w).
@@ -222,3 +222,33 @@ def component_semantics(module):
         input_domain="all_storage_bit_patterns",
         runtime_input_observations=False,
     )
+
+
+def component_semantics(module):
+    proof = _storage_component_semantics(module)
+    if proof["status"] == "proven":
+        return proof
+    numerical = {
+        "arith.addf",
+        "arith.subf",
+        "arith.mulf",
+        "arith.divf",
+        "math.fma",
+        "arith.extf",
+        "arith.truncf",
+        "arith.sitofp",
+        "arith.uitofp",
+    }
+    if not any(op.name in numerical for op in module.walk()) and proof["code"] in {
+        "native_ieee_word_semantics_unproved",
+        "native_reduced_precision_nan_semantics_unproved",
+    }:
+        if not all(_word_generic(op) for op in module.walk() if op.name in {"arith.negf", "arith.cmpf"}):
+            return dict(
+                status="refused",
+                code="native_ieee_word_semantics_unproved",
+                reason="word-only source is outside the closed sign/positive-zero-threshold wiring theorem",
+            )
+    from merlin.targetgen.native_typed_semantics import prove
+
+    return prove(module)
