@@ -19,7 +19,15 @@ def prepare(directory, report, implementation, **kwargs):
     stages = []
 
     def observe(module, stage):
-        decision = construction_evidence(module, excluded=excluded)
+        result_abi = {}
+        for record in report.get("cases", ()):
+            if record.get("status") not in {None, "bundled"}:
+                continue
+            indices, abis = record.get("output_indices", ()), record.get("output_abi", ())
+            if len(indices) != len(abis):
+                continue  # No logical-word proof is available without a complete ABI.
+            result_abi.update(zip(indices, abis, strict=True))
+        decision = construction_evidence(module, excluded=excluded, result_abi=result_abi)
         stages.append(dict(stage=stage, **decision))
 
     # Preparation can change the whole exported ABI and its inputs. A rejected
@@ -76,6 +84,12 @@ def prepare(directory, report, implementation, **kwargs):
         admission.update(status="host", reason_code="non_native_unit_construction")
     if not admission["native_unit_operator_review"]["operator_accepted"]:
         admission.update(status="host", reason_code="native_unit_operator_acceptance_required")
+    from merlin.targetgen.native_precision_contract import proves_quantized_model, requires_quantized_model
+
+    if requires_quantized_model(original_report):
+        admission["precision_class"] = "quantized_exact"
+        if not proves_quantized_model(plan, software):
+            admission.update(status="host", reason_code="declared_quantized_precision_requires_quantized_model")
     # Static descriptor queries are exported through a tensor wrapper, but
     # carry no tensor data. A capture-owned proof distinguishes them from real
     # literal fills and rank-zero tensor arithmetic without an overload roster.

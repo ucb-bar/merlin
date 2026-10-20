@@ -75,6 +75,25 @@ def fold_boolean_unit_image(module):
                 predicate_literal = _relation(
                     op.predicate.value.data, (a > b) - (a < b), math.isnan(a) or math.isnan(b), floating=True
                 )
+            else:
+                for slot in (0, 1):
+                    threshold = literal(op.operands[1 - slot])
+                    if not unit(op.operands[slot]) or not isinstance(threshold, (int, float)):
+                        continue
+                    answers = []
+                    for bit in (0.0, 1.0):
+                        left, right = (bit, threshold) if slot == 0 else (threshold, bit)
+                        answers.append(
+                            _relation(
+                                op.predicate.value.data,
+                                (left > right) - (left < right),
+                                math.isnan(threshold),
+                                floating=True,
+                            )
+                        )
+                    if answers[0] == answers[1]:
+                        predicate_literal = answers[0]
+                        break
         elif name in {"arith.andi", "arith.ori", "arith.xori"} and str(op.results[0].type) == "i1":
             a, b = [literal(v) for v in op.operands]
             if a is not None and b is not None:
@@ -83,10 +102,29 @@ def fold_boolean_unit_image(module):
                     "arith.ori": bool(a) or bool(b),
                     "arith.xori": bool(a) != bool(b),
                 }[name]
+            else:
+                for slot, bound in enumerate((a, b)):
+                    if bound is None:
+                        continue
+                    if name == "arith.andi" and not bound:
+                        predicate_literal = False
+                    elif name == "arith.ori" and bound:
+                        predicate_literal = True
+                    elif (name == "arith.andi" and bound) or (name in {"arith.ori", "arith.xori"} and not bound):
+                        replacement = op.operands[1 - slot]
+                    break
         elif name == "arith.select":
             condition = literal(op.operands[0])
             if condition is not None:
                 replacement = op.operands[1 if condition else 2]
+        if name == "math.copysign" and len(op.operands) == 2:
+            magnitude = literal(op.operands[0])
+            if isinstance(magnitude, (int, float)) and math.isfinite(magnitude) and unit(op.operands[1]):
+                constant = arith.ConstantOp(FloatAttr(abs(magnitude), op.results[0].type))
+                Rewriter.replace_op(op, [constant], [constant.result])
+                changed += 1
+                memo.clear()
+                continue
         if name in {"math.sqrt", "math.floor", "math.ceil", "math.trunc", "math.round", "math.roundeven"}:
             if len(op.operands) == 1 and unit(op.operands[0]):
                 replacement = op.operands[0]
@@ -100,8 +138,36 @@ def fold_boolean_unit_image(module):
                     replacement = data
                 elif name in {"arith.addf", "arith.subf"} and bound == 0 and math.copysign(1.0, bound) > 0:
                     replacement = data
+                elif name == "arith.remf" and abs(bound) > 1:
+                    replacement = data
                 elif name == "arith.remf" and bound and (1 / abs(Fraction(bound))).denominator == 1:
                     zero = True
+        if name == "arith.select" and replacement is None:
+            predicate = op.operands[0].owner
+            if getattr(predicate, "name", None) == "arith.cmpf" and not predicate.fastmath.data:
+                for reverse in (False, True):
+                    data = predicate.operands[int(reverse)]
+                    threshold = literal(predicate.operands[int(not reverse)])
+                    if not unit(data) or not isinstance(threshold, (int, float)):
+                        continue
+                    answers = []
+                    for bit in (0.0, 1.0):
+                        a, b = (threshold, bit) if reverse else (bit, threshold)
+                        yes = _relation(
+                            predicate.predicate.value.data, (a > b) - (a < b), math.isnan(threshold), floating=True
+                        )
+                        chosen = op.operands[1 if yes else 2]
+                        value = bit if chosen is data else literal(chosen)
+                        if not isinstance(value, (int, float)):
+                            break
+                        answers.append(value)
+                    if len(answers) == 2 and data.type == op.results[0].type:
+                        if all(
+                            data.type.pack([value]) == data.type.pack([bit])
+                            for value, bit in zip(answers, (0.0, 1.0), strict=True)
+                        ):
+                            replacement = data
+                            break
         if predicate_literal is not None:
             constant = arith.ConstantOp(IntegerAttr(int(predicate_literal), i1))
             Rewriter.replace_op(op, [constant], [constant.result])
