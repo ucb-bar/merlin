@@ -209,6 +209,18 @@ placement_cost_model:
 # dequantization declaration is limited to its stated operand/result types and
 # ranks; it does not declare device execution or arbitrary shapes.
 numerical_semantics:
+  # Authored, pending operator review: the selected CPU byte quantizer clamps
+  # infinities and casts every NaN sign/payload to storage zero. This is solely
+  # an input quantization boundary; rational operation arithmetic stays finite.
+  quantization_nonfinite: byte_storage_zero_nan_saturating_infinity
+  calibration_domain:
+    schema: merlin.declared_observer_domain.v1
+    status: authored_pending_operator_review
+    minimum: -1.0
+    maximum: 1.0
+    scale_policy: enclosing_power_of_two
+    evaluation_inputs: never_read
+    provenance: authored fixed observer range for all static recipe tensors; values outside the range clamp at quantization
   component_domain:
     bounds: full_dtype_storage_domain
     runtime_input_specialization: forbidden
