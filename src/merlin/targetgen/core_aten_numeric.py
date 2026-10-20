@@ -180,6 +180,9 @@ def prepare_spec_int8(
     from merlin.targetgen.source_power_specialization import specialize
 
     specialize(directory, report)
+    from merlin.targetgen.source_mask_endpoints import specialize as specialize_mask
+
+    specialize_mask(directory, report)
     result = prepare(directory, report, _prepare_spec_int8, **kwargs)
     if result.get("native_admission", {}).get("status") != "device":
         from merlin.targetgen.source_integer_remainder import specialize as specialize_remainder
@@ -253,6 +256,15 @@ def _prepare_spec_int8(
     from merlin.llvmlower.singleton_reduction_boundaries import expose_singleton_reduction_boundaries
 
     folds += expose_singleton_reduction_boundaries(module)
+    from merlin.llvmlower.singleton_tuple_regions import expose_singleton_tuple_regions
+
+    folds += expose_singleton_tuple_regions(module)
+    from merlin.llvmlower.nan_guarded_neutral import fold_nan_guarded_neutral
+
+    folds += fold_nan_guarded_neutral(module)
+    from merlin.llvmlower.integral_float_rounding import fold_integral_image_identities
+
+    folds += fold_integral_image_identities(module)
     folds += fold_singleton_reductions(module)
     folds += fold_singleton_selectors(module)
     folds += expose_static_masked_sums(module)
