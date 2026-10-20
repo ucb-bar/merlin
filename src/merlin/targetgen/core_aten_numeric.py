@@ -149,34 +149,7 @@ def prepare_spec_int8(
     **kwargs,
 ):
     from merlin.targetgen.core_aten_admission import prepare
-    from merlin.targetgen.functional_truth import expectation
 
-    records = [r for r in report.get("cases", []) if r.get("status") in {None, "bundled"}]
-    commitments = [
-        expectation(r["case"]) for r in records if {"schema", "arguments", "expected"} <= r.get("case", {}).keys()
-    ]
-    if commitments and len(commitments) == len(records) and any(c["lane"] != "device" for c in commitments):
-        from merlin.targetgen.core_aten_spec_int8 import select_spec
-
-        selection = select_spec(kwargs["target"], kwargs["facts"], kwargs["software_spec"], kwargs["host_capabilities"])
-        guard = next(c for c in commitments if c["lane"] != "device")
-        result = dict(
-            selection=selection,
-            status="host",
-            sites=[],
-            exact_dtype_sites=0,
-            native_contractions=0,
-            quantized_contractions=0,
-            quantized_non_contraction_sites=0,
-            refusal_code=guard["truth"],
-            host_reason=guard["reason"],
-            functional_truth=commitments,
-            native_admission=dict(status="host", reason_code=guard["truth"]),
-        )
-        for r, c in zip(records, commitments):
-            r.update(numeric_admission=result, functional_truth=c)
-        (directory / "spec-int8-admission.json").write_text(json.dumps(result, indent=2) + "\n")
-        return result
     from merlin.targetgen.source_power_specialization import specialize
 
     specialize(directory, report)
@@ -209,6 +182,54 @@ def prepare_spec_int8(
     return result
 
 
+def normalize_closed_identities(module):
+    """Apply the closed, payload-independent identity normalizations in order.
+
+    Returns the list of folds. Shared by native preparation and by the
+    floating-contract decision, which must see the same normalized program.
+    """
+    from merlin.llvmlower.boolean_domain import fold_boolean_domain
+    from merlin.llvmlower.boolean_image_predicates import fold_boolean_image_predicates
+    from merlin.llvmlower.boolean_unit_image import fold_boolean_unit_image
+    from merlin.llvmlower.empty_reductions import fold_empty_reductions
+    from merlin.llvmlower.integer_image_predicates import fold_integer_image_predicates
+    from merlin.llvmlower.integral_float_rounding import fold_integral_float_rounding
+    from merlin.llvmlower.singleton_carriers import fold_singleton_carriers
+    from merlin.llvmlower.singleton_reductions import fold_singleton_reductions
+    from merlin.llvmlower.singleton_selectors import fold_singleton_selectors
+    from merlin.llvmlower.static_masked_sums import expose_static_masked_sums
+    from merlin.llvmlower.static_unit_indices import fold_static_unit_indices
+
+    folds = expose_static_masked_sums(module)
+    folds += fold_static_unit_indices(module)
+    folds += fold_integral_float_rounding(module)
+    folds += fold_boolean_unit_image(module)
+    folds += fold_integer_image_predicates(module)
+    folds += fold_empty_reductions(module)
+    folds += fold_boolean_image_predicates(module)
+    folds += fold_boolean_domain(module)
+    from merlin.llvmlower.singleton_boundaries import normalize_singleton_boundaries
+
+    folds += normalize_singleton_boundaries(module)
+    from merlin.llvmlower.nan_guarded_neutral import fold_nan_guarded_neutral
+
+    folds += fold_nan_guarded_neutral(module)
+    from merlin.llvmlower.integral_float_rounding import fold_integral_image_identities
+
+    folds += fold_integral_image_identities(module)
+    folds += fold_singleton_reductions(module)
+    folds += fold_singleton_selectors(module)
+    folds += expose_static_masked_sums(module)
+    folds += fold_singleton_carriers(module)
+    from merlin.llvmlower.unused_tensor_operands import prune_unused_tensor_inputs
+
+    folds += prune_unused_tensor_inputs(module)
+    from merlin.llvmlower.ieee_identity_selectors import fold_ieee_identity_selectors
+
+    folds += fold_ieee_identity_selectors(module)
+    return folds
+
+
 def _prepare_spec_int8(
     directory: Path,
     report: dict,
@@ -234,47 +255,7 @@ def _prepare_spec_int8(
     if empty is not None:
         return empty
     module = parse_mlir_file(directory / "model.mlir")
-    from merlin.llvmlower.boolean_domain import fold_boolean_domain
-    from merlin.llvmlower.boolean_image_predicates import fold_boolean_image_predicates
-    from merlin.llvmlower.boolean_unit_image import fold_boolean_unit_image
-    from merlin.llvmlower.empty_reductions import fold_empty_reductions
-    from merlin.llvmlower.integer_image_predicates import fold_integer_image_predicates
-    from merlin.llvmlower.integral_float_rounding import fold_integral_float_rounding
-    from merlin.llvmlower.singleton_carriers import fold_singleton_carriers
-    from merlin.llvmlower.singleton_reductions import fold_singleton_reductions
-    from merlin.llvmlower.singleton_selectors import fold_singleton_selectors
-    from merlin.llvmlower.static_masked_sums import expose_static_masked_sums
-    from merlin.llvmlower.static_unit_indices import fold_static_unit_indices
-
-    folds = fold_static_unit_indices(module)
-    folds += fold_integral_float_rounding(module)
-    folds += fold_boolean_unit_image(module)
-    folds += fold_integer_image_predicates(module)
-    folds += fold_empty_reductions(module)
-    folds += fold_boolean_image_predicates(module)
-    folds += fold_boolean_domain(module)
-    from merlin.llvmlower.singleton_reduction_boundaries import expose_singleton_reduction_boundaries
-
-    folds += expose_singleton_reduction_boundaries(module)
-    from merlin.llvmlower.singleton_tuple_regions import expose_singleton_tuple_regions
-
-    folds += expose_singleton_tuple_regions(module)
-    from merlin.llvmlower.nan_guarded_neutral import fold_nan_guarded_neutral
-
-    folds += fold_nan_guarded_neutral(module)
-    from merlin.llvmlower.integral_float_rounding import fold_integral_image_identities
-
-    folds += fold_integral_image_identities(module)
-    folds += fold_singleton_reductions(module)
-    folds += fold_singleton_selectors(module)
-    folds += expose_static_masked_sums(module)
-    folds += fold_singleton_carriers(module)
-    from merlin.llvmlower.unused_tensor_operands import prune_unused_tensor_inputs
-
-    folds += prune_unused_tensor_inputs(module)
-    from merlin.llvmlower.ieee_identity_selectors import fold_ieee_identity_selectors
-
-    folds += fold_ieee_identity_selectors(module)
+    folds = normalize_closed_identities(module)
     if folds:
         from merlin.llvmlower.entry_weight_projection import _pure_dce
 
@@ -515,20 +496,7 @@ def _prepare_spec_int8(
             )
         selected = []
     reference = None
-    needs_fft_preflight = any(
-        record.get("overload") in {"aten._fft_r2c.default", "aten._fft_c2r.default", "aten._fft_c2c.default"}
-        for record in report["cases"]
-        if record["status"] == "bundled"
-    )
-    if needs_fft_preflight and len(recipes) != 1:
-        plan.update(
-            status="refused",
-            refusal_code="fft_admission_refused",
-            refusal_details={"matching_static_recipes": len(recipes)},
-            fft_refusals=["FFT preflight needs one declared static activation recipe"],
-        )
-        needs_fft_preflight = False
-    if selected or non_contraction or needs_fft_preflight:
+    if selected or non_contraction:
         (directory / "model.before_spec_int8.mlir").write_bytes(original)
 
         def declaration_keys(site):
@@ -584,7 +552,7 @@ def _prepare_spec_int8(
                     )
                 return isinstance(value, list) and any(complex_argument(item) for item in value)
 
-            if not needs_fft_preflight and complex_argument(source_case["arguments"]):
+            if complex_argument(source_case["arguments"]):
                 raise NumericCaptureRefused(
                     "static int8 recipe does not admit complex tensors or scalar arguments", code="complex_calibration"
                 )
