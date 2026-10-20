@@ -103,9 +103,32 @@ def normalize_quantizer_nans(model, policy):
         for added in (mask,fill,selected):
             added.meta.update({key:source.meta[key] for key in ('val','tensor_meta','stack_trace','nn_module_stack','source_fn_stack') if key in source.meta})
         if 'val' in mask.meta:
-            mask.meta['val']=mask.meta['val'].to(dtype=torch.bool)
+            mask.meta['val']=dtype_metadata(mask.meta['val'],torch.bool)
         node.args=(selected,*node.args[1:])
         count+=1
     model.graph.lint()
     model.recompile()
     return count
+
+
+def dtype_metadata(value,dtype):
+    """Change observed metadata without reading even a real metadata payload."""
+    from torch._subclasses.fake_tensor import FakeTensor,FakeTensorMode
+    if not isinstance(value,FakeTensor):value=FakeTensorMode().from_tensor(value)
+    return value.to(dtype=dtype)
+
+
+def declared_integer_recipes(model, domain):
+    """Refuse an unproved affine domain before any payload agreement gate."""
+    from merlin.targetgen._recipe_integer import integer_recipes
+
+    rows = integer_recipes(model, declared_domain=domain)
+    refused = [row for row in rows if row.get('declared_affine_domain', {}).get('status') == 'refused']
+    if refused:
+        from merlin.targetgen._recipe_quantizer import NoEligibleRecipeOperations
+
+        error = NoEligibleRecipeOperations('retained affine intermediates lack a full declared-domain exactness proof')
+        error.code = 'declared_affine_domain_unproved'
+        error.details = dict(integer_recipes=refused)
+        raise error
+    return rows

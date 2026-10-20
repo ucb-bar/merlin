@@ -258,7 +258,12 @@ def _recipe_operators(torch: Any) -> dict[str, tuple[Any, ...]]:
         "window_mean": (
             torch.ops.aten.adaptive_avg_pool2d.default,
             torch.ops.aten.avg_pool2d.default,
+            # Closed additive reductions use the same ones-vector primitive;
+            # their mean/sum divisor is a retained exact readout coefficient.
             torch.ops.aten.mean.dim,
+            torch.ops.aten.mean.default,
+            torch.ops.aten.sum.dim_IntList,
+            torch.ops.aten.sum.default,
             torch.ops.aten.avg_pool1d.default,
             torch.ops.aten.avg_pool3d.default,
             torch.ops.aten.adaptive_avg_pool1d.default,
@@ -1391,7 +1396,7 @@ def apply_recipe(
 
         scale_changes = canonicalize_pt2e_scales(quantized)
     restore_floating_readout_widths(quantized)
-    from merlin.targetgen.declared_calibration import normalize_quantizer_nans
+    from merlin.targetgen.declared_calibration import declared_integer_recipes, normalize_quantizer_nans
 
     normalize_quantizer_nans(quantized, recipe.get("quantization_nonfinite"))
     if original_frontend_snapshot is not None:
@@ -1423,7 +1428,7 @@ def apply_recipe(
         # Float dtype conversions and fills spelt at float32 and read out at their requested width.
         "floating_readout_widths": quantizer.readout_widths,
         # The exact integer form of every quantized affine map and movement, from its observed scales.
-        "integer_recipes": integer_recipes(quantized),
+        "integer_recipes": declared_integer_recipes(quantized, declared_domain),
         "scale_canonicalization": {"dtype": "float32", "changes": scale_changes},
         # Sums and means the recipe's families cover and the graph does not requantize: left alone.
         "sums_and_means_left_in_float": quantizer.left_in_float,
@@ -1441,6 +1446,8 @@ def apply_recipe(
             "calibration_source": "declared_observer_domain" if declared_domain is not None else "explicit_calibration_stream" if calibration_inputs is not None else "example_inputs",
             "calibration_domain": declared_domain,
             "quantization_nonfinite": recipe.get("quantization_nonfinite"),
+            "readout_specials": recipe.get("readout_specials"),
+            "f32_boundary_overflow": recipe.get("f32_boundary_overflow"),
             "calibration_count": calibrated,
         },
     }

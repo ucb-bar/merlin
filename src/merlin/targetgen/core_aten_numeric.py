@@ -148,7 +148,7 @@ def prepare_spec_int8(
     report: dict,
     **kwargs,
 ):
-    from merlin.targetgen.core_aten_profitability import prepare
+    from merlin.targetgen.core_aten_admission import prepare
 
     return prepare(directory, report, _prepare_spec_int8, **kwargs)
 
@@ -442,6 +442,8 @@ def _prepare_spec_int8(
             recipes[0],
             calibration_domain=selection["spec"]["numerical_semantics"]["calibration_domain"],
             quantization_nonfinite=selection["spec"]["numerical_semantics"].get("quantization_nonfinite"),
+            readout_specials=selection["spec"]["numerical_semantics"].get("readout_specials"),
+            f32_boundary_overflow=selection["spec"]["numerical_semantics"].get("f32_boundary_overflow"),
             accumulator_dtype=selection["readout_facets"][0]["accumulator_dtype"],
             software_admission=selection["spec"],
             software_numerical_engine="integer_reference",
@@ -529,6 +531,10 @@ def _prepare_spec_int8(
                 except ValueError as exc:
                     capture_proof_error = str(exc)
             captured_plan = admission_plan(prepared_module, selection, captured=True, provider_proof=capture_proof)
+            residuals = artifact.meta.get("integerization_receipt", {}).get("ieee_quantizer_residuals", [])
+            active_residuals = [row for row in residuals if row.get("beta") != 0]
+            if active_residuals:
+                captured_plan["ieee_special_family"] = dict(family="F3", proof="declared_single_residual_boundary", readouts=active_residuals)
             captured_plan["scalar_tensor_carriers_folded"] = scalar_carriers
             captured_plan["quantized_affine_domain_proofs"] = domain_proofs
             if capture_proof_error:

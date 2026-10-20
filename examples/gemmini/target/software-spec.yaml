@@ -1,210 +1,8 @@
 # Authored software semantics. RTL geometry/protocol and qualification are generated evidence.
 schema: merlin.software_spec.v1
 target: gemmini
-execution_provider_revision: 9aac379566653a087330dfe9e512b0c0a16868a6
+execution_provider_revision: dc17bd2e5e6863eece1f6815fc563c8d47703c5f
 status: reviewed
-placement_cost_model:
-  status: authored_pending_operator_review
-  schema: merlin.placement_cost.v1
-  default_policy: reference_scale
-  comparison: strictly_lower_estimated_cycles
-  # Select strict_per_shape with MERLIN_PLACEMENT_POLICY for paper-model runs.
-  # Reference scale qualifies the family, not the tiny test instantiation.
-  reference_scale:
-    status: authored_pending_operator_review
-    admitted_movement_patterns: [row_contiguous, element_gather]
-    movement_policy: admitted_pattern_coverage_with_informational_cycle_estimate
-    movement_measurements:
-      status: authored_pending_operator_review
-      patterns:
-        row_contiguous:
-          payload_bytes: 16
-          cycles_numerator: 7176
-          cycles_denominator: 256
-          scope: paired mvin/mvout plus loop issue and final fence; first measured pass after initialization; cache state unverified; not
-            physical byte-counter readings
-          measurements:
-          - rows: 16
-            cols: 16
-            repeat: 0
-            cycles: 582
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 64
-            cols: 16
-            repeat: 0
-            cycles: 1850
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 256
-            cols: 16
-            repeat: 0
-            cycles: 7176
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 16
-            cols: 16
-            repeat: 1
-            cycles: 464
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 64
-            cols: 16
-            repeat: 1
-            cycles: 1706
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 256
-            cols: 16
-            repeat: 1
-            cycles: 6714
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 16
-            cols: 16
-            repeat: 2
-            cycles: 458
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 64
-            cols: 16
-            repeat: 2
-            cycles: 1706
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 256
-            cols: 16
-            repeat: 2
-            cycles: 6712
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          elf_sha256: f67c149bcfcddfd548b0205a05477e3b5e125d92e1d0137fbe8d144b63c0e07f
-        element_gather:
-          payload_bytes: 4
-          cycles_numerator: 7257
-          cycles_denominator: 256
-          scope: paired mvin/mvout plus loop issue and final fence; first measured pass after initialization; cache state unverified; not
-            physical byte-counter readings
-          measurements:
-          - rows: 16
-            cols: 4
-            repeat: 0
-            cycles: 550
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 64
-            cols: 4
-            repeat: 0
-            cycles: 1839
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 256
-            cols: 4
-            repeat: 0
-            cycles: 7257
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 16
-            cols: 4
-            repeat: 1
-            cycles: 453
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 64
-            cols: 4
-            repeat: 1
-            cycles: 1701
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 256
-            cols: 4
-            repeat: 1
-            cycles: 6711
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 16
-            cols: 4
-            repeat: 2
-            cycles: 453
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 64
-            cols: 4
-            repeat: 2
-            cycles: 1701
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          - rows: 256
-            cols: 4
-            repeat: 2
-            cycles: 6708
-            mismatches: 0
-            dim: 16
-            elem_bytes: 1
-          elf_sha256: 8065ca90a1186b403ffe82913224dd3aa4dbe8da7df985f548bee328d565aa5f
-      evidence:
-        review_status: RTL measured; cost interpretation authored, pending operator review
-        simulator: /scratch2/loren/chipyard/sims/verilator/simulator-chipyard.harness-GemminiRocketConfig
-        simulator_sha256: 610fc2aad32692a7cff9f1dc03c7ea89d808e29aa7d6a19b7d2d91957e769408
-        provider_commit: 719bada4f8a27c0f4d5bef66a3f007d9f856ab69
-        kernel: out/codex-dev/run8/dma-rtl/probe.c
-        kernel_sha256: 4cdbf89db384da5bf574aac308697ef8b5f62dd59eb68034d9720deb684c89c3
-        reproduce: source out/codex-dev/run8/env.sh; MERLIN_TARGET_PATH=$GMLIR/merlin-support
-          $PY out/codex-dev/run8/measure_dma.py; MERLIN_TARGET_PATH=$GMLIR/merlin-support
-          $PY out/codex-dev/run8/measure_dma4.py
-        concurrency_limit: 2
-    workloads:
-      contraction: {elements: 65536, operations_per_element: 128, bytes_per_element: 12, row_bytes: 256}
-      reduction: {elements: 65536, operations_per_element: 16, bytes_per_element: 8, row_bytes: 256}
-      elementwise_map: {elements: 65536, operations_per_element: 1, bytes_per_element: 12, row_bytes: 256}
-      movement: {bytes: 1048576, row_bytes: 256, element_bytes: 4}
-    rates:
-      host_scalar_ops_per_cycle: 1
-      host_memcpy_bytes_per_cycle: 8
-      dma_bytes_per_cycle: 16
-      device_mac_per_cycle: 16
-      device_commands_per_cycle: 1
-      host_pre_post_elements_per_cycle: 4
-    evidence:
-      review_status: "authored, pending operator review"
-      provenance: "Family throughput assumptions, not measured timings: scalar host one op/cycle and memcpy eight bytes/cycle; DMA sixteen bytes/cycle, integer MAC sixteen/cycle, one command/cycle, host packing/readout four logical elements/cycle. Reference arithmetic has 65536 output elements, contraction depth 128, reduction window 16; movement uses 1 MiB with 256-byte contiguous logical rows and four-byte elements. Real tensor work qualifies at the reference scale even for rank-zero or one-element tensors. Descriptor-only folds carry no tensor data and remain host. Literal fills are movement work. Movement issue and DMA use the recorded RTL paired-transfer measurements, superseding the authored element-gather traffic estimate; host selector arithmetic counts affine binary operators or strided-merge bounds, congruence, and selection; row-contiguous selectors use reference rows. These workload sizes and rates are authored, pending operator review. The operator-selected coverage policy retains every admitted movement pattern independently of its informational cycle comparison. Numerical and complete-source gates remain mandatory."
-  unknown_cost: retain_original_host
-  dma_memory: scratchpad
-  dma_count_roles: [mvin, mvout]
-  # These scheduling estimates are assumptions, not extracted timing facts.
-  # Array dimensions are read independently from corroborated selected RTL facts.
-  rates:
-    host_word_bits: 64
-    host_arithmetic_cycles: 1
-    host_math_cycles: 32
-    host_index_cycles: 1
-    host_copy_cycles_per_byte: 0.125
-    host_quantize_cycles_per_byte: 8
-    dma_cycles_per_byte: 0.0625
-    instruction_issue_cycles: 1
-    compute_tile_cycles: 16
-    fence_cycles: 32
-    dispatch_cycles: 64
-  evidence:
-    review_status: "authored, pending operator review"
-    provenance: "Static cycle model: scalar one word per cycle, host memory eight transferred bytes per cycle, DMA sixteen bytes per cycle; tile latency, issue, synchronization and dispatch are provisional estimates, not calibrated measurements. F1 instruction/fence counts come from the source-bound provider catalog and padded byte traffic from the selected memory row fact; other producer counts are geometric estimates."
 # Scope: accelerator contraction and exact-op host declarations below. The
 # dequantization declaration is limited to its stated operand/result types and
 # ranks; it does not declare device execution or arbitrary shapes.
@@ -213,6 +11,12 @@ numerical_semantics:
   # infinities and casts every NaN sign/payload to storage zero. This is solely
   # an input quantization boundary; rational operation arithmetic stays finite.
   quantization_nonfinite: byte_storage_zero_nan_saturating_infinity
+  # Authored, pending operator review: a single residual NaN is quieted by
+  # preserving its f32 sign/payload word; finite integer MAC terms cannot
+  # introduce a competing NaN. Negative residual coefficients are unproved.
+  readout_specials: single_residual_quiet_word_f32
+  # Authored, pending operator review: one required IEEE f32 output conversion.
+  f32_boundary_overflow: ieee_infinity
   calibration_domain:
     schema: merlin.declared_observer_domain.v1
     status: authored_pending_operator_review
@@ -235,7 +39,7 @@ numerical_semantics:
     status: authored_pending_operator_review
     eligibility: source_scalar_dataflow_and_reduction_domains
     allowed_representation: exact_signed_byte_limbs_and_retained_ieee_host_readout
-    excluded_constructions: [nonlinear_rounding_construction, parallel_runtime_product_construction, index_generated_payload_arithmetic, nonuniform_literal_result_construction, saturation_comparators, readout_offset_rounding, multi_op_identity]
+    excluded_constructions: [nonlinear_rounding_construction, parallel_runtime_product_construction, index_generated_payload_arithmetic, nonuniform_literal_result_construction, unproved_payload_carrier, saturation_comparators, readout_offset_rounding, multi_op_identity]
     source_overload_dispatch: forbidden
     result_literals: uniform_fills_are_movement_nonuniform_result_tables_retain_host_construction
     evidence: {review_status: "authored, pending operator review"}
@@ -262,8 +66,8 @@ numerical_semantics:
     strategy: exact_rational_host
     acc_scale_rounding: half_even
     narrowing: saturate_to_declared_dtype
-    # Portable host-side integer shift; not a Gemmini fused readout stage.
-    requant_rounding: half_up
+    # Authored, pending operator review: one exact host ties-to-even boundary.
+    requant_rounding: half_even
     hardware_integer_shift_rounding: rne
     shift: operation_parameter
 quantization_contract:

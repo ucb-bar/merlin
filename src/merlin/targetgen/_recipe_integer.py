@@ -49,7 +49,7 @@ def _per_tensor_scale(node: Any, operator: str) -> float | None:
 
 
 def _window_divisor(node: Any) -> int | None:
-    """The one element count a mean or unpadded average pool divides by, or None if it varies."""
+    """The additive reduction divisor, or None when source geometry must be retained."""
     argument = node.args[0] if node.args and hasattr(node.args[0], "meta") else None
     source = argument.meta.get("val") if argument is not None else None
     # Converted quantize/dequantize nodes often carry no value metadata; walk the Q/DQ chain to the
@@ -64,7 +64,11 @@ def _window_divisor(node: Any) -> int | None:
     if "backward" in name or name.startswith("aten.col2im"):
         return None  # a transpose spreads each window over many outputs: no single divisor per output
     shape = [int(extent) for extent in source.shape]
-    if name.startswith("aten.mean.dim"):
+    if name.startswith("aten.sum."):
+        return 1
+    if name.startswith("aten.mean."):
+        if not shape:
+            return 1  # a scalar reduction has one element, including explicit axis 0/-1
         dims = node.args[1] if len(node.args) > 1 else None
         dims = [dims] if isinstance(dims, int) else list(dims or range(len(shape)))
         return math.prod(shape[dim % len(shape)] for dim in dims) or None
@@ -88,7 +92,7 @@ def _window_divisor(node: Any) -> int | None:
     return None
 
 
-def integer_recipes(graph_module: Any) -> list[dict[str, Any]]:
+def integer_recipes(graph_module: Any, *, declared_domain=None) -> list[dict[str, Any]]:
     """Integer recipe parameters for each converted affine map and movement, keyed by node name.
 
     Reads the scales PT2E calibrated on the node's own dequantize inputs and quantize output, and
@@ -136,6 +140,11 @@ def integer_recipes(graph_module: Any) -> list[dict[str, Any]]:
                 or arg.args[4] != 127
                 for arg in parameter_nodes
             ):
+                if declared_domain is not None and family in {"affine_map", "operand_sum"}:
+                    row["declared_affine_domain"] = dict(
+                        status="refused", reason="centered affine byte domain lacks a floating intermediate proof"
+                    )
+                    raise RN.RecipeNumericsError(row["declared_affine_domain"]["reason"])
                 # The source Q/DQ expression retains all centering, boundary
                 # predicates and one final RNE. These parameters do not grant
                 # a device schedule: integerization, independent exact oracle
@@ -190,6 +199,14 @@ def integer_recipes(graph_module: Any) -> list[dict[str, Any]]:
                 coefficients = (rational(inputs[0]),)
             recipe = None
             if coefficients is not None:
+                if declared_domain is not None:
+                    from merlin.targetgen.affine_float_domain import prove_affine_domain
+
+                    try:
+                        row["declared_affine_domain"] = prove_affine_domain(coefficients, offset)
+                    except ValueError as exc:
+                        row["declared_affine_domain"] = dict(status="refused", reason=str(exc))
+                        raise RN.RecipeNumericsError(str(exc)) from exc
                 activation = "relu" if name.startswith("aten.relu") else "none"
                 try:
                     if len(coefficients) == 1:

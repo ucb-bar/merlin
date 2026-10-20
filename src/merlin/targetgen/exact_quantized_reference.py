@@ -8,15 +8,15 @@ from __future__ import annotations
 import math
 import operator
 from fractions import Fraction
-from itertools import chain, product
+from itertools import product
 from types import SimpleNamespace
 
 import numpy as np
 
 from merlin.targetgen.exact_arithmetic import (
     ExactTensor,
-    exact_array,
-    materialize,
+    exact_array as _finite_exact_array,
+    materialize as _finite_materialize,
 )
 from merlin.targetgen.exact_arithmetic import (
     dequantize as dequantize,
@@ -25,11 +25,61 @@ from merlin.targetgen.exact_arithmetic import (
     quantize as quantize,
 )
 from merlin.targetgen.exact_arithmetic import (
-    rational as rational,
+    rational as _finite_rational,
 )
 from merlin.targetgen.exact_arithmetic import (
     round_binary as round_binary,
 )
+
+
+from contextvars import ContextVar
+from merlin.targetgen.exact_boundary_special import BoundarySpecial
+_boundary_state=ContextVar('exact_reference_boundary_state',default=None)
+
+def rational(value):
+    state=_boundary_state.get()
+    if isinstance(value,BoundarySpecial):return value
+    if state is not None and not isinstance(value,Fraction):
+        number=float(value)
+        if not math.isfinite(number):
+            state['special_seen']=True
+            import struct
+            word=(struct.unpack('<I',struct.pack('<f',number))[0] | (1<<22)) if math.isnan(number) else None
+            return BoundarySpecial(0 if math.isnan(number) else 1 if number>0 else -1,word)
+    return _finite_rational(value)
+
+def exact_array(value):
+    if _boundary_state.get() is None:return _finite_exact_array(value)
+    if isinstance(value,ExactTensor):return value.values
+    if hasattr(value,'detach'):value=value.detach().cpu().tolist()
+    return np.vectorize(rational,otypes=[object])(np.asarray(value,dtype=object))
+
+
+def materialize(value):
+    if isinstance(value,tuple):return tuple(materialize(x) for x in value)
+    if isinstance(value,list):return [materialize(x) for x in value]
+    if isinstance(value,dict):return {k:materialize(x) for k,x in value.items()}
+    state=_boundary_state.get()
+    explicit_overflow=state is not None and state.get('f32_overflow')=='ieee_infinity'
+    special=isinstance(value,ExactTensor) and any(isinstance(x,BoundarySpecial) for x in value.values.flat)
+    if isinstance(value,ExactTensor) and (special or explicit_overflow and str(value.dtype)=='torch.float32'):
+        import struct
+        import torch
+        state=_boundary_state.get()
+        if special and (not state or state.get('floating_specials')!='single_residual_quiet_word_f32' or value.dtype!=torch.float32):
+            raise ValueError('special rational arithmetic requires a final byte quantizer')
+        words=[]
+        for x in value.values.flat:
+            if isinstance(x,BoundarySpecial):
+                if not x.sign and x.word is None:raise ValueError('competing or invalid NaNs lack a deterministic input word')
+                words.append(x.word if not x.sign else 0x7f800000 | (0x80000000 if x.sign<0 else 0))
+            else:words.append(struct.unpack('<I',struct.pack('<f',round_binary(x,32,overflow='infinity' if explicit_overflow else 'refuse')))[0])
+        return torch.tensor(words,dtype=torch.uint32).view(torch.float32).reshape(value.values.shape)
+    return _finite_materialize(value)
+
+
+def _clamp_array(values,bound,*,lower):
+    return np.vectorize(lambda value: value if isinstance(value,BoundarySpecial) and not value.sign else max(value,bound) if lower else min(value,bound),otypes=[object])(values)
 
 
 def mac_observation(lhs, rhs, accumulator, scales):
@@ -57,7 +107,7 @@ def mac_observation(lhs, rhs, accumulator, scales):
     )
 
 
-def _convolution_fraction(x, w, bias, stride, padding, dilation, groups):
+def _convolution(x, w, bias, stride, padding, dilation, groups):
     dims = x.ndim - 2
 
     def expand(value):
@@ -83,103 +133,6 @@ def _convolution_fraction(x, w, bias, stride, padding, dilation, groups):
                     total += x[(n, co // per_group * w.shape[1] + ci, *source)] * w[(co, ci, *tap)]
         output[(n, co, *point)] = total
     return output
-
-
-def _integer_grid(values):
-    """Factor rational values into exact integer codes times one common scale.
-
-    Taking the gcd on a common denominator also recovers the small integer
-    codes from already-dequantized Fraction inputs, without trusting metadata.
-    """
-    values = np.asarray(values, dtype=object)
-    fractions = [rational(v) for v in values.flat]
-    denominator = math.lcm(*(v.denominator for v in fractions))
-    numerators = [v.numerator * (denominator // v.denominator) for v in fractions]
-    divisor = math.gcd(*numerators) or 1
-    codes = np.asarray([v // divisor for v in numerators], dtype=object).reshape(values.shape)
-    return codes, Fraction(divisor, denominator)
-
-
-def _convolution(x, w, bias, stride, padding, dilation, groups):
-    """Exact integer convolution followed by one rational scaling per output.
-
-    If K*max(abs(X))*max(abs(W)) <= INT64_MAX, every product and every
-    prefix sum fit int64, independent of summation order. Otherwise numpy's
-    object matmul uses Python integers. No floating arithmetic or rounding
-    participates in either path. Per-output weight grids preserve per-channel
-    scales; bias remains a separate exact rational addition.
-    """
-    x, w = np.asarray(x, dtype=object), np.asarray(w, dtype=object)
-    dims = x.ndim - 2
-    if dims < 1 or isinstance(padding, str):
-        return _convolution_fraction(x, w, bias, stride, padding, dilation, groups)
-
-    def expand(value):
-        return [value] * dims if isinstance(value, int) else list(value)
-
-    stride, padding, dilation = map(expand, (stride, padding, dilation))
-    kernel = w.shape[2:]
-    shape = tuple(
-        (x.shape[2 + i] + 2 * padding[i] - dilation[i] * (kernel[i] - 1) - 1) // stride[i] + 1 for i in range(dims)
-    )
-    if any(size < 0 for size in shape):
-        raise ValueError("invalid convolution geometry")
-    if (
-        not groups
-        or x.shape[1] != groups * w.shape[1]
-        or w.shape[0] % groups
-        or any(v <= 0 for v in (*stride, *dilation, *kernel))
-        or any(v < 0 for v in padding)
-    ):
-        raise ValueError("invalid convolution geometry")
-    result = np.empty((x.shape[0], w.shape[0], *shape), dtype=object)
-    if not result.size:
-        return result
-    source, source_scale = _integer_grid(x)
-    weight_codes, scales = [], []
-    for channel in w:
-        codes, scale = _integer_grid(channel)
-        weight_codes.append(codes)
-        scales.append(scale * source_scale)
-    weights = np.asarray(weight_codes, dtype=object)
-    bound = (
-        math.prod(w.shape[1:])
-        * max((abs(v) for v in source.flat), default=0)
-        * max((abs(v) for v in weights.flat), default=0)
-    )
-    dtype = np.int64 if bound <= (1 << 63) - 1 else object
-    # The product bound alone does not constrain a factor when the other is
-    # zero. Check storage bounds too, before converting either array.
-    if any(not -(1 << 63) <= v < 1 << 63 for v in chain(source.flat, weights.flat)):
-        dtype = object
-    source, weights = source.astype(dtype), weights.astype(dtype)
-    padded = np.pad(source, [(0, 0), (0, 0), *[(p, p) for p in padding]], mode="constant")
-    if dtype is object:
-        # np.pad inserts numpy.int64 zeros even into an object array. Such a
-        # scalar can coerce a large Python integer back to int64 during a MAC.
-        padded = np.vectorize(int, otypes=[object])(padded)
-    effective_kernel = tuple(d * (k - 1) + 1 for d, k in zip(dilation, kernel, strict=True))
-    windows = np.lib.stride_tricks.sliding_window_view(padded, effective_kernel, axis=tuple(range(2, x.ndim)))
-    windows = windows[
-        (slice(None), slice(None), *[slice(None, None, s) for s in stride], *[slice(None, None, d) for d in dilation])
-    ]
-    channels = w.shape[1]
-    per_group = w.shape[0] // groups
-    axes = (0, *range(2, 2 + dims), 1, *range(2 + dims, 2 + 2 * dims))
-    for group in range(groups):
-        columns = (
-            windows[:, group * channels : (group + 1) * channels].transpose(axes).reshape(-1, math.prod(w.shape[1:]))
-        )
-        first, last = group * per_group, (group + 1) * per_group
-        accumulators = np.matmul(columns, weights[first:last].reshape(per_group, -1).T)
-        accumulators = accumulators.reshape(x.shape[0], *shape, per_group)
-        accumulators = np.moveaxis(accumulators, -1, 1)
-        for offset, channel in enumerate(range(first, last)):
-            total = accumulators[:, offset].astype(object) * scales[channel]
-            if bias is not None:
-                total += rational(bias[channel])
-            result[:, channel] = total
-    return result
 
 
 def _pool(x, name, args, kwargs, *, gradient=None):
@@ -282,13 +235,17 @@ def _fold(columns, output_size, kernel_size, dilation, padding, stride):
 
 def convolution_backward(operands, args, node_name, sites):
     """Exact spatial adjoints, plus independent code-domain GEMM observations."""
-    grad, source, weight = [exact_array(x) for x in operands]
     stride, padding, dilation = map(list, (args[4], args[5], args[6]))
     transposed, output_padding, groups, mask = args[7:11]
+    def geometry(value):
+        return value.values.shape if isinstance(value, ExactTensor) else value.shape
+    grad = exact_array(operands[0]) if any(mask) else np.empty(geometry(operands[0]), dtype=object)
+    source = exact_array(operands[1]) if mask[1] else np.empty(geometry(operands[1]), dtype=object)
+    weight = exact_array(operands[2]) if mask[0] else np.empty(geometry(operands[2]), dtype=object)
     if transposed or any(output_padding) or source.ndim != 4:
         raise ValueError("exact reference requires non-transposed 2-D convolution_backward")
     dx, dw = np.full(source.shape, Fraction(0), dtype=object), np.full(weight.shape, Fraction(0), dtype=object)
-    db = np.sum(grad, axis=(0, 2, 3))
+    db = np.sum(grad, axis=(0, 2, 3)) if mask[2] else None
     n, cin, h, width = source.shape
     cout, cg, kh, kw = weight.shape
     fg, oh, ow = cout // groups, grad.shape[2], grad.shape[3]
@@ -365,6 +322,11 @@ def evaluate_operation(target, args, kwargs):
         value = 0 if op.startswith("zeros") else 1 if op.startswith("ones") else args[1]
         shape = args[0] if op in {"full", "zeros", "ones"} else (args[0].values.shape if isinstance(args[0], ExactTensor) else args[0].shape)
         return ExactTensor(np.full(shape, rational(value), dtype=object), dtype)
+    if op.startswith(("avg_pool", "adaptive_avg_pool", "_adaptive_avg_pool")) and op.endswith("backward"):
+        # The primal tensor supplies geometry only. Its storage values have no
+        # dependence path to the adjoint, including nonfinite unused payloads.
+        shape = args[1].values.shape if isinstance(args[1], ExactTensor) else args[1].shape
+        return ExactTensor(_pool_backward(exact_array(args[0]), shape, name, args, kwargs), dtype)
     a = [exact_array(x) if isinstance(x, (ExactTensor, torch.Tensor)) else x for x in args]
     if op in {"add", "sub", "mul", "div", "true_divide"}:
         alpha = rational(args[2] if len(args) > 2 and op in {"add", "sub"} else kwargs.get("alpha", 1))
@@ -381,7 +343,7 @@ def evaluate_operation(target, args, kwargs):
             "true_divide": operator.truediv,
         }[op](left, right)
     elif op in {"neg", "relu", "abs"}:
-        out = -a[0] if op == "neg" else np.maximum(a[0], 0) if op == "relu" else abs(a[0])
+        out = -a[0] if op == "neg" else _clamp_array(a[0], 0, lower=True) if op == "relu" else abs(a[0])
     elif op in {"clamp", "clamp_min", "clamp_max", "hardtanh"}:
         low = args[1] if len(args) > 1 else kwargs.get("min_val", -1) if op == "hardtanh" else kwargs.get("min")
         high = args[2] if len(args) > 2 else kwargs.get("max_val", 1) if op == "hardtanh" else kwargs.get("max")
@@ -389,12 +351,12 @@ def evaluate_operation(target, args, kwargs):
             low, high = None, low
         out = a[0]
         if low is not None:
-            out = np.maximum(out, rational(low))
+            out = _clamp_array(out, rational(low), lower=True)
         if high is not None:
-            out = np.minimum(out, rational(high))
+            out = _clamp_array(out, rational(high), lower=False)
     elif op in {"mm", "bmm", "matmul", "linear", "addmm", "baddbmm"}:
         if op in {"addmm", "baddbmm"}:
-            out = rational(kwargs.get("beta", 1)) * a[0] + rational(kwargs.get("alpha", 1)) * np.matmul(a[1], a[2])
+            out = (rational(kwargs.get("beta", 1)) * a[0] if kwargs.get("beta",1) else Fraction(0)) + rational(kwargs.get("alpha", 1)) * np.matmul(a[1], a[2])
         elif op == "linear":
             out = np.matmul(a[0], a[1].swapaxes(-1, -2))
             if len(a) > 2 and a[2] is not None:
@@ -629,8 +591,17 @@ def run(model, inputs):
 
     saved = copy.deepcopy(tuple(inputs))
     reference = Reference(model, garbage_collect_values=False)
-    exact = reference.run(*inputs)
-    output = materialize(exact)
+    state={'special_seen':False,'floating_specials':getattr(model, '_recipe_quantization_stats', {}).get('framework_capture_policy', {}).get('readout_specials'),'f32_overflow':getattr(model, '_recipe_quantization_stats', {}).get('framework_capture_policy', {}).get('f32_boundary_overflow')} if boundary_policy=='byte_storage_zero_nan_saturating_infinity' else None
+    token=_boundary_state.set(state)
+    try:
+        exact = reference.run(*inputs)
+        if state is not None and state['special_seen'] and state['floating_specials']!='single_residual_quiet_word_f32':
+            leaves=torch.utils._pytree.tree_leaves(exact)
+            if any(isinstance(x,ExactTensor) and x.codes is None for x in leaves):
+                raise ValueError('special rational arithmetic requires a final byte quantizer')
+        output = materialize(exact)
+    finally:
+        _boundary_state.reset(token)
     divergence = {"status": "not_checked", "informational": True}
     try:
         eager = model(*saved)
