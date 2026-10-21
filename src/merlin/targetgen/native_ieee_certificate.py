@@ -136,6 +136,8 @@ def proof_sources():
         "src/merlin/llvmlower/uniform_numeric_literals.py",
         "src/merlin/llvmlower/floating_component_readout.py",
         "src/merlin/llvmlower/fixed_point_ir.py",
+        "src/merlin/llvmlower/_ir.py",
+        "src/merlin/targetgen/closed_scalar.py",
     ]
     return {name: hashlib.sha256((root / name.removeprefix("src/")).read_bytes()).hexdigest() for name in names}
 

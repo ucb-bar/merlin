@@ -79,11 +79,10 @@ def _expose_literal_movement(module):
     from math import prod
 
     from xdsl.dialects import arith, tensor
-    from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, DenseIntOrFPElementsAttr, IntegerType, TensorType
-    from xdsl.dialects.linalg import ops as L
-    from xdsl.ir import Block, Region
-    from xdsl.ir.affine import AffineMap
+    from xdsl.dialects.builtin import DenseIntOrFPElementsAttr, IntegerType, TensorType
     from xdsl.rewriter import Rewriter
+
+    from merlin.llvmlower._ir import copy, point
 
     for op in list(module.walk()):
         if op.name != "arith.constant" or not isinstance(op.results[0].type, TensorType):
@@ -114,33 +113,10 @@ def _expose_literal_movement(module):
         integer_type = TensorType(element, typ.get_shape())
         bits = [int.from_bytes(raw[i : i + width], "little", signed=True) for i in range(0, len(raw), width)]
         literal = arith.ConstantOp(DenseIntOrFPElementsAttr.from_list(integer_type, bits))
-        empty = tensor.EmptyOp([], integer_type)
-        identity = AffineMapAttr(AffineMap.identity(len(typ.get_shape())))
-        iterators = ArrayAttr([L.IteratorTypeAttr(L.IteratorType.PARALLEL)] * len(typ.get_shape()))
-        copy_body = Block(arg_types=[element, element])
-        copy_body.add_op(L.YieldOp(copy_body.args[0]))
-        copied = L.GenericOp(
-            inputs=[literal.result],
-            outputs=[empty.tensor],
-            body=Region(copy_body),
-            indexing_maps=ArrayAttr([identity, identity]),
-            iterator_types=iterators,
-            result_types=[integer_type],
-        )
-        destination = tensor.EmptyOp([], typ)
-        body = Block(arg_types=[element, typ.element_type])
-        cast = arith.BitcastOp(body.args[0], typ.element_type)
-        body.add_ops([cast, L.YieldOp(cast.result)])
-        identity = AffineMapAttr(AffineMap.identity(len(typ.get_shape())))
-        result = L.GenericOp(
-            inputs=[copied.results[0]],
-            outputs=[destination.tensor],
-            body=Region(body),
-            indexing_maps=ArrayAttr([identity, identity]),
-            iterator_types=ArrayAttr([L.IteratorTypeAttr(L.IteratorType.PARALLEL)] * len(typ.get_shape())),
-            result_types=[typ],
-        )
-        Rewriter.replace_op(op, [literal, empty, copied, destination, result], [result.results[0]])
+        operations = [literal]
+        copied = copy(literal.result, operations)
+        result = point([copied], typ, lambda args, emit: emit(arith.BitcastOp(args[0], typ.element_type)), operations)
+        Rewriter.replace_op(op, operations, [result])
 
 
 def prepare_bitwise(directory, report, selection, provider, package, module):
@@ -152,22 +128,19 @@ def prepare_bitwise(directory, report, selection, provider, package, module):
         return None
     if any(k.startswith("prov.quant.") for op in module.walk() for k in op.attributes):
         return None
-    from merlin.llvmlower.boolean_domain import fold_boolean_domain
-    from merlin.llvmlower.boolean_image_predicates import fold_boolean_image_predicates
-    from merlin.llvmlower.boolean_unit_image import fold_boolean_unit_image
-    from merlin.llvmlower.singleton_carriers import fold_singleton_carriers
-    from merlin.llvmlower.singleton_reductions import fold_singleton_reductions
-    from merlin.llvmlower.singleton_selectors import fold_singleton_selectors
+    from merlin.llvmlower import image_folds as image
+    from merlin.llvmlower import structural_folds as structural
 
-    fold_boolean_unit_image(module)
-    fold_boolean_image_predicates(module)
-    fold_boolean_domain(module)
-    fold_singleton_reductions(module)
-    fold_singleton_selectors(module)
-    fold_singleton_carriers(module)
-    from merlin.llvmlower.uniform_literal_carriers import expose_uniform_literal_carriers
-
-    expose_uniform_literal_carriers(module)
+    for fold in (
+        image.fold_boolean_unit_image,
+        image.fold_boolean_image_predicates,
+        image.fold_boolean_domain,
+        structural.fold_singleton_reductions,
+        structural.fold_singleton_selectors,
+        structural.fold_singleton_carriers,
+        structural.expose_uniform_literal_carriers,
+    ):
+        fold(module)
     from merlin.llvmlower.static_reshape_movement import expose_static_reshape_movement
 
     expose_static_reshape_movement(module)
@@ -258,12 +231,24 @@ def prepare_bitwise(directory, report, selection, provider, package, module):
             source_sha256=manifest["source_sha256"],
             output_indices=materialized_aliases,
         )
-    document = {"selection": selection, **plan}
     (directory / "model.mlir").write_text(source + "\n")
+    return publish_plan(directory, report["cases"], selection, plan)
+
+
+def publish_plan(directory, records, selection, plan):
+    """Write spec-int8-admission.json (selection first) and bind plan to each record."""
+    document = dict(selection=selection, **plan)
     (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
-    for record in report["cases"]:
+    for record in records:
         record.update(numeric_admission=plan, numeric_selection=selection["identities"])
     return document
+
+
+def _host_plan(directory, records, selection, code, reason, **details):
+    """A complete host placement with no device sites."""
+    plan = dict(status="host", refusal_code=code, **details, host_reason=reason)
+    plan.update(quantized_contractions=0, native_contractions=0, quantized_non_contraction_sites=0, sites=[])
+    return publish_plan(directory, records, selection, plan)
 
 
 def empty_host_plan(directory, report, selection):
@@ -278,20 +263,8 @@ def empty_host_plan(directory, report, selection):
         empty_outputs = bool(outputs) and all(prod(abi["shape"]) == 0 for abi in outputs)
         if not empty_outputs:
             return None
-    plan = dict(
-        status="host",
-        refusal_code="empty_tensor_no_device_work",
-        host_reason="empty_tensor_no_device_work",
-        quantized_contractions=0,
-        native_contractions=0,
-        quantized_non_contraction_sites=0,
-        sites=[],
-    )
-    document = dict(selection=selection, **plan)
-    (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
-    for record in cases:
-        record.update(numeric_admission=plan, numeric_selection=selection["identities"])
-    return document
+    code = "empty_tensor_no_device_work"
+    return _host_plan(directory, cases, selection, code, code)
 
 
 def native_dtype_request(report):
@@ -310,18 +283,5 @@ def retain_native_host(directory, report, selection):
     path = directory / "exact-dtype-refusal.json"
     if path.exists():
         reason = json.loads(path.read_text())
-    plan = dict(
-        status="host",
-        refusal_code="native_dtype_exact_components_unavailable",
-        refusal_details=reason,
-        host_reason=reason["reason"],
-        quantized_contractions=0,
-        native_contractions=0,
-        quantized_non_contraction_sites=0,
-        sites=[],
-    )
-    document = dict(selection=selection, **plan)
-    (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
-    for record in report["cases"]:
-        record.update(numeric_admission=plan, numeric_selection=selection["identities"])
-    return document
+    code = "native_dtype_exact_components_unavailable"
+    return _host_plan(directory, report["cases"], selection, code, reason["reason"], refusal_details=reason)

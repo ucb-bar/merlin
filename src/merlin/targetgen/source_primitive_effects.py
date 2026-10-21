@@ -1,20 +1,27 @@
 """Closed effect check for capture-bound source specialization proofs."""
 
 
+def single_forward(directory, report):
+    """(record, original bytes, module, forward) of a one-record capsule with one forward function, else None."""
+    from merlin.frontends.linalg_mlir import parse_mlir_file
+
+    records = [r for r in report.get("cases", ()) if r.get("status") == "bundled"]
+    if len(records) != 1:
+        return None
+    original = (directory / "model.mlir").read_bytes()
+    module = parse_mlir_file(directory / "model.mlir")
+    functions = [op for op in module.walk() if op.name == "func.func"]
+    if len(functions) != 1 or functions[0].sym_name.data != "forward":
+        return None
+    return records[0], original, module, functions[0]
+
+
 def pure_tensor_source(function):
     from xdsl.dialects.builtin import IntegerType, TensorType
-    from xdsl.ir import BlockArgument
     from xdsl.traits import Pure
 
-    from merlin.llvmlower.singleton_selectors import _relation
-    from merlin.xdsl_dialects.lowering.group_numerics import _constant_of
-
-    def literal(value):
-        if isinstance(value, BlockArgument):
-            parent = value.owner.parent_op()
-            if getattr(parent, "name", None) == "linalg.generic" and value.index < len(parent.inputs):
-                value = parent.inputs[value.index]
-        return _constant_of(value)
+    from merlin.llvmlower._ir import input_literal as literal
+    from merlin.targetgen.closed_scalar import predicate_holds
 
     def true_assert(value):
         known = literal(value)
@@ -32,7 +39,7 @@ def pure_tensor_source(function):
 
             if owner.fastmath.data:
                 return False
-            return _relation(
+            return predicate_holds(
                 owner.predicate.value.data, (a > b) - (a < b), math.isnan(a) or math.isnan(b), floating=True
             )
         predicate = owner.predicate.value.data
@@ -45,7 +52,7 @@ def pure_tensor_source(function):
                 b = b - (1 << width) if b >= 1 << (width - 1) else b
         elif not (0 <= a < 2**31 and 0 <= b < 2**31):
             return False
-        return _relation(predicate, (a > b) - (a < b))
+        return predicate_holds(predicate, (a > b) - (a < b))
 
     for op in function.body.block.walk():
         name = getattr(getattr(op, "op_name", None), "data", op.name)

@@ -122,6 +122,36 @@ def restore_caller_layouts(module, original, fresh, semantic_path):
     semantic_path.write_text(json.dumps(boundary, sort_keys=True) + "\n")
 
 
+def expose_results(module, values):
+    """Append values to forward's results, with unconstrained layouts; return the prior result count."""
+    from xdsl.dialects.builtin import FunctionType, StringAttr
+
+    from merlin.llvmlower.result_layout import ATTRIBUTE
+
+    function = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
+    returned = next(op for op in function.body.block.ops if op.name == "func.return")
+    count = len(returned.operands)
+    returned.operands = [*returned.operands, *values]
+    function.properties["function_type"] = FunctionType.from_lists(
+        [arg.type for arg in function.body.block.args], [value.type for value in returned.operands]
+    )
+    if ATTRIBUTE in module.attributes:
+        layout = json.loads(module.attributes[ATTRIBUTE].data)
+        layout["results"].extend([None] * len(values))
+        module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
+    return count
+
+
+def bind_device_contraction(op, declarations, region_id):
+    """Bind a device contraction's declarations, region and transfer contracts, in this attribute order."""
+    from xdsl.dialects.builtin import StringAttr
+
+    op.attributes["prov.declarations"] = StringAttr(declarations)
+    op.attributes["prov.region_id"] = StringAttr(region_id)
+    for contract in ("operand_load", "accumulator_readout"):
+        op.attributes[f"prov.{contract}"] = StringAttr(f"transfer_contracts.{contract}")
+
+
 def scalarized_contraction_candidates(module):
     """Find frontend contraction families expressed as ordered scalar loops.
 
@@ -170,7 +200,6 @@ def _prepare_spec_int8_candidates(
     **kwargs,
 ):
     from merlin.targetgen.core_aten_admission import prepare
-
     from merlin.targetgen.source_power_specialization import specialize
 
     specialize(directory, report)
@@ -209,54 +238,38 @@ def normalize_closed_identities(module):
     Returns the number of folds. Shared by native preparation and by the
     floating-contract decision, which must see the same normalized program.
     """
-    from merlin.llvmlower.boolean_domain import fold_boolean_domain
-    from merlin.llvmlower.boolean_image_predicates import fold_boolean_image_predicates
-    from merlin.llvmlower.boolean_unit_image import fold_boolean_unit_image
-    from merlin.llvmlower.empty_reductions import fold_empty_reductions
-    from merlin.llvmlower.integer_image_predicates import fold_integer_image_predicates
-    from merlin.llvmlower.integral_float_rounding import fold_integral_float_rounding
-    from merlin.llvmlower.singleton_carriers import fold_singleton_carriers
-    from merlin.llvmlower.singleton_reductions import fold_singleton_reductions
-    from merlin.llvmlower.singleton_selectors import fold_singleton_selectors
+    from merlin.llvmlower import image_folds as image
+    from merlin.llvmlower import structural_folds as structural
     from merlin.llvmlower.static_masked_sums import expose_static_masked_sums
-    from merlin.llvmlower.static_unit_indices import fold_static_unit_indices
-
-    folds = expose_static_masked_sums(module)
-    folds += fold_static_unit_indices(module)
-    folds += fold_integral_float_rounding(module)
-    folds += fold_boolean_unit_image(module)
-    folds += fold_integer_image_predicates(module)
-    folds += fold_empty_reductions(module)
-    folds += fold_boolean_image_predicates(module)
-    folds += fold_boolean_domain(module)
-    from merlin.llvmlower.singleton_boundaries import normalize_singleton_boundaries
-
-    folds += normalize_singleton_boundaries(module)
-    from merlin.llvmlower.nan_guarded_neutral import fold_nan_guarded_neutral
-
-    folds += fold_nan_guarded_neutral(module)
-    from merlin.llvmlower.integral_float_rounding import fold_integral_image_identities
-
-    folds += fold_integral_image_identities(module)
-    folds += fold_singleton_reductions(module)
-    folds += fold_singleton_selectors(module)
-    folds += expose_static_masked_sums(module)
-    folds += fold_singleton_carriers(module)
-    from merlin.llvmlower.unused_tensor_operands import prune_unused_tensor_inputs
-
-    folds += prune_unused_tensor_inputs(module)
-    from merlin.llvmlower.ieee_identity_selectors import fold_ieee_identity_selectors
-
-    folds += fold_ieee_identity_selectors(module)
     from merlin.targetgen.closed_scalar import fold_closed_generics, fold_unit_scales
 
+    order = (
+        expose_static_masked_sums,
+        structural.fold_static_unit_indices,
+        image.fold_integral_float_rounding,
+        image.fold_boolean_unit_image,
+        image.fold_integer_image_predicates,
+        structural.fold_empty_reductions,
+        image.fold_boolean_image_predicates,
+        image.fold_boolean_domain,
+        structural.normalize_singleton_boundaries,
+        image.fold_nan_guarded_neutral,
+        image.fold_integral_image_identities,
+        structural.fold_singleton_reductions,
+        structural.fold_singleton_selectors,
+        expose_static_masked_sums,
+        structural.fold_singleton_carriers,
+        structural.prune_unused_tensor_inputs,
+        image.fold_ieee_identity_selectors,
+    )
+    folds = sum(fold(module) for fold in order)
     # x * 1 and x / 1 are exact identities (movement, graded bit-exact). The
     # literal operand they read becomes unused and is pruned with them.
     for _ in range(3):  # a pruned literal operand can expose a round trip across generics
         unit_scales = fold_unit_scales(module)
         if not unit_scales:
             break
-        folds += unit_scales + prune_unused_tensor_inputs(module)
+        folds += unit_scales + structural.prune_unused_tensor_inputs(module)
 
     # An elementwise generic whose inputs are all closed literals (for
     # example an empty reduction narrowed to f16/bf16 storage) is a uniform
@@ -282,10 +295,10 @@ def _prepare_spec_int8(
     import hashlib
 
     from merlin.frontends.linalg_mlir import parse_mlir_file
-    from merlin.targetgen.core_aten_spec_int8 import admission_plan, host_readout_chain, select_spec
+    from merlin.targetgen.core_aten_spec_int8 import admission_plan, host_readout_chain, provider_proof, select_spec
 
     selection = select_spec(target, facts, software_spec, host_capabilities)
-    from merlin.targetgen.core_aten_exact_dtype import empty_host_plan
+    from merlin.targetgen.core_aten_exact_dtype import empty_host_plan, publish_plan
 
     empty = empty_host_plan(directory, report, selection)
     if empty is not None:
@@ -318,28 +331,23 @@ def _prepare_spec_int8(
     original = (directory / "model.mlir").read_bytes()
     prepare = getattr(provider, "prepare_bundle", None)
     preparation = prepare(directory, target=target, facts=facts) if prepare is not None else {}
-    module = parse_mlir_file(directory / "model.mlir")
     if construction_observer is not None:
-        construction_observer(module, "provider_prelude")
-    from merlin.kernels.shapes import observe_contractions
-    from merlin.targetgen.core_aten_exact_dtype import prepare_bitwise
-
-    bitwise = prepare_bitwise(directory, report, selection, provider, package, module)
-    if bitwise is not None:
-        return bitwise
+        construction_observer(parse_mlir_file(directory / "model.mlir"), "provider_prelude")
     import functools
 
+    from merlin.kernels.shapes import observe_contractions
     from merlin.targetgen.core_aten_components import prepare_integer_components
-    from merlin.targetgen.native_byte_activation import prepare as prepare_activation
-    from merlin.targetgen.native_quantized_activation import prepare as prepare_quantized_activation
-    from merlin.targetgen.native_wide_activation import prepare as prepare_wide_activation
+    from merlin.targetgen.core_aten_exact_dtype import prepare_bitwise
+    from merlin.targetgen.native_byte_activation import prepare as byte_activation
+    from merlin.targetgen.native_quantized_activation import prepare as quantized_activation
+    from merlin.targetgen.native_wide_activation import prepare as wide_activation
 
     components = functools.partial(
         prepare_integer_components, limb_attribute=f"{target}.limb", construction_observer=construction_observer
     )
     # Each candidate parses its own copy: a declined candidate's in-place
     # rewrites cannot change the next candidate's source or its ordinals.
-    for candidate in (prepare_activation, prepare_wide_activation, components, prepare_quantized_activation):
+    for candidate in (prepare_bitwise, byte_activation, wide_activation, components, quantized_activation):
         plan = candidate(directory, report, selection, provider, package, parse_mlir_file(directory / "model.mlir"))
         if plan is not None:
             return plan
@@ -350,13 +358,7 @@ def _prepare_spec_int8(
     module = parse_mlir_file(directory / "model.mlir")
     native = any(shape.dtypes == ("i8", "i8", "i32") for _, shape in observe_contractions(module))
     if native:
-        proof = None
-        proof_error = None
-        if callable(getattr(provider, "admit_numeric_schedule", None)):
-            try:
-                proof = provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
-            except ValueError as exc:
-                proof_error = str(exc)
+        proof, proof_error = provider_proof(provider, module, package=package, policy=selection["spec"])
         plan = admission_plan(module, selection, native=True, provider_proof=proof)
         if proof_error:
             plan["provider_refusal"] = proof_error
@@ -369,50 +371,28 @@ def _prepare_spec_int8(
             selected = []
             plan.update(status="refused", native_contractions=0)
         if selected:
-            from xdsl.dialects.builtin import StringAttr
-
             contractions = dict((list(module.walk()).index(op), op) for op, _ in observe_contractions(module))
             for site in selected:
-                op = contractions[site["source_operation_ordinal"]]
                 step = next(row for row in site["steps"] if row["step"] == 3)
-                op.attributes["prov.declarations"] = StringAttr(
-                    json.dumps({"software": step["software"]["declaration"]})
+                bind_device_contraction(
+                    contractions[site["source_operation_ordinal"]],
+                    json.dumps({"software": step["software"]["declaration"]}),
+                    f"native_int8_contraction_{site['source_operation_ordinal']}",
                 )
-                op.attributes["prov.region_id"] = StringAttr(
-                    f"native_int8_contraction_{site['source_operation_ordinal']}"
-                )
-                op.attributes["prov.operand_load"] = StringAttr("transfer_contracts.operand_load")
-                op.attributes["prov.accumulator_readout"] = StringAttr("transfer_contracts.accumulator_readout")
-            proof = provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
-            from merlin.targetgen.core_aten_spec_int8 import provider_coverage
+            from merlin.targetgen.core_aten_spec_int8 import covering_proof
 
-            for site in selected:
-                failure = provider_coverage(module, proof, contractions[site["source_operation_ordinal"]])
-                if failure:
-                    raise ValueError(failure)
+            covered = [contractions[site["source_operation_ordinal"]] for site in selected]
+            proof = covering_proof(provider, module, covered, package=package, policy=selection["spec"])
             plan["schedule_proof"] = proof
             # Expose raw accumulators as well as every user/post-call result. The
             # oracle interprets source integer arithmetic, independently of lowering
             # and simulator outputs; eager is retained for boundary semantics.
-            from xdsl.dialects.builtin import FunctionType
-
-            from merlin.llvmlower.result_layout import ATTRIBUTE
-
-            function = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
-            returned = next(op for op in function.body.block.ops if op.name == "func.return")
             accumulators = [
                 contractions[site["source_operation_ordinal"]].results[0]
                 for site in selected
                 if site.get("readout") != "int32_host_exact"
             ]
-            returned.operands = [*returned.operands, *accumulators]
-            function.properties["function_type"] = FunctionType.from_lists(
-                [arg.type for arg in function.body.block.args], [value.type for value in returned.operands]
-            )
-            if ATTRIBUTE in module.attributes:
-                layout = json.loads(module.attributes[ATTRIBUTE].data)
-                layout["results"].extend([None] * len(accumulators))
-                module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
+            expose_results(module, accumulators)
             module.verify()
             (directory / "model.native_reference.mlir").write_text(str(module) + "\n")
             (directory / "native-int8-request.json").write_text(
@@ -425,12 +405,8 @@ def _prepare_spec_int8(
                         status="refused", reasons=["exact source reference unavailable: " + process.stderr[-4000:]]
                     )
                 plan.update(status="refused", native_contractions=0)
-                document = {"selection": selection, **plan}
-                (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
                 (directory / "model.mlir").write_bytes(original)
-                for record in report["cases"]:
-                    record.update(numeric_admission=plan, numeric_selection=selection["identities"])
-                return document
+                return publish_plan(directory, report["cases"], selection, plan)
             reference = json.loads((directory / "native-int8-reference.json").read_text())
             if len(reference["output_bytes"]) != report["output_count"] + len(accumulators):
                 raise ValueError("native integer reference does not cover the complete exported boundary")
@@ -447,11 +423,7 @@ def _prepare_spec_int8(
             )
             report["output_count"] += len(accumulators)
             (directory / "model.mlir").write_text(str(module) + "\n")
-        document = {"selection": selection, **plan}
-        (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
-        for record in report["cases"]:
-            record.update(numeric_admission=plan, numeric_selection=selection["identities"])
-        return document
+        return publish_plan(directory, report["cases"], selection, plan)
     plan = admission_plan(module, selection, planned_exact_readout=True)
     plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
     selected = [site for site in plan["sites"] if site["status"] == "admitted"]
@@ -616,7 +588,7 @@ def _prepare_spec_int8(
                 for operation in prepared_module.walk():
                     if getattr(operation.attributes.get("prov.aten"), "data", None) == "m2m_q.quantize.default":
                         operation.attributes["merlin.quantizer_nan_storage_zero"] = UnitAttr()
-            from merlin.llvmlower.scalar_tensor_carriers import fold_scalar_tensor_roundtrips
+            from merlin.llvmlower.structural_folds import fold_scalar_tensor_roundtrips
 
             scalar_carriers = fold_scalar_tensor_roundtrips(prepared_module)
             from merlin.llvmlower.quantized_guard_domain import canonicalize_quantized_affine
@@ -626,15 +598,9 @@ def _prepare_spec_int8(
                 exact_rational=selection["spec"].get("numerical_semantics", {}).get("model", {}).get("engine")
                 == "integer_reference",
             )
-            capture_proof = None
-            capture_proof_error = None
-            if callable(getattr(provider, "admit_numeric_schedule", None)):
-                try:
-                    capture_proof = provider.admit_numeric_schedule(
-                        str(prepared_module), package=package, numeric_policy=selection["spec"]
-                    )
-                except ValueError as exc:
-                    capture_proof_error = str(exc)
+            capture_proof, capture_proof_error = provider_proof(
+                provider, prepared_module, package=package, policy=selection["spec"]
+            )
             captured_plan = admission_plan(prepared_module, selection, captured=True, provider_proof=capture_proof)
             residuals = artifact.meta.get("integerization_receipt", {}).get("ieee_quantizer_residuals", [])
             active_residuals = [row for row in residuals if row.get("beta") != 0]
@@ -676,10 +642,7 @@ def _prepare_spec_int8(
                 selected = []
                 plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
                 plan["source_sha256_after"] = plan["source_sha256_before"]
-                document = {"selection": selection, **plan}
-                (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
-                records[0].update(numeric_admission=plan, numeric_selection=selection["identities"])
-                return document
+                return publish_plan(directory, records, selection, plan)
             selected = captured_plan["sites"]
             if len(selected) != len(reference["scales"]) or any(
                 scale.get("accumulator") is None for scale in reference["scales"]
@@ -689,10 +652,7 @@ def _prepare_spec_int8(
                 plan = {**captured_plan, "status": "refused", "quantized_contractions": 0}
                 plan["source_sha256_before"] = hashlib.sha256(original).hexdigest()
                 plan["source_sha256_after"] = plan["source_sha256_before"]
-                document = {"selection": selection, **plan}
-                (directory / "spec-int8-admission.json").write_text(json.dumps(document, indent=2) + "\n")
-                records[0].update(numeric_admission=plan, numeric_selection=selection["identities"])
-                return document
+                return publish_plan(directory, records, selection, plan)
             module = prepared_module
             plan = captured_plan
             if non_contraction_admitted:
@@ -707,20 +667,13 @@ def _prepare_spec_int8(
 
             contractions = [op for op, _ in observe_contractions(module)]
             for site, contraction, scale in zip(selected, contractions, reference["scales"], strict=True):
-                keys = declaration_keys(site)
+                keys, region = declaration_keys(site), f"spec_int8_contraction_{site['source_operation_ordinal']}"
                 if scale.get("readout", ()) is None:
                     # The reference states this GEMM's accumulator only: it reaches its readout through
                     # further exact integer work (a convolution_backward's tap accumulation or layout
                     # change), so there is no direct cast/multiply chain to bind, and the final outputs
                     # are compared exactly instead.
-                    contraction.attributes["prov.declarations"] = StringAttr(keys["contraction"])
-                    contraction.attributes["prov.region_id"] = StringAttr(
-                        f"spec_int8_contraction_{site['source_operation_ordinal']}"
-                    )
-                    contraction.attributes["prov.operand_load"] = StringAttr("transfer_contracts.operand_load")
-                    contraction.attributes["prov.accumulator_readout"] = StringAttr(
-                        "transfer_contracts.accumulator_readout"
-                    )
+                    bind_device_contraction(contraction, keys["contraction"], region)
                     site["host_readout_bridge"] = {"status": "composed_integer_readout"}
                     observations.append(() if site.get("readout") == "int32_host_exact" else (contraction.results[0],))
                     continue
@@ -732,15 +685,9 @@ def _prepare_spec_int8(
                 site["host_readout_operation_ordinals"] = [
                     list(module.walk()).index(o) for o in (first_readout, readout)
                 ]
-                for op, key in ((contraction, "contraction"), (cast, "cast"), (first_readout, "mul"), (readout, "mul")):
+                bind_device_contraction(contraction, keys["contraction"], region)
+                for op, key in ((cast, "cast"), (first_readout, "mul"), (readout, "mul")):
                     op.attributes["prov.declarations"] = StringAttr(keys[key])
-                contraction.attributes["prov.region_id"] = StringAttr(
-                    f"spec_int8_contraction_{site['source_operation_ordinal']}"
-                )
-                contraction.attributes["prov.operand_load"] = StringAttr("transfer_contracts.operand_load")
-                contraction.attributes["prov.accumulator_readout"] = StringAttr(
-                    "transfer_contracts.accumulator_readout"
-                )
                 readout.attributes["prov.role"] = StringAttr("spec_int8_host_readout")
                 observations.append((contraction.results[0], restored_readout))
             operations = list(module.walk())
@@ -750,19 +697,11 @@ def _prepare_spec_int8(
                     json.dumps(keys, sort_keys=True)
                 )
             # The provider proves contraction schedules; a contraction-free program has none to prove.
-            proof = (
-                provider.admit_numeric_schedule(str(module), package=package, numeric_policy=selection["spec"])
-                if selected
-                else None
-            )
-            plan["schedule_proof"] = proof
-            if selected:
-                from merlin.targetgen.core_aten_spec_int8 import provider_coverage
+            from merlin.targetgen.core_aten_spec_int8 import covering_proof
 
-                for contraction in contractions:
-                    failure = provider_coverage(module, proof, contraction)
-                    if failure:
-                        raise ValueError(failure)
+            policy = selection["spec"]
+            proof = covering_proof(provider, module, contractions, package=package, policy=policy) if selected else None
+            plan["schedule_proof"] = proof
             plan["quantized_contractions"] = len(selected)
             plan["quantized_non_contraction_sites"] = sum(
                 site["status"] == "admitted" and site["quantized_island"] for site in plan["non_contraction_sites"]
@@ -832,18 +771,9 @@ def _prepare_spec_int8(
                 ):
                     values(document, index)
             record["case"]["comparison_parameters"] = dict(rtol=0.0, atol=0.0, equal_nan=True)
-            function = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
-            returned = next(op for op in function.body.block.ops if op.name == "func.return")
-            originals = list(returned.operands)
             # Retain actual i32 and host readout buffers as additional grading outputs.
-            returned.operands = [*originals, *(v for pair in observations for v in pair)]
-            from xdsl.dialects.builtin import FunctionType
-
-            function.properties["function_type"] = FunctionType.from_lists(
-                [a.type for a in function.body.block.args], [v.type for v in returned.operands]
-            )
-            expected_bytes = map_reference_byte_boundary(fresh, reference, len(originals))
-            acc_index = len(originals)
+            acc_index = expose_results(module, [v for pair in observations for v in pair])
+            expected_bytes = map_reference_byte_boundary(fresh, reference, acc_index)
             for site, scale, observed in zip(selected, reference["scales"], observations, strict=True):
                 if observed:
                     expected_bytes[str(acc_index)] = np.asarray(scale["accumulator"], np.int32).tobytes().hex()
@@ -890,16 +820,7 @@ def _prepare_spec_int8(
             products = {json.dumps(scale.get("product")): scale.get("product") for scale in plan["scales"]}
             if len(products) == 1 and isinstance(next(iter(products.values())), (int, float)):
                 record["output_scale"] = next(iter(products.values()))
-            observed_count = sum(len(observed) for observed in observations)
-            report["output_count"] += observed_count
-            from xdsl.dialects.builtin import StringAttr
-
-            from merlin.llvmlower.result_layout import ATTRIBUTE
-
-            if ATTRIBUTE in module.attributes:
-                layout = json.loads(module.attributes[ATTRIBUTE].data)
-                layout["results"].extend([None] * observed_count)
-                module.attributes[ATTRIBUTE] = StringAttr(json.dumps(layout, sort_keys=True))
+            report["output_count"] += sum(len(observed) for observed in observations)
             module.verify()
             (directory / "model.mlir").write_text(str(module) + "\n")
     if (

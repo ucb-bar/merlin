@@ -16,6 +16,8 @@ import hashlib
 import json
 from fractions import Fraction
 
+from merlin.targetgen.native_payload_carriers import op_name
+
 
 def closed_private_state(module, function):
     from xdsl.dialects import arith
@@ -23,14 +25,14 @@ def closed_private_state(module, function):
 
     from merlin.targetgen.source_primitive_effects import pure_tensor_source
 
-    def name(op):
-        return getattr(getattr(op, "op_name", None), "data", op.name)
-
     globals_ = {}
     for op in module.body.block.ops:
         if op is function:
             continue
-        if name(op) != "ml_program.global" or getattr(op.properties.get("sym_visibility"), "data", None) != "private":
+        if (
+            op_name(op) != "ml_program.global"
+            or getattr(op.properties.get("sym_visibility"), "data", None) != "private"
+        ):
             return False
         symbol = getattr(op.properties.get("sym_name"), "data", None)
         if not symbol or symbol in globals_ or "value" not in op.properties:
@@ -38,14 +40,14 @@ def closed_private_state(module, function):
         globals_[symbol] = op
     clone = function.clone()
     for op in list(clone.walk()):
-        if name(op) not in {"ml_program.global_load", "ml_program.global_store"}:
+        if op_name(op) not in {"ml_program.global_load", "ml_program.global_store"}:
             continue
         ref = op.properties.get("global")
         symbol = getattr(getattr(ref, "root_reference", None), "data", None)
         if symbol not in globals_ or ref.nested_references:
             return False
         declared = globals_[symbol].properties
-        if name(op) == "ml_program.global_load":
+        if op_name(op) == "ml_program.global_load":
             if op.operands or len(op.results) != 1 or op.results[0].type != declared["type"]:
                 return False
             Rewriter.replace_op(op, arith.ConstantOp(declared["value"]))
@@ -58,7 +60,7 @@ def closed_private_state(module, function):
 
 def _decided(predicate, bounds, constant):
     """The comparison result shared by every value in bounds, or None."""
-    from merlin.llvmlower.singleton_selectors import _relation
+    from merlin.targetgen.closed_scalar import predicate_holds
 
     c = Fraction(constant)
     relations = set()
@@ -68,7 +70,7 @@ def _decided(predicate, bounds, constant):
         relations.add(1)
     if bounds.lo <= c <= bounds.hi:
         relations.add(0)
-    outcomes = {_relation(predicate, r, False, floating=True) for r in relations}
+    outcomes = {predicate_holds(predicate, r, False, floating=True) for r in relations}
     return outcomes.pop() if len(outcomes) == 1 else None
 
 
@@ -157,14 +159,11 @@ def _erase_dead(function):
     """Erase unused, effect-free top-level operations, including dead loops."""
     from merlin.llvmlower.entry_weight_projection import _pure_dce
 
-    def name(op):
-        return getattr(getattr(op, "op_name", None), "data", op.name)
-
     def effect_free(op):
         # Pure reads of private state (closed_private_state) and value-only
         # arith/math/tensor/scf/linalg operations on tensors.
         for child in op.walk():
-            if name(child) == "ml_program.global_load":
+            if op_name(child) == "ml_program.global_load":
                 continue
             if type(child).__module__.startswith(
                 (
@@ -195,20 +194,13 @@ def specialize(directory, report):
     from xdsl.dialects.builtin import IntegerAttr, i1
     from xdsl.rewriter import InsertPoint, Rewriter
 
-    from merlin.frontends.linalg_mlir import parse_mlir_file
-    from merlin.llvmlower.unused_tensor_operands import prune_unused_tensor_inputs
-    from merlin.targetgen.source_primitive_effects import pure_tensor_source
+    from merlin.llvmlower.structural_folds import prune_unused_tensor_inputs
+    from merlin.targetgen.source_primitive_effects import pure_tensor_source, single_forward
 
-    records = [r for r in report.get("cases", ()) if r.get("status") == "bundled"]
-    if len(records) != 1:
+    found = single_forward(directory, report)
+    if found is None:
         return None
-    record = records[0]
-    original = (directory / "model.mlir").read_bytes()
-    module = parse_mlir_file(directory / "model.mlir")
-    functions = [op for op in module.walk() if op.name == "func.func"]
-    if len(functions) != 1 or functions[0].sym_name.data != "forward":
-        return None
-    function = functions[0]
+    record, original, module, function = found
     if len(function.body.blocks) != 1:
         return None
     stateful = any(op is not function for op in module.body.block.ops)
@@ -228,20 +220,17 @@ def specialize(directory, report):
         generic.results[0].replace_all_uses_with(filled.result)
         evidence.append(dict(mask=int(bit), **detail))
 
-    def name(op):
-        return getattr(getattr(op, "op_name", None), "data", op.name)
-
     # Private generator state is unobservable (closed_private_state): its
     # updates are dropped, after which unused generator work is dead code.
     for op in list(function.walk()):
-        if name(op) == "ml_program.global_store":
+        if op_name(op) == "ml_program.global_store":
             Rewriter.erase_op(op)
     _erase_dead(function)
     folded = fold_closed_scalars(function)
     _erase_dead(function)
     prune_unused_tensor_inputs(module)
     _erase_dead(function)
-    if any(name(op).startswith("ml_program.") for op in function.walk()):
+    if any(op_name(op).startswith("ml_program.") for op in function.walk()):
         return None  # Generator state still reaches an observable result.
     for op in list(module.body.block.ops):
         if op is not function:
