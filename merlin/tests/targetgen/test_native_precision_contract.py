@@ -3,6 +3,7 @@
 import copy
 
 import pytest
+from mlir_fixtures import pointwise
 
 from merlin.targetgen.native_precision_contract import proves_quantized_model, requires_quantized_model
 
@@ -20,17 +21,8 @@ def software():
 
 
 def elementwise(source, output, body):
-    from merlin.frontends.linalg_mlir import parse_mlir_text
-
-    return parse_mlir_text(f"""module {{func.func @forward(%x:tensor<4x{source}>) -> tensor<4x{output}> {{
-      %e=tensor.empty() : tensor<4x{output}>
-      %r=linalg.generic {{indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
-        ins(%x:tensor<4x{source}>) outs(%e:tensor<4x{output}>) {{
-        ^bb0(%a:{source},%u:{output}):
-        {body}
-      }} -> tensor<4x{output}>
-      return %r : tensor<4x{output}>
-    }} }}""")
+    ops, _, yielded = body.rpartition("linalg.yield ")
+    return pointwise([f"tensor<4x{source}>"], f"tensor<4x{output}>", ops, yields=yielded.split(" :")[0])
 
 
 @pytest.mark.parametrize(
@@ -182,3 +174,19 @@ def test_first_native_refusal_keeps_its_reason(tmp_path, monkeypatch):
     plan = prepare(tmp_path, report, lambda *a, **k: dict(selection=dict(identities={}), exact_dtype_sites=1),
                    software_spec=path)
     assert plan["refusal_code"] == "native_unit_operator_acceptance_required"
+
+
+@pytest.mark.parametrize("error,refused", [(ValueError, True), (TypeError, False)])
+def test_only_a_fold_refusal_keeps_the_raw_arithmetic(monkeypatch, error, refused):
+    import merlin.targetgen.core_aten_numeric as numeric
+
+    def fold(module):
+        raise error("fold")
+
+    monkeypatch.setattr(numeric, "normalize_closed_identities", fold)
+    module = elementwise("f32", "f32", "%k=arith.constant 0.5 : f32\n%v=arith.addf %a,%k : f32\nlinalg.yield %v : f32")
+    if refused:
+        assert requires_quantized_model(module)
+    else:
+        with pytest.raises(TypeError):
+            requires_quantized_model(module)
