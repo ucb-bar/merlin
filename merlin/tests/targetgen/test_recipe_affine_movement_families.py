@@ -12,6 +12,7 @@ conversion states each in its exact integer form (``recipe_numerics``).
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -27,53 +28,20 @@ _SOURCE = merlin_dir() / "python" / "merlin" / "targetgen" / "_recipe_quantizer.
 
 
 def _facet() -> RF.ReadoutFacet:
-    facts = {
-        "facts": {
-            "datapaths": [{"name": "input", "dtype": "i8"}, {"name": "accumulator", "dtype": "i32"}],
-            "memories": [{"name": "accumulator", "bytes": 4096}],
-            "interfaces": [
-                {
-                    "name": "register_bundle_layouts",
-                    "unresolved": {},
-                    "bundles": {
-                        "StoreConfig": {
-                            "width": 64,
-                            "fields": {"out_scale": {"offset": 32, "width": None, "slot_width": 32}},
-                        }
-                    },
-                }
-            ],
-        }
-    }
-    return RF.derive(
-        "t",
-        facts=facts,
-        unit={"name": "u", "dtypes": ["int8"]},
-        scalar_abi={
-            "schema": RF.SCALAR_ABI_SCHEMA,
-            "accumulator_dtype": "i32",
-            "output_dtype": "i8",
-            "scale_dtype": "f32",
-            "clamp_min": -128,
-            "clamp_max": 127,
-            "provenance": {"scope": "test"},
-        },
-        readouts=[{"selector": "i8", "applies": ["acc_scale"]}],
-    )
+    store = {"width": 64, "fields": {"out_scale": {"offset": 32, "width": None, "slot_width": 32}}}
+    layouts = {"name": "register_bundle_layouts", "unresolved": {}, "bundles": {"StoreConfig": store}}
+    datapaths = [{"name": "input", "dtype": "i8"}, {"name": "accumulator", "dtype": "i32"}]
+    memories = [{"name": "accumulator", "bytes": 4096}]
+    facts = {"facts": {"datapaths": datapaths, "memories": memories, "interfaces": [layouts]}}
+    abi = dict(schema=RF.SCALAR_ABI_SCHEMA, accumulator_dtype="i32", output_dtype="i8", scale_dtype="f32")
+    abi.update(clamp_min=-128, clamp_max=127, provenance={"scope": "test"})
+    readouts = [{"selector": "i8", "applies": ["acc_scale"]}]
+    return RF.derive("t", facts=facts, unit={"name": "u", "dtypes": ["int8"]}, scalar_abi=abi, readouts=readouts)
 
 
 def _contract(*rows) -> dict:
-    return {
-        "compute_units": [
-            {
-                "name": "u",
-                "kind": "systolic",
-                "dtypes": ["int8"],
-                "ops": ["matmul"],
-                "semantic_capabilities": list(rows),
-            }
-        ]
-    }
+    unit = {"name": "u", "kind": "systolic", "dtypes": ["int8"], "ops": ["matmul"]}
+    return {"compute_units": [{**unit, "semantic_capabilities": list(rows)}]}
 
 
 _CONTRACTION = {"family": "contraction", "dtypes": ["int8"]}
@@ -131,12 +99,10 @@ def test_the_quantizer_names_the_support_set_operators():
         assert op in " ".join(table["window_mean"]), op
 
 
-_SCRIPT = r"""
+_RECIPE = r"""
 import json
-import numpy as np
 import torch
 from merlin.targetgen import _recipe_quantizer as quant
-from merlin.targetgen import recipe_numerics as RN
 recipe = {
     "schema": "quant_recipe_v1", "status": "derived",
     "families": ["contraction", "window_mean", "affine_map", "movement"],
@@ -144,6 +110,10 @@ recipe = {
     "activation": {"dtype": "int8", "granularity": "tensor", "symmetric": True,
                    "quant_min": -128, "quant_max": 127, "mode": "static"},
 }
+"""
+_SCRIPT = _RECIPE + r"""
+import numpy as np
+from merlin.targetgen import recipe_numerics as RN
 class Model(torch.nn.Module):
     def forward(self, x, y):
         d = torch.sub(x, y)
@@ -195,26 +165,24 @@ print(json.dumps({
 """
 
 
-def test_the_capture_quantizer_states_each_map_in_its_integer_form():
+def _capture_report(script):
+    """Run ``script`` under the TorchAO capture interpreter and return its last JSON line."""
     python = os.environ.get("MERLIN_M2M_PYTHON")
     if not python or not Path(python).is_file():
         pytest.skip("TorchAO capture interpreter is not configured")
     root = repo_root()
     paths = [root / "src", root / "src/merlin/targetgen", *sorted((root / "packages").glob("*/src"))]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(path) for path in paths)}
-    result = subprocess.run([python, "-c", _SCRIPT], capture_output=True, text=True, timeout=300, env=env)
+    result = subprocess.run([python, "-c", script], capture_output=True, text=True, timeout=300, env=env)
     assert result.returncode == 0, result.stdout + result.stderr[-5000:]
-    import json
+    return json.loads(result.stdout.strip().splitlines()[-1])
 
-    report = json.loads(result.stdout.strip().splitlines()[-1])
+
+def test_the_capture_quantizer_states_each_map_in_its_integer_form():
+    report = _capture_report(_SCRIPT)
     assert report["maps"] == 3 and report["moves"] == 2
-    assert report["operators"] == [
-        "aten.add.Tensor",
-        "aten.cat.default",
-        "aten.neg.default",
-        "aten.pad.default",
-        "aten.sub.Tensor",
-    ]
+    operators = ["aten.add.Tensor", "aten.cat.default", "aten.neg.default", "aten.pad.default", "aten.sub.Tensor"]
+    assert report["operators"] == operators
     for operator in ("aten.sub.Tensor", "aten.add.Tensor", "aten.neg.default"):
         assert operator in report["verified"] or operator in report["refused"]
     for reason in report["refused"].values():
@@ -239,17 +207,7 @@ def test_backward_and_constant_ops_are_named():
     assert "add.Tensor" in " ".join(table["affine_map"])
 
 
-_STANDALONE = r"""
-import json
-import torch
-from merlin.targetgen import _recipe_quantizer as quant
-recipe = {
-    "schema": "quant_recipe_v1", "status": "derived",
-    "families": ["contraction", "window_mean", "affine_map", "movement"],
-    "weight": {"dtype": "int8", "granularity": "tensor", "symmetric": True, "quant_min": -127, "quant_max": 127},
-    "activation": {"dtype": "int8", "granularity": "tensor", "symmetric": True,
-                   "quant_min": -128, "quant_max": 127, "mode": "static"},
-}
+_STANDALONE = _RECIPE + r"""
 class Sum(torch.nn.Module):
     def forward(self, x, y):
         return torch.add(x, y)
@@ -277,17 +235,7 @@ print(json.dumps(report))
 
 def test_a_sum_a_mean_and_a_constant_read_themselves_out():
     """No quantized reader closes them, so where a standalone readout is licensed their output is quantized."""
-    python = os.environ.get("MERLIN_M2M_PYTHON")
-    if not python or not Path(python).is_file():
-        pytest.skip("TorchAO capture interpreter is not configured")
-    root = repo_root()
-    paths = [root / "src", root / "src/merlin/targetgen", *sorted((root / "packages").glob("*/src"))]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(str(path) for path in paths)}
-    result = subprocess.run([python, "-c", _STANDALONE], capture_output=True, text=True, timeout=300, env=env)
-    assert result.returncode == 0, result.stdout + result.stderr[-5000:]
-    import json
-
-    report = json.loads(result.stdout.strip().splitlines()[-1])
+    report = _capture_report(_STANDALONE)
     assert report["sum"]["annotated_affine_maps"] == 1
     assert report["mean"]["annotated_means"] == 1
     for name, operator in (("sum", "aten.add.Tensor"), ("mean", "aten.mean.dim")):

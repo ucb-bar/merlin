@@ -4,6 +4,7 @@ import json
 import sys
 from copy import deepcopy
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +15,7 @@ from merlin.targetgen.core_aten_bounded import (
     bounded_suite_digest,
 )
 from merlin.targetgen.core_aten_cases import case_document, core_aten_cases, eager_case_observation
-from merlin.targetgen.core_aten_cover import exact_minimum_cover, overload_digest
+from merlin.targetgen.core_aten_cover import overload_digest
 from merlin.targetgen.core_aten_eqsat import quotient_observational_equivalents
 from merlin.targetgen.core_aten_eval import (
     BoundedEagerSuiteAdapter,
@@ -100,37 +101,36 @@ def test_requested_hardware_rejects_host_execution() -> None:
     assert result["status_counts"] == {"execution_kind_mismatch": 1}
 
 
-def test_missing_result_fails_closed() -> None:
-    class MissingAdapter:
-        name = "missing"
+def _crash(corpus):
+    raise RuntimeError("queue unavailable")
 
-        def execute(self, corpus):
-            return {}
 
-    result = evaluate_core_aten_suite(
-        MissingAdapter(), corpus=_corpus("aten.add.Tensor"), validate_live_denominator=False
-    )
-    assert result["status_counts"] == {"missing_result": 1}
+@pytest.mark.parametrize(
+    "name,execute,overloads,counts",
+    [
+        pytest.param("missing", lambda corpus: {}, ["aten.add.Tensor"], {"missing_result": 1}, id="missing_result"),
+        pytest.param(
+            "malformed",
+            lambda corpus: {corpus["cases"][0]["overload"]: ["not", "a", "mapping"]},
+            ["aten.add.Tensor"],
+            {"invalid_result": 1},
+            id="malformed_observation",
+        ),
+        pytest.param(
+            "crashing", _crash, ["aten.add.Scalar", "aten.add.Tensor"], {"adapter_error": 2}, id="batch_adapter_crash"
+        ),
+    ],
+)
+def test_missing_malformed_or_crashed_results_fail_closed(name, execute, overloads, counts) -> None:
+    adapter = SimpleNamespace(name=name, execute=execute)
+    result = evaluate_core_aten_suite(adapter, corpus=_corpus(*overloads), validate_live_denominator=False)
+    assert result["status_counts"] == counts
 
 
 def test_compiler_failure_is_preserved() -> None:
-    class CompileFailureAdapter:
-        name = "compile-failure"
-
-        def execute(self, corpus):
-            return {
-                corpus["cases"][0]["overload"]: {
-                    "status": "compile_failure",
-                    "reason": "unsupported lowering",
-                    "evidence": {"stage": "merlin"},
-                }
-            }
-
-    result = evaluate_core_aten_suite(
-        CompileFailureAdapter(),
-        corpus=_corpus("aten.add.Tensor"),
-        validate_live_denominator=False,
-    )
+    failure = {"status": "compile_failure", "reason": "unsupported lowering", "evidence": {"stage": "merlin"}}
+    adapter = SimpleNamespace(name="compile-failure", execute=lambda corpus: {corpus["cases"][0]["overload"]: failure})
+    result = evaluate_core_aten_suite(adapter, corpus=_corpus("aten.add.Tensor"), validate_live_denominator=False)
     verdict = result["cases"]["aten.add.Tensor"]
     assert verdict["status"] == "compile_failure"
     assert verdict["reason"] == "unsupported lowering"
@@ -142,30 +142,9 @@ def test_output_mutation_and_alias_mismatches_fail() -> None:
     observations = adapter.execute(corpus)
     observations["aten.alias.default"]["output_input_aliases"] = []
     observations["aten.resize_.default"]["mutated_arguments"] = []
-
-    class FixedAdapter:
-        name = "fixed"
-
-        def execute(self, corpus):
-            return observations
-
-    result = evaluate_core_aten_suite(FixedAdapter(), corpus=corpus, validate_live_denominator=False)
+    adapter = SimpleNamespace(name="fixed", execute=lambda corpus: observations)
+    result = evaluate_core_aten_suite(adapter, corpus=corpus, validate_live_denominator=False)
     assert result["status_counts"] == {"semantic_mismatch": 2}
-
-
-def test_batch_adapter_crash_marks_every_case() -> None:
-    class CrashingAdapter:
-        name = "crashing"
-
-        def execute(self, corpus):
-            raise RuntimeError("queue unavailable")
-
-    result = evaluate_core_aten_suite(
-        CrashingAdapter(),
-        corpus=_corpus("aten.add.Scalar", "aten.add.Tensor"),
-        validate_live_denominator=False,
-    )
-    assert result["status_counts"] == {"adapter_error": 2}
 
 
 def test_json_command_adapter_invokes_one_external_batch(tmp_path) -> None:
@@ -199,19 +178,6 @@ pathlib.Path(sys.argv[2]).write_text(RESPONSE + "\\n", encoding="utf-8")
 
     assert result["status"] == "pass"
     assert result["status_counts"] == {"pass": 1}
-
-
-def test_malformed_observation_fails_closed() -> None:
-    class MalformedAdapter:
-        name = "malformed"
-
-        def execute(self, corpus):
-            return {corpus["cases"][0]["overload"]: ["not", "a", "mapping"]}
-
-    result = evaluate_core_aten_suite(
-        MalformedAdapter(), corpus=_corpus("aten.add.Tensor"), validate_live_denominator=False
-    )
-    assert result["status_counts"] == {"invalid_result": 1}
 
 
 def test_default_api_rejects_a_declared_complete_subset() -> None:
@@ -288,16 +254,17 @@ def bounded_unit_corpus():
     return corpus
 
 
+def evaluate_sealed(corpus, adapter=None, **options):
+    """Evaluate a sealed unit corpus on the host without the live-denominator and solver re-checks."""
+    options = dict(validate_live_denominator=False, validate_solver_certificate=False) | options
+    adapter = adapter or BoundedEagerSuiteAdapter()
+    return evaluate_bounded_core_aten_suite(adapter, corpus, required_execution_kind="host", **options)
+
+
 def test_one_call_bounded_evaluator_uses_case_ids(bounded_unit_corpus) -> None:
     corpus = bounded_unit_corpus
     case_id = corpus["selected_cases"][0]["case_id"]
-    result = evaluate_bounded_core_aten_suite(
-        BoundedEagerSuiteAdapter(),
-        corpus,
-        required_execution_kind="host",
-        validate_live_denominator=False,
-        validate_solver_certificate=False,
-    )
+    result = evaluate_sealed(corpus)
     assert result["status"] == "pass"
     assert result["status_counts"] == {"pass": 1}
     tampered = deepcopy(corpus)
@@ -306,31 +273,14 @@ def test_one_call_bounded_evaluator_uses_case_ids(bounded_unit_corpus) -> None:
     tampered["overloads"]["aten.add.Tensor"]["candidates"][case_id] = tampered_case
     tampered["suite_sha256"] = bounded_suite_digest(tampered)
     with pytest.raises(ValueError, match="eqsat fingerprint mismatch"):
-        evaluate_bounded_core_aten_suite(
-            BoundedEagerSuiteAdapter(),
-            tampered,
-            required_execution_kind="host",
-            validate_live_denominator=False,
-            validate_solver_certificate=False,
-        )
+        evaluate_sealed(tampered)
     tampered = deepcopy(corpus)
     tampered["overloads"]["aten.add.Tensor"]["cover"]["minimum_cardinality_lower_bound"] = 0
     tampered["suite_sha256"] = bounded_suite_digest(tampered)
     with pytest.raises(ValueError, match="invalid stored SMT certificate"):
-        evaluate_bounded_core_aten_suite(
-            BoundedEagerSuiteAdapter(),
-            tampered,
-            required_execution_kind="host",
-            validate_live_denominator=False,
-            validate_solver_certificate=False,
-        )
+        evaluate_sealed(tampered)
     with pytest.raises(ValueError, match="live Core ATen denominator"):
-        evaluate_bounded_core_aten_suite(
-            BoundedEagerSuiteAdapter(),
-            corpus,
-            required_execution_kind="host",
-            validate_solver_certificate=False,
-        )
+        evaluate_sealed(corpus, validate_live_denominator=True)
 
 
 @pytest.mark.parametrize("allow", [False, True])
@@ -382,14 +332,7 @@ def test_bounded_suite_requires_explicit_observed_scope(bounded_unit_corpus, all
                     doc["requires_grad"] = None
             return results
 
-    report = evaluate_bounded_core_aten_suite(
-        ReducedAdapter(),
-        corpus,
-        required_execution_kind="host",
-        validate_live_denominator=False,
-        validate_solver_certificate=False,
-        allow_unobserved_autograd=allow,
-    )
+    report = evaluate_sealed(corpus, ReducedAdapter(), allow_unobserved_autograd=allow)
     assert report["semantic_scope"] == ("values+mutation+observed-metadata" if allow else "full")
     assert report["status"] == ("pass" if allow else "fail")
     assert report["passed_count"] == (len(corpus["selected_cases"]) if allow else int(mixed))
@@ -399,14 +342,7 @@ def test_disk_backed_bounded_verdicts_use_the_same_sealed_checks(bounded_unit_co
     from merlin.targetgen.core_aten_bounded_runner import JsonRecordMapping
 
     store = JsonRecordMapping(tmp_path)
-    report = evaluate_bounded_core_aten_suite(
-        BoundedEagerSuiteAdapter(),
-        bounded_unit_corpus,
-        required_execution_kind="host",
-        validate_live_denominator=False,
-        validate_solver_certificate=False,
-        verdict_store=store,
-    )
+    report = evaluate_sealed(bounded_unit_corpus, verdict_store=store)
     assert report["cases"] is store
     assert report["status"] == "pass"
     assert report["passed_count"] == len(store)
