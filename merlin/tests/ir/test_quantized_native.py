@@ -1,19 +1,20 @@
 # ruff: noqa: E501 -- MLIR fixture operations keep one source line
 """General quantized fallback: one entry rounding and exact rational readout."""
 
-import subprocess
 from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 import pytest
-from mlir_fixtures import pointwise
+from mlir_fixtures import forward, generic, native_library, pointwise
 
 from merlin.common.yaml import load_yaml
-from merlin.frontends.linalg_mlir import parse_mlir_text
 from merlin.llvmlower.quantized_native import parameters, quantize_entries
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+PREPARE = dict(target="test", facts={}, software_spec=None, host_capabilities=None)
 
 
 def contract():
@@ -59,43 +60,21 @@ def test_quantized_grading_checks_oracle_bytes_and_retains_eager_diagnostic():
 
 
 def test_full_entry_domain_and_posts_unchanged(tmp_path):
-    from merlin.llvmlower.abi import HostModel
-    from merlin.llvmlower.codegen import mlir_runtime_c
-    from merlin.llvmlower.pipeline import lower_to_llvm_ir
-    from merlin.llvmlower.toolchain import clang
-
     n = 520
-    module = parse_mlir_text(f"""module {{ func.func @forward(%x:tensor<{n}xf32>) -> (tensor<{n}xf32>,tensor<{n}xf32>) attributes {{llvm.emit_c_interface}} {{
-      %e=tensor.empty() : tensor<{n}xf32>
-      %r=linalg.generic {{indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
-        ins(%x:tensor<{n}xf32>) outs(%e:tensor<{n}xf32>) {{
-      ^bb0(%a:f32,%b:f32): linalg.yield %a : f32
-      }} -> tensor<{n}xf32>
-      return %r,%x : tensor<{n}xf32>,tensor<{n}xf32>
-    }} }}""")
+    t = f"tensor<{n}xf32>"
+    copy = generic([("%x", t)], t, "", yields="%a")
+    module = forward(f"%x:{t}", f"({t},{t})", copy, ret="%r,%x", attrs="{llvm.emit_c_interface}")
     quantize_entries(module, contract())
     module.verify()
     function = next(op for op in module.walk() if op.name == "func.func")
     ret = function.body.block.last_op
     assert ret.operands[1] is function.body.block.args[0]
-    from merlin.xdsl_dialects._common import text
-
-    llvm = lower_to_llvm_ir(text(module, generic=True), workdir=tmp_path / "lower", vectorize=False)
-    ll = tmp_path / "model.ll"
-    ll.write_text(llvm)
-    obj = ll.with_suffix(".o")
-    lib = tmp_path / "model.so"
-    subprocess.run([str(clang()), "-fPIC", "-O2", "-c", str(ll), "-o", str(obj)], check=True, capture_output=True)
-    subprocess.run(
-        ["cc", "-fPIC", "-shared", str(obj), str(mlir_runtime_c()), "-lm", "-o", str(lib)],
-        check=True,
-        capture_output=True,
-    )
+    run = native_library(module, tmp_path)
     x = (np.arange(n, dtype=np.float32) - 260) / 128
     x[:8] = [np.nan, np.inf, -np.inf, -0.0, np.finfo(np.float32).max, np.finfo(np.float32).tiny, 0.5 / 64, 1.5 / 64]
     y = np.zeros(n, np.float32)
     post = np.zeros(n, np.float32)
-    HostModel.load(str(lib))([(a.ctypes.data, a.shape) for a in (x, y, post)])
+    run(x, y, post)
     from merlin.targetgen.exact_arithmetic import quantize
 
     expected = np.asarray(
@@ -133,70 +112,49 @@ def test_rational_transform_oracle_has_no_trigonometric_approximation():
     assert list(inverse.values) == [9, -9, 1, 3]
 
 
-def test_runtime_parallel_products_do_not_gain_native_admission(tmp_path, monkeypatch):
+@pytest.fixture
+def declared_spec(monkeypatch):
     import merlin.targetgen.core_aten_spec_int8 as spec
-    from merlin.targetgen.quantized_native import prepare
 
     software = load_yaml(ROOT / "examples/gemmini/target/software-spec.yaml")
     monkeypatch.setattr(spec, "select_spec", lambda *a: dict(spec=software))
-    (tmp_path / "model.mlir").write_text("""module {
-      func.func @forward(%x:tensor<2xf32>,%y:tensor<2xf32>) -> tensor<2xf32> {
-        %e=tensor.empty() : tensor<2xf32>
-        %r=linalg.generic {indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}
-          ins(%x,%y:tensor<2xf32>,tensor<2xf32>) outs(%e:tensor<2xf32>) {
-        ^bb0(%a:f32,%b:f32,%out:f32):
-          %v=arith.mulf %a,%b : f32
-          linalg.yield %v : f32
-        } -> tensor<2xf32>
-        return %r : tensor<2xf32>
-    }}""")
+
+
+def test_runtime_parallel_products_do_not_gain_native_admission(tmp_path, declared_spec):
+    from merlin.targetgen.quantized_native import prepare
+
+    t = "tensor<2xf32>"
+    (tmp_path / "model.mlir").write_text(str(pointwise([t, t], t, "%v=arith.mulf %a,%b : f32")))
     original = (tmp_path / "model.mlir").read_bytes()
     report = dict(cases=[dict(status="bundled", input_abi=[dict(dtype="f32")] * 2, output_abi=[dict(dtype="f32")])])
-    assert prepare(tmp_path, report, target="test", facts={}, software_spec=None, host_capabilities=None) is None
+    assert prepare(tmp_path, report, **PREPARE) is None
     assert (tmp_path / "model.mlir").read_bytes() == original
 
 
-def test_reduction_dependent_parallel_product_is_still_a_composition(tmp_path, monkeypatch):
-    import merlin.targetgen.core_aten_spec_int8 as spec
+def test_reduction_dependent_parallel_product_is_still_a_composition(tmp_path, declared_spec):
     from merlin.targetgen.quantized_native import prepare
 
-    software = load_yaml(ROOT / "examples/gemmini/target/software-spec.yaml")
-    monkeypatch.setattr(spec, "select_spec", lambda *a: dict(spec=software))
-    (tmp_path / "model.mlir").write_text("""module {
-      func.func @forward(%x:tensor<2xf32>) -> tensor<2xf32> {
-        %z=arith.constant 0.0 : f32
-        %seed=tensor.splat %z : tensor<1xf32>
-        %sum=linalg.generic {indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(0)>],iterator_types=["reduction"]}
-          ins(%x:tensor<2xf32>) outs(%seed:tensor<1xf32>) {
-        ^bb0(%a:f32,%acc:f32):
-          %s=arith.addf %a,%acc : f32
-          linalg.yield %s : f32
-        } -> tensor<1xf32>
-        %e=tensor.empty() : tensor<2xf32>
-        %r=linalg.generic {indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}
-          ins(%x,%sum:tensor<2xf32>,tensor<1xf32>) outs(%e:tensor<2xf32>) {
-        ^bb0(%a:f32,%b:f32,%out:f32):
-          %v=arith.mulf %a,%b : f32
-          linalg.yield %v : f32
-        } -> tensor<2xf32>
-        return %r : tensor<2xf32>
-    }}""")
+    t, one, maps = "tensor<2xf32>", "tensor<1xf32>", ["affine_map<(d0)->(d0)>", "affine_map<(d0)->(0)>"]
+    seed = f"%z=arith.constant 0.0 : f32\n%seed=tensor.splat %z : {one}\n"
+    add = "%s=arith.addf %a,%acc : f32"
+    total = generic(
+        [("%x", t)], one, add, yields="%s", name="%sum", iterators=["reduction"], maps=maps, out="%seed", acc="%acc"
+    )
+    product = generic([("%x", t), ("%sum", one)], t, "%v=arith.mulf %a,%b : f32", maps=maps + maps[:1])
+    (tmp_path / "model.mlir").write_text(str(forward(f"%x:{t}", t, seed + total + "\n" + product)))
     report = dict(cases=[dict(status="bundled", input_abi=[dict(dtype="f32")], output_abi=[dict(dtype="f32")])])
-    assert prepare(tmp_path, report, target="test", facts={}, software_spec=None, host_capabilities=None) is None
+    assert prepare(tmp_path, report, **PREPARE) is None
     assert "parallel runtime product" in (tmp_path / "quantized-native-refusal.json").read_text()
 
 
-def test_complex_components_with_frozen_coefficients_reach_numeric_proof(tmp_path, monkeypatch):
+def test_complex_components_with_frozen_coefficients_reach_numeric_proof(tmp_path, monkeypatch, declared_spec):
     import json
     from types import SimpleNamespace
 
     import merlin.targetgen.core_aten_components as components
     import merlin.targetgen.core_aten_numeric as numeric
-    import merlin.targetgen.core_aten_spec_int8 as spec
     from merlin.targetgen.quantized_native import prepare
 
-    software = load_yaml(ROOT / "examples/gemmini/target/software-spec.yaml")
-    monkeypatch.setattr(spec, "select_spec", lambda *a: dict(spec=software))
     (tmp_path / "model.mlir").write_text("""module {
       func.func @forward(%x:tensor<1x2xf32>) -> tensor<1x1xf32> {
         %w=arith.constant dense<1.0> : tensor<2x1xf32>
@@ -223,7 +181,7 @@ def test_complex_components_with_frozen_coefficients_reach_numeric_proof(tmp_pat
         output_count=1,
         cases=[dict(status="bundled", input_abi=[dict(dtype="complex<f32>")], output_abi=[dict(dtype="f32")])],
     )
-    plan = prepare(tmp_path, report, target="test", facts={}, software_spec=None, host_capabilities=None)
+    plan = prepare(tmp_path, report, **PREPARE)
     assert called and plan["native_admission"]["status"] == "device"
 
 
@@ -243,17 +201,14 @@ def test_native_exact_success_does_not_try_quantization(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("oracle_failure", [False, True])
-def test_payload_changes_cannot_choose_host_placement(tmp_path, monkeypatch, oracle_failure):
+def test_payload_changes_cannot_choose_host_placement(tmp_path, monkeypatch, declared_spec, oracle_failure):
     import json
     from types import SimpleNamespace
 
     import merlin.targetgen.core_aten_components as components
     import merlin.targetgen.core_aten_numeric as numeric
-    import merlin.targetgen.core_aten_spec_int8 as spec
     from merlin.targetgen.quantized_native import prepare
 
-    software = load_yaml(ROOT / "examples/gemmini/target/software-spec.yaml")
-    monkeypatch.setattr(spec, "select_spec", lambda *a: dict(spec=software))
     prepared_sources = []
 
     def component_plan(directory, report, selection, provider, package, module, **kw):
@@ -277,35 +232,18 @@ def test_payload_changes_cannot_choose_host_placement(tmp_path, monkeypatch, ora
         directory = tmp_path / str(ordinal)
         directory.mkdir()
         # Live floating arithmetic: only the declared quantized model can discharge it.
-        source = """module { func.func @forward(%x:tensor<1xf32>) -> tensor<1xf32> {
-          %e=tensor.empty() : tensor<1xf32>
-          %r=linalg.generic {indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}
-            ins(%x:tensor<1xf32>) outs(%e:tensor<1xf32>) {
-            ^bb0(%a:f32,%u:f32):
-            %k=arith.constant 0.5 : f32
-            %v=arith.addf %a,%k : f32
-            linalg.yield %v : f32
-          } -> tensor<1xf32>
-          return %r : tensor<1xf32> } }"""
-        (directory / "model.mlir").write_text(source)
-        report = dict(
-            output_count=1,
-            cases=[
-                dict(
-                    status="bundled",
-                    input_abi=[dict(dtype="f32")],
-                    output_abi=[dict(dtype="f32")],
-                    case=dict(values=values),
-                )
-            ],
+        source = str(
+            pointwise(["tensor<1xf32>"], "tensor<1xf32>", "%k=arith.constant 0.5 : f32\n%v=arith.addf %a,%k : f32")
         )
-        kwargs = dict(target="test", facts={}, software_spec=None, host_capabilities=None)
+        (directory / "model.mlir").write_text(source)
+        abi = dict(input_abi=[dict(dtype="f32")], output_abi=[dict(dtype="f32")])
+        report = dict(output_count=1, cases=[dict(status="bundled", **abi, case=dict(values=values))])
         if oracle_failure:
             with pytest.raises(ArithmeticError, match="qualification failed"):
-                prepare(directory, report, **kwargs)
+                prepare(directory, report, **PREPARE)
             assert (directory / "model.mlir").read_text() == source
         else:
-            plan = prepare(directory, report, **kwargs)
+            plan = prepare(directory, report, **PREPARE)
             assert plan["native_admission"]["status"] == "device"
             plans.append({k: v for k, v in plan.items() if k != "integer_reference"})
     assert len(set(prepared_sources)) == 1
@@ -331,34 +269,14 @@ def test_nan_word_overlay_is_removed_but_live_nan_is_refused():
 
 
 def test_rational_divisors_survive_layouts_until_exported_quantize(tmp_path):
-    from merlin.llvmlower.abi import HostModel
-    from merlin.llvmlower.codegen import mlir_runtime_c
     from merlin.llvmlower.floating_components import rewrite_floating_components
-    from merlin.llvmlower.pipeline import lower_to_llvm_ir
-    from merlin.llvmlower.toolchain import clang
 
-    module = parse_mlir_text("""module {
-      func.func @forward(%x:tensor<256xf32>) -> tensor<16x16xf32> attributes {llvm.emit_c_interface} {
-        %three=arith.constant 3.0 : f32
-        %divisor=tensor.splat %three : tensor<256xf32>
-        %e=tensor.empty() : tensor<256xf32>
-        %q=linalg.generic {indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}
-          ins(%x,%divisor:tensor<256xf32>,tensor<256xf32>) outs(%e:tensor<256xf32>) {
-        ^bb0(%a:f32,%b:f32,%out:f32):
-          %v=arith.divf %a,%b : f32
-          linalg.yield %v : f32
-        } -> tensor<256xf32>
-        %shape=arith.constant dense<[16,16]> : tensor<2xi64>
-        %view=tensor.reshape %q(%shape) : (tensor<256xf32>,tensor<2xi64>) -> tensor<16x16xf32>
-        %dst=tensor.empty() : tensor<16x16xf32>
-        %r=linalg.generic {indexing_maps=[affine_map<(d0,d1)->(d0,d1)>,affine_map<(d0,d1)->(d0,d1)>,affine_map<(d0,d1)->(d0,d1)>],iterator_types=["parallel","parallel"]}
-          ins(%view,%view:tensor<16x16xf32>,tensor<16x16xf32>) outs(%dst:tensor<16x16xf32>) {
-        ^bb1(%a:f32,%b:f32,%out:f32):
-          %v=arith.addf %a,%b : f32
-          linalg.yield %v : f32
-        } -> tensor<16x16xf32>
-        return %r : tensor<16x16xf32>
-      }}""")
+    t, square = "tensor<256xf32>", "tensor<16x16xf32>"
+    prelude = f"%three=arith.constant 3.0 : f32\n%divisor=tensor.splat %three : {t}\n"
+    quotient = generic([("%x", t), ("%divisor", t)], t, "%v=arith.divf %a,%b : f32", name="%q")
+    view = f"%shape=arith.constant dense<[16,16]> : tensor<2xi64>\n%view=tensor.reshape %q(%shape) : ({t},tensor<2xi64>) -> {square}"
+    total = generic([("%view", square), ("%view", square)], square, "%v=arith.addf %a,%b : f32")
+    module = forward(f"%x:{t}", square, f"{prelude}{quotient}\n{view}\n{total}", attrs="{llvm.emit_c_interface}")
     p = contract()
     grids = quantize_entries(module, p)
     bounds, proofs = rewrite_floating_components(
@@ -381,22 +299,9 @@ def test_rational_divisors_survive_layouts_until_exported_quantize(tmp_path):
         weights.append(product.operands[1].owner.value.value.data)
         value = value.owner.operands[1]
     assert weights and set(weights) == {64}
-    from merlin.xdsl_dialects._common import text
-
-    llvm = lower_to_llvm_ir(text(module, generic=True), workdir=tmp_path / "lower", vectorize=False)
-    ll = tmp_path / "rational.ll"
-    ll.write_text(llvm)
-    obj = ll.with_suffix(".o")
-    lib = tmp_path / "rational.so"
-    subprocess.run([str(clang()), "-fPIC", "-O2", "-c", str(ll), "-o", str(obj)], check=True, capture_output=True)
-    subprocess.run(
-        ["cc", "-fPIC", "-shared", str(obj), str(mlir_runtime_c()), "-lm", "-o", str(lib)],
-        check=True,
-        capture_output=True,
-    )
     x = np.arange(-128, 128, dtype=np.float32) / 64
     y = np.zeros((16, 16), np.float32)
-    HostModel.load(str(lib))([(a.ctypes.data, a.shape) for a in (x, y)])
+    native_library(module, tmp_path)(x, y)
     expected = np.asarray(
         [min(127, max(-128, round(Fraction(2 * i, 3)))) / 64 for i in range(-128, 128)], np.float32
     ).reshape(16, 16)
@@ -420,7 +325,7 @@ def test_storage_obligation_refuses_quantization_before_any_payload_or_provider_
     monkeypatch.setattr(specs, "select_spec", forbidden)
     for value in (0.0, float("inf"), float("nan")):
         report = dict(cases=[dict(status="bundled", case=dict(schema={}, arguments=dict(values=[value]), expected={}))])
-        assert prepare(tmp_path, report, target="test", facts={}, software_spec=None, host_capabilities=None) is None
+        assert prepare(tmp_path, report, **PREPARE) is None
         assert (
             json.loads((tmp_path / "quantized-native-refusal.json").read_text())["code"]
             == "precision_class_requires_native_eager_bits"

@@ -1,12 +1,13 @@
-"""Plain exact rational readouts: extremes, ties, subnormals and executable arithmetic."""
+"""Plain exact rational readouts: extremes, ties, subnormals, executable arithmetic, literal and runtime biases."""
 
+import json
 import random
 from fractions import Fraction
 
 import numpy as np
 import pytest
-
-from exact_readout_source import Scalar, build_readout
+from exact_readout_source import build_readout
+from mlir_fixtures import native_library, run_block
 
 
 def fixture(scales, *, size=513, floating=False, bias=False, **kwargs):
@@ -59,87 +60,6 @@ def fixture(scales, *, size=513, floating=False, bias=False, **kwargs):
     return ModuleOp([fn]), reader
 
 
-def scalar(block, arguments, external=None):
-    values = {**(external or {}), **dict(zip(block.args, arguments))}
-
-    def signed(v, typ):
-        w = typ.width.data
-        return v - (1 << w) if v & (1 << (w - 1)) else v
-
-    for op in block.ops:
-        a = [values[v] for v in op.operands]
-        name = op.name
-        if name == "builtin.unregistered":
-            name = op.op_name.data
-        if name in {"linalg.yield", "scf.yield"}:
-            return a[0]
-        if name == "arith.constant" and hasattr(op.value, "get_values"):
-            v = np.array(list(op.value.get_values()), dtype=object).reshape(op.results[0].type.get_shape())
-        elif name == "tensor.extract":
-            v = a[0][tuple(a[1:])]
-        elif name == "arith.index_cast":
-            v = a[0]
-        elif name == "scf.if":
-            v = scalar(op.regions[0 if a[0] else 1].block, [], values)
-        elif name == "arith.constant":
-            v = op.value.value.data
-            if str(op.results[0].type) == "f32":
-                import struct
-
-                v = int.from_bytes(struct.pack("<f", v), "little")
-        elif name == "arith.select":
-            v = a[1] if a[0] else a[2]
-        elif name in {"arith.trunci", "arith.extui", "arith.bitcast"}:
-            v = a[0]
-        elif name == "arith.uitofp":
-            import struct
-
-            from merlin.targetgen.exact_arithmetic import round_binary
-
-            v = int.from_bytes(struct.pack("<f", round_binary(Fraction(a[0]))), "little")
-        elif name == "arith.mulf":
-            import struct
-
-            from merlin.targetgen.exact_arithmetic import round_binary
-
-            floats = [struct.unpack("<f", int(bits).to_bytes(4, "little"))[0] for bits in a]
-            v = int.from_bytes(struct.pack("<f", round_binary(Fraction(floats[0]) * Fraction(floats[1]))), "little")
-        elif name == "arith.extsi":
-            v = signed(a[0], op.operands[0].type)
-        elif name in {"llvm.call_intrinsic", "llvm.intr.ctlz"}:
-            v = op.operands[0].type.width.data - a[0].bit_length()
-        elif name == "cf.assert":
-            assert a[0]
-            continue
-        elif name == "arith.cmpi":
-            p = op.predicate.value.data
-            x, y = a
-            if 2 <= p <= 5:
-                x, y = [signed(v, o.type) for v, o in zip(a, op.operands)]
-            v = int([x == y, x != y, x < y, x <= y, x > y, x >= y, x < y, x <= y, x > y, x >= y][p])
-        else:
-            x, y = a
-            if name in {"arith.shli", "arith.shrui"}:
-                assert 0 <= y < op.operands[0].type.width.data
-            v = {
-                "arith.addi": lambda: x + y,
-                "arith.subi": lambda: x - y,
-                "arith.muli": lambda: x * y,
-                "arith.xori": lambda: x ^ y,
-                "arith.andi": lambda: x & y,
-                "arith.ori": lambda: x | y,
-                "arith.shrui": lambda: x >> y,
-                "arith.shrsi": lambda: signed(x, op.operands[0].type) >> y,
-                "arith.shli": lambda: x << y,
-                "arith.maxsi": lambda: max(signed(x, op.operands[0].type), signed(y, op.operands[1].type)),
-                "arith.minsi": lambda: min(signed(x, op.operands[0].type), signed(y, op.operands[1].type)),
-            }[name]()
-        if hasattr(op.results[0].type, "width"):
-            v &= (1 << op.results[0].type.width.data) - 1
-        values[op.results[0]] = v
-    raise AssertionError("no yield")
-
-
 @pytest.mark.parametrize(
     "scale",
     [
@@ -168,7 +88,7 @@ def test_emitted_requantizer_exact_at_extremes_ties_and_random(scale, zp, lo, hi
         code = round(v * scale) + zp
         if relu:
             code = max(zp, code)
-        assert scalar(r.body.block, [v & 0xFFFFFFFF, 0]) == min(hi, max(lo, code)) & 255
+        assert run_block(r.body.block, [v & 0xFFFFFFFF, 0]) == min(hi, max(lo, code)) & 255
 
 
 def test_complete_small_numerator_domain():
@@ -176,7 +96,7 @@ def test_complete_small_numerator_domain():
     m, r = fixture([scale])
     m.verify()
     for v in range(-32768, 32769):
-        assert scalar(r.body.block, [v & 0xFFFFFFFF, 0]) == min(127, max(-128, round(v * scale))) & 255
+        assert run_block(r.body.block, [v & 0xFFFFFFFF, 0]) == min(127, max(-128, round(v * scale))) & 255
 
 
 @pytest.mark.parametrize("bias", [False, True])
@@ -209,20 +129,12 @@ def test_float_readout_bits(scale, bias):
         exact = v * scale + Fraction(bv)
         expected = reference_bits(exact.numerator, 0, exact.denominator, "f32")
         args = [v & 0xFFFFFFFF, *([bs] if bias else []), 0]
-        assert scalar(r.body.block, args) == expected, (v, bs, scale)
+        assert run_block(r.body.block, args) == expected, (v, bs, scale)
 
 
 @pytest.mark.parametrize("floating,bias", [(False, False), (True, False), (True, True)])
 def test_native_readout_against_rational_reference(tmp_path, floating, bias):
-    import hashlib
-    import subprocess
-
-    from merlin.llvmlower.abi import HostModel
-    from merlin.llvmlower.codegen import mlir_runtime_c
-    from merlin.llvmlower.pipeline import lower_to_llvm_ir
-    from merlin.llvmlower.toolchain import clang
     from merlin.targetgen.exact_arithmetic import round_binary
-    from merlin.xdsl_dialects._common import text
 
     scales = [
         Fraction(float(np.float32(0.03))) * Fraction(float(np.float32(0.02))),
@@ -232,17 +144,7 @@ def test_native_readout_against_rational_reference(tmp_path, floating, bias):
     if not floating:
         scales = [s / Fraction(0.01) for s in scales]
     module, reader = fixture(scales, floating=floating, bias=bias)
-    llvm = lower_to_llvm_ir(text(module, generic=True), workdir=tmp_path / "lower", vectorize=False)
-    src = tmp_path / "readout.ll"
-    src.write_text(llvm)
-    obj = tmp_path / "readout.o"
-    lib = tmp_path / f"readout_{hashlib.sha256(llvm.encode()).hexdigest()}.so"
-    subprocess.run([str(clang()), "-O2", "-fPIC", "-c", str(src), "-o", str(obj)], check=True, capture_output=True)
-    subprocess.run(
-        ["cc", "-fPIC", "-shared", str(obj), str(mlir_runtime_c()), "-lm", "-o", str(lib)],
-        check=True,
-        capture_output=True,
-    )
+    run = native_library(module, tmp_path)
     rng = np.random.default_rng(141)
     data = rng.integers(-(1 << 31), 1 << 31, (513, 3), dtype=np.int32)
     data[:7] = np.array([-(1 << 31), (1 << 31) - 1, -1, 0, 1, 2, 3], dtype=np.int32)[:, None]
@@ -252,8 +154,7 @@ def test_native_readout_against_rational_reference(tmp_path, floating, bias):
         exact = int(data[ix]) * scales[ix[-1]] + (Fraction(float(biases[ix[-1]])) if bias else 0)
         expected[ix] = round_binary(exact) if floating else min(127, max(-128, round(exact)))
     actual = np.zeros_like(expected)
-    arrays = [data, *([biases] if bias else []), actual]
-    HostModel.load(str(lib))([(x.ctypes.data, x.shape) for x in arrays])
+    run(data, *([biases] if bias else []), actual)
     assert actual.tobytes() == expected.tobytes()
 
 
@@ -271,3 +172,52 @@ def test_captured_trace_annotations_do_not_change_scalar_semantics(floating):
             }
         )
     module.verify()
+
+
+def freeze(module, reader, tmp_path, values, literal):
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import DenseIntOrFPElementsAttr, StringAttr
+
+    values = np.asarray(values, np.float32)
+    if literal:
+        old = reader.inputs[1]
+        const = arith.ConstantOp(DenseIntOrFPElementsAttr.from_list(old.type, values.tolist()))
+        reader.parent_block().insert_op_before(const, reader)
+        reader.operands = tuple(const.result if v is old else v for v in reader.operands)
+    else:
+        data = values.tobytes()
+        header = json.dumps({"bias": {"dtype": "F32", "shape": [len(values)], "data_offsets": [0, len(data)]}}).encode()
+        path = tmp_path / "weights.safetensors"
+        path.write_bytes(len(header).to_bytes(8, "little") + header + data)
+        path.with_suffix(".safetensors.manifest.json").write_text(
+            json.dumps({"1": dict(weight="bias", kind="param", dtype="float32", shape=[len(values)])})
+        )
+        module.attributes["prov.weights_file"] = StringAttr(str(path))
+
+
+@pytest.mark.parametrize("floating", [False, True])
+@pytest.mark.parametrize("literal", [False, True])
+def test_frozen_per_channel_bias_native_and_changed_parameter(tmp_path, floating, literal):
+    from merlin.targetgen.exact_arithmetic import round_binary
+
+    scales = [Fraction(1, 2), Fraction(17, 31) if not floating else Fraction(float(np.float32(0.03))), Fraction(-3, 8)]
+    module, reader = fixture(scales, size=129, bias=True, floating=floating)
+    biases = np.array([0.0, -0.25, 1.0], np.float32)
+    freeze(module, reader, tmp_path, biases, literal)
+    module.verify()
+    rng = np.random.default_rng(443)
+    x = rng.integers(-(1 << 31), 1 << 31, (129, 3), dtype=np.int32)
+    x[:7] = np.asarray([-(1 << 31), (1 << 31) - 1, -1, 0, 1, 2, 3], np.int32)[:, None]
+    output = np.zeros(x.shape, dtype=np.float32 if floating else np.int8)
+    run = native_library(module, tmp_path)
+    output_scale = Fraction(1) if floating else Fraction(31)
+    for mutate in (False, True):
+        if mutate:
+            biases[:] = [0.125, 8.0, -1.0]
+        run(x, biases, output)
+        effective = np.array([0.0, -0.25, 1.0], np.float32) if literal else biases
+        expected = np.empty_like(output)
+        for ix in np.ndindex(x.shape):
+            real = int(x[ix]) * scales[ix[-1]] + Fraction(float(effective[ix[-1]])) / output_scale
+            expected[ix] = round_binary(real) if floating else min(127, max(-128, round(real)))
+        assert output.tobytes() == expected.tobytes()

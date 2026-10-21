@@ -1,6 +1,7 @@
 """A literal power becomes a fill or copy only from the live IR, never from a case record."""
 
 import pytest
+from mlir_fixtures import forward, generic
 
 from merlin.frontends.linalg_mlir import parse_mlir_file
 from merlin.targetgen.source_power_specialization import specialize
@@ -25,17 +26,9 @@ def report(*, complex_output=False, overload="aten.pow.Tensor_Scalar", exponent=
 
 
 def fixture(tmp_path, body, *, source="f32", output="f32", shape="4", prelude=""):
-    tmp_path.joinpath("model.mlir").write_text(f"""module {{func.func @forward(%x:tensor<{shape}x{source}>)
-      -> (tensor<{shape}x{output}>,tensor<{shape}x{source}>) {{
-      {prelude}
-      %e=tensor.empty() : tensor<{shape}x{output}>
-      %r=linalg.generic {{indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
-        ins(%x:tensor<{shape}x{source}>) outs(%e:tensor<{shape}x{output}>) {{
-        ^bb0(%a:{source},%unused:{output}):
-        {body}
-      }} -> tensor<{shape}x{output}>
-      return %r,%x : tensor<{shape}x{output}>,tensor<{shape}x{source}>
-    }} }}""")
+    t, o = f"tensor<{shape}x{source}>", f"tensor<{shape}x{output}>"
+    module = forward(f"%x:{t}", f"({o},{t})", prelude + "\n" + generic([("%x", t)], o, body, yields=None), ret="%r,%x")
+    tmp_path.joinpath("model.mlir").write_text(str(module))
     return tmp_path / "model.mlir"
 
 
@@ -89,15 +82,6 @@ def test_boolean_square_lowered_as_a_product_is_an_identity(tmp_path):
     assert specialize(tmp_path, report())["family"] == "storage_copy_or_declared_conversion"
 
 
-def test_boolean_two_entry_table_is_never_emitted(tmp_path):
-    fixture(
-        tmp_path,
-        "%c=arith.uitofp %a : i1 to f32\n%k=arith.constant 3.0 : f32\n%m=arith.addf %c,%k : f32\nlinalg.yield %m : f32",
-        source="i1",
-    )
-    assert specialize(tmp_path, report()) is None
-
-
 @pytest.mark.parametrize(
     "case_metadata", [dict(overload="aten.add.Tensor"), dict(exponent=2.0), dict(overload="aten.pow.Tensor_Scalar", exponent=1.0)]
 )
@@ -108,73 +92,26 @@ def test_case_record_neither_enables_nor_disables_the_ir_proof(tmp_path, case_me
 
 def test_operation_labelled_as_power_is_not_rewritten_when_the_ir_is_an_addition(tmp_path):
     # Review S2 probe: an addf carrying a power provenance label must stay an addition.
-    path = fixture(
-        tmp_path,
-        "%k=arith.constant 1.0 : f32\n%s=arith.addf %a,%k : f32\nlinalg.yield %s : f32",
-    )
-    path.write_text(path.read_text().replace("%s=arith.addf %a,%k : f32", '%s=arith.addf %a,%k {"prov.aten"="aten.pow.Tensor_Scalar"} : f32'))
+    label = '{"prov.aten"="aten.pow.Tensor_Scalar"}'
+    path = fixture(tmp_path, f"%k=arith.constant 1.0 : f32\n%s=arith.addf %a,%k {label} : f32\nlinalg.yield %s : f32")
+    assert "prov.aten" in path.read_text()
     before = path.read_bytes()
     assert specialize(tmp_path, report(exponent=1.0)) is None
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("failure", ["non_identity", "foreign_call", "unknown_arithmetic", "runtime_exponent"])
-def test_incomplete_semantic_binding_is_not_a_source_specialization(tmp_path, failure):
-    body = power("f32", "f32", 2 if failure == "non_identity" else 1)
-    prelude = ""
-    if failure == "foreign_call":
-        prelude = "func.call @unknown() : () -> ()"
-    elif failure == "unknown_arithmetic":
-        prelude = '%opaque="arith.future_carrier"(%x) : (tensor<4xf32>) -> tensor<4xf32>'
-    elif failure == "runtime_exponent":
-        body = "%p=math.powf %a,%a : f32\nlinalg.yield %p : f32"
-    path = fixture(tmp_path, body, prelude=prelude)
-    before = path.read_bytes()
-    assert specialize(tmp_path, report()) is None
-    assert path.read_bytes() == before
-    assert not (tmp_path / "native-source-specialization.json").exists()
-
-
 def complex_fixture(tmp_path, real, imaginary, component_map="affine_map<(d0)->(d0)>"):
     """The frontend's complex lowering: project, map each component, interleave by index."""
-    tmp_path.joinpath("model.mlir").write_text(f"""module {{func.func @forward(%x:tensor<3x2xf32>)
-      -> (tensor<3x2xf32>,tensor<3x2xf32>) {{
-      %e0=tensor.empty() : tensor<3xf32>
-      %re=linalg.generic {{indexing_maps=[affine_map<(d0)->(d0,0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
-        ins(%x:tensor<3x2xf32>) outs(%e0:tensor<3xf32>) {{
-        ^bb0(%a:f32,%u:f32):
-        linalg.yield %a : f32
-      }} -> tensor<3xf32>
-      %e1=tensor.empty() : tensor<3xf32>
-      %im=linalg.generic {{indexing_maps=[affine_map<(d0)->(d0,1)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
-        ins(%x:tensor<3x2xf32>) outs(%e1:tensor<3xf32>) {{
-        ^bb0(%a:f32,%u:f32):
-        linalg.yield %a : f32
-      }} -> tensor<3xf32>
-      %e2=tensor.empty() : tensor<3xf32>
-      %fr=linalg.generic {{indexing_maps=[{component_map},{component_map},affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
-        ins(%re,%im:tensor<3xf32>,tensor<3xf32>) outs(%e2:tensor<3xf32>) {{
-        ^bb0(%r:f32,%i:f32,%u:f32):
-        {real}
-      }} -> tensor<3xf32>
-      %e3=tensor.empty() : tensor<3xf32>
-      %fi=linalg.generic {{indexing_maps=[{component_map},{component_map},affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
-        ins(%re,%im:tensor<3xf32>,tensor<3xf32>) outs(%e3:tensor<3xf32>) {{
-        ^bb0(%r:f32,%i:f32,%u:f32):
-        {imaginary}
-      }} -> tensor<3xf32>
-      %e4=tensor.empty() : tensor<3x2xf32>
-      %out=linalg.generic {{indexing_maps=[affine_map<(d0,d1)->(d0)>,affine_map<(d0,d1)->(d0)>,affine_map<(d0,d1)->(d0,d1)>],iterator_types=["parallel","parallel"]}}
-        ins(%fr,%fi:tensor<3xf32>,tensor<3xf32>) outs(%e4:tensor<3x2xf32>) {{
-        ^bb0(%p:f32,%q:f32,%u:f32):
-        %k=linalg.index 1 : index
-        %z=arith.constant 0 : index
-        %t=arith.cmpi eq,%k,%z : index
-        %s=arith.select %t,%p,%q : f32
-        linalg.yield %s : f32
-      }} -> tensor<3x2xf32>
-      return %out,%x : tensor<3x2xf32>,tensor<3x2xf32>
-    }} }}""")
+    t, c, row = "tensor<3xf32>", "tensor<3x2xf32>", "affine_map<(d0)->(d0)>"
+    project = [generic([("%x", c)], t, "", yields="%a", name=n, maps=[f"affine_map<(d0)->(d0,{k})>", row]) for k, n in enumerate(("%re", "%im"))]
+    parts = [("%re", t), ("%im", t)]
+    maps = [component_map] * 2 + [row]
+    components = [generic(parts, t, body, yields=None, name=n, maps=maps, args="ri") for body, n in ((real, "%fr"), (imaginary, "%fi"))]
+    select = "%k=linalg.index 1 : index\n%z=arith.constant 0 : index\n%t=arith.cmpi eq,%k,%z : index\n%s=arith.select %t,%a,%b : f32"
+    interleave = ["affine_map<(d0,d1)->(d0)>"] * 2 + ["affine_map<(d0,d1)->(d0,d1)>"]
+    out = generic([("%fr", t), ("%fi", t)], c, select, yields="%s", name="%out", maps=interleave)
+    module = forward(f"%x:{c}", f"({c},{c})", "\n".join([*project, *components, out]), ret="%out,%x")
+    tmp_path.joinpath("model.mlir").write_text(str(module))
 
 
 def test_complex_zero_power_fills_exactly_one_plus_positive_zero_i(tmp_path):
@@ -194,14 +131,14 @@ def test_complex_unit_power_is_an_exact_component_copy(tmp_path):
     assert specialize(tmp_path, report(complex_output=True))["family"] == "storage_copy_or_declared_conversion"
 
 
-def test_complex_component_reversal_is_not_a_copy(tmp_path):
-    # flip on complex storage: each component reads its projection reversed.
-    complex_fixture(tmp_path, "linalg.yield %r : f32", "linalg.yield %i : f32", "affine_map<(d0)->(2-d0)>")
-    assert specialize(tmp_path, report(complex_output=True)) is None
-
-
-def test_complex_component_swap_is_not_a_copy(tmp_path):
-    complex_fixture(tmp_path, "linalg.yield %i : f32", "linalg.yield %r : f32")
+# flip on complex storage: each component reads its projection reversed; a swap exchanges them.
+@pytest.mark.parametrize(
+    "real,imaginary,maps",
+    [("%r", "%i", ["affine_map<(d0)->(2-d0)>"]), ("%i", "%r", [])],
+    ids=["reversal", "swap"],
+)
+def test_complex_component_permutation_is_not_a_copy(tmp_path, real, imaginary, maps):
+    complex_fixture(tmp_path, f"linalg.yield {real} : f32", f"linalg.yield {imaginary} : f32", *maps)
     assert specialize(tmp_path, report(complex_output=True)) is None
 
 
@@ -281,19 +218,33 @@ def test_unit_power_copy_keeps_the_programs_conversion_chain(tmp_path, source, c
     assert evaluate(body.last_op.operands[0], {body.args[0]: word}) == value
 
 
-def test_unit_power_copy_refuses_a_chain_that_rounds_before_widening(tmp_path):
-    path = fixture(
-        tmp_path,
+BOOLEAN = dict(source="i1")
+UNPROVED = {
+    "non_identity": (power("f32", "f32", 2), "", {}),
+    "foreign_call": (power("f32", "f32", 1), "func.call @unknown() : () -> ()", {}),
+    "unknown_arithmetic": (power("f32", "f32", 1), '%opaque="arith.future_carrier"(%x) : (tensor<4xf32>) -> tensor<4xf32>', {}),
+    "runtime_exponent": ("%p=math.powf %a,%a : f32\nlinalg.yield %p : f32", "", {}),
+    # A Boolean affine map has a two-entry table: never emitted.
+    "boolean_two_entry_table": (
+        "%c=arith.uitofp %a : i1 to f32\n%k=arith.constant 3.0 : f32\n%m=arith.addf %c,%k : f32\nlinalg.yield %m : f32",
+        "",
+        BOOLEAN,
+    ),
+    # sitofp maps i1 true to -1.0, so the complete Boolean table is (+0, -1): neither a copy nor a fill.
+    "boolean_signed_conversion": ("%c=arith.sitofp %a : i1 to f32\nlinalg.yield %c : f32", "", BOOLEAN),
+    "chain_rounds_before_widening": (
         unit_power("%n=arith.sitofp %a : i32 to f32\n%f=arith.extf %n : f32 to f64", "f64"),
-        source="i32",
-        output="f64",
-    )
+        "",
+        dict(source="i32", output="f64"),
+    ),
+}
+
+
+@pytest.mark.parametrize("failure", list(UNPROVED))
+def test_incomplete_semantic_binding_is_not_a_source_specialization(tmp_path, failure):
+    body, prelude, options = UNPROVED[failure]
+    path = fixture(tmp_path, body, prelude=prelude, **options)
     before = path.read_bytes()
     assert specialize(tmp_path, report()) is None
     assert path.read_bytes() == before
-
-
-def test_boolean_signed_conversion_is_not_an_identity(tmp_path):
-    # sitofp maps i1 true to -1.0, so the complete Boolean table is (+0, -1): neither a copy nor a fill.
-    fixture(tmp_path, "%c=arith.sitofp %a : i1 to f32\nlinalg.yield %c : f32", source="i1")
-    assert specialize(tmp_path, report()) is None
+    assert not (tmp_path / "native-source-specialization.json").exists()
