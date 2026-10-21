@@ -62,11 +62,7 @@ def unlowered_data_reductions(module, limb_attribute):
             # they are not retained numerical comparisons of tensor values.
             if op.operands and all(isinstance(value.type, IndexType) for value in op.operands):
                 continue
-            parent = op
-            while parent is not None and "merlin.exact_host_arithmetic" not in parent.attributes:
-                parent = parent.parent_op()
-            if parent is None:
-                result.append(ordinal)
+            result.append(ordinal)
             continue
         if op.name not in {"linalg.generic", "linalg.reduce", "scf.for"} or limb_attribute in op.attributes:
             continue
@@ -159,10 +155,6 @@ def prepare_integer_components(
             (directory / "exact-dtype-refusal.json").write_text(json.dumps(dict(family="F2", **semantics)) + "\n")
             return None
         from merlin.llvmlower.boolean_components import rewrite_boolean_components
-
-        def observe(stage):
-            if construction_observer is not None:
-                construction_observer(module, stage)
 
         known_bounds, boolean_count = rewrite_boolean_components(module)
         observe("boolean_components")
@@ -554,7 +546,7 @@ def prepare_integer_components(
         )
         signature = dict(
             family=family,
-            numerical_family="F5" if boolean_count else "F4" if any(p["family"] == "F4" for p in plans) else "F2",
+            numerical_family="F5" if boolean_count else "F2",
             operand_dtype="i8",
             accum_dtype="i32",
             readout_dtype="i32",
@@ -590,7 +582,7 @@ def prepare_integer_components(
         )
     plan = dict(
         status="admitted",
-        numerical_family="F5" if boolean_count else "F4" if any(p["family"] == "F4" for p in plans) else "F2",
+        numerical_family="F5" if boolean_count else "F2",
         literal_zero_producers_folded=folded_zero_producers,
         quantized_contractions=0,
         native_contractions=0,
