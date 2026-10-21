@@ -56,8 +56,10 @@ def elementwise(source, output, body):
         ("f32", "f64", "%v=arith.extf %a : f32 to f64\nlinalg.yield %v : f64", True),
         # Movement, identities, NaN re-encoding and integer storage keep eager bits.
         ("f32", "f32", "linalg.yield %a : f32", False),
-        # A literal scale or offset is an affine map whatever the literal's value.
-        ("f32", "f32", "%k=arith.constant 1.0 : f32\n%v=arith.mulf %a,%k : f32\nlinalg.yield %v : f32", True),
+        # x * 1 and x / 1 are exact identities (ruling "exact identities are bit-exact"); any other
+        # literal scale or offset, including x + (-0.0), is an affine map.
+        ("f32", "f32", "%k=arith.constant 1.0 : f32\n%v=arith.mulf %a,%k : f32\nlinalg.yield %v : f32", False),
+        ("bf16", "bf16", "%k=arith.constant 1.0 : bf16\n%v=arith.divf %a,%k : bf16\nlinalg.yield %v : bf16", False),
         ("f32", "f32", "%k=arith.constant -0.0 : f32\n%v=arith.addf %a,%k : f32\nlinalg.yield %v : f32", True),
         # A select between x and an exact IEEE identity of x is x for every condition.
         (
@@ -158,3 +160,25 @@ def test_wrong_model_rolls_back_source_abi_and_retained_record_identity(tmp_path
     assert report["output_count"] == 1
     assert report["cases"][0] is record
     assert record["input_abi"] == [dict(dtype="f32", shape=[2])]
+
+
+def test_first_native_refusal_keeps_its_reason(tmp_path, monkeypatch):
+    # A later precision check does not overwrite the reason of an earlier refusal.
+    import yaml
+
+    from merlin.targetgen import native_precision_contract, operator_review
+    from merlin.targetgen.core_aten_admission import prepare
+
+    (tmp_path / "model.mlir").write_text(
+        "module { func.func @forward(%x: tensor<2xf32>) -> tensor<2xf32> { return %x : tensor<2xf32> } }"
+    )
+    spec = software()
+    spec["numerical_semantics"]["native_unit_contract"] = dict(excluded_constructions=[])
+    path = tmp_path / "spec.yaml"
+    path.write_text(yaml.safe_dump(spec))
+    report = dict(cases=[dict(status="bundled", input_abi=[dict(dtype="f32", shape=[2])])], output_count=1)
+    monkeypatch.setattr(native_precision_contract, "requires_quantized_model", lambda _: True)
+    monkeypatch.setattr(operator_review, "review_record", lambda _: dict(operator_accepted=False))
+    plan = prepare(tmp_path, report, lambda *a, **k: dict(selection=dict(identities={}), exact_dtype_sites=1),
+                   software_spec=path)
+    assert plan["refusal_code"] == "native_unit_operator_acceptance_required"

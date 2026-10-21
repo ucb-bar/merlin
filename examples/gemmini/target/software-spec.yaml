@@ -1,7 +1,7 @@
 # Authored software semantics. RTL geometry/protocol and qualification are generated evidence.
 schema: merlin.software_spec.v1
 target: gemmini
-execution_provider_revision: 34e91bcb37cbd41d5630a4cbbe431ee187149a79
+execution_provider_revision: 86b5e3bca90ad4c0e527b84e62cbd26475876b1f
 status: reviewed
 # Scope: accelerator contraction and exact-op host declarations below. The
 # dequantization declaration is limited to its stated operand/result types and
@@ -32,11 +32,11 @@ numerical_semantics:
     native_admission: structural_per_dtype_semantic_proof
     unproved_ieee_arithmetic: declared_quantized_fallback
     # Live IEEE arithmetic on data from floating storage is discharged only by
-    # the declared quantized model; a literal scale or offset is such arithmetic
-    # whatever its value. Movement, integer/bool-to-float conversion, literal
-    # fills, exact widen-then-narrow round trips and selections between a value
-    # and its exact IEEE identity keep eager-bit proofs. Decided from the
-    # normalized IR (floating_contract), never from a source overload.
+    # the declared quantized model; a literal scale or offset is such arithmetic,
+    # except the exact identities x * 1 and x / 1. Movement, integer/bool-to-float
+    # conversion, literal fills, exact identities and widen-then-narrow round
+    # trips keep eager-bit proofs. Decided from the normalized IR
+    # (floating_contract), never from a source overload.
     floating_storage_arithmetic: declared_quantized_model
     # Calibration qparams define the quantized program. Runtime examples never
     # narrow its code ranges or choose component kernels.
@@ -63,7 +63,7 @@ numerical_semantics:
     status: authored_pending_operator_review
     eligibility: source_scalar_dataflow_and_reduction_domains
     allowed_representation: exact_signed_byte_limbs_and_retained_ieee_host_readout
-    excluded_constructions: [nonlinear_rounding_construction, parallel_runtime_product_construction, index_generated_payload_arithmetic, nonuniform_literal_result_construction, unproved_payload_carrier, saturation_comparators, readout_offset_rounding, multi_op_identity]
+    excluded_constructions: [nonlinear_rounding_construction, parallel_runtime_product_construction, runtime_product_reduction, index_generated_payload_arithmetic, nonuniform_literal_result_construction, nonuniform_literal_coefficient_contraction, forced_ieee_special_division, unproved_payload_carrier, saturation_comparators, readout_offset_rounding, multi_op_identity]
     source_overload_dispatch: forbidden
     result_literals: uniform_fills_are_movement_nonuniform_result_tables_retain_host_construction
     evidence: {review_status: "authored, pending operator review"}

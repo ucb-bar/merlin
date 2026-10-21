@@ -90,7 +90,17 @@ def _zero_sign(value):
 
 
 def evaluate(value, environment, memo=None):
-    """Evaluate one scalar SSA value. environment maps values to Python numbers."""
+    """Evaluate one scalar SSA value. environment maps values to Python numbers.
+
+    A dependence chain deeper than the interpreter's recursion limit is
+    UNKNOWN (closed proofs fail closed)."""
+    try:
+        return _evaluate(value, environment, memo)
+    except RecursionError:
+        return UNKNOWN
+
+
+def _evaluate(value, environment, memo=None):
     from xdsl.dialects.builtin import IntegerType
 
     from merlin.llvmlower.singleton_selectors import _relation
@@ -109,29 +119,29 @@ def evaluate(value, environment, memo=None):
     result_type = _element_type(value)
 
     def get(v):
-        return evaluate(v, environment, memo)
+        return _evaluate(v, environment, memo)
 
     out = UNKNOWN
-    if name in {"arith.sitofp", "arith.uitofp"}:
+    if name in {"arith.sitofp", "arith.uitofp", "arith.extui", "arith.extsi", "arith.trunci"}:
         x = get(owner.operands[0])
         if x is not UNKNOWN:
             source = _element_type(owner.operands[0])
             integer = int(x)
-            if name == "arith.uitofp" and isinstance(source, IntegerType):
-                integer %= 1 << source.width.data
-            out = round_to(integer, result_type)
-    elif name in {"arith.extui", "arith.extsi", "arith.trunci"}:
-        x = get(owner.operands[0])
-        if x is not UNKNOWN:
-            source = _element_type(owner.operands[0])
-            integer = int(x)
-            if name == "arith.extui" and isinstance(source, IntegerType):
-                integer %= 1 << source.width.data
+            if isinstance(source, IntegerType) and name != "arith.trunci":
+                # Reinterpret the source word: unsigned, or two's complement (i1 true is -1).
+                width = source.width.data
+                integer %= 1 << width
+                if name in {"arith.sitofp", "arith.extsi"} and integer >= 1 << (width - 1):
+                    integer -= 1 << width
             out = round_to(integer, result_type)
     elif name in {"arith.extf", "arith.truncf"}:
         x = get(owner.operands[0])
         if x is not UNKNOWN:
             out = x if name == "arith.extf" else round_to(x, result_type)
+    elif name == "math.absf":
+        x = get(owner.operands[0])
+        if x is not UNKNOWN and isinstance(x, float):
+            out = abs(x)
     elif name == "arith.negf":
         x = get(owner.operands[0])
         if x is not UNKNOWN and isinstance(x, float):
@@ -232,6 +242,14 @@ class Interval:
 
 
 def interval(value, memo=None, active=None):
+    """Closed interval of value, or None (also when the dependence chain is too deep)."""
+    try:
+        return _interval(value, memo, active)
+    except RecursionError:
+        return None
+
+
+def _interval(value, memo=None, active=None):
     """Closed interval of every element value can take, or None when unbounded/unknown.
 
     tensor.empty contributes no value: its contents are unspecified until written,
@@ -253,7 +271,7 @@ def interval(value, memo=None, active=None):
     active.add(value)
 
     def get(v):
-        return interval(v, memo, active)
+        return _interval(v, memo, active)
 
     out = None
     try:
@@ -268,7 +286,13 @@ def interval(value, memo=None, active=None):
                     break
         elif name in {"arith.uitofp", "arith.sitofp"}:
             source = get(owner.operands[0])
-            if source is not None and (name == "arith.sitofp" or source.empty or source.lo >= 0):
+            typ = _element_type(owner.operands[0])
+            if source is not None and not source.empty and isinstance(typ, IntegerType):
+                # The interval must lie inside the range of the interpreted source word (i1 true is -1 signed).
+                width = typ.width.data
+                lo, hi = (0, (1 << width) - 1) if name == "arith.uitofp" else (-(1 << (width - 1)), (1 << (width - 1)) - 1)
+                source = source if lo <= source.lo and source.hi <= hi else None
+            if source is not None:
                 if source.empty:
                     out = source
                 else:
@@ -309,7 +333,7 @@ def interval(value, memo=None, active=None):
                     break
                 memo[carried] = out
                 local = dict(memo)
-                yielded = interval(block.last_op.operands[index], local, set())
+                yielded = _interval(block.last_op.operands[index], local, set())
                 widened = None if yielded is None else out.union(yielded)
                 if widened == out:
                     break
@@ -332,3 +356,132 @@ def interval(value, memo=None, active=None):
         active.discard(value)
     memo[value] = out
     return out
+
+
+def fold_closed_generics(module):
+    """Replace an elementwise generic whose inputs are all closed literals by a splat fill.
+
+    The yielded scalar is evaluated exactly (typed IEEE rounding); only a finite
+    closed result is folded, and index-dependent bodies are never folded, so no
+    non-uniform table is ever produced. Returns the number of folds.
+    """
+    import math as _math
+
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects.builtin import FloatAttr, IntegerAttr, IntegerType
+
+    count = 0
+    for op in list(module.walk()):
+        if _name(op) != "linalg.generic" or len(op.results) != 1:
+            continue
+        if any(it.data.value != "parallel" for it in op.get_iterator_types()):
+            continue
+        body = op.body.block
+        if any(_name(child) == "linalg.index" for child in body.walk()):
+            continue
+        environment = {}
+        closed = True
+        for index, _ in enumerate(op.inputs):
+            value = literal(body.args[index])
+            if value is None:
+                closed = False
+                break
+            environment[body.args[index]] = value
+        if not closed:
+            continue
+        result = evaluate(body.last_op.operands[0], environment)
+        typ = op.results[0].type
+        element = typ.element_type
+        if result is UNKNOWN or result is None:
+            continue
+        if isinstance(element, IntegerType):
+            attr = IntegerAttr(int(result), element)
+        elif str(element) in FLOAT_BITS and isinstance(result, (int, float)) and _math.isfinite(float(result)):
+            attr = FloatAttr(float(result), element)
+        else:
+            continue
+        constant = arith.ConstantOp(attr)
+        filled = tensor.SplatOp(constant.result, [], typ)
+        parent = op.parent
+        parent.insert_ops_before([constant, filled], op)
+        op.results[0].replace_all_uses_with(filled.result)
+        parent.erase_op(op)
+        count += 1
+    return count
+
+
+def _elementwise_map(op):
+    """(input, yielded) of a one-input, one-result, identity-map, all-parallel generic, else None."""
+    from xdsl.dialects.builtin import AffineMapAttr
+    from xdsl.ir.affine import AffineMap
+
+    if _name(op) != "linalg.generic" or len(op.inputs) != 1 or len(op.results) != 1:
+        return None
+    if any(it.data.value != "parallel" for it in op.get_iterator_types()):
+        return None
+    rank = len(op.results[0].type.get_shape())
+    if any(m != AffineMapAttr(AffineMap.identity(rank)) for m in op.get_indexing_maps()):
+        return None
+    return op.inputs[0], op.body.block.last_op.operands[0]
+
+
+def _elementwise_round_trip(op):
+    """A narrowing generic whose input is the widening of a same-format tensor
+    (through elementwise copies): the tensor it reproduces, else None."""
+    found = _elementwise_map(op)
+    if found is None:
+        return None
+    tensor, yielded = found
+    body = op.body.block
+    if _name(yielded.owner) != "arith.truncf" or yielded.owner.operands[0] is not body.args[0]:
+        return None
+    while True:
+        producer = _elementwise_map(tensor.owner) if hasattr(tensor.owner, "results") else None
+        if producer is None:
+            return None
+        inner, value = producer
+        block = tensor.owner.body.block
+        if value is block.args[0]:
+            tensor = inner  # an elementwise copy
+            continue
+        if _name(value.owner) == "arith.extf" and value.owner.operands[0] is block.args[0]:
+            return inner if inner.type == op.results[0].type else None
+        return None
+
+
+def fold_unit_scales(module):
+    """Replace exact identities by their operand: x * 1, x / 1 (a closed literal
+    exactly +1.0) and the widen-then-narrow round trip truncf(extf(x)) back to
+    x's own format.
+
+    Each returns its operand's bits for every finite value, infinity, signed
+    zero and quiet NaN; the result is movement. Returns the number of folds.
+    """
+    count = 0
+    for op in list(module.walk()):
+        name = _name(op)
+        if name == "arith.truncf" and _name(op.operands[0].owner) == "arith.extf":
+            source = op.operands[0].owner.operands[0]
+            if source.type == op.results[0].type:
+                op.results[0].replace_all_uses_with(source)
+                op.parent.erase_op(op)
+                count += 1
+            continue
+        if name == "linalg.generic":
+            source = _elementwise_round_trip(op)
+            if source is not None:
+                op.results[0].replace_all_uses_with(source)
+                count += 1
+            continue
+        if name not in {"arith.mulf", "arith.divf"} or len(op.results) != 1:
+            continue
+        candidates = [(1, 0)] if name == "arith.divf" else [(1, 0), (0, 1)]
+        for scale, data in candidates:
+            value = literal(op.operands[scale])
+            if isinstance(value, float) and value == 1.0 and op.operands[data].type == op.results[0].type:
+                op.results[0].replace_all_uses_with(op.operands[data])
+                op.parent.erase_op(op)
+                count += 1
+                break
+    return count
+

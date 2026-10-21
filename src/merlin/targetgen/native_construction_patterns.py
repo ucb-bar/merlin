@@ -29,6 +29,14 @@ EXTREMA = {
     "arith.minui",
 }
 ROUNDING = {"math.floor", "math.ceil", "math.trunc", "math.round", "math.roundeven"}
+MOVEMENT = {
+    "tensor.extract",
+    "tensor.extract_slice",
+    "tensor.insert_slice",
+    "tensor.collapse_shape",
+    "tensor.expand_shape",
+    "tensor.concat",
+}
 
 
 def same_literal(first, second):
@@ -72,6 +80,8 @@ class Payloads:
         self._resolve_memo = {}
         self._contraction_memo = {}
         self._readout_memo = {}
+        self._store_memo = {}
+        self._closed_memo = {}
 
     def resolve(self, value):
         path = []
@@ -180,6 +190,101 @@ class Payloads:
         # An element of unknown value (None) is conservatively nonzero.
         return bool(literals) and any(value is None or value != 0 for value in literals)
 
+    def forced_special_division(self, op):
+        """A floating division or remainder whose divisor is a closed literal zero."""
+        from merlin.targetgen.native_payload_carriers import op_name
+
+        if op_name(op) not in {"arith.divf", "arith.remf"}:
+            return False
+        from merlin.targetgen.closed_scalar import UNKNOWN, evaluate
+
+        values = self.literal_values(op.operands[1])
+        if values is None:
+            closed = evaluate(op.operands[1], {}, self._closed_memo)  # a closed expression, e.g. |0|
+            values = None if closed is UNKNOWN else (closed,)
+        if not values or not all(v is not None and v == 0 for v in values):
+            return False
+        return self.observable(op.results[0])
+
+    def observable(self, root):
+        """Can this value reach a result? A select whose closed condition picks the
+        other alternative discards it (for example the unused branch of a complex
+        division by a real literal). Region carriers are conservatively observable."""
+        from merlin.targetgen.closed_scalar import UNKNOWN, evaluate
+        from merlin.targetgen.native_payload_carriers import op_name
+
+        pending, seen = [root], set()
+        while pending:
+            value = pending.pop()
+            if value in seen:
+                continue
+            seen.add(value)
+            for use in value.uses:
+                user = use.operation
+                name = op_name(user)
+                if name == "arith.select" and use.index > 0:
+                    condition = evaluate(user.operands[0], {}, self._closed_memo)
+                    if condition is not UNKNOWN and use.index != (1 if condition else 2):
+                        continue
+                if not user.results:
+                    return True  # func.return, linalg/scf yields and stores observe it.
+                pending.extend(user.results)
+        return False
+
+    def product_reduction(self, product):
+        """Does this product multiply a reduction's accumulator by runtime payload?
+
+        A contraction adds products into its accumulator. Multiplying the
+        accumulator itself by each element is a chain of runtime products
+        (a product reduction), whatever structured operation carries it.
+        """
+        from merlin.targetgen.native_payload_carriers import op_name
+
+        parent = product.parent_op()
+        while parent is not None and op_name(parent) not in {"linalg.reduce", "linalg.generic"}:
+            parent = parent.parent_op()
+        if parent is None:
+            return False
+        block = parent.regions[0].block
+        if op_name(parent) == "linalg.reduce":
+            inputs = getattr(parent, "inputs", None)
+            if inputs is None:
+                inputs = parent.input
+            count = len(inputs) if hasattr(inputs, "__len__") else 1
+        else:
+            if not any(it.data.value == "reduction" for it in parent.get_iterator_types()):
+                return False
+            count = len(parent.inputs)
+        accumulators = set(block.args[count:])
+        operands = list(product.operands)
+        for index, operand in enumerate(operands):
+            other = operands[1 - index]
+            if operand in accumulators and self.literal_values(other) is None:
+                return True
+        return False
+
+    def literal_coefficient_table(self, product):
+        """Is a product inside a contraction weighted by a multi-valued closed table?
+
+        True when the product feeds a reduction (it is inside a generic with a
+        reduction iterator) and one operand resolves to a closed literal tensor
+        with at least two distinct nonzero values (signs count). A uniform
+        literal, a 0/c selection or scaled identity is not such a table.
+        """
+        parent = product.parent_op()
+        while parent is not None and parent.name != "linalg.generic":
+            parent = parent.parent_op()
+        if parent is None or not any(it.data.value == "reduction" for it in parent.get_iterator_types()):
+            return False
+        for operand in product.operands:
+            values = self.literal_values(operand)
+            if values is None:
+                continue
+            nonzero = {v for v in values if v is None or v != 0}
+            if None in nonzero or len(nonzero) > 1:
+                return True
+        return False
+
     def offset_before(self, root):
         """Find a literal addend through casts, arithmetic and all known carriers."""
         from merlin.targetgen.native_payload_carriers import carrier_sources, op_name
@@ -269,16 +374,8 @@ class Payloads:
                 continue
             if consumer.name == "func.return":
                 return True
-            movement = {
-                "tensor.extract",
-                "tensor.extract_slice",
-                "tensor.insert_slice",
-                "tensor.collapse_shape",
-                "tensor.expand_shape",
-                "tensor.concat",
-            }
             boolean_chain = consumer.name in {"arith.ori", "arith.andi", "arith.xori"} and str(value.type) == "i1"
-            if consumer.name in CASTS | movement | {"arith.fptosi", "arith.fptoui"} or boolean_chain:
+            if consumer.name in CASTS | MOVEMENT | {"arith.fptosi", "arith.fptoui"} or boolean_chain:
                 children.extend(consumer.results)
             if consumer.name == "arith.select" and use.index == 0:
                 if all(self.constant(v) is not None for v in consumer.operands[1:]):
@@ -295,6 +392,26 @@ class Payloads:
                 inputs = consumer.inputs if consumer.name == "linalg.generic" else (consumer.input,)
                 if use.index < len(inputs):
                     children.append(consumer.regions[0].block.args[use.index])
+        return tuple(children)
+
+    def terminal_store(self, value):
+        """Does every use of this value reach a result through storage conversions and movement only?"""
+        return dataflow(value, self._store_memo, self.store_dependencies, combine=all)
+
+    def store_dependencies(self, value):
+        children = []
+        for use in value.uses:
+            consumer = use.operation
+            if consumer not in self.operations or consumer.name == "func.return":
+                continue
+            if consumer.name in CASTS | MOVEMENT:
+                children.extend(consumer.results)
+            elif consumer.name in {"scf.yield", "linalg.yield"} and use.index < len(consumer.parent_op().results):
+                children.append(consumer.parent_op().results[use.index])
+            elif consumer.name == "linalg.generic" and use.index < len(consumer.inputs):
+                children.append(consumer.regions[0].block.args[use.index])
+            else:
+                return False
         return tuple(children)
 
     def patterns(self, op):
@@ -345,9 +462,11 @@ class Payloads:
         # encoder uses quotient/remainder and a conditional ties-even increment,
         # rather than an unconditional literal offset in a floating readout.
         # IEEE float-to-float RNE is a storage boundary, not an integer
-        # offset-rounding implementation. Its input may be an ordinary affine
-        # expression. Magic-bias arithmetic and float-to-integer rounding are
-        # still checked independently below.
+        # offset-rounding implementation, only when the narrowed value is
+        # stored: every use reaches a result through storage conversions and
+        # movement. Its input may then be an ordinary affine expression. A
+        # narrowed value that feeds further arithmetic can remove a magic bias
+        # in any spelling, so it is screened like every other rounding.
         storage_rne = name == "arith.truncf" and (str(op.operands[0].type), str(op.results[0].type)) in {
             ("f64", "f32"),
             ("f64", "f16"),
@@ -358,6 +477,7 @@ class Payloads:
         storage_rne = storage_rne and not any(
             key in op.properties or key in op.attributes for key in ("roundingmode", "roundingMode")
         )
+        storage_rne = storage_rne and self.terminal_store(op.results[0])
         if not storage_rne and name in ROUNDING | {
             "arith.fptosi",
             "arith.fptoui",

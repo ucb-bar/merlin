@@ -148,6 +148,27 @@ def prepare_spec_int8(
     report: dict,
     **kwargs,
 ):
+    """Admit a device candidate, or keep the original host program byte for byte.
+
+    Source specializations and closed normalizations rewrite model.mlir and
+    its sidecars while a device candidate is formed. A case that does not end
+    on the device runs its original captured host program: every file present
+    before preparation is restored. New evidence files (admission and refusal
+    receipts) are kept.
+    """
+    snapshot = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+    result = _prepare_spec_int8_candidates(directory, report, **kwargs)
+    if (result or {}).get("native_admission", {}).get("status") != "device":
+        for name, data in snapshot.items():
+            (directory / name).write_bytes(data)
+    return result
+
+
+def _prepare_spec_int8_candidates(
+    directory: Path,
+    report: dict,
+    **kwargs,
+):
     from merlin.targetgen.core_aten_admission import prepare
 
     from merlin.targetgen.source_power_specialization import specialize
@@ -185,7 +206,7 @@ def prepare_spec_int8(
 def normalize_closed_identities(module):
     """Apply the closed, payload-independent identity normalizations in order.
 
-    Returns the list of folds. Shared by native preparation and by the
+    Returns the number of folds. Shared by native preparation and by the
     floating-contract decision, which must see the same normalized program.
     """
     from merlin.llvmlower.boolean_domain import fold_boolean_domain
@@ -227,6 +248,21 @@ def normalize_closed_identities(module):
     from merlin.llvmlower.ieee_identity_selectors import fold_ieee_identity_selectors
 
     folds += fold_ieee_identity_selectors(module)
+    from merlin.targetgen.closed_scalar import fold_closed_generics, fold_unit_scales
+
+    # x * 1 and x / 1 are exact identities (movement, graded bit-exact). The
+    # literal operand they read becomes unused and is pruned with them.
+    for _ in range(3):  # a pruned literal operand can expose a round trip across generics
+        unit_scales = fold_unit_scales(module)
+        if not unit_scales:
+            break
+        folds += unit_scales + prune_unused_tensor_inputs(module)
+
+    # An elementwise generic whose inputs are all closed literals (for
+    # example an empty reduction narrowed to f16/bf16 storage) is a uniform
+    # literal fill; evaluate it exactly once instead of leaving a closed
+    # conversion chain for the native word proofs.
+    folds += fold_closed_generics(module)
     return folds
 
 
@@ -538,7 +574,6 @@ def _prepare_spec_int8(
             software_numerical_engine="integer_reference",
             readout_numerics="integer_readout",
             **({"host_readout_declarations": declaration_keys(selected[0])["mul"]} if selected else {}),
-            fft_admission_selection={key: selection[key] for key in ("spec", "host", "identities")},
         )
         recipe["recipe_sha256"] = digest(recipe)
         try:
@@ -580,8 +615,6 @@ def _prepare_spec_int8(
             plan.update(status="refused", quantized_contractions=0, quantized_non_contraction_sites=0)
             plan["refusal_code"] = exc.code
             plan["refusal_details"] = exc.details
-            if exc.code == "fft_admission_refused":
-                plan["fft_refusals"] = [str(exc)]
             selected = []
         if selected or non_contraction:
             reference_path = Path(artifact.meta["weights_manifest"]).parent / "spec-int8-reference.json"

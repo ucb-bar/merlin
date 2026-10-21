@@ -135,7 +135,7 @@ def test_incomplete_semantic_binding_is_not_a_source_specialization(tmp_path, fa
     assert not (tmp_path / "native-source-specialization.json").exists()
 
 
-def complex_fixture(tmp_path, real, imaginary):
+def complex_fixture(tmp_path, real, imaginary, component_map="affine_map<(d0)->(d0)>"):
     """The frontend's complex lowering: project, map each component, interleave by index."""
     tmp_path.joinpath("model.mlir").write_text(f"""module {{func.func @forward(%x:tensor<3x2xf32>)
       -> (tensor<3x2xf32>,tensor<3x2xf32>) {{
@@ -152,13 +152,13 @@ def complex_fixture(tmp_path, real, imaginary):
         linalg.yield %a : f32
       }} -> tensor<3xf32>
       %e2=tensor.empty() : tensor<3xf32>
-      %fr=linalg.generic {{indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
+      %fr=linalg.generic {{indexing_maps=[{component_map},{component_map},affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
         ins(%re,%im:tensor<3xf32>,tensor<3xf32>) outs(%e2:tensor<3xf32>) {{
         ^bb0(%r:f32,%i:f32,%u:f32):
         {real}
       }} -> tensor<3xf32>
       %e3=tensor.empty() : tensor<3xf32>
-      %fi=linalg.generic {{indexing_maps=[affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>,affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
+      %fi=linalg.generic {{indexing_maps=[{component_map},{component_map},affine_map<(d0)->(d0)>],iterator_types=["parallel"]}}
         ins(%re,%im:tensor<3xf32>,tensor<3xf32>) outs(%e3:tensor<3xf32>) {{
         ^bb0(%r:f32,%i:f32,%u:f32):
         {imaginary}
@@ -192,6 +192,12 @@ def test_complex_unit_power_is_an_exact_component_copy(tmp_path):
     imaginary = "%w=arith.extf %i : f32 to f64\n%n=arith.truncf %w : f64 to f32\nlinalg.yield %n : f32"
     complex_fixture(tmp_path, real, imaginary)
     assert specialize(tmp_path, report(complex_output=True))["family"] == "storage_copy_or_declared_conversion"
+
+
+def test_complex_component_reversal_is_not_a_copy(tmp_path):
+    # flip on complex storage: each component reads its projection reversed.
+    complex_fixture(tmp_path, "linalg.yield %r : f32", "linalg.yield %i : f32", "affine_map<(d0)->(2-d0)>")
+    assert specialize(tmp_path, report(complex_output=True)) is None
 
 
 def test_complex_component_swap_is_not_a_copy(tmp_path):
@@ -241,3 +247,53 @@ def test_static_assert_guard_uses_unsigned_word_semantics(tmp_path, predicate, a
     assert bool(specialize(tmp_path, report())) == allowed
     if not allowed:
         assert path.read_bytes() == original
+
+
+def rewritten_body(tmp_path):
+    module = parse_mlir_file(tmp_path / "model.mlir")
+    module.verify()
+    function = next(op for op in module.walk() if op.name == "func.func")
+    return function.body.block.last_op.operands[0].owner.body.block
+
+
+def unit_power(chain, output):
+    return chain + f"\n%k=arith.constant 1.0 : {output}\n%p=math.powf %f,%k : {output}\nlinalg.yield %p : {output}"
+
+
+# Review B2: the copy re-emits the program's own conversion chain, so every source word keeps its value.
+@pytest.mark.parametrize(
+    "source,chain,ops,word,value",
+    [
+        ("i8", "%f=arith.uitofp %a : i8 to f32", ["arith.uitofp"], -1, 255.0),
+        ("i8", "%w=arith.extui %a : i8 to i32\n%f=arith.sitofp %w : i32 to f32", ["arith.extui", "arith.sitofp"], -1, 255.0),
+        ("i8", "%f=arith.sitofp %a : i8 to f32", ["arith.sitofp"], -1, -1.0),
+        ("i1", "%f=arith.sitofp %a : i1 to f32", ["arith.sitofp"], True, -1.0),
+        ("i32", "%f=arith.sitofp %a : i32 to f32", ["arith.sitofp"], 2**24 + 1, float(2**24)),
+    ],
+)
+def test_unit_power_copy_keeps_the_programs_conversion_chain(tmp_path, source, chain, ops, word, value):
+    from merlin.targetgen.closed_scalar import evaluate
+
+    fixture(tmp_path, unit_power(chain, "f32"), source=source)
+    assert specialize(tmp_path, report())["family"] == "storage_copy_or_declared_conversion"
+    body = rewritten_body(tmp_path)
+    assert [op.name for op in body.ops][:-1] == ops
+    assert evaluate(body.last_op.operands[0], {body.args[0]: word}) == value
+
+
+def test_unit_power_copy_refuses_a_chain_that_rounds_before_widening(tmp_path):
+    path = fixture(
+        tmp_path,
+        unit_power("%n=arith.sitofp %a : i32 to f32\n%f=arith.extf %n : f32 to f64", "f64"),
+        source="i32",
+        output="f64",
+    )
+    before = path.read_bytes()
+    assert specialize(tmp_path, report()) is None
+    assert path.read_bytes() == before
+
+
+def test_boolean_signed_conversion_is_not_an_identity(tmp_path):
+    # sitofp maps i1 true to -1.0, so the complete Boolean table is (+0, -1): neither a copy nor a fill.
+    fixture(tmp_path, "%c=arith.sitofp %a : i1 to f32\nlinalg.yield %c : f32", source="i1")
+    assert specialize(tmp_path, report()) is None
