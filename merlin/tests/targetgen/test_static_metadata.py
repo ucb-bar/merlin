@@ -52,6 +52,9 @@ for call in (torch.ops.aten._local_scalar_dense.default, torch.ops.aten.is_nonze
 class Seeded(torch.nn.Module):
  def forward(self,x): return torch.ops.aten.sym_numel.default(x)+torch.rand(())
 assert specialize_static_metadata(Seeded(),(x,))[1] is None
+# An input without a meta descriptor (a quantized tensor) keeps the ordinary path.
+q=torch.quantize_per_tensor(x.contiguous(),0.5,0,torch.qint8)
+assert specialize_static_metadata(model(torch.ops.aten.sym_numel.default),(q,))[1] is None
 # The capture loader selects the fold from the operator schema, not a roster.
 def flag(overload):
  tensor=dict(kind="tensor",dtype="float32",shape=[2],stride=[1],storage_offset=0,values=[1.,2.],requires_grad=False)
@@ -60,6 +63,7 @@ def flag(overload):
  return namespace["STATIC_METADATA_ONLY"]
 assert flag("aten.dim.default") and flag("aten.sym_numel.default") and flag("aten.is_contiguous.default")
 assert not flag("aten._local_scalar_dense.default") and not flag("aten.abs.default")
+assert not flag("aten._foreach_zero_.default")
 ''')
 
 
@@ -75,4 +79,17 @@ class Model(torch.nn.Module):
 model=Model()
 graph,proof=specialize_static_metadata(model,(x,))
 assert graph is model and proof is None, proof
+''')
+
+
+def test_a_call_that_writes_an_input_does_not_fold_or_run_on_it():
+    _torch('''
+import torch
+from merlin.capture.static_metadata import specialize_static_metadata
+class Model(torch.nn.Module):
+ def forward(self,x):
+  torch.ops.aten._foreach_add_.Scalar([x],1.0)
+  return torch.ops.aten.scalar_tensor.default(torch.ops.aten.sym_numel.default(x))
+x=torch.ones(3)
+assert specialize_static_metadata(Model(),(x,))[1] is None and torch.equal(x,torch.ones(3)), x
 ''')
