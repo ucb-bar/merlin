@@ -102,6 +102,199 @@ def routing_for_bundle(directory: Path, target: str, package: Path, provider, fa
     return routing, "provider selected source-bound contractions"
 
 
+def select_source_routing(
+    directory: Path, target: str, device_package: Path, provider, facts, report, plan, *, compile_products=None
+):
+    """``(routing, reason)`` for one prepared bundle: the Phase 0 lane's own device-route decision.
+
+    ``plan`` is the bundle's spec_int8 numeric preparation (None for other policies). Admitted exact
+    non-contraction sites go to the provider's region offload; contractions go through
+    :func:`routing_for_bundle`. Shared with the full-call grader so both select the same route.
+    """
+    routing, reason = None, "scalar mode"
+    region_offload = getattr(provider, "core_aten_offload", None)
+    # Borrowed outputs need source-bound movement plus an exact
+    # result-layout copy-out, rather than a disjoint result alone.
+    bundled = [case for case in report["cases"] if case.get("status") == "bundled"]
+    views = [case.get("overload") for case in bundled if (case.get("case") or {}).get("output_input_aliases")]
+    from merlin.targetgen.materialized_movement import alias_materialization_valid
+
+    materialized_views = plan is not None and alias_materialization_valid(directory, report, plan)
+    if views and not materialized_views:
+        region_offload = None
+    if (
+        plan is not None
+        and not (plan["quantized_contractions"] or plan.get("native_contractions", 0))
+        and (plan.get("quantized_non_contraction_sites", 0) or plan.get("exact_dtype_sites", 0))
+        and callable(region_offload)
+    ):
+        # Admitted int8 non-contraction sites: the provider binds and lowers its own regions.
+        if compile_products is not None:
+            return None, "provider region offload does not consume candidate product transport"
+        routing = region_routing_for_bundle(target, device_package, region_offload)
+        reason = "provider region offload of admitted exact source regions"
+    elif (
+        plan is not None
+        and views
+        and not materialized_views
+        and not (plan["quantized_contractions"] or plan.get("native_contractions", 0))
+    ):
+        reason = f"view result aliases its input ({views[0]}); host metadata, not device work"
+    elif plan is not None and not (plan["quantized_contractions"] or plan.get("native_contractions", 0)):
+        reason = "; ".join(dict.fromkeys(reason for site in plan["sites"] for reason in site["reasons"]))
+        reason = (
+            reason or plan.get("host_reason") or "no contraction in captured source; original host execution retained"
+        )
+    else:
+        options = {} if compile_products is None else {"compile_products": compile_products}
+        routing, reason = routing_for_bundle(directory, target, device_package, provider, facts, **options)
+    return routing, reason
+
+
+def submission_interface(provider: Path) -> list[dict]:
+    """Every submission member a Core ATen execution provider uses, read from its source (never run).
+
+    A provider loads modules from the submitted package (``load_module(package, "<module>")``, directly
+    or through a one-line helper that formats the module name). Returns one row per (module, member,
+    provider hook): how many positional arguments and which keywords the provider passes, and how many
+    values it unpacks from the result, or ``None`` when the member is read rather than called. This is
+    the call ABI the candidate's package must implement; no provider logic is reported.
+    """
+    import ast
+
+    tree = ast.parse(Path(provider).read_text(encoding="utf-8"))
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+
+    def loads(call):
+        return isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "load_module"
+
+    helpers = {}  # helper name -> (module prefix, index of the parameter that completes the name)
+    for function in functions:
+        params = [arg.arg for arg in function.args.args]
+        for node in ast.walk(function):
+            if loads(node) and len(node.args) > 1 and isinstance(node.args[1], ast.JoinedStr):
+                parts = node.args[1].values
+                if (
+                    len(parts) == 2
+                    and isinstance(parts[0], ast.Constant)
+                    and isinstance(parts[1], ast.FormattedValue)
+                    and isinstance(parts[1].value, ast.Name)
+                    and parts[1].value.id in params
+                ):
+                    helpers[function.name] = (parts[0].value, params.index(parts[1].value.id))
+
+    def module_of(call):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+            return None
+        if loads(call) and len(call.args) > 1 and isinstance(call.args[1], ast.Constant):
+            return call.args[1].value
+        prefix, index = helpers.get(call.func.id, (None, None))
+        argument = call.args[index] if prefix is not None and len(call.args) > index else None
+        return prefix + argument.value if isinstance(argument, ast.Constant) else None
+
+    rows: dict[tuple, dict] = {}
+    for function in functions:
+        bound = {}
+        for node in ast.walk(function):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                module = module_of(node.value)
+                if module:
+                    bound[node.targets[0].id] = module
+        unpacked = {
+            id(node.value.func): len(node.targets[0].elts)
+            for node in ast.walk(function)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Tuple)
+            and isinstance(node.value, ast.Call)
+        }
+        called = {id(node.func): node for node in ast.walk(function) if isinstance(node, ast.Call)}
+        for node in ast.walk(function):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in bound
+                and not node.attr.startswith("__")
+            ):
+                call = called.get(id(node))
+                use = None
+                if call is not None:
+                    use = {
+                        "positional": len(call.args),
+                        "keywords": sorted(k.arg for k in call.keywords if k.arg),
+                        "unpacks": unpacked.get(id(node)),
+                    }
+                key = (bound[node.value.id], node.attr, function.name)
+                rows.setdefault(key, {"module": key[0], "member": key[1], "hook": key[2], "calls": [], "fields": []})
+                if use is not None and use not in rows[key]["calls"]:
+                    rows[key]["calls"].append(use)
+        # Fields the provider reads from a member's result, and work-directory files it reads afterwards
+        # (a path it only writes itself is not part of the submission's obligation).
+        results, written, files = {}, set(), []
+        for node in ast.walk(function):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                func = node.value.func
+                targets = node.targets[0].elts if isinstance(node.targets[0], ast.Tuple) else node.targets
+                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in bound:
+                    unpack = isinstance(node.targets[0], ast.Tuple)
+                    for index, target in enumerate(targets):
+                        if isinstance(target, ast.Name) and target.id != "_":
+                            source = ((bound[func.value.id], func.attr, function.name), index if unpack else None)
+                            results.setdefault(target.id, []).append((node.lineno, source))
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"write_text", "write_bytes"}
+                and isinstance(node.func.value, ast.Name)
+            ):
+                written.add(node.func.value.id)
+        named = {
+            node.targets[0].id: node.value
+            for node in ast.walk(function)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.BinOp)
+        }
+        for node in ast.walk(function):
+            field = None
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name)
+                and isinstance(node.slice, ast.Constant)
+            ):
+                owner, field = node.value.id, node.slice.value
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get"
+                and isinstance(node.func.value, ast.Name)
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+            ):
+                owner, field = node.func.value.id, node.args[0].value
+            # A field belongs to the latest binding of its name before the read.
+            bindings = [b for b in results.get(owner, ()) if b[0] <= node.lineno] if isinstance(field, str) else []
+            if bindings:
+                key, index = max(bindings, key=lambda b: b[0])[1]
+                label = field if index is None else f"[{index}]{field}"
+                if label not in rows[key]["fields"]:
+                    rows[key]["fields"].append(label)
+            if (
+                isinstance(node, ast.BinOp)
+                and isinstance(node.op, ast.Div)
+                and isinstance(node.left, ast.Name)
+                and isinstance(node.right, ast.Constant)
+                and isinstance(node.right.value, str)
+                and "." in node.right.value
+                and not any(value is node and name in written for name, value in named.items())
+                and node.right.value not in files
+            ):
+                files.append(node.right.value)
+        for key, row in rows.items():
+            if key[2] == function.name:
+                row["reads"] = files
+    return [rows[key] for key in sorted(rows)]
+
+
 def region_routing_for_bundle(target: str, package: Path, region_offload):
     """A DeviceRouting that hands the prepared program to the provider's own region offload."""
     from merlin.llvmlower import toolchain
@@ -279,76 +472,34 @@ def run_spike_bundle(
                     preparation = prepare(directory, target=target, facts=facts)
                     report["source_preparation"] = preparation
                     bundled[0]["source_preparation"] = preparation
-                region_offload = getattr(provider, "core_aten_offload", None)
-                # Borrowed outputs need source-bound movement plus an exact
-                # result-layout copy-out, rather than a disjoint result alone.
-                views = [
-                    case.get("overload") for case in bundled if (case.get("case") or {}).get("output_input_aliases")
-                ]
-                from merlin.targetgen.materialized_movement import alias_materialization_valid
-
-                materialized_views = numeric_policy == "spec_int8" and alias_materialization_valid(
-                    directory, report, report["numeric_preparation"]
+                routing, reason = select_source_routing(
+                    directory,
+                    target,
+                    device_package,
+                    provider,
+                    facts,
+                    report,
+                    report["numeric_preparation"] if numeric_policy == "spec_int8" else None,
                 )
-                if views and not materialized_views:
-                    region_offload = None
-                if (
-                    numeric_policy == "spec_int8"
-                    and not (
-                        report["numeric_preparation"]["quantized_contractions"]
-                        or report["numeric_preparation"].get("native_contractions", 0)
-                    )
-                    and (
-                        report["numeric_preparation"].get("quantized_non_contraction_sites", 0)
-                        or report["numeric_preparation"].get("exact_dtype_sites", 0)
-                    )
-                    and callable(region_offload)
+                if numeric_policy == "int8_w8a8" and report.get("numeric_preparation", {}).get(
+                    "quantized_contractions"
                 ):
-                    # Admitted int8 non-contraction sites: the provider binds and lowers its own regions.
-                    routing = region_routing_for_bundle(target, device_package, region_offload)
-                    reason = "provider region offload of admitted exact source regions"
-                elif (
-                    numeric_policy == "spec_int8"
-                    and views
-                    and not materialized_views
-                    and not (
-                        report["numeric_preparation"]["quantized_contractions"]
-                        or report["numeric_preparation"].get("native_contractions", 0)
-                    )
-                ):
-                    reason = f"view result aliases its input ({views[0]}); host metadata, not device work"
-                elif numeric_policy == "spec_int8" and not (
-                    report["numeric_preparation"]["quantized_contractions"]
-                    or report["numeric_preparation"].get("native_contractions", 0)
-                ):
-                    plan = report["numeric_preparation"]
-                    reason = "; ".join(dict.fromkeys(reason for site in plan["sites"] for reason in site["reasons"]))
-                    reason = (
-                        reason
-                        or plan.get("host_reason")
-                        or "no contraction in captured source; original host execution retained"
-                    )
-                else:
-                    routing, reason = routing_for_bundle(directory, target, device_package, provider, facts)
-                    if numeric_policy == "int8_w8a8" and report.get("numeric_preparation", {}).get(
-                        "quantized_contractions"
-                    ):
-                        from dataclasses import replace
+                    from dataclasses import replace
 
-                        from merlin.targetgen.core_aten_numeric import checked_w8a8_builder
+                    from merlin.targetgen.core_aten_numeric import checked_w8a8_builder
 
-                        if routing is None or routing.catalog_builder is None:
-                            raise ValueError("W8A8 requires source-bound provider primitive dispatch evidence")
-                        routing = replace(
-                            routing,
-                            catalog_builder=checked_w8a8_builder(
-                                routing.catalog_builder,
-                                target=target,
-                                package=device_package,
-                                directory=directory,
-                                report=report,
-                            ),
-                        )
+                    if routing is None or routing.catalog_builder is None:
+                        raise ValueError("W8A8 requires source-bound provider primitive dispatch evidence")
+                    routing = replace(
+                        routing,
+                        catalog_builder=checked_w8a8_builder(
+                            routing.catalog_builder,
+                            target=target,
+                            package=device_package,
+                            directory=directory,
+                            report=report,
+                        ),
+                    )
                 options = provider.runner_options()
             for case in bundled:
                 case["routing"] = {

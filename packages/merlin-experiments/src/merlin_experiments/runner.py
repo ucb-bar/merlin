@@ -593,9 +593,20 @@ def resolve_plan(
         if adapter.name == "capsule_bench" and command.get("module") == PHASE1_MODULE:
             # The native process inherits the caller's environment. Freeze selections
             # that otherwise could differ between preflight and launch/resume.
-            for key in ("MERLIN_TARGET_PATH", "MERLIN_TARGET_CONTRACT"):
+            for key in (
+                "MERLIN_TARGET_PATH",
+                "MERLIN_TARGET_CONTRACT",
+                "MERLIN_CAPSULE_TIER_FLOOR",
+                "MERLIN_GRADE_WORKERS",
+            ):
                 if key in os.environ:
                     command["env"][key] = os.environ[key]
+            from merlin.targetgen.tier_policy import raised_tiers
+
+            try:  # an invalid operator floor is refused here, never mid-grade
+                raised_tiers(())
+            except ValueError as error:
+                raise SpecError(str(error)) from error
             from merlin.targetgen.target_registry import effective_target_path
 
             # An unset selection is the checkout's in-repo support default. Spell it out, so a

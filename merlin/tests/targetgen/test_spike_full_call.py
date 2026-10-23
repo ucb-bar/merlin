@@ -264,3 +264,152 @@ def test_optional_fallback_requires_independent_validation(tmp_path, monkeypatch
         bundle=tmp_path, llvm_mlir="", package_dir=tmp_path, capsule={"scored": True, "lane_expectation": "any"}
     )
     assert result["execution_error"] and not builds and result["output_bytes"] is None
+
+
+@pytest.mark.parametrize("sidecar", ["catalog", "region", "none"])
+def test_either_build_sidecar_is_device_call_evidence(tmp_path, monkeypatch, source_adapter, sidecar):
+    from merlin.llvmlower import device_build, device_offload
+    from merlin.targetgen import core_aten_device
+
+    adapter, builds = source_adapter
+    monkeypatch.setattr(core_aten_device, "routing_for_bundle", lambda *a: (object(), "bound"))
+    monkeypatch.setattr(
+        device_offload, "load_sidecar", lambda p: {"routed": ["catalog"]} if sidecar == "catalog" else {}
+    )
+    monkeypatch.setattr(
+        device_build, "load_region_offload", lambda p: {"routed": ["region"]} if sidecar == "region" else {}
+    )
+    result = adapter.run_full_call(
+        bundle=tmp_path, llvm_mlir="", package_dir=tmp_path, capsule={"scored": True, "lane_expectation": "device"}
+    )
+    if sidecar == "none":
+        assert "no source-bound device calls" in result["execution_error"]
+    else:
+        assert result["execution_error"] is None and result["routing"]["routed_operations"] == [sidecar]
+
+
+def test_admitted_non_contraction_sites_take_the_provider_region_route(tmp_path, monkeypatch):
+    from merlin.targetgen import core_aten_device as D
+
+    provider = SimpleNamespace(core_aten_offload=lambda *a, **k: None)
+    report = {"cases": [{"status": "bundled", "case": {}}]}
+    plan = {"quantized_contractions": 0, "exact_dtype_sites": 1, "sites": []}
+    monkeypatch.setattr(D, "routing_for_bundle", lambda *a, **k: pytest.fail("no contraction to catalog"))
+    routing, reason = D.select_source_routing(tmp_path, "t", tmp_path, provider, {}, report, plan)
+    assert routing.region_offload is not None and "region offload" in reason
+    routing, reason = D.select_source_routing(tmp_path, "t", tmp_path, provider, {}, report, plan, compile_products=1)
+    assert routing is None and "candidate product transport" in reason
+    monkeypatch.setattr(D, "routing_for_bundle", lambda *a, **k: ("catalog", "bound"))
+    assert (
+        D.select_source_routing(tmp_path, "t", tmp_path, provider, {}, report, {**plan, "quantized_contractions": 2})[0]
+        == "catalog"
+    )
+    assert D.select_source_routing(tmp_path, "t", tmp_path, provider, {}, report, None)[0] == "catalog"
+
+
+@pytest.mark.parametrize("available", [True, False, "crashes"])
+def test_board_linked_oracle_grades_the_rtl_run_of_the_same_image(tmp_path, monkeypatch, source_adapter, available):
+    from merlin.runtime.backends import base, spike_model
+    from merlin.targetgen import core_aten_device, rtl_simulator_execution
+
+    adapter, _ = source_adapter
+    layouts, executed = [], []
+
+    def build(*a, **kwargs):
+        a[1].mkdir()  # the board image is built beside, never over, the functional tier's build
+        layouts.append({k: kwargs.get(k) for k in ("dram_base", "dram_bytes", "code_reserve", "arena_mb")})
+        return {"elf": tmp_path / "board.elf", "mem_bytes": 256 << 20, "build_hash": "bound-build"}
+
+    def run_elf(elf, simulator, timeout):
+        executed.append((elf, simulator))
+        if available == "crashes":
+            raise RuntimeError("simulator exited before a console")
+        return "rtl console"
+
+    backend = SimpleNamespace(available=lambda engine: bool(available), run_elf=run_elf)
+    monkeypatch.setattr(spike_model, "build", build)
+    monkeypatch.setattr(base, "get_backend", lambda target: backend)
+    monkeypatch.setattr(rtl_simulator_execution, "verify_selected", lambda *a: {"execution_identity": "simv"})
+    rtl_parse = {
+        "console": "rtl console",
+        "output_bytes": [b"rtl"],
+        "metrics": {"build_hash": "bound-build", "cycles": 9},
+    }
+    monkeypatch.setattr(spike_model, "parse_console", lambda console: rtl_parse)
+    monkeypatch.setattr(core_aten_device, "routing_for_bundle", lambda *a: (object(), "bound"))
+    board = dict(dram_base=0x80000000, dram_bytes=256 << 20, code_reserve=64 << 20)
+    rtl = adapter._merlin_on_board("vcs", board)
+    assert not hasattr(rtl, "qualify_full_call") and rtl._merlin_simulator_engine == "vcs"
+    result = rtl.run_full_call(
+        bundle=tmp_path, llvm_mlir="", package_dir=tmp_path, capsule={"scored": True, "lane_expectation": "device"}
+    )
+    assert layouts == [{**board, "arena_mb": 96}]
+    if available == "crashes":  # no RTL console: the tier is not run, never an RTL verdict
+        assert result["derived_from_rtl"] is False and "before a console" in result["execution_error"]
+    elif available:
+        assert executed == [(tmp_path / "board.elf", "vcs")]
+        assert result["output_bytes"] == [b"rtl"] and result["derived_from_rtl"] is True and result["cycles"] == 9
+        assert result["lane"] == "device" and result["executed_instructions"] == 7
+        assert result["provenance"]["simulator"] == {"execution_identity": "simv"}
+    else:
+        assert not executed and result["derived_from_rtl"] is False and "not available" in result["execution_error"]
+    with pytest.raises(ValueError, match="elaborated-RTL engine"):
+        adapter._merlin_on_board("spike", board)
+
+
+def test_selected_execution_provider_must_be_support_owned(tmp_path, monkeypatch):
+    from merlin.targetgen import core_aten_device, plugins
+    from merlin.targetgen.rtl import facts
+
+    support = tmp_path / "support"
+    support.mkdir()
+    (support / "provider.py").write_text("# selected\n")
+    (tmp_path / "outside.py").write_text("# foreign\n")
+    monkeypatch.setattr(plugins, "resolve_support", lambda target: SimpleNamespace(base=support))
+    monkeypatch.setattr(core_aten_device, "load_execution_provider", lambda *a: SimpleNamespace(runner_options=dict))
+    monkeypatch.setattr(facts, "ensure_facts", lambda target: tmp_path / "facts.json")
+    monkeypatch.delenv("MERLIN_CORE_ATEN_EXECUTION_PROVIDER", raising=False)
+    assert spike_full_call.selected("t") is None
+    monkeypatch.setenv("MERLIN_CORE_ATEN_EXECUTION_PROVIDER", str(tmp_path / "outside.py"))
+    with pytest.raises(ValueError, match="inside the selected support"):
+        spike_full_call.selected("t")
+    monkeypatch.setenv("MERLIN_CORE_ATEN_EXECUTION_PROVIDER", str(support / "provider.py"))
+    oracle = spike_full_call.selected("t")
+    assert oracle.compiles_source_bundle and callable(oracle.qualify_full_call)
+
+
+@pytest.mark.parametrize("rtl_config", ["SelectedConfig", None])
+def test_rtl_board_comes_from_the_descriptor_host_board(tmp_path, monkeypatch, rtl_config):
+    from merlin.runtime import boards
+    from merlin.targetgen import corpora, target_experiment
+
+    experiment = SimpleNamespace(host_board="board", selected_board_catalog=lambda: tmp_path / "catalog.yaml")
+    board = SimpleNamespace(target="t", rtl_sim_config=rtl_config, dram_base=1, dram_bytes=2, code_reserve=None)
+    monkeypatch.setattr(corpora, "descriptor_path", lambda target: tmp_path / "descriptor.yaml")
+    monkeypatch.setattr(target_experiment, "load_target_experiment", lambda path: experiment)
+    monkeypatch.setattr(boards, "load_boards", lambda catalog: {"board": board})
+    calls = []
+    adapter = SimpleNamespace(_merlin_on_board=lambda engine, layout: calls.append((engine, layout)) or "rtl")
+    selected = spike_full_call.on_rtl_board(adapter, "vcs", "t")
+    if rtl_config:
+        assert selected == "rtl" and calls == [("vcs", dict(dram_base=1, dram_bytes=2, code_reserve=None))]
+    else:
+        assert selected is None and not calls
+    assert spike_full_call.on_rtl_board(SimpleNamespace(), "vcs", "t") is None
+
+
+def test_source_product_scope_covers_the_floor_tier(monkeypatch):
+    def oracle(*args):
+        pass
+
+    oracle._merlin_candidate_transport = object()
+    package = SimpleNamespace(manifest={})
+    capsule = {"required_oracle_tiers": ["L2"], "scored": True}
+    from merlin.targetgen import candidate_scope
+
+    monkeypatch.setattr(candidate_scope, "is_full_call", lambda capsule: True)
+    monkeypatch.delenv("MERLIN_CAPSULE_TIER_FLOOR", raising=False)
+    candidate_scope.require_candidate_product_scope(package, {"L2": oracle, "L3": object()}, capsule=capsule)
+    monkeypatch.setenv("MERLIN_CAPSULE_TIER_FLOOR", "L3")
+    with pytest.raises(capsule_runner.CertFailure, match="every required full-call tier"):
+        candidate_scope.require_candidate_product_scope(package, {"L2": oracle, "L3": object()}, capsule=capsule)

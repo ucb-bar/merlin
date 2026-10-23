@@ -612,8 +612,9 @@ def run_capsule(capsule, package_dir, paths, config, adapters, pkg, contract, ti
         full_call_execution_identity,
         unqualified_spec_device,
     )
-    from merlin.targetgen.tier_policy import tier_depth_order
+    from merlin.targetgen.tier_policy import required_tiers, tier_depth_order
 
+    ladder = tier_depth_order(required_tiers(capsule))  # an invalid operator floor is not a capsule verdict
     paths.run_path.mkdir(parents=True, exist_ok=True)
     result = {
         "capsule": capsule["name"],
@@ -661,8 +662,16 @@ def run_capsule(capsule, package_dir, paths, config, adapters, pkg, contract, ti
         bundle = paths.run_path / ".private_full_call_runtime"
         bundle.mkdir(mode=0o700, exist_ok=True)
         runtime_bundle(capsule, bundle)
-        for tier in tier_depth_order(capsule["required_oracle_tiers"]):
+        for tier in ladder:
             adapter = (adapters or {}).get(tier)
+            if getattr(adapter, "_merlin_deferred", False) and not no_oracle:
+                result["tiers"][tier] = {
+                    "status": "skipped",
+                    "mandatory": True,
+                    "not_run_is_not_pass": True,
+                    "reason": "deferred: this feedback grade leaves the tier to the certification grades",
+                }
+                continue
             execute = getattr(adapter, "run_full_call", None)
             if no_oracle or execute is None:
                 result["tiers"][tier] = {
@@ -735,6 +744,7 @@ def run_capsule(capsule, package_dir, paths, config, adapters, pkg, contract, ti
                 "not_run_is_not_pass": False,
                 "derived_from_rtl": bool(run.get("derived_from_rtl")),
                 "engine": run.get("engine"),
+                **({"cycles": run["cycles"]} if run.get("cycles") is not None else {}),
                 "semantic_scope": row.get("semantic_scope"),
                 "provenance": run["provenance"],
                 "spec_qualified_device": qualification,

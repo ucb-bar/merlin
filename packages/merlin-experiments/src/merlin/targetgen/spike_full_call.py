@@ -359,19 +359,27 @@ def _translate_candidate(llvm_mlir: str):
 def full_call_adapter(
     target: str,
     *,
-    isa: str,
+    isa: str | None,
     backend: str = "scalar",
     runner_options: Mapping[str, Any] | None = None,
     engine: str = "spike",
     execution_provider: Path | None = None,
     rtl_facts: Path | None = None,
     candidate_transport=None,
+    board: Mapping[str, int] | None = None,
 ):
     """Build an oracle callable exposing ``run_full_call`` for one plain Spike target.
 
-    ``isa`` is the Spike ISA string (derived from the target contract by the caller).
+    ``isa`` is the Spike ISA string (derived from the target contract by the caller), or None to read
+    it from each linked image (:func:`spike_model.declared_isa`).
     ``runner_options`` may select ``spike_binary``, ``extension``, ``extlib`` and ``path_prepend``.
+
+    With ``board`` (``dram_base``/``dram_bytes``/``code_reserve`` of an elaborated-RTL board), ``engine``
+    names that board's RTL simulator: the image is linked inside the board's DRAM, Spike traces it for
+    device evidence, and the SAME bytes then run on the RTL, whose console is what is graded.
     """
+    if board is not None and engine == "spike":
+        raise ValueError("a board-linked full-call oracle needs an elaborated-RTL engine")
     options = dict(runner_options or {})
     if candidate_transport is not None:
         from merlin_experiments.phase1.candidate_products import CandidateProductTransport
@@ -395,6 +403,12 @@ def full_call_adapter(
 
         bundle = Path(bundle)
         result: dict[str, Any] = {"engine": engine, "derived_from_rtl": False}
+        build_dir = bundle / ("spike-build" if board is None else f"{engine}-build")
+        trace_name = "spike-trace.log" if board is None else f"{engine}-spike-trace.log"
+        layout = {key: int(value) for key, value in (board or {}).items() if value is not None}
+        # On a board the arena must share the DRAM with the image: half of what the code reserve leaves.
+        free_mb = (layout.get("dram_bytes", 0) - layout.get("code_reserve", 64 << 20)) >> 21
+        arena_mb = DEFAULT_ARENA_MB if board is None else max(1, min(DEFAULT_ARENA_MB, free_mb))
         routing = None
         result.update(lane="host", executed_instructions=0)
         try:
@@ -403,7 +417,7 @@ def full_call_adapter(
             if execution_provider is not None:
                 from merlin.targetgen.core_aten_device import (
                     load_execution_provider,
-                    routing_for_bundle,
+                    select_source_routing,
                     selected_facts,
                 )
 
@@ -456,9 +470,23 @@ def full_call_adapter(
                     if (capsule or {}).get("scored", True) or lane == "any":
                         if package_dir is None:
                             raise ValueError("source-bound execution requires the submitted package")
-                        routing_options = {} if compile_products is None else {"compile_products": compile_products}
-                        routing, reason = routing_for_bundle(
-                            bundle, target, Path(package_dir), provider, facts, **routing_options
+                        from merlin.targetgen.core_aten_capsules import load_private
+
+                        # The Phase 0 lane's own route: admitted exact non-contraction sites go to the
+                        # provider's region offload, contractions to its catalog.
+                        report = load_private(capsule)["batch_map"]
+                        plan = (
+                            report.get("numeric_preparation") if report.get("numeric_policy") == "spec_int8" else None
+                        )
+                        routing, reason = select_source_routing(
+                            bundle,
+                            target,
+                            Path(package_dir),
+                            provider,
+                            facts,
+                            report,
+                            plan,
+                            compile_products=compile_products,
                         )
                         # Only an ordinary structural/provider decline may fall
                         # back. Exceptions from source/catalog/binding checks
@@ -469,31 +497,39 @@ def full_call_adapter(
                             result["routing"] = {"lane": "host", "routed": False, "reason": reason}
             build = spike_model.build(
                 bundle,
-                bundle / "spike-build",
+                build_dir,
                 inputs_npz=bundle / "inputs.npz",
-                arena_mb=DEFAULT_ARENA_MB,
+                arena_mb=arena_mb,
                 dump_all_outputs=True,
                 backend=backend,
                 device=routing,
                 host_llvm_transform=_translate_candidate(llvm_mlir) if execution_provider is None else None,
+                **layout,
             )
-            trace = bundle / "spike-trace.log" if routing is not None else None
+            spike_isa = isa or spike_model.declared_isa(build["elf"])
+            if not spike_isa:
+                raise ValueError("linked image declares no ISA for the functional simulator")
+            trace = bundle / trace_name if routing is not None else None
             run = spike_model.run(
                 build["elf"],
                 mem_bytes=build["mem_bytes"],
                 timeout=timeout,
                 vlen=build.get("vlen"),
-                isa=isa,
+                isa=spike_isa,
                 trace_path=trace,
                 **options,
             )
             if build.get("build_hash") is not None and run.get("metrics", {}).get("build_hash") != build["build_hash"]:
                 raise RuntimeError("console build hash does not match the linked executable")
             if routing is not None:
+                from merlin.llvmlower.device_build import load_region_offload
                 from merlin.llvmlower.device_offload import load_sidecar
                 from merlin.targetgen.core_aten_device import executed_device_instructions, selected_facts
 
-                if not load_sidecar(bundle / "spike-build").get("routed"):
+                # A provider routes through a contraction catalog or a region offload; each build
+                # records its bindings in its own sidecar.
+                routed = (load_region_offload(build_dir) or load_sidecar(build_dir)).get("routed")
+                if not routed:
                     raise ValueError("submitted backend emitted no source-bound device calls")
                 with selected_facts(target, rtl_facts):
                     evidence = executed_device_instructions(trace, Path(build["elf"]), target)
@@ -508,12 +544,17 @@ def full_call_adapter(
                     lane="device",
                     routed=True,
                     target=target,
-                    routed_operations=load_sidecar(bundle / "spike-build")["routed"],
+                    routed_operations=routed,
                     execution_evidence=evidence,
                 )
                 if evidence["executed_instructions"] < 1:
                     raise ValueError("no target instruction executed for submitted device calls")
-            (bundle / "spike-console.txt").write_text(run["console"])
+            (bundle / "spike-console.txt" if board is None else build_dir / "spike-console.txt").write_text(
+                run["console"]
+            )
+            if board is not None:
+                run = _run_on_rtl(target, engine, build, timeout, result)
+                (bundle / f"{engine}-console.txt").write_text(run["console"])
             result.update(
                 output_bytes=run["output_bytes"],
                 output_shapes=run.get("output_shapes") or None,
@@ -534,8 +575,12 @@ def full_call_adapter(
             runner_options=options,
             rtl_facts=rtl_facts,
         )
-        provenance["isa"] = isa
+        provenance["isa"] = isa or "declared_by_linked_image"
         provenance["target"] = target
+        if board is not None:
+            provenance["rtl_engine"] = engine
+            provenance["board_layout"] = layout
+            provenance["simulator"] = result.pop("simulator", None)
         if execution_provider is None:
             provenance["candidate_llvm_sha256"] = hashlib.sha256(llvm_mlir.encode()).hexdigest()
         else:
@@ -564,22 +609,51 @@ def full_call_adapter(
             timeout=timeout,
         )
 
-    run.qualify_full_call = qualify_full_call
+    def rebound(**changes):
+        selected = dict(isa=isa, backend=backend, runner_options=options, engine=engine, rtl_facts=rtl_facts)
+        selected.update(execution_provider=execution_provider, candidate_transport=candidate_transport, board=board)
+        return full_call_adapter(target, **{**selected, **changes})
+
+    if board is None:  # qualification binds the functional tier's own image and trace
+        run.qualify_full_call = qualify_full_call
     run.compiles_source_bundle = execution_provider is not None
     if candidate_transport is not None:
         run._merlin_candidate_transport = candidate_transport
     if execution_provider is not None:
-        run._merlin_with_candidate_transport = lambda transport: full_call_adapter(
-            target,
-            isa=isa,
-            backend=backend,
-            runner_options=options,
-            engine=engine,
-            execution_provider=execution_provider,
-            rtl_facts=rtl_facts,
-            candidate_transport=transport,
-        )
+        run._merlin_with_candidate_transport = lambda transport: rebound(candidate_transport=transport)
+    run._merlin_on_board = lambda engine, board: rebound(engine=engine, board=board)
     run._merlin_simulator_engine = engine
+    return run
+
+
+def _run_on_rtl(target: str, engine: str, build: Mapping, timeout, result: dict) -> dict:
+    """Execute a board-linked image on the selected elaborated-RTL engine; parse its console.
+
+    The engine's identity is re-verified around the run (``run_verified``) and recorded in
+    ``result["simulator"]``; the console must name the same build as the linked image.
+    """
+    from merlin.runtime.backends import base as backends
+    from merlin.runtime.backends import spike_model
+    from merlin.targetgen.capsule_runner import OracleUnavailable
+    from merlin.targetgen.rtl_simulator_execution import SimulatorExecution, run_verified
+
+    backend = backends.get_backend(target)
+    if not backend.available(engine):
+        raise OracleUnavailable(f"{engine} not available")
+    observed = run_verified(
+        SimulatorExecution(backend, engine, target, timeout, unavailable=OracleUnavailable),
+        lambda remaining: {
+            "console": backend.run_elf(build["elf"], simulator=engine, timeout=int(remaining)),
+            "oracle": {},
+        },
+    )
+    # Only a console the RTL actually produced makes this an RTL verdict; anything earlier is not run.
+    result["derived_from_rtl"] = True
+    run = spike_model.parse_console(observed["console"])
+    if build.get("build_hash") is not None and run.get("metrics", {}).get("build_hash") != build["build_hash"]:
+        raise RuntimeError(f"{engine} console build hash does not match the linked executable")
+    result["simulator"] = observed["oracle"].get("provenance")
+    result["cycles"] = run.get("metrics", {}).get("cycles")
     return run
 
 
@@ -700,6 +774,58 @@ def declared(target: str):
     if source_identities() != identities:
         raise ValueError("full-call provider source changed during factory construction")
     return adapter
+
+
+def selected(target: str):
+    """The operator-selected Core ATen execution provider as the full-call oracle, when no support
+    contract declares one.
+
+    ``MERLIN_CORE_ATEN_EXECUTION_PROVIDER`` already selects the provider that routes submitted device
+    catalogs; it must be an ordinary file inside the selected support root. Its ``runner_options``
+    selects the Spike extension; the Spike ISA is read from each linked image.
+    """
+    import os
+
+    from merlin.targetgen.core_aten_device import load_execution_provider
+    from merlin.targetgen.plugins import resolve_support
+    from merlin.targetgen.rtl.facts import ensure_facts
+
+    explicit = os.environ.get("MERLIN_CORE_ATEN_EXECUTION_PROVIDER")
+    if not explicit:
+        return None
+    path = Path(explicit)
+    root = resolve_support(target).base.resolve()
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+        raise ValueError("selected execution provider must be an ordinary file inside the selected support")
+    options = getattr(load_execution_provider(target, path.resolve()), "runner_options", None)
+    return full_call_adapter(
+        target,
+        isa=None,
+        runner_options=options() if callable(options) else None,
+        execution_provider=path.resolve(),
+        rtl_facts=ensure_facts(target),
+    )
+
+
+def on_rtl_board(adapter, engine: str, target: str):
+    """The full-call oracle ``adapter`` relinked for the descriptor's elaborated-RTL host board, or None.
+
+    The board (``host: {board, catalog}``) supplies the DRAM the image must fit; a board that names no
+    RTL simulator config, or a non-full-call adapter, yields None and the tier stays not-run.
+    """
+    rebind = getattr(adapter, "_merlin_on_board", None)
+    if rebind is None:
+        return None
+    from merlin.runtime.boards import load_boards
+    from merlin.targetgen.corpora import descriptor_path
+    from merlin.targetgen.target_experiment import load_target_experiment
+
+    experiment = load_target_experiment(descriptor_path(target))
+    catalog = experiment.selected_board_catalog()
+    board = load_boards(catalog).get(experiment.host_board) if catalog and experiment.host_board else None
+    if board is None or board.target != target or not board.rtl_sim_config:
+        return None
+    return rebind(engine, dict(dram_base=board.dram_base, dram_bytes=board.dram_bytes, code_reserve=board.code_reserve))
 
 
 def sim_available(target: str) -> tuple[bool, str]:

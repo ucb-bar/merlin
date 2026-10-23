@@ -1102,7 +1102,8 @@ def _sim_engine_adapters(sim_via: str, target: str) -> dict[str, Callable]:
     tier still carries the grade). A new bespoke sim registers one branch here — the engine name is
     DERIVED from the target's contract, never assumed."""
     if sim_via == "chipyard":
-        adapters: dict[str, Callable] = {"L2": _spike_oracles.declared(target) or simulator_adapter("spike", target)}
+        functional = _spike_oracles.declared(target) or _spike_oracles.selected(target)
+        adapters: dict[str, Callable] = {"L2": functional or simulator_adapter("spike", target)}
         plan = _oracle_policy.chipyard_tier_plan(target)
         if plan.selection is None:
             # Reported, not substituted. A tier that cannot run must come back absent; resolving it to
@@ -1116,7 +1117,9 @@ def _sim_engine_adapters(sim_via: str, target: str) -> dict[str, Callable]:
         from . import rtl_engine_policy as _pol
 
         print(f"[oracle] {target} L3 engine: {_pol.describe(sel)}", flush=True)
-        adapters["L3"] = simulator_adapter(sel["engine"], target, selection=sel)
+        # A full-call oracle certifies the same boundary on the RTL with its image linked for the board.
+        rtl = functional and _spike_oracles.on_rtl_board(functional, sel["engine"], target)
+        adapters["L3"] = rtl or simulator_adapter(sel["engine"], target, selection=sel)
         return adapters
     return {}
 
@@ -1362,6 +1365,19 @@ def _resolve_oracle_adapters(target: str) -> dict[str, Callable]:
     else arc), never a fixed target or experiment policy. (Named to dodge the ``run_capsule``
     parameter that shadows ``oracle_adapters`` in that function's local scope.)"""
     return oracle_adapters(target)
+
+
+def _deferred_tier(cb, llvm_text, workdir, timeout):
+    raise OracleUnavailable("tier deferred to certification; this feedback grade does not run it")
+
+
+_deferred_tier._merlin_deferred = True
+
+
+def defer_tiers(adapters: dict[str, Callable], tiers) -> dict[str, Callable]:
+    """``adapters`` with ``tiers`` deferred: a FEEDBACK grade records them as not run (``skipped``),
+    leaving them to the certification grades (checkpoint barrier, fix rounds, formal) that hold them."""
+    return {**adapters, **dict.fromkeys(tiers, _deferred_tier)}
 
 
 def qa_loop_adapters(
@@ -4914,7 +4930,7 @@ def run_capsule(
     require_candidate_product_scope(pkg, adapters, capsule=capsule, package_dir=package_dir, contract=contract)
     if set(adapter_managed_tiers) - set(adapters or {}):
         raise ValueError("adapter-managed tiers require supplied oracle adapters")
-    required = set(capsule.get("required_oracle_tiers", []))
+    required = set(_tier_policy.required_tiers(capsule) or [])
 
     paths = make_run_paths(runs_root, run_id, suite=cfg.suite, target=cfg.target, dtype=cfg.dtype, benchmark=name)
 
