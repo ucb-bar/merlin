@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 capsule_runner = pytest.importorskip("merlin.targetgen.capsule_runner")
 spike_full_call = pytest.importorskip("merlin.targetgen.spike_full_call")
+_REAL_SPIKE_RUN = pytest.importorskip("merlin.runtime.backends.spike_model").run  # before fixtures patch it
 
 
 def test_isa_is_derived_not_defaulted(monkeypatch):
@@ -79,6 +81,23 @@ def test_build_refusal_returns_durable_execution_error(tmp_path, monkeypatch):
     assert result["lane"] == "host" and result["executed_instructions"] == 0
 
 
+def test_guest_console_never_reaches_the_execution_error(tmp_path, monkeypatch, source_adapter):
+    from merlin.runtime.backends import spike_model
+    from merlin.targetgen import core_aten_device
+
+    adapter, _ = source_adapter
+    guest = tmp_path / "guest-sim"
+    guest.write_text("#!/bin/sh\necho 'SECRET-GOLDEN-BYTES /scratch/private/answers'\nexit 3\n")
+    guest.chmod(0o755)
+    monkeypatch.setattr(spike_model, "run", lambda *a, **k: _REAL_SPIKE_RUN(*a, **{**k, "spike_binary": guest}))
+    monkeypatch.setattr(core_aten_device, "routing_for_bundle", lambda *a: (None, "host"))
+    result = adapter.run_full_call(
+        bundle=tmp_path, llvm_mlir="", package_dir=tmp_path, capsule={"scored": True, "lane_expectation": "any"}
+    )
+    assert result["execution_error"].startswith("SpikeModelError: spike exited 3")
+    assert "SECRET" not in result["execution_error"] and "/" not in result["execution_error"]
+
+
 @pytest.fixture
 def source_adapter(tmp_path, monkeypatch):
     from merlin.llvmlower import device_offload
@@ -106,7 +125,41 @@ def source_adapter(tmp_path, monkeypatch):
     monkeypatch.setattr(device_offload, "load_sidecar", lambda p: {"routed": ["source-bound-call"]})
     monkeypatch.setattr(core_aten_device, "executed_device_instructions", lambda *a: {"executed_instructions": 7})
     monkeypatch.setattr(core_aten_capsules, "load_private", lambda c: {"batch_map": {"cases": [{"case_id": "source"}]}})
+    monkeypatch.setattr("merlin.targetgen.rtl.facts.ensure_facts", lambda target, explicit=None: tmp_path / "facts")
+    monkeypatch.setattr("merlin.targetgen.full_call_build.build_in_sandbox", child_in_process)
+    # Simulator jails are exercised for real in test_full_call_build; here the simulators are fakes.
+    monkeypatch.setattr("merlin.targetgen.full_call_build.oracle_jail", lambda elf, work, **_: ([], Path(elf)))
+
+    def unjailed(target, engine, elf, work, *, private, timeout):
+        from merlin.runtime.backends import base
+
+        return base.get_backend(target).run_elf(elf, simulator=engine, timeout=timeout)
+
+    monkeypatch.setattr("merlin.targetgen.full_call_build.run_elf_jailed", unjailed)
     return spike_full_call.full_call_adapter("t", isa="declared-isa", execution_provider=provider_path), builds
+
+
+def child_in_process(request, *, bundle, work, package, provider, facts, denied, timeout):
+    """The sandboxed child's own code, run in-process so routing semantics stay unit-testable."""
+    import json
+
+    from merlin.targetgen import full_call_build
+
+    import shutil
+
+    shutil.rmtree(work, ignore_errors=True)  # a fresh work directory per build, as the sandbox runner makes
+    produced = work / "out" / "build"
+    produced.parent.mkdir(parents=True)
+    request = {**request, "bundle": str(bundle), "build": str(produced), "package": str(package)}
+    request |= {"provider": str(provider), "facts": str(facts), "result": str(work / "out" / "result.json")}
+    (work / "request.json").write_text(json.dumps(request))
+    full_call_build.main([str(work / "request.json")])
+    report = json.loads((work / "out" / "result.json").read_text())
+    if report.get("build"):
+        produced.mkdir(exist_ok=True)
+        (produced / "model.elf").write_bytes(b"image")
+        report["build"]["elf"] = str(produced / "model.elf")
+    return report
 
 
 def test_selected_transport_validates_inventory_before_host_fallback(tmp_path, monkeypatch, source_adapter):
@@ -347,7 +400,7 @@ def test_board_linked_oracle_grades_the_rtl_run_of_the_same_image(tmp_path, monk
     if available == "crashes":  # no RTL console: the tier is not run, never an RTL verdict
         assert result["derived_from_rtl"] is False and "before a console" in result["execution_error"]
     elif available:
-        assert executed == [(tmp_path / "board.elf", "vcs")]
+        assert executed == [(tmp_path / "vcs-build" / "model.elf", "vcs")]  # the private copy is run
         assert result["output_bytes"] == [b"rtl"] and result["derived_from_rtl"] is True and result["cycles"] == 9
         assert result["lane"] == "device" and result["executed_instructions"] == 7
         assert result["provenance"]["simulator"] == {"execution_identity": "simv"}
