@@ -67,9 +67,7 @@ def evaluate(cap):
             if "coefficient" in case:
                 value += np.rint(env["Residual"] * case["coefficient"]).astype(np.int64)
             if "preload" in case["accumulator_stages"]:
-                value += np.array(
-                    [[case["bias_values"][row % len(case["bias_values"])]] * n for row in range(m)], dtype=np.int64
-                )
+                value += env["Bias"]
             if case.get("siblings"):
                 outputs.append(readout(value) if sibling["exit"] == "requant" else value)
         if outputs:
@@ -81,6 +79,10 @@ def evaluate(cap):
         wh, ww = case["pool_window"]
         sh, sw = case["pool_stride"]
         image = value.reshape(h, w, n)
+        ph, pw = case["padding"]
+        if ph or pw:
+            image = np.pad(image, ((ph, ph), (pw, pw), (0, 0)), constant_values=0)
+            h, w = h + 2 * ph, w + 2 * pw
         value = np.array(
             [
                 image[y : y + wh, x : x + ww].max(axis=(0, 1))

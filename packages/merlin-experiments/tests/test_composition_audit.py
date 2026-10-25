@@ -3,9 +3,12 @@
 import copy
 import hashlib
 import json
+import os
 import shutil
 import struct
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +28,14 @@ def _bits(value):
 
 
 def _row(kind, **decoded):
+    if kind == "FENCE":
+        decoded = {"pred": 15, "succ": 15, "fm": 0, **decoded}
+    elif kind == "MVOUT":
+        decoded = {"acc_addr": 32, "rows": 3, "cols": 3, "readout": "i8", "is_acc_addr": True, **decoded}
+    elif kind == "PRELOAD":
+        decoded = {"is_acc_addr": True, **decoded}
+    elif kind in {"MVIN", "MVIN2", "MVIN3"}:
+        decoded = {"spad_addr": 32, "rows": 3, "cols": 3, **decoded}
     return {"class": kind, "decoded": decoded, "kernel": "fused", "region_id": "chain"}
 
 
@@ -33,7 +44,7 @@ def _compute(count=1, **decoded):
         row
         for _ in range(count)
         for row in (
-            _row("PRELOAD", c_addr=32),
+            _row("PRELOAD", c_addr=32, c_rows=3, c_cols=3),
             _row("COMPUTE_PRELOADED", a_spad=8, **decoded),
         )
     ]
@@ -124,6 +135,64 @@ def test_fused_scaled_relu_and_exact_multiplier_bits():
     assert _check(case)["status"] == "pass"
     case[1]["mode_parameters"]["readout_multipliers"]["acc_scale_bits"] = [_bits(0.5)]
     assert _check(case)["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"acc_addr": 48},
+        {"acc_addr": 34, "rows": 2},
+        {"cols": 4},
+        {"readout": "i32"},
+    ],
+)
+def test_readout_must_consume_contraction_rows_in_narrow_mode(changes):
+    trace, expected = _readout_case()
+    trace["instructions"][-2]["decoded"].update(changes)
+    assert _check((trace, expected))["status"] == "fail"
+
+
+def test_missing_readout_lineage_is_unknown():
+    trace, expected = _readout_case()
+    del trace["instructions"][-2]["decoded"]["acc_addr"]
+    result = _check((trace, expected))
+    assert result["status"] == "fail"
+    assert result["composition_audit"]["evidence_status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("kind", ["PRELOAD", "MVOUT"])
+def test_scratchpad_address_cannot_supply_accumulator_lineage(kind):
+    trace, expected = _readout_case()
+    next(row for row in trace["instructions"] if row["class"] == kind)["decoded"]["is_acc_addr"] = False
+    assert _check((trace, expected))["status"] == "fail"
+
+
+def test_readout_lineage_also_applies_to_standalone_trace_modes():
+    trace, expected = _readout_case()
+    expected.pop("composition")
+    expected["modes"] = expected.pop("stage_scoped_modes")["readout"]
+    trace["instructions"][-2]["decoded"]["acc_addr"] = 48
+    assert _check((trace, expected))["status"] == "fail"
+
+
+@pytest.mark.parametrize("privilege", [0, 1, 3])
+def test_retirement_parser_requires_privilege_and_excludes_disassembly(privilege):
+    assert NA._trace_word(f"core 0: {privilege} 0x8000 (0x0a00002b)".encode()) == (0x8000, 0x0A00002B)
+    assert NA._trace_word(b"core 0: 0x8000 (0x0a00002b) custom") is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"core 0: 3 bad-pc (0x0a00002b)",
+        b"core 0: 3 0x8000 bad-word",
+        b"core bad: 3 0x8000 (0x0a00002b)",
+        b"core 0: 3 0x8000",
+    ],
+)
+def test_malformed_committed_records_fail_closed(line):
+    with pytest.raises(ValueError, match="UNKNOWN"):
+        NA._trace_word(line)
 
 
 @pytest.mark.parametrize(
@@ -379,12 +448,12 @@ def test_in_repo_counter_derives_opcode_and_counts_outside_instructions(native_f
         "facts": {"interfaces": [{"name": "funct_decode_table", "custom_opcode": opcode, "names": {"5": "WORK"}}]}
     }
     word = (5 << 25) | opcode
-    trace.write_text(f"core 0: 0x0 (0x{word:08x})\n")
+    trace.write_text(f"core 0: 3 0x0 (0x{word:08x})\n")
     arguments = dict(elf=elf, trace=trace, routed=[{"symbol": "fused"}], facts=document)
     result = NA.audit_case_instructions(**arguments)
     assert result["status"] == "pass" and result["outside_kernel_instructions"] == 0
     assert result["kernels"][0]["functs"] == {"5": 1}
-    trace.write_text(trace.read_text() + f"core 0: 0x100 (0x{word:08x})\n")
+    trace.write_text(trace.read_text() + f"core 0: 3 0x100 (0x{word:08x})\n")
     result = NA.audit_case_instructions(**arguments)
     assert result["status"] == "fail" and result["outside_kernel_instructions"] == 1
     del document["facts"]["interfaces"][0]["custom_opcode"]
@@ -401,11 +470,11 @@ def test_counter_refuses_unknown_commands_absent_entries_and_malformed_traces(na
             "interfaces": [{"name": "funct_decode_table", "custom_opcode": 43, "names": {"5": "WORK"}}],
         },
     )
-    trace.write_text("core 0: 0x0 (0x0000002b)\n")
+    trace.write_text("core 0: 3 0x0 (0x0000002b)\n")
     assert NA.audit_case_instructions(**arguments)["status"] == "fail"
     trace.write_text("")
     assert NA.audit_case_instructions(**arguments)["status"] == "fail"
-    trace.write_text("core 0: bad-pc (0x0000002b)\n")
+    trace.write_text("core 0: 3 bad-pc (0x0000002b)\n")
     assert NA.audit_case_instructions(**arguments)["status"] == "UNKNOWN"
 
 
@@ -418,7 +487,8 @@ def test_native_composition_reopens_pins_and_never_accepts_a_cached_pass(tmp_pat
         )
 
 
-def test_native_composition_replays_pinned_source_manifest_and_executed_sequence(tmp_path, monkeypatch, native_files):
+@pytest.fixture
+def composition_execution_inputs(tmp_path, monkeypatch, native_files):
     import yaml
 
     from merlin.targetgen.native_model_execution import _digest
@@ -430,6 +500,7 @@ def test_native_composition_replays_pinned_source_manifest_and_executed_sequence
     words = []
     for row in trace["instructions"]:
         if row["class"] == "FENCE":
+            words.append(15)  # Standard RISC-V fence, not a device opcode.
             continue
         code = codes[row["class"]]
         decoded_fields[code] = (row["class"], copy.deepcopy(row["decoded"]))
@@ -438,7 +509,7 @@ def test_native_composition_replays_pinned_source_manifest_and_executed_sequence
             pc=len(words) * 4,
             word=word,
             funct=code,
-            rs1={"kind": "const", "raw": code},
+            rs1={"kind": "const", "raw": 0},
             rs2={"kind": "const", "raw": 0},
         )
         # The original decoder must ignore these volunteered field claims.
@@ -451,14 +522,19 @@ def test_native_composition_replays_pinned_source_manifest_and_executed_sequence
         + ".size fused, .-fused\n"
     )
     subprocess.run([shutil.which("cc"), "-c", str(assembly), "-o", str(elf)], check=True)
-    retired.write_text("".join(f"core 0: 0x{index * 4:x} (0x{word:08x})\n" for index, word in enumerate(words)))
+    retired.write_text("".join(f"core 0: 3 0x{index * 4:x} (0x{word:08x})\n" for index, word in enumerate(words)))
     trace["retirement_trace_sha256"] = hashlib.sha256(retired.read_bytes()).hexdigest()
     trace.pop("composition_evidence")
     monkeypatch.setattr(
         decode,
         "_semantics",
         lambda _: SimpleNamespace(
-            isa_constants=lambda _: {"CUSTOM_OPCODE": 43},
+            isa_constants=lambda _: {
+                "CUSTOM_OPCODE": 43,
+                "OPERAND_FIELDS": {
+                    "PRELOAD": {"fields": [{"as": "flag", "mask": 512}]},
+                },
+            },
             decode_instruction=lambda code, rs1, rs2, isa: decoded_fields[code],
         ),
     )
@@ -519,15 +595,151 @@ def test_native_composition_replays_pinned_source_manifest_and_executed_sequence
             }
         ]
     }
+    return native, policy, facts_document, trace
+
+
+def test_native_composition_replays_pinned_source_manifest_and_executed_sequence(
+    composition_execution_inputs, tmp_path
+):
+    from merlin.targetgen.native_model_execution import _digest
+
+    native, policy, facts_document, trace = composition_execution_inputs
     result = NA.audit_native_composition(native, policy=policy, facts=facts_document, target="synthetic")
     assert result["trace_check"]["status"] == "pass"
     # A byte-pinned but reordered decode cannot reuse an otherwise clean counter.
-    trace["instructions"][1]["pc"] = 4
+    trace["instructions"][1]["pc"] = 8
     path = tmp_path / "composition_trace.json"
     path.write_text(json.dumps(trace))
     native["composition_trace"] = _digest(path)
     with pytest.raises(ValueError, match="PC/word/kernel sequence"):
         NA.audit_native_composition(native, policy=policy, facts=facts_document, target="synthetic")
+
+
+def test_native_composition_rejects_repinned_operand_claims(composition_execution_inputs, tmp_path):
+    from merlin.targetgen.native_model_execution import _digest
+
+    native, policy, document, trace = composition_execution_inputs
+    trace["instructions"][1]["rs1"]["raw"] = 123
+    path = Path(native["composition_trace"]["path"])
+    path.write_text(json.dumps(trace))
+    native["composition_trace"] = _digest(path)
+    with pytest.raises(ValueError, match="committed register replay"):
+        NA.audit_native_composition(native, policy=policy, facts=document, target="synthetic")
+
+
+def test_executed_operands_replay_padded_register_names_and_hart_state(composition_execution_inputs, tmp_path):
+    native, _, _, _ = composition_execution_inputs
+    log = tmp_path / "registers.log"
+    word = (7 << 25) | (5 << 15) | (6 << 20) | 43
+    log.write_text(f"core 0: 3 0x1000 (0x00000013) x5 0x123 x 6 0x456\ncore 0: 3 0x4 (0x{word:08x})\n")
+    arguments = dict(
+        elf=Path(native["elf"]["path"]),
+        trace=log,
+        routed=[{"symbol": "fused", "region_id": "chain"}],
+        target="synthetic",
+    )
+    decoded = NA.decode_retirement_trace(**arguments)["instructions"][0]
+    assert decoded["rs1"]["raw"] == 0x123 and decoded["rs2"]["raw"] == 0x456
+    log.write_text(log.read_text().replace("core 0: 3 0x4", "core 1: 3 0x4"))
+    with pytest.raises(ValueError, match="unobserved integer register"):
+        NA.decode_retirement_trace(**arguments)
+
+
+def test_owned_composition_executes_then_produces_and_replays_instruments(
+    composition_execution_inputs, tmp_path, monkeypatch
+):
+    from merlin.targetgen import native_model_execution as native_model
+    from merlin.targetgen import owned_host_model_execution as owned
+    from merlin.targetgen.native_model_execution import _digest
+
+    native, policy, facts_document, _ = composition_execution_inputs
+    policy = {**policy, "required_tiers": ["L0", "L1", "L2"]}
+    fact_path = tmp_path / "facts.json"
+    fact_path.write_text(json.dumps(facts_document))
+    selected = {"path": str(fact_path)}
+    elf = native["elf"]
+    # Start from the ordinary build record, without volunteered audit instruments.
+    record = {
+        "runtime_inputs": str(tmp_path),
+        "build": {
+            "output": {
+                "elf": elf["path"],
+                "elf_sha256": elf["sha256"],
+                "device_artifacts": {"kernels": {"wrapper": {"kernel_symbol": "fused"}}},
+            }
+        },
+        "source_device_join": {
+            "assigned": [{"symbol": "wrapper", "group": 9, "source_region_id": "chain"}],
+            "joined_groups": {9: 4},
+        },
+    }
+    (tmp_path / "model.mlir").write_bytes((tmp_path / "interface.mlir").read_bytes())
+    monkeypatch.setattr(native_model, "_frozen_model_policy", lambda *a, **k: policy)
+    monkeypatch.setattr(owned, "_selected_facts", lambda *a, **k: selected)
+    monkeypatch.setattr(owned, "_dispatch_proof", lambda *a, **k: {"linked_elf": elf})
+    executed = []
+
+    def static(*args, **kwargs):
+        assert not executed
+        return {"L0": {"status": "pass"}, "L1": {"status": "pass"}}
+
+    monkeypatch.setattr(owned, "_static_tiers", static)
+    monkeypatch.setattr(
+        NA,
+        "form_exact_groups",
+        lambda module, *a: (
+            [
+                SimpleNamespace(
+                    index=4,
+                    members=list(next(op for op in module.walk() if op.name == "func.func").body.block.ops)[:-1],
+                )
+            ],
+            None,
+        ),
+    )
+    log = Path(native["retirement_trace"]["path"]).read_bytes()
+    runner = tmp_path / "functional.py"
+    runner.write_text(
+        f"import sys\nsys.stderr.buffer.write({log!r})\nsys.stdout.buffer.write(b'complete numerical output')\n"
+    )
+
+    def invocation(selected_elf):
+        executed.append(True)
+        return [sys.executable, str(runner), "-l", "--log-commits", str(selected_elf)], dict(os.environ)
+
+    backend = SimpleNamespace(functional_trace_invocation=invocation)
+    monkeypatch.setattr(owned, "_functional_engine_for_facts", lambda *a: (backend, {"digest": "engine"}, lambda: None))
+    monkeypatch.setattr(owned, "_numeric_full_output", lambda *a: ({"status": "pass"}, {}))
+    result = owned._execute_required_tiers(
+        {"__dir__": str(tmp_path)}, record, target="synthetic", facts=fact_path, timeout=10
+    )
+    assert executed == [True]
+    assert result["status"] == "verified", result
+    assert Path(result["tiers"]["L2"]["console"]["path"]).read_bytes() == b"complete numerical output"
+    for role in ("elf", "region_offload", "host_chain_audit", "composition_trace", "retirement_trace"):
+        assert native_model._pinned_native_file(result, role).is_file()
+    assert result["tiers"]["L1"]["composition_audit"]["trace_check"]["status"] == "pass"
+    # Finishing must reopen these products and the actual source/group/kernel join.
+    fresh_record = {**record, **result}
+    assert (
+        owned._audit_owned_composition(fresh_record, policy=policy, facts=facts_document, target="synthetic")[
+            "trace_check"
+        ]["status"]
+        == "pass"
+    )
+    sidecar_path = Path(result["region_offload"]["path"])
+    sidecar_bytes = sidecar_path.read_bytes()
+    sidecar = json.loads(sidecar_bytes)
+    sidecar["routed"][0]["source_op_indices"] = [0, 1]
+    sidecar_path.write_text(json.dumps(sidecar))
+    fresh_record["region_offload"] = _digest(sidecar_path)
+    with pytest.raises(ValueError, match="original source groups"):
+        owned._audit_owned_composition(fresh_record, policy=policy, facts=facts_document, target="synthetic")
+    sidecar_path.write_bytes(sidecar_bytes)
+    fresh_record["region_offload"] = result["region_offload"]
+    Path(result["retirement_trace"]["path"]).write_bytes(log + b"changed\n")
+    with pytest.raises(native_model.NativeModelExecutionError):
+        owned._audit_owned_composition(fresh_record, policy=policy, facts=facts_document, target="synthetic")
 
 
 def test_original_source_def_use_finds_host_arithmetic_even_with_matching_chain_placement():
@@ -580,3 +792,322 @@ def test_output_scoped_audit_cannot_ignore_an_absent_sibling():
     case = _readout_case()
     case[1]["mode_parameters"]["readout_multipliers"]["outputs"] = [_operand(2)]
     assert _check(case)["status"] == "fail"
+
+
+@pytest.mark.parametrize("mutation", [None, "unrelated_rows", "late_seed", "wrong_source", "overwritten", "scratchpad"])
+def test_accumulator_seed_is_source_bound_and_precedes_its_contraction(mutation):
+    seed = _row("MVIN", dram=_operand(3), is_acc_addr=True, accumulate=False)
+    rows = [seed, *_compute(), _row("MVOUT")]
+    rows[1]["decoded"]["accumulate"] = True
+    if mutation == "unrelated_rows":
+        seed["decoded"]["spad_addr"] = 64
+    elif mutation == "late_seed":
+        rows.insert(-1, rows.pop(0))
+    elif mutation == "wrong_source":
+        seed["decoded"]["dram"] = _operand(4)
+    elif mutation == "overwritten":
+        rows.insert(1, _row("MVIN", dram=_operand(4), is_acc_addr=True, accumulate=False))
+    elif mutation == "scratchpad":
+        seed["decoded"]["is_acc_addr"] = False
+    case = _case(rows, {"accumulator_preload": True}, {"accumulator_preload": {"input": _operand(3)}})
+    result = _check(case)
+    assert result["status"] == ("pass" if mutation is None else "fail"), result
+
+
+def test_accumulator_seed_without_source_binding_is_unknown():
+    case = _case([_row("MVIN", is_acc_addr=True), *_compute(), _row("MVOUT")], {"accumulator_preload": True})
+    assert _check(case)["composition_audit"]["evidence_status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize("mutation", [None, "no_fence", "fence_before_load", "wrong_window", "unrelated_rows"])
+def test_scratchpad_pooling_needs_a_fence_between_source_load_and_store(mutation):
+    fields = dict(pool_stride=2, pool_size=2, pool_out_dim=2, porows=2, pocols=2, orows=4, ocols=4, upad=0, lpad=0)
+    rows = [
+        _row("CONFIG_ST", **fields),
+        _row("MVIN", is_acc_addr=False),
+        _row("FENCE"),
+        _row("MVOUT", is_acc_addr=False),
+    ]
+    if mutation == "no_fence":
+        rows.pop(2)
+    elif mutation == "fence_before_load":
+        rows[1], rows[2] = rows[2], rows[1]
+    elif mutation == "wrong_window":
+        rows[0]["decoded"]["pool_size"] = 3
+    elif mutation == "unrelated_rows":
+        rows[1]["decoded"]["spad_addr"] = 64
+    case = _case(
+        rows, {"pooled_store": True, "scratchpad_source_pooling_fenced": True}, {"pooled_store": {"fields": fields}}
+    )
+    case[1]["composition"]["producer"] = "movement"
+    result = _check(case)
+    assert result["status"] == ("pass" if mutation is None else "fail"), result
+
+
+@pytest.mark.parametrize("mutation", [None, "missing_entry_register", "overlapping_buffers", "unbound_address"])
+def test_retired_shared_input_uses_observed_runtime_argument_bases(
+    native_files, monkeypatch, selected_hardware, mutation
+):
+    selected_hardware[0]["facts"]["datapaths"] = [dict(name="input", dtype="i8")]
+    observer = selected_hardware[1]
+    elf, log = native_files
+    rows = [
+        _row("CONFIG_LD", state_id=6, stride=3),
+        _row("CONFIG_ST", out_stride_bytes=3, pool_stride=0),
+        _row("MVIN", dram={"kind": "const", "raw": 4096}, spad_addr=8, is_acc_addr=False),
+        *_compute(),
+        _row("MVOUT", dram={"kind": "const", "raw": 8192}),
+        *_compute(),
+        _row("MVOUT", dram={"kind": "const", "raw": 12288}),
+    ]
+    codes = {index + 1: (row["class"], row["decoded"]) for index, row in enumerate(rows)}
+    monkeypatch.setattr(NA, "_function_ranges", lambda *a: [(0, 4 * len(rows), "fused")])
+    monkeypatch.setattr(
+        decode,
+        "_semantics",
+        lambda _: SimpleNamespace(
+            isa_constants=lambda _: {
+                "CUSTOM_OPCODE": 43,
+                "OPERAND_FIELDS": {"PRELOAD": {"fields": [{"as": "flag", "mask": 512}]}},
+            },
+            decode_instruction=lambda code, *a: copy.deepcopy(codes[code]),
+            load_states=observer.load_states,
+        ),
+    )
+    arguments = [dict(arg_index=i, register=10 + i, byte_extent=64) for i in range(3)]
+    writes = "x10 0x1000 x11 0x2000 x12 0x3000"
+    if mutation == "missing_entry_register":
+        writes = "x10 0x1000 x11 0x2000"
+    elif mutation == "overlapping_buffers":
+        writes = "x10 0x1000 x11 0x1020 x12 0x3000"
+    elif mutation == "unbound_address":
+        next(decoded for kind, decoded in codes.values() if kind == "MVOUT")["dram"]["raw"] = 16384
+    log.write_text(
+        f"core 0: 3 0x10000 (0x00000013) {writes}\n"
+        + "".join(f"core 0: 3 0x{index * 4:x} (0x{code << 25 | 43:08x})\n" for index, code in enumerate(codes))
+    )
+    try:
+        retired = NA.decode_retirement_trace(
+            elf=elf,
+            trace=log,
+            routed=[dict(symbol="fused", region_id="chain")],
+            target="synthetic",
+            runtime_abi={"fused": arguments},
+        )
+        case = _case(retired["instructions"], {"shared_input": True}, {"shared_input": {"input": _operand(0)}})
+        result = _check(case)
+        assert result["status"] == ("pass" if mutation is None else "fail"), result
+    except ValueError as error:
+        assert mutation is not None and "UNKNOWN" in str(error)
+
+
+def test_symbolic_runtime_binding_requires_the_runs_abi_record(composition_execution_inputs):
+    native, policy, document, _ = composition_execution_inputs
+    with pytest.raises(ValueError, match="UNKNOWN.*runtime.*ABI"):
+        NA._composition_runtime_abi(native, {"inputs": []}, [dict(symbol="fused")])
+
+
+@pytest.mark.parametrize("mutation", [None, "missing_host_abi", "scalar_argument", "wrong_shape", "changed_interface"])
+def test_runtime_abi_is_rederived_from_the_pinned_build_interface(native_files, tmp_path, mutation):
+    from merlin.common.paths import repo_root
+    from merlin.targetgen.native_model_execution import _digest
+
+    elf, _ = native_files
+    # Standard ELF e_machine identifies the host ISA independently of device facts.
+    blob = bytearray(elf.read_bytes())
+    blob[18:20] = (243).to_bytes(2, "little")
+    elf.write_bytes(blob)
+    source = tmp_path / "source.mlir"
+    source.write_text("""module {
+      func.func @forward(%a: tensor<3x3xi8>, %w: tensor<3x3xi8>) -> tensor<3x3xi32> {
+        %e = tensor.empty() : tensor<3x3xi32>
+        func.return %e : tensor<3x3xi32>
+      }
+    }""")
+    declaration = dict(
+        interface_mlir=source.name,
+        inputs=[
+            dict(name="A", role="input", shape=[3, 3], dtype="i8"),
+            dict(name="W", role="weight", shape=[3, 3], dtype="i8"),
+        ],
+    )
+    template = repo_root() / "merlin/contract/capsules/_model_layers/G_matmul_m3136k64n64_raw/capsule.interface.mlir"
+    interface = tmp_path / "interface.mlir"
+    interface.write_text(template.read_text().replace("3136", "3").replace("64", "3"))
+    llvm = tmp_path / "kernel.ll"
+    llvm.write_text("define void @entry(ptr %w, ptr %a, ptr %o) { ret void }\n")
+    if mutation == "scalar_argument":
+        llvm.write_text(llvm.read_text().replace("ptr %w", "i64 %w"))
+    compilation, rename = tmp_path / "compile.json", tmp_path / "rename.json"
+    compilation.write_text(
+        json.dumps(
+            dict(
+                status="completed",
+                returncode=0,
+                argv=[] if mutation == "missing_host_abi" else ["clang", "--target=riscv64-unknown-elf"],
+            )
+        )
+    )
+    rename.write_text(
+        json.dumps(dict(status="completed", returncode=0, argv=["objcopy", "--redefine-sym=entry=fused"]))
+    )
+    native = dict(
+        elf=_digest(elf),
+        capsule_directory=str(tmp_path),
+        build=dict(
+            output=dict(
+                device_artifacts=dict(
+                    kernels=dict(
+                        wrapper=dict(
+                            kernel_symbol="fused",
+                            artifacts=dict(logical_interface=_digest(interface), llvm_ir=_digest(llvm)),
+                            custody=dict(compilation=_digest(compilation), rename=_digest(rename)),
+                        )
+                    )
+                )
+            )
+        ),
+    )
+    if mutation == "wrong_shape":
+        declaration["inputs"][0]["shape"] = [4, 3]
+    elif mutation == "changed_interface":
+        interface.write_text(interface.read_text() + " ")
+    if mutation is None:
+        abi = NA._composition_runtime_abi(native, declaration, [dict(symbol="fused")])
+        assert abi == {
+            "fused": [
+                dict(arg_index=1, register=10, byte_extent=9),
+                dict(arg_index=0, register=11, byte_extent=9),
+                dict(arg_index=2, register=12, byte_extent=36),
+            ]
+        }
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            NA._composition_runtime_abi(native, declaration, [dict(symbol="fused")])
+
+
+def test_seed_address_flags_come_from_the_selected_operand_observer(selected_hardware, monkeypatch):
+    observer = selected_hardware[1]
+    monkeypatch.setattr(decode, "_semantics", lambda _: SimpleNamespace(operand_observer=observer))
+    rows = [
+        _row("MVIN", dram=_operand(3), is_acc_addr=True, accumulate=False),
+        _row("PRELOAD", c_addr=32, c_rows=3, c_cols=3, accumulate=True),
+        _row("COMPUTE_PRELOADED", a_spad=8),
+        _row("MVOUT"),
+    ]
+    case = _case(rows, {"accumulator_preload": True}, {"accumulator_preload": {"input": _operand(3)}})
+    assert _check(case)["status"] == "pass"
+
+
+@pytest.mark.parametrize("store_start", [32, 35])
+def test_partial_seed_overwrite_preserves_only_untouched_rows(store_start):
+    rows = [
+        _row("MVIN", dram=_operand(3), rows=6, is_acc_addr=True, accumulate=False),
+        _row("MVIN", dram=_operand(4), spad_addr=35, rows=3, is_acc_addr=True, accumulate=False),
+        _row("PRELOAD", c_addr=store_start, c_rows=3, c_cols=3, accumulate=True),
+        _row("COMPUTE_PRELOADED", a_spad=8),
+        _row("MVOUT", acc_addr=store_start),
+    ]
+    case = _case(rows, {"accumulator_preload": True}, {"accumulator_preload": {"input": _operand(3)}})
+    assert _check(case)["status"] == ("pass" if store_start == 32 else "fail")
+
+
+@pytest.mark.parametrize("word", [0x0000000F, 0x0330000F, 0x0F00000F, 0x00F0000F, 0x8FF0000F, 0x0FF0000F])
+def test_pooling_credit_requires_retired_ordering_fence(native_files, monkeypatch, word):
+    elf, log = native_files
+    rows = [_row("MVIN", is_acc_addr=False), _row("MVOUT", is_acc_addr=False)]
+    monkeypatch.setattr(NA, "_function_ranges", lambda *a: [(0, 12, "fused")])
+    monkeypatch.setattr(
+        decode,
+        "_semantics",
+        lambda _: SimpleNamespace(
+            isa_constants=lambda _: {"CUSTOM_OPCODE": 43},
+            decode_instruction=lambda code, *a: (rows[code - 1]["class"], rows[code - 1]["decoded"]),
+        ),
+    )
+    log.write_text(f"core 0: 3 0x0 (0x0200002b)\ncore 0: 3 0x4 (0x{word:08x})\ncore 0: 3 0x8 (0x0400002b)\n")
+    trace = NA.decode_retirement_trace(
+        elf=elf, trace=log, routed=[dict(symbol="fused", region_id="chain")], target="synthetic"
+    )
+    case = _case(trace["instructions"], {"scratchpad_source_pooling_fenced": True})
+    case[1]["composition"]["producer"] = "movement"
+    result = _check(case)
+    assert result["status"] == ("pass" if word == 0x0FF0000F else "fail"), result
+
+
+@pytest.mark.parametrize(
+    "offset,stride,width,passes",
+    [(63, 3, 1, False), (55, 3, 1, True), (55, 4, 1, False), (55, 0, 1, True), (50, 4, 2, True), (51, 4, 2, False)],
+)
+def test_runtime_binding_covers_complete_strided_dma(selected_hardware, offset, stride, width, passes):
+    selected_hardware[0]["facts"]["datapaths"] = [dict(name="input", dtype=f"i{width * 8}")]
+    rows = [
+        _row("CONFIG_LD", state_id=6, stride=stride),
+        _row("CONFIG_ST", out_stride_bytes=3),
+        _row("MVIN", dram=dict(kind="const", raw=4096 + offset), spad_addr=8, is_acc_addr=False),
+        *_compute(),
+        _row("MVOUT", dram=_operand(1)),
+        *_compute(),
+        _row("MVOUT", dram=_operand(2)),
+    ]
+    rows[2]["runtime_buffer_bindings"] = [dict(arg_index=0, base=4096, byte_extent=64)]
+    result = _check(_case(rows, {"shared_input": True}, {"shared_input": {"input": _operand(0)}}))
+    assert result["status"] == ("pass" if passes else "fail"), result
+
+
+@pytest.mark.parametrize("missing", ["rows", "cols", "stride", "width", "load_state"])
+def test_unresolved_runtime_dma_footprint_is_unknown(selected_hardware, missing):
+    selected_hardware[0]["facts"]["datapaths"] = [dict(name="input", dtype="i8")]
+    rows = [
+        _row("CONFIG_LD", state_id=6, stride=3),
+        _row("MVIN", dram=dict(kind="const", raw=4096), is_acc_addr=False),
+        *_compute(),
+        _row("MVOUT"),
+    ]
+    rows[1]["runtime_buffer_bindings"] = [dict(arg_index=0, base=4096, byte_extent=64)]
+    if missing in {"rows", "cols"}:
+        del rows[1]["decoded"][missing]
+    elif missing == "stride":
+        del rows[0]["decoded"]["stride"]
+    elif missing == "width":
+        selected_hardware[0]["facts"]["datapaths"] = []
+    else:
+        rows[0]["decoded"]["state_id"] = 3
+    result = _check(_case(rows, {"i32_exit": True}))
+    assert result["status"] == "fail"
+    assert result["composition_audit"]["evidence_status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize(
+    "readout,offset,passes", [("i8", 55, True), ("i8", 56, False), ("i32", 28, True), ("i32", 29, False)]
+)
+def test_runtime_store_footprint_uses_decoded_readout_width(selected_hardware, readout, offset, passes):
+    selected_hardware[0]["facts"]["datapaths"] = [dict(name="input", dtype="i8")]
+    rows = [
+        _row("CONFIG_ST", out_stride_bytes=12 if readout == "i32" else 3, pool_stride=0),
+        *_compute(),
+        _row("MVOUT", dram=dict(kind="const", raw=8192 + offset), readout=readout),
+    ]
+    rows[-1]["runtime_buffer_bindings"] = [dict(arg_index=1, base=8192, byte_extent=64)]
+    case = _case(
+        rows,
+        {"i32_exit": True} if readout == "i32" else {"readout_multipliers": True},
+        {"readout_multipliers": {"acc_scale_bits": [0]}},
+    )
+    rows[0]["decoded"].update(acc_scale_bits=0)
+    # _case keeps the row objects, so the active store configuration is updated too.
+    result = _check(case)
+    assert result["status"] == ("pass" if passes else "fail"), result
+
+
+def test_pooling_completion_with_missing_fence_semantics_is_unknown():
+    fence = _row("FENCE")
+    del fence["decoded"]["pred"]
+    case = _case(
+        [_row("MVIN", is_acc_addr=False), fence, _row("MVOUT", is_acc_addr=False)],
+        {"scratchpad_source_pooling_fenced": True},
+    )
+    case[1]["composition"]["producer"] = "movement"
+    result = _check(case)
+    assert result["status"] == "fail"
+    assert result["composition_audit"]["evidence_status"] == "UNKNOWN"

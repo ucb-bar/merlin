@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
+import math
+from collections import Counter
 from pathlib import Path
 
 import yaml
@@ -12,68 +12,155 @@ from ..phase0.claim_boundary import assert_no_claim_capsules, held_out_models
 from ..spec import SpecError
 
 
-def shape_signature(document) -> str | None:
-    """Digest of the operation and operand shapes a capsule exposes, independent of name, dtype and numerics.
+def _contraction_kind(op):
+    """Use the original capture census's ATen-to-semantic vocabulary."""
+    from merlin.capture.contraction_formats import _CONTRACTIONS
 
-    Operand names are replaced by their position so renaming a tensor cannot change the digest; the
-    capsule name, labels, prose provenance, dtypes and numeric policy are excluded, so a
-    held-out shape cannot be republished under a different quantization scheme. ``None`` means the capsule declares no
-    operation or operands, so its identity cannot be established.
+    aliases = {name.split(".")[1]: kind for name, kind in _CONTRACTIONS.items()}
+    aliases.update(_CONTRACTIONS)
+    aliases.update({kind: kind for kind in _CONTRACTIONS.values()})
+    return aliases.get(op)
+
+
+def _pointwise_conv_operands(operands, attributes):
+    """The capsule NHWC, flattened-KN convolution contract at a 1x1 window."""
+    if (
+        attributes.get("layout") != "nhwc"
+        or attributes.get("kh") != 1
+        or attributes.get("kw") != 1
+        or attributes.get("stride") != [1, 1]
+        or attributes.get("padding") != [0, 0, 0, 0]
+        or attributes.get("dilation") != [1, 1]
+        or attributes.get("groups", 1) != 1
+    ):
+        return None
+    inputs = [shape for role, shape in operands if role == "input"]
+    weights = [shape for role, shape in operands if role == "weight"]
+    if len(inputs) != 1 or len(weights) != 1 or len(inputs[0]) != 4 or len(weights[0]) != 2:
+        return None
+    lhs, rhs = inputs[0], weights[0]
+    if lhs[-1] != rhs[0] or attributes.get("ci") != lhs[-1]:
+        return None
+    return [(role, [math.prod(shape[:-1]), shape[-1]] if role == "input" else shape) for role, shape in operands]
+
+
+def _canonical_operands(operation, operands):
+    kind = _contraction_kind(operation["op"])
+    if kind is None:
+        # An unlisted spelling of a contraction (a fused or capsule-native op) still has
+        # one input and one weight; identify it by its contraction shapes when they compose.
+        roles = [role for role, _ in operands]
+        if roles.count("input") == 1 and roles.count("weight") == 1:
+            contraction = _canonical_operands({**operation, "op": "matmul"}, operands)
+            if contraction is not None:
+                return contraction
+        return operation["op"], operands
+    attributes = operation.get("attributes") or {}
+    if not isinstance(attributes, dict):
+        return None
+    if kind == "conv2d":
+        pointwise = _pointwise_conv_operands(operands, attributes)
+        if pointwise is None:
+            return kind, operands
+        operands = pointwise
+    elif kind not in {"matmul", "batch_matmul", "linear", "addmm"}:
+        return operation["op"], operands
+    # The publication boundary excludes the shape independently of epilogues.
+    # In addmm(beta=0), the bias storage is not read at all.
+    operands = [
+        (role, shape)
+        for role, shape in operands
+        if not (kind == "addmm" and role == "bias" and attributes.get("beta") == 0)
+    ]
+    operands = [(role, shape[1:] if len(shape) == 3 and shape[0] == 1 else shape) for role, shape in operands]
+    inputs = [shape for role, shape in operands if role == "input"]
+    weights = [shape for role, shape in operands if role == "weight"]
+    if len(inputs) != 1 or len(weights) != 1:
+        return None
+    lhs, rhs = inputs[0], weights[0]
+    if len(lhs) < 2 or len(rhs) < 2:
+        return None
+    # Capsule linear sources store KN; ATen linear stores NK. Resolve the
+    # rectangular case from K, and preserve the explicit ATen orientation.
+    if kind == "linear" and (str(operation["op"]).startswith("aten.") or rhs[-2] != lhs[-1]):
+        rhs = [*rhs[:-2], rhs[-1], rhs[-2]]
+        operands = [(role, rhs if role == "weight" else shape) for role, shape in operands]
+    if lhs[-1] != rhs[-2]:
+        return None
+    return "matmul", operands
+
+
+def operand_extents(document) -> tuple[tuple[int, ...], ...] | None:
+    """An operation's operands reduced to sorted non-unit extents, independent of spelling.
+
+    After contraction normalization, neither the operation name, operand roles, tensor
+    names, dimension order, unit dimensions, dtype nor numerical policy is kept: a held-out
+    layer keeps its identity under any spelling, transposition or batch-1 wrapping.
+    Missing roles or unresolved shapes have no established identity (``None``).
     """
     operation = document.get("operation") if isinstance(document, dict) else None
     inputs = document.get("inputs") if isinstance(document, dict) else None
-    if not isinstance(operation, dict) or not operation.get("op") or not isinstance(inputs, list) or not inputs:
+    if (
+        not isinstance(operation, dict)
+        or not isinstance(operation.get("op"), str)
+        or not operation["op"]
+        or not isinstance(inputs, list)
+        or not inputs
+    ):
         return None
-    if any(not isinstance(item, dict) for item in inputs):
+    operands = []
+    for item in inputs:
+        if not isinstance(item, dict) or not isinstance(item.get("role"), str) or not item["role"]:
+            return None
+        shape = item.get("shape")
+        if not isinstance(shape, list) or not shape or any(type(size) is not int or size <= 0 for size in shape):
+            return None
+        operands.append((item["role"], shape))
+    canonical = _canonical_operands(operation, operands)
+    if canonical is None:
         return None
-    positions = {item.get("name"): f"${index}" for index, item in enumerate(inputs) if item.get("name")}
-
-    def canonical(value):
-        if isinstance(value, dict):
-            return {k: canonical(v) for k, v in value.items() if k != "out" and not k.endswith("dtype")}
-        if isinstance(value, list):
-            return [canonical(v) for v in value]
-        return positions.get(value, value) if isinstance(value, str) else value
-
-    body = {
-        "operation": canonical(operation),
-        "inputs": [{k: item.get(k) for k in ("role", "shape")} for item in inputs],
-    }
-    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+    return tuple(sorted(tuple(sorted(size for size in shape if size != 1)) for _, shape in canonical[1]))
 
 
-def _excluded_shape_signatures(experiment) -> set[str]:
-    """Semantic digests of every held-out capsule; exclusion binds to content, not mutable names."""
+def _core(extents):
+    """The held-out identity: its multi-dimensional operands (bias vectors and scalars are optional)."""
+    tensors = tuple(extent for extent in extents if len(extent) >= 2)
+    return Counter(tensors or extents)
+
+
+def _excluded_cores(experiment) -> list[Counter]:
+    """Operand cores of every held-out capsule; exclusion binds to content, not mutable names."""
     source_root = getattr(experiment, "source_root", None)
     if not getattr(experiment, "held_out_inputs", ()):
-        return set()
+        return []
     if source_root is None:
         from merlin.common.paths import repo_root
 
         source_root = repo_root()
-    digests = set()
+    cores = []
     for relative in experiment.held_out_inputs:
         for path in (Path(source_root) / relative).rglob("capsule.yaml"):
-            digest = shape_signature(yaml.safe_load(path.read_bytes()))
-            if digest is None:
+            extents = operand_extents(yaml.safe_load(path.read_bytes()))
+            if extents is None:
                 raise SpecError("excluded historical capsule declaration is malformed")
-            digests.add(digest)
-    return digests
+            cores.append(_core(extents))
+    return cores
 
 
 def require_public_capsules(experiment, roots) -> None:
     """Inspect only selected public capsule metadata, never hidden source tensors."""
     held_out = held_out_models(experiment)
-    excluded = _excluded_shape_signatures(experiment)
+    excluded = _excluded_cores(experiment)
     for root in roots:
         for path in sorted(Path(root).rglob("capsule.yaml")):
             document = yaml.safe_load(path.read_bytes())
             if not isinstance(document, dict):
                 raise SpecError("public capsule declaration is malformed")
-            digest = shape_signature(document)
-            if excluded and digest is None and document.get("source_role") == "model_derived":
-                raise SpecError("public model-derived capsule cannot be identified against the held-out inputs")
-            if digest in excluded:
+            extents = operand_extents(document)
+            if excluded and extents is None:
+                raise SpecError("public capsule cannot be identified against the held-out inputs")
+            # Extra operands (a full-output bias, a residual) cannot hide a held-out core.
+            if extents is not None and any(not core - Counter(extents) for core in excluded):
                 raise SpecError(
                     "public corpus contains an explicitly excluded historical input; use generated-only preparation"
                 )
