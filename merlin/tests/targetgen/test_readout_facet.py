@@ -43,19 +43,23 @@ _READOUTS = [{"selector": "i8", "applies": ["acc_scale", "relu", "bias_add"]}, {
 
 
 def test_composition_requires_one_unit_and_one_readout():
-    split = RF.ReadoutFacet(target="t", unit="u", readouts=(
-        {"selector": "scaled", "applies": ["acc_scale"]},
-        {"selector": "activated", "applies": ["relu"]},
-    ))
+    split = RF.ReadoutFacet(
+        target="t",
+        unit="u",
+        readouts=(
+            {"selector": "scaled", "applies": ["acc_scale"]},
+            {"selector": "activated", "applies": ["relu"]},
+        ),
+    )
     target = RF.TargetReadout((split,))
     assert target.applies_stage("acc_scale") and target.applies_stage("relu")
     assert target.applies_composition(["acc_scale", "relu"], unit="u") is False
     assert target.applies_composition(["acc_scale"], unit="u", selector="activated") is False
     assert target.applies_composition(["acc_scale"], unit="missing") is None
 
-    other = RF.ReadoutFacet(target="t", unit="v", readouts=(
-        {"selector": "combined", "applies": ["acc_scale", "relu"]},
-    ))
+    other = RF.ReadoutFacet(
+        target="t", unit="v", readouts=({"selector": "combined", "applies": ["acc_scale", "relu"]},)
+    )
     target = RF.TargetReadout((split, other))
     assert target.applies_composition(["acc_scale", "relu"], unit="u") is False
     assert target.applies_composition(["acc_scale", "relu"], unit="v") is True
@@ -132,7 +136,7 @@ def test_selected_data_readout_does_not_require_native_runtime(monkeypatch, expl
         "runner": {"backend": "chipyard_rocc", "chipyard_rocc": {"readout": declared}},
     }
     selected = {"scalar_abi": _ABI, "readouts": [{"selector": "i32", "applies": []}]} if explicit else None
-    facet, = RF.for_target("synthetic", contract=contract, facts=_facts(), readout_inputs=selected)
+    (facet,) = RF.for_target("synthetic", contract=contract, facts=_facts(), readout_inputs=selected)
     assert facet.rounding == "half_even"
     assert list(facet.readouts) == (selected["readouts"] if explicit else _READOUTS)
     assert facet.scale_granularities == ("tensor",)
@@ -170,6 +174,9 @@ def test_a_contract_that_promises_more_than_the_readout_holds_is_named() -> None
     assert (finding["declared_granularity"], finding["derived"]) == ("column", ["tensor"])
     assert RF.reconcile({"name": "u", "scaling": "per_tensor"}, facet) == []
     assert RF.reconcile({"name": "u", "scaling": "none"}, facet) == []
+    assert RF.reconcile({"name": "u", "scaling": "from_output_path"}, facet) == []
+    # Deferring the declaration never adds a scale vector to one command.
+    assert facet.admits_granularity("column") is False
     (unaudited,) = RF.reconcile({"name": "u", "scaling": "per_channel"}, RF.derive("t", facts={}))
     assert unaudited["kind"] == "unaudited_scaling"  # "could not look" is not "cannot"
 
@@ -345,3 +352,34 @@ def test_the_readout_applies_relu_before_the_scale() -> None:
     for template in with_relu:
         assert template.index("relu") < template.index("scale_f32") < template.index("clamp")
     assert not any(template[-1] == "relu" for template in templates)
+
+
+@pytest.mark.parametrize("columns", [3, 7, 24])
+def test_output_path_derives_block_scales_and_partitioned_columns(columns):
+    from merlin.targetgen.output_path import from_record
+
+    path = from_record({"scale": {"status": "derived", "rounding": "half_even", "columns_per_scale": columns}})
+    facet = RF.derive("t", facts=_facts(), scalar_abi=_ABI, operand_sum=_SUM, output_path=path)
+    assert facet.scale_granularities == ("tensor", "column_block", "column")
+    assert facet.scale_columns == columns
+    assert facet.to_dict()["scale"]["columns_per_scale"] == columns
+    assert facet.numerics_handoff()["columns_per_scale"] == columns
+    # The legacy epilogue contract cannot express a physical partition obligation.
+    assert RF.epilogue_capability(facet).scale_granularities == ("per_tensor",)
+    assert "output_path" in facet.rungs_for("scale_granularities")
+    assert "output_scale_partition" in facet.evidence[-1].observed
+    assert facet.operand_sum_refusal((1, 1)) is None
+    assert all(p["status"] == "proven" for p in facet.operand_sum_product_proofs((1, 1)))
+    assert "round before" in facet.operand_sum_refusal((0.5, 1))
+
+
+@pytest.mark.parametrize("columns", [None, 0, -1, True, "UNKNOWN"])
+def test_output_path_with_unknown_width_never_invents_blocks(columns):
+    from merlin.targetgen.output_path import from_record
+
+    path = from_record({"scale": {"status": "derived", "rounding": "half_even", "columns_per_scale": columns}})
+    facet = RF.derive("t", facts=_facts(), output_path=path)
+    assert facet.scale_granularities == ("tensor",)
+    assert facet.scale_columns is None
+    assert facet.admits_granularity("column_block") is False
+    assert "columns_per_scale" in facet.unknown["scale_columns"]
