@@ -7,9 +7,9 @@ vocabulary, and each is ``None`` (unknown) whenever the graph does not establish
 
 * ``layout``: ``row_major_contiguous`` when every shaped operand and result is a tensor with no
   encoding, or a memref with no explicit layout. An encoding or a strided layout is not assumed away.
-* ``tails``: ``zero_pad_valid_window`` for a contraction whose body is only operand extension, a
-  product and a sum (so zero is the additive identity of every padded reduction element and padded
-  result rows and columns fall outside the valid window) over a static iteration space.
+* ``tails``: ``zero_pad_valid_window`` for a contraction or sum reduction whose body is only operand
+  extension, a product and a sum (so zero is the additive identity of every padded reduction element
+  and padded result rows and columns fall outside the valid window) over a static iteration space.
 * ``broadcasting``: from the indexing maps. ``none`` when no parallel dimension is shared by every
   input and the result and each input contributes at most one exclusive result dimension;
   ``independent_batches`` when the shared (batch) dimensions index every input; ``operand_broadcast``
@@ -93,7 +93,9 @@ def _maps(op):
 def _tails(op, family: str | None) -> str | None:
     from merlin.common import mlir_query as mq
 
-    if family != "contraction":
+    # A sum reduction has the same tail hazard and the same proof: zero is the additive identity of
+    # every padded element. Its body is checked below exactly as a generic contraction's is.
+    if family not in ("contraction", "reduction"):
         return None
     name = mq.op_name(op)
     if name not in _NAMED_CONTRACTIONS:
@@ -131,6 +133,11 @@ def _aliasing(op) -> str | None:
     return "in_place" if any(output is source for output in outputs for source in inputs) else "disjoint_inputs_outputs"
 
 
+def broadcast_axes(omitted, rank: int) -> str:
+    """Classify expanded axes: outer replay preserves the innermost source row."""
+    return "none" if not omitted else "inner" if rank - 1 in omitted else "outer"
+
+
 def primitive_signature(op) -> dict[str, Any]:
     """Observe operand arity, affine scalar dependence and row-preserving broadcast.
 
@@ -160,7 +167,7 @@ def primitive_signature(op) -> dict[str, Any]:
                 and all(0 <= i < len(result_shape) for i in omitted)
                 and tuple(result_shape[i] for i in kept) == tuple(shape)
             ):
-                broadcasting = "none" if not omitted else "inner" if len(result_shape) - 1 in omitted else "outer"
+                broadcasting = broadcast_axes(omitted, len(result_shape))
     if positions is not None and len(positions) > n_in and all(kind == "parallel" for kind in kinds):
         result = positions[-1]
         if result == list(range(len(kinds))):

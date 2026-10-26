@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from merlin.targetgen import corpus_spec as CS  # noqa: E402
+from merlin.targetgen.composition_corpus import synthesize_compositions_enabled
 from merlin.targetgen.target_experiment import load_target_experiment  # noqa: E402
 from merlin_experiments.phase0.generation_paths import (
     _require_distinct_corpus_destinations as _require_distinct_corpus_destinations,
@@ -292,6 +293,9 @@ def generate_target(
 
     if output_root is None:
         raise ValueError("Phase 0 requires an explicit output_root; generated capsules must not default to source data")
+    from .core_aten_stage import refuse_retained_stage
+
+    refuse_retained_stage(recipe)
     from .operator_exclusion import PublicationRefusal
     from .operator_exclusion import require_selection as require_operator_exclusion
 
@@ -378,38 +382,18 @@ def generate_target(
     te = load_target_experiment(descriptor)
     _require_distinct_corpus_destinations(te, output_root=output_root, evidence_root=evidence_root)
     hardware_target = te.target if explicit_descriptor else target
-    if recipe is not None:
-        from .core_aten_stage import declaration, generate
-
-        if declaration(Path(recipe)) is not None:
-            if any(value is not None for value in (software_spec, evidence_input, hidden_profile)):
-                raise ValueError("retained Core ATen stage cannot mix other generation or evidence inputs")
-            if conformance_spec is not None or synth_profile is not None:
-                from .profiles import verify_selected_synthesis
-
-                status = verify_selected_synthesis(
-                    synth_profile, conformance_spec=conformance_spec, recipe=recipe, descriptor=descriptor
-                )
-                if status.get("status") != "verified":
-                    raise ValueError("Core ATen generation requires verified selected synthesis")
-            if evidence_mode == "verified" or prohibited_instruction_roles:
-                raise ValueError(
-                    "retained Core ATen packaging is diagnostic; instruction policy needs execution evidence"
-                )
-            return generate(
-                Path(recipe),
-                Path(output_root),
-                target=hardware_target,
-                capability_contract=Path(capability_contract) if capability_contract else None,
-                rtl_facts=Path(rtl_facts) if rtl_facts else None,
-            )
     profile = load_profile(
         target,
         descriptor=descriptor,
         diagnostic=evidence_mode == "diagnostic",
+        rtl_facts=rtl_facts,
+        capability_contract=capability_contract,
+        hardware_spec=hardware_spec,
         **({"include_holdouts": False} if component_only else {}),
         **{key: value for key, value in profile_inputs.items() if value is not None},
     )
+    workload_spec = profile.get("workload_spec") or {}
+    synthesize_compositions = synthesize_compositions_enabled(workload_spec)
     from .component_source_performance import SCHEMA_V2, verify_curriculum_template
 
     if source_preparation == SCHEMA_V2:
@@ -653,11 +637,11 @@ def generate_target(
                 preflight_entry(entry, binding=binding)
             except ValueError as exc:
                 preallocation_denials[entry["name"]] = str(exc)
-    if evidence is not None and evidence.software_spec.get("compositions"):
+    if synthesize_compositions and evidence is not None and evidence.software_spec.get("compositions"):
         from .composition_generation import append_declared, selected_facts
 
         composition_context = selected_facts(evidence, selected_requirement, binding)
-        synthesis_budget = int((profile.get("workload_spec") or {}).get("max_synthesized_capsules", 160))
+        synthesis_budget = int(workload_spec.get("max_synthesized_capsules", 160))
         entries = append_declared(entries, evidence.software_spec, composition_context, budget=synthesis_budget)
     if evidence is not None and evidence.software_spec:
         screened = []
@@ -1221,7 +1205,9 @@ def generate_target(
         }
     from .composition_generation import coverage as composition_coverage
 
-    performance_record["composition_coverage"] = composition_coverage(entries)
+    performance_record["composition_coverage"] = composition_coverage(
+        entries, excluded_spec=evidence.software_spec if evidence is not None and not synthesize_compositions else None
+    )
     update_provenance_manifest(
         written,
         cap_root=out_root,
