@@ -96,7 +96,7 @@ def _aliasing(raw: Mapping) -> str:
     return "disjoint_inputs_outputs"
 
 
-def _representation(case, arithmetic: str, numerics: Mapping) -> dict:
+def _representation(case, arithmetic: str, numerics: Mapping, *, components=False) -> dict:
     """The operand formats the construction computes in, from the spec's declared numeric policy.
 
     Movement keeps the storage bytes. Arithmetic over floating storage is the declared quantized
@@ -111,10 +111,18 @@ def _representation(case, arithmetic: str, numerics: Mapping) -> dict:
     fields = {"accum_dtype": numerics.get("accumulator_dtype"), "readout_dtype": numerics.get("readout_dtype")}
     domain = numerics.get("component_domain") or {}
     classes = {dclass(tensor.dtype) for tensor in case.ins} or {dclass(storage)}
-    if classes <= {"float", "complex"} and domain.get("floating_storage_arithmetic") == "declared_quantized_model":
+    storage_rule = numerics.get("quantized_native_fallback") or {}
+    quantized = (
+        classes <= {"float"}
+        and domain.get("floating_storage_arithmetic") == "declared_quantized_model"
+        and all(element(tensor.dtype) in storage_rule.get("operand_storage", []) for tensor in case.ins)
+    )
+    if quantized and components and domain.get("native_admission") == "structural_per_dtype_semantic_proof":
+        return {**fields, "operand_dtype": operand, "arithmetic": "integer_components", "numerical_family": "F2"}
+    if quantized:
         return {**fields, "operand_dtype": operand}
     if classes <= {"int", "bool"} and storage is not None:
-        if element(storage) == element(_storage_name(operand)):
+        if not components and element(storage) == element(_storage_name(operand)):
             return {**fields, "operand_dtype": operand}
         if domain.get("native_admission") == "structural_per_dtype_semantic_proof":
             # rewrite_integer_components emits balanced radix-256 signed bytes
@@ -126,6 +134,8 @@ def _representation(case, arithmetic: str, numerics: Mapping) -> dict:
                 "arithmetic": "integer_components",
                 "numerical_family": "F5" if "bool" in classes else "F2",
             }
+        if element(storage) == element(_storage_name(operand)):
+            return {**fields, "operand_dtype": operand}
     return {**fields, "operand_dtype": element(storage)}
 
 
@@ -139,21 +149,29 @@ def _storage_name(operand: str | None) -> str | None:
     return None
 
 
-def source_signature(case, raw: Mapping, family_code: str, spec: Mapping) -> tuple[str, dict] | None:
-    """The observed admission signature of a native construction, or ``None`` when it has none."""
+def source_signature(
+    case, raw: Mapping, family_code: str, spec: Mapping, *, components=False, contraction_rank=None
+) -> tuple[str, dict] | None:
+    """The observed admission signature of a native construction, or ``None`` when it has none.
+
+    ``contraction_rank`` is the result rank of the contraction the captured source performs,
+    when one was observed; it replaces the operator's result rank for a contraction.
+    """
     construction = CONSTRUCTIONS.get(family_code)
     if construction is None:
         return None
     family, arithmetic = construction
     result = case.outs[0] if case.outs else None
     rank = len(result.shape) if result is not None else 0
+    if family == "contraction" and contraction_rank is not None:
+        rank = contraction_rank
     signature = {
         "family": family,
         "arithmetic": arithmetic,
         "rank": rank,
         "layout": _layout([*case.ins, *case.outs]),
         "aliasing": _aliasing(raw),
-        **_representation(case, arithmetic, spec.get("numerical_semantics") or {}),
+        **_representation(case, arithmetic, spec.get("numerical_semantics") or {}, components=components),
     }
     if signature.get("arithmetic") == "integer_components":
         form = "bilinear" if family == "contraction" else "linear"
@@ -197,22 +215,227 @@ def _component_refusal(signature: Mapping, spec: Mapping) -> dict | None:
     return None
 
 
-def admit(case, raw: Mapping, family_code: str, admission: Mapping) -> dict:
-    """Screen one native construction against the selected spec at accelerator placement."""
+def _storage_only(module, *, arithmetic=()) -> bool:
+    """A normalized source containing only storage selectors and index arithmetic."""
+    from xdsl.dialects.builtin import IndexType
+
+    structural = {
+        "builtin.module",
+        "func.func",
+        "func.return",
+        "linalg.generic",
+        "linalg.yield",
+        "linalg.index",
+        "arith.constant",
+        "tensor.empty",
+        "tensor.cast",
+        "tensor.collapse_shape",
+        "tensor.expand_shape",
+        "tensor.extract_slice",
+        "tensor.insert_slice",
+        "tensor.concat",
+        "tensor.splat",
+    }
+    for op in module.walk():
+        if op.name in structural or op.name in arithmetic:
+            continue
+        if op.name.startswith("arith.") and op.operands and all(isinstance(v.type, IndexType) for v in op.operands):
+            continue
+        if op.name == "arith.select":
+            condition = op.operands[0].owner
+            if getattr(condition, "name", None) == "arith.cmpi" and all(
+                isinstance(v.type, IndexType) for v in condition.operands
+            ):
+                continue
+        return False
+    return True
+
+
+def _reads_arguments(module) -> bool:
+    """Some operation of the (normalized) source reads a function argument.
+
+    Returning an argument unchanged (an input boundary the caller observes) reads no data.
+    """
+    return any(
+        use.operation.name != "func.return"
+        for op in module.walk()
+        if op.name == "func.func"
+        for argument in op.body.block.args
+        for use in argument.uses
+    )
+
+
+def _nonfinite_literals(module) -> bool:
+    """Some floating literal of the source is NaN or infinite."""
+    import math
+
+    from xdsl.dialects.builtin import DenseIntOrFPElementsAttr, FloatAttr
+
+    for op in module.walk():
+        if op.name != "arith.constant":
+            continue
+        value = op.properties.get("value") or op.attributes.get("value")
+        if isinstance(value, FloatAttr):
+            words = [value.value.data]
+        elif isinstance(value, DenseIntOrFPElementsAttr):
+            words = [word for word in value.get_values() if isinstance(word, float)]
+        else:
+            continue
+        if any(not math.isfinite(word) for word in words):
+            return True
+    return False
+
+
+def _data_comparisons(module) -> bool:
+    """The source orders a data word against another value, as a threshold or compare/select does.
+
+    Min/max against a different word also orders data. Loop-index comparisons are addressing.
+    A word compared with itself is an IEEE special-value test (``uno``/``ord``), which typed
+    component proofs carry; it orders nothing.
+    """
+    from xdsl.dialects.builtin import IndexType
+
+    return any(
+        op.name
+        in {
+            "arith.cmpi",
+            "arith.cmpf",
+            "arith.maxsi",
+            "arith.minsi",
+            "arith.maxui",
+            "arith.minui",
+            "arith.maximumf",
+            "arith.minimumf",
+            "arith.maxnumf",
+            "arith.minnumf",
+        }
+        and not all(isinstance(v.type, IndexType) for v in op.operands)
+        and op.operands[0] is not op.operands[1]
+        for op in module.walk()
+    )
+
+
+def _contraction_rank(module) -> int | None:
+    """The largest classified contraction rank, or ``None`` if a product reduction is unclassified.
+
+    An incomplete observation cannot replace the operator's result rank.
+    """
+    from xdsl.dialects.builtin import IndexType
+
+    from merlin.kernels.shapes import observe_contractions
+
+    observed = observe_contractions(module)
+    classified = {op for op, _shape in observed}
+    for op in module.walk():
+        if op.name != "linalg.generic" or op in classified:
+            continue
+        if not any(it.data.value == "reduction" for it in op.get_iterator_types()):
+            continue
+        if any(
+            child.name in {"arith.muli", "arith.mulf"}
+            and not all(isinstance(value.type, IndexType) for value in child.operands)
+            and all(getattr(value.owner, "name", None) != "arith.constant" for value in child.operands)
+            for child in op.walk()
+        ):
+            return None
+    ranks = [len(op.results[0].type.get_shape()) for op, _shape in observed]
+    return max(ranks) if ranks else None
+
+
+def _normalized(source_module):
+    from merlin.llvmlower.entry_weight_projection import _pure_dce
+    from merlin.targetgen.core_aten_numeric import normalize_closed_identities
+
+    normalized = source_module.clone()
+    normalize_closed_identities(normalized)
+    for function in normalized.walk():
+        if function.name == "func.func":
+            _pure_dce(function)
+    return normalized
+
+
+def admit(case, raw: Mapping, family_code: str, admission: Mapping, *, source_module=None, descriptor_folds=()) -> dict:
+    """Screen one native construction against the selected spec at accelerator placement.
+
+    With the captured source, the projection reads what that source computes:
+
+    * ``descriptor_folds`` are the capture's proofs that the result folds from the inputs'
+      static descriptors (:func:`core_aten_capture.static_descriptor_folds`). With a source
+      that reads no argument, such a result has no tensor data for any unit to place.
+    * A source of storage selectors alone is movement, unless it materializes a nonfinite
+      literal: exact literal producers cover finite words only.
+    * A contraction's rank is the rank of the contraction in the source (an im2col
+      convolution contracts a matrix). An unclassified product reduction leaves the
+      operator's result rank in place.
+    * Radix components are a closed linear producer. A source that compares data words
+      (a threshold, a compare/select, min/max) is not linear in them, so the component form does
+      not carry it.
+    """
     from merlin.targetgen.software_spec import admit_operation
 
     spec = admission["spec"]
-    observed = source_signature(case, raw, family_code, spec)
+    normalized = contraction_rank = None
+    if source_module is not None:
+        normalized = _normalized(source_module)
+        if descriptor_folds and not _reads_arguments(normalized):
+            return {
+                "status": "not_native",
+                "reason": "result folds from static input descriptors and reads no tensor data",
+            }
+        if _storage_only(normalized) and not _nonfinite_literals(normalized):
+            from merlin.targetgen.native_unit_policy import construction_evidence
+
+            excluded = (spec.get("numerical_semantics", {}).get("native_unit_contract") or {}).get(
+                "excluded_constructions"
+            )
+            if construction_evidence(normalized, excluded=excluded)["status"] == "eligible":
+                family_code = "N4"
+        elif (
+            {dclass(tensor.dtype) for tensor in case.ins} <= {"int", "bool"}
+            and _storage_only(
+                source_module, arithmetic={"arith.addi", "arith.subi", "arith.extsi", "arith.extui", "arith.trunci"}
+            )
+            and any(
+                op.name == "linalg.generic" and any(it.data.value == "reduction" for it in op.get_iterator_types())
+                for op in source_module.walk()
+            )
+        ):
+            # A masked additive scan is linear in its inputs. Its hypothetical
+            # triangular-matrix construction does not impose a bilinear rank.
+            family_code = "N2"
+        contraction_rank = _contraction_rank(normalized)
+    observed = source_signature(case, raw, family_code, spec, contraction_rank=contraction_rank)
     if observed is None:
         return {"status": "not_native", "reason": f"{family_code} is not a native construction"}
     _family, signature = observed
     decision = _component_refusal(signature, spec) or admit_operation(spec, case.ov, signature, "accelerator")
+    if source_module is not None and decision["status"] != "admitted":
+        alternative = source_signature(
+            case, raw, family_code, spec, components=True, contraction_rank=contraction_rank
+        )[1]
+        if alternative.get("arithmetic") == "integer_components" and alternative != signature:
+            represented = _component_refusal(alternative, spec) or admit_operation(
+                spec, case.ov, alternative, "accelerator"
+            )
+            if represented["status"] == "admitted":
+                signature, decision = alternative, represented
     if (
         decision["status"] == "admitted"
         and signature.get("arithmetic") == "integer_components"
         and decision.get("declaration") != binding_declaration(signature)
     ):
         decision = {"status": "unsupported", "reason": "source component form requires its own declaration"}
+    if (
+        decision["status"] == "admitted"
+        and signature.get("arithmetic") == "integer_components"
+        and normalized is not None
+        and _data_comparisons(normalized)
+    ):
+        decision = {
+            "status": "unsupported",
+            "declaration": decision.get("declaration"),
+            "reason": "the source compares data words; a linear component producer does not carry the comparison",
+        }
     return {**decision, "observed_signature": signature}
 
 

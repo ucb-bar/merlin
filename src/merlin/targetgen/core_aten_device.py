@@ -2,20 +2,551 @@
 
 from __future__ import annotations
 
+import ast
+import builtins
 import hashlib
+import importlib
 import json
 import os
+import sys
+import threading
 from contextlib import contextmanager, nullcontext
+from importlib.machinery import all_suffixes
+from importlib.metadata import packages_distributions
+from importlib.util import find_spec
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+from uuid import uuid4
 
 from merlin.targetgen.native_cpu_errors import NativeCPUCertificateUnavailable
 from merlin.targetgen.plugins import load_module
 from merlin.targetgen.rtl.facts import ensure_facts, load_facts, observed_facts
 
 
-def load_execution_provider(target: str, path: Path | None = None):
-    """Select target-edge support explicitly; no compiler policy lives in this adapter."""
+def _provider_dependency(name, path, roots, installed):
+    top = name.split(".", 1)[0]
+    if top == path.parent.name or any(
+        (root / top).exists() or any((root / f"{top}{suffix}").exists() for suffix in all_suffixes()) for root in roots
+    ):
+        raise ValueError("pinned execution provider cannot import unpinned package siblings")
+    if top not in installed:
+        raise ValueError("pinned execution provider requires absolute installed dependencies")
+    # An installed namespace can still contain this provider's unpinned
+    # siblings. Inspect dependency locations without importing parents.
+    spec = find_spec(top)
+    if spec is None:
+        raise ValueError("pinned execution provider dependency is unavailable")
+    locations = [Path(root).resolve() for root in spec.submodule_search_locations or ()]
+    local_origin = spec.origin not in {None, "built-in", "frozen"} and Path(spec.origin).resolve().is_relative_to(
+        path.parent
+    )
+    if local_origin or any(path.is_relative_to(root) for root in locations):
+        raise ValueError("pinned execution provider cannot import unpinned package siblings")
+
+
+def _provider_imports(source: bytes, path: Path, guard) -> None:
+    """A single-file pin grants no package initializers or sibling Python modules.
+
+    Providers may import absolute installed dependencies (including Merlin).
+    Package-local dependencies, whether relative or named absolutely, require
+    a separately pinned closure and are unsupported by this single-file format.
+    Inspect deferred imports too, before any provider code can run.
+    """
+    roots = [path.parent]
+    while (roots[-1] / "__init__.py").is_file():
+        roots.append(roots[-1].parent)
+    installed = {*sys.stdlib_module_names, "merlin", *packages_distributions()}
+    for node in ast.walk(ast.parse(source, filename=str(path))):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                raise ValueError("pinned execution provider cannot import unpinned package siblings")
+            names = [node.module]
+        elif isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        else:
+            continue
+        for name in names:
+            guard.check_cached(name)
+            _provider_dependency(name, path, roots, installed)
+
+
+_SYMLINK_HOPS = 40
+
+
+def _path_forms(location):
+    """The lexical path, every symlink resolution passes through, and the resolved path.
+
+    Each symlink is named by the resolved directory that holds it, so a link
+    anywhere on the chain under a candidate root refuses the location, even
+    when it currently points at a trusted file and could be retargeted later.
+    Non-link components lie on a prefix of a later form, so they need no entry.
+    """
+    lexical = os.path.abspath(location)
+    forms, current, hops = [lexical], os.sep, 0
+    pending = lexical.split(os.sep)[::-1]
+    while pending:
+        component = pending.pop()
+        if component in {"", "."}:
+            continue
+        if component == "..":
+            current = os.path.dirname(current)
+            continue
+        path = os.path.join(current, component)
+        if not os.path.islink(path):
+            current = path
+            continue
+        hops += 1
+        if hops > _SYMLINK_HOPS:
+            raise ValueError("pinned execution provider dependency has a symlink loop or overlong chain")
+        forms.append(path)
+        target = os.readlink(path)
+        if os.path.isabs(target):
+            current = os.sep
+        pending.extend(target.split(os.sep)[::-1])
+    forms.append(current)
+    return forms
+
+
+# Path forms of locations of modules that have already executed, keyed by
+# location; root membership is still decided per index on every check.
+_loaded_forms = {}
+
+
+def _location_parts(location, *, loaded):
+    forms = _loaded_forms.get(location) if loaded else None
+    if forms is None:
+        forms = tuple(Path(form).parts for form in _path_forms(location))
+        if loaded:
+            _loaded_forms[location] = forms
+    return forms
+
+
+_UNLOCATED = frozenset({None, "built-in", "frozen"})
+
+
+class _CandidateRoots:
+    """Candidate-writable roots and their component trie, immutable after construction.
+
+    Extending the roots builds a new index that the guard publishes with one
+    reference assignment, so a hook that reads the guard's index once checks
+    against a consistent snapshot without a lock. Memos of locations already
+    found outside the roots belong to the guard, keyed by the index they used.
+    """
+
+    __slots__ = ("roots", "_trie")
+
+    def __init__(self, roots):
+        trie = {}
+        for root in roots:
+            node = trie
+            for component in root.parts:
+                node = node.setdefault(component, {})
+            node[None] = True
+        object.__setattr__(self, "roots", frozenset(roots))
+        object.__setattr__(self, "_trie", trie)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("candidate root index is immutable")
+
+    def union(self, roots):
+        return self if roots <= self.roots else _CandidateRoots(self.roots | roots)
+
+    def _match(self, parts):
+        """``(writable, visited)``: whether ``parts`` lie under a root, and trie nodes visited."""
+        node, visited = self._trie, 1
+        for component in parts:
+            if None in node:
+                return True, visited
+            node = node.get(component)
+            if node is None:
+                return False, visited
+            visited += 1
+        return None in node, visited
+
+    def covers(self, location, *, loaded):
+        return any(self._match(parts)[0] for parts in _location_parts(location, loaded=loaded))
+
+
+_RECHECKED = "_provider_import_guard_rechecks"
+
+
+def _module_spec(module):
+    return getattr(module, "__spec__", None)
+
+
+class _CheckedFinder:
+    """A meta-path finder whose specs pass the guard's checks, whichever import pass asks for them.
+
+    The import system queries the finders after the guard itself, so the guard
+    wraps them rather than querying them on its own: a second, unguarded pass
+    would admit a file that appeared between the two. Equality follows the
+    wrapped finder, so its owner can still find or remove it in ``sys.meta_path``.
+    """
+
+    __slots__ = ("finder", "_guard")
+
+    def __init__(self, finder, guard):
+        self.finder, self._guard = finder, guard
+
+    def find_spec(self, fullname, path=None, target=None):
+        find = getattr(self.finder, "find_spec", None)
+        if find is None:
+            return None
+        spec = find(fullname, path, target)
+        if spec is not None:
+            self._guard.admit(spec)
+        return spec
+
+    def __getattr__(self, name):
+        return getattr(self.finder, name)
+
+    def __eq__(self, other):
+        return self.finder == (other.finder if isinstance(other, _CheckedFinder) else other)
+
+    def __hash__(self):
+        return hash(self.finder)
+
+    def __repr__(self):
+        return f"<checked {self.finder!r}>"
+
+
+# Specs whose loader is between its create_module check and the end of
+# exec_module, keyed by identity. Guarded by ``_provider_state_lock``, which is
+# held only briefly, never across a loader call or provider exec.
+_imports_in_flight = {}
+
+
+class _ProviderImportGuard:
+    """Check resolution and cache hits before dependencies can execute.
+
+    Hooks hold the state lock only to order a loader's final check against root
+    publication, never across code they run, so they never wait on a thread
+    blocked in the import system.
+    """
+
+    def __init__(self, index):
+        self._index = index
+        self._clean = {}  # executed-module location -> the index it was found outside
+        self._resolved = {}  # module name -> (index, module) found not to resolve under it
+        self.importer = builtins.__import__
+        self.import_module = importlib.import_module
+
+    @property
+    def index(self):
+        return self._index
+
+    @property
+    def writable_roots(self):
+        return self._index.roots
+
+    def _publish(self, index):
+        """Replace the index; only root publication calls this, holding the state lock."""
+        self._index = index
+
+    def check_locations(self, locations, *, loaded=False, index=None):
+        # Locations about to load are resolved afresh: the filesystem may change before exec.
+        index = self._index if index is None else index
+        for location in locations:
+            if location in _UNLOCATED or (loaded and self._clean.get(location) is index):
+                continue
+            if index.covers(location, loaded=loaded):
+                raise ValueError("pinned execution provider dependency lies under a candidate-writable root")
+            if loaded:
+                self._clean[location] = index
+
+    def check_spec(self, spec, index=None):
+        # The loader executes ``cached`` bytecode instead of ``origin`` when it validates.
+        self.check_locations([spec.origin, spec.cached], index=index)
+        self.check_locations(spec.submodule_search_locations or (), index=index)
+
+    def check_module(self, module, index=None):
+        if not isinstance(module, ModuleType):
+            return
+        index = self._index if index is None else index
+        attributes = vars(module)
+        spec = attributes.get("__spec__")
+        locations = [attributes.get("__file__"), attributes.get("__cached__")]
+        locations += [getattr(spec, "origin", None), getattr(spec, "cached", None)]
+        search = [*attributes.get("__path__", ()), *(getattr(spec, "submodule_search_locations", None) or ())]
+        self.check_locations(locations, loaded=True, index=index)
+        self.check_locations(search, loaded=True, index=index)
+        if not search and all(location in _UNLOCATED for location in locations):
+            if getattr(spec, "origin", None) not in {"built-in", "frozen"}:
+                self._check_unlocated(module, attributes.get("__name__"), index)
+
+    def _check_unlocated(self, module, name, index):
+        """A cached module that names no location is checked where its name would resolve.
+
+        Such an entry could stand in for a module under a candidate root. Resolution
+        inspects finders without importing; a name that cannot resolve has no file.
+        """
+        if not isinstance(name, str) or not name:
+            return
+        memo = self._resolved.get(name)
+        if memo is not None and memo[0] is index and memo[1] is module:
+            return
+        parent, _, child = name.rpartition(".")
+        search = getattr(sys.modules.get(parent), "__path__", None) if parent else sys.path
+        spec = None
+        if search is not None:
+            try:
+                spec = importlib.machinery.PathFinder.find_spec(child, list(search))
+            except (ImportError, OSError, ValueError):
+                spec = None
+        if spec is not None:
+            self.check_spec(spec, index)
+        self._resolved[name] = (index, module)
+
+    def check_cached(self, name, index=None):
+        parts = name.split(".")
+        for end in range(1, len(parts) + 1):
+            self.check_module(sys.modules.get(".".join(parts[:end])), index)
+
+    def check_fromlist(self, name, fromlist):
+        index = self._index
+        self.check_cached(name, index)
+        parent = sys.modules.get(name)
+        if not isinstance(parent, ModuleType):
+            return
+        for child in fromlist or ():
+            if child == "*":
+                children = vars(parent).get("__all__", vars(parent))
+                for member in children:
+                    self.check_module(vars(parent).get(member), index)
+            else:
+                self.check_cached(f"{name}.{child}", index)
+                self.check_module(vars(parent).get(child), index)
+
+    def assert_first(self):
+        """Keep the guard ahead of every finder and every other finder checked."""
+        meta_path = sys.meta_path
+        if not meta_path or meta_path[0] is not self:
+            meta_path[:] = [self, *(finder for finder in meta_path if finder is not self)]
+        self._wrap_finders()
+
+    def _wrap_finders(self):
+        # In place, without reordering: an import may be iterating this list.
+        meta_path = sys.meta_path
+        for position, finder in enumerate(meta_path):
+            if finder is not self and not isinstance(finder, _CheckedFinder):
+                meta_path[position] = _CheckedFinder(finder, self)
+
+    def find_spec(self, fullname, path=None, target=None):
+        self.check_cached(fullname)
+        self.check_locations(path or ())
+        # The wrapped finders after this one resolve the name, checked, on every pass.
+        self._wrap_finders()
+        return None
+
+    def admit(self, spec):
+        self.check_spec(spec)
+        self._recheck_before_running(spec.loader, spec)
+
+    def _recheck_before_running(self, loader, admitted):
+        """Recheck the spec against the index current when the loader runs code.
+
+        Extension modules run code in ``create_module``, source and bytecode in
+        ``exec_module``; the module's ``__spec__`` is set before the latter. The
+        spec stays in flight from its ``create_module`` check until ``exec_module``
+        returns, so roots published meanwhile that cover it refuse the provider
+        load. Shadowing the methods on the instance keeps the loader's type and identity.
+        """
+        if loader is None or isinstance(loader, type):
+            return
+        # A legacy ``load_module`` loader creates and runs the module in one call,
+        # leaving no point to recheck before its code runs.
+        if not callable(getattr(loader, "exec_module", None)):
+            raise ValueError("pinned execution provider dependency loader has no exec_module to recheck")
+        if not hasattr(loader, "__dict__"):
+            raise ValueError("pinned execution provider dependency loader cannot be rechecked before it runs")
+        if vars(loader).get(_RECHECKED):
+            return
+        create, execute = getattr(loader, "create_module", None), loader.exec_module
+        if create is not None:
+            loader.create_module = self._checked_create(create)
+        loader.exec_module = self._checked_exec(execute, admitted)
+        vars(loader)[_RECHECKED] = True
+
+    def _enter(self, spec):
+        with _provider_state_lock:
+            self.check_spec(spec)
+            _imports_in_flight[id(spec)] = spec
+
+    @staticmethod
+    def _leave(spec):
+        with _provider_state_lock:
+            _imports_in_flight.pop(id(spec), None)
+
+    def _checked_create(self, method):
+        def create_module(spec):
+            self._enter(spec)
+            try:
+                return method(spec)
+            except BaseException:
+                self._leave(spec)
+                raise
+
+        return create_module
+
+    def _checked_exec(self, method, admitted):
+        # A module without a spec is still checked: against the spec admitted at resolution.
+        def exec_module(module):
+            current = _module_spec(module)
+            specs = [admitted] if current is None or current is admitted else [current, admitted]
+            try:
+                for spec in specs:
+                    self._enter(spec)
+                return method(module)
+            finally:
+                # Also ends the in-flight entry its create_module check made.
+                for spec in specs:
+                    self._leave(spec)
+
+        return exec_module
+
+    def guarded_import(self, name, globals=None, locals=None, fromlist=(), level=0):
+        self.assert_first()
+        package = (globals or {}).get("__package__")
+        absolute = importlib.util.resolve_name("." * level + name, package) if level else name
+        self.check_fromlist(absolute, fromlist)
+        result = self.importer(name, globals, locals, fromlist, level)
+        self.check_fromlist(absolute, fromlist)
+        self.check_module(result)
+        return result
+
+    def guarded_import_module(self, name, package=None):
+        self.assert_first()
+        self.check_cached(importlib.util.resolve_name(name, package))
+        result = self.import_module(name, package)
+        self.check_module(result)
+        return result
+
+
+# Guards the published root index, the count of verified provider loads still
+# executing and the in-flight import specs. Held only briefly; never across
+# provider exec or a loader's own code.
+_provider_state_lock = threading.RLock()
+_provider_loads_in_flight = 0
+_provider_import_guard = None
+# Set once root publication refuses because candidate code may already be live
+# in this process; every later bound provider load then refuses with it.
+_provider_refusal = None
+
+
+def _reset_provider_state():
+    # A child forked inside a provider exec or an import still runs that inherited
+    # code, so it keeps the inherited counts (failing closed on root extension)
+    # and only replaces a lock that another, absent thread may hold.
+    global _provider_state_lock
+    _provider_state_lock = threading.RLock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_provider_state)
+
+
+def _publish_provider_roots(writable_roots):
+    """Validate and publish the union of candidate roots; the caller holds the state lock."""
+    global _provider_import_guard, _provider_refusal
+    if _provider_refusal is not None:
+        raise ValueError(f"bound provider loads are refused for the rest of this process: {_provider_refusal}")
+    roots = frozenset(Path(form) for root in writable_roots for form in (os.path.abspath(root), os.path.realpath(root)))
+    guard = _provider_import_guard
+    installed = guard is not None
+    if not installed:
+        guard = _ProviderImportGuard(_CandidateRoots(()))
+    index = guard.index.union(roots)
+    if _provider_loads_in_flight and index is not guard.index:
+        raise ValueError("cannot extend candidate-writable roots while a provider load is in flight")
+    try:
+        _check_import_path(index)
+        # The guard is permanent; validate before publishing hooks or replacing its index.
+        for module in tuple(sys.modules.values()):
+            guard.check_module(module, index)
+    except ValueError as exc:
+        _provider_refusal = str(exc)
+        raise
+    if not installed:
+        _provider_import_guard = guard
+        builtins.__import__ = guard.guarded_import
+        importlib.import_module = guard.guarded_import_module
+    guard._publish(index)
+    guard.assert_first()
+    # Publish first so a source module still in flight is refused at its exec
+    # check; an extension under the roots may already be initializing, so no
+    # provider load may proceed beside it, now or later in this process.
+    for spec in tuple(_imports_in_flight.values()):
+        try:
+            guard.check_spec(spec, index)
+        except ValueError as exc:
+            _provider_refusal = (
+                "candidate-writable root covers a dependency import still in flight; provider load refused"
+            )
+            raise ValueError(_provider_refusal) from exc
+    return guard
+
+
+def _check_import_path(index):
+    """No candidate directory may be importable when its roots are published.
+
+    A module imported from it before publication, or between the import system's
+    exec and registration, would otherwise escape both the resolution checks and
+    the sweep of loaded modules.
+    """
+    for entry in sys.path:
+        if not isinstance(entry, str):
+            continue
+        location = os.getcwd() if entry in {"", "."} else os.path.abspath(entry)
+        if index.covers(location, loaded=False):
+            raise ValueError(f"import path entry {entry!r} lies under a candidate-writable root")
+
+
+@contextmanager
+def _provider_load(writable_roots):
+    """Publish the roots and count this load as in flight until its exec finishes."""
+    global _provider_loads_in_flight
+    with _provider_state_lock:
+        guard = _publish_provider_roots(writable_roots)
+        _provider_loads_in_flight += 1
+    try:
+        yield guard
+    finally:
+        # A forked child starts from a fresh lock with the inherited count, which includes this load.
+        with _provider_state_lock:
+            _provider_loads_in_flight -= 1
+        guard.assert_first()
+
+
+def _load_bound_execution_provider(backend, selected: Path, candidate_writable_roots):
+    writable_roots = backend.execution_provider_writable_roots(candidate_writable_roots)
+    path, source = backend.core_aten_execution_provider_source(selected, writable_roots)
+    with _provider_load(writable_roots) as guard:
+        guard.check_locations([path])
+        digest = hashlib.sha256(source).hexdigest()
+        module = ModuleType(f"core_aten_execution_{digest}_{uuid4().hex}")
+        module.__file__, module.__package__ = str(path), ""
+        # Dataclasses may look up their defining module; register only this fresh identity.
+        if module.__name__ in sys.modules:
+            raise ValueError("pinned execution provider module name is already registered")
+        sys.modules[module.__name__] = module
+        try:
+            _provider_imports(source, path, guard)
+            exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+        except BaseException:
+            del sys.modules[module.__name__]
+            raise
+        return module
+
+
+def load_execution_provider(target: str, path: Path | None = None, *, candidate_writable_roots):
+    """Load the selected provider with an explicit candidate write boundary.
+
+    Phase 0 operators pass ``()`` for their frozen reference package. Phase 1
+    callers name the submitted package and workspaces. Data-bound backends also
+    retain the contract and environment workspace exclusions; support-selected
+    providers keep their existing package import and cache behavior.
+    """
     if not target or Path(target).name != target or target in {".", ".."}:
         raise ValueError("target must be a single name")
     explicit = path or os.environ.get("MERLIN_CORE_ATEN_EXECUTION_PROVIDER")
@@ -25,6 +556,15 @@ def load_execution_provider(target: str, path: Path | None = None):
             "pass --execution-provider or set MERLIN_CORE_ATEN_EXECUTION_PROVIDER"
         )
     selected = Path(explicit)
+    from merlin.runtime.backends import base
+
+    backend = base._contract_backend(target)
+    if backend is not None:
+        module = _load_bound_execution_provider(backend, selected, candidate_writable_roots)
+        if getattr(module, "TARGET", None) != target:
+            sys.modules.pop(module.__name__, None)
+            raise ValueError("execution provider does not declare the selected target")
+        return module
     if not selected.is_file():
         raise ValueError(f"selected Core ATen execution provider does not exist: {selected}")
     from merlin.targetgen.target_registry import resolve
@@ -503,7 +1043,7 @@ def run_spike_bundle(
         with selected_facts(target, rtl_facts) if target else nullcontext(None) as facts:
             routing, reason, options = None, "scalar mode", {}
             if target:
-                provider = load_execution_provider(target, execution_provider)
+                provider = load_execution_provider(target, execution_provider, candidate_writable_roots=())
                 selected_provider = Path(provider.__file__)
                 if numeric_policy == "spec_int8":
                     stage = "numeric_preparation"
@@ -532,7 +1072,7 @@ def run_spike_bundle(
                         directory, report, triples=device_dtype_triples(target), ranks=device_contraction_ranks(target)
                     )
                 stage = "routing"
-                provider = load_execution_provider(target, execution_provider)
+                provider = load_execution_provider(target, execution_provider, candidate_writable_roots=())
                 selected_provider = Path(provider.__file__)
                 prepare = getattr(provider, "prepare_bundle", None)
                 if prepare is not None and numeric_policy != "spec_int8":
