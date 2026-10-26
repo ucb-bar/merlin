@@ -29,7 +29,17 @@ from .precision_staging import output_staging_error as output_staging_error
 from .python_preflight import _loader_env_reads
 from .sealed_inventory import _snapshot_rows, _verify_replayed_output, _verify_staged_selection
 from .sealed_python import _FLAGS, _TIMEOUT_SECONDS
-from .sealed_static import _bwrap_binary, _canonical_path, _digest, _file_digest, _json, _tree
+from .sealed_static import (
+    SealedCaptureError,
+    _bwrap_binary,
+    _canonical_path,
+    _dangling_symlink,
+    _digest,
+    _directory_symlink,
+    _file_digest,
+    _json,
+)
+from .sealed_static import _tree as _strict_tree
 
 SCHEMA_V1 = "merlin.sealed_m2m_fp32.v1"
 SCHEMA = "merlin.sealed_m2m_cpu.v2"
@@ -97,7 +107,7 @@ _MAX_SELECTED_CAPTURE_SECONDS = 14_400
 
 # This literal is part of the selected issuer identity. Refuse changes to the
 # extracted verifier; historical issuer admission remains unchanged.
-_VALIDATION_SOURCE_SHA256 = "6202c1cc88c6dea776dd4cd43933f9f38aefd13d9316bc5124a5d9e8aa12cda1"
+_VALIDATION_SOURCE_SHA256 = "b5b6c46235ea873015013f9a4a314d91680dfbfad43592f7027f8fcfa87b9664"
 
 
 def _validation_functions():
@@ -583,15 +593,19 @@ def _source_tree(
     skip_lib64: bool = False,
     skip_python_cache: bool = False,
     readonly_modes: bool = False,
+    allow_dangling_symlinks: bool = False,
 ) -> dict[str, Any]:
     """Digest normalized file bytes, names and modes without retaining a huge manifest.
 
     The selected Python package may exclude validated transient bytecode caches;
-    the venv may skip its known directory alias. File symlinks are
-    dereferenced by copytree and thus by this inventory; outside targets are
+    the venv may skip its known directory alias. Relative internal directory
+    aliases retain their link text without traversing the target twice. File
+    symlinks are dereferenced by copying and thus by this inventory; outside targets are
     permitted only for the three CPython executable aliases, whose selected
     base interpreter is independently snapshotted. The opt-in readonly view
     removes only write bits to predict the exact mode transformation at freeze.
+    Only the broad base inventory permits dangling file metadata; selected
+    interpreter/startup, import, dependency and data trees remain strict.
     """
     if not root.is_dir() or root.is_symlink():
         raise SealedM2MError(f"selected tree is absent or indirect: {root}")
@@ -615,8 +629,13 @@ def _source_tree(
             elif (here / "lib64").exists():
                 raise SealedM2MError("venv /lib64 is not the expected /lib alias")
         for name in directories:
-            if (here / name).is_symlink():
-                raise SealedM2MError(f"directory link is outside the supported snapshot policy: {here / name}")
+            path = here / name
+            if path.is_symlink():
+                try:
+                    link = _directory_symlink(path, root)
+                except SealedCaptureError as exc:
+                    raise SealedM2MError(str(exc)) from exc
+                records.append((path.relative_to(root).as_posix(), *sorted(link.items())))
         directory_mode = stat.S_IMODE(here.stat().st_mode)
         records.append(
             (
@@ -630,11 +649,26 @@ def _source_tree(
                 ),
             )
         )
+        directories[:] = [name for name in directories if not (here / name).is_symlink()]
         for name in sorted(files):
             path = here / name
             member = path.relative_to(root).as_posix()
             if path.is_symlink():
-                resolved = path.resolve(strict=True)
+                try:
+                    link = _dangling_symlink(path)
+                except SealedCaptureError as exc:
+                    raise SealedM2MError(str(exc)) from exc
+                if link is not None:
+                    if not allow_dangling_symlinks:
+                        raise SealedM2MError(f"dangling source link: {member}")
+                    records.append((member, *sorted(link.items())))
+                    continue
+                try:
+                    resolved = path.resolve(strict=True)
+                except FileNotFoundError as exc:
+                    raise SealedM2MError(f"dangling source link: {member}") from exc
+                except (OSError, RuntimeError) as exc:
+                    raise SealedM2MError(f"unresolvable source link: {member}") from exc
                 if not resolved.is_file():
                     raise SealedM2MError(f"non-file link in source: {member}")
                 if not resolved.is_relative_to(root) and not (
@@ -662,9 +696,42 @@ def _source_tree(
     return {"members": len(records), "bytes": total, "sha256": _digest(_json(sorted(records)))}
 
 
-def _snapshot_tree(root: Path) -> dict[str, Any]:
-    # _tree rejects every symlink and checks file identity during hashing.
-    return _snapshot_rows(_tree(root))
+def _copy_source_tree(root: Path, destination: Path, *, ignore=None) -> None:
+    """Keep directory/dangling aliases, dereference files and copy directory modes last."""
+
+    def copy(directory: Path, target: Path) -> None:
+        target.mkdir(parents=True, exist_ok=False)
+        names = os.listdir(directory)
+        ignored = set() if ignore is None else set(ignore(str(directory), names))
+        for name in names:
+            if name in ignored:
+                continue
+            source, copied = directory / name, target / name
+            if source.is_symlink():
+                link = _dangling_symlink(source)
+                if link is not None:
+                    copied.symlink_to(link["target"])
+                    continue
+                if source.is_dir():
+                    copied.symlink_to(_directory_symlink(source, root)["target"], target_is_directory=True)
+                    continue
+            if source.is_dir():
+                copy(source, copied)
+            else:
+                shutil.copy2(source, copied)
+        shutil.copystat(directory, target)
+
+    copy(root, destination)
+
+
+def _tree(root: Path, *, allow_dangling_symlinks: bool = False) -> dict[str, dict[str, Any]]:
+    """Inventory sealed M2M aliases without changing the static capture policy."""
+    return _strict_tree(root, allow_directory_symlinks=True, allow_dangling_symlinks=allow_dangling_symlinks)
+
+
+def _snapshot_tree(root: Path, *, allow_dangling_symlinks: bool = False) -> dict[str, Any]:
+    # File identities are checked while hashing; directory aliases retain their text.
+    return _snapshot_rows(_tree(root, allow_dangling_symlinks=allow_dangling_symlinks))
 
 
 def _declared_loader_env(
@@ -989,12 +1056,12 @@ def prepare_plan(
     if torch_so is None or numpy_so is None:
         raise SealedM2MError("selected torch/NumPy ELF roots are absent")
     libs = _system_libs(interpreter, torch_so, numpy_so)
-    # Inventory *before* copying: `du` does not dereference a directory link,
-    # whereas copytree does.  These exact normalized bytes and topology are
+    # Inventory *before* copying: directory aliases retain their topology and
+    # file aliases are dereferenced. These exact normalized bytes and topology are
     # part of the plan and are rechecked at issuance, before any 9 GB copy.
     selected_trees = {
         "venv": _source_tree(venv, skip_lib64=True),
-        "base": _source_tree(base.resolve()),
+        "base": _source_tree(base.resolve(), allow_dangling_symlinks=True),
         # The guest receives only the selected package source (see _stage_source),
         # never these transient caches. -B prevents guest bytecode writes; it does
         # not by itself disable reading existing bytecode.
@@ -1298,7 +1365,8 @@ def _issue(
     )
     # Rehash the copied bytes against the antecedent selection, not mutable
     # host paths: a source change after prepare_plan must never be executed.
-    source_rows, runtime_rows = _tree(source), readonly_runtime.effective_rows(reuse) if reuse else _tree(runtime)
+    source_rows = _tree(source)
+    runtime_rows = readonly_runtime.effective_rows(reuse) if reuse else _tree(runtime, allow_dangling_symlinks=True)
     selected_schemas = _verify_staged_selection(
         plan, source, Path(reuse["entry"]) if reuse else runtime, source_rows=source_rows, runtime_rows=runtime_rows
     )
@@ -1316,7 +1384,7 @@ def _issue(
         elif _file_digest(copied) != _file_digest(Path(name)):
             raise SealedM2MError(f"system ELF snapshot differs from selected bytes: {name}")
     source_digest = _snapshot_rows(source_rows)
-    runtime_digest = _snapshot_tree(runtime) if reuse else _snapshot_rows(runtime_rows)
+    runtime_digest = _snapshot_tree(runtime, allow_dangling_symlinks=True) if reuse else _snapshot_rows(runtime_rows)
     del source_rows, runtime_rows
     if source_digest["bytes"] + runtime_digest["bytes"] > plan["max_snapshot_bytes"]:
         raise SealedM2MError("actual snapshot bytes exceed selected cap")
@@ -1423,7 +1491,10 @@ def _write_pending(
         if plan["schema"] == SCHEMA_V3
         else _materialized_v2(output, source, output, plan)
     )
-    if (_snapshot_tree(source), _snapshot_tree(runtime)) != (source_digest, runtime_digest):
+    if (_snapshot_tree(source), _snapshot_tree(runtime, allow_dangling_symlinks=True)) != (
+        source_digest,
+        runtime_digest,
+    ):
         raise SealedM2MError("sealed source or runtime changed during capture")
     if plan.get("runtime_reuse") is not None:
         readonly_runtime.verify(plan, plan["runtime_reuse"], runtime)
@@ -1584,7 +1655,7 @@ def replay_verify(
     _validate_snapshots(
         source, runtime, output, schema=schema, **({"runtime_reuse": reuse} if reuse is not None else {})
     )
-    source_rows, runtime_rows = _tree(source), _tree(runtime)
+    source_rows, runtime_rows = _tree(source), _tree(runtime, allow_dangling_symlinks=True)
     if (_snapshot_rows(source_rows), _snapshot_rows(runtime_rows), _snapshot_tree(output)) != (
         doc.get("source"),
         doc.get("guest_root"),
@@ -1713,7 +1784,7 @@ def replay_verify(
                 ),
                 replay,
             )
-    if (_snapshot_tree(source), _snapshot_tree(runtime), _snapshot_tree(output)) != (
+    if (_snapshot_tree(source), _snapshot_tree(runtime, allow_dangling_symlinks=True), _snapshot_tree(output)) != (
         doc["source"],
         doc["guest_root"],
         doc["output"],
