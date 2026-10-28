@@ -907,6 +907,21 @@ def generate_target(
                     )
                     print(f"  [roster] {e.get('name')}: NOT BUILT — {why}")
                     continue
+                uncapturable = withhold_uncapturable_micro_model(
+                    e, exc, detail=detail, must_refuse=e.get("outcome") == "refuse"
+                )
+                if uncapturable is not None:
+                    host_placed.append(
+                        _withhold_with_qualifying_groups(
+                            uncapturable,
+                            out_root / str(e.get("cat") or "") / str(e.get("name") or ""),
+                            out_root=out_root,
+                            written=written,
+                            missing_ok=True,
+                        )
+                    )
+                    print(f"  [placement] {e.get('name')}: NOT PUBLISHED — {uncapturable['reason']}", flush=True)
+                    continue
                 gap = withhold_source_gap(
                     e, out_root / str(e.get("cat") or "") / str(e.get("name") or ""), exc=exc, detail=detail
                 )
@@ -941,11 +956,16 @@ def generate_target(
                         )
                     admission.append({"capsule": e.get("name"), "observation": "emitted_capsule", **observed})
                     if e.get("op") == "composition_program":
-                        from .composition_generation import require_placement, withhold_unplaced
+                        from .composition_generation import (
+                            require_placement,
+                            withhold_unaccelerated_twin,
+                            withhold_unplaced,
+                        )
 
-                        # Verified evidence discloses a positive composition the screen cannot place whole
-                        # as planned_not_generated; the member refusals stand and nothing replaces them.
-                        unplaced = withhold_unplaced(actual, observed, Path(w)) if evidence_mode != "diagnostic" else None
+                        # Verified and diagnostic evidence alike disclose a positive composition the screen
+                        # cannot place whole as planned_not_generated; the member refusals stand and nothing
+                        # replaces them.
+                        unplaced = withhold_unplaced(actual, observed, Path(w))
                         if unplaced is not None:
                             composition_unplaced.append(unplaced)
                             print(
@@ -953,6 +973,14 @@ def generate_target(
                                 f"{unplaced['unplaced_members']} are not admitted on the accelerator",
                                 flush=True,
                             )
+                            continue
+                        # A must-refuse twin that places nothing on the accelerator grades no author work:
+                        # withheld and disclosed with the verbatim reason (host_placement_not_published),
+                        # never exempted from the public placement check.
+                        twin = withhold_unaccelerated_twin(actual, observed, Path(w))
+                        if twin is not None:
+                            host_placed.append(twin)
+                            print(f"  [placement] {e.get('name')}: NOT PUBLISHED — {twin['reason']}", flush=True)
                             continue
                         require_placement(actual, observed)
                     # PLACEMENT DECIDES PUBLICATION. A written program with no accelerator-placed operation
@@ -1023,7 +1051,9 @@ def generate_target(
                             host_placed.append(withheld)
                             print(f"  [placement] {e.get('name')}: NOT PUBLISHED — {withheld['reason']}", flush=True)
                             continue
-                        gap = withhold_source_gap(e, Path(w), observed=observed, must_refuse=must_refuse)
+                        gap = withhold_source_gap(
+                            e, Path(w), observed=observed, must_refuse=must_refuse, out_root=out_root, written=written
+                        )
                         if gap is not None:
                             source_gaps.append(gap)
                             print(f"  [source-gap] {e.get('name')}: NOT PUBLISHED — {gap['reason']}", flush=True)
@@ -1565,6 +1595,35 @@ def withhold_unadmitted_micro_model(entry: dict, observed: dict, *, must_refuse:
     }
 
 
+def withhold_uncapturable_micro_model(
+    entry: dict, exc: BaseException, *, detail: str, must_refuse: bool
+) -> dict | None:
+    """Account for a synthesized micro-model whose generation-time capture model2MLIR refuses.
+
+    The micro-model is derived from the application captures; when the selected model2MLIR cannot lower
+    its program cleanly (a typed ``M2MUnavailable``, e.g. an opaque op left in the int8 capture), there is
+    no program to screen or publish. Like a micro-model the host lane cannot admit, it is withheld and
+    disclosed with the verbatim refusal instead of failing generation. Only this case is relaxed: a roster
+    model, a must-refuse member, any capsule that is not a synthesized micro-model sweep entry, and any
+    other exception still fail generation.
+    """
+    from merlin.targetgen.capture_refusals import M2MUnavailable
+
+    if (
+        must_refuse
+        or _is_roster_capsule(entry)
+        or not entry.get("micro_model")
+        or entry.get("source_role") != "derived_sweep"
+        or not isinstance(exc, M2MUnavailable)
+    ):
+        return None
+    return {
+        "capsule": str(entry.get("name", "?")),
+        "placements": {},
+        "reason": "generation-time capture refused by the selected model2MLIR: " + str(detail),
+    }
+
+
 def withhold_unadmitted_member(
     entry: dict,
     observed: dict,
@@ -1588,6 +1647,13 @@ def withhold_unadmitted_member(
     record = withhold_unadmitted_micro_model(entry, observed, must_refuse=must_refuse)
     if record is None:
         return None
+    return _withhold_with_qualifying_groups(record, directory, out_root=out_root, written=written)
+
+
+def _withhold_with_qualifying_groups(
+    record: dict, directory: Path, *, out_root: Path | None, written: Iterable[Path], missing_ok: bool = False
+) -> dict:
+    """Remove a withheld member and the qualifying group capsules only it names; record the groups removed."""
     groups: list[Path] = []
     if out_root is not None:
         try:
@@ -1596,7 +1662,7 @@ def withhold_unadmitted_member(
             groups = []  # a group that is absent leaves nothing on disk to remove
         shared = {Path(path) for path in written} | _groups_named_by_others(out_root, directory)
         groups = [group for group in groups if group not in shared]
-    shutil.rmtree(directory)
+    shutil.rmtree(directory, ignore_errors=missing_ok)
     for group in groups:
         shutil.rmtree(group)
     if groups:
@@ -1662,12 +1728,20 @@ def disclosed_source_gap(
     }
 
 
-def withhold_source_gap(entry: dict, directory: Path, **evidence) -> dict | None:
-    """Record a disclosed source gap and remove whatever was written for it, so no glob or commitment sees it."""
+def withhold_source_gap(
+    entry: dict, directory: Path, *, out_root: Path | None = None, written: Iterable[Path] = (), **evidence
+) -> dict | None:
+    """Record a disclosed source gap and remove whatever was written for it, so no glob or commitment sees it.
+
+    A qualified model capsule that the host lane then cannot admit names the group capsules that qualified
+    it; the call site skips the loop that screens and commits them, so they leave with it exactly as a
+    withheld micro-model's do (``withhold_unadmitted_member``): a group a published member or another capsule
+    still under ``out_root`` names is kept, and the removed ones are recorded as ``qualifying_groups_withheld``.
+    """
     record = disclosed_source_gap(entry, **evidence)
-    if record is not None:
-        shutil.rmtree(directory, ignore_errors=True)
-    return record
+    if record is None:
+        return None
+    return _withhold_with_qualifying_groups(record, directory, out_root=out_root, written=written, missing_ok=True)
 
 
 def withhold_unaccelerated(name: str, observed: dict, directory: Path, *, capsule: dict | None = None) -> dict | None:
