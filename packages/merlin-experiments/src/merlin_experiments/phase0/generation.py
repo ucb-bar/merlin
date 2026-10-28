@@ -854,6 +854,10 @@ def generate_target(
     workers = worker_limit() if getattr(selected_capture, "parallel_safe", False) is True else 1
     prepare_model = (lambda e: prepare_entry(e, defer_model=True)) if workers > 1 else None
     print(f"  [capture] independent workers={workers}; dependent model writes remain ordered", flush=True)
+    # A refusal twin is published when a positive of its chain and scheme is placed on the accelerator, so
+    # the twins are screened after every positive (a stable move; every other entry keeps its order).
+    placed_positive_groups: set = set()
+    entries = [e for e in entries if not _is_composition_twin(e)] + [e for e in entries if _is_composition_twin(e)]
     with closing(ordered_jobs(entries, prepare_entry, workers=workers, prepare_model=prepare_model)) as jobs:
         for e, job in jobs:
             family = (e.get("performance") or {}).get("family")
@@ -957,7 +961,9 @@ def generate_target(
                     admission.append({"capsule": e.get("name"), "observation": "emitted_capsule", **observed})
                     if e.get("op") == "composition_program":
                         from .composition_generation import (
+                            positive_is_placed,
                             require_placement,
+                            twin_group,
                             withhold_unaccelerated_twin,
                             withhold_unplaced,
                         )
@@ -977,12 +983,16 @@ def generate_target(
                         # A must-refuse twin that places nothing on the accelerator grades no author work:
                         # withheld and disclosed with the verbatim reason (host_placement_not_published),
                         # never exempted from the public placement check.
-                        twin = withhold_unaccelerated_twin(actual, observed, Path(w))
+                        twin = withhold_unaccelerated_twin(
+                            actual, observed, Path(w), placed_positive_groups=placed_positive_groups
+                        )
                         if twin is not None:
                             host_placed.append(twin)
                             print(f"  [placement] {e.get('name')}: NOT PUBLISHED — {twin['reason']}", flush=True)
                             continue
                         require_placement(actual, observed)
+                        if positive_is_placed(actual, observed):
+                            placed_positive_groups.add(twin_group(actual))
                     # PLACEMENT DECIDES PUBLICATION. A written program with no accelerator-placed operation
                     # grades none of the author's work (host placement is Merlin-supplied), so it is removed
                     # and reported, exactly as an unprovable forbid is, never left on disk for a glob.
@@ -1046,7 +1056,7 @@ def generate_target(
                     if evidence_mode != "diagnostic" and observed["status"] != "admitted" and not must_refuse:
                         withheld = withhold_unadmitted_member(
                             e, observed, Path(w), must_refuse=must_refuse, out_root=out_root, written=written
-                        )
+                        ) or withhold_pending_seeded_slice(e, observed, Path(w), must_refuse=must_refuse)
                         if withheld is not None:
                             host_placed.append(withheld)
                             print(f"  [placement] {e.get('name')}: NOT PUBLISHED — {withheld['reason']}", flush=True)
@@ -1595,6 +1605,34 @@ def withhold_unadmitted_micro_model(entry: dict, observed: dict, *, must_refuse:
     }
 
 
+def withhold_pending_seeded_slice(entry: dict, observed: dict, directory: Path, *, must_refuse: bool) -> dict | None:
+    """Withhold and disclose a synthesized ``SY_int_mm_seeded`` slice that waits only on an unreviewed host row.
+
+    The seeded contraction's emitted guard and broadcast need host rows. While one of them is only PROPOSED the
+    screen is ``unknown`` with ``pending_host_review_only``; the slice is then removed from the output tree and
+    reported verbatim as a withheld member, never published and never failing verified generation. Only this
+    case is relaxed: a must-refuse member, any other capsule, an ``unsupported`` screen and any ``unknown`` that
+    is not purely a pending host review still fail.
+    """
+    if (
+        must_refuse
+        or _is_roster_capsule(entry)
+        or entry.get("capture_op") != "int_mm_seeded"
+        or entry.get("source_role") != "model_derived"
+        or not str(entry.get("name", "")).startswith("SY_int_mm_seeded_")
+        or observed.get("status") != "unknown"
+        or observed.get("pending_host_review_only") is not True
+    ):
+        return None
+    record = {
+        "capsule": str(entry.get("name", "?")),
+        "placements": copy.deepcopy(observed.get("placements") or {}),
+        "reason": "emitted program waits on an unreviewed host row (pending operator review of a proposed host row): "
+        + str(observed.get("reason", "")),
+    }
+    return _withhold_with_qualifying_groups(record, directory, out_root=None, written=(), missing_ok=True)
+
+
 def withhold_uncapturable_micro_model(
     entry: dict, exc: BaseException, *, detail: str, must_refuse: bool
 ) -> dict | None:
@@ -1749,6 +1787,10 @@ def withhold_source_gap(
     if record is None:
         return None
     return _withhold_with_qualifying_groups(record, directory, out_root=out_root, written=written, missing_ok=True)
+
+
+def _is_composition_twin(entry: dict) -> bool:
+    return entry.get("op") == "composition_program" and entry.get("outcome") == "refuse"
 
 
 def withhold_unaccelerated(name: str, observed: dict, directory: Path, *, capsule: dict | None = None) -> dict | None:
