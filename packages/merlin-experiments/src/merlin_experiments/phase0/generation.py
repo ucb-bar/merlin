@@ -652,6 +652,19 @@ def generate_target(
                 preflight_entry(entry, binding=binding)
             except ValueError as exc:
                 preallocation_denials[entry["name"]] = str(exc)
+    composition_selection = {}
+    composition_unplaced: list[dict] = []
+    if not component_only and evidence is not None:
+        from merlin.targetgen.composition_corpus import synthesize_compositions_enabled
+        from .composition_generation import append_declared, selected_facts
+
+        workload = te.workload_spec or {}
+        if synthesize_compositions_enabled(workload) and evidence.software_spec.get("compositions"):
+            entries = append_declared(
+                entries, evidence.software_spec, selected_facts(evidence, selected_requirement, binding),
+                budget=int(workload.get("max_synthesized_capsules", 160)),
+                selection_sink=composition_selection,
+            )
     if evidence is not None and evidence.software_spec:
         screened = []
         for entry in entries:
@@ -755,6 +768,7 @@ def generate_target(
     # name, and re-raised at the end -- the run still fails, it just fails after doing the work it could.
     written, failures, unbuilt_roster, unprovable_forbids, omitted, admission = [], [], [], [], [], []
     host_placed: list[dict] = []
+    source_gaps: list[dict] = []
     refused_generated: list[Path] = []
     from .parallel_capture import ordered_jobs, worker_limit
 
@@ -892,6 +906,13 @@ def generate_target(
                     )
                     print(f"  [roster] {e.get('name')}: NOT BUILT — {why}")
                     continue
+                gap = withhold_source_gap(
+                    e, out_root / str(e.get("cat") or "") / str(e.get("name") or ""), exc=exc, detail=detail
+                )
+                if gap is not None:
+                    source_gaps.append(gap)
+                    print(f"  [source-gap] {e.get('name')}: NOT BUILT — {gap['reason']}", flush=True)
+                    continue
                 failures.append((e.get("name", "?"), detail))
                 print(f"  [failure] {e.get('name', '?')}: {detail}", flush=True)
                 if family:
@@ -918,6 +939,21 @@ def generate_target(
                             host_capabilities=evidence.host_capabilities,
                         )
                     admission.append({"capsule": e.get("name"), "observation": "emitted_capsule", **observed})
+                    if e.get("op") == "composition_program":
+                        from .composition_generation import require_placement, withhold_unplaced
+
+                        # Verified evidence discloses a positive composition the screen cannot place whole
+                        # as planned_not_generated; the member refusals stand and nothing replaces them.
+                        unplaced = withhold_unplaced(actual, observed, Path(w)) if evidence_mode != "diagnostic" else None
+                        if unplaced is not None:
+                            composition_unplaced.append(unplaced)
+                            print(
+                                f"  [composition] {e.get('name')}: NOT GENERATED — members "
+                                f"{unplaced['unplaced_members']} are not admitted on the accelerator",
+                                flush=True,
+                            )
+                            continue
+                        require_placement(actual, observed)
                     # PLACEMENT DECIDES PUBLICATION. A written program with no accelerator-placed operation
                     # grades none of the author's work (host placement is Merlin-supplied), so it is removed
                     # and reported, exactly as an unprovable forbid is, never left on disk for a glob.
@@ -979,6 +1015,16 @@ def generate_target(
                         actual["source_reference"] = diagnostic_entry(actual, observed)["source_reference"]
                     (Path(w) / "capsule.yaml").write_text(yaml.safe_dump(actual, sort_keys=False))
                     if evidence_mode != "diagnostic" and observed["status"] != "admitted" and not must_refuse:
+                        withheld = withhold_unadmitted_member(e, observed, Path(w), must_refuse=must_refuse)
+                        if withheld is not None:
+                            host_placed.append(withheld)
+                            print(f"  [placement] {e.get('name')}: NOT PUBLISHED — {withheld['reason']}", flush=True)
+                            continue
+                        gap = withhold_source_gap(e, Path(w), observed=observed, must_refuse=must_refuse)
+                        if gap is not None:
+                            source_gaps.append(gap)
+                            print(f"  [source-gap] {e.get('name')}: NOT PUBLISHED — {gap['reason']}", flush=True)
+                            continue
                         failures.append((e.get("name", "?"), "emitted SW operation admission: " + observed["reason"]))
                         print(
                             f"  [failure] {e.get('name', '?')}: emitted SW operation admission: {observed['reason']}",
@@ -1208,6 +1254,22 @@ def generate_target(
             "ledger": "phase2-deferred.json",
             "sha256": hashlib.sha256(deferred_raw).hexdigest(),
         }
+    from .composition_generation import coverage as composition_coverage
+
+    withheld_compositions = {row["capsule"] for row in composition_unplaced}
+    performance_record["composition_coverage"] = composition_coverage(
+        [entry for entry in entries if entry.get("name") not in withheld_compositions]
+    )
+    if composition_selection:
+        performance_record["composition_selection"] = composition_selection
+    if composition_unplaced:
+        performance_record.setdefault("composition_selection", {})["planned_not_generated"] = sorted(
+            composition_unplaced, key=lambda row: row["capsule"]
+        )
+        print(
+            f"  [composition] {len(composition_unplaced)} selected composition(s) need a member the screen "
+            f"does not admit on the accelerator; they are recorded as planned_not_generated, never published"
+        )
     update_provenance_manifest(
         written,
         cap_root=out_root,
@@ -1308,6 +1370,7 @@ def generate_target(
             "operation_admission": admission,
             "unprovable_forbids": unprovable_forbids,
             "host_placement_not_published": host_placed,
+            "disclosed_source_gaps": source_gaps,
             "failures": [{"capsule": n, "reason": why} for n, why in failures],
             "performance_materialization_errors": len(_performance_errors),
             "qualification": "not_established",
@@ -1471,6 +1534,98 @@ def _with_reference_gate(entry: dict, te, descriptor: Path) -> dict:
     if not resolved.is_absolute():
         resolved = Path(descriptor).parent / resolved
     return {**entry, "reference_gate": str(resolved)}
+
+
+def withhold_unadmitted_micro_model(entry: dict, observed: dict, *, must_refuse: bool) -> dict | None:
+    """Account for a synthesized micro-model whose emitted program the selected host lane cannot admit.
+
+    A synthesized micro-model is derived from the application captures, and the programs it emits can need
+    host operations the selected portable host lane does not support. That refusal is the host screen
+    working, not a fault of the corpus: the capsule is not published (it stays in the diagnostic cohort) and the
+    refusal is reported verbatim as a withheld member. Only this case is relaxed. A roster model, a must-refuse
+    member, a capsule that is not a synthesized micro-model sweep entry and any screen result other than
+    ``unsupported`` still fail verified generation, and so does any exception raised while emitting: this is
+    reached only after the writer returned and the written program was screened. The screen is unchanged.
+    """
+    if (
+        must_refuse
+        or _is_roster_capsule(entry)
+        or not entry.get("micro_model")
+        or entry.get("source_role") != "derived_sweep"
+        or observed.get("status") != "unsupported"
+    ):
+        return None
+    return {
+        "capsule": str(entry.get("name", "?")),
+        "placements": copy.deepcopy(observed.get("placements") or {}),
+        "reason": "emitted program not admitted by the selected host lane: " + str(observed.get("reason", "")),
+    }
+
+
+def withhold_unadmitted_member(entry: dict, observed: dict, directory: Path, *, must_refuse: bool) -> dict | None:
+    """Withhold a synthesized micro-model the host lane cannot admit: record it and remove what was written.
+
+    The member must leave the output tree, as a placement-withheld member does: a directory left under the
+    output root (even in ``_diagnostic``) is globbed as a corpus member, counted in the manifest and the
+    commitments, and copied into the release, while the same capsule is also reported as not published.
+    Returns the record that replaces it in the manifest, or ``None`` when the member stays and fails.
+    """
+    record = withhold_unadmitted_micro_model(entry, observed, must_refuse=must_refuse)
+    if record is not None:
+        shutil.rmtree(directory)
+    return record
+
+
+def disclosed_source_gap(
+    entry: dict, *, exc: BaseException | None = None, detail: str | None = None, observed: dict | None = None,
+    must_refuse: bool = False,
+) -> dict | None:
+    """Name a source-backed model capsule that the selected inputs cannot produce, with its verbatim reason.
+
+    A model captured from an application can be refused for reasons that belong to the inputs rather than the
+    corpus: its writer raises a typed refusal (the capture cannot be described by one numerical policy, or has
+    no device group whose arithmetic can be verified) or its emitted program needs host operations the selected
+    host lane does not declare. Such a capsule is disclosed with the exact reason and its digest and is not
+    published. Only a typed refusal or an ``unsupported`` screen of a materialized source capsule qualifies; a
+    roster model, a must-refuse member and every other exception (a bug) stay fatal. Whether a given capsule
+    and reason are EXPECTED is decided by the release review, which holds the reviewed table.
+    """
+    if (
+        must_refuse
+        or _is_roster_capsule(entry)
+        or str(entry.get("kind")) != "model"
+        or entry.get("source_role") != "materialized_iteration_capture"
+    ):
+        return None
+    if exc is not None:
+        from merlin.targetgen.capture_refusals import M2MUnavailable
+
+        from .model_qualification import QualificationMissing
+
+        typed = isinstance(exc, M2MUnavailable) or (
+            isinstance(exc, ValueError) and isinstance(exc.__cause__, QualificationMissing)
+        )
+        if not typed:
+            return None
+        kind, reason = "writer_refusal", str(detail if detail is not None else exc)
+    elif observed is not None and observed.get("status") == "unsupported":
+        kind, reason = "host_lane_admission", "emitted SW operation admission: " + str(observed.get("reason", ""))
+    else:
+        return None
+    return {
+        "capsule": str(entry.get("name", "?")),
+        "kind": kind,
+        "reason": reason,
+        "reason_sha256": hashlib.sha256(reason.encode()).hexdigest(),
+    }
+
+
+def withhold_source_gap(entry: dict, directory: Path, **evidence) -> dict | None:
+    """Record a disclosed source gap and remove whatever was written for it, so no glob or commitment sees it."""
+    record = disclosed_source_gap(entry, **evidence)
+    if record is not None:
+        shutil.rmtree(directory, ignore_errors=True)
+    return record
 
 
 def withhold_unaccelerated(name: str, observed: dict, directory: Path, *, capsule: dict | None = None) -> dict | None:
