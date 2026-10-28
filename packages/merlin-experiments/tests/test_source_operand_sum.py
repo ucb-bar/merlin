@@ -122,10 +122,15 @@ def test_per_operand_chain_is_proven_with_its_exact_constants(tmp_path):
     assert chain["readout_scale"] == float(SIXTH) and chain["relu"] is True and chain["shape"] == [16, 16]
 
 
-def test_float_single_rounding_sum_is_not_observed_even_at_unit_multipliers(tmp_path):
-    # Exact at unit multipliers, but its realization binds the single-rounding contract, whose
-    # witness (audit_i8_operand_sum) has no readout-gain parameter: the gain would go unscreened.
-    assert prove(tmp_path, unit_sum()) == []
+def test_float_single_rounding_sum_is_observed_only_at_unit_multipliers(tmp_path):
+    # Exact at unit multipliers, and its realization binds the single-rounding contract, whose
+    # witness (audit_i8_operand_sum) now carries the readout gain: the gain is screened, so the unit
+    # float sum IS observed (as single_rounding). Any other multiplier is not (see
+    # test_source_operand_sum_single.py for the refusals and the witness).
+    [chain] = prove(tmp_path, unit_sum())
+    assert chain["rounding"] == "single_rounding" and chain["lhs_scale"] == chain["rhs_scale"] == 1.0
+    assert chain["readout_scale"] == float(SIXTH) and chain["sum_members"] == [1]
+    assert prove(tmp_path, unit_sum(s0="0.5")) == [] and prove(tmp_path, unit_sum(s1="1.0000001")) == []
 
 
 WRONG_PER_OPERAND = {
@@ -139,7 +144,6 @@ WRONG_PER_OPERAND = {
     "sum_of_one_operand_twice": {"add": "%a, %a"},
     "same_requant_twice": {"ins": ("%left", "%left")},
     "both_requants_of_one_input": {"right": requant("right", "%Left", gain=TENTH)},
-    "readout_two_gains": {"readout_gain": SIXTH, "readout_second": TENTH},
     "requant_result_escapes": {"extra_return": "%left"},
 }
 
@@ -147,6 +151,21 @@ WRONG_PER_OPERAND = {
 @pytest.mark.parametrize("variant", WRONG_PER_OPERAND.values(), ids=WRONG_PER_OPERAND.keys())
 def test_wrong_per_operand_variants_are_not_proven(tmp_path, variant):
     assert prove(tmp_path, per_operand(**variant)) == []
+
+
+def test_column_varying_readout_is_proved_but_yields_no_rows_without_the_declared_screen(tmp_path):
+    # The proof keeps the per-column gains; only a reviewed spec row declaring the column-component
+    # screen (tests/test_source_operand_sum_columns.py) turns them into rows.
+    from merlin_experiments.phase0.source_fused_stages import operand_sum_rows
+
+    [chain] = prove(tmp_path, per_operand(readout_gain=SIXTH, readout_second=TENTH))
+    assert chain["readout_scale"] is None
+    assert chain["readout_gains"] == [float(SIXTH)] * 8 + [float(TENTH)] * 8
+    assert operand_sum_rows(chain, evidence=_Evidence([FACET])) is None
+
+
+def test_requant_gains_must_stay_uniform_even_if_the_readout_may_vary(tmp_path):
+    assert prove(tmp_path, per_operand(left=requant("left", "%Left", second=TENTH), readout_second=TENTH)) == []
 
 
 def test_unsupported_numerics_or_strategy_prove_nothing(tmp_path):

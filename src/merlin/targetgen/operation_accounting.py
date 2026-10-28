@@ -163,10 +163,13 @@ def _observed_signature(row: dict) -> dict:
     # Composition observed in a written program (an epilogue stage and the family that produced its
     # operand). Captured application rows carry none, so they stay unresolved exactly as before.
     for key, value in (row.get("composed_observation") or {}).items():
-        if key in {"epilogues", "composed_with", "scale_granularity"} and value is not None:
+        if key in {"epilogues", "composed_with", "scale_granularity", "scale_source"} and value is not None:
             observed[key] = value
     if row.get("numeric_screen") is not None:
         observed["numeric_screen"] = row["numeric_screen"]
+    # Dedicated field, never a signature constraint: a fused readout gain screened per column component.
+    if row.get("output_column_component") is not None:
+        observed["output_column_component"] = row["output_column_component"]
     geometry = row.get("contraction_shape") or {}
     observed["dimensions"] = {axis: geometry[axis] for axis in ("M", "K", "N") if type(geometry.get(axis)) is int}
     return observed

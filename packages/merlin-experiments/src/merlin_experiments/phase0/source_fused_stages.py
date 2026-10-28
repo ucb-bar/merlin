@@ -31,6 +31,7 @@ module admits nothing itself.
 from __future__ import annotations
 
 import math
+import struct
 from pathlib import Path
 
 _MATMUL_MAPS = (
@@ -40,6 +41,7 @@ _MATMUL_MAPS = (
 )
 _IDENTITY2 = "affine_map<(d0, d1) -> (d0, d1)>"
 _COLUMN2 = "affine_map<(d0, d1) -> (d1)>"
+_SCALAR2 = "affine_map<(d0, d1) -> (0)>"
 _PARALLEL = "#linalg.iterator_type<parallel>"
 _REDUCTION = "#linalg.iterator_type<reduction>"
 _NARROW = {"i8": (-128.0, 127.0)}
@@ -205,12 +207,18 @@ def _column_values(values: list[int] | None, rows: int, columns: int) -> list[in
 
 
 def bias_add(op, accumulator) -> dict | None:
-    """``accumulator + bias`` elementwise in i32, where the bias is ONE i32 value per output column.
+    """``accumulator + bias`` elementwise in i32: a per-column bias stage, or a full accumulator seed.
 
-    The fused bias stage adds a per-column bias, so the written bias must be exactly that: an
+    The fused bias stage adds ONE i32 value per output column, so it is observed only for an
     ``[N]`` vector broadcast along M (map ``(d0, d1) -> (d1)``), or an ``[M, N]`` tensor that is
-    provably constant along M (``M == 1``, or a constant whose rows are all equal). A runtime or
-    row-varying ``[M, N]`` bias is a different computation and stays unobserved.
+    provably constant along M (``M == 1``, or a constant whose rows are all equal).
+
+    Any other identity-indexed ``[M, N]`` i32 tensor (a runtime input, or a constant whose rows
+    differ) is NOT that stage. It is returned as an accumulator ``seed`` instead: the reviewed
+    contraction's int32 accumulator seed (one full-width, unscaled i32 load of the whole tensor into
+    the accumulator, which the contraction then adds onto). i32 addition wraps in the source and on
+    the device, so ``(A @ B) + S`` and ``S`` seeded then accumulated are equal for every ``S``.
+    ``bias_bound`` is ``None`` for a runtime seed.
     """
     if len(op.inputs) != 2 or op.inputs[0] is not accumulator or not _fresh_output(op):
         return None
@@ -225,15 +233,18 @@ def bias_add(op, accumulator) -> dict | None:
         return None
     rows, columns = acc[0]
     values = _dense_int(op.inputs[1])
+    seed = False
     if broadcast:
         if bias[0] != [columns]:
             return None
     elif bias[0] != acc[0]:
         return None
     elif rows != 1:
-        values = _column_values(values, rows, columns)
-        if values is None:
-            return None
+        column = _column_values(values, rows, columns)
+        if column is None:
+            seed = True
+        else:
+            values = column
     x, y, _ = op.body.block.args
     body = _body(op)
     if [_name(item) for item in body] != ["arith.addi", "linalg.yield"]:
@@ -243,7 +254,11 @@ def bias_add(op, accumulator) -> dict | None:
         return None
     if yld.operands[0] is not add.results[0]:
         return None
-    return {"bias": {"dtype": "i32", "shape": [columns]}, "bias_bound": max(map(abs, values)) if values else None}
+    bound = max(map(abs, values)) if values else None
+    if seed:
+        source = "runtime_input" if values is None else "constant"
+        return {"seed": {"dtype": "i32", "shape": [rows, columns], "source": source}, "bias_bound": bound}
+    return {"bias": {"dtype": "i32", "shape": [columns]}, "bias_bound": bound}
 
 
 def readout(
@@ -254,11 +269,19 @@ def readout(
     strategy: str | None = None,
     bound: int | None = None,
     source_dtype: str = "i32",
+    runtime_scale: int | None = None,
 ) -> dict | None:
     """The selected readout of an i32 accumulator to a narrow integer: [relu,] scale, round half even, saturate.
 
     ``source_dtype`` names the integer type read (``i32`` for an accumulator; ``i8`` for an operand
     load requantized by the same body, see ``operand_sum_chain``).
+
+    ``runtime_scale`` is the position of the function argument the capsule declares as its runtime
+    readout scale (``None``: none). The gain may then be that argument instead of a constant: one
+    ``tensor<1xf32>`` read through ``(d0, d1) -> (0)``, under ``f32_product_rne`` only. Its value is
+    not known here; the caller passes it only under the reviewed runtime-scale domain (finite and
+    >= 0, ``runtime_scale_domain``), where relu-then-scale and the stage list's scale-then-relu agree
+    exactly as they do for a non-negative constant gain.
 
     The body computes ``f32(acc) * gain`` rounded once: that IS the readout only under the
     ``f32_product_rne`` strategy. Under any other (e.g. an exact rational readout) it is equal only
@@ -269,16 +292,28 @@ def readout(
         return None
     if numerics.get("acc_scale_rounding") != "half_even" or numerics.get("narrowing") != "saturate_to_declared_dtype":
         return None
-    if not _generic(op, (_IDENTITY2, _COLUMN2, _IDENTITY2), (_PARALLEL, _PARALLEL)) or len(op.inputs) != 2:
+    runtime = runtime_scale is not None and _generic(op, (_IDENTITY2, _SCALAR2, _IDENTITY2), (_PARALLEL, _PARALLEL))
+    if not runtime and not _generic(op, (_IDENTITY2, _COLUMN2, _IDENTITY2), (_PARALLEL, _PARALLEL)):
         return None
-    if op.inputs[0] is not accumulator or not _fresh_output(op):
+    if len(op.inputs) != 2 or op.inputs[0] is not accumulator or not _fresh_output(op):
         return None
     acc, result = _tensor(op.inputs[0]), _tensor(op.results[0])
     if acc is None or result is None or acc[1] != source_dtype or result[1] not in _NARROW or acc[0] != result[0]:
         return None
-    gains = _dense_f32(op.inputs[1])
-    if gains is None or len(gains) != result[0][-1]:
-        return None
+    if runtime:
+        scale = op.inputs[1]
+        if (
+            strategy != "f32_product_rne"
+            or not _program_input(scale)
+            or scale.index != runtime_scale
+            or _tensor(scale) != ([1], "f32")
+        ):
+            return None
+        gains = None
+    else:
+        gains = _dense_f32(op.inputs[1])
+        if gains is None or len(gains) != result[0][-1]:
+            return None
     if strategy != "f32_product_rne" and not all(g > 0 and math.frexp(g)[0] == 0.5 for g in gains):
         return None
     lo_bound, hi_bound = _NARROW[result[1]]
@@ -311,7 +346,7 @@ def readout(
             return None
         value = rectify.results[0]
         # relu before the scale commutes with it only for non-negative multipliers.
-        if any(g < 0 for g in gains):
+        if any(g < 0 for g in gains or ()):
             return None
     scale, rounding, lo, hi, floor, ceil, narrow, yld = it
     if set(map(id, scale.operands)) != {id(value), id(gain)} or scale.operands[0] is scale.operands[1]:
@@ -328,11 +363,37 @@ def readout(
         return None
     if yld.operands[0] is not narrow.results[0]:
         return None
-    return {
-        "relu": relu,
-        "gains": gains,
-        "result": {"dtype": result[1], "shape": result[0]},
-    }
+    proven = {"relu": relu, "gains": gains, "result": {"dtype": result[1], "shape": result[0]}}
+    if runtime:
+        proven["scale_source"] = "runtime_input"
+    return proven
+
+
+def runtime_scale_domain(spec: dict) -> dict | None:
+    """The reviewed domain of a runtime readout-scale input, when it is finite and non-negative.
+
+    ``quantization.numerics.policies.scale_source.runtime_input`` must be the rtl_derived policy and
+    carry a reviewed ``domain`` with ``nonfinite: forbid`` and a finite ``minimum >= 0``.
+    """
+    policy = (
+        (((spec.get("quantization") or {}).get("numerics") or {}).get("policies") or {})
+        .get("scale_source", {})
+        .get("runtime_input")
+        or {}
+    )
+    domain = policy.get("domain") or {}
+    minimum = domain.get("minimum")
+    if (
+        policy.get("value") != "runtime_input"
+        or policy.get("evidence") != "rtl_derived"
+        or domain.get("status") != "reviewed"
+        or domain.get("nonfinite") != "forbid"
+        or type(minimum) not in (int, float)
+        or not math.isfinite(minimum)
+        or minimum < 0
+    ):
+        return None
+    return {"minimum": float(minimum), "nonfinite": "forbid"}
 
 
 def _program_input(value) -> bool:
@@ -378,6 +439,68 @@ def integer_operand_sum(op) -> list[int] | None:
     return shape
 
 
+def unit_float_operand_sum(op) -> list[int] | None:
+    """``fptosi(roundeven(f32(a) * 1.0 + f32(b) * 1.0))`` of two i8 tensors: exactly ``a + b`` in i32.
+
+    Op-exact: two ``sitofp`` to f32, two constants both exactly 1.0, two ``mulf`` (each one distinct
+    ``sitofp`` result times one distinct unit constant), the ``addf`` of the two products, the
+    ``roundeven`` of that sum, an ``fptosi`` to i32 and the yield; no fast-math flag anywhere; two
+    distinct i8 inputs of one static shape, identity maps, a fresh output. Only UNIT multipliers are
+    accepted: then every product and the sum (|a + b| <= 256) are exact in f32, the rounding is the
+    identity and the integer result is the exact sum. Any other multiplier rounds, which is a
+    different computation this proof does not make.
+    """
+    pair = _elementwise_pair(op, "i8", "i32")
+    if pair is None:
+        return None
+    shape, x, y = pair
+    body = _body(op)
+    names = [_name(item) for item in body]
+    expected = [
+        "arith.sitofp",
+        "arith.sitofp",
+        "arith.constant",
+        "arith.constant",
+        "arith.mulf",
+        "arith.mulf",
+        "arith.addf",
+        "math.roundeven",
+        "arith.fptosi",
+        "linalg.yield",
+    ]
+    if names != expected or not all(_plain(item) for item in body):
+        return None
+    fa, fb, c0, c1, m0, m1, add, rounding, narrow, yld = body
+    if {id(fa.operands[0]), id(fb.operands[0])} != {id(x), id(y)}:
+        return None
+    if any(str(item.results[0].type) != "f32" for item in (fa, fb)):
+        return None
+    if _float_constant(c0) != 1.0 or _float_constant(c1) != 1.0:
+        return None
+    products, units = [], []
+    for mul in (m0, m1):
+        operands = list(mul.operands)
+        if len(operands) != 2 or operands[0] is operands[1]:
+            return None
+        factor = next((f for f in (fa, fb) if any(o is f.results[0] for o in operands)), None)
+        unit = next((c for c in (c0, c1) if any(o is c.results[0] for o in operands)), None)
+        if factor is None or unit is None:
+            return None
+        if {id(o) for o in operands} != {id(factor.results[0]), id(unit.results[0])}:
+            return None
+        products.append(factor)
+        units.append(unit)
+    if products[0] is products[1] or units[0] is units[1]:
+        return None
+    if len(add.operands) != 2 or {id(o) for o in add.operands} != {id(m0.results[0]), id(m1.results[0])}:
+        return None
+    if rounding.operands[0] is not add.results[0] or narrow.operands[0] is not rounding.results[0]:
+        return None
+    if str(narrow.results[0].type) != "i32" or yld.operands[0] is not narrow.results[0]:
+        return None
+    return shape
+
+
 def operand_sum_chain(op, users, *, numerics: dict, strategy: str | None) -> dict | None:
     """An operand sum of two program inputs read out once: the fused ``residual_add`` form.
 
@@ -385,49 +508,65 @@ def operand_sum_chain(op, users, *, numerics: dict, strategy: str | None) -> dic
     Only the ``per_operand`` form is proven: each of two distinct program inputs of one shape is
     requantized ``sat_i8(RNE(f32(x) * g))`` by ONE constant gain (the readout body with an i8
     source and no relu), each result used only by an exact ``extsi + addi``. The sum's only user
-    must be a proven readout with ONE constant gain (tensor granularity). The returned parameters
+    must be a proven readout (one gain per output column). The returned parameters
     are exactly the source program's: they feed the operand-sum numeric witness.
 
-    A float (single-rounding) sum is not observed, not even at unit multipliers where it is exact:
-    its realization binds the single-rounding contract, whose witness carries no readout gain.
+    The readout's gain may differ by output column (the requant gains may not). ``readout_gains`` is
+    always the per-column f32 list (length N); ``readout_scale`` is the one gain when it is uniform,
+    else ``None``. A column-varying readout only becomes rows through ``operand_sum_rows``, behind a
+    reviewed spec row that declares the column-component screen.
+
+    The one other proven form is the UNIT float sum (``unit_float_operand_sum``, exact at unit
+    multipliers): ``single_rounding`` with both scales 1.0 and no requantization members, over two
+    distinct program inputs. Its sole user must be the same proven readout; the single-rounding
+    witness (``single_rounding_readout_witness``) carries that readout gain, so the gain is screened
+    under the contract the single-rounding realization binds. Any other float sum is not observed.
     """
     shape = integer_operand_sum(op)
     if shape is None:
-        return None
-    members, scales, sources = [], [], []
-    for value in op.inputs:
-        requant = _defining_op(value)
-        if requant is None or users(value) is not op:
+        shape = unit_float_operand_sum(op)
+        if shape is None or not all(_program_input(value) for value in op.inputs):
             return None
-        proven = readout(
-            requant, requant.inputs[0], numerics=numerics, strategy=strategy, bound=128, source_dtype="i8"
-        )
-        if proven is None or proven["relu"] or proven["result"]["dtype"] != "i8":
+        rounding, members, scales = "single_rounding", [], [1.0, 1.0]
+    else:
+        rounding, members, scales, sources = "per_operand", [], [], []
+        for value in op.inputs:
+            requant = _defining_op(value)
+            if requant is None or users(value) is not op:
+                return None
+            proven = readout(
+                requant, requant.inputs[0], numerics=numerics, strategy=strategy, bound=128, source_dtype="i8"
+            )
+            if proven is None or proven["relu"] or proven["result"]["dtype"] != "i8":
+                return None
+            gain = _uniform(proven["gains"])
+            if gain is None or gain <= 0 or not _program_input(requant.inputs[0]):
+                return None
+            members.append(requant)
+            scales.append(gain)
+            sources.append(requant.inputs[0])
+        if sources[0] is sources[1]:
             return None
-        gain = _uniform(proven["gains"])
-        if gain is None or gain <= 0 or not _program_input(requant.inputs[0]):
-            return None
-        members.append(requant)
-        scales.append(gain)
-        sources.append(requant.inputs[0])
-    if sources[0] is sources[1]:
-        return None
     reader = users(op.results[0])
     if reader is None:
         return None
     proven = readout(reader, op.results[0], numerics=numerics, strategy=strategy, bound=256)
     if proven is None or proven["result"]["dtype"] != "i8":
         return None
-    gain = _uniform(proven["gains"])
-    if gain is None:
-        return None
+    readout_gains = list(proven["gains"])
+    if rounding == "single_rounding":
+        # The unit sum is screened at ONE tensor gain only (no column components).
+        gain = _uniform(readout_gains)
+        if gain is None or not gain > 0:
+            return None
     return {
-        "rounding": "per_operand",
+        "rounding": rounding,
         "requants": members,
         "reader": reader,
         "lhs_scale": scales[0],
         "rhs_scale": scales[1],
-        "readout_scale": gain,
+        "readout_scale": _uniform(readout_gains),
+        "readout_gains": readout_gains,
         "relu": proven["relu"],
         "shape": shape,
     }
@@ -728,9 +867,46 @@ def prove_window_chains(top, index, only_user, *, numerics: dict, strategy: str 
 
 
 #: Dataflows whose fused readout needs nothing beyond the program's own arithmetic. An
-#: output-stationary contraction keeps its partial sums in the mesh, whose bound Phase 0 does not
-#: prove, so its epilogue is not observed (any other or unknown dataflow likewise).
+#: output-stationary contraction keeps its partial sums in the mesh: its epilogue is observed only
+#: where ``os_value_bound`` proves the reviewed signed-interval bound (any other dataflow: never).
 _OBSERVED_DATAFLOWS = (None, "WS")
+_OUTPUT_STATIONARY = "OS"
+
+
+def os_value_bound(op, mesh_mac: dict | None) -> dict | None:
+    """The reviewed output-stationary value bound of contraction ``op``, else ``None``.
+
+    Proven only where the selected spec declares the OS dataflow AND the reviewed signed-interval
+    mode of the mesh check (``mesh_mac.os_value_bound``): ``require_value_mac_bound`` must then show,
+    from the literal weights, the signed i8 input range and the literal initializer, that every
+    partial sum of every column (every prefix, in any order and any K split) lies in
+    ``[-2**(bits-1), 2**(bits-1) - 1]``. A runtime weight, a non-literal initializer or a bound
+    outside that interval leaves no proof.
+    """
+    mesh = mesh_mac or {}
+    declared = mesh.get("os_value_bound") or {}
+    if (
+        "OS" not in (mesh.get("dataflows") or ())
+        or declared.get("status") != "reviewed"
+        or declared.get("mode") != "signed_interval"
+        or declared.get("proof") != "constant_weight_all_prefix_intervals"
+    ):
+        return None
+    from merlin.targetgen.native_mac_bound import require_value_mac_bound
+
+    # The bound reads the op's own operands (the same SSA values); only the generator's provenance
+    # attributes (``prov.*``), which carry no semantics, are dropped from the copy it inspects.
+    probe = None
+    try:
+        probe = op.clone()
+        for key in [key for key in probe.attributes if key.startswith("prov.")]:
+            del probe.attributes[key]
+        return require_value_mac_bound(probe, mesh_signed_bits=mesh.get("signed_bits"))
+    except Exception:  # noqa: BLE001 - any refusal (runtime weight, wrap, unreadable IR) is no proof
+        return None
+    finally:
+        if probe is not None:
+            probe.drop_all_references()
 
 
 def _top_level(program: Path):
@@ -761,21 +937,46 @@ def prove_chains(
     dataflow: str | None = None,
     max_k: int | None = None,
     pooling_fenced: bool = False,
+    mesh_mac: dict | None = None,
+    full_tensor_seed: bool = False,
+    runtime_scale: int | None = None,
+    inputs: list[dict] | None = None,
 ) -> list[dict]:
-    """Every proven contraction -> [k_extension | bias_add] -> [readout] chain, and every proven
+    """Every proven contraction -> [k_extension | bias_add | seed] -> [readout] chain, and every proven
     movement -> readout -> max pool chain when its scratchpad-source pooling is fenced, by
-    top-level source op index."""
-    if dataflow not in _OBSERVED_DATAFLOWS:
+    top-level source op index.
+
+    Under OS a contraction chain needs ``os_value_bound`` for its producer and carries no K
+    extension and no bias (either would enter the partial sums the bound covers; neither is
+    observed there), and no movement window chain is observed.
+
+    A full-tensor bias (``bias_add``'s ``seed``) is observed only with ``full_tensor_seed``, the
+    selected spec's reviewed ``accumulator_seed_tensor`` declaration; otherwise it ends the chain.
+    """
+    if dataflow not in _OBSERVED_DATAFLOWS and dataflow != _OUTPUT_STATIONARY:
         return []
+    if dataflow == _OUTPUT_STATIONARY:
+        max_k, pooling_fenced = None, False
     parsed = _top_level(program)
     if parsed is None:
         return []
     top, index, only_user = parsed
+    if runtime_scale is not None and top:
+        # The declared runtime scale is a capsule input by NAME; it is located by position only when
+        # the function's arguments are exactly the capsule's declared inputs, in order.
+        arguments = [_tensor(arg) for arg in top[0].parent_block().args]
+        if arguments != [(list(row.get("shape") or []), row.get("dtype")) for row in inputs or []]:
+            runtime_scale = None
     chains = []
     for i, op in enumerate(top):
         carrier = contraction(op)
         if carrier is None:
             continue
+        if dataflow == _OUTPUT_STATIONARY:
+            mesh_bound = os_value_bound(op, mesh_mac)
+            if mesh_bound is None:
+                continue
+            carrier = {**carrier, "os_value_bound": {key: mesh_bound[key] for key in ("method", "mesh_signed_bits")}}
         stages = []
         value = op.results[0]
         user = only_user(value)
@@ -790,13 +991,32 @@ def prove_chains(
                 user = only_user(value)
         if user is not None and extension is None:
             bias = bias_add(user, value)
+            if bias is not None and dataflow == _OUTPUT_STATIONARY:
+                continue
+            if bias is not None and "seed" in bias and not full_tensor_seed:
+                bias = None
+                user = None  # an undeclared full-tensor bias ends the chain: no readout through it
             if bias is not None:
                 bound = bound + bias["bias_bound"] if bias["bias_bound"] is not None else None
-                stages.append({"member": index[id(user)], "stages": ["bias_add"], "bias": bias["bias"]})
+                if "seed" in bias:
+                    stages.append({"member": index[id(user)], "stages": [], "seed": bias["seed"]})
+                else:
+                    stages.append({"member": index[id(user)], "stages": ["bias_add"], "bias": bias["bias"]})
                 value = user.results[0]
                 user = only_user(value)
         if user is not None:
-            proven = readout(user, value, numerics=numerics, strategy=strategy, bound=bound)
+            # A runtime scale is observed on an unseeded accumulator only: the realization's runtime
+            # readout route (fusion_enumeration runtime v1) refuses a seeded, biased or extended
+            # contraction.
+            unseeded = not any(key in stage for stage in stages for key in ("seed", "bias", "k_extension"))
+            proven = readout(
+                user,
+                value,
+                numerics=numerics,
+                strategy=strategy,
+                bound=bound,
+                runtime_scale=runtime_scale if unseeded else None,
+            )
             if proven is not None:
                 stages.append(
                     {"member": index[id(user)], "stages": (["relu"] if proven["relu"] else []) + ["acc_scale"], **proven}
@@ -886,7 +1106,10 @@ def stage_rows(chain: dict) -> dict[int, list[dict]]:
             "result": exit_type,
             "bias": next((s["bias"] for s in stages if "bias" in s), None),
         }
+    runtime = any(stage.get("scale_source") == "runtime_input" for stage in stages)
     for stage in stages:
+        if "seed" in stage:
+            continue  # the contraction's own accumulator seed (``observe``), not an epilogue stage
         if "k_extension" in stage:
             rows = _extension_rows(stage["member"], carrier, stage["k_extension"])
             for row in rows:
@@ -908,6 +1131,10 @@ def stage_rows(chain: dict) -> dict[int, list[dict]]:
             column_source=column_source,
             result_type=exit_type,
         )
+        if runtime:
+            # The scale is the declared runtime input, not a command constant (``readout``).
+            for row in rows_by_member[stage["member"]]:
+                row["composed_observation"] = {**row["composed_observation"], "scale_source": "runtime_input"}
         if "pooled_store" in stage:
             for row in rows_by_member[stage["member"]]:
                 row["_observation_extra"] = {"pooled_store": stage["pooled_store"]}
@@ -935,33 +1162,88 @@ def prove_operand_sums(program: Path, *, numerics: dict, strategy: str | None = 
     return chains
 
 
-def operand_sum_rows(chain: dict, *, evidence) -> list[dict] | None:
-    """The rows an interface program states for ``chain`` as ONE fused operand-sum command.
+def _single_rounding_witness(chain: dict, evidence) -> dict | None:
+    """The single-rounding witness of a unit float sum, only if it screens exactly the source constants."""
+    import numpy as np
 
-    The command is the per-operand form: both loads RNE-saturated to i8 at the proven operand
-    scales, the exact i32 sum, then the proven readout (relu, scale). Rows come from
-    ``command_rows`` (the interface observation itself), each RESIDUAL_ADD row carrying the numeric
-    witness computed from the source program's own constants, as ``account_interface_text`` attaches
-    one. ``None`` when the selected facts give no witness model.
-    """
-    from merlin.targetgen.interface_observations import command_rows
+    from .program_admission import single_rounding_readout_witness
 
-    from .program_admission import per_operand_readout_witness
-
-    witness = per_operand_readout_witness(
-        lhs_scale=chain["lhs_scale"],
-        rhs_scale=chain["rhs_scale"],
+    if chain["lhs_scale"] != 1.0 or chain["rhs_scale"] != 1.0 or len(chain["sum_members"]) != 1:
+        return None
+    witness = single_rounding_readout_witness(
+        lhs_scale=1.0,
+        rhs_scale=1.0,
         readout_scale=chain["readout_scale"],
         relu=chain["relu"],
         evidence=evidence,
     )
-    if witness is None:
+    if witness is None or witness.get("status") != "within_bound":
         return None
-    shape = list(chain["shape"])
+    parameters = witness.get("parameters") or {}
+    with np.errstate(over="ignore"):
+        gain = float(np.float32(chain["readout_scale"]))
+    if (
+        parameters.get("lhs_scale_f32") != 1.0
+        or parameters.get("rhs_scale_f32") != 1.0
+        or parameters.get("readout_gain_f32") != gain
+        or parameters.get("relu") is not chain["relu"]
+        or "numerical_contract" in witness
+    ):
+        return None
+    return witness
+
+
+def _f32(value: float) -> float:
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+#: The reviewed spec row that declares column-component readout screens.
+_COLUMN_COMPONENT_ROW = "elementwise_map_after_per_operand_sum"
+
+
+def _column_components_declared(evidence) -> bool:
+    """Whether the selected spec carries the reviewed per-operand row declaring ``column_component``."""
+    from merlin.targetgen.operator_review import review_accepted
+
+    spec = getattr(evidence, "software_spec", None) or {}
+    declared = [row for row in spec.get("operations") or () if row.get("id") == _COLUMN_COMPONENT_ROW]
+    return (
+        len(declared) == 1
+        and isinstance(declared[0].get("readout_gain_screens"), list)
+        and "column_component" in declared[0]["readout_gain_screens"]
+        and review_accepted(declared[0], default="unreviewed")
+    )
+
+
+def _column_runs(gains: list[float]) -> list[tuple[int, int, float]]:
+    """``(start, stop, f32 gain)`` for each maximal run of equal gains: disjoint, contiguous, covering every column."""
+    runs: list[tuple[int, int, float]] = []
+    for column, gain in enumerate(_f32(value) for value in gains):
+        if runs and runs[-1][2] == gain:
+            runs[-1] = (runs[-1][0], column + 1, gain)
+        else:
+            runs.append((column, column + 1, gain))
+    cursor = 0
+    for start, stop, _ in runs:
+        assert start == cursor and stop > start, "column components must be contiguous and disjoint"
+        cursor = stop
+    assert cursor == len(gains), "column components must cover every output column exactly once"
+    return runs
+
+
+def _fused_command_rows(chain: dict, shape: list[int], gain: float, witness: dict) -> list[dict] | None:
+    """The rows of ONE synthetic fused RESIDUAL_ADD command over ``shape`` at the scalar readout ``gain``.
+
+    The command is only a vehicle for ``command_rows`` (the interface observation of a fused
+    command's stage rows): it is never executed or emitted. Each row carries ``witness`` as its
+    ``numeric_screen``, and the carrier/stage ordinals of ``chain``.
+    """
+    from merlin.targetgen.interface_observations import command_rows
+
     from merlin.runtime.commandbuffer import EPILOGUE_STAGES
 
-    # Epilogue in the order a command applies it (as ``stage_rows`` states it); the proven gain is
-    # positive, so a relu before the scale commutes with it.
+    # Epilogue in the order a command applies it (as ``stage_rows`` states it); every gain screened
+    # here is positive (a within-bound witness requires it), so a relu before the scale commutes with it.
     declared = {"acc_scale"} | ({"relu"} if chain["relu"] else set())
     stages = [name for name in EPILOGUE_STAGES if name in declared]
     command = {
@@ -971,8 +1253,8 @@ def operand_sum_rows(chain: dict, *, evidence) -> list[dict] | None:
             "epilogue": stages,
             "lhs_scale": chain["lhs_scale"],
             "rhs_scale": chain["rhs_scale"],
-            "acc_scale": chain["readout_scale"],
-            "operand_sum_rounding": "per_operand",
+            "acc_scale": gain,
+            "operand_sum_rounding": chain["rounding"],
             "bound_lsb": 0,
             "output_dtype": "i8",
         },
@@ -994,6 +1276,76 @@ def operand_sum_rows(chain: dict, *, evidence) -> list[dict] | None:
     return [{**row, "numeric_screen": {"command_index": 0, **witness}} for row in rows]
 
 
+def operand_sum_rows(chain: dict, *, evidence) -> list[dict] | None:
+    """The rows an interface program states for ``chain`` as fused operand-sum command(s).
+
+    The command is the per-operand form (both loads RNE-saturated to i8 at the proven operand
+    scales, the exact i32 sum) or the unit single-rounding form (the float sum at unit multipliers,
+    exactly the i32 sum; its witness is the single-rounding one carrying the readout gain), then the
+    proven readout (relu, scale). Rows come from
+    ``command_rows`` (the interface observation itself), each RESIDUAL_ADD row carrying the numeric
+    witness computed from the source program's own constants, as ``account_interface_text`` attaches
+    one. ``None`` when the selected facts give no witness model.
+
+    A readout with ONE gain is one command over the full shape. A per-operand readout whose gain differs by
+    output column is observed as disjoint contiguous column components (maximal runs of equal gain
+    covering every column exactly once), each a synthetic command over ``[M, stop - start]`` at that
+    run's scalar gain with its own exhaustive witness (the command is never executed) and the
+    signature field ``output_column_component``. That needs the selected spec's reviewed
+    ``elementwise_map_after_per_operand_sum`` row to declare ``readout_gain_screens: column_component``;
+    otherwise, or if any component's witness is not within bound or does not carry exactly the
+    run's constants, there is no observation (``None``).
+    """
+    from .program_admission import per_operand_readout_witness
+
+    shape = list(chain["shape"])
+    if chain["rounding"] not in {"per_operand", "single_rounding"}:
+        return None
+    if chain["readout_scale"] is not None:
+        if chain["rounding"] == "single_rounding":
+            witness = _single_rounding_witness(chain, evidence)
+        else:
+            witness = per_operand_readout_witness(
+                lhs_scale=chain["lhs_scale"],
+                rhs_scale=chain["rhs_scale"],
+                readout_scale=chain["readout_scale"],
+                relu=chain["relu"],
+                evidence=evidence,
+            )
+        return None if witness is None else _fused_command_rows(chain, shape, chain["readout_scale"], witness)
+    if chain["rounding"] != "per_operand":
+        return None
+    gains = chain.get("readout_gains")
+    if not gains or len(gains) != shape[-1] or not _column_components_declared(evidence):
+        return None
+    lhs, rhs = _f32(chain["lhs_scale"]), _f32(chain["rhs_scale"])
+    rows: list[dict] = []
+    for start, stop, gain in _column_runs(gains):
+        witness = per_operand_readout_witness(
+            lhs_scale=chain["lhs_scale"],
+            rhs_scale=chain["rhs_scale"],
+            readout_scale=gain,
+            relu=chain["relu"],
+            evidence=evidence,
+        )
+        if witness is None or witness.get("status") != "within_bound":
+            return None
+        source = (witness.get("parameters") or {}).get("source") or {}
+        if (
+            source.get("readout_scale") != gain
+            or source.get("lhs_scale") != lhs
+            or source.get("rhs_scale") != rhs
+            or source.get("relu") != chain["relu"]
+        ):
+            return None
+        component = _fused_command_rows(chain, shape[:-1] + [stop - start], gain, witness)
+        if component is None:
+            return None
+        description = {"start": start, "stop": stop, "columns": shape[-1], "readout_scale": gain}
+        rows.extend({**row, "output_column_component": dict(description)} for row in component)
+    return rows
+
+
 def observe(
     program: Path,
     entries: list[dict],
@@ -1003,12 +1355,24 @@ def observe(
     dataflow: str | None = None,
     max_k: int | None = None,
     pooling_fenced: bool = False,
+    runtime_scale: int | None = None,
+    inputs: list[dict] | None = None,
 ) -> list[dict]:
     """``entries`` with each proven fused member's standalone entry replaced by its stage rows' entries.
 
+    ``runtime_scale`` is the function-argument position of the capsule's declared runtime readout
+    scale and ``inputs`` its declared inputs; the scale is observed only when the selected spec
+    declares the reviewed runtime-scale domain (``runtime_scale_domain``).
+
     ``max_k`` is the facts' ``k_extension_within.max_k`` and ``pooling_fenced`` the composition's
     ``scratchpad_source_pooling_fenced``; without them no K extension, respectively no movement
-    window chain, is observed."""
+    window chain, is observed.
+
+    A full-tensor seed member (only under the reviewed ``accumulator_seed_tensor`` declaration) is
+    judged as part of its contraction: its entry is a copy of the producer's own admitted contraction
+    entry, renamed ``accumulator_seed`` and naming the seed it carries."""
+    import copy
+
     spec = getattr(evidence, "software_spec", None) or {}
     numerics = (spec.get("numerical_semantics") or {}).get("readout") or {}
     chains = prove_chains(
@@ -1018,6 +1382,10 @@ def observe(
         dataflow=dataflow,
         max_k=max_k,
         pooling_fenced=pooling_fenced,
+        mesh_mac=((spec.get("numerical_semantics") or {}).get("native_unit_contract") or {}).get("mesh_mac"),
+        full_tensor_seed=accumulator_seed_tensor(spec),
+        runtime_scale=runtime_scale if runtime_scale_domain(spec) is not None else None,
+        inputs=inputs,
     )
     by_member: dict[int, list[dict]] = {}
     placed_producers = {
@@ -1027,10 +1395,26 @@ def observe(
         if (entry.get("observed_signature") or {}).get("semantic_family") == "contraction"
         and (entry.get("accelerator_admission") or {}).get("status") == "admitted"
     }
+    producer_entries = {
+        tuple((entry.get("observed_signature") or {}).get("source_op_indices") or []): entry for entry in entries
+    }
     for chain in chains:
         # A movement chain has no producer member: its source is a program input the movement loads.
         if chain["producer"] is not None and chain["producer"] not in placed_producers:
             continue
+        for stage in chain["stages"]:
+            producer = producer_entries.get((chain["producer"],))
+            if "seed" not in stage or producer is None:
+                continue
+            seeded = copy.deepcopy(producer)
+            # Named as the seed load, so no count reads it as a second contraction.
+            seeded["operation"] = "accumulator_seed"
+            seeded["observed_signature"] = {
+                **seeded["observed_signature"],
+                "observation": "source_accumulator_seed",
+                "accumulator_seed": {**stage["seed"], "producer": chain["producer"]},
+            }
+            by_member[stage["member"]] = [seeded]
         for member, rows in stage_rows(chain).items():
             extras = [row.pop("_observation_extra", {}) for row in rows]
             by_member[member] = [_admitted(row, spec, evidence) for row in rows]
@@ -1046,6 +1430,12 @@ def observe(
                 own = [row for row in rows if row["ordinals"] == members]
                 groups.append((set(members), [_admitted(row, spec, evidence) for row in own]))
     return _replace(entries, groups)
+
+
+def accumulator_seed_tensor(spec: dict) -> bool:
+    """Whether the selected spec reviews a whole [M, N] i32 tensor as a contraction's accumulator seed."""
+    declared = (spec.get("numerical_semantics") or {}).get("accumulator_seed_tensor") or {}
+    return declared.get("status") == "reviewed" and "full_tensor" in (declared.get("forms") or ())
 
 
 def _admitted(row: dict, spec: dict, evidence) -> dict:
