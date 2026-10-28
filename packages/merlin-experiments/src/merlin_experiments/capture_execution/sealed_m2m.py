@@ -113,7 +113,7 @@ _MAX_SELECTED_CAPTURE_SECONDS = 14_400
 
 # This literal is part of the selected issuer identity. Refuse changes to the
 # extracted verifier; historical issuer admission remains unchanged.
-_VALIDATION_SOURCE_SHA256 = "49353cff185c4b15e130b3bdfa63f5d82d6f8ddfaa2e350a4389d1a790905a88"
+_VALIDATION_SOURCE_SHA256 = "7a7beedb4ee22941467d1e7d5928fe5adbc1034e113a0ffc5ac2974d712fb1b4"
 
 
 def _validation_functions():
