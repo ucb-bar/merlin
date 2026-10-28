@@ -11,6 +11,7 @@ review:
     unless separately reviewed below. Source-call-to-symbol routing is not proved.'
   library_numerical_policy_addendum: "only the selected sin/cos/tanh-GELU approximation assumptions below; no operator corpus-sealing approval or blanket execution/accuracy qualification."
   m2m_exact_quant_addendum: "REVIEWED by operator sign-off /scratch/loren/OPERATOR-SIGNOFF-20261028.txt sha256 54ac3295a659751db2de7847900cc9f6bda6b4943ebb72ca2059faa43a944c68: four exact typed declarations for model2MLIR exact-quantization captures (m2m_q.quantize f32/f64/i64->i8, m2m_q.exact_readout i32/f32->f32, dequantize_per_tensor i8/f64/i64->f32, two-result f32 layer-norm moments). Each row records that review in its reviewed_by evidence."
+  operator_chat_addendum: "REVIEWED by Loren Hung (approved in operator chat 2026-10-28): exactly six rows, host_m2m_exact_quantize_f32_i8_rank3_4, host_m2m_exact_readout_i32_f32_rank3_4, host_m2m_dequantize_per_tensor_f64_scale_rank3_4, host_m2m_exact_readout_i32_i8_requantized_rank3_4, host_f32_max_pool2d_with_i64_indices_rank4 and host_i8_to_i32_to_copy_rank3; each row's stated open evidence obligations remain mandatory."
   successor: attention-host-placement-v2-20261019
   attention_source_addendum: "add only the nine exact typed attention-preparation declarations below for a prospective fresh host view. Closed parsed source bodies, selected index bounds, source-to-linked-image correspondence and ordinary numerical execution remain mandatory. Existing declarations, sealed views, numerical policies and accelerator obligations are unchanged; this review is not an all-input numerical or hardware qualification."
 compiler:
@@ -3260,6 +3261,229 @@ operations:
     evidence:
       reviewed_by: "Loren Hung, operator sign-off 2026-10-28 (/scratch/loren/OPERATOR-SIGNOFF-20261028.txt sha256 54ac3295a659751db2de7847900cc9f6bda6b4943ebb72ca2059faa43a944c68); reviewer text /scratch/loren/hostfix-ln/RESULT.md section 6 (the reviewer text is on the stopped compute-2 disk; source-body screen evidence in this history: commit 0e20d3243); the stated basis and RV64 obligations remain mandatory."
       basis: the digest-pinned parsed body, executed op by op in binary32 with single-rounding fma, against eager native_layer_norm mean and rstd on edge and random rows (out-of-tree /scratch/loren/hostfix-ln/evidence/ln_moments_evidence.out sha256 326b5a59db61566b4d566ece2463d5d448690bf9e3d80868ab6932566566a1c3; 1472 rows, mean and rstd bit-exact vs eager with single-rounding fma); RV64 lowering, fused-fma emission and Spike execution remain obligations
+- id: host_m2m_exact_quantize_f32_i8_rank3_4
+  status: reviewed
+  ops:
+  - m2m_q.quantize.default
+  families:
+  - elementwise_map
+  placement: host
+  signature:
+    ordered_operand_dtypes:
+    - f32
+    - f64
+    - i64
+    ordered_result_dtypes:
+    - i8
+    ranks:
+    - 3
+    - 4
+    quantization_parameters:
+      zero_point: 0
+      quant_min: -128
+      quant_max: 127
+  numerical_contract:
+    status: reviewed
+    semantics:
+      formula: q = clamp(round_half_even(x / scale) + zero_point, quant_min, quant_max)
+      quotient: exact_rational_no_reciprocal
+      rounding: round_half_to_even
+      scale: binary64 operand equal to prov.quant.scale_numerator/scale_denominator (lowering refuses otherwise)
+      scale_granularity: tensor
+      zero_point: 0
+      quant_min: -128
+      quant_max: 127
+      infinity: saturates_to_quant_min_or_quant_max
+      nan: runtime_assert_refusal (unless recipe quantization_nonfinite=byte_storage_zero_nan_saturating_infinity sets merlin.quantizer_nan_storage_zero, then NaN -> code 0)
+    evidence:
+      reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-28); the stated evidence and qualification scope remain mandatory."
+      basis: 'model2MLIR m2m_q::quantize CPU evaluator m2m/capture/exact_quant.py quantize_tensor
+        (exact Fraction quotient, Python round half-even, clamp, NaN raises); host lowering
+        llvmlower/passes_xdsl.py selects llvmlower/exact_quantize.py for prov.aten
+        m2m_q.quantize.default (255 exact RNE thresholds over ordered binary32 codes,
+        integer bisection, cf.assert on NaN). Threshold-adjacency check over every
+        threshold proves the table equals the evaluator for every finite binary32
+        input at the checked scales; RV64 execution remains a separate obligation.'
+- id: host_m2m_exact_readout_i32_f32_rank3_4
+  status: reviewed
+  ops:
+  - m2m_q.exact_readout.default
+  families:
+  - elementwise_map
+  placement: host
+  signature:
+    ordered_operand_dtypes:
+    - i32
+    - f32
+    ordered_result_dtypes:
+    - f32
+    ranks:
+    - 3
+    - 4
+    aliasing: disjoint_inputs_outputs
+    layouts:
+    - row_major_contiguous
+    readout_dtype: f32
+  numerical_contract:
+    status: reviewed
+    semantics:
+      formula: y = round_to_binary32_half_even(acc * activation_scale * alpha * weight_scale[channel])
+      arithmetic: exact_rational_wide_integer_body
+      rounding: single_round_half_to_even_to_binary32
+      accumulator: i32 full range (no |acc| < 2^24 premise)
+      subnormals: produced_exactly
+      overflow: infinity
+      operand_1: f32 init tensor (outs), value unused
+      excluded_forms: bias operand and requantized integer output have other typed signatures
+    evidence:
+      reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-28); the stated evidence and qualification scope remain mandatory."
+      basis: 'model2MLIR m2m_q::exact_readout CPU evaluator m2m/capture/exact_quant.py
+        exact_readout/float_bits; emitted linalg.generic body from m2m/ir/integer_readout.py
+        decompose_exact_readout (i32 -> wide signed integer product with the exact
+        rational scale numerator, shift, normalize, RNE, binary32 bit assembly).
+        A Python integer interpretation of the emitted body matched the evaluator
+        on boundary and random accumulators; RV64 legalization of the non-native
+        integer widths remains a separate obligation.'
+- id: host_m2m_dequantize_per_tensor_f64_scale_rank3_4
+  status: reviewed
+  ops:
+  - quantized_decomposed.dequantize_per_tensor.default
+  families:
+  - elementwise_map
+  placement: host
+  signature:
+    ordered_operand_dtypes:
+    - i8
+    - f64
+    - i64
+    ordered_result_dtypes:
+    - f32
+    ranks:
+    - 3
+    - 4
+    quantization_parameters:
+      zero_point: 0
+      quant_min: -128
+      quant_max: 127
+  numerical_contract:
+    status: reviewed
+    semantics:
+      formula: f32((i8 - zero_point) * scale)
+      host_arithmetic: binary64 product then one truncation to binary32
+      exactness_premise: scale is exactly representable in binary32 (then the binary64
+        product of a byte code and the scale is exact and the only rounding is the
+        final half-even narrowing, equal to PyTorch's binary32 multiply)
+      exactness_premise_enforcement: none in signature screen; operator obligation per admitted instance until a lowering guard refuses non-binary32 f64 scales
+      scale_granularity: tensor
+      zero_point: 0
+    evidence:
+      reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-28); the stated evidence and qualification scope remain mandatory."
+      basis: 'host lowering llvmlower/passes_xdsl.py dequantize rewrite (f64 compute
+        when the scale is f64, truncf to f32). Exhaustive 256-code comparison
+        against torch eager at the captured scales. The binary32-representable scale
+        premise is not checked by this signature screen.'
+- id: host_m2m_exact_readout_i32_i8_requantized_rank3_4
+  status: reviewed
+  ops:
+  - m2m_q.exact_readout.default
+  families:
+  - elementwise_map
+  placement: host
+  signature:
+    ordered_operand_dtypes:
+    - i32
+    - i8
+    ordered_result_dtypes:
+    - i8
+    ranks:
+    - 3
+    - 4
+    aliasing: disjoint_inputs_outputs
+    layouts:
+    - row_major_contiguous
+    readout_dtype: i8
+  numerical_contract:
+    status: reviewed
+    semantics:
+      formula: q = clamp(round_half_even(acc * activation_scale * alpha * weight_scale[channel] / output_scale) + zero_point, quant_min, quant_max)
+      arithmetic: exact_rational_wide_integer_body
+      rounding: single_round_half_to_even_to_integer_code
+      accumulator: i32 full range (no |acc| < 2^24 premise)
+      saturation: clamp to the signed int8 range after the rounded code is formed
+      operand_1: i8 init tensor (outs), value unused
+      excluded_forms: bias operand, relu clamp and unsigned output have other typed signatures; f32 output is the host_m2m_exact_readout_i32_f32 form
+    evidence:
+      reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-28); the stated evidence and qualification scope remain mandatory. Open obligation: the emitted body must be checked against the evaluator for the requantized path (no saved Spike or boundary probe exists for it yet)."
+      basis: 'model2MLIR m2m_q::exact_readout CPU evaluator m2m/capture/exact_quant.py
+        exact_readout with output_scale set: value = acc*activation_scale*alpha*weight_scale
+        (exact Fractions), code = Python round(value / output_scale) + zero_point
+        (round half to even), clamped to [quant_min, quant_max], int8 result. Emitted
+        linalg.generic body from m2m/ir/integer_readout.py decompose_exact_readout.
+        Not yet compared against the emitted body on boundary and random accumulators.'
+- id: host_f32_max_pool2d_with_i64_indices_rank4
+  status: reviewed
+  ops:
+  - aten.max_pool2d_with_indices.default
+  families:
+  - reduction
+  placement: host
+  signature:
+    ordered_operand_dtypes:
+    - f32
+    - i64
+    ordered_result_dtypes:
+    - f32
+    - i64
+    ranks:
+    - 4
+  numerical_contract:
+    status: reviewed
+    semantics:
+      arithmetic: ieee754_binary32
+      layout: static_nchw
+      output: values_and_flat_plane_indices
+      geometry: static kernel, stride, padding and dilation from the captured op; floor mode
+      padding: negative_infinity (out-of-plane taps are skipped)
+      reduction_order: row_major_window_scan
+      equal_values: first_maximum
+      nan: last_encountered_nan
+      index: int64 flat offset h*input_width+w within the input plane of the selected tap
+      index_initial: -1 until the first in-plane tap is taken
+    evidence:
+      reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-28); the stated evidence and qualification scope remain mandatory. Open obligations: (1) a fail-closed source check of the window geometry and the update predicate; (2) a Spike tie/NaN/padding probe of the index output."
+      basis: 'Emitted linalg.generic body in the residual_cnn capture (unrolled window of
+        scf.if taps, update select when value > current, or value is NaN, or the stored
+        index is -1; index = h*W+w cast to i64) matches the documented PyTorch CPU
+        max_pool2d tie and NaN rule by inspection only. The exact index-tie contract is
+        stated here and is the thing that needs review.'
+- id: host_i8_to_i32_to_copy_rank3
+  status: reviewed
+  ops:
+  - aten._to_copy.default
+  families:
+  - elementwise_map
+  placement: host
+  signature:
+    family: elementwise_map
+    ordered_operand_dtypes:
+    - i8
+    - i32
+    ordered_result_dtypes:
+    - i32
+    ranks:
+    - 3
+  numerical_contract:
+    status: reviewed
+    semantics:
+      conversion: signed_int8_to_signed_int32_sign_extension
+      exact_values: all 256 codes map to their signed value
+      operand_1: i32 init tensor (outs), value unused
+    evidence:
+      reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-28); the stated evidence and qualification scope remain mandatory. Open obligation: no Spike probe of this conversion is recorded; the body is a single arith.extsi, which needs no new lowering."
+      basis: Emitted linalg.generic body in the multimodal_policy capture is exactly
+        arith.extsi then linalg.yield over all-parallel iterators. Exhaustive 256-code
+        equality is a property of sign extension; it has not been run on the selected
+        host package.
 evidence:
   source: Content identity of the host package selected by descriptor.yaml.
   inspected_package:
