@@ -57,6 +57,19 @@ def _pad(mode: str) -> Callable[[int, int], dict[str, Any]]:
     return make
 
 
+def _pad_dims(mode: str, kind: str) -> Callable[[int, int], dict[str, Any]]:
+    """torch reflection/replication_pad1d / 3d: the LAST 1 (shape [m, n]) or 3 (shape [2, m, n]) dims are padded."""
+
+    def make(m: int, n: int) -> dict[str, Any]:
+        lo_c = 1 if n > 1 else 0
+        if kind == "1d":
+            return {"form": "pad", "shape": [m, n], "low": [0, lo_c], "high": [0, lo_c], "mode": mode}
+        lo_r = 1 if m > 1 else 0
+        return {"form": "pad", "shape": [2, m, n], "low": [1, lo_r, lo_c], "high": [1, lo_r, lo_c], "mode": mode}
+
+    return make
+
+
 def _broadcast(m: int, n: int) -> dict[str, Any]:
     return {"form": "broadcast", "shape": [1, n], "out_shape": [m, n]}
 
@@ -68,6 +81,35 @@ def _repeat(m: int, n: int) -> dict[str, Any]:
 
 def _permute(m: int, n: int) -> dict[str, Any]:
     return {"form": "permute", "shape": [m, n], "perm": [1, 0]}
+
+
+def _flatten(m: int, n: int) -> dict[str, Any]:
+    return {"form": "reshape", "shape": [m, n], "out_shape": [m * n]}  # torch view / reshape to one axis
+
+
+def _unsqueeze(m: int, n: int) -> dict[str, Any]:
+    return {"form": "reshape", "shape": [m, n], "out_shape": [m, 1, n]}  # torch unsqueeze(1)
+
+
+def _squeeze(m: int, n: int) -> dict[str, Any]:
+    return {"form": "reshape", "shape": [m, 1, n], "out_shape": [m, n]}  # torch squeeze(1)
+
+
+def _diagonal(m: int, n: int) -> dict[str, Any]:
+    # torch.diagonal(x, 0): element-granular rows (cols=1) at DRAM row pitch n + 1.
+    return {"form": "as_strided", "shape": [m, n], "storage_offset": 0, "sizes": [min(m, n)], "strides": [n + 1]}
+
+
+def _as_strided(m: int, n: int) -> dict[str, Any]:
+    # Overlapping sliding rows over the row-major storage: R rows of n elements at a row pitch of n // 2.
+    pitch = max(n // 2, 1)
+    rows = (m * n - n) // pitch + 1
+    return {"form": "as_strided", "shape": [m, n], "storage_offset": 0, "sizes": [rows, n], "strides": [pitch, 1]}
+
+
+def _upsample(m: int, n: int) -> dict[str, Any]:
+    # torch upsample_nearest2d by 2x2 on channels-last pixel rows [H, W, C]: the contiguous axis C is not resampled.
+    return {"form": "upsample", "shape": [m, 2, n], "scales": [2, 2, 1]}
 
 
 def _concat(m: int, n: int) -> dict[str, Any]:
@@ -90,6 +132,55 @@ def _fill(code: int) -> Callable[[int, int], dict[str, Any]]:
     return make
 
 
+def _tensor_sub(m: int, n: int) -> dict[str, Any]:
+    """``Y = X0 - X1``: two operands of the cell's extents (the affine map with weights (1, -1))."""
+    return {"lhs": "A0", "rhs": "A1"}
+
+
+def _prefix_sum(m: int, n: int) -> dict[str, Any]:
+    """An inclusive scan down the outer axis of an ``m`` x ``n`` source (the triangular-ones sum)."""
+    return {"lhs": "A0"}
+
+
+def _conv_backward(m: int, n: int) -> dict[str, Any]:
+    """The pointwise convolution backward at ``m`` positions and ``n`` output channels (input channels = ``n``)."""
+    return {"M": m, "K": n, "N": n}
+
+
+def _scalar_affine(weight: int, bias: int) -> Callable[[int, int], dict[str, Any]]:
+    """A scalar-immediate affine map ``y = weight * x + bias`` (literal immediates; one tensor operand).
+
+    ``add.Scalar`` is weight 1 / bias +c, ``sub.Scalar`` is weight 1 / bias -c (written ``subi``), ``mul.Scalar``
+    is weight w / bias 0. The immediates are small literals: the weight a signed int8 (mesh / load-path
+    multiplier), the bias an int32 accumulator-seed constant."""
+
+    def make(m: int, n: int) -> dict[str, Any]:
+        return {"weight": weight, "bias": bias}
+
+    return make
+
+
+def _scalar_div(divisor: int) -> Callable[[int, int], dict[str, Any]]:
+    """``aten.div.Scalar`` by an integer ``divisor``: the identity sum of a 1x1 window read out at scale 1/divisor.
+
+    The written region is the standalone exact window sum (``merlin_iface.window_sum``, mode ``window``) over a
+    window of ONE element with ``divisor_override``: ``out = clamp(round_half_even(x / divisor))``, one rounding of
+    an exact rational. Integer division is not an affine map; the division is the readout scale, the same
+    construction the average pools and means use. ``divisor`` must be a power of two: only then is the f32 readout
+    scale 1/divisor exact (``runtime.exact_readout.prove_fp32_products``), so the f32 product path equals the exact
+    rational golden. Any other divisor is NOT declared (see the ``reduction_scalar_div`` spec row)."""
+    if divisor < 1 or divisor & (divisor - 1):
+        raise ValueError(f"scalar_div divisor must be a power of two, got {divisor}")
+
+    def make(m: int, n: int) -> dict[str, Any]:
+        return {
+            "mode": "window", "shape": [1, 1, m, n], "out_shape": [1, 1, m, n], "kernel": [1, 1], "stride": [1, 1],
+            "padding": [0, 0], "count_include_pad": True, "divisor_override": divisor,
+        }  # fmt: skip
+
+    return make
+
+
 def _select(m: int, n: int) -> dict[str, Any]:
     # select.int on dim 0 at an interior index: ONE row, the selected dim kept at size 1 (rank-reducing
     # reshape of the result is a representation change, a separate reshape form).
@@ -104,14 +195,39 @@ def _split_chunk(m: int, n: int) -> dict[str, Any]:
 
 
 FORM_TABLE: dict[tuple[str, str], FormEntry] = {
+    # elementwise_map standalone affine forms: the contract states `out = sat_int8(RNE(s_o * act(sum_i w_i * x_i + c)))`
+    # with one broadcast constant c; the hardware primitives are the unit-scale accumulating load (c as the
+    # accumulator seed) and the weighted integer mesh (w), both documented on the spec row, not on the contract's
+    # movement `forms` vocabulary, so none is listed here.
+    ("contraction", "convolution_backward"): FormEntry("conv_backward", _conv_backward),
+    ("reduction", "cumsum"): FormEntry("prefix_sum", _prefix_sum),
+    ("elementwise_map", "tensor_sub"): FormEntry("tensor_sub", _tensor_sub),
+    ("elementwise_map", "scalar_add"): FormEntry("scalar_affine", _scalar_affine(1, 3)),
+    ("elementwise_map", "scalar_sub"): FormEntry("scalar_affine", _scalar_affine(1, -3)),
+    ("elementwise_map", "scalar_mul"): FormEntry("scalar_affine", _scalar_affine(3, 0)),
+    # neg is the multiplier -1 (a signed int8 weight; -1 is representable, so no limb decomposition is involved).
+    ("elementwise_map", "scalar_neg"): FormEntry("scalar_affine", _scalar_affine(-1, 0)),
+    # aten._to_copy int8 -> int32: the identity map read out at accumulator width (sign extension).
+    ("elementwise_map", "cast_widen"): FormEntry("scalar_affine", lambda m, n: {"cast": True}),
+    # reduction standalone: div.Scalar by a power-of-two divisor, the readout scale of a one-element window sum.
+    ("reduction", "scalar_div"): FormEntry("window_sum", _scalar_div(2)),
     ("movement", "slice"): FormEntry("movement", _slice, ("copy",)),
     ("movement", "flip"): FormEntry("movement", _flip, ("copy", "permutation")),
     ("movement", "pad_constant"): FormEntry("movement", _pad("constant"), ("copy", "zero_fill")),
     ("movement", "pad_reflect"): FormEntry("movement", _pad("reflect"), ("copy", "permutation")),
     ("movement", "pad_replicate"): FormEntry("movement", _pad("replicate"), ("copy", "broadcast")),
+    ("movement", "pad_reflect_1d"): FormEntry("movement", _pad_dims("reflect", "1d"), ("copy", "permutation")),
+    ("movement", "pad_reflect_3d"): FormEntry("movement", _pad_dims("reflect", "3d"), ("copy", "permutation")),
+    ("movement", "pad_replicate_3d"): FormEntry("movement", _pad_dims("replicate", "3d"), ("copy", "broadcast")),
     ("movement", "broadcast"): FormEntry("movement", _broadcast, ("broadcast",)),
     ("movement", "repeat"): FormEntry("movement", _repeat, ("copy", "broadcast")),
     ("movement", "permute"): FormEntry("movement", _permute, ("permutation",)),
+    ("movement", "view"): FormEntry("movement", _flatten, ("copy",)),
+    ("movement", "unsqueeze"): FormEntry("movement", _unsqueeze, ("copy",)),
+    ("movement", "squeeze"): FormEntry("movement", _squeeze, ("copy",)),
+    ("movement", "diagonal"): FormEntry("movement", _diagonal, ("copy",)),
+    ("movement", "as_strided"): FormEntry("movement", _as_strided, ("copy",)),
+    ("movement", "upsample_nearest"): FormEntry("movement", _upsample, ("copy",)),
     ("movement", "concat"): FormEntry("concat", _concat, ("copy",)),
     ("movement", "select"): FormEntry("movement", _select, ("copy",)),
     ("movement", "split_chunk"): FormEntry("movement", _split_chunk, ("copy",)),

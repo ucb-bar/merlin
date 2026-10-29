@@ -24,6 +24,7 @@ names a target or an opcode's hardware meaning beyond the grammar's own families
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 _ROW_MAJOR = "row_major_contiguous"
@@ -52,6 +53,33 @@ def _static(*typed: dict | None) -> bool:
     )
 
 
+#: Interface movement forms whose single-source work is stated by the form itself.
+_VIEW_FORM_WORK = {"permute": "permutation", "reshape": "copy", "upsample": "copy", "as_strided": "copy"}
+
+
+def _strided_read_class(attributes: dict, source: dict, result: dict) -> str | None:
+    """Broadcast class of an ``as_strided`` read, from its static sizes, strides and storage offset.
+
+    Every result element is one source element at ``offset + sum(i_k * stride_k)``. Distinct addresses
+    (no element read twice) is ``none``; a repeated read through a contiguous innermost run (stride 1: the
+    DMA reads whole rows at an arbitrary row pitch) is ``outer``; anything else is not stated.
+    """
+    sizes, strides, offset = attributes.get("sizes"), attributes.get("strides"), attributes.get("storage_offset")
+    if (
+        not isinstance(sizes, list) or not isinstance(strides, list) or len(sizes) != len(strides) or not sizes
+        or any(type(v) is not int or v < 1 for v in [*sizes, *strides]) or type(offset) is not int or offset < 0
+        or result["shape"] != sizes or math.prod(sizes) > (1 << 22)
+        or offset + sum((n - 1) * s for n, s in zip(sizes, strides, strict=True)) >= math.prod(source["shape"])
+    ):
+        return None
+    addresses = {offset}
+    for n, s in zip(sizes, strides, strict=True):
+        addresses = {a + i * s for a in addresses for i in range(n)}
+    if len(addresses) == math.prod(sizes):
+        return "none"
+    return "outer" if strides[-1] == 1 else None
+
+
 def _movement_broadcasting(attributes: dict, source: dict | None, result: dict | None) -> str | None:
     """Broadcast class of a shape-changing single-source movement, from its form's own static parameters.
 
@@ -65,6 +93,31 @@ def _movement_broadcasting(attributes: dict, source: dict | None, result: dict |
     form = attributes.get("form")
     if form in {"slice", "pad"}:
         return "none"
+    if form == "permute":
+        perm = attributes.get("perm")
+        # An axis permutation reads each result element from exactly one source element: nothing is
+        # broadcast. The parameter must state a true permutation of the source's axes.
+        if isinstance(perm, list) and sorted(perm) == list(range(len(source["shape"]))) and len(result["shape"]) == len(perm):
+            return "none" if all(result["shape"][i] == source["shape"][p] for i, p in enumerate(perm)) else None
+        return None
+    if form == "as_strided":
+        return _strided_read_class(attributes, source, result)
+    if form == "upsample":
+        # Nearest upsample by integer factors: each result element replays one source element along the
+        # resampled axes. The class is the broadcast class of the replay: `outer` while the innermost axis
+        # is not resampled (scale 1: whole contiguous rows are replayed), `inner` otherwise.
+        scales = attributes.get("scales")
+        if (
+            not isinstance(scales, list) or len(scales) != len(source["shape"]) or len(result["shape"]) != len(scales)
+            or any(type(v) is not int or v < 1 for v in scales)
+            or any(out != n * s for out, n, s in zip(result["shape"], source["shape"], scales, strict=True))
+        ):
+            return None
+        return "inner" if scales[-1] != 1 else "outer"
+    if form == "reshape":
+        # A row-major reshape (view, squeeze, unsqueeze, flatten) relabels the same elements in the same
+        # order: no element is replayed and none is dropped.
+        return "none" if math.prod(source["shape"]) == math.prod(result["shape"]) else None
     src, out = source["shape"], result["shape"]
     if form == "broadcast":
         if len(out) < len(src):
@@ -123,6 +176,34 @@ def _joined_movement_broadcasting(operation: str, attributes: dict, sources: lis
                 return None
         return "none"
     return None
+#: The static window parameters each ``window_sum`` mode states (``WINDOW_SUM`` in the command-buffer ABI);
+#: the adaptive modes state none -- their windows follow from the source and result extents alone.
+_WINDOW_SUM_GEOMETRY = {
+    "window": ("kernel", "stride", "padding"),
+    "window_transpose": ("kernel", "stride", "padding"),
+    "fold": ("kernel", "stride", "padding", "dilation"),
+    "reduce": ("dims",),
+    "adaptive": (),
+    "adaptive_transpose": (),
+}
+
+
+def _window_sum_tails(attributes: dict, source: dict | None, result: dict | None) -> str | None:
+    """``zero_pad_valid_window`` for an integer window sum whose geometry the command states exactly.
+
+    The sums are exact integer accumulations over windows whose out-of-range taps are zero (padding) or
+    absent (a clipped window), the same tail rule an integer contraction over static extents is observed
+    by. Nothing is observed unless the operand is an integer, every extent is static and the mode's own
+    geometry parameters are all stated as integer lists: a geometry left implicit stays unresolved.
+    """
+    geometry = _WINDOW_SUM_GEOMETRY.get(attributes.get("mode"))
+    if geometry is None or source is None or not _is_integer(source["dtype"]) or not _static(source, result):
+        return None
+    for key in geometry:
+        values = attributes.get(key)
+        if not isinstance(values, list) or not values or any(type(value) is not int for value in values):
+            return None
+    return "zero_pad_valid_window"
 
 
 #: The static window parameters each ``window_sum`` mode states (``WINDOW_SUM`` in the command-buffer ABI);
@@ -339,6 +420,19 @@ def command_rows(cb: dict[str, Any]) -> list[dict]:
             observed = _movement_broadcasting(attributes, typed_sources[0], result)
             if observed is not None:
                 row["broadcasting"] = observed
+            # The work a view-like form performs, stated so a form-constrained capability applies to it:
+            # an axis permutation needs the transposing mechanism; a reshape relabels row-major bytes (a copy).
+            if row.get("broadcasting") == "none" and attributes.get("form") in _VIEW_FORM_WORK:
+                row["movement_form"] = _VIEW_FORM_WORK[attributes["form"]]
+        if family == "movement" and operation == "fill" and not typed_sources and _static(result):
+            # A fill reads no operand: its element type is the result's, and it writes one quantized code
+            # everywhere. Code 0 is the zero_fill form (a load from DRAM address 0: nothing is read or
+            # replayed, class none); any other code is one constant row replayed (class outer).
+            row["operand_dtypes"] = [result["dtype"]]
+            code = attributes.get("value_code")
+            if type(code) is int:
+                row["broadcasting"] = "none" if code == 0 else "outer"
+                row["movement_form"] = "zero_fill" if code == 0 else "broadcast"
         if family == "movement" and "broadcasting" not in row and operation in {"concat", "insert_slice"}:
             observed = _joined_movement_broadcasting(operation, attributes, typed_sources, result)
             if observed is not None:

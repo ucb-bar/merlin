@@ -63,6 +63,26 @@ def evaluate(capsule):
                 else [sum(int(args[0].data[row * cols + col]) for col in range(cols)) for row in range(rows)]
             )
             output = Tensor(tuple(node["shape"]), values, node["dtype"])
+        elif op == "cumsum":
+            rows, cols = args[0].shape
+            running = [0] * cols
+            values = []
+            for row in range(rows):
+                running = [running[col] + int(args[0].data[row * cols + col]) for col in range(cols)]
+                values.extend(running)
+            output = Tensor(tuple(node["shape"]), values, node["dtype"])
+        elif op == "sub":
+            output = Tensor(
+                tuple(node["shape"]),
+                [int(a) - int(b) for a, b in zip(args[0].data, args[1].data, strict=True)],
+                node["dtype"],
+            )
+        elif op == "affine":
+            output = Tensor(
+                tuple(node["shape"]),
+                [int(value) * node["weight"] + node["bias"] for value in args[0].data],
+                node["dtype"],
+            )
         else:
             output = Tensor(tuple(node["shape"]), list(args[0].data), node["dtype"])
         # Standard unflagged MLIR integer operations have modular width. This
