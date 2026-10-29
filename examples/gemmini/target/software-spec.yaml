@@ -201,7 +201,7 @@ operations:
     # numerical_semantics.accumulator_seed_tensor (reviewed, sign-off addendum); its RTL evidence is cited
     # there and in `evidence.basis`.
     families: [contraction, window_mean]
-    forms: [convolution_backward]
+    forms: [convolution_backward, convolution_backward_spatial]
     placement: accelerator
     arithmetic: integer_multiply_accumulate
     operand_dtypes:
@@ -244,6 +244,19 @@ operations:
         row for aten.convolution_backward.default runs on the device (placement device, spec_int8 plan admitted, pass;
         3637 device instructions) in /scratch2/loren/backend-verify/results-all.csv. Primitives required are the int8 mesh
         (PE.scala:23) with the int32 accumulator, DMA permutation of a 16x16 tile (transposer), and accumulate-on-load.
+        Addendum, form convolution_backward_spatial. The same three gradients for a padded 3x3 stride-1 convolution
+        (4x4x4 image, 16 output channels), written as ONE interface program. grad_weight = Xcol^T @ dY and
+        grad_input_col = W @ dY^T are two int8 contractions of this row (K = 3*3*C = 36 for the first, K = 16 for the
+        second), the transposes plain permutation movement, and grad_input_col is read out at int8 by a power-of-two
+        acc_scale (the quantized backward requantizes between operations). grad_input is the overlap-add of every
+        block's taps onto the image (col2im, window_sum fold), the standalone integer sum of reduction_standalone
+        (its comment above declares col2im and the pool backwards under D3a, and the contract states that overlapping
+        writes add, so a scatter-add fold is the accumulate-on-load primitive). grad_bias is the same row's outer-axis
+        integer sum. Nothing here needs a primitive the contract does not declare. Primitives required are the int8 mesh
+        with the int32 accumulator, DMA permutation, and accumulate-on-load with overlapping writes. The fold reads int8
+        and writes the raw int32 sum, and the weight gradient and bias are read out at accumulator width, so the
+        comparison is exact. Each region is tagged prov.aten aten.convolution_backward.default. A stride above 1 or a
+        dilation needs a different fold geometry and is not claimed.
     emission_obligations:
       execution_program:
         status: compiler_obligation
@@ -449,7 +462,7 @@ operations:
   elementwise_map_scalar_affine:
     status: reviewed
     families: [elementwise_map]
-    forms: [scalar_add, scalar_sub, scalar_mul, scalar_neg, cast_widen]
+    forms: [scalar_add, scalar_sub, scalar_mul, scalar_neg, cast_widen, relu]
     hardware: standalone
     arithmetic: integer_affine
     max_tensor_operands: 2
@@ -479,7 +492,13 @@ operations:
         decomposition is a separate claim). scalar_neg is weight -1, a signed int8 that needs no limb decomposition;
         cast_widen is the identity weight read out at accumulator width, which the contract names as the int8 -> int32
         widening (sign extension of a signed byte; an unsigned or wider source is outside this row). Division by a scalar is NOT this row: integer division is not an affine
-        map, and a reciprocal readout scale is a different (rounded) construction.
+        map, and a reciprocal readout scale is a different (rounded) construction. Addendum (relu, reviewed by Loren Hung
+        (approved in operator chat 2026-10-29); the stated evidence and qualification scope remain mandatory): relu is
+        the standalone max(x, 0) over one int8 operand, i.e. the identity map with the readout activation in
+        {none, relu} the contract states (AccumulatorScale.scala:118-138, relu applied before the output scale), read
+        out at accumulator width. Primitives required: the same identity-weight accumulate-on-load / mesh path plus
+        the readout relu activation; no scale, no saturation, no immediate. A relu epilogue on a contraction commit is
+        a different (fused) row and does not exercise this form.
     emission_obligations: *elementwise_standalone_obligations
   # Two-operand difference form of the standalone elementwise map: Y = X0 - X1 (aten.sub.Tensor with alpha 1).
   # A separate row from elementwise_map_scalar_affine (forms differ by operand count); the constraints and the
@@ -885,7 +904,7 @@ operations:
     # upsample_nearest is the `upsample` form on CHANNELS-LAST pixel rows [H, W, C] (C contiguous and not
     # resampled): each pixel row is MVIN'd once and MVOUT'd to its replicas (primitive `copy`); an NCHW
     # tensor resamples its contiguous axis and needs a layout permutation around it, which this row does not claim.
-    forms: [slice, flip, pad_constant, pad_reflect, pad_replicate, broadcast, repeat, permute, concat, insert_slice, view, unsqueeze, squeeze, select, split_chunk, fill, fill_zero, diagonal, as_strided, upsample_nearest, pad_reflect_1d, pad_reflect_3d, pad_replicate_3d]
+    forms: [slice, flip, pad_constant, pad_reflect, pad_replicate, broadcast, repeat, permute, concat, insert_slice, view, unsqueeze, squeeze, select, split_chunk, fill, fill_zero, diagonal, as_strided, upsample_nearest, pad_reflect_1d, pad_reflect_3d, pad_replicate_3d, fill_scalar]
     evidence:
       review_status: reviewed
       reviewed_by: "Reviewed by Loren Hung (approved in operator chat 2026-10-29); the stated evidence and qualification scope remain mandatory."

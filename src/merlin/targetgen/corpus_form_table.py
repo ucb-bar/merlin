@@ -147,6 +147,11 @@ def _conv_backward(m: int, n: int) -> dict[str, Any]:
     return {"M": m, "K": n, "N": n}
 
 
+def _conv_backward_spatial(m: int, n: int) -> dict[str, Any]:
+    """The canonical padded 3x3 stride-1 case; its geometry is fixed (``conv_backward_spatial_capsule.CASE``)."""
+    return {}
+
+
 def _scalar_affine(weight: int, bias: int) -> Callable[[int, int], dict[str, Any]]:
     """A scalar-immediate affine map ``y = weight * x + bias`` (literal immediates; one tensor operand).
 
@@ -199,6 +204,7 @@ FORM_TABLE: dict[tuple[str, str], FormEntry] = {
     # with one broadcast constant c; the hardware primitives are the unit-scale accumulating load (c as the
     # accumulator seed) and the weighted integer mesh (w), both documented on the spec row, not on the contract's
     # movement `forms` vocabulary, so none is listed here.
+    ("contraction", "convolution_backward_spatial"): FormEntry("conv_backward_spatial", _conv_backward_spatial, once=True),
     ("contraction", "convolution_backward"): FormEntry("conv_backward", _conv_backward),
     ("reduction", "cumsum"): FormEntry("prefix_sum", _prefix_sum),
     ("elementwise_map", "tensor_sub"): FormEntry("tensor_sub", _tensor_sub),
@@ -208,6 +214,8 @@ FORM_TABLE: dict[tuple[str, str], FormEntry] = {
     # neg is the multiplier -1 (a signed int8 weight; -1 is representable, so no limb decomposition is involved).
     ("elementwise_map", "scalar_neg"): FormEntry("scalar_affine", _scalar_affine(-1, 0)),
     # aten._to_copy int8 -> int32: the identity map read out at accumulator width (sign extension).
+    # aten.relu as a standalone max(x, 0): the activation of the readout (AccumulatorScale) applied to the identity map.
+    ("elementwise_map", "relu"): FormEntry("scalar_affine", lambda m, n: {"relu": True, "stimulus_range": [-8, 7]}),
     ("elementwise_map", "cast_widen"): FormEntry("scalar_affine", lambda m, n: {"cast": True}),
     # reduction standalone: div.Scalar by a power-of-two divisor, the readout scale of a one-element window sum.
     ("reduction", "scalar_div"): FormEntry("window_sum", _scalar_div(2)),
@@ -233,6 +241,8 @@ FORM_TABLE: dict[tuple[str, str], FormEntry] = {
     ("movement", "split_chunk"): FormEntry("movement", _split_chunk, ("copy",)),
     ("movement", "fill"): FormEntry("fill", _fill(5), ("broadcast",)),
     ("movement", "fill_zero"): FormEntry("fill", _fill(0), ("zero_fill",)),
+    # torch scalar_tensor: ONE element (a 0-dim tensor has no other shape), written once as a one-element fill.
+    ("movement", "fill_scalar"): FormEntry("fill", lambda m, n: {"shape": [1], "value_code": 5}, ("broadcast",), once=True),
     ("movement", "insert_slice"): FormEntry("insert_slice", _insert_slice, ("copy",)),
 }
 
