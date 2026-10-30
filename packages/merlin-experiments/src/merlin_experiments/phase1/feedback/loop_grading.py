@@ -431,7 +431,10 @@ def grade(
         from merlin.targetgen.capsule_scheduling import timing_history
         from merlin_experiments.phase1.feedback import qa
 
-        with compiler_execution(inputs, candidate=cand, run_dir=run_dir), timing_history(_history_runs_roots(run_dir)):
+        from . import grade_pool
+
+        with (compiler_execution(inputs, candidate=cand, run_dir=run_dir), timing_history(_history_runs_roots(run_dir)),
+              grade_pool.scoped(inputs, candidate=cand, run_dir=run_dir)):
             verdict = (qa_runner or partial(qa.run, context=inputs.context))(
                 str(cand),
                 str(public_root),
@@ -934,11 +937,13 @@ def fast_grade(
     rolling = (joint_curriculum.admission(curriculum, timeout=timeout,
         remaining_s=joint_control.remaining(drain=True), history=history)
         if curriculum is not None else nullcontext(timeout))
+    from . import grade_pool
     from .completion_processing import CompletionProcessing
 
     try:
         with (rolling as case_timeout,
               compiler_execution(inputs, candidate=cand, run_dir=run_dir),
+              grade_pool.scoped(inputs, candidate=cand, run_dir=run_dir),
               timing_history(history),
               observe_supersession(background_guard.interrupt_reason),
               demote_when_stale(lambda: background_guard.newer_snapshot() is not None),
@@ -975,7 +980,7 @@ def fast_grade(
     red = {} if package_not_ready else _qc._per_capsule_from_results(fruns)
     for row in _fast_score.get("per_capsule") or []:
         if row.get("background_deferred") and row.get("capsule") not in red:
-            red[row["capsule"]] = {"status": "gated", "tiers": {}}
+            red[row["capsule"]] = {"status": "gated", "tiers": {}, "failure_detail": str(row.get("background_deferred"))[:200]}
     verdict = _fast_loop_verdict_doc(
         red,
         sorted(adapters),
@@ -1040,8 +1045,7 @@ def fast_grade(
     out.parent.mkdir(parents=True, exist_ok=True)
     verdict = write_verdict(out, verdict)
     (ws / "qa").mkdir(exist_ok=True)
-    if verdict["snapshot_current"]:
-        verdict = write_verdict(ws / "qa" / "verdict.json", verdict)
+    verdict = write_verdict(ws / "qa" / "verdict.json", verdict)  # operator patch: publish even when the source has moved on
     _record_plateau(run_dir, current_source_sha256=verdict.get("current_source_sha256"))
     FL.record_channel_health(ws, run_dir)
     # The first successful loop verdict unlocks cert work immediately. The existing
