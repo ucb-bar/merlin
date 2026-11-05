@@ -1,12 +1,12 @@
 {
   "schema": "merlin.atlas_source_shape_contracts.v1",
   "model2mlir_sources": {
-    "workloads/gemma2_2b/loader.py": "bf2884fefb8cbb281658ace9a97bc5b197724c5f639e905a95f3130414bfeeae",
+    "workloads/gemma2_2b/loader.py": "10115b5a3d2e5d0de9e8ceb5db104d66c593b0a75259fe7d83ee9f17db2e3243",
     "workloads/pi05/loader.py": "35691ae6b2a0f6bc0ba2948ec72fe3ad6d4d33a279e0e68e3934c8040c3d28c8",
-    "m2m/capture/causal_session.py": "e7941367729d66cc9a422ed7fa71b25c4b43ef24308ba0cebdfe6fae3ce28383"
+    "m2m/capture/causal_session.py": "88cd09f262e7e2d5dba052e55c5844949e602e7bbe55f40ee830c2688f73cbb1"
   },
   "sources": {
-    "model2mlir_commit": "905d2c918f839596c9d1198cbdeb42d4c12a325b",
+    "model2mlir_commit": "86097b48d1fe218e6eb9cae57f4bc83642f3bd58",
     "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
     "openpi_gemma_config": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models/gemma.py",
     "openpi_pi05_config": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models/pi0_config.py",
