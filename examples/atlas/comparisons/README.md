@@ -2,6 +2,41 @@
 
 Capture native operands, export ResNet plans and references, and build fixed-input TinyLlama and SmolVLA host ELFs with an explicit Atlas provider.
 
+## Nicolas's atlas-mlir #26 source inventory
+
+[`nico_pr26_sources.json`](nico_pr26_sources.json) pins the bytes of Nicolas's
+`sota/bringup-performance` head `787ad515eb58487f35f3350d6a248e41317b9197`
+against the then-current `handwritten-implementation` target
+`8ee175c8614b517f80048886685a3e4029b98520`. This is a **tree-to-tree**
+comparison, not a merge-base diff: the target had moved independently. It records
+318 changed paths (273 added, 44 modified, one deleted), with Git object IDs and
+SHA-256 for ordinary files. The kernel-library gitlink has a Git object ID but no
+file-byte hash. Reproduce it from the managed task with:
+
+```sh
+python examples/atlas/comparisons/record_nico_sources.py \
+  --atlas-mlir ../atlas-mlir \
+  --base 8ee175c8614b517f80048886685a3e4029b98520 \
+  --head 787ad515eb58487f35f3350d6a248e41317b9197 \
+  --out examples/atlas/comparisons/nico_pr26_sources.json
+```
+
+The manifest's `candidate_owner` is a review queue, not an instruction to move
+every `tools/` file. The boundary for this integration is:
+
+| #26 source | Intended owner | Reason |
+| --- | --- | --- |
+| `lib/`, `include/`, `tools/atlas-opt.cpp`, `tools/atlas-emit.cpp`, compiler lit tests | atlas-mlir | Dialect legality, passes, instruction encoding, and compiler verification. |
+| `tools/tiny_full/`, `tools/smol_capture/`, model-specific `tools/host_iss/*_contract.py`, model-specific C drivers | Merlin Atlas examples | Fixed captures, host graphs, and replay contracts tied to named models. Promote only reusable mechanisms. |
+| Generic bundle authentication, ELF inspection, host build orchestration, dispatch/segment interfaces | Merlin shared runtime and compilation infrastructure | They apply to multiple models; keep target addresses, opcodes, and device execution in the Atlas provider. |
+| `runtime/atlas_host.*`, `runtime/atlas_host_layout.h`, device-side helpers | Atlas target support | MMIO, device ABI, and hardware layout are target facts. Merlin's host runtime should call an explicit provider contract. |
+| `tools/chipyard/`, FireSim and TSI integration | Atlas target support | Board and simulator integration is target-specific and needs external board support. |
+| `test/test_model_coverage.py` and fixed-model tests | Merlin Atlas example tests | Check exported work and plans beside their model adapters; consolidate repeated assertions. |
+| Compiler pass and stream tests | atlas-mlir | Verify target lowering at the dialect boundary. |
+
+The manifest and table preserve source provenance while migration proceeds; they
+do not claim that a fixed-model kit is a generated semantic compiler path.
+
 ## Inputs and environment
 
 | Input | Contract |
