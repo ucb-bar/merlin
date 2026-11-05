@@ -28,6 +28,32 @@ The companion MLIR inventory in
 should replace source assumptions with observed operations once full captures
 are available.
 
+[`sweep_shapes.py`](sweep_shapes.py) compiles every distinct GEMM geometry in
+that report through Merlin's native Atlas binding. It also compiles two
+independent tile-boundary cases. Set `MLIR_DIR` to the selected LLVM/MLIR 23
+installation and run from the Merlin worktree:
+
+```sh
+export TMPDIR="$(cd .. && pwd)/.tmp"
+cmake -S ../atlas-mlir -B "$TMPDIR/atlas-build" -G Ninja \
+  -DMLIR_DIR="$MLIR_DIR" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$TMPDIR/atlas-build" --parallel 2 --target atlas-opt atlas-emit
+PYTHONPATH="$PWD/src:$PWD/../atlas-mlir/python" python \
+  examples/atlas/whole-model/sweep_shapes.py \
+  --demand "$TMPDIR/atlas-shape-demand/shape-demand.json" \
+  --atlas-source ../atlas-mlir --atlas-bin "$TMPDIR/atlas-build/bin" \
+  --out "$TMPDIR/atlas-shape-sweep"
+```
+
+The sweep builds a source-bound Merlin native snapshot and writes `sweep.json`,
+`sweep.md`, and each emitted case artifact. Compile time is per distinct shape,
+not multiplied by its model occurrence count. Per-launch device footprint and
+full logical source tensor extent are separate fields. A successful diagnostic
+compile includes the Atlas machine-stream check, but carries
+`numeric_status: not_run` and no model cycles until an individual kernel is
+executed on the pinned simulator. The current sweep covers GEMM only; the
+attention, vision convolution, norm and fusion rows still need compiler probes.
+
 Whole-model inspection and accelerator deployment are different operations.
 Start with an existing [model2MLIR capture](../../../docs/guides/model2mlir.md)
 and its real weights/manifest, then follow the shared

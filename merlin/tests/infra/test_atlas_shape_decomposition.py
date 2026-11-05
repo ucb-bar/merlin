@@ -56,3 +56,16 @@ def test_unknown_work_is_not_counted_as_zero_and_source_drift_refuses(tmp_path):
     (tmp_path / "loader.py").write_bytes(b"different source")
     with pytest.raises(ValueError, match="source changed"):
         module._validate_sources(spec, tmp_path)
+
+
+def test_sweep_deduplicates_repeated_shapes_and_keeps_tile_boundaries():
+    study, spec = _study()
+    demand = study.build(spec)
+    source = repo_root() / "examples/atlas/whole-model/sweep_shapes.py"
+    module_spec = importlib.util.spec_from_file_location("atlas_shape_sweep", source)
+    sweep = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(sweep)
+    cases = sweep.shape_cases(demand, 1)
+    assert cases[0]["shape"] == [968, 16384, 2048]
+    assert cases[0]["calls"] == 36  # gate and up, each repeated across 18 layers
+    assert [case["shape"] for case in cases[1:]] == [[31, 33, 32], [33, 65, 31]]
