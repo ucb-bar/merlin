@@ -190,7 +190,7 @@ def inventory(exported, layer_types: list[str], head_dim: int) -> dict:
     }
 
 
-def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int) -> dict:
+def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int, phase: str, capacity: int) -> dict:
     import torch
     from transformers import AutoConfig, Gemma2Config
 
@@ -201,9 +201,10 @@ def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int) -> dict:
     ).stdout.strip()
     if revision != spec["sources"]["model2mlir_commit"]:
         raise ValueError("model2mlir commit differs from the pinned shape contract")
+    for relative, expected_sha in spec["model2mlir_sources"].items():
+        if _digest(model2mlir / relative) != expected_sha:
+            raise ValueError("model2mlir source bytes differ from the pinned shape contract: " + relative)
     loader = model2mlir / "workloads/gemma2_2b/loader.py"
-    if _digest(loader) != spec["model2mlir_sources"]["workloads/gemma2_2b/loader.py"]:
-        raise ValueError("Gemma loader bytes differ from the pinned shape contract")
     config = Gemma2Config()
     expected = spec["gemma2_2b"]
     for field, value in {
@@ -219,6 +220,8 @@ def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int) -> dict:
             raise ValueError("local Gemma2Config differs from the pinned model architecture: " + field)
     if not 1 <= layers <= expected["layers"] or sequence <= 0:
         raise ValueError("layers or sequence outside selected diagnostic range")
+    if phase == "decode" and (sequence != 1 or capacity < 2):
+        raise ValueError("decode export requires one input token and a cache capacity of at least two")
     module_spec = importlib.util.spec_from_file_location("pinned_gemma_loader", loader)
     if module_spec is None or module_spec.loader is None:
         raise ValueError("cannot load pinned Gemma loader")
@@ -243,6 +246,16 @@ def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int) -> dict:
     with patch.dict(os.environ, environment), patch.object(AutoConfig, "from_pretrained", return_value=config):
         with torch.device("meta"):
             model, inputs = module.get_model_and_inputs()
+    if phase == "decode":
+        from m2m.capture.causal_session import FixedCacheDecodeStep
+
+        with torch.device("meta"):
+            model = FixedCacheDecodeStep(model.lm, capacity).eval()
+            inputs = (
+                torch.empty((1, 1), dtype=torch.long, device="meta"),
+                torch.empty((2, layers, 1, config.num_key_value_heads, capacity, config.head_dim), device="meta"),
+                torch.empty((layers,), dtype=torch.long, device="meta"),
+            )
     with patch.object(torch, "autocast", side_effect=metadata_autocast):
         exported = torch.export.export(model, inputs)
     if next(model.parameters()).device.type != "meta" or inputs[0].device.type != "meta":
@@ -262,6 +275,7 @@ def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int) -> dict:
         "evidence": "torch_export_observed_shapes_random_init_meta_no_checkpoint",
         "model2mlir_commit": revision,
         "loader_sha256": _digest(loader),
+        "causal_session_sha256": spec["model2mlir_sources"]["m2m/capture/causal_session.py"],
         "source_contract_sha256": _digest(SPEC),
         "transformers_version": importlib.metadata.version("transformers"),
         "attention_implementation": "eager",
@@ -269,7 +283,9 @@ def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int) -> dict:
         "torch_version": torch.__version__,
         "config_sha256": hashlib.sha256(json.dumps(config.to_dict(), sort_keys=True, default=str).encode()).hexdigest(),
         "layers": layers,
+        "phase": phase,
         "sequence": sequence,
+        "cache_capacity": capacity if phase == "decode" else None,
         "layer_types": config.layer_types[:layers],
         "input_shapes": [list(value.shape) for value in inputs],
         "limits": [
@@ -287,7 +303,8 @@ def render_markdown(report: dict) -> str:
         "",
         f"Evidence: `{report['evidence']}`. Model2MLIR: `{report['model2mlir_commit']}`. ",
         f"Transformers: `{report['transformers_version']}`. Attention: `{report['attention_implementation']}`.",
-        f"Layers: {report['layers']}; sequence: {report['sequence']}; source operators: {len(report['nodes'])}; "
+        f"Phase: {report['phase']}; layers: {report['layers']}; sequence: {report['sequence']}; "
+        f"cache capacity: {report['cache_capacity']}; source operators: {len(report['nodes'])}; "
         f"grouped signatures: {len(report['groups'])}.",
         "",
         "The weights are Meta tensors from a local default config. This report does not establish "
@@ -329,14 +346,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model2mlir", type=Path, required=True)
     parser.add_argument("--layers", type=int, default=26)
+    parser.add_argument("--phase", choices=("prefill", "decode"), default="prefill")
     parser.add_argument("--sequence", type=int, default=128)
+    parser.add_argument("--capacity", type=int, default=160)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     markdown = args.out.with_suffix(".md")
     if args.out.exists() or markdown.exists():
         parser.error("fresh report paths required")
     spec = json.loads(SPEC.read_text())
-    report = export(args.model2mlir.resolve(), spec, layers=args.layers, sequence=args.sequence)
+    report = export(
+        args.model2mlir.resolve(),
+        spec,
+        layers=args.layers,
+        sequence=args.sequence,
+        phase=args.phase,
+        capacity=args.capacity,
+    )
     args.out.write_text(json.dumps(report, indent=2) + "\n")
     markdown.write_text(render_markdown(report))
     print(f"observed {len(report['nodes'])} calls and {len(report['groups'])} grouped signatures")

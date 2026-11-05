@@ -15,7 +15,7 @@ python examples/atlas/whole-model/decompose_shapes.py \
 
 It checks the three model2MLIR source-file hashes before writing deterministic
 `shape-demand.json` and `shape-demand.md`. The specification pins model2MLIR
-`86097b4`, openpi `215abfb`, and Transformers 4.53.2. Gemma uses the loader's
+`ee28618`, openpi `215abfb`, and Transformers 4.53.2. Gemma uses the loader's
 128-token prefill and 32-step static-cache decode defaults; π₀.₅ uses three
 224-pixel images, 200 language tokens, 50 action tokens, and 10 expert steps.
 Each row carries call count, phase, source dtype, shape geometry, known FLOPs,
@@ -34,15 +34,20 @@ use the pinned Transformers 4.53.2 environment and run:
 ```sh
 PYTHONPATH=../model2mlir python examples/atlas/whole-model/export_gemma_shapes.py \
   --model2mlir ../model2mlir --layers 26 --sequence 128 \
-  --out "$TMPDIR/gemma-observed.json"
+  --out "$TMPDIR/gemma-prefill-observed.json"
+PYTHONPATH=../model2mlir python examples/atlas/whole-model/export_gemma_shapes.py \
+  --model2mlir ../model2mlir --layers 26 --phase decode \
+  --sequence 1 --capacity 160 --out "$TMPDIR/gemma-decode-observed.json"
 ```
 
-The script also writes `gemma-observed.md` with operator counts and grouped
-GEMM and attention geometry. It invokes the pinned Gemma loader on Meta tensors
-with random initial values and checks that all 26 attention-score softcaps and
+The script also writes sibling Markdown tables with operator counts and grouped
+GEMM and attention geometry. It invokes the pinned Gemma random-init loader on
+Meta tensors and checks that all 26 attention-score softcaps and
 the final-logit softcap remain in the export. This requires the loader's eager
 attention setting: Transformers 4.53.2's generic SDPA path drops Gemma's
-attention softcap argument. The report has no real weights, measured DRAM
+attention softcap argument. Decode uses the functional fixed-capacity cache;
+its 4.53.2 compatibility path has been checked against a small real-tensor
+Gemma sequence. The report has no real weights, measured DRAM
 traffic, Atlas execution, or numerical accuracy claim. The native 4 KV heads
 are expanded to 8 before the exported attention matmuls.
 
