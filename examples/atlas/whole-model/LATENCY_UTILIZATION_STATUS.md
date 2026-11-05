@@ -31,6 +31,12 @@ in the pinned default hardware configuration. The matching compiler binaries
 were checked to use MXU0 only. The fraction includes the body's DMA and
 control overhead and is **not** utilization of the full source operator or
 layer.
+All five were rerun with explicit receipts for `numerics="rtl"` and the
+VCS-calibrated `CurveMemoryBackend`, SHA-256
+`282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469`.
+The [model/RTL timing route](NPU_MODEL_RTL_ROUTE.md) describes that memory
+calibration and the existing QEMU host bridge. The ledger builder rejects
+body profiles without this pinned memory contract.
 
 | Source shape M,N,K | Timed body M,N,K | npu_model cycles/body | Useful MXU0 peak fraction |
 | --- | --- | ---: | ---: |

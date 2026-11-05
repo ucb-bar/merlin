@@ -11,6 +11,9 @@ generates `ledger.json`, `operands.csv`, and `layers.md` from pinned exports and
 compiler reports. Regenerate the π₀.₅ observed export with the current
 `export_pi05_shapes.py` before building the ledger; each node now retains its
 concrete `module_path` alongside the normalized grouping role.
+The [host ISA, model-memory, and RTL route](NPU_MODEL_RTL_ROUTE.md) records the
+existing QEMU-to-`npu_model` bridge and the calibrated DMA curve selected for
+the first timing receipts.
 
 ## Source-derived shape demand
 

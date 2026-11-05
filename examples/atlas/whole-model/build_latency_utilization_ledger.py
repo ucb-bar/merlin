@@ -19,6 +19,7 @@ from pathlib import Path
 SPEC = Path(__file__).with_name("shape_contracts.json")
 LAYER_PATTERN = re.compile(r"(?:^|\.)layers(?:\.slice\([^)]*\))?\.(\d+)(?:\.|$)")
 NPU_REVISION = "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"
+NPU_CURVE_SHA256 = "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469"
 # Pinned default hardware: one 32x32x32 MXU0 contraction every 32 cycles.
 MXU0_PEAK_FLOPS_PER_CYCLE = 2 * 32 * 32 * 32 / 32
 
@@ -42,6 +43,23 @@ def _profile(path: Path, gemm: dict, sweep_root: Path) -> dict:
         raise ValueError("only isolated npu_model streamed-body profiles are admitted")
     if row["model_revision"] != NPU_REVISION:
         raise ValueError("profile uses a different npu_model revision")
+    memory = row.get("memory_contract")
+    if not isinstance(memory, dict) or any(
+        memory.get(key) != value
+        for key, value in {
+            "backend": "curve",
+            "backend_class": "CurveMemoryBackend",
+            "parameters": {"curves": "ee290sim_vcs_probe.json"},
+            "curve_sha256": NPU_CURVE_SHA256,
+            "curve_latency_mode": "unloaded",
+            "numerics": "rtl",
+            "dma_beat_bytes": 32,
+            "dma_channels": 8,
+            "dma_max_in_flight": 64,
+            "dma_max_transfer_bytes": 4096,
+        }.items()
+    ):
+        raise ValueError("profile lacks the pinned RTL-numeric VCS-curve memory contract")
     if not row["device_cycles"] or len(set(row["device_cycles"])) != 1:
         raise ValueError("body profile lacks repeatable cycle evidence")
     matching = [
@@ -72,6 +90,8 @@ def _profile(path: Path, gemm: dict, sweep_root: Path) -> dict:
         "mxu0_reference_peak_flops_per_cycle": MXU0_PEAK_FLOPS_PER_CYCLE,
         "useful_mxu0_peak_fraction": round(useful_flops / (cycles * MXU0_PEAK_FLOPS_PER_CYCLE), 8),
         "model_revision": row["model_revision"],
+        "memory_contract": memory,
+        "profiler_sha256": row["profiler_sha256"],
         "scope": "one_streamed_body_useful_flops_over_one_MXU0_peak_not_complete_operator_or_layer",
     }
 
@@ -232,6 +252,9 @@ def build(reports: dict[str, dict], gemm: dict, attention: dict, profiles: list[
         expected = {f"{prefix}/layer/{index:02d}" for index in range(count)}
         if actual != expected:
             raise ValueError(f"incomplete layer ledger for {model}/{phase}/{prefix}")
+    memory_contracts = {json.dumps(profile["memory_contract"], sort_keys=True) for profile in profiles}
+    if len(memory_contracts) > 1:
+        raise ValueError("mixed npu_model memory contracts in streamed-body profiles")
     return {
         "schema": "merlin.atlas_all_layer_operand_latency_ledger.v1",
         "source_contract_sha256": contract,
@@ -242,6 +265,7 @@ def build(reports: dict[str, dict], gemm: dict, attention: dict, profiles: list[
         "operations": rows,
         "layers": layer_rows,
         "isolated_streamed_body_profiles": profiles,
+        "streamed_body_model_memory_contract": profiles[0]["memory_contract"] if profiles else None,
     }
 
 
