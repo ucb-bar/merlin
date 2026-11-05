@@ -1,0 +1,141 @@
+{
+  "objects": [
+    {
+      "crc32c": "3q5lUQ==",
+      "generation": "1757354310086279",
+      "md5Hash": "uDrD0GJ9/soyYRTjoi8CTw==",
+      "name": "checkpoints/pi05_base/params/_CHECKPOINT_METADATA",
+      "size": "258"
+    },
+    {
+      "crc32c": "frXw2w==",
+      "generation": "1757354310086139",
+      "md5Hash": "2KbT3SeW+TztM+bI4gRvTQ==",
+      "name": "checkpoints/pi05_base/params/_METADATA",
+      "size": "21402"
+    },
+    {
+      "crc32c": "4PKBJg==",
+      "generation": "1757354310089508",
+      "md5Hash": "fWlnNNk1SS+IQh+CEMIX6g==",
+      "name": "checkpoints/pi05_base/params/_sharding",
+      "size": "11420"
+    },
+    {
+      "crc32c": "CS/yRg==",
+      "generation": "1757354310090622",
+      "md5Hash": "/YmvRR2S0+o29qZiGEPt0w==",
+      "name": "checkpoints/pi05_base/params/array_metadatas/process_0",
+      "size": "8856"
+    },
+    {
+      "crc32c": "AAAAAA==",
+      "generation": "1757354310089792",
+      "md5Hash": "1B2M2Y8AsgTpgAmY7PhCfg==",
+      "name": "checkpoints/pi05_base/params/commit_success.txt",
+      "size": "0"
+    },
+    {
+      "crc32c": "SGdLxw==",
+      "generation": "1757354310119002",
+      "md5Hash": "M9VQtg9mmNpNxUk3PFqKaA==",
+      "name": "checkpoints/pi05_base/params/d/1c4302d2d2000b5f3eb4fa1350fdef9a",
+      "size": "2132"
+    },
+    {
+      "crc32c": "SGdLxw==",
+      "generation": "1757354310086335",
+      "md5Hash": "JHMt8vA2+4zTj7e08rGstQ==",
+      "name": "checkpoints/pi05_base/params/manifest.ocdbt",
+      "size": "117"
+    },
+    {
+      "crc32c": "4YAIHA==",
+      "generation": "1757354310220587",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/0832cad6c37f82d4eedd897dcbb8da9d",
+      "size": "2240590484"
+    },
+    {
+      "crc32c": "ceM1dg==",
+      "generation": "1757354310092980",
+      "md5Hash": "OXwd3VCCtNmDWnq+Av+/8w==",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/247d4b7c814d8b1a23fa8a20f36a88f7",
+      "size": "34945019"
+    },
+    {
+      "crc32c": "Iq8YUA==",
+      "generation": "1757354310090576",
+      "md5Hash": "H9E9107OxwddcrM7+5WzAw==",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/35a545f74995e511808d4f94dfbef3b6",
+      "size": "70041571"
+    },
+    {
+      "crc32c": "2IEHcA==",
+      "generation": "1757354310087457",
+      "md5Hash": "HVlWzNlQc0i4zG5dA3jWrA==",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/73bbae8a4deba6498bf07d96b215a574",
+      "size": "2935855"
+    },
+    {
+      "crc32c": "R6AiOQ==",
+      "generation": "1757354310232242",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/7bc9d3296d23a6fb83a6b3778ac6e964",
+      "size": "2240315383"
+    },
+    {
+      "crc32c": "3ljcDg==",
+      "generation": "1757354310097613",
+      "md5Hash": "qA3aTOnuJOm8TSyveL+ScA==",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/7d78f38c5d8be1eea31406644dde9bd6",
+      "size": "133821"
+    },
+    {
+      "crc32c": "SGdLxw==",
+      "generation": "1757354310090811",
+      "md5Hash": "l5njiIkDe+WMHZv9hjz9yQ==",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/828bee85475e37c61e1cc19e32d1c5ef",
+      "size": "929"
+    },
+    {
+      "crc32c": "gQSvJQ==",
+      "generation": "1757354310234847",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/8c5d7070ea57bdce2f0a19f95b8a21b4",
+      "size": "3077149148"
+    },
+    {
+      "crc32c": "FlwBrA==",
+      "generation": "1757354310188883",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/b4349aaadb7dfa45c3a53fc67c04b8f6",
+      "size": "1120156687"
+    },
+    {
+      "crc32c": "Yosa6g==",
+      "generation": "1757354310098105",
+      "md5Hash": "eKeUW1e7wkNVuJ7OtsXgXQ==",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/caf01a82962cbd4651563d2ac1063e0b",
+      "size": "27445152"
+    },
+    {
+      "crc32c": "JyiHIA==",
+      "generation": "1757354310196805",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/deefd3c43390a50472cbcd317b0fff58",
+      "size": "2393670849"
+    },
+    {
+      "crc32c": "TP2sFA==",
+      "generation": "1757354310192419",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/d/ec484cf8f02dcf59e1892180f0862e40",
+      "size": "1234292390"
+    },
+    {
+      "crc32c": "SGdLxw==",
+      "generation": "1757354310097331",
+      "md5Hash": "76clmla5BpNyk9xZmuw44g==",
+      "name": "checkpoints/pi05_base/params/ocdbt.process_0/manifest.ocdbt",
+      "size": "458"
+    }
+  ],
+  "openpi_source_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+  "schema": "merlin.atlas_public_checkpoint_objects.v1",
+  "source": "gs://openpi-assets/checkpoints/pi05_base/params"
+}

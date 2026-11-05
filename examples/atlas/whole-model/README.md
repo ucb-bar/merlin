@@ -110,6 +110,29 @@ counts against the source-derived plan. It uses Meta tensors with no checkpoint
 values, so the FLOP/byte estimates are structural, and host preprocessing stays
 outside the captured graph.
 
+## Public pi0.5 checkpoint bytes
+
+[`pi05_checkpoint_manifest.json`](pi05_checkpoint_manifest.json) pins the
+official `pi05_base/params` Orbax objects by GCS generation, size, and CRC32C
+(and MD5 where the object supplies it). The 20 objects total 12,441,721,931
+bytes. [`fetch_pi05_checkpoint.py`](fetch_pi05_checkpoint.py) downloads into a
+task-local directory, verifies each object, and writes a receipt. Interrupted
+downloads can resume from their `.partial` files. Install `google-crc32c` in
+the task's pi0.5 environment, then run:
+
+```sh
+uv pip install --python "$TMPDIR/pi05-venv/bin/python" google-crc32c
+"$TMPDIR/pi05-venv/bin/python" \
+  examples/atlas/whole-model/fetch_pi05_checkpoint.py \
+  --destination "$TMPDIR/pi05_base/params" \
+  --receipt "$TMPDIR/pi05-checkpoint-receipt.json"
+```
+
+This verifies the checkpoint transport only. The pinned openpi source provides
+`examples/convert_jax_model_to_pytorch.py` for Orbax restoration and PyTorch
+mapping. A real-weight layer probe must check that conversion and use actual
+representative observations before deriving Atlas FP8 scales or layer error.
+
 ## Full frontend and semantic source probes
 
 [`probe_full_frontend.py`](probe_full_frontend.py) reuses the pinned Meta
