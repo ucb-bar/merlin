@@ -2654,3 +2654,47 @@ def test_parsed_region_reaches_native_rule_extraction_and_allocation(bridge: Pat
     assert selected.status == "selected", selected.reason
     assert selected.engine == "merlin_native" and selected.check_fingerprint
     assert selected.graph is not None and selected.graph.value(selected.graph.outputs[0]).symbol.startswith("i_")
+def test_f32_negate_keeps_signed_zero_and_rejects_output_feedback():
+    source = '''module {
+func.func @work(%source: tensor<2xf32>) -> tensor<2xf32> {
+  %empty = tensor.empty() : tensor<2xf32>
+  %result = linalg.generic {
+    indexing_maps = [affine_map<(i)->(i)>, affine_map<(i)->(i)>],
+    iterator_types = ["parallel"]
+  } ins(%source : tensor<2xf32>) outs(%empty : tensor<2xf32>) {
+    ^bb0(%value: f32, %old: f32):
+      %neg = arith.negf %value : f32
+      linalg.yield %neg : f32
+  } -> tensor<2xf32>
+  func.return %result : tensor<2xf32>
+}
+}'''
+    translated = translate_linalg_text(source, entry="work", target_identity="synthetic")
+    assert translated.request.nodes[-1].op == "f32_neg"
+    original = TensorValue(translated.request.node("arg0").type, (0, 0x80000000))
+    assert evaluate_graph(translated.request, {"arg0": original})[0].elements == (0x80000000, 0)
+    feedback = source.replace("arith.negf %value", "arith.negf %old")
+    with pytest.raises(LinalgBridgeError, match="scalar region reads a captured or uninitialized scalar"):
+        translate_linalg_text(feedback, entry="work", target_identity="synthetic")
+
+
+def test_f32_tanh_is_retained_as_unqualified_source_math():
+    source = '''module {
+func.func @work(%source: tensor<2xf32>) -> tensor<2xf32> {
+  %empty = tensor.empty() : tensor<2xf32>
+  %result = linalg.generic {
+    indexing_maps = [affine_map<(i)->(i)>, affine_map<(i)->(i)>],
+    iterator_types = ["parallel"]
+  } ins(%source : tensor<2xf32>) outs(%empty : tensor<2xf32>) {
+    ^bb0(%value: f32, %old: f32):
+      %softcap = math.tanh %value : f32
+      linalg.yield %softcap : f32
+  } -> tensor<2xf32>
+  func.return %result : tensor<2xf32>
+}
+}'''
+    translated = translate_linalg_text(source, entry="work", target_identity="synthetic")
+    assert translated.request.nodes[-1].op == "source_f32_tanh_unqualified"
+    assert dict(translated.request.nodes[-1].attrs) == {
+        "numeric_semantics": "source-f32-tanh-unqualified-v1"
+    }

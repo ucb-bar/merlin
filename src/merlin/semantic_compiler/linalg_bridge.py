@@ -1213,6 +1213,12 @@ def translate_linalg_text(
             elif len(op.inputs) != 1 or len(op.outputs) != 1:
                 raise LinalgBridgeError("f32 linalg.generic needs an admitted semantic decomposition")
             else:
+                if tuple(item.name for item in op.regions[0].block.ops) in {
+                    ("arith.negf", "linalg.yield"),
+                    ("math.tanh", "linalg.yield"),
+                }:
+                    append_scalar_region(op, ordinal)
+                    continue
                 source_value, destination = op.inputs[0], op.outputs[0]
                 if (
                     source_value not in env
@@ -1260,7 +1266,11 @@ def translate_linalg_text(
                                         append_scalar_region(op, ordinal)
                                     except LinalgBridgeError as scalar_error:
                                         raise LinalgBridgeError(
-                                            "f32 linalg.generic needs an admitted semantic decomposition: "
+                                            "f32 linalg.generic needs an admitted semantic decomposition "
+                                            f"at source operation {ordinal} ({op.name}, "
+                                            f"{op.attributes.get('prov.aten')}, "
+                                            f"{op.attributes.get('prov.fqn')}) "
+                                            ": "
                                             f"{copy_error}; {square_error}; {relu_error}; "
                                             f"{math_error}; {composite_error}; {scalar_error}"
                                         ) from scalar_error
