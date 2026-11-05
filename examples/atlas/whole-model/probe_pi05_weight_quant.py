@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from ablate_operand_scales import sweep_scales
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "pi05_checkpoint_manifest.json"
@@ -113,7 +114,7 @@ def probe(args: argparse.Namespace) -> dict:
             "error_after_unpack": _metrics(restored.float(), original.float()),
         }
 
-    return {
+    report = {
         "schema": "merlin.atlas_pi05_real_weight_format_probe.v1",
         "checkpoint_manifest_sha256": _sha(MANIFEST),
         "checkpoint_receipt_sha256": _sha(args.checkpoint_receipt),
@@ -135,6 +136,23 @@ def probe(args: argparse.Namespace) -> dict:
         "compiled_atlas_kernel": False,
         "model_execution": False,
     }
+    if args.scale_ablation:
+        report["scale_ablation"] = {
+            "axis": "E8M0 exponent offset, one operand at a time",
+            "baseline_selection": "smallest power-of-two scale with max(abs(operand))/scale <= 448",
+            "output_arithmetic": "ideal f32 matmul and bias after RTL FP8 pack/unpack",
+            "rows": sweep_scales(
+                activation=activation_bf16,
+                weight=weight_bf16,
+                activation_code=a_code,
+                weight_code=w_code,
+                source_output=source_output,
+                compute=lambda a, w: a @ w + bias_tensor,
+                metrics=_metrics,
+                numerics=RtlNumerics,
+            ),
+        }
+    return report
 
 
 def main() -> None:
@@ -144,6 +162,7 @@ def main() -> None:
     parser.add_argument("--openpi-source", type=Path, required=True)
     parser.add_argument("--npu-model-source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--scale-ablation", action="store_true")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("fresh report path required")

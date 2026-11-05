@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
+from ablate_operand_scales import sweep_scales
 from PIL import Image
 from probe_pi05_weight_quant import MANIFEST as CHECKPOINT_MANIFEST
 from probe_pi05_weight_quant import NPU_REVISION, NPU_SHA256, SPEC, _metrics, _scale_code, _sha
@@ -106,7 +107,7 @@ def probe(args: argparse.Namespace) -> dict:
     image_restored = RtlNumerics.from_fp8(image_fp8, image_code)
     weight_restored = RtlNumerics.from_fp8(weight_fp8, weight_code)
     format_output = F.conv2d(image_restored.float(), weight_restored.float(), bias_tensor, stride=14)
-    return {
+    report = {
         "schema": "merlin.atlas_pi05_public_vision_format_probe.v1",
         "checkpoint_manifest_sha256": _sha(CHECKPOINT_MANIFEST),
         "checkpoint_receipt_sha256": _sha(args.checkpoint_receipt),
@@ -131,6 +132,23 @@ def probe(args: argparse.Namespace) -> dict:
         "compiled_atlas_kernel": False,
         "model_execution": False,
     }
+    if args.scale_ablation:
+        report["scale_ablation"] = {
+            "axis": "E8M0 exponent offset, one operand at a time",
+            "baseline_selection": "smallest power-of-two scale with max(abs(operand))/scale <= 448",
+            "output_arithmetic": "ideal f32 convolution and bias after RTL FP8 pack/unpack",
+            "rows": sweep_scales(
+                activation=image_bf16,
+                weight=weight_bf16,
+                activation_code=image_code,
+                weight_code=weight_code,
+                source_output=source_output,
+                compute=lambda a, w: F.conv2d(a, w, bias_tensor, stride=14),
+                metrics=_metrics,
+                numerics=RtlNumerics,
+            ),
+        }
+    return report
 
 
 def main() -> None:
@@ -142,6 +160,7 @@ def main() -> None:
     parser.add_argument("--openpi-source", type=Path, required=True)
     parser.add_argument("--npu-model-source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--scale-ablation", action="store_true")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("fresh report path required")

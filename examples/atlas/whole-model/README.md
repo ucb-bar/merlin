@@ -29,8 +29,14 @@ the observed FX inventories and compiler sweeps into a compact model/family
 matrix. It also lists the most repeated and largest GEMM shapes and identifies
 which M/N/K, attention, and convolution size axes have actually been tested.
 The current sweep covers source-derived model GEMM geometries, observed
-attention-body geometries, and a few boundary cases; it is
-not a cross-axis size ablation. Source-plan counts include 32 Gemma decode
+attention-body geometries, and a few boundary cases. The companion
+[`ablate_gemm_shapes.py`](ablate_gemm_shapes.py) and
+[`ablate_attention_shapes.py`](ablate_attention_shapes.py) change M, N, or K
+one at a time around repeated model shapes and report compiler acceptance,
+program size, memory footprint per launch, and planned launches. Attention
+cases compile only Q·Kᵀ matrix bodies; they exclude masks, softmax, softcap,
+and the value product. These sweeps do not measure NPU cycles, RTL cycles,
+host latency, or numerical accuracy. Source-plan counts include 32 Gemma decode
 steps and 10 pi0.5 denoising steps, while the observed FX inventories describe
 one exported graph each.
 The companion MLIR inventory in
@@ -60,6 +66,25 @@ its 4.53.2 compatibility path has been checked against a small real-tensor
 Gemma sequence. The report has no real weights, measured DRAM
 traffic, Atlas execution, or numerical accuracy claim. The native 4 KV heads
 are expanded to 8 before the exported attention matmuls.
+
+After generating `shape-demand.json`, the diagnostic GEMM sweep, and the
+attention/conv sweep, run the one-axis ablations with the same pinned native
+snapshot and Atlas binaries:
+
+```sh
+PYTHONPATH=src:../atlas-mlir/python python \
+  examples/atlas/whole-model/ablate_gemm_shapes.py \
+  --demand "$TMPDIR/atlas-shape-demand/shape-demand.json" \
+  --snapshot "$TMPDIR/shape-sweep/snapshot" \
+  --atlas-source ../atlas-mlir --atlas-bin "$ATLAS_MLIR_BIN" \
+  --out "$TMPDIR/gemm-ablation"
+PYTHONPATH=src:../atlas-mlir/python python \
+  examples/atlas/whole-model/ablate_attention_shapes.py \
+  --observed-sweep "$TMPDIR/attention-conv-sweep/sweep.json" \
+  --snapshot "$TMPDIR/shape-sweep/snapshot" \
+  --atlas-source ../atlas-mlir --atlas-bin "$ATLAS_MLIR_BIN" \
+  --out "$TMPDIR/attention-ablation"
+```
 
 ## pi0.5 observed prefix and expert step
 
@@ -157,8 +182,15 @@ scale choice and ideal output rescale are not a calibrated compiled layer.
   --checkpoint-receipt "$TMPDIR/pi05-checkpoint-receipt.json" \
   --openpi-source "$TMPDIR/openpi_source" \
   --npu-model-source "$TMPDIR/npu_model_source" \
+  --scale-ablation \
   --out "$TMPDIR/pi05-real-weight-quant.json"
 ```
+
+`--scale-ablation` shifts the activation and weight E8M0 exponents independently
+by −2, −1, 0, +1, and +2. It records saturation candidates, nonzero values
+flushed to zero, and output error after pinned RTL FP8 pack/unpack with ideal
+float arithmetic. The action activation is synthetic, so this is format
+sensitivity rather than calibration.
 
 [`pi05_public_observation.json`](pi05_public_observation.json) pins row zero of
 OpenPI's public ALOHA dataset at revision `e82d8b4`, including the three
@@ -191,8 +223,13 @@ datapath.
   --observation-receipt "$TMPDIR/pi05-public-observation-receipt.json" \
   --openpi-source "$TMPDIR/openpi_source" \
   --npu-model-source "$TMPDIR/npu_model_source" \
+  --scale-ablation \
   --out "$TMPDIR/pi05-vision-patch-quant.json"
 ```
+
+The vision scale sweep uses one public camera image and real pi0.5 patch
+weights. Its output comparison uses ideal float convolution after unpacking;
+the source patch convolution is not compiled by Atlas yet.
 
 ## Full frontend and semantic source probes
 
