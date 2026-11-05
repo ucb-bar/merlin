@@ -139,6 +139,26 @@ precise refusal with its MLIR hash. This is a source-admission check, not an
 application or device compile. The application path still requires a staged
 capture with real weights, a precision policy, and a memory budget.
 
+[`probe_atlas_application.py`](probe_atlas_application.py) then attempts the
+full Gemma application compiler using a v20 diagnostic policy. Its zero FP8
+scale exponents and placeholder math archive digest are deliberately
+uncalibrated; the generated report records these limits. Give it a snapshot
+from the GEMM sweep and a fresh artifact and report path:
+
+```sh
+ATLAS_OOT_BIN_DIR="$TMPDIR/atlas-build/bin" PYTHONPATH="src:../atlas-mlir/python" \
+  "$TMPDIR/venv/bin/python" examples/atlas/whole-model/probe_atlas_application.py \
+  --linalg "$TMPDIR/gemma-prefill-frontend.mlir" \
+  --snapshot "$TMPDIR/atlas-shape-sweep/snapshot" --atlas-source ../atlas-mlir \
+  --artifact "$TMPDIR/gemma-prefill-application-attempt" \
+  --out "$TMPDIR/gemma-prefill-application-status.json"
+```
+
+The probe calls the same source preparation and application compiler used by
+the native path. A refusal identifies the next target route to implement. An
+emitted artifact would still require real weights, calibrated scales, and
+numerical checks before it could represent the named model.
+
 [`sweep_shapes.py`](sweep_shapes.py) compiles every distinct GEMM geometry in
 that report through Merlin's native Atlas binding. It also compiles two
 independent tile-boundary cases. Set `MLIR_DIR` to the selected LLVM/MLIR 23

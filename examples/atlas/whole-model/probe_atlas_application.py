@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Attempt a full diagnostic Atlas application without model execution.
+
+The selected scale exponents are synthetic zeros. This probe establishes only
+the first compiler refusal; it cannot qualify model numerics or deployment.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+from atlas_mlir_native.application import AtlasApplicationAdapter
+from atlas_mlir_native.application_precision import SCALED_CONTRACTION_POLICY
+from atlas_mlir_native.binding import TARGET_IDENTITY
+from atlas_mlir_native.gelu import GELU_POLICY
+from atlas_mlir_native.pointwise import POINTWISE_POLICY
+from atlas_mlir_native.pointwise_math import MATH_POLICY
+from atlas_mlir_native.reduction import REDUCTION_POLICY
+from atlas_mlir_native.row_softmax import GUARDED_SOFTMAX_POLICY, MASKED_SOFTMAX_POLICY, SOFTMAX_POLICY
+from atlas_mlir_native.sigmoid import SIGMOID_POLICY
+
+from merlin.compile.c_float_arithmetic import FLOAT_ARITHMETIC_OPERATIONS
+from merlin.compile.c_float_casts import FLOAT_CAST_OPERATIONS
+from merlin.compile.c_integer import INTEGER_OPERATIONS
+from merlin.compile.c_unary_math import OPERATIONS as UNARY_MATH_OPERATIONS
+from merlin.compile.semantic_application import compile_semantic_application
+from merlin.semantic_compiler.linalg_bridge import translate_linalg_text
+from merlin.semantic_compiler.search import SearchLimits
+from merlin.semantic_compiler.snapshot import open_native_snapshot
+from merlin.semantic_compiler.source_preparation import preparation_counts, prepare_source
+
+
+def diagnostic_policy(source_sha256: str) -> dict:
+    """Select the broadest v20 routes, with uncalibrated placeholders."""
+    return {
+        "schema": "atlas.diagnostic_application_precision.v20",
+        "source_sha256": source_sha256,
+        "target_identity": TARGET_IDENTITY,
+        "contraction": {"policy": SCALED_CONTRACTION_POLICY, "operand_scale_exponents": [0, 0]},
+        "row_softmax": SOFTMAX_POLICY,
+        "host_support": [
+            "transpose",
+            "reshape",
+            "copy",
+            "gather",
+            "insert_slice",
+            "concat",
+            "embedding_lookup",
+            "indexed_insert_slice",
+            "identity",
+        ],
+        "epilogues": ["relu"],
+        "pointwise": POINTWISE_POLICY,
+        "reduction": REDUCTION_POLICY,
+        "pointwise_math": MATH_POLICY,
+        "sigmoid": SIGMOID_POLICY,
+        "masked_softmax": MASKED_SOFTMAX_POLICY,
+        "host_predicates": ["f32_nonzero", "mask", "select", "bucketize"],
+        "host_integer_ops": list(INTEGER_OPERATIONS),
+        "guarded_masked_softmax": GUARDED_SOFTMAX_POLICY,
+        "gelu": GELU_POLICY,
+        "host_float_casts": list(FLOAT_CAST_OPERATIONS),
+        "host_float_arithmetic": list(FLOAT_ARITHMETIC_OPERATIONS),
+        "host_unary_math": {
+            "schema": "merlin.compiled_unary_math.v1",
+            "policy": "selected-libm-rne-finite-v1",
+            "isa": "rv64gc",
+            "abi": "lp64d",
+            "effects": "enabled-fpu-rne-unobserved-flags-and-errno-v1",
+            "operations": sorted(UNARY_MATH_OPERATIONS),
+            "linkage": {
+                "schema": "merlin.host_linkage_contract.v1",
+                "supplier": "selected_math_archive",
+                "archive_sha256": "0" * 64,
+                "symbols": sorted(symbol for _, symbol in UNARY_MATH_OPERATIONS.values()),
+            },
+        },
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--linalg", type=Path, required=True)
+    parser.add_argument("--snapshot", type=Path, required=True)
+    parser.add_argument("--atlas-source", type=Path, required=True)
+    parser.add_argument("--artifact", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--memory-bytes", type=int, default=1 << 30)
+    args = parser.parse_args()
+    if args.artifact.exists() or args.out.exists() or args.memory_bytes <= 0:
+        parser.error("fresh artifact/report paths and positive memory budget required")
+    raw = args.linalg.read_bytes()
+    source_sha = hashlib.sha256(raw).hexdigest()
+    policy = diagnostic_policy(source_sha)
+    policy_raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+    report = {
+        "schema": "merlin.atlas_full_application_probe.v1",
+        "status": "not_compiled",
+        "linalg_sha256": source_sha,
+        "policy_sha256": hashlib.sha256(policy_raw).hexdigest(),
+        "precision_evidence": "synthetic_zero_scale_exponents_and_unbound_math_archive_no_calibration",
+        "application_memory_bytes": args.memory_bytes,
+        "model_execution": False,
+        "numerical_qualification": False,
+    }
+    try:
+        source = translate_linalg_text(
+            raw.decode(), entry="forward", target_identity=TARGET_IDENTITY, lowering_policy="diagnostic"
+        ).request
+        source, folding = prepare_source(source)
+        report.update(preparation_counts(folding))
+        report["semantic_request_digest"] = source.digest()
+        adapter = AtlasApplicationAdapter(policy, original_source_sha256=source_sha)
+        manifest = compile_semantic_application(
+            source,
+            adapter=adapter,
+            snapshot=open_native_snapshot(args.snapshot),
+            target_source=args.atlas_source,
+            destination=args.artifact,
+            limits=SearchLimits(),
+            name="full_model_probe",
+            capacity=args.memory_bytes,
+            source_folding=folding,
+        )
+    except (OSError, ValueError, RuntimeError, ImportError, TypeError) as error:
+        report.update(
+            status=getattr(error, "status", "compile_error"),
+            reason=str(error),
+            error_type=type(error).__name__,
+        )
+    else:
+        report.update(status="emitted_diagnostic", program_count=len(manifest["segments"]))
+    args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({"status": report["status"], "reason": report.get("reason")}))
+
+
+if __name__ == "__main__":
+    main()
