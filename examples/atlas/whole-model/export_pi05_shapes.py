@@ -222,7 +222,9 @@ def reconcile_source_plan(traced: dict, spec: dict) -> dict:
     }
 
 
-def export(model2mlir: Path, openpi: Path, spec: dict) -> dict:
+def export(
+    model2mlir: Path, openpi: Path, spec: dict, *, return_program: bool = False,
+) -> dict | tuple[dict, object]:
     source = _sources(model2mlir, openpi, spec)
     import torch
 
@@ -252,7 +254,7 @@ def export(model2mlir: Path, openpi: Path, spec: dict) -> dict:
         exported = torch.export.export(model, inputs)
     traced = inventory(exported, denoise_steps=spec["pi05"]["steps"])
     reconciliation = reconcile_source_plan(traced, spec)
-    return {
+    report = {
         "schema": "merlin.atlas_observed_pi05_export.v1",
         "evidence": "torch_export_observed_shapes_random_init_meta_no_checkpoint",
         **source,
@@ -271,6 +273,7 @@ def export(model2mlir: Path, openpi: Path, spec: dict) -> dict:
         ],
         **traced,
     }
+    return (report, exported) if return_program else report
 
 
 def render_markdown(report: dict) -> str:

@@ -28,7 +28,10 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int, phase: str, capacity: int) -> dict:
+def export(
+    model2mlir: Path, spec: dict, *, layers: int, sequence: int, phase: str, capacity: int,
+    return_program: bool = False,
+) -> dict | tuple[dict, object]:
     import torch
     from transformers import AutoConfig, Gemma2Config
 
@@ -108,7 +111,7 @@ def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int, phase: s
         raise ValueError("export lost an attention-score softcap; expected one tanh per layer")
     if sum(row["target"] == "aten.tanh.default" and row["layer_index"] is None for row in traced["nodes"]) != 1:
         raise ValueError("export lost or duplicated Gemma's final-logit softcap")
-    return {
+    report = {
         "schema": "merlin.atlas_observed_gemma_export.v1",
         "evidence": "torch_export_observed_shapes_random_init_meta_no_checkpoint",
         "model2mlir_commit": revision,
@@ -133,6 +136,7 @@ def export(model2mlir: Path, spec: dict, *, layers: int, sequence: int, phase: s
         ],
         **traced,
     }
+    return (report, exported) if return_program else report
 
 
 def render_markdown(report: dict) -> str:

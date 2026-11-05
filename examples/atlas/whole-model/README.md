@@ -15,7 +15,7 @@ python examples/atlas/whole-model/decompose_shapes.py \
 
 It checks the three model2MLIR source-file hashes before writing deterministic
 `shape-demand.json` and `shape-demand.md`. The specification pins model2MLIR
-`ee28618`, openpi `215abfb`, and Transformers 4.53.2. Gemma uses the loader's
+`b7a422d`, openpi `215abfb`, and Transformers 4.53.2. Gemma uses the loader's
 128-token prefill and 32-step static-cache decode defaults; π₀.₅ uses three
 224-pixel images, 200 language tokens, 50 action tokens, and 10 expert steps.
 Each row carries call count, phase, source dtype, shape geometry, known FLOPs,
@@ -69,6 +69,7 @@ uv pip install --python "$TMPDIR/pi05-venv/bin/python" \
   'transformers==4.53.2' 'numpy==1.26.4' 'jax[cpu]==0.5.3' \
   'flax==0.10.2' 'orbax-checkpoint==0.11.13' 'beartype==0.19.0' \
   'jaxtyping==0.2.36' 'chex==0.1.90' 'ml_collections==1.0.0' \
+  'xdsl==0.74.0' 'structlog==25.5.0' safetensors \
   augmax einops pillow equinox opencv-python-headless
 ```
 
@@ -108,6 +109,35 @@ The report also checks GEMM and attention shapes/counts and patch convolution
 counts against the source-derived plan. It uses Meta tensors with no checkpoint
 values, so the FLOP/byte estimates are structural, and host preprocessing stays
 outside the captured graph.
+
+## Full frontend and semantic source probes
+
+[`probe_full_frontend.py`](probe_full_frontend.py) reuses the pinned Meta
+exports above, runs model2MLIR's normal export decomposition preparation, and
+attempts full-graph FX-to-Linalg lowering. It emits a diagnostic MLIR file and
+JSON report, or an explicit refusal. Gemma prefill and decode currently have
+zero opaque calls; pi0.5 has one floating `aten.cumsum` call whose decomposition
+requires CPU value and device evidence that a Meta export cannot supply. These
+are source-float, random-init graphs without real parameter bytes.
+
+```sh
+PYTHONPATH="../model2mlir:src" "$TMPDIR/export-venv/bin/python" \
+  examples/atlas/whole-model/probe_full_frontend.py --model gemma-prefill \
+  --model2mlir ../model2mlir --out "$TMPDIR/gemma-prefill-frontend.json"
+PYTHONPATH="../model2mlir:src" "$TMPDIR/export-venv/bin/python" \
+  examples/atlas/whole-model/probe_full_frontend.py --model gemma-decode \
+  --model2mlir ../model2mlir --out "$TMPDIR/gemma-decode-frontend.json"
+PYTHONPATH="../model2mlir:src:$TMPDIR/openpi_source/src" \
+  "$TMPDIR/pi05-venv/bin/python" examples/atlas/whole-model/probe_full_frontend.py \
+  --model pi05 --model2mlir ../model2mlir \
+  --openpi-source "$TMPDIR/openpi_source" --out "$TMPDIR/pi05-frontend.json"
+```
+
+[`probe_semantic_admission.py`](probe_semantic_admission.py) tries each emitted
+`*.mlir` through Merlin's semantic source translator and records the first
+precise refusal with its MLIR hash. This is a source-admission check, not an
+application or device compile. The application path still requires a staged
+capture with real weights, a precision policy, and a memory budget.
 
 [`sweep_shapes.py`](sweep_shapes.py) compiles every distinct GEMM geometry in
 that report through Merlin's native Atlas binding. It also compiles two
