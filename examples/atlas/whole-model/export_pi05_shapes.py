@@ -135,6 +135,7 @@ def inventory(exported, *, denoise_steps: int) -> dict:
             "subsystem": _subsystem(path),
             "target": target,
             "family": family,
+            "module_path": path,
             "module_role": _normalized(path),
             "inputs": inputs,
             "outputs": outputs,

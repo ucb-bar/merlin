@@ -3,6 +3,14 @@
 See the [first shape and scale ablation results](ABLATION_RESULTS.md) and the
 [chip bringup measurement plan](BRINGUP_MEASUREMENTS.md) for the current
 evidence and the RTL/hardware experiments that remain.
+The [all-layer latency and utilization status](LATENCY_UTILIZATION_STATUS.md)
+counts every observed operation and operand edge, preserves numbered layers,
+and separates five partial `npu_model` body profiles from missing full-layer
+timings. [`build_latency_utilization_ledger.py`](build_latency_utilization_ledger.py)
+generates `ledger.json`, `operands.csv`, and `layers.md` from pinned exports and
+compiler reports. Regenerate the π₀.₅ observed export with the current
+`export_pi05_shapes.py` before building the ledger; each node now retains its
+concrete `module_path` alongside the normalized grouping role.
 
 ## Source-derived shape demand
 
