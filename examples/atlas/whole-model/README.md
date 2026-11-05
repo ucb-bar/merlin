@@ -159,6 +159,20 @@ the native path. A refusal identifies the next target route to implement. An
 emitted artifact would still require real weights, calibrated scales, and
 numerical checks before it could represent the named model.
 
+Run the same probe on the Gemma decode and pi0.5 MLIR files with fresh output
+paths. [`readiness_checkpoint.py`](readiness_checkpoint.py) combines those
+application reports with the observed graphs, frontend and semantic reports,
+the GEMM and attention/convolution sweeps, and individual pinned `npu_model`
+profiles. Pass a JSON object through `--inputs` whose keys are `demand`,
+`gemm_sweep`, `attention_sweep`, each of `gemma_prefill`, `gemma_decode`, and
+`pi05` suffixed by `_observed`, `_frontend`, `_semantic`, and `_application`,
+plus `npu_profiles` as a list of JSON report paths. All paths may be absolute.
+The checkpoint verifies the source contract, paired MLIR hashes, and simulator
+revision before writing JSON and Markdown to fresh `--out` paths. The report
+keeps diagnostic compilation, individual model cycles, and full application
+status distinct. It does not infer calibration or model execution from the
+synthetic diagnostic probes.
+
 [`sweep_shapes.py`](sweep_shapes.py) compiles every distinct GEMM geometry in
 that report through Merlin's native Atlas binding. It also compiles two
 independent tile-boundary cases. Set `MLIR_DIR` to the selected LLVM/MLIR 23
