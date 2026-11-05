@@ -46,6 +46,13 @@ translation separate from the caller's checksum admission. The fixed-model
 capture and host graph code remain model-specific examples pending further
 consolidation.
 
+The UART result verifier from #26 `tools/host_iss/result_lines.py` is copied
+byte for byte to `merlin.perf.atlas_uart_results` (source SHA-256
+`1e08a5a7621537d4c4f3e36633c16b55a47b5d64d09c7afb217d382c557ae3bb`).
+It checks workload identity, ordered progress and final completion of a captured
+host transcript. The check is transport evidence; it does not claim that a new
+full-model ELF has run on QEMU, RTL or FireSim.
+
 ## Inputs and environment
 
 | Input | Contract |
