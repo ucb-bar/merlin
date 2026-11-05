@@ -180,6 +180,7 @@ def render(report: dict) -> str:
 def run(demand: dict, *, atlas_source: Path, atlas_bin: Path, out: Path, max_shapes: int) -> dict:
     from atlas_mlir_native.binding import AtlasNativeBinding
 
+    from merlin.capture.receipt_paths import encode
     from merlin.semantic_compiler.snapshot import build_native_snapshot, open_native_snapshot, packaged_egg_bridge_path
 
     if not (atlas_bin / "atlas-opt").is_file() or not (atlas_bin / "atlas-emit").is_file():
@@ -207,9 +208,13 @@ def run(demand: dict, *, atlas_source: Path, atlas_bin: Path, out: Path, max_sha
     results = []
     for index, case in enumerate(shape_cases(demand, max_shapes)):
         results.append(_compile_case(case, index, snapshot=snapshot, atlas_source=atlas_source, out=cases_dir))
+    for result in results:
+        if "artifact" in result:
+            result["artifact"] = encode(str(cases_dir / result["artifact"]), {"sweep": root})
     report = {
         "schema": "merlin.atlas_shape_compile_sweep.v1",
         "scope": "diagnostic_compilation_no_model_execution",
+        "artifact_path_encoding": "@sweep/ relative to the output directory; authenticate bytes by binary_sha256",
         "demand_source_contract_sha256": demand["source_contract_sha256"],
         "atlas_commit": atlas_commit,
         "atlas_opt_sha256": _sha(atlas_bin / "atlas-opt"),

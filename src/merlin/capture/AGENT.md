@@ -14,3 +14,7 @@ and weight packers. It preserves metadata and entry order, never reads tensor da
 and rejects malformed, duplicate-key or non-finite JSON. Its default 16 MiB header
 bound is a Merlin policy, not a format limit. Consumers still own tensor layout,
 dtype, payload identity and execution-authority validation.
+
+`receipt_paths.py` owns portable named-root path encoding for checksum-bound
+capture, build, and replay receipts. It does not authenticate receipt bytes or
+resolved payloads. Callers must pin those independently before execution.

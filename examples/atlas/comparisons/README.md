@@ -37,6 +37,15 @@ every `tools/` file. The boundary for this integration is:
 The manifest and table preserve source provenance while migration proceeds; they
 do not claim that a fixed-model kit is a generated semantic compiler path.
 
+The reusable named-root receipt codec from #26
+`tools/tiny_full/receipt_paths.py` (source SHA-256
+`ac66e8599cb01df5ae5ef3e46167147ea7e3213f739f8ae93ac1045405088cc6`)
+now lives in `merlin.capture.receipt_paths`. The Atlas shape sweep uses it for
+portable case-artifact paths. Its new collision and traversal checks keep path
+translation separate from the caller's checksum admission. The fixed-model
+capture and host graph code remain model-specific examples pending further
+consolidation.
+
 ## Inputs and environment
 
 | Input | Contract |

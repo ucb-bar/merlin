@@ -46,7 +46,9 @@ PYTHONPATH="$PWD/src:$PWD/../atlas-mlir/python" python \
 ```
 
 The sweep builds a source-bound Merlin native snapshot and writes `sweep.json`,
-`sweep.md`, and each emitted case artifact. Compile time is per distinct shape,
+`sweep.md`, and each emitted case artifact. Case paths use portable `@sweep/`
+references rooted at the output directory; their binary hashes remain in the
+report. Compile time is per distinct shape,
 not multiplied by its model occurrence count. Per-launch device footprint and
 full logical source tensor extent are separate fields. A successful diagnostic
 compile includes the Atlas machine-stream check, but carries
