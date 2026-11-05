@@ -150,6 +150,40 @@ scale choice and ideal output rescale are not a calibrated compiled layer.
   --out "$TMPDIR/pi05-real-weight-quant.json"
 ```
 
+[`pi05_public_observation.json`](pi05_public_observation.json) pins row zero of
+OpenPI's public ALOHA dataset at revision `e82d8b4`, including the three
+camera hashes, 14-state vector, and official `trossen` normalization asset.
+[`fetch_pi05_observation.py`](fetch_pi05_observation.py) verifies the dataset
+revision and downloads the pinned bytes. Dataset-server image URLs have expiring
+signatures; the manifest stores stable cache paths and content hashes.
+
+```sh
+"$TMPDIR/pi05-venv/bin/python" \
+  examples/atlas/whole-model/fetch_pi05_observation.py \
+  --destination "$TMPDIR/pi05-public-observation" \
+  --receipt "$TMPDIR/pi05-public-observation-receipt.json"
+```
+
+[`probe_pi05_vision_patch.py`](probe_pi05_vision_patch.py) combines the public
+`cam_high` image with real patch-embedding weights. It applies the pinned
+OpenPI resize/pad and image normalization, then measures BF16 input rounding
+and E4M3/E8M0 format error for the observed `14×14` stride-14 convolution.
+This one image does not establish a representative calibration range, and the
+format-only convolution does not simulate the complete Atlas convolution
+datapath.
+
+```sh
+"$TMPDIR/pi05-venv/bin/python" \
+  examples/atlas/whole-model/probe_pi05_vision_patch.py \
+  --checkpoint "$TMPDIR/pi05_base" \
+  --checkpoint-receipt "$TMPDIR/pi05-checkpoint-receipt.json" \
+  --observation "$TMPDIR/pi05-public-observation" \
+  --observation-receipt "$TMPDIR/pi05-public-observation-receipt.json" \
+  --openpi-source "$TMPDIR/openpi_source" \
+  --npu-model-source "$TMPDIR/npu_model_source" \
+  --out "$TMPDIR/pi05-vision-patch-quant.json"
+```
+
 ## Full frontend and semantic source probes
 
 [`probe_full_frontend.py`](probe_full_frontend.py) reuses the pinned Meta
@@ -207,8 +241,9 @@ profiles. Pass a JSON object through `--inputs` whose keys are `demand`,
 `gemm_sweep`, `attention_sweep`, each of `gemma_prefill`, `gemma_decode`, and
 `pi05` suffixed by `_observed`, `_frontend`, `_semantic`, and `_application`,
 plus `npu_profiles` as a list of JSON report paths. All paths may be absolute.
-The input map also requires `pi05_checkpoint_receipt` and `pi05_weight_probe`
-for the verified real-weight evidence.
+The input map also requires `pi05_checkpoint_receipt`, `pi05_weight_probe`,
+`pi05_observation_receipt`, and `pi05_vision_probe` for the verified real-weight
+and public-input evidence.
 The checkpoint verifies the source contract, paired MLIR hashes, and simulator
 revision before writing JSON and Markdown to fresh `--out` paths. The report
 keeps diagnostic compilation, individual model cycles, and full application
