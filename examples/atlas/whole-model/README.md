@@ -23,6 +23,16 @@ logical source bytes, and a pinned kernel-library coverage status. Unsupported
 head dimensions and RMSNorm widths are named explicitly. Unknown work stays
 `null`. The report is a **source-derived structural plan**, with no claim of
 checkpoint weights, `torch.export` coverage, Atlas compilation, or device cycles.
+
+[`shape_coverage_matrix.py`](shape_coverage_matrix.py) combines that plan with
+the observed FX inventories and compiler sweeps into a compact model/family
+matrix. It also lists the most repeated and largest GEMM shapes and identifies
+which M/N/K, attention, and convolution size axes have actually been tested.
+The current sweep covers source-derived model GEMM geometries, observed
+attention-body geometries, and a few boundary cases; it is
+not a cross-axis size ablation. Source-plan counts include 32 Gemma decode
+steps and 10 pi0.5 denoising steps, while the observed FX inventories describe
+one exported graph each.
 The companion MLIR inventory in
 [`inventory_models.py`](../../../merlin/experiments/llm_kernel_vs_compiler_v0/scripts/inventory_models.py)
 should replace source assumptions with observed operations once full captures
