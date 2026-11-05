@@ -1,5 +1,9 @@
 # Atlas: whole-model entrypoints
 
+See the [first shape and scale ablation results](ABLATION_RESULTS.md) and the
+[chip bringup measurement plan](BRINGUP_MEASUREMENTS.md) for the current
+evidence and the RTL/hardware experiments that remain.
+
 ## Source-derived shape demand
 
 [`decompose_shapes.py`](decompose_shapes.py) turns the pinned
