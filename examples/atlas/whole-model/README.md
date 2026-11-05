@@ -51,6 +51,64 @@ Gemma sequence. The report has no real weights, measured DRAM
 traffic, Atlas execution, or numerical accuracy claim. The native 4 KV heads
 are expanded to 8 before the exported attention matmuls.
 
+## pi0.5 observed prefix and expert step
+
+[`export_pi05_shapes.py`](export_pi05_shapes.py) uses the pinned official openpi
+source at `215abfb` and its PyTorch 2.7.1 / Transformers 4.53.2 stack. Place the
+source archive and a CPU environment inside the managed task's `$TMPDIR`:
+
+```sh
+curl -L --fail https://github.com/Physical-Intelligence/openpi/archive/215abfb217dbac7d5f1273282331b9b1866c0479.tar.gz \
+  -o "$TMPDIR/openpi-215abfb.tar.gz"
+mkdir -p "$TMPDIR/openpi_source"
+tar -xzf "$TMPDIR/openpi-215abfb.tar.gz" -C "$TMPDIR/openpi_source" --strip-components=1
+uv venv --python 3.12 "$TMPDIR/pi05-venv"
+uv pip install --python "$TMPDIR/pi05-venv/bin/python" 'torch==2.7.1+cpu' \
+  --index-url https://download.pytorch.org/whl/cpu
+uv pip install --python "$TMPDIR/pi05-venv/bin/python" \
+  'transformers==4.53.2' 'numpy==1.26.4' 'jax[cpu]==0.5.3' \
+  'flax==0.10.2' 'orbax-checkpoint==0.11.13' 'beartype==0.19.0' \
+  'jaxtyping==0.2.36' 'chex==0.1.90' 'ml_collections==1.0.0' \
+  augmax einops pillow equinox opencv-python-headless
+```
+
+The pinned openpi PyTorch implementation replaces three Transformers model
+files. Install those copies into this disposable environment as openpi requires:
+
+```sh
+OPENPI_SOURCE="$TMPDIR/openpi_source" "$TMPDIR/pi05-venv/bin/python" - <<'PY'
+from pathlib import Path
+from importlib.util import find_spec
+import os
+import shutil
+
+source = Path(os.environ["OPENPI_SOURCE"]) / "src/openpi/models_pytorch/transformers_replace/models"
+target = Path(find_spec("transformers").origin).parent / "models"
+for model in ("gemma", "siglip", "paligemma"):
+    for path in (source / model).iterdir():
+        if path.is_file():
+            shutil.copy2(path, target / model / path.name)
+PY
+```
+
+Then run the metadata-only export from the Merlin worktree:
+
+```sh
+PYTHONPATH="$TMPDIR/openpi_source/src:../model2mlir" \
+  "$TMPDIR/pi05-venv/bin/python" examples/atlas/whole-model/export_pi05_shapes.py \
+  --model2mlir ../model2mlir --openpi-source "$TMPDIR/openpi_source" \
+  --out "$TMPDIR/pi05-observed.json"
+```
+
+The script verifies relevant openpi source files, installed Transformers
+replacements, and model2MLIR bytes against the shape contract. Its JSON and
+Markdown reports separate the one-time vision/language prefix from one
+denoising step, with the planned ten-step workload counts shown separately.
+The report also checks GEMM and attention shapes/counts and patch convolution
+counts against the source-derived plan. It uses Meta tensors with no checkpoint
+values, so the FLOP/byte estimates are structural, and host preprocessing stays
+outside the captured graph.
+
 [`sweep_shapes.py`](sweep_shapes.py) compiles every distinct GEMM geometry in
 that report through Merlin's native Atlas binding. It also compiles two
 independent tile-boundary cases. Set `MLIR_DIR` to the selected LLVM/MLIR 23

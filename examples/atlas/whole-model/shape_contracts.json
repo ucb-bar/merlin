@@ -5,6 +5,17 @@
     "workloads/pi05/loader.py": "35691ae6b2a0f6bc0ba2948ec72fe3ad6d4d33a279e0e68e3934c8040c3d28c8",
     "m2m/capture/causal_session.py": "aec57d84774300e102ee6e88dacc8f257daa892a8c6fdcd1be013e4f0d31fa01"
   },
+  "openpi_source_sha256": {
+    "models/model.py": "0d74bc1d8f4623ac3d8e543710b8bf75f9b95e588a3ebf6127c659e001385cff",
+    "models/pi0_config.py": "d321858c30b398126035ea2b6da09e1c422eeeebb5ebf8df631daf9dc77647fa",
+    "models/gemma.py": "7e42ada4ae7e9995f0ef3e33a0c224758323c2015e2d9d72ec15726a8a001d2a",
+    "models_pytorch/pi0_pytorch.py": "dcd7b6f508808ce4b7170a1720a4c62c6da04edae3652d16c94a469dca924e16",
+    "models_pytorch/gemma_pytorch.py": "225092e06509da0ae37bb9dca55c00d2804255bb1496f7c8700304b4c52a95eb",
+    "models_pytorch/preprocessing_pytorch.py": "6a44e91be2d7a724c6140d2cc98ed0a631b8d38bbb29f63b380a0a19f903bbf6",
+    "models_pytorch/transformers_replace/models/gemma/modeling_gemma.py": "17eeb54e277939e58cd6f8a92719a275e36baf0c9f463b2754227d42f87aedde",
+    "models_pytorch/transformers_replace/models/siglip/modeling_siglip.py": "ef2e99500f263fdd78db9d4d9a255e29d844eb92f53c25ad640f8056700ef84b",
+    "models_pytorch/transformers_replace/models/paligemma/modeling_paligemma.py": "c945d330b829264f927f3ee5339f977238631772de07a28e855e265bb85fd53c"
+  },
   "sources": {
     "model2mlir_commit": "ee28618059f3e73d2b98f958a82dccf61a4954c1",
     "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
@@ -13,6 +24,7 @@
     "openpi_pi05_pytorch": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models_pytorch/pi0_pytorch.py",
     "openpi_pytorch_gemma": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models_pytorch/gemma_pytorch.py",
     "transformers_pinned_version": "4.53.2",
+    "openpi_torch_version": "2.7.1",
     "transformers_paligemma_config": "https://github.com/huggingface/transformers/blob/v4.53.2/src/transformers/models/paligemma/configuration_paligemma.py",
     "transformers_gemma2_model": "https://github.com/huggingface/transformers/blob/v4.53.2/src/transformers/models/gemma2/modeling_gemma2.py",
     "atlas_kernel_library_pin": "f9be64642907814caad500afd1e6fd6ad4bfcd48",
