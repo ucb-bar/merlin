@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 SPEC = Path(__file__).with_name("shape_contracts.json")
+PI05_MANIFEST = Path(__file__).with_name("pi05_checkpoint_manifest.json")
 REQUIRED = (
     "demand",
     "gemm_sweep",
@@ -26,6 +27,8 @@ REQUIRED = (
     "gemma_prefill_application",
     "gemma_decode_application",
     "pi05_application",
+    "pi05_checkpoint_receipt",
+    "pi05_weight_probe",
 )
 
 
@@ -63,6 +66,21 @@ def build(inputs: dict[str, object], spec: dict) -> dict:
             raise ValueError(f"{name} application probe differs from its frontend MLIR")
     gemm = reports["gemm_sweep"]
     attention = reports["attention_sweep"]
+    checkpoint = reports["pi05_checkpoint_receipt"]
+    weight_probe = reports["pi05_weight_probe"]
+    checkpoint_manifest = json.loads(PI05_MANIFEST.read_text())
+    if (
+        checkpoint["source_manifest_sha256"] != _sha(PI05_MANIFEST)
+        or not checkpoint["complete"]
+        or checkpoint["verified_bytes"] != sum(int(row["size"]) for row in checkpoint_manifest["objects"])
+        or set(checkpoint["verified_objects"]) != {row["name"] for row in checkpoint_manifest["objects"]}
+        or weight_probe["checkpoint_manifest_sha256"] != _sha(PI05_MANIFEST)
+        or weight_probe["checkpoint_receipt_sha256"] != _sha(paths["pi05_checkpoint_receipt"])
+        or weight_probe["openpi_commit"] != spec["sources"]["openpi_commit"]
+        or weight_probe["representative_calibration"]
+        or weight_probe["model_execution"]
+    ):
+        raise ValueError("pi0.5 real-weight evidence differs from the pinned checkpoint")
     revisions = {row["model_revision"] for row in profiles}
     if not profiles or revisions != {"47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"}:
         raise ValueError("individual profiles do not use the pinned npu_model revision")
@@ -111,15 +129,24 @@ def build(inputs: dict[str, object], spec: dict) -> dict:
             "bit_exact_profiles": len(exact),
             "cycle_scope": "individual_model_cycles_not_RTL_or_full_model_latency",
         },
+        "pi05_real_weight_probe": {
+            "projection": weight_probe["projection"],
+            "weight_shape": weight_probe["source_weight_shape"],
+            "activation": weight_probe["activation"],
+            "weight_saturation_candidates": weight_probe["weight_quantization"]["saturation_candidates"],
+            "weight_flushed_nonzero": weight_probe["weight_quantization"]["flushed_nonzero"],
+            "format_only_output_error": weight_probe["format_only_output_error"],
+            "representative_calibration": False,
+        },
         "calibration": {
             "gemma_checkpoint": "google/gemma-2-2b-it is gated; authenticated weights were not supplied",
-            "pi05_checkpoint": "public Orbax pi05_base has 12441721931 bytes in params; not restored locally",
-            "activation_inputs": "no authenticated representative Gemma or robot observation set",
-            "scale_contract": "no real-weight FP8 E4M3/E8M0 and BF16 layer-error receipt",
+            "pi05_checkpoint": "20 public Orbax objects verified; action_in_proj restored for an isolated weight probe",
+            "activation_inputs": "no representative Gemma or robot observation set",
+            "scale_contract": "one pi0.5 real-weight, synthetic-activation E4M3/E8M0 probe; no calibrated model scales",
         },
         "ranked_blockers": [
-            "Restore real checkpoints and representative inputs, then pin Atlas FP8 E4M3/E8M0/BF16 "
-            "layer calibration and saturation/error receipts",
+            "Obtain authenticated Gemma weights and representative Gemma and robot inputs, then pin Atlas "
+            "FP8 E4M3/E8M0/BF16 layer calibration and saturation/error receipts",
             "Select a numerically justified route for Gemma's source-f32 attention softcap tanh; "
             "both full application attempts refuse there",
             "Capture pi0.5 on a proved CPU device or otherwise qualify floating cumsum ordering; "
@@ -155,6 +182,20 @@ def render(report: dict) -> str:
     lines.append(
         f"- Pinned npu_model: {report['npu_model']['bit_exact_profiles']} bit-exact individual profiles "
         f"of {report['npu_model']['profile_count']}; cycles are model cycles."
+    )
+    weight = report["pi05_real_weight_probe"]
+    lines.extend(
+        [
+            "",
+            "## Real-weight format probe",
+            "",
+            f"- pi0.5 `{weight['projection']}` {weight['weight_shape']}: "
+            f"{weight['weight_saturation_candidates']} weight saturation candidates, "
+            f"{weight['weight_flushed_nonzero']} nonzero weights flushed; "
+            f"format-only output mean absolute error "
+            f"{weight['format_only_output_error']['mean_abs']:.6g}.",
+            f"- Activation: {weight['activation']}. This is not representative-input calibration.",
+        ]
     )
     lines.extend(["", "## Full applications", ""])
     for name, row in report["full_applications"].items():

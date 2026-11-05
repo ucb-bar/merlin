@@ -130,8 +130,25 @@ uv pip install --python "$TMPDIR/pi05-venv/bin/python" google-crc32c
 
 This verifies the checkpoint transport only. The pinned openpi source provides
 `examples/convert_jax_model_to_pytorch.py` for Orbax restoration and PyTorch
-mapping. A real-weight layer probe must check that conversion and use actual
-representative observations before deriving Atlas FP8 scales or layer error.
+mapping. A deployment calibration must check that conversion and use actual
+representative observations before fixing Atlas FP8 scales or model layer error.
+
+[`probe_pi05_weight_quant.py`](probe_pi05_weight_quant.py) restores the verified
+Orbax params and selects the real `action_in_proj` weight and bias. It probes
+the pinned `npu_model` RTL FP8Pack/E8M0 and BF16 format on a seeded synthetic
+activation, then reports weight saturation, flushed values, and isolated
+projection error. This is a format and source-weight check; its one tensor-wide
+scale choice and ideal output rescale are not a calibrated compiled layer.
+
+```sh
+"$TMPDIR/pi05-venv/bin/python" \
+  examples/atlas/whole-model/probe_pi05_weight_quant.py \
+  --checkpoint "$TMPDIR/pi05_base" \
+  --checkpoint-receipt "$TMPDIR/pi05-checkpoint-receipt.json" \
+  --openpi-source "$TMPDIR/openpi_source" \
+  --npu-model-source "$TMPDIR/npu_model_source" \
+  --out "$TMPDIR/pi05-real-weight-quant.json"
+```
 
 ## Full frontend and semantic source probes
 
@@ -190,6 +207,8 @@ profiles. Pass a JSON object through `--inputs` whose keys are `demand`,
 `gemm_sweep`, `attention_sweep`, each of `gemma_prefill`, `gemma_decode`, and
 `pi05` suffixed by `_observed`, `_frontend`, `_semantic`, and `_application`,
 plus `npu_profiles` as a list of JSON report paths. All paths may be absolute.
+The input map also requires `pi05_checkpoint_receipt` and `pi05_weight_probe`
+for the verified real-weight evidence.
 The checkpoint verifies the source contract, paired MLIR hashes, and simulator
 revision before writing JSON and Markdown to fresh `--out` paths. The report
 keeps diagnostic compilation, individual model cycles, and full application
