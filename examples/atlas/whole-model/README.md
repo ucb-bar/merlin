@@ -134,8 +134,30 @@ not multiplied by its model occurrence count. Per-launch device footprint and
 full logical source tensor extent are separate fields. A successful diagnostic
 compile includes the Atlas machine-stream check, but carries
 `numeric_status: not_run` and no model cycles until an individual kernel is
-executed on the pinned simulator. The current sweep covers GEMM only; the
-attention, vision convolution, norm and fusion rows still need compiler probes.
+executed on the pinned simulator. The current sweep covers GEMM only; full
+attention, vision convolution, norm and fusion remain separate compiler work.
+
+For observed attention geometry and the pi0.5 patch convolution, use the three
+FX export reports and the snapshot from the GEMM sweep:
+
+```sh
+PYTHONPATH="$PWD/src:$PWD/../atlas-mlir/python" python \
+  examples/atlas/whole-model/sweep_attention_conv.py \
+  --gemma-prefill "$TMPDIR/gemma-prefill-observed.json" \
+  --gemma-decode "$TMPDIR/gemma-decode-observed.json" \
+  --pi05 "$TMPDIR/pi05-observed.json" \
+  --snapshot "$TMPDIR/atlas-shape-sweep/snapshot" \
+  --atlas-source ../atlas-mlir --atlas-bin "$TMPDIR/atlas-build/bin" \
+  --out "$TMPDIR/atlas-attention-conv-sweep"
+```
+
+This compiles independent FP8 matrix bodies for QK and probability–value
+geometry and selected unmasked BF16 row-softmax bodies. The attention score
+scaling, masks, Gemma softcap, and required BF16-to-FP8 conversion are outside
+these diagnostic requests. The convolution probe submits the observed
+float32 image, weight, bias, stride, valid padding, and output geometry; any
+refusal is recorded with its compiler status and reason. `sweep.json` separates
+these body results from a full attention or vision-layer result.
 
 Whole-model inspection and accelerator deployment are different operations.
 Start with an existing [model2MLIR capture](../../../docs/guides/model2mlir.md)
