@@ -6,7 +6,7 @@ from merlin.semantic_compiler.model import TensorType, pointwise_identity_maps
 
 from .c_sources import c_source_pair
 
-FLOAT_ARITHMETIC_OPERATIONS = ("f64_mul", "bf16_add", "bf16_sub")
+FLOAT_ARITHMETIC_OPERATIONS = ("f64_mul", "bf16_add", "bf16_sub", "f32_neg")
 
 # BF16 finite values are integer multiples of 2^-133. Five 64-bit limbs
 # preserve the entire exact sum, including cancellation across all exponents.
@@ -109,6 +109,62 @@ static uint64_t compute(uint64_t a,uint64_t b) {
 """
 
 
+def _emit_f32_neg_c(source, name, node):
+    if len(node.inputs) != 1 or source.outputs != (node.id,):
+        raise ValueError("f32 negate needs one input and result")
+    key = node.inputs[0]
+    type_ = TensorType(node.type.shape, "f32", "raw-bit-pattern")
+    if (
+        node.type != type_
+        or dict(node.attrs) != {"numeric_semantics": "f32-sign-bit-flip-v1"}
+        or node.index_maps != pointwise_identity_maps(len(type_.shape), 1)
+        or {item.id for item in source.nodes} != {key, node.id}
+        or source.node(key).type != type_
+        or source.node(key).effect not in {"input", "constant"}
+        or source.node(key).index_maps
+        or any(binding.encoding != "f32-le-raw" for binding in source.constants)
+    ):
+        raise ValueError("f32 negate source types, indexing or numerical policy differ")
+    count = prod(type_.shape)
+    size = 4 * count
+    if size > 2**63 - 1:
+        raise ValueError("f32 negate exceeds its signed byte-size domain")
+    implementation = f"""#include <stddef.h>
+#include <stdint.h>
+#include <limits.h>
+_Static_assert(CHAR_BIT==8 && SIZE_MAX>={size}ULL,"f32 negate host types");
+int {name}(void *context,const void *const *inputs,void *const *outputs) {{
+  (void)context;
+  if (!inputs || !inputs[0] || !outputs || !outputs[0]) return -1;
+  uintptr_t a=(uintptr_t)inputs[0],b=(uintptr_t)outputs[0];
+  if (a>UINTPTR_MAX-{size}u || b>UINTPTR_MAX-{size}u ||
+      (a<b+{size}u && b<a+{size}u)) return -1;
+  const unsigned char *src=(const unsigned char *)inputs[0];
+  unsigned char *dst=(unsigned char *)outputs[0];
+  for (size_t i=0;i<{count}u;++i) {{
+    dst[4u*i]=src[4u*i]; dst[4u*i+1u]=src[4u*i+1u];
+    dst[4u*i+2u]=src[4u*i+2u]; dst[4u*i+3u]=src[4u*i+3u]^128u;
+  }}
+  return 0;
+}}
+"""
+    return {
+        "source_request_digest": source.digest(),
+        "implementation": name,
+        "inputs": [key],
+        "outputs": [node.id],
+        "arithmetic": "exact-source-f32-negate",
+        "numeric_semantics": "f32-sign-bit-flip-v1",
+        "domain": "all raw f32 encodings, including signed zeros and NaN payloads",
+    }, c_source_pair(
+        name,
+        public_headers={},
+        private_headers={},
+        sources={"float_arithmetic.c": implementation},
+        declarations=f"int {name}(void *, const void *const *, void *const *);\n",
+    )
+
+
 def emit_float_arithmetic_c(source, name):
     """Emit one checked logical operation, without a floating runtime or FENV use.
 
@@ -120,6 +176,8 @@ def emit_float_arithmetic_c(source, name):
     if len(pure) != 1 or source.physical_extents or source.boundary_layouts or source.output_layouts:
         raise ValueError("float arithmetic needs one logical computation and dense buffers")
     node = pure[0]
+    if node.op == "f32_neg":
+        return _emit_f32_neg_c(source, name, node)
     if node.op not in FLOAT_ARITHMETIC_OPERATIONS or len(node.inputs) != 2 or source.outputs != (node.id,):
         raise ValueError("float arithmetic needs one supported operation and result")
     keys = tuple(dict.fromkeys(node.inputs))
