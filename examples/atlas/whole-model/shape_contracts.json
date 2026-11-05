@@ -1,0 +1,74 @@
+{
+  "schema": "merlin.atlas_source_shape_contracts.v1",
+  "model2mlir_sources": {
+    "workloads/gemma2_2b/loader.py": "bf2884fefb8cbb281658ace9a97bc5b197724c5f639e905a95f3130414bfeeae",
+    "workloads/pi05/loader.py": "35691ae6b2a0f6bc0ba2948ec72fe3ad6d4d33a279e0e68e3934c8040c3d28c8",
+    "m2m/capture/causal_session.py": "e7941367729d66cc9a422ed7fa71b25c4b43ef24308ba0cebdfe6fae3ce28383"
+  },
+  "sources": {
+    "model2mlir_commit": "905d2c918f839596c9d1198cbdeb42d4c12a325b",
+    "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+    "openpi_gemma_config": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models/gemma.py",
+    "openpi_pi05_config": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models/pi0_config.py",
+    "openpi_pi05_pytorch": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models_pytorch/pi0_pytorch.py",
+    "openpi_pytorch_gemma": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models_pytorch/gemma_pytorch.py",
+    "transformers_pinned_version": "4.53.2",
+    "transformers_paligemma_config": "https://github.com/huggingface/transformers/blob/v4.53.2/src/transformers/models/paligemma/configuration_paligemma.py",
+    "transformers_gemma2_model": "https://github.com/huggingface/transformers/blob/v4.53.2/src/transformers/models/gemma2/modeling_gemma2.py",
+    "atlas_kernel_library_pin": "f9be64642907814caad500afd1e6fd6ad4bfcd48",
+    "gemma2_model_id": "google/gemma-2-2b-it",
+    "pi05_checkpoint_id": "gs://openpi-assets/checkpoints/pi05_base"
+  },
+  "assumptions": [
+    "Structural plan from source configs; no torch.export capture or checkpoint weights were read.",
+    "Gemma session uses model2mlir defaults: 128-token prefill, 32 one-token decode steps, 160-slot functional static cache. Decode attention geometry uses the static key extent, not the number of valid keys.",
+    "Gemma prefill lm_head is priced for all 128 logits rows; dead-code elimination may reduce this to the final row.",
+    "pi0.5 uses one prefix and 10 denoising steps, the openpi sample_actions default. The model2mlir loader captures prefix plus one denoise step, not the whole loop.",
+    "The pi0.5 source loader initializes float32 weights randomly; real pi05_base weights and real input observations are absent from this shape-only result.",
+    "Source logical bytes assume float32 operands and count repeated weight extents; they are not quantized memory, DRAM traffic, or a memory requirement.",
+    "Only GEMM, patch convolution, and QK/PV attention matmul FLOPs are priced; elementwise, normalization, masks, cache handling, and preprocessing remain unknown.",
+    "Known no-variant statuses use Nicolas's pinned kernel-library shape limits (attention head dimension 64; RMSNorm width 2048); they do not establish semantic compiler failure."
+  ],
+  "gemma2_2b": {
+    "layers": 26,
+    "hidden": 2304,
+    "ffn": 9216,
+    "query_heads": 8,
+    "kv_heads": 4,
+    "head_dim": 256,
+    "vocab": 256000,
+    "prefill_tokens": 128,
+    "decode_steps": 32
+  },
+  "pi05": {
+    "images": 3,
+    "patches_per_image": 256,
+    "text_tokens": 200,
+    "action_dim": 32,
+    "action_horizon": 50,
+    "steps": 10,
+    "vocab": 257152,
+    "vision": {
+      "layers": 27,
+      "width": 1152,
+      "ffn": 4304,
+      "heads": 16
+    },
+    "vlm": {
+      "layers": 18,
+      "width": 2048,
+      "ffn": 16384,
+      "heads": 8,
+      "kv_heads": 1,
+      "head_dim": 256
+    },
+    "expert": {
+      "layers": 18,
+      "width": 1024,
+      "ffn": 4096,
+      "heads": 8,
+      "kv_heads": 1,
+      "head_dim": 256
+    }
+  }
+}

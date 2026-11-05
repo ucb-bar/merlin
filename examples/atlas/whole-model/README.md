@@ -1,5 +1,33 @@
 # Atlas: whole-model entrypoints
 
+## Source-derived shape demand
+
+[`decompose_shapes.py`](decompose_shapes.py) turns the pinned
+[`shape_contracts.json`](shape_contracts.json) into a grouped shape demand for
+Gemma 2 2B prefill and decode and π₀.₅ prefix and repeated expert steps. From the
+managed task, run:
+
+```sh
+python examples/atlas/whole-model/decompose_shapes.py \
+  --model2mlir ../model2mlir \
+  --out-dir "$TMPDIR/atlas-shape-demand"
+```
+
+It checks the three model2MLIR source-file hashes before writing deterministic
+`shape-demand.json` and `shape-demand.md`. The specification pins model2MLIR
+`905d2c9`, openpi `215abfb`, and Transformers 4.53.2. Gemma uses the loader's
+128-token prefill and 32-step static-cache decode defaults; π₀.₅ uses three
+224-pixel images, 200 language tokens, 50 action tokens, and 10 expert steps.
+Each row carries call count, phase, source dtype, shape geometry, known FLOPs,
+logical source bytes, and a pinned kernel-library coverage status. Unsupported
+head dimensions and RMSNorm widths are named explicitly. Unknown work stays
+`null`. The report is a **source-derived structural plan**, with no claim of
+checkpoint weights, `torch.export` coverage, Atlas compilation, or device cycles.
+The companion MLIR inventory in
+[`inventory_models.py`](../../../merlin/experiments/llm_kernel_vs_compiler_v0/scripts/inventory_models.py)
+should replace source assumptions with observed operations once full captures
+are available.
+
 Whole-model inspection and accelerator deployment are different operations.
 Start with an existing [model2MLIR capture](../../../docs/guides/model2mlir.md)
 and its real weights/manifest, then follow the shared
