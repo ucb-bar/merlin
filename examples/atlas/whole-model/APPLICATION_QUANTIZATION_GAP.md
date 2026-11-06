@@ -1,5 +1,25 @@
 # π₀.₅ application projection quantization gap
 
+## Hardware-format status
+
+The current full-application compile is **not yet an Atlas-native quantized
+model**. Its source graph is F32. The selected application boundary converts
+F32 operands in generated host C directly to finite-normal E4M3, with one
+global activation/weight exponent pair (+3/+11 in the retained compiled
+probe), and restores the BF16 MXU result by exponent −14. This exercises real
+Atlas E4M3 MXU0 and BF16 output programs, but the conversion is a diagnostic
+compiler policy. The pinned `npu_model` experiments use the RTL `FP8Pack`
+conversion on BF16 inputs with explicit E8M0 scale codes. Their E4M3 codes can
+include exponent-15 values that the application boundary rejects. The
+model2mlir TorchAO `fp8` scheme is also not an Atlas E4M3/E8M0 contract.
+
+The required next implementation is an explicit Atlas quantization contract
+per compiled region: BF16 input rounding, E8M0 activation and weight scales,
+RTL-compatible FP8 packing and admission, BF16 MXU output, and scale
+restoration. Projection, QK, P·V, convolution, and VPU operations need their
+own region decisions rather than one projection scale pair. Numerical model
+quality is a separate qualification step.
+
 The compiled one-expert-layer application is a diagnostic semantic lowering.
 Its seven projection regions currently convert F32 operands directly to
 finite-normal E4M3 with **scale zero**. The earlier isolated real-weight

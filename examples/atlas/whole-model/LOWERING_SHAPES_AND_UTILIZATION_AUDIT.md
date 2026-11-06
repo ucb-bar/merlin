@@ -15,6 +15,24 @@ The presentation groups the captured FX calls by their recorded `family` strings
 | VPU | 36 | pointwise 28, math 5, reduction 2, masked softmax 1 |
 | MXU1, XLU | 0 | No region selected these units in this application. |
 
+The layout pass now folds nine weight transposes into the source matmul RHS
+index maps and bypasses 21 exact identity gathers. A fresh compile at
+`../.tmp/pi05-global311-layout-fold-v5` has **201 source nodes and 149
+regions**: 101 host and the same 48 accelerator regions. The host regions are
+reshape 73, gather 12, transpose 6, concat 5, and five scalar regions. All
+48 device binaries have the same ordered SHA-256 hashes as the original
+application. The removed host copies described 116.39 MiB of output buffers,
+or 232.78 MiB of nominal read plus write traffic; these are static byte
+counts, not measured DRAM traffic or latency. The new Q FP8 weight conversion
+reads the original `N×K` weight directly with `source+(row*1024u+col)`;
+the earlier conversion read a transposed temporary with
+`source+(col*2048u+row)`. Source preparation receipts replay both rewrites.
+For the Q weight, the old and new generated C conversion functions were
+compiled and run on the same seeded 2048×1024 F32 weight (with the old path
+given its contiguous transpose). All **2,097,152 FP8 output bytes** matched;
+both functions returned success and SHA-256
+`ae22141808f2e3db487c22c91ccb8846b181c22aaf3de077f10bf609d88c36c8`.
+
 For example, region 041 starts at a source `f32` Q projection with result shape **50×2048**, input shape **50×1024**, and weight shape **1024×2048**. Merlin's diagnostic precision plan converts the inputs to finite-normal FP8 E4M3 at scale exponents +3 and +11, with BF16 output restored at −14. `source-request.json` records a semantic `matmul`. `atlas-virtual.mlir` tiles the operation at 32×32×32 and contains `atlas.virtual_dma_load_fp8`, `atlas.virtual_mxu_load_weight {unit = 0}`, `atlas.virtual_mxu_accumulate`, `atlas.virtual_mxu_readout_bf16`, and `atlas.virtual_dma_store_bf16`. `atlas-opt --atlas-compile` materializes boundary DMA, schedules and spills virtual values, lowers to machine operations, inserts waits, and checks the timed instruction stream. `atlas-machine.mlir` and `physical-program.json` contain the resulting `atlas.dma`, `atlas.vload`, `atlas.mxu_push`, `atlas.mxu_matmul`, `atlas.mxu_pop`, `atlas.vstore`, control, and wait operations. `atlas-emit` writes the **148-word** `program.bin`; generated C dispatch packs the inputs and launches that program. The 148-word program contains loops; word count does not equal the number of executed instructions or tiles. Region 117 takes a masked softmax source output of shape **1×8×50×1018** through semantic `masked_softmax` to VPU binary, reduction, and unary operations and a **6,166-word** program.
 
 The expert-layer application is a **diagnostic compile**. The retained manifest marks its regions as unexecuted and not included in an ELF. Separate program receipts execute selected real-value regions; they do not establish a connected source-equivalent layer or model run. Gemma prefill/decode compilation still rejects an unqualified source `f32 tanh`; the full π₀.₅ request still rejects a `func.call` boundary. The measured layer-phase count remains **0/122**.
@@ -32,7 +50,7 @@ The [host layout audit](audit_host_layout_regions.py) checks every generated hos
 
 The sum is **461.3 MiB of nominal source reads plus output writes** for these 126 C regions in one expert-layer request. This is a static count of bytes described by the generated copies, **not measured host DRAM traffic or latency**; cache hits and a revised memory plan change the actual cost. The 121 reshape/gather/transpose regions alone account for about 456.3 MiB.
 
-Nine transposes take argument-fed F32 projection weights, produce 90 MiB of transposed outputs, and feed one MXU0 contraction each. Every following precision plan sets `target_axes_from_source=[1,0]` for the RHS, restoring Atlas's `N×K` packed orientation. Region 038 is a concrete case: host C transposes an 8 MiB `[2048,1024]` weight into `[1024,2048]`; region 041's FP8 pack transposes that value back. A layout-aware pack can read the original argument and remove the intermediate F32 transpose. This requires the packed bytes, scale policy, source correspondence, and aliasing to match the retained contracts.
+The original nine weight transposes took argument-fed F32 projection weights, produced 90 MiB of transposed outputs, and fed one MXU0 contraction each. Every following precision plan set `target_axes_from_source=[1,0]` for the RHS, restoring Atlas's `N×K` packed orientation. The new pass composes that source transpose into the matmul RHS map and the precision conversion reads the original weight. The 21 removed gathers used identity index maps, equal input/output types, and no attributes. The six remaining transposes and 12 remaining host gathers need separate placement or layout proofs.
 
 Atlas VPU operates on BF16 tiles and provides elementwise arithmetic and tile move; it does not provide a general F32 gather or tensor transpose instruction. Atlas XLU can transpose a **32×32 FP8 tile**, which may help after quantization for an activation transpose. Larger tensor permutations also need tile addressing and movement. The first choice is to remove views and compose layouts into producers, consumers, and the FP8 packer; remaining real movement can be assigned to DMA, XLU, or VPU according to format and cost. A region count alone does not measure the host penalty. A connected host/device run should bracket host cycles and actual transferred bytes before claiming a speedup.
 
