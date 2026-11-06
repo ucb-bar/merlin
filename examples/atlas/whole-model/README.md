@@ -14,6 +14,9 @@ concrete `module_path` alongside the normalized grouping role.
 The [host ISA, model-memory, and RTL route](NPU_MODEL_RTL_ROUTE.md) records the
 existing QEMU-to-`npu_model` bridge and the calibrated DMA curve selected for
 the first timing receipts.
+The [complete projection profile](COMPLETE_PROJECTION_PROFILE.md) gives the
+persistent-Core method and reproduction commands for the two priority Gemma
+decode and π₀.₅ expert geometries.
 
 ## Source-derived shape demand
 

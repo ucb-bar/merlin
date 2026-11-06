@@ -55,5 +55,5 @@ Gemma/π₀.₅ layers. The current diagnostic matrix bodies do not include full
 Gemma attention or the π₀.₅ patch convolution, so a host ISA bridge alone
 cannot produce truthful all-layer latency. The resulting receipts should
 record per-layer model cycles, host dispatch, actual DMA bytes by operand,
-backend and curve identity, RTL output/cycle comparison, and later integrated
+backend and curve identity, RTL output and cycle comparison, and later integrated
 hardware timing.
