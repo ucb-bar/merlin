@@ -1,5 +1,25 @@
 # Atlas Gemma 2 2B and π₀.₅ bringup: meeting brief
 
+## Meeting update: selected-scale measurements and current lowering
+
+The latest π₀.₅ expert diagnostic has 201 retained semantic nodes that lower to
+149 regions (101 host C, 12 MXU0, 36 VPU). Source preparation removes 21
+identity gathers and folds 9 weight transposes; 96 byte-preserving host layout
+regions remain. The [current region flow](evidence/pi05_selected_region_flow.png)
+and [149-row lowering audit](evidence/pi05-selected-lowering-audit.csv) pin
+these counts. Earlier 231-node/179-region figures below describe the prior
+snapshot.
+
+The [seven selected-scale projection measurements](evidence/pi05_selected_projections.md)
+use real π₀.₅ checkpoint weights and source activations at full Q/K/V/O and
+gate/up/down shapes. They record complete program cycles, physical DMA bytes,
+MXU0/MXU1/VPU/DMA busy cycles, useful MXU0 throughput, and the modeled DRAM
+lower bound. The [30-point shape sweep](../../../out/artifacts/presentation/atlas/v1/presentation_atlas_v1_20261106T172928Z_4d9453d/INDEX.md)
+reports synthetic program cycles; 19 points also record useful MXU0 throughput,
+but none records per-unit busy counters. No complete Gemma or π₀.₅ layer has
+been timed.
+
+
 Evidence snapshot prepared 2026-11-05 and updated 2026-11-06 Pacific time. The selected workload is
 128-token Gemma prefill plus 32 decode steps, and one π₀.₅ prefix plus ten
 denoise steps. The source contract is SHA-256

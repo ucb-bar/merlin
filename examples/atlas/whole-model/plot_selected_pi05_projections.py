@@ -228,7 +228,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     data = rows(args.evidence)
     with (args.out / "pi05_selected_projections.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=data[0].keys())
+        writer = csv.DictWriter(stream, fieldnames=data[0].keys(), lineterminator="\n")
         writer.writeheader()
         writer.writerows(data)
     plot(data, args.out)

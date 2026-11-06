@@ -1,5 +1,16 @@
 # Atlas lowering, shape sweeps, and modeled utilization
 
+**Latest selected-scale diagnostic (2026-11-06):** the retained
+`../.tmp/pi05-rtlpack-application-v4` source has 201 semantic nodes after
+30 dead computations are removed and lowers to 149 regions: 101 host C,
+12 MXU0, and 36 VPU. The current [149-row region audit](evidence/pi05-selected-lowering-audit.csv)
+and [flow figure](evidence/pi05_selected_region_flow.png) supersede the
+231-node/179-region snapshot described below. The
+[selected-scale projection report](evidence/pi05_selected_projections.md)
+contains the latest real-weight component measurements. Earlier tables in
+this document retain their original artifact scope and should not be read as
+the selected-scale application's placement.
+
 This audit uses the retained [presentation package](../../../out/artifacts/presentation/atlas/v1/presentation_atlas_v1_20261106T172928Z_4d9453d/INDEX.md) and the generated π₀.₅ expert-layer application at `../.tmp/pi05-global311-application-v4`. The package contains four captured FX graphs, their operation and shape inventories, the compile receipts, and measured `npu_model` receipts. An FX call is one exported graph operation. A **region** is an ordered piece of a semantic request that Merlin assigns to host C or one Atlas program. A **device program** is the encoded Atlas instruction stream. These counts have different denominators.
 
 ## Where operations lower

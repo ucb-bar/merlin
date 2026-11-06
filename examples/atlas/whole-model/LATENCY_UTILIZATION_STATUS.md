@@ -71,6 +71,10 @@ measure Q/K/V/O and gate/up/down at complete source shapes with public
 checkpoint weights and seeded source-layer activations. Warm cycles span
 927,758–14,842,958; useful MXU0 peak fractions are 1.380–1.406%, with
 physical DMA and numerical error retained per operand. The
+[selected-scale projection report](evidence/pi05_selected_projections.md)
+reruns those seven projections with the application's pinned E8M0 codes and
+plots MXU0, MXU1, VPU, and DMA busy time separately from useful throughput.
+The older receipts remain as the original scale baseline. The
 [compiled real-value softmax region](REAL_EXPERT_SOFTMAX.md) takes 7,073,477
 model cycles on 400 source-derived rows, with 5,724,160 B loaded and
 3,407,872 B stored. Its output rows sum to 1.015–1.072 rather than the
