@@ -106,6 +106,95 @@ def _layout_checks(mapped: dict[str, np.ndarray], source: dict[str, np.ndarray])
     return result
 
 
+def _stage_application_fixture(
+    application_c: Path,
+    fixture_out: Path,
+    mapped: dict[str, np.ndarray],
+    rotary: torch.nn.Module,
+    dynamic_inputs: tuple[torch.Tensor, ...],
+    output: torch.Tensor,
+) -> dict:
+    application = json.loads(application_c.read_text())
+    names = (
+        "input_layernorm.dense.weight",
+        "input_layernorm.dense.bias",
+        "self_attn.q_proj.weight",
+        "self_attn.k_proj.weight",
+        "self_attn.v_proj.weight",
+        "self_attn.o_proj.weight",
+        "post_attention_layernorm.dense.weight",
+        "post_attention_layernorm.dense.bias",
+        "mlp.gate_proj.weight",
+        "mlp.up_proj.weight",
+        "mlp.down_proj.weight",
+        "rotary.inv_freq",
+        "hidden",
+        "mask",
+        "positions",
+        "prefix_key",
+        "prefix_value",
+        "condition",
+    )
+    values = (
+        tuple(mapped[name] for name in names[:11])
+        + (rotary.inv_freq.numpy(),)
+        + tuple(tensor.numpy() for tensor in dynamic_inputs)
+    )
+    if len(application["inputs"]) != len(names) or len(application["input_types"]) != len(names):
+        raise ValueError("compiled application input arity differs from source layer")
+    records = []
+    for index, (name, value, compiled_name, spec) in enumerate(
+        zip(names, values, application["inputs"], application["input_types"], strict=True)
+    ):
+        array = np.ascontiguousarray(value)
+        dtype = "i64" if array.dtype == np.int64 else "f32" if array.dtype == np.float32 else None
+        if compiled_name != f"arg{index}" or spec["shape"] != list(array.shape) or spec["dtype"] != dtype:
+            raise ValueError(f"compiled application arg{index} differs: {name}")
+        payload = array.tobytes()
+        records.append(
+            {
+                "index": index,
+                "compiled_name": compiled_name,
+                "source_name": name,
+                "shape": list(array.shape),
+                "dtype": dtype,
+                "bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "filename": f"arg{index:02d}.bin",
+                "payload": payload,
+            }
+        )
+    if (
+        len(application["outputs"]) != 1
+        or application["output_types"][0]["shape"] != list(output.shape)
+        or application["output_types"][0]["dtype"] != "f32"
+    ):
+        raise ValueError("compiled application output shape differs from source layer")
+    fixture_out.mkdir(parents=True, exist_ok=False)
+    for record in records:
+        (fixture_out / record["filename"]).write_bytes(record.pop("payload"))
+    output_bytes = output.contiguous().numpy().tobytes()
+    (fixture_out / "source-output-f32.bin").write_bytes(output_bytes)
+    manifest = {
+        "schema": "merlin.atlas_pi05_expert_application_input_fixture.v1",
+        "application_c_sha256": _sha(application_c),
+        "source_output_sha256": hashlib.sha256(output_bytes).hexdigest(),
+        "source_output_shape": list(output.shape),
+        "inputs": records,
+        "atlas_execution": False,
+    }
+    manifest_path = fixture_out / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return {
+        "manifest_sha256": _sha(manifest_path),
+        "application_c_sha256": _sha(application_c),
+        "input_count": len(records),
+        "input_bytes": sum(item["bytes"] for item in records),
+        "source_output_sha256": manifest["source_output_sha256"],
+        "atlas_execution": False,
+    }
+
+
 def probe(args: argparse.Namespace) -> dict:
     spec = _verified_sources(args)
     sys.path.insert(0, str(args.openpi_source / "src"))
@@ -213,6 +302,16 @@ def probe(args: argparse.Namespace) -> dict:
             ("mask", mask),
         )
     }
+    fixture = None
+    if args.application_c is not None:
+        fixture = _stage_application_fixture(
+            args.application_c,
+            args.fixture_out,
+            mapped,
+            rotary,
+            (hidden, mask, positions, prefix_key, prefix_value, condition),
+            output,
+        )
     format_ablation = {}
     for name in projection_names:
         module = layer.get_submodule(name)
@@ -252,6 +351,7 @@ def probe(args: argparse.Namespace) -> dict:
         "layout_max_abs": checks,
         "input_seed": 29,
         "input_sha256": input_hashes,
+        "application_input_fixture": fixture,
         "mask_allowed_per_row": 534,
         "output_shape": list(output.shape),
         "output_sha256": hashlib.sha256(output.contiguous().numpy().tobytes()).hexdigest(),
@@ -277,10 +377,16 @@ def main() -> None:
     parser.add_argument("--checkpoint-receipt", required=True, type=Path)
     parser.add_argument("--openpi-source", required=True, type=Path)
     parser.add_argument("--npu-model-source", required=True, type=Path)
+    parser.add_argument("--application-c", type=Path)
+    parser.add_argument("--fixture-out", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if args.out.exists():
         parser.error("fresh output path required")
+    if (args.application_c is None) != (args.fixture_out is None):
+        parser.error("--application-c and --fixture-out must be supplied together")
+    if args.fixture_out is not None and args.fixture_out.exists():
+        parser.error("fresh fixture directory required")
     report = probe(args)
     args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps({"source_layer_executed": True, "output_rms": report["output_rms"]}))

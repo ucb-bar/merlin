@@ -1,0 +1,251 @@
+{
+  "application_c_sha256": "5ff915f3e204c6b9e282cf73ecd78088c23b46077ed67f2b3edd740881370ba2",
+  "atlas_execution": false,
+  "inputs": [
+    {
+      "bytes": 12582912,
+      "compiled_name": "arg0",
+      "dtype": "f32",
+      "filename": "arg00.bin",
+      "index": 0,
+      "sha256": "2d5667bcd290b2bca4280273782a60702039b58e3b48da13965b79346c98db4c",
+      "shape": [
+        3072,
+        1024
+      ],
+      "source_name": "input_layernorm.dense.weight"
+    },
+    {
+      "bytes": 12288,
+      "compiled_name": "arg1",
+      "dtype": "f32",
+      "filename": "arg01.bin",
+      "index": 1,
+      "sha256": "fafc234fb9a110277b727bd1ea3ede856b38ab5ce1a95c57883fb901dd15a074",
+      "shape": [
+        3072
+      ],
+      "source_name": "input_layernorm.dense.bias"
+    },
+    {
+      "bytes": 8388608,
+      "compiled_name": "arg2",
+      "dtype": "f32",
+      "filename": "arg02.bin",
+      "index": 2,
+      "sha256": "87597390a0233d965afd0e0f3e9dd629bf94673049800bcb6dfa88c628c4e3b4",
+      "shape": [
+        2048,
+        1024
+      ],
+      "source_name": "self_attn.q_proj.weight"
+    },
+    {
+      "bytes": 1048576,
+      "compiled_name": "arg3",
+      "dtype": "f32",
+      "filename": "arg03.bin",
+      "index": 3,
+      "sha256": "51fef0930f7c036ab676e5cd7f744c2965777bf4c9b1e41666118497e4dab4b6",
+      "shape": [
+        256,
+        1024
+      ],
+      "source_name": "self_attn.k_proj.weight"
+    },
+    {
+      "bytes": 1048576,
+      "compiled_name": "arg4",
+      "dtype": "f32",
+      "filename": "arg04.bin",
+      "index": 4,
+      "sha256": "1dd956c5147015c9fbb51be3361d5e5058f731ed1e6b2e78ec8f7ae62974866c",
+      "shape": [
+        256,
+        1024
+      ],
+      "source_name": "self_attn.v_proj.weight"
+    },
+    {
+      "bytes": 8388608,
+      "compiled_name": "arg5",
+      "dtype": "f32",
+      "filename": "arg05.bin",
+      "index": 5,
+      "sha256": "fac2e083b45f6cf2df50cf83d571e9d592af18525210234d16fcff80994e8b95",
+      "shape": [
+        1024,
+        2048
+      ],
+      "source_name": "self_attn.o_proj.weight"
+    },
+    {
+      "bytes": 12582912,
+      "compiled_name": "arg6",
+      "dtype": "f32",
+      "filename": "arg06.bin",
+      "index": 6,
+      "sha256": "684899d65058e118b0e380022f19e5e6b002c00ed3f946945c7788e298005d4d",
+      "shape": [
+        3072,
+        1024
+      ],
+      "source_name": "post_attention_layernorm.dense.weight"
+    },
+    {
+      "bytes": 12288,
+      "compiled_name": "arg7",
+      "dtype": "f32",
+      "filename": "arg07.bin",
+      "index": 7,
+      "sha256": "8f237ed5631869c6beaa43bf343326d14c097bdfd15ebb63e339ba6339f44f65",
+      "shape": [
+        3072
+      ],
+      "source_name": "post_attention_layernorm.dense.bias"
+    },
+    {
+      "bytes": 16777216,
+      "compiled_name": "arg8",
+      "dtype": "f32",
+      "filename": "arg08.bin",
+      "index": 8,
+      "sha256": "034bc962074ccad2400ee7ea2d9688df527f85bced3aa6c8f1d56275000b304d",
+      "shape": [
+        4096,
+        1024
+      ],
+      "source_name": "mlp.gate_proj.weight"
+    },
+    {
+      "bytes": 16777216,
+      "compiled_name": "arg9",
+      "dtype": "f32",
+      "filename": "arg09.bin",
+      "index": 9,
+      "sha256": "9416896adf857991a0520cd5e500b5ce314f67ec0e46867e302ad8bb317d45c5",
+      "shape": [
+        4096,
+        1024
+      ],
+      "source_name": "mlp.up_proj.weight"
+    },
+    {
+      "bytes": 16777216,
+      "compiled_name": "arg10",
+      "dtype": "f32",
+      "filename": "arg10.bin",
+      "index": 10,
+      "sha256": "23e393bc4c5bcf075b267b9fba02175c7533c3a0d4f3900f7ec401f19f5bc322",
+      "shape": [
+        1024,
+        4096
+      ],
+      "source_name": "mlp.down_proj.weight"
+    },
+    {
+      "bytes": 512,
+      "compiled_name": "arg11",
+      "dtype": "f32",
+      "filename": "arg11.bin",
+      "index": 11,
+      "sha256": "cc63341a0ac42a60b986ed638fd0d45b838b72fabeffec059c463eac4ed9ea15",
+      "shape": [
+        128
+      ],
+      "source_name": "rotary.inv_freq"
+    },
+    {
+      "bytes": 204800,
+      "compiled_name": "arg12",
+      "dtype": "f32",
+      "filename": "arg12.bin",
+      "index": 12,
+      "sha256": "c9ae24fc6785a37ec37192ef119ef16badd56a565d26d14b584ebe14d635d363",
+      "shape": [
+        1,
+        50,
+        1024
+      ],
+      "source_name": "hidden"
+    },
+    {
+      "bytes": 203600,
+      "compiled_name": "arg13",
+      "dtype": "f32",
+      "filename": "arg13.bin",
+      "index": 13,
+      "sha256": "42f6667c9a800426c665a9f589f84ecb4169ac1b62ff913e05a96a3d5b46bf3c",
+      "shape": [
+        1,
+        1,
+        50,
+        1018
+      ],
+      "source_name": "mask"
+    },
+    {
+      "bytes": 400,
+      "compiled_name": "arg14",
+      "dtype": "i64",
+      "filename": "arg14.bin",
+      "index": 14,
+      "sha256": "70c3049f7ba60e91a793968023abad9363cefac83b972c8d9a4025ca63bd48fe",
+      "shape": [
+        1,
+        50
+      ],
+      "source_name": "positions"
+    },
+    {
+      "bytes": 991232,
+      "compiled_name": "arg15",
+      "dtype": "f32",
+      "filename": "arg15.bin",
+      "index": 15,
+      "sha256": "d0fc22ad176fe0c632bb38af025a3a7b8b61664c6ef8be44cda21cabee312186",
+      "shape": [
+        1,
+        1,
+        968,
+        256
+      ],
+      "source_name": "prefix_key"
+    },
+    {
+      "bytes": 991232,
+      "compiled_name": "arg16",
+      "dtype": "f32",
+      "filename": "arg16.bin",
+      "index": 16,
+      "sha256": "ca4527e775b908c5ab16ab52650cc74e24f4e9dbd851f2f92f7ed782b8be14d6",
+      "shape": [
+        1,
+        1,
+        968,
+        256
+      ],
+      "source_name": "prefix_value"
+    },
+    {
+      "bytes": 4096,
+      "compiled_name": "arg17",
+      "dtype": "f32",
+      "filename": "arg17.bin",
+      "index": 17,
+      "sha256": "3f5aea56e01344a2d452c6edef53220d14253ff1ade9ec32a2735b2bb6aae990",
+      "shape": [
+        1,
+        1024
+      ],
+      "source_name": "condition"
+    }
+  ],
+  "schema": "merlin.atlas_pi05_expert_application_input_fixture.v1",
+  "source_output_sha256": "f3ec069beb4baea27c2f6ce79972f74b80d02bd4751ba71e4037b91b8911f508",
+  "source_output_shape": [
+    1,
+    50,
+    1024
+  ]
+}

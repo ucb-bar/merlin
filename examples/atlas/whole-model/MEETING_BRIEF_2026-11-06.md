@@ -261,6 +261,10 @@ their source projection RMS on seeded synthetic activations, and all seven
 baseline choices have zero saturation candidates. The figure and CSV retain
 every shifted scale, flush count, and error rather than treating this as
 layer accuracy.
+The compiler's [application C ABI](evidence/pi05-expert-application-c-v1.json)
+matches an [18-input source fixture](evidence/pi05-expert-application-input-fixture-v1.json)
+containing 96,792,288 bytes and a hashed source output. The fixture binaries
+are task-local; no generated application or complete layer has run yet.
 
 ## PR status and ownership
 

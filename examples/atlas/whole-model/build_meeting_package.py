@@ -58,6 +58,8 @@ INPUTS = {
     "pi_mask_probe": "pi05-mask-sentinel-probe-v1.json",
     "pi_denoise_mask_domain": "pi05-denoise-mask-domain-v1.json",
     "pi_expert_checkpoint_source": "pi05-expert-checkpoint-source-v1.json",
+    "pi_expert_application_c": "pi05-expert-application-c-v1.json",
+    "pi_expert_application_fixture": "pi05-expert-application-input-fixture-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -248,6 +250,28 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or source_layer["model_accuracy_measured"]
     ):
         raise ValueError("pi0.5 checkpoint source-layer receipt changed scope")
+    fixture = data["pi_expert_application_fixture"]
+    application = data["pi_expert_application_c"]
+    binding = source_layer["application_input_fixture"]
+    if (
+        fixture["schema"] != "merlin.atlas_pi05_expert_application_input_fixture.v1"
+        or fixture["atlas_execution"]
+        or binding["atlas_execution"]
+        or binding["input_count"] != 18
+        or binding["input_bytes"] != 96_792_288
+        or binding["manifest_sha256"] != checksums["pi_expert_application_fixture"]["sha256"]
+        or binding["application_c_sha256"] != checksums["pi_expert_application_c"]["sha256"]
+        or fixture["application_c_sha256"] != binding["application_c_sha256"]
+        or fixture["source_output_sha256"] != source_layer["output_sha256"]
+        or len(fixture["inputs"]) != 18
+        or any(
+            row["compiled_name"] != application["inputs"][index]
+            or row["shape"] != application["input_types"][index]["shape"]
+            or row["dtype"] != application["input_types"][index]["dtype"]
+            for index, row in enumerate(fixture["inputs"])
+        )
+    ):
+        raise ValueError("pi0.5 expert application input fixture changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -2328,6 +2352,9 @@ def write_index(out: Path) -> None:
             "all 50 suffix columns remain allowed for model-generated masks.",
             "- [π₀.₅ checkpoint expert-layer source run](evidence/pi05-expert-checkpoint-source-v1.json) — "
             "real public weights and seeded synthetic inputs; no Atlas layer execution.",
+            "- [π₀.₅ compiled application input ABI](evidence/pi05-expert-application-c-v1.json) and "
+            "[18-input fixture manifest](evidence/pi05-expert-application-input-fixture-v1.json) — "
+            "96,792,288 staged bytes, no application run.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "

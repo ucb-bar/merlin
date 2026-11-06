@@ -1,0 +1,333 @@
+{
+  "constants": [
+    {
+      "bytes": 1628800,
+      "encoding": "f32-le-raw",
+      "node_id": "op175r0",
+      "sha256": "854cfa77969178c9033f25392f013dd571e3cc4ae88644fe4a75875c010e9bfd"
+    },
+    {
+      "bytes": 25600,
+      "encoding": "f32-le-raw",
+      "node_id": "op17r0",
+      "sha256": "c65206769723a13afe80c0d925531639ceef9c2eb97eee3b1b542739ec40597f"
+    },
+    {
+      "bytes": 1628800,
+      "encoding": "f32-le-raw",
+      "node_id": "op180r0",
+      "sha256": "72ab516ee9da52fada9e81cbd2e098c0f75cf9d98a7225295963148730b179bf"
+    },
+    {
+      "bytes": 1600,
+      "encoding": "f32-le-raw",
+      "node_id": "op186r0",
+      "sha256": "435f02ce55f915635725e4f2eefe3497d40f4be9c0719e21803bb6bc311bef64"
+    },
+    {
+      "bytes": 1600,
+      "encoding": "f32-le-raw",
+      "node_id": "op191r0",
+      "sha256": "435f02ce55f915635725e4f2eefe3497d40f4be9c0719e21803bb6bc311bef64"
+    },
+    {
+      "bytes": 1600,
+      "encoding": "f32-le-raw",
+      "node_id": "op204r0",
+      "sha256": "e61f41d57db208c5f92a35c4ce7198570924a3fc87eeba83441fceee5d6a2865"
+    },
+    {
+      "bytes": 4,
+      "encoding": "f32-le-raw",
+      "node_id": "op211r0",
+      "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"
+    },
+    {
+      "bytes": 409600,
+      "encoding": "f32-le-raw",
+      "node_id": "op223r0",
+      "sha256": "d58201a30b35a60612306667b083ca4dfaf9efa107386fff36188e42c34c3c19"
+    },
+    {
+      "bytes": 204800,
+      "encoding": "f32-le-raw",
+      "node_id": "op236r0",
+      "sha256": "8eafc7bd411c1f02b9e972a83d2b0a4164eefc5ef51e6b63ad7acc78be4ad44f"
+    },
+    {
+      "bytes": 51200,
+      "encoding": "f32-le-raw",
+      "node_id": "op25r0",
+      "sha256": "11df71bd93bd04d9fed337c636d8de82a9c804f7ef2956a9d37a245c2af103f0"
+    },
+    {
+      "bytes": 819200,
+      "encoding": "f32-le-raw",
+      "node_id": "op289r0",
+      "sha256": "dce79b8fea025a282b35a56f716c4766ca2949f23c30630060db91814710f4f5"
+    },
+    {
+      "bytes": 200,
+      "encoding": "f32-le-raw",
+      "node_id": "op37r0",
+      "sha256": "6d9c54dee5660c46886f32d80e57e9dd0ffa57ee0cd2a762b036d9c8e0c3a33a"
+    },
+    {
+      "bytes": 200,
+      "encoding": "f32-le-raw",
+      "node_id": "op40r0",
+      "sha256": "5531367b47b8e1b76fc35d054b1c356398222ff7439ee50e898db6e6f61437f4"
+    },
+    {
+      "bytes": 200,
+      "encoding": "f32-le-raw",
+      "node_id": "op46r0",
+      "sha256": "48bf4dde747ec2a3c082d3f6809e697ceb007a5fb597e5fea90f8ded3739a49d"
+    },
+    {
+      "bytes": 12288,
+      "encoding": "f32-le-raw",
+      "node_id": "op57r0",
+      "sha256": "f3cc103136423a57975750907ebc1d367e2985ac6338976d4d5a439f50323f4a"
+    },
+    {
+      "bytes": 4096,
+      "encoding": "f32-le-raw",
+      "node_id": "op67r0",
+      "sha256": "e9bac255f4adc7cb4ada9298e193a5ff66b434d15afabd458505325f29c398c7"
+    },
+    {
+      "bytes": 409600,
+      "encoding": "f32-le-raw",
+      "node_id": "op79r0",
+      "sha256": "d58201a30b35a60612306667b083ca4dfaf9efa107386fff36188e42c34c3c19"
+    },
+    {
+      "bytes": 51200,
+      "encoding": "f32-le-raw",
+      "node_id": "op92r0",
+      "sha256": "16fa66a7dc98d93f2a4c5d20baf5177f59c4c37fc62face65690c11c15fe6ff9"
+    }
+  ],
+  "entry": "full_model_probe_invoke",
+  "header": "combined/full_model_probe_combined.h",
+  "host_linkage": [
+    {
+      "archive_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schema": "merlin.host_linkage_contract.v1",
+      "supplier": "selected_math_archive",
+      "symbols": [
+        "cosf",
+        "sinf"
+      ]
+    }
+  ],
+  "input_types": [
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        3072,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        3072
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        2048,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        256,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        256,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1024,
+        2048
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        3072,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        3072
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        4096,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        4096,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1024,
+        4096
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        128
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1,
+        50,
+        1024
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1,
+        1,
+        50,
+        1018
+      ]
+    },
+    {
+      "dtype": "i64",
+      "numerical_policy": "signed-i64",
+      "shape": [
+        1,
+        50
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1,
+        1,
+        968,
+        256
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1,
+        1,
+        968,
+        256
+      ]
+    },
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1,
+        1024
+      ]
+    }
+  ],
+  "inputs": [
+    "arg0",
+    "arg1",
+    "arg2",
+    "arg3",
+    "arg4",
+    "arg5",
+    "arg6",
+    "arg7",
+    "arg8",
+    "arg9",
+    "arg10",
+    "arg11",
+    "arg12",
+    "arg13",
+    "arg14",
+    "arg15",
+    "arg16",
+    "arg17"
+  ],
+  "output_staging": [
+    {
+      "bytes": 204800,
+      "id": "op318r0",
+      "offset": 28742912
+    }
+  ],
+  "output_types": [
+    {
+      "dtype": "f32",
+      "numerical_policy": "raw-bit-pattern",
+      "shape": [
+        1,
+        50,
+        1024
+      ]
+    }
+  ],
+  "outputs": [
+    "op318r0"
+  ],
+  "platform_binding": {
+    "bind": "full_model_probe_bind",
+    "completion": "synchronous",
+    "context_type": "full_model_probe_context",
+    "conversion_scratch_bytes": 4655104,
+    "device_context_ownership": "caller",
+    "host_float_abi": "lp64d",
+    "invoke": "full_model_probe_run",
+    "private_region_scratch_included": true,
+    "raw_scratch_bytes": 4786176,
+    "recover": "full_model_probe_recover"
+  },
+  "pointer_abi": "opaque_native_dense_buffers",
+  "private_region_scratch_included": false,
+  "source": "combined/full_model_probe_combined.c",
+  "workspace_alignment": 64,
+  "workspace_bytes": 28947712
+}

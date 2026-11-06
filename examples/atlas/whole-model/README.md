@@ -235,6 +235,16 @@ PYTHONPATH="$TMPDIR/openpi_source/src" "$TMPDIR/pi05-venv/bin/python" \
   --out "$TMPDIR/pi05-expert-checkpoint-source.json"
 ```
 
+To bind the source run to the conditional one-layer compiler artifact, add
+`--application-c <artifact>/application-c.json` and
+`--fixture-out "$TMPDIR/pi05-expert-application-inputs"`. The probe checks all 18 ordered
+input types and writes their exact bytes plus the source output under the
+task's `.tmp/`. The [input manifest](evidence/pi05-expert-application-input-fixture-v1.json)
+pins 96,792,288 input bytes and the
+[compiled C ABI](evidence/pi05-expert-application-c-v1.json). The bulk binary
+fixture remains task-local and can be regenerated from the verified checkpoint
+and seed. Staging is not execution of the generated Atlas application.
+
 [`probe_pi05_weight_quant.py`](probe_pi05_weight_quant.py) restores the verified
 Orbax params and selects the real `action_in_proj` weight and bias. It probes
 the pinned `npu_model` RTL FP8Pack/E8M0 and BF16 format on a seeded synthetic

@@ -1,4 +1,12 @@
 {
+  "application_input_fixture": {
+    "application_c_sha256": "5ff915f3e204c6b9e282cf73ecd78088c23b46077ed67f2b3edd740881370ba2",
+    "atlas_execution": false,
+    "input_bytes": 96792288,
+    "input_count": 18,
+    "manifest_sha256": "c273b87fe4a521cf100f455483ddeca3afdd46cd7dad98e868edf1619d4785f7",
+    "source_output_sha256": "f3ec069beb4baea27c2f6ce79972f74b80d02bd4751ba71e4037b91b8911f508"
+  },
   "atlas_layer_executed": false,
   "bf16_score_rounding_max_abs": 0.062496185302734375,
   "bf16_score_rounding_proxy_is_atlas_execution": false,

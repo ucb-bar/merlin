@@ -190,6 +190,15 @@ matrix multiplication after unpack. Baseline relative RMS format error ranges
 from 0.55% to 3.67% across those projections, with no baseline saturation
 candidates. The activations are synthetic and the numbers are not composed
 layer error or device cycles.
+The [ordered input fixture](evidence/pi05-expert-application-input-fixture-v1.json)
+now binds the source values to the generated
+[one-layer C ABI](evidence/pi05-expert-application-c-v1.json): 18 inputs,
+96,792,288 bytes, and one hashed source output. Every shape and dtype was
+checked against the compiler manifest; all 18 binary files were independently
+rehash-verified in the managed task's `.tmp/`. This closes the input-staging
+step. The generated C still needs a bound math archive, platform contexts,
+device dispatch, and output comparison before any layer-level latency or
+accuracy claim.
 
 Reproduce with a fresh snapshot built under
 `CodegenOptions(io_memory_bytes=67108864)` and the current Merlin source
