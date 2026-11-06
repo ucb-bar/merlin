@@ -22,12 +22,17 @@ complete-application execution claim follows from this compile.
 `nn.Linear`: it stores weights in FP8 E4M3FN, packs activations through
 BF16/E8M0 at runtime, and exports native `f8E4M3FN` MLIR types and the FP8
 rounding cast. This was verified on a two-Linear example with zero opaque ops.
-The π₀.₅ expert source still contains functional matmuls, so this Linear
-transform has **not** been applied to that full graph or linked to the
-compiled Atlas application. Gemma 2 2B has not yet been captured through this
-new transform. Extending the transform to functional matmuls and fusing the
-quantized capture into Atlas semantic contractions remain the integration
-steps.
+The [real π₀.₅ Q projection capture](evidence/pi05-torchao-q-capture-v1.json)
+also used the retained checkpoint weight and captured activation: TorchAO
+produced the same 2,097,152 weight bytes and 51,200 activation bytes as the
+RTL comparison; model2mlir emitted native FP8 MLIR with zero opaque ops.
+The complete expert layer has **not** been TorchAO transformed or linked to the
+compiled Atlas application. Its functional QK/P·V contractions also need
+selected quantization. Gemma 2 2B has not yet been captured through this new
+transform. Merlin parses the captured FP8 MLIR but currently rejects the
+unfused `aten.clamp.default` in the TorchAO pack sequence. Recognizing and
+fusing that sequence into Atlas semantic contractions remains the integration
+step.
 
 The compiler currently admits only finite-normal E4M3 codes even though RTL
 `FP8Pack` can emit exponent-15 values. Scale selection needs representative
