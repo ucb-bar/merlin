@@ -51,8 +51,23 @@ the compiled binary and execution-plan hashes, model revision and source
 tree, calibrated curve digest and hardware memory parameters. The separate
 fixture directory beside each JSON contains the **same binary and first
 panel input bytes** and an independently calculated expected output. Validate
-it with `fixture_identity()` in
-`atlas-mlir/test/rtl/run_compiled_program_atlas_core.py` before an RTL run.
+the complete receipts and fixture bytes with:
+
+```sh
+python merlin/examples/atlas/whole-model/verify_complete_projection_receipt.py \
+  --receipt .tmp/gemma-decode-complete.json \
+  --compiled .tmp/shape-sweep-postfrontend-v4/cases/case-011 \
+  --fixture .tmp/gemma-decode-complete-rtl-fixture
+python merlin/examples/atlas/whole-model/verify_complete_projection_receipt.py \
+  --receipt .tmp/pi05-expert-complete.json \
+  --compiled .tmp/shape-sweep-postfrontend-v4/cases/case-007 \
+  --fixture .tmp/pi05-expert-complete-rtl-fixture
+```
+
+The verifier recomputes the full quantized output and first-panel fixture
+bytes independently, checks every launch and DMA sum, and requires two
+complete samples within a relative cycle spread of `1e-5`. The Atlas RTL
+runner's `fixture_identity()` adds its own fixture schema validation.
 
 The full-shape device cycles sum measured panel executions; they are not a
 single-body extrapolation. Useful work is `2MNK` FLOPs. Useful MXU0 peak
