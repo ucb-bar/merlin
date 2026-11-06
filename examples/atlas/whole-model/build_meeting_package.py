@@ -50,6 +50,8 @@ INPUTS = {
     "gemma_one_layer_application": "gemma-one-layer-decode-app-v1.json",
     "pi_one_layer_frontend": "pi05-one-expert-layer-frontend-v1.json",
     "pi_one_layer_application": "pi05-one-expert-layer-app-v1.json",
+    "host_isa_diagnostic": "host-isa-diagnostic-v1.json",
+    "attention_sweep_verification": "attention-sweep-verification-v1.json",
 }
 
 PHASES = ("gemma/prefill", "gemma/decode", "pi05/prefix", "pi05/denoise_step")
@@ -61,6 +63,56 @@ MEASURED_SWEEP = {
     "N": ("pi_n4095", "pi_n4097"),
     "K": ("pi_k1023", "pi_k1025"),
 }
+ATTENTION_MEASURED = {
+    0: "gemma_score_body",
+    1: "gemma_score_m31",
+    2: "gemma_score_m32",
+    3: "gemma_score_m33",
+    4: "gemma_score_n159",
+    5: "gemma_score_n161",
+    6: "gemma_score_k255",
+    7: "gemma_score_k257",
+    8: "pi_score_projection",
+    9: "pi_score_m49",
+    13: "pi_score_m65",
+    17: "pi_score_n1024",
+    18: "pi_score_n1025",
+    19: "pi_score_k255",
+    20: "pi_score_k257",
+    21: "vision_score_body",
+    26: "vision_score_k71",
+    27: "vision_score_k73",
+}
+INPUTS.update(
+    {
+        "gemma_score_m31": "gemma-score-m31-profile-v1.json",
+        **{
+            f"gemma_score_{axis}{value}": f"attention-score-case-{case:03d}-profile-v1.json"
+            for case, axis, value in (
+                (2, "m", 32),
+                (3, "m", 33),
+                (4, "n", 159),
+                (5, "n", 161),
+                (6, "k", 255),
+                (7, "k", 257),
+            )
+        },
+        **{
+            f"pi_score_{axis}{value}": f"pi05-score-case-{case:03d}-profile-v2.json"
+            for case, axis, value in (
+                (9, "m", 49),
+                (13, "m", 65),
+                (17, "n", 1024),
+                (18, "n", 1025),
+                (19, "k", 255),
+                (20, "k", 257),
+            )
+        },
+        "vision_score_body": "attention-score-case-021-profile-v1.json",
+        "vision_score_k71": "attention-score-case-026-profile-v1.json",
+        "vision_score_k73": "attention-score-case-027-profile-v1.json",
+    }
+)
 
 
 def read_inputs(root: Path) -> tuple[dict, dict]:
@@ -143,6 +195,83 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or score["model_revision"] != data["pi_projection"]["model_revision"]
     ):
         raise ValueError("π₀.₅ score-body receipt changed scope or memory contract")
+    for case_index, key in ATTENTION_MEASURED.items():
+        profile = data[key]
+        case = data["attention_ablation"]["cases"][case_index]
+        memory = profile["memory_contract"]
+        streamed = "samples" in profile
+        cycles = [sample["device_cycles"] for sample in profile["samples"]] if streamed else profile["device_cycles"]
+        if (
+            case["status"] != "compiled_diagnostic"
+            or not case["machine_stream_checked"]
+            or profile["source_shape"] != case["shape"]
+            or profile["program_sha256"] not in case["binary_sha256"]
+            or profile["model_revision"] != data["gemma_projection"]["model_revision"]
+            or memory.get("backend_class", memory.get("backend")) != "CurveMemoryBackend"
+            or memory["numerics"] != "rtl"
+            or memory["curve_sha256"] != data["gemma_projection"]["memory_contract"]["curve_sha256"]
+            or len(cycles) != 2
+            or cycles[0] != cycles[1]
+        ):
+            raise ValueError(f"{key} is not a repeatable measurement of checked case {case_index}")
+        if streamed:
+            if (
+                profile["warmup_complete_shapes"] != 1
+                or not profile["repeatability"]["passed"]
+                or not profile["correctness"].startswith("all panels")
+                or profile["rtl_status"] != "unverified"
+            ):
+                raise ValueError(f"{key} is missing complete-shape correctness or warmup")
+        elif profile["probe_scope"] != "whole_shape_nonstreamed" or profile["correctness"] != "passed":
+            raise ValueError(f"{key} is not a checked nonstreamed score body")
+    sweep_verification = data["attention_sweep_verification"]
+    if (
+        sweep_verification["measured_score_shapes"] != len(ATTENTION_MEASURED)
+        or sweep_verification["independent_complete_receipts"] != 7
+        or sweep_verification["rtl_cycles_measured"]
+        or sweep_verification["model_revision"] != data["gemma_projection"]["model_revision"]
+        or sweep_verification["memory_curve_sha256"] != data["gemma_projection"]["memory_contract"]["curve_sha256"]
+    ):
+        raise ValueError("attention sweep verification scope or model contract changed")
+    verified_cases = {row["case"]: row for row in sweep_verification["results"]}
+    if len(verified_cases) != len(ATTENTION_MEASURED):
+        raise ValueError("attention sweep verification has missing or repeated cases")
+    for index, key in ATTENTION_MEASURED.items():
+        row = verified_cases[f"case-{index:03d}"]
+        profile = data[key]
+        cycles = (
+            [sample["device_cycles"] for sample in profile["samples"]]
+            if "samples" in profile
+            else profile["device_cycles"]
+        )
+        if (
+            row["receipt_sha256"] != checksums[key]["sha256"]
+            or row["program_sha256"] != profile["program_sha256"]
+            or row["source_shape"] != profile["source_shape"]
+            or row["model_cycles"] != cycles
+            or row["rtl_status"] != "unverified"
+        ):
+            raise ValueError(f"attention sweep verification differs at case {index}")
+    host = data["host_isa_diagnostic"]
+    if host["rtl_cycles_measured"] or host["host_cycles_measured"] or len(host["entries"]) != 2:
+        raise ValueError("host ISA diagnostic scope changed")
+    for entry, key in zip(host["entries"], ("gemma_projection", "pi_projection"), strict=True):
+        profile = data[key]
+        launch = profile["samples"][0]["launches"][0]
+        if (
+            entry["status"] != "PASS_QEMU_HOST_NPU_MODEL_DEVICE"
+            or entry["host_result"] != 0
+            or entry["starts"] != 1
+            or entry["matching_profile_sample"] != 0
+            or entry["matching_profile_launch"] != 0
+            or entry["model_cycles"] != launch["device_cycles"]
+            or entry["dma_bytes"] != {"load": launch["dma_load_bytes"], "store": launch["dma_store_bytes"]}
+            or entry["program_sha256"] != profile["program_sha256"]
+            or entry["model_revision"] != profile["model_revision"]
+            or entry["memory_curve_sha256"] != profile["memory_contract"]["curve_sha256"]
+            or entry["numeric_mode"] != "rtl"
+        ):
+            raise ValueError(f"host ISA receipt does not match {key} first launch")
     baseline = data["pi_projection"]["source_shape"]
     for axis, keys in MEASURED_SWEEP.items():
         dimension = "MNK".index(axis)
@@ -639,6 +768,82 @@ def score_probe_rows(data: dict) -> list[dict]:
     ]
 
 
+def measured_attention_rows(data: dict, evidence_root: Path) -> list[dict]:
+    rows = []
+    cases = data["attention_ablation"]["cases"]
+    for index, key in ATTENTION_MEASURED.items():
+        case, profile = cases[index], data[key]
+        streamed = "samples" in profile
+        sample = profile["samples"][1] if streamed else None
+        rows.append(
+            {
+                "case": f"case-{index:03d}",
+                "anchor": case["anchor"],
+                "axis": case["axis"],
+                "shape_m": case["shape"][0],
+                "shape_n": case["shape"][1],
+                "shape_k": case["shape"][2],
+                "launches": case["launch_count"],
+                "warmup_complete_shapes": profile["warmup_complete_shapes"] if streamed else 0,
+                "model_cycles": sample["device_cycles"] if streamed else profile["device_cycles"][1],
+                "dma_load_bytes": sample["dma_load_bytes"] if streamed else None,
+                "dma_store_bytes": sample["dma_store_bytes"] if streamed else None,
+                "useful_mxu0_peak_fraction": sample["mxu0_peak_fraction"] if streamed else None,
+                "scope": "QK score matrix body only; no full attention or layer",
+                "program_sha256": profile["program_sha256"],
+                "receipt_sha256": hashlib.sha256((evidence_root / INPUTS[key]).read_bytes()).hexdigest(),
+                "model_revision": profile["model_revision"],
+                "memory_curve_sha256": profile["memory_contract"]["curve_sha256"],
+                "numeric_mode": profile["memory_contract"]["numerics"],
+                "rtl_status": profile.get("rtl_status", "unverified"),
+            }
+        )
+    return rows
+
+
+def measured_attention_figure(rows: list[dict], out: Path) -> None:
+    anchors = (
+        ("gemma_decode_score", "Gemma decode Q·Kᵀ"),
+        ("pi05_expert_score", "π₀.₅ expert Q·Kᵀ"),
+        ("pi05_vision_score", "π₀.₅ vision Q·Kᵀ"),
+    )
+    fig, axes = plt.subplots(3, 3, figsize=(14, 10), squeeze=False)
+    for i, (anchor_name, label) in enumerate(anchors):
+        baseline = next(row for row in rows if row["anchor"] == anchor_name and row["axis"] == "baseline")
+        for j, axis in enumerate("MNK"):
+            ax = axes[i][j]
+            selected = sorted(
+                (row for row in rows if row["anchor"] == anchor_name and row["axis"] in (axis, "baseline")),
+                key=lambda row: row[f"shape_{axis.lower()}"],
+            )
+            if len(selected) == 1:
+                ax.text(0.5, 0.5, "No measured variants", ha="center", va="center", transform=ax.transAxes)
+                ax.set_xticks([])
+                ax.set_yticks([])
+                ax.set_title(f"{label} · {axis}")
+                continue
+            values = [100 * row["model_cycles"] / baseline["model_cycles"] for row in selected]
+            ax.plot(range(len(selected)), values, color="#3569a8", linewidth=1.5)
+            for position, row, value in zip(range(len(selected)), selected, values, strict=True):
+                ax.scatter(position, value, color="#e38c3b" if row is baseline else "#3569a8", s=46, zorder=2)
+            ax.axhline(100, color="#e38c3b", linestyle="--", linewidth=0.8)
+            ax.set_xticks(range(len(selected)), [str(row[f"shape_{axis.lower()}"]) for row in selected])
+            ax.set_xlim(-0.35, len(selected) - 0.65)
+            ax.set_ylim(
+                min(values) - max(1, (max(values) - min(values)) * 0.18),
+                max(values) + max(1, (max(values) - min(values)) * 0.18),
+            )
+            ax.set_xlabel(f"Source {axis}")
+            ax.set_ylabel("Model cycles / anchor (%)")
+            ax.set_title(f"{label} · {axis}")
+    fig.suptitle(
+        "Measured Q·Kᵀ score bodies · discrete selected shapes · orange is source anchor\n"
+        "Pinned npu_model, RTL numerics, calibrated DMA; synthetic E4M3; no softmax, value product, host or RTL time"
+    )
+    fig.tight_layout()
+    save(fig, out / "13_measured_attention_score_shape_sweep")
+
+
 def readiness_figure(data: dict, out: Path) -> None:
     cases = data["matrix"]["compiler_cases"]
     rows = [
@@ -740,7 +945,7 @@ def operand_figure(operand_csv: Path, out: Path) -> int:
     return rows
 
 
-def write_csvs(data: dict, out: Path, evidence_root: Path, sweep_rows: list[dict]) -> None:
+def write_csvs(data: dict, out: Path, evidence_root: Path, sweep_rows: list[dict], attention_rows: list[dict]) -> None:
     with (out / "shape_demand.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
@@ -836,6 +1041,10 @@ def write_csvs(data: dict, out: Path, evidence_root: Path, sweep_rows: list[dict
         writer = csv.DictWriter(f, fieldnames=list(score_rows[0]))
         writer.writeheader()
         writer.writerows(score_rows)
+    with (out / "measured_attention_score_sweep.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(attention_rows[0]))
+        writer.writeheader()
+        writer.writerows(attention_rows)
 
 
 def write_index(out: Path) -> None:
@@ -852,6 +1061,7 @@ def write_index(out: Path) -> None:
         ("10_gemm_axis_distribution", "GEMM M/N/K distribution"),
         ("11_attention_axis_distribution", "Attention query/key/head distribution"),
         ("12_measured_gemm_shape_sweep", "Measured synthetic GEMM M/N/K sensitivity"),
+        ("13_measured_attention_score_shape_sweep", "Measured synthetic attention-score M/N/K sensitivity"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -875,8 +1085,13 @@ def write_index(out: Path) -> None:
             "- [Operands](operands.csv) — every observed FX input/output edge.",
             "- [Measured shape sweep](measured_shape_sweep.csv) — synthetic π₀.₅ expert gate M/N/K variants.",
             "- [Attention score probes](attention_score_probes.csv) — Q·Kᵀ bodies only, not full attention.",
+            "- [Measured attention-score sweep](measured_attention_score_sweep.csv) — Q·Kᵀ body M/N/K variants.",
             "- [Profile verification](evidence/meeting-profile-verification-v1.json) — "
             "receipt, program, and fixture checks.",
+            "- [Host ISA diagnostic](evidence/host-isa-diagnostic-v1.json) — QEMU host to npu_model, "
+            "one first GEMM panel per model.",
+            "- [Attention sweep verification](evidence/attention-sweep-verification-v1.json) — "
+            "compiled programs, model receipts, and staged fixture checks.",
             "",
             "## First composed-layer refusals",
             "",
@@ -971,11 +1186,13 @@ def main() -> None:
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
+    attention_rows = measured_attention_rows(data, args.evidence_root)
+    measured_attention_figure(attention_rows, out)
     readiness_figure(data, out)
     operand_edges = operand_figure(operand_csv, out)
     if operand_edges != expected_operand_edges:
         raise ValueError("operand figure row count disagrees with ledger")
-    write_csvs(data, out, args.evidence_root, sweep_rows)
+    write_csvs(data, out, args.evidence_root, sweep_rows, attention_rows)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -996,7 +1213,7 @@ def main() -> None:
         "scope": (
             "source-derived decomposition, diagnostic compiler shapes, format-only scale probes, "
             "nine synthetic complete-shape npu_model projections, including seven one-axis variants; "
-            "two score-only probes"
+            "18 measured score-body shapes and two first-panel QEMU-host/npu_model diagnostics"
         ),
         "observed_fx_calls": len(data["ledger"]["operations"]),
         "observed_operand_edges": operand_edges,
@@ -1010,6 +1227,9 @@ def main() -> None:
         "projection_shapes_measured": 9,
         "measured_shape_sweep_rows": len(sweep_rows),
         "attention_score_probe_rows": 2,
+        "measured_attention_score_rows": len(attention_rows),
+        "attention_sweep_independent_receipts": data["attention_sweep_verification"]["independent_complete_receipts"],
+        "qemu_host_model_diagnostic_panels": len(data["host_isa_diagnostic"]["entries"]),
         "complete_receipts_independently_verified": data["profile_verification"][
             "complete_receipts_independently_verified"
         ],

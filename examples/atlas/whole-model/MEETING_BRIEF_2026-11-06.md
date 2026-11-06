@@ -1,6 +1,6 @@
 # Atlas Gemma 2 2B and π₀.₅ bringup: meeting brief
 
-Evidence snapshot prepared 2026-11-05 Pacific time. The selected workload is
+Evidence snapshot prepared 2026-11-05 and updated 2026-11-06 Pacific time. The selected workload is
 128-token Gemma prefill plus 32 decode steps, and one π₀.₅ prefix plus ten
 denoise steps. The source contract is SHA-256
 `2988fd3b394baeebefc36b630f464543043483561e7d3c15f6daf22dffcea53d`.
@@ -36,6 +36,13 @@ writes PNG/SVG plots, `shape_demand.csv`, `layers.csv`, `operations.csv`,
   expert `(50,1018,256)`. The latter transferred 1,048,576 load and 131,072
   store bytes. The [score-probe notes](ATTENTION_SCORE_PROBES.md) state what
   these omit; neither is a complete attention measurement.
+- A measured Q·Kᵀ body shape sweep now checks M, N, and K near the Gemma
+  decode and π₀.₅ expert anchors, plus K near a π₀.₅ vision anchor. The
+  Gemma M=32→33 boundary doubles body cycles from **78,035 to 156,067**;
+  its N=160→161 boundary raises them to **93,631**. The π₀.₅ expert
+  M=50→65 boundary raises body cycles from **998,300 to 1,497,430**;
+  N=1024→1025 raises them to **1,060,688**. These are synthetic score
+  matrix bodies, not full attention or layer latency.
 - The measured π₀.₅ expert-gate M sweep exposes a sharp fit boundary:
   **M=50 and 64 both take 15,076,880 cycles**, while **M=65 takes
   22,267,744 cycles**. The compiler's fitted N body falls from 160 to 128,
@@ -95,7 +102,7 @@ not a calibration set or model accuracy measurement.
 | Timing source for these Gemma/π₀.₅ probes | Current status |
 | --- | --- |
 | `npu_model` device | Measured for the named diagnostic projections and score bodies with pinned memory and numeric mode |
-| QEMU host + `npu_model` device | Existing bridge for Nicolas's workloads; **not run for these Gemma/π₀.₅ probes** |
+| QEMU host + `npu_model` device | Actual RV64 host execution passed for the first diagnostic GEMM panel of each model; program words, staged input, output, DMA, and cold first-launch model cycles matched the direct profiles. No composed layer ran. |
 | Spike host + Atlas delegate | No integrated delegate or measurement |
 | Standalone RTL / FireSim / board | Fixtures prepared, **no Gemma/π₀.₅ timing result** |
 
@@ -115,15 +122,19 @@ not a calibration set or model accuracy measurement.
 | `10_gemm_axis_distribution` | Weighted source demand across GEMM M, N, and K | Source-derived plan |
 | `11_attention_axis_distribution` | Query/key length, head depth, and KV groups | Source-derived plan |
 | `12_measured_gemm_shape_sweep` | Warm model cycles, DMA, and MXU fraction across M/N/K variants | Pinned `npu_model`; synthetic projection |
+| `13_measured_attention_score_shape_sweep` | Model cycles across measured score-body M/N/K variants | Pinned `npu_model`; synthetic Q·Kᵀ only |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains
 `attention_score_probes.csv` for the Q·Kᵀ-only measurements and
-`measured_shape_sweep.csv` with exact per-operand DMA and provenance.
+`measured_shape_sweep.csv` with exact per-operand DMA and provenance, and
+`measured_attention_score_sweep.csv` with the score-body variants. The
+[host ISA diagnostic summary](evidence/host-isa-diagnostic-v1.json) records
+the two QEMU first-panel runs.
 
 ## PR status and ownership
 
-GitHub state checked 2026-11-05 23:18 Pacific time:
+GitHub PR metadata checked 2026-11-06 00:27 Pacific time:
 
 | PR | State and target | Role |
 | --- | --- | --- |
@@ -138,22 +149,29 @@ been pushed. Review #61 together with #26 because the new #26 description
 points to #61 for the moved model code. A mergeable GitHub flag does not
 establish full-model compiler readiness.
 
-The current #61 head has three failing jobs: `ruff` reports unformatted files
+The published #61 head has three failing jobs: `ruff` reports unformatted files
 under `examples/atlas/model_bringup/`; `docs-freshness` finds retired
 `output/` write targets in `docs/host-iss.md`, `docs/model-handoff.md`, and
 `docs/traffic-reuse.md` there; and `fast` also fails the doc-path gate.
-Those are concrete merge gates. No GitHub check runs were reported for the
-current #26 head; its `blocked` merge state requires a separate review of
-repository policy or required approvals. We have not pushed or commented on
+Two **local commits on top of Nicolas's unchanged #61 commits** repair the
+retired doc paths and the format gate while preserving 178 of 179 moved Python
+files byte for byte. The one fixture path edit removes an author-specific
+checkout path. Both local gates now pass, but those commits have not been
+pushed; published CI remains failing. The `fast` job can still expose an
+inherited wiring-ratchet failure: 18 identical findings also occur on #61's
+base commit. The ratchet explicitly forbids adding debt entries, so this
+requires separate production wiring or base maintenance. The local #26 head
+builds and passes all **152 CTest registrations**. No GitHub check runs were
+reported for #26; its conflict-free `blocked` merge state still needs required
+review or repository-policy resolution. We have not pushed or commented on
 either PR.
 
 ## Ranked critical path after this snapshot
 
-1. Make the split PRs reviewable: format the moved Merlin #61 Python files,
-   replace its three retired `output/` write targets with the repository's
-   artifact/run paths, rerun its three failing jobs, and determine why #26's
-   conflict-free head is still marked blocked. Keep Nicolas's commits intact
-   and put any fixes on top.
+1. Make the split PRs reviewable: evaluate the two local #61 fix commits,
+   resolve the inherited wiring-ratchet gate without growing its ledger, run
+   the full PR checks, and obtain any required #26 review. Keep Nicolas's
+   commits intact and put any accepted fixes on top.
 2. Admit a **source-equivalent composed Gemma decoder layer** through the
    semantic compiler, beginning with the proven `source_f32_tanh_unqualified`
    refusal, then including RoPE, norms, masking,

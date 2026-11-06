@@ -12,10 +12,23 @@ device model cycles. This is the host ISA integration we should adapt for
 Merlin-generated dispatch. A plain Spike run has no Atlas MMIO/DMA device;
 using Spike would require an equivalent MMIO delegate. QEMU is the existing
 working host ISA route and does not need replacing for the device study.
-The Gemma and π₀.₅ receipts in this directory currently run compiled device
-programs directly on `npu_model.Core`; they have **no QEMU or Spike host
-timing**. The composed application probes refuse before executable layer
-dispatch, so host timing for those layers remains blank.
+Two first-panel diagnostic runs now execute an actual RV64 host ELF in QEMU,
+stage its inputs in DRAM, write the compiler's exact program words through
+Atlas IMEM MMIO, start the device through Atlas CSRs, and check the returned
+bytes. The MMIO delegate executes the same program on one `npu_model.Core`.
+The [receipt summary](evidence/host-isa-diagnostic-v1.json) binds each QEMU
+ELF, program, input image, expected output, QEMU binary, model revision, and
+DMA curve by SHA-256. Gemma's first decode-gate panel matches the direct
+profile's **cold first launch** at 257,295 model cycles, 294,912 load bytes,
+and 4,096 store bytes. π₀.₅'s first expert-gate panel matches at 579,907
+cycles, 655,360 load bytes, and 20,480 store bytes. The matching warm direct
+launches are 27 model cycles shorter in each case, so the comparison uses the
+cold launch explicitly. QEMU elapsed wall time is a host diagnostic, not chip
+latency. These host programs contain one diagnostic GEMM panel each; the
+composed application probes still refuse before executable layer dispatch.
+The summary is a task-local audit record: the raw ELF, input image, program,
+expected bytes, and full QEMU receipt remain under the managed task's `.tmp/`
+directory and are not embedded in the meeting package.
 
 The **profiled device memory contract** is the tuned model default, not an
 unbounded or zero-latency array. At pinned `npu_model` revision
@@ -54,6 +67,13 @@ on `npu_model` and RTL, then compare cycle counts with the RTL memory
 configuration recorded. Standalone core timing and the VCS-calibrated model
 do not include full SoC host scheduling or cache coherency. FireSim/board
 timing is the final system measurement.
+
+The pinned public RTL source at `0079c054` is present in the managed task, but
+the fixture runner cannot execute here yet: it requires a Verilator binary,
+Scala compiler and Chisel plugin JARs, and Chipyard/ScalaTest classpath files.
+None are present in this task environment. The board-support repository also
+requires credentials unavailable here. Generated RTL fixtures are byte-checked
+inputs to that runner, not evidence of an RTL output or timing comparison.
 
 The immediate critical path is to make the QEMU device bridge consume
 Merlin's generated per-layer execution plan and to compile source-equivalent

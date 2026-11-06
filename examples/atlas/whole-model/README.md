@@ -5,6 +5,8 @@ The [measured M/N/K sweep](MEASURED_SHAPE_SWEEP.md) records the diagnostic
 π₀.₅ expert projection receipts and their pinned memory/numeric contract.
 The [attention-score probes](ATTENTION_SCORE_PROBES.md) record Q·Kᵀ bodies for
 both models, with full attention still unmeasured.
+The [measured attention-score sweep](MEASURED_ATTENTION_SCORE_SWEEP.md) records
+18 selected M/N/K body measurements and their verification tiers.
 
 See the [first shape and scale ablation results](ABLATION_RESULTS.md) and the
 [chip bringup measurement plan](BRINGUP_MEASUREMENTS.md) for the current

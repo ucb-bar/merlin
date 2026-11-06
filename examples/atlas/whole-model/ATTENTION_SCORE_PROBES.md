@@ -15,7 +15,7 @@ The RTL fixtures have not been executed on RTL.
 
 | Score body M,N,K | Scope | Checked launches | Model cycles | Actual DMA load + store | Verification |
 | --- | --- | ---: | ---: | ---: | --- |
-| [Gemma decode](evidence/gemma-decode-score-body-v1.json) `(1,160,256)` | Whole shape, one nonstreamed program | 1 | 78,035 / 78,035 | Unreported by body profiler | Two exact output/guard checks |
+| [Gemma decode](evidence/gemma-decode-score-body-v1.json) `(1,160,256)` | Whole shape, one nonstreamed program | 1 | 78,035 / 78,035 | Unreported by body profiler | Two exact output and guard checks |
 | [π₀.₅ expert](evidence/pi05-expert-score-complete-v2.json) `(50,1018,256)` | Whole shape, two streamed panels | 2 | 998,300 / 998,300 after one checked warmup | 1,048,576 + 131,072 bytes | Independent complete-receipt verifier passed |
 
 The π₀.₅ score body's useful MXU0 peak fraction is 1.2747%, and its DRAM
@@ -27,6 +27,8 @@ as a comparison at equal work.
 The [verification summary](evidence/meeting-profile-verification-v1.json)
 binds both reports to their compiled program hashes and distinguishes the
 independent streamed-receipt check from the Gemma body profiler's own checks.
+The [measured score-body sweep](MEASURED_ATTENTION_SCORE_SWEEP.md) adds 16
+nearby shapes and records the M/N/K tile boundaries with the same scope.
 
 ## Reproduce
 
