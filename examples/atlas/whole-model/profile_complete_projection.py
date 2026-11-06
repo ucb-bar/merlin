@@ -517,6 +517,7 @@ def measure(args):
                 "resource_bound_cycles": 0,
                 "resource_charges": Counter(),
                 "dma_bytes_by_operand": Counter(),
+                "unit_busy_cycles": Counter(),
             }
             t_run = time.perf_counter()
             for mi in range(1 if first_panel else launch_counts[0]):
@@ -564,6 +565,9 @@ def measure(args):
                     state.halted = False
                     before_cycles = core.cycle_count
                     before_port_cycles = dma.backend.port_cycles
+                    before_unit_busy = {
+                        type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")
+                    }
                     launches = Counter()
                     beats = Counter()
                     by_operand = Counter()
@@ -640,6 +644,13 @@ def measure(args):
                             if not real_operands:
                                 full_expected[dest : dest + 2048] = expected[source : source + 2048]
                     launch_cycles = core.cycle_count - before_cycles
+                    unit_busy = {
+                        type(unit).__name__: unit.busy_cycles - before_unit_busy[type(unit).__name__]
+                        for unit in core.exus
+                        if hasattr(unit, "busy_cycles")
+                    }
+                    if any(value < 0 or value > launch_cycles for value in unit_busy.values()):
+                        raise ValueError("unit busy counter exceeds launch duration")
                     charges = resource_bound(
                         launches,
                         dma,
@@ -655,6 +666,7 @@ def measure(args):
                     sample["resource_bound_cycles"] += bound
                     sample["resource_charges"].update(charges)
                     sample["dma_bytes_by_operand"].update(by_operand)
+                    sample["unit_busy_cycles"].update(unit_busy)
                     sample["launches"].append(
                         {
                             "m_panel": mi,
@@ -665,6 +677,7 @@ def measure(args):
                             "dma_store_bytes": beats["store"] * config.dma_beat_bytes,
                             "resource_bound_cycles": bound,
                             "bottleneck": max(charges, key=charges.get),
+                            "unit_busy_cycles": unit_busy,
                         }
                     )
                     if args.progress_every and len(sample["launches"]) % args.progress_every == 0:
@@ -695,7 +708,9 @@ def measure(args):
                     sample["output_file"] = output_name
             sample["resource_charges"] = dict(sample["resource_charges"])
             sample["dma_bytes_by_operand"] = dict(sample["dma_bytes_by_operand"])
+            sample["unit_busy_cycles"] = dict(sample["unit_busy_cycles"])
             cycles = sample["device_cycles"]
+            sample["unit_busy_fraction"] = {name: busy / cycles for name, busy in sample["unit_busy_cycles"].items()}
             sample["useful_flops"] = 2 * (min(bm, m) * min(bn, n) if first_panel else m * n) * k
             sample["useful_flops_per_cycle"] = sample["useful_flops"] / cycles
             sample["mxu0_peak_flops_per_cycle"] = 2048

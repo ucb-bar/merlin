@@ -210,6 +210,10 @@ def main() -> None:
             print(f"softmax device cycles {core.cycle_count - before_cycles}", file=sys.stderr, flush=True)
     if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
         raise RuntimeError(f"softmax program failed to halt and drain within {args.max_cycles} cycles")
+    unit_busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
+    device_cycles = core.cycle_count - before_cycles
+    if any(value < 0 or value > device_cycles for value in unit_busy.values()):
+        raise ValueError("unit busy counter exceeds device duration")
     core.stop()
     observed = bytes(core.arch_state.read_dram(base, len(initial)).numpy().tobytes())
     output_codes = np.zeros((400, 1018), dtype="<u2")
@@ -265,6 +269,8 @@ def main() -> None:
         "input_image_sha256": sha(bytes(initial)),
         "input_image_bytes": len(initial),
         "device_model_cycles": core.cycle_count - before_cycles,
+        "unit_busy_cycles": unit_busy,
+        "unit_busy_fraction": {name: busy / device_cycles for name, busy in unit_busy.items()},
         "dram_port_cycles": dma.backend.port_cycles - before_port_cycles,
         "dma_load_bytes": beats["load"] * config.dma_beat_bytes,
         "dma_store_bytes": beats["store"] * config.dma_beat_bytes,

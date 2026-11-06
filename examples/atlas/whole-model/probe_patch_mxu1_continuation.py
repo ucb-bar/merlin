@@ -324,6 +324,9 @@ def measure_candidate(
                         raise ValueError("DMA load outside declared inputs")
             if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
                 raise RuntimeError("MXU1 continuation did not halt and drain")
+            unit_busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
+            if any(value < 0 or value > core.cycle_count for value in unit_busy.values()):
+                raise ValueError("unit busy counter exceeds launch duration")
             core.stop()
             observed = bytes(core.arch_state.read_dram(base, len(guard)).numpy().tobytes())
             if (
@@ -343,6 +346,8 @@ def measure_candidate(
             )
             sample = {
                 "device_cycles": core.cycle_count,
+                "unit_busy_cycles": unit_busy,
+                "unit_busy_fraction": {name: busy / core.cycle_count for name, busy in unit_busy.items()},
                 "dma_bytes_by_operand": dict(traffic),
                 "dram_port_cycles": port_cycles_delta,
                 "resource_charges": charges,
