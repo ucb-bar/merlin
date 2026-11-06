@@ -79,20 +79,22 @@ class Builder:
         return "\n".join(self.mlir) + "\n", "\n".join(self.assembly) + "\n"
 
 
-def program() -> tuple[str, str]:
+def program(k_tiles: int = K_TILES) -> tuple[str, str]:
+    if not 1 <= k_tiles <= 64:
+        raise ValueError("MXU1 diagnostic requires 1..64 reduction tiles")
     b = Builder()
     b.addi(28, 0, 1)
     b.addi(5, 0, 0)
     b.op("dma_config", "channel = 0 : i32, base_reg = 5 : i32", "dma.config x5, ch0")
     b.addi(2, 0, TILE_BYTES)
-    for k_tile in range(K_TILES):
+    for k_tile in range(k_tiles):
         b.addi(6, 0, 0)
         b.address(1, BASE + k_tile * TILE_BYTES)
         b.dma("load", 0, 6, 1)
         b.vload(0, 6)
         b.delay(33)
         b.addi(7, 0, 256)
-        b.address(1, BASE + (K_TILES + k_tile) * TILE_BYTES)
+        b.address(1, BASE + (k_tiles + k_tile) * TILE_BYTES)
         b.dma("load", 0, 7, 1)
         b.vload(4, 7)
         b.delay(33)
@@ -123,7 +125,7 @@ def program() -> tuple[str, str]:
             f"vstore m{vmem_reg}, 0(x8)",
         )
         b.delay(33)
-        b.address(3, BASE + 2 * K_TILES * TILE_BYTES + half * TILE_BYTES)
+        b.address(3, BASE + 2 * k_tiles * TILE_BYTES + half * TILE_BYTES)
         b.dma("store", 1, 8, 3)
     b.addi(1, 0, 1)
     b.op("csr", 'kind = "rrw", dst = 0 : i32, source = 1 : i32, address = 3088 : i32', "CSRRW x0, 0xC10, x1")
@@ -232,6 +234,8 @@ def measure_candidate(
     output_prefix: str,
     m_start: int = 0,
     n_start: int = 0,
+    reduction_k: int = 588,
+    metrics_fn=None,
 ) -> dict:
     import npu_model
     import torch
@@ -343,10 +347,15 @@ def measure_candidate(
                 "dram_port_cycles": port_cycles_delta,
                 "resource_charges": charges,
                 "resource_bound_utilization": max(charges.values()) / core.cycle_count,
-                f"useful_{output_prefix}_peak_fraction": (2 * 32 * 32 * 588) / (core.cycle_count * (2 * 32 * 32)),
+                f"useful_{output_prefix}_peak_fraction": (2 * 32 * 32 * reduction_k)
+                / (core.cycle_count * (2 * 32 * 32)),
                 "issued_instructions": issued.total(),
                 "output_sha256": digest(output),
-                "output_metrics": output_metrics(output, args.operands, m_start, n_start),
+                "output_metrics": (
+                    metrics_fn(output, m_start, n_start)
+                    if metrics_fn is not None
+                    else output_metrics(output, args.operands, m_start, n_start)
+                ),
             }
             if iteration >= args.warmup:
                 results.append(sample)

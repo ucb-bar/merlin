@@ -64,6 +64,8 @@ INPUTS = {
     "pi_expert_q_operands": "pi05-expert-q-real-operands-v1.json",
     "pi_expert_q_profile": "pi05-expert-q-real-profile-v1.json",
     "pi_expert_q_verification": "pi05-expert-q-real-verification-v1.json",
+    "pi_expert_q_mxu1_full": "pi05-expert-q-mxu1-full-v1/matrix-body.json",
+    "pi_expert_q_mxu1_verification": "pi05-expert-q-mxu1-full-verification-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -334,6 +336,36 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or q_verification["source_layer_equivalence_qualified"]
     ):
         raise ValueError("pi0.5 expert Q model receipt changed scope")
+    q_mxu1 = data["pi_expert_q_mxu1_full"]
+    q_mxu1_verify = data["pi_expert_q_mxu1_verification"]
+    if (
+        q_mxu1["schema"] != "merlin.atlas_pi05_real_expert_q_mxu1_matrix.v1"
+        or not q_mxu1["complete"]
+        or q_mxu1["tiles_measured"] != 128
+        or q_mxu1["source_shape"] != [50, 2048, 1024]
+        or q_mxu1["operand_manifest_sha256"] != checksums["pi_expert_q_operands"]["sha256"]
+        or q_mxu1["native_program_sha256"] != q_profile["program_sha256"]
+        or q_mxu1["native_output_sha256"] != q_verification["output_sha256"]
+        or q_mxu1["memory_contract"]["curve_sha256"] != q_profile["memory_contract"]["curve_sha256"]
+        or q_mxu1["memory_contract"]["numerics"] != "rtl"
+        or not q_mxu1["same_physical_e4m3_input_bytes"]
+        or not q_mxu1["compiled_timing_checked"]
+        or not q_mxu1["npu_model_words_equal"]
+        or q_mxu1["rtl_simulated"]
+        or q_mxu1["source_layer_equivalence_qualified"]
+        or q_mxu1_verify["schema"] != "merlin.atlas_pi05_real_expert_q_mxu1_verification.v1"
+        or q_mxu1_verify["matrix_receipt_sha256"] != checksums["pi_expert_q_mxu1_full"]["sha256"]
+        or q_mxu1_verify["native_profile_sha256"] != checksums["pi_expert_q_profile"]["sha256"]
+        or q_mxu1_verify["mxu1_program_sha256"] != q_mxu1["mxu1_program_sha256"]
+        or q_mxu1_verify["mxu1_output_sha256"] != q_mxu1["mxu1_output_sha256"]
+        or q_mxu1_verify["tiles_checked"] != 128
+        or q_mxu1_verify["rtl_arithmetic_cells_checked"] != 640
+        or len(q_mxu1_verify["tile_comparisons"]) != 128
+        or q_mxu1_verify["rtl_simulated"]
+        or q_mxu1_verify["semantic_mxu1_selected"]
+        or q_mxu1_verify["source_layer_equivalence_qualified"]
+    ):
+        raise ValueError("pi0.5 expert Q MXU1 diagnostic changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -1186,6 +1218,47 @@ def expert_q_real_figure(data: dict, out: Path) -> None:
     )
     fig.tight_layout()
     save(fig, out / "23_pi05_expert_q_real_device")
+
+
+def expert_q_mxu1_figure(data: dict, out: Path) -> None:
+    verification = data["pi_expert_q_mxu1_verification"]
+    rows = verification["tile_comparisons"]
+    fig, axes = plt.subplots(2, 1, figsize=(12, 6.4), sharex=True)
+    for row_index, ax in enumerate(axes):
+        selected = [row for row in rows if row["m_start"] == 32 * row_index]
+        if len(selected) != 64:
+            raise ValueError("expert Q MXU1 tile grid changed")
+        x = [row["n_start"] for row in selected]
+        ax.plot(
+            x,
+            [row["native_mxu0_source_error_rms"] for row in selected],
+            color="#3569a8",
+            marker="o",
+            markersize=2.5,
+            linewidth=1,
+            label="Native MXU0",
+        )
+        ax.plot(
+            x,
+            [row["diagnostic_mxu1_source_error_rms"] for row in selected],
+            color="#e38c3b",
+            marker="o",
+            markersize=2.5,
+            linewidth=1,
+            label="Hand-scheduled MXU1",
+        )
+        ax.set_yscale("log")
+        ax.set_ylim(0.01, 0.5)
+        ax.set_ylabel(f"M={32 * row_index}..{min(32 * row_index + 31, 49)}\nTile source RMS")
+        if row_index == 0:
+            ax.legend(frameon=False, ncol=2)
+    axes[-1].set_xlabel("Output channel tile origin N")
+    fig.suptitle(
+        "π₀.₅ expert Q: source RMS error across all 128 output tiles\n"
+        "Same checkpoint weight and E4M3 bytes; npu_model RTL numerics, no semantic MXU1 selection"
+    )
+    fig.tight_layout()
+    save(fig, out / "24_pi05_expert_q_mxu1_tile_error")
 
 
 def profile_figure(data: dict, out: Path) -> None:
@@ -2403,6 +2476,7 @@ def write_index(out: Path) -> None:
         ("21_real_patch_camera_operand_variation", "Real π₀.₅ camera operand variation on the MXU1 matrix body"),
         ("22_pi05_expert_checkpoint_scale_sensitivity", "Real-weight π₀.₅ expert projection format sensitivity"),
         ("23_pi05_expert_q_real_device", "Real-weight π₀.₅ expert Q projection: model cycles and numerical error"),
+        ("24_pi05_expert_q_mxu1_tile_error", "Real-weight π₀.₅ expert Q: MXU0/MXU1 source error by output tile"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -2437,6 +2511,8 @@ def write_index(out: Path) -> None:
             "seven source projections, real weights, seeded synthetic activations, format only.",
             "- [π₀.₅ expert Q measured projection](pi05_expert_q_real_projection.csv) — "
             "checkpoint weight, seeded source activation, model cycles and numerical error.",
+            "- [π₀.₅ expert Q tile comparison](pi05_expert_q_mxu1_tiles.csv) — "
+            "all 128 output tiles, identical physical operands; distinct launch schedules.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -2472,6 +2548,10 @@ def write_index(out: Path) -> None:
             "[independent verification](evidence/pi05-expert-q-real-verification-v1.json), "
             "and [operand/output bytes](evidence/pi05-expert-q-real-operands-v1/activation-e4m3.bin). "
             "This is one projection, with no RTL or complete-layer run.",
+            "- [π₀.₅ expert Q full MXU1 diagnostic](evidence/pi05-expert-q-mxu1-full-v1/matrix-body.json), "
+            "[independent verification](evidence/pi05-expert-q-mxu1-full-verification-v1.json), "
+            "and [full output bytes](evidence/pi05-expert-q-mxu1-full-v1/full-output-sample-00.bin) — "
+            "128 fresh hand-scheduled tiles with native MXU0 physical inputs; no semantic MXU1 selection or RTL run.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "
@@ -2590,6 +2670,7 @@ def main() -> None:
     scale_figure(data, out)
     expert_checkpoint_scale_figure(data, out)
     expert_q_real_figure(data, out)
+    expert_q_mxu1_figure(data, out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -2633,6 +2714,11 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=list(row))
         writer.writeheader()
         writer.writerow(row)
+    q_tile_rows = data["pi_expert_q_mxu1_verification"]["tile_comparisons"]
+    with (out / "pi05_expert_q_mxu1_tiles.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(q_tile_rows[0]))
+        writer.writeheader()
+        writer.writerows(q_tile_rows)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -2715,6 +2801,30 @@ def main() -> None:
     if actual != data["pi_expert_q_profile"]["program_sha256"]:
         raise ValueError("expert Q program changed")
     checksums["pi_expert_q_program"] = {"path": relative, "sha256": actual}
+    q_mxu1_verify = data["pi_expert_q_mxu1_verification"]
+    q_mxu1_root = "pi05-expert-q-mxu1-full-v1"
+    for name, expected in (
+        ("program.bin", q_mxu1_verify["mxu1_program_sha256"]),
+        ("native-activation-tiles.bin", q_mxu1_verify["native_activation_tiles_sha256"]),
+        ("native-weight-tiles.bin", q_mxu1_verify["native_weight_tiles_sha256"]),
+        ("full-output-sample-00.bin", q_mxu1_verify["mxu1_output_sha256"]),
+        ("full-output-sample-01.bin", q_mxu1_verify["mxu1_output_sha256"]),
+    ):
+        relative = f"{q_mxu1_root}/{name}"
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != expected:
+            raise ValueError(f"expert Q MXU1 replay file changed: {relative}")
+        checksums[f"pi_expert_q_mxu1_replay:{name}"] = {"path": relative, "sha256": actual}
+    from probe_patch_mxu1_continuation import program as mxu1_tile_program
+
+    q_mlir, q_assembly = mxu1_tile_program(32)
+    for name, expected in (("mxu1-expert-q-tile.mlir", q_mlir), ("mxu1-expert-q-tile.S", q_assembly)):
+        relative = f"{q_mxu1_root}/{name}"
+        raw = (args.evidence_root / relative).read_bytes()
+        if raw != expected.encode():
+            raise ValueError(f"expert Q MXU1 source differs: {relative}")
+        checksums[f"pi_expert_q_mxu1_replay:{name}"] = {"path": relative, "sha256": hashlib.sha256(raw).hexdigest()}
     embed_evidence(args.evidence_root, out, checksums)
     write_index(out)
     manifest = {
@@ -2735,6 +2845,7 @@ def main() -> None:
             "one real complete patch matrix body with four first-panel scale variants, "
             "one same-tile real MXU0/MXU1 model comparison and three complete real MXU1 matrix-body diagnostics, "
             "one real-checkpoint expert Q projection with seeded source activation, "
+            "one full hand-scheduled MXU1 Q matrix diagnostic on the same physical operand bytes, "
             "and two first-panel QEMU-host/npu_model diagnostics"
         ),
         "observed_fx_calls": len(data["ledger"]["operations"]),
@@ -2750,6 +2861,13 @@ def main() -> None:
         "measured_complete_layer_rows": sum(
             r["full_layer_latency_cycles"] is not None for r in data["ledger"]["layers"]
         ),
+        "pi_expert_q_native_model_cycles": data["pi_expert_q_profile"]["samples"][0]["device_cycles"],
+        "pi_expert_q_mxu1_aggregate_model_cycles": data["pi_expert_q_mxu1_full"]["aggregate_model_cycles"][0],
+        "pi_expert_q_mxu1_tiles_measured": data["pi_expert_q_mxu1_full"]["tiles_measured"],
+        "pi_expert_q_mxu1_lower_error_tiles": data["pi_expert_q_mxu1_verification"]["tiles_with_mxu1_lower_source_rms"],
+        "pi_expert_q_mxu1_source_rms_reduction_fraction": data["pi_expert_q_mxu1_verification"][
+            "mxu1_source_rms_reduction_fraction"
+        ],
         "source_shape_rows": len(data["demand"]["rows"]),
         "coverage_family_phase_rows": len(coverage_rows),
         "patch_matrix_factor_cases": len(data["patch_matrix_ablation"]["cases"]),

@@ -71,6 +71,15 @@ RMS error against the source FP32 projection. This establishes a complete
 projection on the device model, but does not execute the generated RV64 host
 application or full expert layer. RTL output and timing remain unmeasured.
 
+The same Q operands were also measured on a hand-scheduled MXU1 path over
+all 128 output tiles. The [full receipt and independent audit](REAL_EXPERT_Q_DIAGNOSTIC.md)
+show 0.02307 RMS source error, versus 0.10378 on native MXU0, with identical
+aggregate DMA and 640 selected cells matching the pinned RTL arithmetic
+mirror. This does not change the compiler's selected MXU0 lowering. MXU1's
+7,410,048 summed model cycles cover 128 fresh tile launches, while MXU0's
+7,421,545 cycles cover one persistent application program, so neither
+number establishes an isolated unit-speed comparison.
+
 Reproduce the object probe from the managed Merlin worktree with fresh paths:
 
 ```sh

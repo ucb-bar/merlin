@@ -153,6 +153,18 @@ tables, and a manifest of input and output hashes.
   output cell's decoded error and five selected RTL arithmetic MAC lanes.
   See the [receipt and plot analysis](REAL_EXPERT_Q_DIAGNOSTIC.md). This is
   one projection, not a complete layer, model accuracy or RTL timing.
+- A hand-scheduled MXU1 diagnostic ran that **full real-weight Q projection**
+  as 128 separate 32×32 tiles with the same physical E4M3 operands as native
+  MXU0. Full source-output RMS error falls from **0.10378** to **0.02307**,
+  a **77.77%** reduction, with **128/128 tiles** individually improving. The
+  independent verifier checks the full output, all tile hashes, equal packed
+  inputs, exact DMA totals, and **640 sampled RTL arithmetic cells**. Both
+  routes load 4,194,304 B of activation tiles and 4,194,304 B of weight
+  tiles and store 262,144 B. The MXU1 tile-cycle sum is **7,410,048** on
+  each repeat; native MXU0 is **7,421,545** for one persistent program on
+  its first run. The different launch schedules make those totals
+  unsuitable as an isolated MXU unit-speed comparison. Merlin does not
+  select this MXU1 path, and neither run is a complete layer or RTL timing.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently

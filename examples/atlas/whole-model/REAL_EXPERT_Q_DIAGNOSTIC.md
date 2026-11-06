@@ -46,6 +46,32 @@ ordered BF16 accumulation appears to dominate the format error for this
 operand, but five sampled RTL arithmetic checks do not prove every output
 cell matches RTL. No RTL simulation was run.
 
+## Full matrix MXU1 numerical diagnostic
+
+A hand-scheduled MXU1 continuation ran the **same real E4M3 physical input
+bytes** as the native MXU0 application across all 128 output tiles. The
+[full matrix receipt](evidence/pi05-expert-q-mxu1-full-v1.json) pins the
+program, 128 tile outputs, two repeated runs, and aggregate DMA. The
+[independent verifier](evidence/pi05-expert-q-mxu1-full-verification-v1.json)
+rechecked the complete output, physical inputs, every tile hash and error,
+and 640 selected BF16 output cells against the pinned RTL arithmetic mirror.
+It found **128/128 tiles** with lower source RMS error on MXU1.
+
+| Quantity | Native semantic MXU0 | Hand-scheduled MXU1 |
+| --- | ---: | ---: |
+| Complete projection source RMS error | 0.10378 | 0.02307 |
+| Maximum absolute source error | 1.61420 | 0.28667 |
+| Activation/weight loads | 4,194,304 / 4,194,304 B | 4,194,304 / 4,194,304 B |
+| Output stores | 262,144 B | 262,144 B |
+| Aggregate model cycles, first run | 7,421,545 | 7,410,048 |
+| Host launches | One persistent program | 128 fresh tile programs |
+
+The full-projection RMS error falls **77.77%** for this seeded operand. The
+MXU1 sum of tile cycles is close to the native MXU0 program cycle count, but
+the launch schedules differ; it is not an isolated unit-speed comparison or
+a semantic compiler selection result. It excludes RV64 host dispatch,
+downstream attention operations, RTL timing, and layer-level error propagation.
+
 ## Reproduction
 
 From this task's Merlin worktree, with the pinned source fixture and compiled
@@ -83,8 +109,32 @@ PYTHONPATH="$TMPDIR/openpi_source/src" "$TMPDIR/pi05-venv/bin/python" \
   --out "$TMPDIR/pi05-expert-q-real-verification-new.json"
 ```
 
-The remaining numerical question is whether a qualified MXU1 route improves
-this projection with the *same* operand bits and a source-equivalent output.
-Layer composition still needs correct attention softmax, scale and norm
+Reproduce the full MXU1 diagnostic after preparing the Q operands:
+
+```sh
+"$TMPDIR/npu-venv/bin/python" \
+  examples/atlas/whole-model/probe_pi05_expert_q_mxu1_full.py \
+  --operands "$TMPDIR/pi05-expert-q-real-operands-new" \
+  --native-compiled "$TMPDIR/pi-one-layer-finite-mask-64m-app-v1/segments/region_041" \
+  --native-output "$TMPDIR/pi05-expert-q-real-profile-output-new/sample-00.bin" \
+  --atlas-bin "$TMPDIR/atlas-build/bin" --atlas-source ../atlas-mlir \
+  --merlin-root . --model-root "$TMPDIR/npu_model_source" \
+  --model-git-dir "$TMPDIR/npu-model-objects.git" \
+  --out "$TMPDIR/pi05-expert-q-mxu1-full-new"
+
+"$TMPDIR/npu-venv/bin/python" \
+  examples/atlas/whole-model/verify_pi05_expert_q_mxu1_full.py \
+  --matrix "$TMPDIR/pi05-expert-q-mxu1-full-new" \
+  --operands "$TMPDIR/pi05-expert-q-real-operands-new" \
+  --native-compiled "$TMPDIR/pi-one-layer-finite-mask-64m-app-v1/segments/region_041" \
+  --native-profile "$TMPDIR/pi05-expert-q-real-profile-new.json" \
+  --native-output "$TMPDIR/pi05-expert-q-real-profile-output-new/sample-00.bin" \
+  --atlas-source ../atlas-mlir \
+  --out "$TMPDIR/pi05-expert-q-mxu1-full-verification-new.json"
+```
+
+The remaining implementation question is whether the semantic compiler can
+select a numerically qualified MXU1 route for this projection. Layer
+composition still needs correct attention softmax, scale and norm
 contracts, actual RV64 host linkage, and a source-output comparison. The
 generated application C currently compiles only to an RV64 object.

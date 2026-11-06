@@ -254,7 +254,9 @@ complete `(50,2048,1024)` projection on the pinned device model. Its
 [profile and independent verification](REAL_EXPERT_Q_DIAGNOSTIC.md) record
 model cycles, physical DMA bytes, numerical error, and exact reproduction
 commands. This measures one projection; the composed source layer has still
-not run on Atlas.
+not run on Atlas. A separate hand-scheduled MXU1 diagnostic covers all 128
+output tiles with identical physical E4M3 operands and a full-output
+comparison; it is not a selected semantic compiler lowering.
 
 [`probe_pi05_weight_quant.py`](probe_pi05_weight_quant.py) restores the verified
 Orbax params and selects the real `action_in_proj` weight and bias. It probes
