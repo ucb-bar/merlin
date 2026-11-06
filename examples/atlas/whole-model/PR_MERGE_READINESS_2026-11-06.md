@@ -52,8 +52,13 @@ Three independent merge blockers remain visible after those fixes:
 - The CI fast test command, reproduced with its Python 3.13 `uv sync
   --frozen --all-extras` environment, stops during collection because two
   inherited `merlin/tests/infra` modules import `torch`, which that environment
-  does not install. A local run excluding just those two modules is being
-  audited separately; excluding them is not a substitute for the CI gate.
+  does not install. A diagnostic run excluding only those two modules was
+  interrupted after 11 minutes at 17% of the suite: **3,677 passed, 82
+  skipped, 59 failed, 55 deselected**. Failures included analysis-worker
+  fixtures, target experiment admission counts, and the wiring gate. The
+  inspected failure modules and production paths are unchanged between the
+  target base and the local #61 head. This partial run does not qualify the
+  full CI gate; it shows more inherited base failures beyond collection.
 
 The model bringup suite in #61 has additional authenticated fixtures and
 source joins that are absent from the repositories. Nicolas's PR describes

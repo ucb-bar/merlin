@@ -1,0 +1,15 @@
+{
+  "source_shape": [
+    256,
+    1280,
+    588
+  ],
+  "samples": [
+    11769366,
+    11769366
+  ],
+  "relative_spread": 0.0,
+  "program_sha256": "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f",
+  "fixture": "../.tmp/pi05-patch-matrix-n1280-complete-v1-rtl-fixture",
+  "status": "verified"
+}

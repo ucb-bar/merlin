@@ -70,6 +70,13 @@ tables, and a manifest of input and output hashes.
   samples and an independent scalar-output verifier. Its useful MXU0 peak
   fraction is **1.679%** and its DRAM resource lower-bound fraction is
   **79.17%**. These are not complete convolution or RTL cycles.
+- Three valid one-axis patch matrix geometries also have complete synthetic
+  model receipts and independent checks. M=289, N=1,280, and K=784 take
+  **14,011,600**, **11,769,366**, and **13,140,504** model cycles,
+  respectively, versus **10,088,028** at the source shape. M=289 increases
+  launches from 12 to 16 and cycles by **38.89%**. The
+  [matrix-body analysis](PATCH_CONV_MATRIX_DIAGNOSTIC.md) separates this
+  tiling effect from a complete convolution result.
 - One first `(128,192,588)` panel ran with real π₀.₅ checkpoint patch weights
   and a public camera image, using pinned E8M0 scale codes 119 and 117. Both
   model samples take **840,669 cycles**. After offline scale and bias, the
@@ -80,6 +87,18 @@ tables, and a manifest of input and output hashes.
   error rises sharply with K, while simulated MXU1 anchor accumulation at
   K=588 gives **0.00821 RMS**. The latter has no compiled program or timing
   receipt; no scale or unit selection is yet qualified for the full layer.
+- The **complete real** flattened patch matrix body now covers all 12 panels
+  for that one camera and checkpoint weight. Two runs each take
+  **10,088,028 model cycles**, **11,206,656 load bytes**, and **589,824 store
+  bytes**. Its full output has **0.05169 RMS** error versus source FP32
+  convolution after offline scale and bias, against **0.01650 RMS** for ideal
+  FP8 matrix arithmetic. Panel RMS ranges from **0.03091 to 0.08732**. An
+  independent verifier checks the full output hashes, panel order, memory
+  guards, and eight RTL MAC samples. It remains a matrix-body measurement:
+  image-to-patch conversion, scale selection, bias execution, and the vision
+  encoder are not in its device timing. The one-camera E8M0 one-step sweep
+  raises first-panel RMS to **0.13247** when the activation scale code drops
+  from 119 to 118; the other tested one-step changes remain near 0.08732.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently
@@ -134,7 +153,11 @@ Output and surrounding memory bytes matched the independent receipt verifier.
 The [verification summary](evidence/meeting-profile-verification-v1.json)
 records ten independently checked complete-shape receipts and the separate
 self-checked Gemma score body, with program hashes and receipt hashes.
-The generated RTL fixture bytes have not been run through RTL. The current
+The generated RTL fixture bytes have not been run through RTL. A real first
+patch-panel fixture now pins the same program and model output bytes;
+[its audit](evidence/pi05-patch-real-rtl-fixture-audit-v1.json) verifies the
+95 input chunks and records the missing Verilator, Scala and submodule
+dependencies. The current
 operand-scale plots are format-only comparisons after E4M3 unpack: one seeded
 action vector and one public camera image, with real π₀.₅ weights. They are
 not a calibration set or model accuracy measurement.
@@ -165,6 +188,9 @@ not a calibration set or model accuracy measurement.
 | `13_measured_attention_score_shape_sweep` | Model cycles across measured score-body M/N/K variants | Pinned `npu_model`; synthetic Q·Kᵀ only |
 | `14_patch_conv_matrix_factor_ablation` | Launch-plan changes across patch count, output channels, and flattened reduction | Diagnostic compiler; matrix body only |
 | `15_patch_mac_precision_vs_k` | Accumulation error as real patch operand K grows; MXU1 arithmetic candidate | Pinned RTL arithmetic on selected lanes; only full-K MXU0 has compiled output |
+| `16_patch_real_scale_sensitivity` | One-step E8M0 scale changes with real first-panel bytes | Pinned `npu_model`; one camera, one matrix panel |
+| `17_measured_patch_matrix_shape_factors` | M/N/K sensitivity for complete flattened matrix bodies | Pinned `npu_model`; synthetic operands, no full convolution |
+| `18_real_patch_panel_error` | Source and ideal-FP8 error across all 12 real patch matrix panels | Pinned `npu_model`; one camera and checkpoint weight |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains
@@ -212,8 +238,11 @@ pushed, so published CI remains failing. The subsequent wiring gate fails on
 forbids adding debt entries, so this requires separate production wiring or
 base maintenance. A later docs-freshness gate also reports **52 current docs**
 as stale; none of those documents, their referenced code, or the ratchet
-changed in #61, so this is inherited base debt. The local #26 head
-builds and passes all **152 CTest registrations**. No GitHub check runs were
+changed in #61, so this is inherited base debt. The CI-style fast test
+environment also lacks torch for two inherited test modules. A diagnostic
+run past collection, with those two excluded, was stopped at 17% after
+3,677 passes and 59 failures; it is not a passing CI result. The local #26
+head builds and passes all **152 CTest registrations**. No GitHub check runs were
 reported for #26; its conflict-free `blocked` merge state still needs required
 review or repository-policy resolution. We have not pushed or commented on
 either PR.

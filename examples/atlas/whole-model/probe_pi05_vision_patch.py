@@ -174,16 +174,60 @@ def probe(args: argparse.Namespace) -> dict:
         "model_execution": False,
     }
     if args.matrix_operands_dir is not None:
-        report["matrix_operands"] = _export_matrix_operands(
-            args.matrix_operands_dir,
-            image_fp8,
-            weight_fp8,
-            bias_tensor,
-            source_output,
-            format_output,
-            image_code,
-            weight_code,
-        )
+        if args.matrix_scale_variants:
+            args.matrix_operands_dir.mkdir(parents=True, exist_ok=False)
+            variants = (
+                ("baseline", 0, 0),
+                ("activation-minus1", -1, 0),
+                ("activation-plus1", 1, 0),
+                ("weight-minus1", 0, -1),
+                ("weight-plus1", 0, 1),
+            )
+            records = []
+            for name, image_offset, weight_offset in variants:
+                selected_image_code = image_code + image_offset
+                selected_weight_code = weight_code + weight_offset
+                selected_image_fp8 = RtlNumerics.to_fp8(image_bf16, selected_image_code)
+                selected_weight_fp8 = RtlNumerics.to_fp8(weight_bf16, selected_weight_code)
+                selected_format_output = F.conv2d(
+                    RtlNumerics.from_fp8(selected_image_fp8, selected_image_code).float(),
+                    RtlNumerics.from_fp8(selected_weight_fp8, selected_weight_code).float(),
+                    bias_tensor,
+                    stride=14,
+                )
+                export = _export_matrix_operands(
+                    args.matrix_operands_dir / name,
+                    selected_image_fp8,
+                    selected_weight_fp8,
+                    bias_tensor,
+                    source_output,
+                    selected_format_output,
+                    selected_image_code,
+                    selected_weight_code,
+                )
+                records.append(
+                    {
+                        "name": name,
+                        "image_offset": image_offset,
+                        "weight_offset": weight_offset,
+                        "image_e8m0_code": selected_image_code,
+                        "weight_e8m0_code": selected_weight_code,
+                        "manifest_sha256": export["manifest_sha256"],
+                        "format_only_output_error": _metrics(selected_format_output, source_output),
+                    }
+                )
+            report["matrix_scale_variants"] = records
+        else:
+            report["matrix_operands"] = _export_matrix_operands(
+                args.matrix_operands_dir,
+                image_fp8,
+                weight_fp8,
+                bias_tensor,
+                source_output,
+                format_output,
+                image_code,
+                weight_code,
+            )
     if args.scale_ablation:
         report["scale_ablation"] = {
             "axis": "E8M0 exponent offset, one operand at a time",
@@ -214,9 +258,12 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scale-ablation", action="store_true")
     parser.add_argument("--matrix-operands-dir", type=Path)
+    parser.add_argument("--matrix-scale-variants", action="store_true")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("fresh report path required")
+    if args.matrix_scale_variants and args.matrix_operands_dir is None:
+        parser.error("matrix scale variants require --matrix-operands-dir")
     report = probe(args)
     args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(f"wrote {args.out}")

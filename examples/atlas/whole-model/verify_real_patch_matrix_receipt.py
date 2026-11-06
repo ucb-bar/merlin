@@ -185,6 +185,8 @@ def verify(args: argparse.Namespace) -> dict:
         "worst_unrounded_dot_coordinate": list(map(int, worst)),
         "panel_rows": panel_rows,
         "error_ideal_vs_format_only_f32": layout_error,
+        "format_only_vs_source_f32": error(formatted, source),
+        "source_rms_f32": float(np.sqrt(np.mean(source.astype(np.float64) ** 2))),
         "error_vs_source_f32": error(raw * scale + bias.reshape(1, measured_n), source),
         "error_vs_format_only_f32": error(raw * scale + bias.reshape(1, measured_n), formatted),
         "scope": "real dense matrix body only; no full convolution or representative calibration",

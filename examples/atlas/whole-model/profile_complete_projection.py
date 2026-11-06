@@ -512,19 +512,19 @@ def measure(args):
                             if left != right
                         )
                         raise ValueError(f"launch {(mi, ni)} output or guard differs at {base + first:#x}")
-                    if not real_operands and iteration == 0 and mi == 0 and ni == 0:
+                    output = observed[output_address - base : output_address - base + len(expected)]
+                    if iteration == 0 and mi == 0 and ni == 0 and (not real_operands or args.real_rtl_fixture):
                         receipt["rtl_fixture"] = make_fixture(
                             args.out.parent / (args.out.stem + "-rtl-fixture"),
                             args.fixture_name,
                             binary,
                             packed,
-                            expected,
+                            output if real_operands else expected,
                             input_addresses,
                             output_address,
                             bytes(initial),
                             base,
                         )
-                    output = observed[output_address - base : output_address - base + len(expected)]
                     for local_m in range(body.counts[0]):
                         for local_n in range(body.counts[1]):
                             global_m = mi * stream.block_tiles[0] + local_m
@@ -649,9 +649,12 @@ def main():
         "--real-patch-first-panel", action="store_true", help="measure one panel of real dense operands"
     )
     parser.add_argument("--real-patch-output-dir", type=Path, help="raw measured outputs for independent verification")
+    parser.add_argument("--real-rtl-fixture", action="store_true", help="retain one real first-panel RTL fixture")
     args = parser.parse_args()
     if args.real_patch_first_panel and not args.real_patch_operands:
         parser.error("first-panel mode requires real patch operands")
+    if args.real_rtl_fixture and (not args.real_patch_operands or not args.real_patch_first_panel):
+        parser.error("real RTL fixture requires real first-panel mode")
     if args.repetitions < 2 or args.warmup < 0 or args.out.exists() or not args.out.parent.is_dir():
         parser.error("at least two repetitions and a fresh output path are required")
     result = measure(args)

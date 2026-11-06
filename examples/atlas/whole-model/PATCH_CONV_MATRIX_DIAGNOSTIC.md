@@ -50,20 +50,62 @@ cycles. These are device-model counters for admitted sparse synthetic inputs,
 with `numerics="rtl"` and the pinned VCS-calibrated memory curve, not RTL or
 chip cycles.
 
+Three valid one-axis convolution geometries were also run as **complete
+synthetic matrix bodies**, each with a checked warmup and two identical
+measured passes. M=289 takes 14,011,600 model cycles over 16 launches,
+**38.89%** above the source matrix shape; N=1,280 takes 11,769,366 cycles
+over 14 launches, **16.67%** above; K=784 takes 13,140,504 cycles over 18
+launches, **30.26%** above. The M=289 discontinuity reflects whole-panel
+tiling: a 12.9% larger M requires 33.3% more launches. Useful MXU0 peak
+fractions are 1.364%, 1.599%, and 1.718% respectively, while the model's
+DRAM resource lower bound remains about 79% of cycles. These are selected
+geometries, not a continuous shape law or convolution timings. See the
+[M variant](evidence/pi05-patch-matrix-m289-complete-v1.json),
+[N variant](evidence/pi05-patch-matrix-n1280-complete-v1.json), and
+[K variant](evidence/pi05-patch-matrix-k784-complete-v1.json).
+
 One public camera image and its checkpoint patch weight were then packed into
 the exact E4M3 matrix operands, with E8M0 codes 119 and 117. The
 [first-panel receipt](evidence/pi05-patch-matrix-real-first-panel-v1.json)
 checks real dense bytes on `(128,192,588)`. Its two measured passes both take
 **840,669 model cycles**, with **466,944 bytes** of activation loads,
 **466,944 bytes** of weight loads, and **49,152 bytes** of output stores. The
-[independent output check](evidence/pi05-patch-matrix-real-first-panel-verification-v1.json)
+[independent output check](evidence/pi05-patch-matrix-real-first-panel-verification-v5.json)
 reports **0.0873 RMS** and **1.456 maximum absolute error** versus source FP32
 convolution on this panel after offline E8M0 rescale and bias. The same packed
 operands agree with ideal format-only convolution to `2.4e-7` maximum, so the
 larger compiled-body error comes from Atlas arithmetic. Six sampled output
 lanes match the pinned RTL fused-MAC function bit for bit.
 
-The [K-prefix arithmetic probe](evidence/pi05-patch-rtl-mac-prefix-v1.json)
+The [complete real matrix-body receipt](evidence/pi05-patch-matrix-real-complete-v1.json)
+then measures all 12 panels for the same camera and checkpoint weight. Both
+passes take **10,088,028 model cycles** with **11,206,656 load bytes** and
+**589,824 store bytes**. The
+[independent full-output check](evidence/pi05-patch-matrix-real-complete-verification-v1.json)
+verifies all panel positions, guarded memory, repeated output hashes and eight
+sampled RTL fused-MAC calculations. After offline E8M0 rescale and bias,
+the complete matrix-body output has **0.05169 RMS** and **1.456 maximum
+absolute error** versus source FP32 convolution. The ideal FP8 matrix dot
+has **0.01650 RMS** versus that source; the measured body has **0.04819 RMS**
+versus the ideal FP8 result. Across the 12 panels, RMS error versus source
+ranges from **0.03091 to 0.08732**. The source output RMS is **0.96997**.
+These numbers isolate the compiled matrix body and its numerical error; they
+do not include device patch extraction, quantization, bias or vision-encoder
+latency. Full-model accuracy has not been tested.
+
+With the same first-panel program and camera, a one-step E8M0 sweep changed
+only one operand scale at a time. Lowering the activation code from 119 to
+118 raised measured RMS error versus source FP32 from **0.08732 to 0.13247**;
+its ideal format-only RMS rose from **0.01795 to 0.08637**. Raising the
+activation code to 120 or shifting the weight code from 117 to 116 or 118
+left measured RMS near **0.08732** for this single image. All five first-panel
+profiles took **840,669 model cycles** because their compiled program and
+DMA counts match. The [scale preparation receipt](evidence/pi05-patch-matrix-real-scale-prepare-v1.json)
+pins the checkpoint, image, codes and operand hashes; the meeting package
+contains each model receipt and independent output check. This is a sensitivity
+probe, not a representative calibration decision.
+
+The [K-prefix arithmetic probe](evidence/pi05-patch-rtl-mac-prefix-v2.json)
 traces 65 selected lanes from the first panel. Their scaled RMS error against
 ideal FP8 dot products rises from **0.00123** at K=32 to **0.39947** at K=588
 under MXU0's per-MAC BF16 rounding. A hypothetical MXU1 anchor accumulation
@@ -71,6 +113,16 @@ over 19 ordered tiles gives **0.00821 RMS** on those same 65 lanes in pinned
 `npu_model` arithmetic. MXU1 continuation has no compiled, qualified program
 or timing receipt here. The selected lanes include a worst-error coordinate;
 their RMS is not an estimate of the full panel's RMS.
+
+A first-panel [RTL fixture audit](evidence/pi05-patch-real-rtl-fixture-audit-v1.json)
+seals the exact compiled program, 95 staged 2,048-byte input chunks, and
+24,576 expected BF16 output cells from the repeated real `npu_model` run.
+The atlas-mlir RTL runner accepts its v3 fixture format and confirms the
+fixture identity. **RTL was not run**: this task lacks a Verilator executable,
+Scala dependency and ScalaTest classpaths, the Scala compiler and Chisel
+plugin, and initialized Atlas RTL submodules. The source RTL checkout matches
+the runner's pinned revision `0079c054`. No RTL cycles or same-program RTL
+output comparison are inferred from the fixture.
 
 Reproduce the source identity and compiler cases from the managed task's
 `merlin/` worktree, with fresh task-local output paths:

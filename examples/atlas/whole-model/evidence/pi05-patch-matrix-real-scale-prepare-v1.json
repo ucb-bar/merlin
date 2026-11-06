@@ -1,0 +1,141 @@
+{
+  "bf16_input_output_error": {
+    "max_abs": 0.00818490982055664,
+    "max_rel_floor_1e_6": 16.560659408569336,
+    "mean_abs": 0.0007366540958173573,
+    "rms": 0.0011049073655158281
+  },
+  "camera": "cam_high",
+  "camera_sha256": "c73d1cb80b707795839ffddae67fdf86eedda5fc3ff73616654c45fb84978526",
+  "checkpoint_manifest_sha256": "a04a292d9c30fca03f68b8e32cc11b920484e161ac0709f6e44171d7f42de29f",
+  "checkpoint_receipt_sha256": "9a28c80421b24498dccb2fe5b6140e5c8da34dc83012e74dd91cdc6209987ecd",
+  "compiled_atlas_kernel": false,
+  "dataset_revision": "e82d8b40b8ac66c0b40273dd80a077dfc40b732e",
+  "format_only_output_error": {
+    "max_abs": 0.11780273914337158,
+    "max_rel_floor_1e_6": 123.37496948242188,
+    "mean_abs": 0.0111111830919981,
+    "rms": 0.016504226252436638
+  },
+  "image_quantization": {
+    "e8m0_code": 119,
+    "e8m0_scale": 0.00390625,
+    "elements": 150528,
+    "error_after_unpack": {
+      "max_abs": 0.03125,
+      "max_rel_floor_1e_6": 0.7487833499908447,
+      "mean_abs": 0.010183670558035374,
+      "rms": 0.014212734997272491
+    },
+    "flushed_nonzero": 1,
+    "saturation_candidates": 0
+  },
+  "matrix_scale_variants": [
+    {
+      "format_only_output_error": {
+        "max_abs": 0.11780273914337158,
+        "max_rel_floor_1e_6": 123.37496948242188,
+        "mean_abs": 0.0111111830919981,
+        "rms": 0.016504226252436638
+      },
+      "image_e8m0_code": 119,
+      "image_offset": 0,
+      "manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7",
+      "name": "baseline",
+      "weight_e8m0_code": 117,
+      "weight_offset": 0
+    },
+    {
+      "format_only_output_error": {
+        "max_abs": 0.8638300895690918,
+        "max_rel_floor_1e_6": 182.49940490722656,
+        "mean_abs": 0.049031417816877365,
+        "rms": 0.08156580477952957
+      },
+      "image_e8m0_code": 118,
+      "image_offset": -1,
+      "manifest_sha256": "2066640e165034dd425972aed7fcd268e7e95884fe19daf985adb09bb7476666",
+      "name": "activation-minus1",
+      "weight_e8m0_code": 117,
+      "weight_offset": 0
+    },
+    {
+      "format_only_output_error": {
+        "max_abs": 0.11780273914337158,
+        "max_rel_floor_1e_6": 123.37496948242188,
+        "mean_abs": 0.0111111830919981,
+        "rms": 0.016504226252436638
+      },
+      "image_e8m0_code": 120,
+      "image_offset": 1,
+      "manifest_sha256": "c06878d5ed76299845081f7d1659259246c479035fa66e9247c1c02304663381",
+      "name": "activation-plus1",
+      "weight_e8m0_code": 117,
+      "weight_offset": 0
+    },
+    {
+      "format_only_output_error": {
+        "max_abs": 0.2391025424003601,
+        "max_rel_floor_1e_6": 123.29472351074219,
+        "mean_abs": 0.011355333030223846,
+        "rms": 0.01773255132138729
+      },
+      "image_e8m0_code": 119,
+      "image_offset": 0,
+      "manifest_sha256": "eb43b8eb012c66f8004b71487fc90542dec687b2bf021837e03d7480497dfef2",
+      "name": "weight-minus1",
+      "weight_e8m0_code": 116,
+      "weight_offset": -1
+    },
+    {
+      "format_only_output_error": {
+        "max_abs": 0.11780273914337158,
+        "max_rel_floor_1e_6": 123.37496948242188,
+        "mean_abs": 0.011111149564385414,
+        "rms": 0.01650414615869522
+      },
+      "image_e8m0_code": 119,
+      "image_offset": 0,
+      "manifest_sha256": "9fc0b4ce9e638f84e1d742e03bbdc2dcc8f0e162efad326f4c9164f34d190a03",
+      "name": "weight-plus1",
+      "weight_e8m0_code": 118,
+      "weight_offset": 1
+    }
+  ],
+  "model_execution": false,
+  "npu_model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "numeric_scope": "one public camera and real checkpoint patch-convolution weight; ideal f32 convolution",
+  "observation_manifest_sha256": "5ec97c8a1e322592cb90056de8eb3146546dc37b1c4098284aa696d9e8e5c61e",
+  "observation_receipt_sha256": "46b9c582a33a5773a9909be3ef068328d71288810dced8038440ff585d80dc69",
+  "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+  "preprocessed_image_shape": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "representative_calibration": false,
+  "row_index": 0,
+  "schema": "merlin.atlas_pi05_public_vision_format_probe.v1",
+  "source_output_sha256": "9da155769278be1e98e14370f3e16d642fb9291f9bd206f6ce6cc85b2f00aece",
+  "source_weight_sha256": "7a52c045f164dcc4a9817d397dce9e9de5d8ee8526efbf8a917a0aa7083b8628",
+  "source_weight_shape": [
+    1152,
+    3,
+    14,
+    14
+  ],
+  "weight_quantization": {
+    "e8m0_code": 117,
+    "e8m0_scale": 0.0009765625,
+    "elements": 677376,
+    "error_after_unpack": {
+      "max_abs": 0.015625,
+      "max_rel_floor_1e_6": 1.0,
+      "mean_abs": 0.00041849957779049873,
+      "rms": 0.0007339369622059166
+    },
+    "flushed_nonzero": 560,
+    "saturation_candidates": 0
+  }
+}

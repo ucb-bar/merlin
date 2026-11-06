@@ -57,11 +57,41 @@ INPUTS = {
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
     "patch_matrix_synthetic_verification": "pi05-patch-matrix-complete-verification-v1.json",
+    "patch_matrix_m289": "pi05-patch-matrix-m289-complete-v1.json",
+    "patch_matrix_m289_verification": "pi05-patch-matrix-m289-complete-verification-v1.json",
+    "patch_matrix_n1280": "pi05-patch-matrix-n1280-complete-v1.json",
+    "patch_matrix_n1280_verification": "pi05-patch-matrix-n1280-complete-verification-v1.json",
+    "patch_matrix_k784": "pi05-patch-matrix-k784-complete-v1.json",
+    "patch_matrix_k784_verification": "pi05-patch-matrix-k784-complete-verification-v1.json",
     "patch_matrix_real_first": "pi05-patch-matrix-real-first-panel-v1.json",
-    "patch_matrix_real_first_verification": "pi05-patch-matrix-real-first-panel-verification-v4.json",
+    "patch_matrix_real_first_verification": "pi05-patch-matrix-real-first-panel-verification-v5.json",
+    "patch_matrix_real_full": "pi05-patch-matrix-real-complete-v1.json",
+    "patch_matrix_real_full_verification": "pi05-patch-matrix-real-complete-verification-v1.json",
     "patch_matrix_real_prepare": "pi05-patch-matrix-real-operand-prepare-v1.json",
+    "patch_matrix_scale_prepare": "pi05-patch-matrix-real-scale-prepare-v1.json",
+    "patch_real_rtl_fixture_profile": "pi05-patch-real-rtl-fixture-first-panel-v1.json",
+    "patch_real_rtl_fixture_verification": "pi05-patch-real-rtl-fixture-first-panel-verification-v1.json",
+    "patch_real_rtl_fixture_audit": "pi05-patch-real-rtl-fixture-audit-v1.json",
     "patch_mac_prefix": "pi05-patch-rtl-mac-prefix-v2.json",
 }
+
+PATCH_SCALE_VARIANTS = ("activation-minus1", "activation-plus1", "weight-minus1", "weight-plus1")
+PATCH_MEASURED_VARIANTS = (
+    ("M289", "patch_matrix_m289", 4),
+    ("N1280", "patch_matrix_n1280", 8),
+    ("K784", "patch_matrix_k784", 12),
+)
+INPUTS.update(
+    {
+        f"patch_scale_{name}_{kind}": (
+            f"pi05-patch-real-scale-{name}-v1.json"
+            if kind == "profile"
+            else f"pi05-patch-real-scale-{name}-verification-v1.json"
+        )
+        for name in PATCH_SCALE_VARIANTS
+        for kind in ("profile", "verification")
+    }
+)
 
 PHASES = ("gemma/prefill", "gemma/decode", "pi05/prefix", "pi05/denoise_step")
 PHASE_LABELS = ("Gemma prefill", "Gemma decode ×32", "π₀.₅ prefix", "π₀.₅ denoise ×10")
@@ -327,6 +357,25 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or patch_synthetic_verify["program_sha256"] != patch_synthetic["program_sha256"]
     ):
         raise ValueError("π₀.₅ patch matrix synthetic profile or independent verifier changed")
+    for label, key, case_index in PATCH_MEASURED_VARIANTS:
+        profile = data[key]
+        verify = data[f"{key}_verification"]
+        case = patch["cases"][case_index]
+        if (
+            profile["source_shape"] != case["shape"]
+            or profile["program_sha256"] not in case["binary_sha256"]
+            or profile["memory_contract"] != patch_synthetic["memory_contract"]
+            or profile["model_revision"] != patch_synthetic["model_revision"]
+            or len(profile["samples"]) != 2
+            or not profile["repeatability"]["passed"]
+            or not profile["correctness"].startswith("all panels")
+            or len(profile["samples"][0]["launches"]) != case["launch_count"]
+            or verify["status"] != "verified"
+            or verify["source_shape"] != case["shape"]
+            or verify["program_sha256"] != profile["program_sha256"]
+            or verify["samples"] != [row["device_cycles"] for row in profile["samples"]]
+        ):
+            raise ValueError(f"π₀.₅ {label} measured matrix-body variant is inconsistent")
     patch_real = data["patch_matrix_real_first"]
     patch_real_verify = data["patch_matrix_real_first_verification"]
     patch_prep = data["patch_matrix_real_prepare"]
@@ -353,6 +402,80 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or [row["k_prefix"] for row in mac["rows"]] != [32, 64, 128, 256, 384, 588]
     ):
         raise ValueError("π₀.₅ real patch panel, operand receipt, or RTL arithmetic probe changed")
+    patch_full = data["patch_matrix_real_full"]
+    patch_full_verify = data["patch_matrix_real_full_verification"]
+    if (
+        patch_full["scope"] != "one_real_camera_flattened_matrix_body"
+        or patch_full["source_shape"] != patch_real["source_shape"]
+        or patch_full["program_sha256"] != patch_real["program_sha256"]
+        or patch_full["memory_contract"] != patch_real["memory_contract"]
+        or patch_full["real_operand_manifest_sha256"] != patch_real["real_operand_manifest_sha256"]
+        or patch_full["measured_launch_counts"] != patch_synthetic["launch_counts"]
+        or len(patch_full["samples"]) != 2
+        or not patch_full["repeatability"]["passed"]
+        or len(patch_full["samples"][0]["launches"]) != 12
+        or patch_full_verify["receipt_sha256"] != checksums["patch_matrix_real_full"]["sha256"]
+        or patch_full_verify["program_sha256"] != patch_full["program_sha256"]
+        or patch_full_verify["operand_manifest_sha256"] != patch_full["real_operand_manifest_sha256"]
+        or patch_full_verify["measured_shape"] != [256, 1152, 588]
+        or patch_full_verify["device_cycles"] != [row["device_cycles"] for row in patch_full["samples"]]
+        or len(patch_full_verify["panel_rows"]) != 12
+        or patch_full_verify["rtl_fma_sampled_mac_checks"] < 6
+    ):
+        raise ValueError("π₀.₅ complete real patch matrix body has mismatched evidence")
+    rtl_profile = data["patch_real_rtl_fixture_profile"]
+    rtl_verify = data["patch_real_rtl_fixture_verification"]
+    rtl_audit = data["patch_real_rtl_fixture_audit"]
+    if (
+        rtl_profile["program_sha256"] != patch_real["program_sha256"]
+        or rtl_profile["real_operand_manifest_sha256"] != patch_real["real_operand_manifest_sha256"]
+        or [row["output_sha256"] for row in rtl_profile["samples"]]
+        != [row["output_sha256"] for row in patch_real["samples"]]
+        or rtl_verify["receipt_sha256"] != checksums["patch_real_rtl_fixture_profile"]["sha256"]
+        or rtl_verify["output_sha256"] != patch_real_verify["output_sha256"]
+        or rtl_audit["model_receipt_sha256"] != checksums["patch_real_rtl_fixture_profile"]["sha256"]
+        or rtl_audit["model_verification_sha256"] != checksums["patch_real_rtl_fixture_verification"]["sha256"]
+        or rtl_audit["program_sha256"] != patch_real["program_sha256"]
+        or rtl_audit["expected_output_sha256"] != patch_real_verify["output_sha256"]
+        or rtl_audit["memory_curve_sha256"] != patch_real["memory_contract"]["curve_sha256"]
+        or rtl_audit["model_numeric_mode"] != "rtl"
+        or rtl_audit["rtl_root_revision"] != "0079c0541111197741a231c002e3843fa6f545b2"
+        or rtl_audit["rtl_status"] != "not_run_missing_dependencies"
+        or rtl_audit["rtl_cycles"] is not None
+        or rtl_audit["fixture_input_chunks"] != 95
+        or rtl_audit["expected_bf16_cells"] != 24576
+    ):
+        raise ValueError("real patch RTL fixture audit changed or implies an unrun comparison")
+    scale_prepare = data["patch_matrix_scale_prepare"]
+    scale_rows = {row["name"]: row for row in scale_prepare["matrix_scale_variants"]}
+    if (
+        set(scale_rows) != {"baseline", *PATCH_SCALE_VARIANTS}
+        or scale_rows["baseline"]["manifest_sha256"] != patch_real["real_operand_manifest_sha256"]
+        or scale_prepare["checkpoint_manifest_sha256"] != patch_prep["checkpoint_manifest_sha256"]
+        or scale_prepare["camera_sha256"] != patch_prep["camera_sha256"]
+    ):
+        raise ValueError("π₀.₅ real patch scale sweep changed source operands")
+    for name in PATCH_SCALE_VARIANTS:
+        profile = data[f"patch_scale_{name}_profile"]
+        verify = data[f"patch_scale_{name}_verification"]
+        factor = scale_rows[name]
+        if (
+            profile["scope"] != patch_real["scope"]
+            or profile["source_shape"] != patch_real["source_shape"]
+            or profile["program_sha256"] != patch_real["program_sha256"]
+            or profile["memory_contract"] != patch_real["memory_contract"]
+            or profile["real_operand_manifest_sha256"] != factor["manifest_sha256"]
+            or profile["measured_launch_counts"] != [1, 1]
+            or len(profile["samples"]) != 2
+            or not profile["repeatability"]["passed"]
+            or verify["receipt_sha256"] != checksums[f"patch_scale_{name}_profile"]["sha256"]
+            or verify["operand_manifest_sha256"] != factor["manifest_sha256"]
+            or verify["program_sha256"] != profile["program_sha256"]
+            or verify["device_cycles"] != [row["device_cycles"] for row in profile["samples"]]
+            or verify["measured_shape"] != patch_real_verify["measured_shape"]
+            or verify["rtl_fma_sampled_mac_checks"] < 6
+        ):
+            raise ValueError(f"π₀.₅ real patch scale variant {name} has mismatched evidence")
     baseline = data["pi_projection"]["source_shape"]
     for axis, keys in MEASURED_SWEEP.items():
         dimension = "MNK".index(axis)
@@ -933,7 +1056,7 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
         ("gemma/decode", "attention"): (1, 7),
         ("pi05/denoise_step", "attention"): (1, 6),
         ("pi05/prefix", "attention"): (1, 2),
-        ("pi05/prefix", "conv_patch"): (1, 0),
+        ("pi05/prefix", "conv_patch"): (1, len(PATCH_MEASURED_VARIANTS)),
     }
     statuses = {}
     for demand in data["demand"]["rows"]:
@@ -971,7 +1094,10 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
                     "npu_model_measured_anchor_shapes": anchor,
                     "npu_model_measured_one_axis_variants": variants,
                     "npu_model_measured_real_operand_panels": (
-                        1 if (phase, name) == ("pi05/prefix", "conv_patch") else 0
+                        12 if (phase, name) == ("pi05/prefix", "conv_patch") else 0
+                    ),
+                    "npu_model_measured_real_operand_first_panel_scale_variants": (
+                        len(PATCH_SCALE_VARIANTS) if (phase, name) == ("pi05/prefix", "conv_patch") else 0
                     ),
                     "full_operator_source_equivalent_npu_model_measured": False,
                     "full_layer_source_equivalent_npu_model_measured": False,
@@ -980,7 +1106,11 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
             )
     if len(rows) != 43:
         raise ValueError("family/phase coverage matrix changed")
-    for family, expected in (("gemm", 9), ("attention", len(ATTENTION_MEASURED)), ("conv_patch", 1)):
+    for family, expected in (
+        ("gemm", 9),
+        ("attention", len(ATTENTION_MEASURED)),
+        ("conv_patch", 1 + len(PATCH_MEASURED_VARIANTS)),
+    ):
         observed = sum(
             row["npu_model_measured_anchor_shapes"] + row["npu_model_measured_one_axis_variants"]
             for row in rows
@@ -1068,6 +1198,189 @@ def patch_mac_precision_figure(data: dict, out: Path) -> None:
     )
     fig.tight_layout(rect=(0, 0.045, 1, 1))
     save(fig, out / "15_patch_mac_precision_vs_k")
+
+
+def patch_scale_rows(data: dict) -> list[dict]:
+    factors = {row["name"]: row for row in data["patch_matrix_scale_prepare"]["matrix_scale_variants"]}
+    rows = []
+    for name in ("baseline", *PATCH_SCALE_VARIANTS):
+        receipt = data["patch_matrix_real_first" if name == "baseline" else f"patch_scale_{name}_profile"]
+        check = data[
+            "patch_matrix_real_first_verification" if name == "baseline" else f"patch_scale_{name}_verification"
+        ]
+        factor = factors[name]
+        rows.append(
+            {
+                "variant": name,
+                "image_e8m0_code": factor["image_e8m0_code"],
+                "weight_e8m0_code": factor["weight_e8m0_code"],
+                "model_cycles": receipt["samples"][0]["device_cycles"],
+                "rms_vs_source_f32": check["error_vs_source_f32"]["rms"],
+                "rms_vs_format_only_f32": check["error_vs_format_only_f32"]["rms"],
+                "format_only_rms_vs_source_f32": check["format_only_vs_source_f32"]["rms"],
+                "max_abs_vs_source_f32": check["error_vs_source_f32"]["max_abs"],
+                "program_sha256": receipt["program_sha256"],
+                "operand_manifest_sha256": receipt["real_operand_manifest_sha256"],
+                "scope": "one real camera; first (128,192,588) matrix panel only; not representative calibration",
+            }
+        )
+    return rows
+
+
+def patch_scale_figure(rows: list[dict], out: Path) -> None:
+    fig, ax = plt.subplots(figsize=(10.4, 5.6))
+    x = range(len(rows))
+    width = 0.36
+    ax.bar(
+        [i - width / 2 for i in x],
+        [row["rms_vs_source_f32"] for row in rows],
+        width,
+        color="#3569a8",
+        label="Compiled MXU0 matrix body vs source FP32",
+    )
+    ax.bar(
+        [i + width / 2 for i in x],
+        [row["format_only_rms_vs_source_f32"] for row in rows],
+        width,
+        color="#e38c3b",
+        label="Ideal FP8 matrix dot vs source FP32",
+    )
+    ax.set_xticks(list(x), [row["variant"].replace("-", "\n") for row in rows])
+    ax.set_ylabel("RMS output error")
+    ax.set_title("π₀.₅ patch first panel: one-step E8M0 scale sensitivity")
+    ax.grid(axis="y", alpha=0.2)
+    ax.legend(loc="upper right")
+    fig.text(
+        0.5,
+        0.005,
+        "One public camera and checkpoint patch weight; same compiled program and model cycles in every bar. "
+        "Excludes patch extraction, bias launch, and vision encoder; not calibration guidance.",
+        ha="center",
+        fontsize=8,
+    )
+    fig.tight_layout(rect=(0, 0.045, 1, 1))
+    save(fig, out / "16_patch_real_scale_sensitivity")
+
+
+def patch_measured_rows(data: dict) -> list[dict]:
+    cases = (("source", "patch_matrix_synthetic", 0), *PATCH_MEASURED_VARIANTS)
+    rows = []
+    for label, key, case_index in cases:
+        profile = data[key]
+        sample = profile["samples"][0]
+        rows.append(
+            {
+                "factor": label,
+                "shape_m": profile["source_shape"][0],
+                "shape_n": profile["source_shape"][1],
+                "shape_k": profile["source_shape"][2],
+                "launches": len(sample["launches"]),
+                "model_cycles": sample["device_cycles"],
+                "dma_load_bytes": sample["dma_load_bytes"],
+                "dma_store_bytes": sample["dma_store_bytes"],
+                "mxu0_useful_peak_fraction": sample["mxu0_peak_fraction"],
+                "dram_resource_bound_fraction": sample["resource_charges"]["DRAM"] / sample["device_cycles"],
+                "program_sha256": profile["program_sha256"],
+                "compiler_case": f"case-{case_index:03d}",
+                "scope": "synthetic E4M3 flattened matrix body; no patch extraction, bias, or full convolution",
+            }
+        )
+    return rows
+
+
+def patch_measured_figure(rows: list[dict], out: Path) -> None:
+    labels = ["source\n256×1152×588", "M=289", "N=1280", "K=784"]
+    colors = ["#e38c3b", "#698f62", "#698f62", "#698f62"]
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 5.4))
+    axes[0].bar(labels, [row["model_cycles"] / 1e6 for row in rows], color=colors)
+    axes[0].set_ylabel("npu_model cycles (millions)")
+    axes[0].set_title("Complete matrix body · latency")
+    axes[0].grid(axis="y", alpha=0.2)
+    x = range(len(rows))
+    width = 0.35
+    axes[1].bar(
+        [i - width / 2 for i in x],
+        [100 * row["mxu0_useful_peak_fraction"] for row in rows],
+        width,
+        color="#3569a8",
+        label="Useful FLOPs / MXU0 peak",
+    )
+    axes[1].bar(
+        [i + width / 2 for i in x],
+        [100 * row["dram_resource_bound_fraction"] for row in rows],
+        width,
+        color="#c06c84",
+        label="DRAM lower bound / cycles",
+    )
+    axes[1].set_xticks(list(x), labels)
+    axes[1].set_ylabel("Percent")
+    axes[1].set_title("Model-derived resource ratios")
+    axes[1].legend(loc="center left", bbox_to_anchor=(0.05, 0.63))
+    axes[1].grid(axis="y", alpha=0.2)
+    fig.suptitle("π₀.₅ patch matrix body: measured one-axis shape factors")
+    fig.text(
+        0.5,
+        0.005,
+        "Pinned npu_model with RTL numerics and calibrated DMA; admitted synthetic E4M3 operands. "
+        "Includes all body launches, excludes patch extraction, quantization, bias, and full convolution.",
+        ha="center",
+        fontsize=8,
+    )
+    fig.tight_layout(rect=(0, 0.045, 1, 0.96))
+    save(fig, out / "17_measured_patch_matrix_shape_factors")
+
+
+def patch_real_panel_rows(data: dict) -> list[dict]:
+    return [
+        {
+            "m_panel": row["m_panel"],
+            "n_panel": row["n_panel"],
+            "model_cycles": row["device_cycles"],
+            "dma_load_bytes": row["dma_load_bytes"],
+            "dma_store_bytes": row["dma_store_bytes"],
+            "rms_vs_source_f32": row["error_vs_source_f32"]["rms"],
+            "max_abs_vs_source_f32": row["error_vs_source_f32"]["max_abs"],
+            "rms_vs_format_only_f32": row["error_vs_format_only_f32"]["rms"],
+            "scope": "one real camera; compiled flattened matrix panel, offline rescale+bias; no full convolution",
+        }
+        for row in data["patch_matrix_real_full_verification"]["panel_rows"]
+    ]
+
+
+def patch_real_panel_figure(rows: list[dict], out: Path) -> None:
+    fig, ax = plt.subplots(figsize=(11.5, 5.4))
+    x = range(len(rows))
+    width = 0.36
+    ax.bar(
+        [i - width / 2 for i in x],
+        [row["rms_vs_source_f32"] for row in rows],
+        width,
+        color="#3569a8",
+        label="Versus source FP32 convolution",
+    )
+    ax.bar(
+        [i + width / 2 for i in x],
+        [row["rms_vs_format_only_f32"] for row in rows],
+        width,
+        color="#e38c3b",
+        label="Versus ideal FP8 matrix dot",
+    )
+    ax.set_xticks(list(x), [f"{row['m_panel']},{row['n_panel']}" for row in rows])
+    ax.set_xlabel("(M panel, N panel)")
+    ax.set_ylabel("RMS output error after offline scale and bias")
+    ax.set_title("π₀.₅ real patch matrix: error across every compiled panel")
+    ax.grid(axis="y", alpha=0.2)
+    ax.legend(loc="upper right")
+    fig.text(
+        0.5,
+        0.005,
+        "One public camera and checkpoint patch weight; 12 panels cover (256,1152,588). "
+        "Device body only; excludes quantization, patch extraction, and bias timing.",
+        ha="center",
+        fontsize=8,
+    )
+    fig.tight_layout(rect=(0, 0.045, 1, 1))
+    save(fig, out / "18_real_patch_panel_error")
 
 
 def readiness_figure(data: dict, out: Path) -> None:
@@ -1291,6 +1604,21 @@ def write_csvs(
         writer = csv.DictWriter(f, fieldnames=list(data["patch_mac_prefix"]["rows"][0]))
         writer.writeheader()
         writer.writerows(data["patch_mac_prefix"]["rows"])
+    scale_rows = patch_scale_rows(data)
+    with (out / "patch_real_scale_sweep.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(scale_rows[0]))
+        writer.writeheader()
+        writer.writerows(scale_rows)
+    measured_patch = patch_measured_rows(data)
+    with (out / "measured_patch_matrix_shape_factors.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(measured_patch[0]))
+        writer.writeheader()
+        writer.writerows(measured_patch)
+    real_panels = patch_real_panel_rows(data)
+    with (out / "real_patch_matrix_panels.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(real_panels[0]))
+        writer.writeheader()
+        writer.writerows(real_panels)
 
 
 def write_index(out: Path) -> None:
@@ -1310,6 +1638,9 @@ def write_index(out: Path) -> None:
         ("13_measured_attention_score_shape_sweep", "Measured synthetic attention-score M/N/K sensitivity"),
         ("14_patch_conv_matrix_factor_ablation", "Compiled patch-convolution matrix-body factor sensitivity"),
         ("15_patch_mac_precision_vs_k", "Real π₀.₅ operand accumulation error versus reduction length"),
+        ("16_patch_real_scale_sensitivity", "Real π₀.₅ first-panel E8M0 scale sensitivity"),
+        ("17_measured_patch_matrix_shape_factors", "Measured π₀.₅ matrix-body shape sensitivity"),
+        ("18_real_patch_panel_error", "Real π₀.₅ matrix-body error across all panels"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -1337,6 +1668,9 @@ def write_index(out: Path) -> None:
             "- [Measured attention-score sweep](measured_attention_score_sweep.csv) — Q·Kᵀ body M/N/K variants.",
             "- [Patch matrix factors](patch_matrix_factor_sweep.csv) — compiled im2col matrix body only.",
             "- [Patch MAC K-prefix arithmetic](patch_mac_prefix.csv) — 65 real lanes; MXU1 is arithmetic only.",
+            "- [Real patch scale sweep](patch_real_scale_sweep.csv) — one camera, first panel, one-step E8M0 changes.",
+            "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
+            "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Profile verification](evidence/meeting-profile-verification-v1.json) — "
             "receipt, program, and fixture checks.",
             "- [Host ISA diagnostic](evidence/host-isa-diagnostic-v1.json) — QEMU host to npu_model, "
@@ -1348,8 +1682,16 @@ def write_index(out: Path) -> None:
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "
-            "[real first-panel verification](evidence/pi05-patch-matrix-real-first-panel-verification-v4.json), "
+            "[real first-panel verification](evidence/pi05-patch-matrix-real-first-panel-verification-v5.json), "
             "and [K-prefix arithmetic](evidence/pi05-patch-rtl-mac-prefix-v2.json).",
+            "- [Complete real patch matrix profile](evidence/pi05-patch-matrix-real-complete-v1.json) and "
+            "[independent output verification](evidence/pi05-patch-matrix-real-complete-verification-v1.json).",
+            "- [Real E8M0 scale preparation](evidence/pi05-patch-matrix-real-scale-prepare-v1.json) and "
+            "[M variant](evidence/pi05-patch-matrix-m289-complete-v1.json), "
+            "[N variant](evidence/pi05-patch-matrix-n1280-complete-v1.json), "
+            "[K variant](evidence/pi05-patch-matrix-k784-complete-v1.json) receipts.",
+            "- [Real patch RTL fixture audit](evidence/pi05-patch-real-rtl-fixture-audit-v1.json) — "
+            "same program and model output bytes prepared; no RTL run.",
             "",
             "## First composed-layer refusals",
             "",
@@ -1449,6 +1791,9 @@ def main() -> None:
     coverage_rows = coverage_matrix_rows(data)
     patch_matrix_figure(patch_matrix_rows(data), out)
     patch_mac_precision_figure(data, out)
+    patch_scale_figure(patch_scale_rows(data), out)
+    patch_measured_figure(patch_measured_rows(data), out)
+    patch_real_panel_figure(patch_real_panel_rows(data), out)
     readiness_figure(data, out)
     operand_edges = operand_figure(operand_csv, out)
     if operand_edges != expected_operand_edges:
@@ -1475,7 +1820,8 @@ def main() -> None:
         "scope": (
             "source-derived decomposition, diagnostic compiler shapes, format-only scale probes, "
             "nine synthetic complete-shape npu_model projections, including seven one-axis variants; "
-            "18 measured score-body shapes, one synthetic complete patch matrix body, one real first patch panel, "
+            "18 measured score-body shapes, four synthetic complete patch matrix shapes, "
+            "one real complete patch matrix body with four first-panel scale variants, "
             "and two first-panel QEMU-host/npu_model diagnostics"
         ),
         "observed_fx_calls": len(data["ledger"]["operations"]),
@@ -1492,6 +1838,11 @@ def main() -> None:
         "patch_matrix_synthetic_model_cycles": data["patch_matrix_synthetic"]["samples"][0]["device_cycles"],
         "patch_matrix_real_first_panel_model_cycles": data["patch_matrix_real_first"]["samples"][0]["device_cycles"],
         "patch_real_first_panel_error_rms": data["patch_matrix_real_first_verification"]["error_vs_source_f32"]["rms"],
+        "patch_real_scale_variants": len(PATCH_SCALE_VARIANTS),
+        "patch_matrix_shapes_measured": 1 + len(PATCH_MEASURED_VARIANTS),
+        "patch_matrix_real_full_model_cycles": data["patch_matrix_real_full"]["samples"][0]["device_cycles"],
+        "patch_real_full_matrix_error_rms": data["patch_matrix_real_full_verification"]["error_vs_source_f32"]["rms"],
+        "patch_real_rtl_fixture_status": data["patch_real_rtl_fixture_audit"]["rtl_status"],
         "gemm_ablation_cases": len(data["gemm_ablation"]["cases"]),
         "attention_ablation_cases": len(data["attention_ablation"]["cases"]),
         "projection_shapes_measured": 9,
