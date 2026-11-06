@@ -164,14 +164,17 @@ The published #61 head has three failing jobs: `ruff` reports unformatted files
 under `examples/atlas/model_bringup/`; `docs-freshness` finds retired
 `output/` write targets in `docs/host-iss.md`, `docs/model-handoff.md`, and
 `docs/traffic-reuse.md` there; and `fast` also fails the doc-path gate.
-Two **local commits on top of Nicolas's unchanged #61 commits** repair the
+Four **local commits on top of Nicolas's unchanged #61 commits** repair the
 retired doc paths and the format gate while preserving 178 of 179 moved Python
 files byte for byte. The one fixture path edit removes an author-specific
-checkout path. Both local gates now pass, but those commits have not been
-pushed; published CI remains failing. The `fast` job can still expose an
-inherited wiring-ratchet failure: 18 identical findings also occur on #61's
-base commit. The ratchet explicitly forbids adding debt entries, so this
-requires separate production wiring or base maintenance. The local #26 head
+checkout path. A target-owned frozen relocation manifest keeps the shared
+format gate free of an Atlas-specific path. Local format, docs, structure,
+target-name, and semantic-coverage gates now pass; the last reports its
+expected four unresolved generated targets. These commits have not been
+pushed, so published CI remains failing. The subsequent wiring gate fails on
+18 inherited findings that also occur on #61's base commit. Its ratchet
+forbids adding debt entries, so this requires separate production wiring or
+base maintenance. The local #26 head
 builds and passes all **152 CTest registrations**. No GitHub check runs were
 reported for #26; its conflict-free `blocked` merge state still needs required
 review or repository-policy resolution. We have not pushed or commented on
