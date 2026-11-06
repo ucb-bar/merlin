@@ -85,7 +85,7 @@ tables, and a manifest of input and output hashes.
   format-only convolution to `2.4e-7`; sampled model output lanes match the
   pinned RTL fused MAC bit for bit. On 65 selected lanes, MXU0's scaled RMS
   error rises sharply with K, while simulated MXU1 anchor accumulation at
-  K=588 gives **0.00821 RMS**. The latter has no compiled program or timing
+  K=588 gives **0.00821 RMS**. That selected-lane calculation has no timing
   receipt; no scale or unit selection is yet qualified for the full layer.
 - The **complete real** flattened patch matrix body now covers all 12 panels
   for that one camera and checkpoint weight. Two runs each take
@@ -99,6 +99,17 @@ tables, and a manifest of input and output hashes.
   encoder are not in its device timing. The one-camera E8M0 one-step sweep
   raises first-panel RMS to **0.13247** when the activation scale code drops
   from 119 to 118; the other tested one-step changes remain near 0.08732.
+- On the first **real 32×32 patch output tile**, a hand-scheduled MXU1
+  continuation and a native MXU0 diagnostic consume identical physical E4M3
+  bytes and each transfer 19,456 activation, 19,456 weight, and 2,048 output
+  bytes. Repeated pinned-model runs take **35,018** and **35,063** cycles,
+  respectively. RMS error versus source FP32 after offline scale and bias is
+  **0.02098** on MXU1 versus **0.03726** on MXU0, a **43.69% reduction on this
+  tile**. An independent verifier checks all 1,024 MXU1 BF16 output cells
+  against the pinned RTL arithmetic mirror with zero mismatches. This is a
+  one-tile diagnostic; the semantic compiler does not select MXU1 for the
+  full patch body, and no RTL comparison was run. See the
+  [paired analysis](PATCH_CONV_MATRIX_DIAGNOSTIC.md).
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently
@@ -191,6 +202,7 @@ not a calibration set or model accuracy measurement.
 | `16_patch_real_scale_sensitivity` | One-step E8M0 scale changes with real first-panel bytes | Pinned `npu_model`; one camera, one matrix panel |
 | `17_measured_patch_matrix_shape_factors` | M/N/K sensitivity for complete flattened matrix bodies | Pinned `npu_model`; synthetic operands, no full convolution |
 | `18_real_patch_panel_error` | Source and ideal-FP8 error across all 12 real patch matrix panels | Pinned `npu_model`; one camera and checkpoint weight |
+| `19_real_patch_mxu_accumulation_comparison` | MXU0/MXU1 numerical error and model cycles on identical real input bytes | Pinned `npu_model`; one 32×32 output tile, no RTL run |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains

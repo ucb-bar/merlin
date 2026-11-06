@@ -72,6 +72,8 @@ INPUTS = {
     "patch_real_rtl_fixture_profile": "pi05-patch-real-rtl-fixture-first-panel-v1.json",
     "patch_real_rtl_fixture_verification": "pi05-patch-real-rtl-fixture-first-panel-verification-v1.json",
     "patch_real_rtl_fixture_audit": "pi05-patch-real-rtl-fixture-audit-v1.json",
+    "patch_mxu_comparison": "pi05-patch-mxu-comparison-v3/probe.json",
+    "patch_mxu_comparison_verification": "pi05-patch-mxu-comparison-verification-v3.json",
     "patch_mac_prefix": "pi05-patch-rtl-mac-prefix-v2.json",
 }
 
@@ -446,6 +448,39 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or rtl_audit["expected_bf16_cells"] != 24576
     ):
         raise ValueError("real patch RTL fixture audit changed or implies an unrun comparison")
+    mxu = data["patch_mxu_comparison"]
+    mxu_verify = data["patch_mxu_comparison_verification"]
+    mxu0 = mxu["mxu0_same_tile_model"]
+    if (
+        mxu["scope"] != "one real 32x32 patch matrix output tile; hand-scheduled diagnostic, not semantic selection"
+        or mxu["operand_manifest_sha256"] != patch_real["real_operand_manifest_sha256"]
+        or mxu["model_revision"] != patch_real["model_revision"]
+        or mxu["memory_contract"]["curve_sha256"] != patch_real["memory_contract"]["curve_sha256"]
+        or mxu["memory_contract"]["numerics"] != "rtl"
+        or mxu["compiled_timing_checked"] is not True
+        or mxu["npu_model_words_equal"] is not True
+        or mxu["model_measured"] is not True
+        or mxu["rtl_measured"] is not False
+        or mxu["same_physical_e4m3_input_bytes"] is not True
+        or mxu0["memory_contract"] != mxu["memory_contract"]
+        or len(mxu["samples"]) != 2
+        or len(mxu0["samples"]) != 2
+        or mxu0["samples"][0]["output_sha256"] != mxu["mxu0_first_output_tile_sha256"]
+        or mxu["samples"][0]["dma_bytes_by_operand"] != mxu0["samples"][0]["dma_bytes_by_operand"]
+        or mxu_verify["receipt_sha256"] != checksums["patch_mxu_comparison"]["sha256"]
+        or mxu_verify["program_sha256"] != mxu["program_sha256"]
+        or mxu_verify["mxu0_program_sha256"] != mxu["mxu0_same_tile_program_sha256"]
+        or mxu_verify["operand_manifest_sha256"] != mxu["operand_manifest_sha256"]
+        or mxu_verify["same_physical_e4m3_input_bytes"] is not True
+        or mxu_verify["same_dma_bytes_by_operand"] is not True
+        or mxu_verify["exact_bf16_cells_checked"] != 1024
+        or mxu_verify["bf16_mismatches"] != 0
+        or mxu_verify["model_cycles"] != [sample["device_cycles"] for sample in mxu["samples"]]
+        or mxu_verify["mxu0_model_cycles"] != [sample["device_cycles"] for sample in mxu0["samples"]]
+        or mxu_verify["status"] != "verified_model_against_rtl_arithmetic_mirror"
+        or mxu_verify["mxu1_source_rms_reduction_fraction"] <= 0
+    ):
+        raise ValueError("real same-tile MXU0/MXU1 comparison is incomplete or inconsistent")
     scale_prepare = data["patch_matrix_scale_prepare"]
     scale_rows = {row["name"]: row for row in scale_prepare["matrix_scale_variants"]}
     if (
@@ -1099,6 +1134,9 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
                     "npu_model_measured_real_operand_first_panel_scale_variants": (
                         len(PATCH_SCALE_VARIANTS) if (phase, name) == ("pi05/prefix", "conv_patch") else 0
                     ),
+                    "npu_model_measured_mxu1_real_output_tiles": (
+                        1 if (phase, name) == ("pi05/prefix", "conv_patch") else 0
+                    ),
                     "full_operator_source_equivalent_npu_model_measured": False,
                     "full_layer_source_equivalent_npu_model_measured": False,
                     "rtl_same_program_measured": False,
@@ -1383,6 +1421,80 @@ def patch_real_panel_figure(rows: list[dict], out: Path) -> None:
     save(fig, out / "18_real_patch_panel_error")
 
 
+def patch_mxu_rows(data: dict) -> list[dict]:
+    probe = data["patch_mxu_comparison"]
+    check = data["patch_mxu_comparison_verification"]
+    rows = []
+    for unit, profile in (("MXU0", probe["mxu0_same_tile_model"]), ("MXU1", probe)):
+        sample = profile["samples"][0]
+        key = unit.lower()
+        rows.append(
+            {
+                "unit": unit,
+                "program_route": "native semantic diagnostic" if unit == "MXU0" else "hand-scheduled diagnostic",
+                "model_cycles": sample["device_cycles"],
+                "activation_load_bytes": sample["dma_bytes_by_operand"]["activation_load"],
+                "weight_load_bytes": sample["dma_bytes_by_operand"]["weight_load"],
+                "output_store_bytes": sample["dma_bytes_by_operand"]["store"],
+                "dram_resource_bound_fraction": sample["resource_charges"]["DRAM"] / sample["device_cycles"],
+                "useful_peak_fraction": sample[f"useful_{key}_peak_fraction"],
+                "rms_vs_source_f32": check[f"{key}_error_vs_source_f32"]["rms"],
+                "rms_vs_ideal_fp8": check[f"{key}_error_vs_format_only_f32"]["rms"],
+                "max_abs_vs_source_f32": check[f"{key}_error_vs_source_f32"]["max_abs"],
+                "program_sha256": probe["mxu0_same_tile_program_sha256"] if unit == "MXU0" else probe["program_sha256"],
+                "operand_manifest_sha256": probe["operand_manifest_sha256"],
+                "scope": (
+                    "same 32x32 real output tile, identical physical E4M3 bytes and DMA; "
+                    "no RTL run or full convolution"
+                ),
+            }
+        )
+    return rows
+
+
+def patch_mxu_figure(rows: list[dict], out: Path) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 5.4))
+    x = range(2)
+    width = 0.35
+    axes[0].bar(
+        [i - width / 2 for i in x],
+        [row["rms_vs_source_f32"] for row in rows],
+        width,
+        color="#3569a8",
+        label="Versus source FP32",
+    )
+    axes[0].bar(
+        [i + width / 2 for i in x],
+        [row["rms_vs_ideal_fp8"] for row in rows],
+        width,
+        color="#e38c3b",
+        label="Versus ideal FP8 dot",
+    )
+    axes[0].set_xticks(list(x), [row["unit"] for row in rows])
+    axes[0].set_ylabel("RMS output error after offline scale and bias")
+    axes[0].set_title("Numeric error · same real bytes")
+    axes[0].legend(loc="upper right")
+    axes[1].bar([row["unit"] for row in rows], [row["model_cycles"] for row in rows], color=["#3569a8", "#698f62"])
+    axes[1].set_ylabel("npu_model device cycles")
+    axes[1].set_title("One complete 32×32 output tile")
+    for position, row in enumerate(rows):
+        axes[1].text(position, row["model_cycles"] + 250, f"{row['model_cycles']:,}", ha="center", fontsize=9)
+    axes[1].set_ylim(0, max(row["model_cycles"] for row in rows) * 1.12)
+    for ax in axes:
+        ax.grid(axis="y", alpha=0.2)
+    fig.suptitle("π₀.₅ patch K=588: MXU0 vs MXU1 on one output tile")
+    fig.text(
+        0.5,
+        0.005,
+        "Identical head-padded E4M3 bytes and DMA. MXU0: native diagnostic; MXU1: hand-scheduled 19-step K chain. "
+        "Pinned model with RTL numerics and calibrated DMA; no RTL or full convolution.",
+        ha="center",
+        fontsize=8,
+    )
+    fig.tight_layout(rect=(0, 0.045, 1, 0.96))
+    save(fig, out / "19_real_patch_mxu_accumulation_comparison")
+
+
 def readiness_figure(data: dict, out: Path) -> None:
     cases = data["matrix"]["compiler_cases"]
     rows = [
@@ -1619,6 +1731,11 @@ def write_csvs(
         writer = csv.DictWriter(f, fieldnames=list(real_panels[0]))
         writer.writeheader()
         writer.writerows(real_panels)
+    mxu_rows = patch_mxu_rows(data)
+    with (out / "patch_mxu_same_tile.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(mxu_rows[0]))
+        writer.writeheader()
+        writer.writerows(mxu_rows)
 
 
 def write_index(out: Path) -> None:
@@ -1641,6 +1758,7 @@ def write_index(out: Path) -> None:
         ("16_patch_real_scale_sensitivity", "Real π₀.₅ first-panel E8M0 scale sensitivity"),
         ("17_measured_patch_matrix_shape_factors", "Measured π₀.₅ matrix-body shape sensitivity"),
         ("18_real_patch_panel_error", "Real π₀.₅ matrix-body error across all panels"),
+        ("19_real_patch_mxu_accumulation_comparison", "Real π₀.₅ one-tile MXU0/MXU1 comparison"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -1671,6 +1789,8 @@ def write_index(out: Path) -> None:
             "- [Real patch scale sweep](patch_real_scale_sweep.csv) — one camera, first panel, one-step E8M0 changes.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
+            "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
+            "one real 32×32 output tile, identical E4M3 input bytes and DMA.",
             "- [Profile verification](evidence/meeting-profile-verification-v1.json) — "
             "receipt, program, and fixture checks.",
             "- [Host ISA diagnostic](evidence/host-isa-diagnostic-v1.json) — QEMU host to npu_model, "
@@ -1692,6 +1812,9 @@ def write_index(out: Path) -> None:
             "[K variant](evidence/pi05-patch-matrix-k784-complete-v1.json) receipts.",
             "- [Real patch RTL fixture audit](evidence/pi05-patch-real-rtl-fixture-audit-v1.json) — "
             "same program and model output bytes prepared; no RTL run.",
+            "- [Same-tile MXU0/MXU1 probe](evidence/pi05-patch-mxu-comparison-v3/probe.json) and "
+            "[independent output verification](evidence/pi05-patch-mxu-comparison-verification-v3.json). "
+            "Exact replay programs and operands are in the probe directory; no RTL run.",
             "",
             "## First composed-layer refusals",
             "",
@@ -1794,6 +1917,7 @@ def main() -> None:
     patch_scale_figure(patch_scale_rows(data), out)
     patch_measured_figure(patch_measured_rows(data), out)
     patch_real_panel_figure(patch_real_panel_rows(data), out)
+    patch_mxu_figure(patch_mxu_rows(data), out)
     readiness_figure(data, out)
     operand_edges = operand_figure(operand_csv, out)
     if operand_edges != expected_operand_edges:
@@ -1804,6 +1928,13 @@ def main() -> None:
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
     }
     copy_blocker_evidence(args.evidence_root, out, checksums)
+    for name, expected in data["patch_mxu_comparison"]["replay_files_sha256"].items():
+        relative = f"pi05-patch-mxu-comparison-v3/{name}"
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != expected:
+            raise ValueError(f"MXU replay file changed: {relative}")
+        checksums[f"patch_mxu_replay:{name}"] = {"path": relative, "sha256": actual}
     embed_evidence(args.evidence_root, out, checksums)
     write_index(out)
     manifest = {
@@ -1822,6 +1953,7 @@ def main() -> None:
             "nine synthetic complete-shape npu_model projections, including seven one-axis variants; "
             "18 measured score-body shapes, four synthetic complete patch matrix shapes, "
             "one real complete patch matrix body with four first-panel scale variants, "
+            "one same-tile real MXU0/MXU1 model comparison, "
             "and two first-panel QEMU-host/npu_model diagnostics"
         ),
         "observed_fx_calls": len(data["ledger"]["operations"]),
@@ -1842,6 +1974,14 @@ def main() -> None:
         "patch_matrix_shapes_measured": 1 + len(PATCH_MEASURED_VARIANTS),
         "patch_matrix_real_full_model_cycles": data["patch_matrix_real_full"]["samples"][0]["device_cycles"],
         "patch_real_full_matrix_error_rms": data["patch_matrix_real_full_verification"]["error_vs_source_f32"]["rms"],
+        "patch_mxu1_real_output_tiles_measured": 1,
+        "patch_mxu1_same_tile_model_cycles": data["patch_mxu_comparison"]["samples"][0]["device_cycles"],
+        "patch_mxu0_same_tile_model_cycles": data["patch_mxu_comparison"]["mxu0_same_tile_model"]["samples"][0][
+            "device_cycles"
+        ],
+        "patch_mxu1_source_rms_reduction_fraction": data["patch_mxu_comparison_verification"][
+            "mxu1_source_rms_reduction_fraction"
+        ],
         "patch_real_rtl_fixture_status": data["patch_real_rtl_fixture_audit"]["rtl_status"],
         "gemm_ablation_cases": len(data["gemm_ablation"]["cases"]),
         "attention_ablation_cases": len(data["attention_ablation"]["cases"]),

@@ -110,9 +110,40 @@ traces 65 selected lanes from the first panel. Their scaled RMS error against
 ideal FP8 dot products rises from **0.00123** at K=32 to **0.39947** at K=588
 under MXU0's per-MAC BF16 rounding. A hypothetical MXU1 anchor accumulation
 over 19 ordered tiles gives **0.00821 RMS** on those same 65 lanes in pinned
-`npu_model` arithmetic. MXU1 continuation has no compiled, qualified program
-or timing receipt here. The selected lanes include a worst-error coordinate;
+`npu_model` arithmetic. That selected-lane probe is an arithmetic calculation,
+not a timed program. The selected lanes include a worst-error coordinate;
 their RMS is not an estimate of the full panel's RMS.
+
+## One real output tile: MXU0 and MXU1
+
+The [MXU1 continuation probe](probe_patch_mxu1_continuation.py) emits a
+hand-scheduled 19-step reduction for the first real `32×32` output tile. Its
+355-word program passes `atlas-opt --verify-atlas-timing`; `atlas-emit` words
+round-trip through the pinned `npu_model` ISA. The paired MXU0 program is the
+native semantic compiler's 111-word diagnostic for the same `(32,32,588)`
+tile. Both see **identical physical, head-padded E4M3 input bytes**, load
+19,456 activation bytes and 19,456 weight bytes, and store 2,048 output
+bytes. The native MXU0 output matches the first tile of the previously
+measured full real panel. Each unit has its own instruction schedule.
+
+Two exact repeated pinned-model runs take **35,063 cycles on MXU0** and
+**35,018 cycles on MXU1**. After the same offline E8M0 rescale and bias,
+source-FP32 RMS error is **0.03726** for MXU0 and **0.02098** for MXU1, a
+**43.69% reduction on this tile**. RMS error versus the ideal FP8 matrix dot
+is **0.03281** and **0.00617**, respectively. The
+[independent verifier](verify_patch_mxu1_continuation.py) checks all 1,024
+BF16 output cells against the pinned RTL arithmetic mirror with zero
+mismatches, both repeated outputs, input hashes, DRAM traffic,
+source/format references, and compiler-manifest identity. The
+[receipt and replay files](evidence/pi05-patch-mxu-comparison-v3/probe.json)
+and [verification report](evidence/pi05-patch-mxu-comparison-verification-v3.json)
+are embedded in the meeting package. The modeled DRAM resource charge is
+27,711 cycles for each, about 79% of their total modeled cycles.
+
+This is **one tile**, not a selected MXU1 lowering of the full convolution.
+The semantic compiler still selects MXU0 for the patch matrix body. The
+comparison does not include patch extraction, quantization, bias execution,
+host time, or the remaining vision encoder, and it was not run on RTL.
 
 A first-panel [RTL fixture audit](evidence/pi05-patch-real-rtl-fixture-audit-v1.json)
 seals the exact compiled program, 95 staged 2,048-byte input chunks, and
