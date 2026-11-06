@@ -30,6 +30,19 @@ tables, and a manifest of input and output hashes.
   geometries** compile as diagnostic matrix bodies. The 33 GEMM and 28
   attention-score one-axis ablation cases also compile. A score body omits
   softmax, masks, softcap, value product, quantization, and host dispatch.
+- The staged π₀.₅ expert attention probe now passes measured Q·Kᵀ outputs
+  through separately measured score scaling and balanced softmax, then into
+  **eight measured P·V GEMMs**. Each P·V head takes 927,785 first-sample
+  model cycles, loads 1,048,576 bytes, and stores 32,768 bytes. The mean
+  per-head RMS error against source P·V is 0.06172. Source P·V reconstructs
+  the captured output-projection input byte for byte. The path still uses
+  source Q/K/V projections and Python staging between device runs, so it
+  adds **zero complete attention or layer timings**.
+- The selected scale-one E4M3 probability conversion leaves only **1.05%**
+  of P codes nonzero on average. A hypothetical +8 probability shift reduces
+  format-only P·V mean RMS error from **0.06171 to 0.04027**, while measured
+  upstream probability error with F32 V is **0.03863**. The shifted contract
+  has not been compiled or run on the device.
 - Two full-shape **diagnostic projections** ran on pinned `npu_model` with
   synthetic admitted E4M3 inputs: Gemma decode gate `(1,9216,2304)` takes
   **37,046,592 warm model cycles** across 144 launches; π₀.₅ expert gate
@@ -293,6 +306,11 @@ not a calibration set or model accuracy measurement.
 | `24_pi05_expert_q_mxu1_tile_error` | Full Q source-error comparison across all 128 output tiles on equal packed inputs | Pinned `npu_model`; hand-scheduled MXU1 diagnostic |
 | `25_pi05_expert_real_projections` | All seven real-weight projection model cycles, MXU0 useful fraction, and source error | Pinned `npu_model`; independent source activations, no layer run |
 | `26_pi05_expert_real_softmax` | Source-derived expert softmax row sums and per-row source error | Pinned `npu_model`; generated host packing and device region, no layer run |
+| `27_pi05_expert_softmax_denominator` | Exact denominator replay and reduction candidates | Model arithmetic replay; alternative reductions uncompiled |
+| `28_pi05_balanced_softmax_device` | Two softmax policies on captured scores | Pinned `npu_model`; separate programs |
+| `29_pi05_real_attention_score_heads` | Eight source-derived Q·Kᵀ head cycles and error | Pinned `npu_model`; separate heads |
+| `30_pi05_staged_attention_score_softmax` | Error propagation through measured score, scale, and softmax | Pinned `npu_model`; Python staging, no composed attention |
+| `31_pi05_staged_attention_value_product` | Measured P·V head timing, source error, and hypothetical probability-scale factor | Pinned `npu_model` selected scale; shifted scale format only |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains

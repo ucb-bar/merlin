@@ -32,7 +32,7 @@ def sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def generated_host_encoder(c_source: Path, temporary_parent: Path):
+def generated_host_encoder(c_source: Path, temporary_parent: Path, *, region_name="region_113"):
     """Compile the selected application's source boundary as a small host oracle."""
     temporary = tempfile.TemporaryDirectory(prefix="pi05-score-host-", dir=temporary_parent)
     root = Path(temporary.name)
@@ -41,9 +41,9 @@ def generated_host_encoder(c_source: Path, temporary_parent: Path):
     harness.write_text(
         f'#include "{c_source.resolve()}"\n'
         '__attribute__((visibility("default"))) int encode_q(const float *source, uint8_t *output) '
-        "{ return region_113_encode_source_0(source, output); }\n"
+        f"{{ return {region_name}_encode_source_0(source, output); }}\n"
         '__attribute__((visibility("default"))) int encode_k(const float *source, uint8_t *output) '
-        "{ return region_113_encode_source_1(source, output); }\n"
+        f"{{ return {region_name}_encode_source_1(source, output); }}\n"
     )
     subprocess.run(
         [

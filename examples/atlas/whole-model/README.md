@@ -12,6 +12,11 @@ The [attention-score probes](ATTENTION_SCORE_PROBES.md) record Q·Kᵀ bodies fo
 both models, with full attention still unmeasured.
 The [measured attention-score sweep](MEASURED_ATTENTION_SCORE_SWEEP.md) records
 18 selected M/N/K body measurements and their verification tiers.
+The [staged attention score and softmax probe](STAGEWISE_ATTENTION_SCORE_SOFTMAX.md)
+passes measured Q·Kᵀ values through separately measured score scaling and
+softmax programs. The [staged value-product probe](STAGEWISE_ATTENTION_VALUE_PRODUCT.md)
+continues with eight measured P·V heads and an uncompiled probability-scale
+ablation. Neither path measures a complete attention or layer execution.
 The [π₀.₅ patch-convolution matrix diagnostic](PATCH_CONV_MATRIX_DIAGNOSTIC.md)
 records source flattening, compiler factors, and the missing full-convolution
 steps.

@@ -134,6 +134,8 @@ INPUTS.update(
     }
 )
 INPUTS["pi_attention_score_operands"] = "pi05-attention-score-operands-v4.json"
+INPUTS["pi_value_product_operands"] = "pi05-value-product-operands-v1.json"
+INPUTS["pi_value_product_factors"] = "pi05-value-product-factor-analysis-v2.json"
 INPUTS.update(
     {
         "pi_measured_score_assembly": "pi05-measured-attention-scores-v2.json",
@@ -150,6 +152,8 @@ for _head in range(8):
     INPUTS[f"pi_attention_score_head_{_head}_verification"] = (
         f"pi05-attention-score-head{_head:02d}-verification-v1.json"
     )
+    INPUTS[f"pi_value_product_head_{_head}_profile"] = f"pi05-value-product-head{_head:02d}-profile-v1.json"
+    INPUTS[f"pi_value_product_head_{_head}_verification"] = f"pi05-value-product-head{_head:02d}-verification-v1.json"
 INPUTS.update(
     {f"pi_expert_{name}_raw_profile": f"pi05-expert-{name}-real-profile-raw-v1.json" for name in EXPERT_ADDITIONAL}
 )
@@ -1824,6 +1828,204 @@ def real_attention_score_figure(rows: list[dict], out: Path) -> None:
     save(fig, out / "29_pi05_real_attention_score_heads")
 
 
+def real_value_product_rows(data: dict, evidence_root: Path, checksums: dict) -> list[dict]:
+    """Bind measured softmax output to eight source-backed P·V model runs."""
+    top = data["pi_value_product_operands"]
+    factors = data["pi_value_product_factors"]
+    if (
+        top["schema"] != "merlin.atlas_pi05_value_product_operands.v1"
+        or top["matrix_shape_each_head"] != [50, 256, 1018]
+        or len(top["heads"]) != 8
+        or top["generated_host_c_input_conversion_checked_heads"] != 8
+        or top["device_execution"]
+        or top["composed_attention_executed"]
+        or top["source_prepare_sha256"] != checksums["pi_expert_softmax_prepare"]["sha256"]
+        or top["measured_softmax_profile_sha256"] != checksums["pi_measured_score_softmax_profile"]["sha256"]
+        or top["measured_softmax_verification_sha256"] != checksums["pi_measured_score_softmax_verification"]["sha256"]
+        or factors["schema"] != "merlin.pi05_value_product_factor_analysis.v1"
+        or factors["value_product_operand_receipt_sha256"] != checksums["pi_value_product_operands"]["sha256"]
+        or factors["hypothetical_shifts_compiled_or_measured"]
+        or len(factors["rows"]) != 8
+    ):
+        raise ValueError("real value-product provenance differs")
+
+    def checked(relative: str, expected: str, *, size: int | None = None) -> bytes:
+        raw = (evidence_root / relative).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected or (size is not None and len(raw) != size):
+            raise ValueError(f"real value-product evidence differs: {relative}")
+        checksums[f"pi_value_product:{relative}"] = {"path": relative, "sha256": expected}
+        return raw
+
+    checked("pi05-value-product-region124-program-v1.bin", top["program_sha256"])
+    checked("pi05-value-product-region124-host-v1.c", top["generated_host_c_sha256"])
+    application = json.loads(
+        checked("pi05-value-product-compiled-application-manifest-v1.json", top["application_manifest_sha256"])
+    )
+    segment = next(item for item in application["segments"] if item["path"] == "segments/region_124")
+    compiled = json.loads(checked("pi05-value-product-region124-manifest-v1.json", segment["manifest_sha256"]))
+    if compiled["binary_sha256"] != top["program_sha256"]:
+        raise ValueError("value-product program differs")
+    checked("pi05-value-product-region124-execution-plan-v1.json", compiled["execution_plan_sha256"])
+    source_projection = json.loads(
+        checked("pi05-value-product-source-projection-manifest-v1.json", top["projection_fixture_sha256"])
+    )
+    source_application = json.loads(
+        checked("pi05-value-product-source-application-manifest-v1.json", factors["application_fixture_sha256"])
+    )
+    if source_projection["application_input_fixture_sha256"] != factors["application_fixture_sha256"]:
+        raise ValueError("source application fixture differs")
+    checked("pi05-value-product-source-v-f32-v1.bin", factors["source_value_sha256"], size=50 * 256 * 4)
+    checked("pi05-value-product-source-prefix-v-f32-v1.bin", factors["source_prefix_value_sha256"], size=968 * 256 * 4)
+    checked(
+        "pi05-value-product-source-o-input-f32-v1.bin",
+        top["source_output_projection_activation_sha256"],
+        size=50 * 2048 * 4,
+    )
+    if (
+        source_projection["rows"]["self_attn.v_proj"]["source-output"]["sha256"] != factors["source_value_sha256"]
+        or source_projection["rows"]["self_attn.o_proj"]["activation"]["sha256"]
+        != top["source_output_projection_activation_sha256"]
+        or source_application["inputs"][16]["sha256"] != factors["source_prefix_value_sha256"]
+    ):
+        raise ValueError("source value or output projection input differs")
+    if (
+        factors["measured_softmax_output_sha256"] != top["measured_softmax_output_sha256"]
+        or factors["original_source_scores_sha256"]
+        != data["pi_expert_softmax_prepare"]["files"]["source-scores-f32.bin"]["sha256"]
+        or factors["original_source_mask_sha256"]
+        != data["pi_expert_softmax_prepare"]["files"]["source-mask-f32.bin"]["sha256"]
+        or top["measured_softmax_output_sha256"] != data["pi_measured_score_softmax_profile"]["output_sha256"]
+    ):
+        raise ValueError("value-product measured probability provenance differs")
+    rows = []
+    for head in range(8):
+        item = top["heads"][head]
+        root = f"pi05-value-product-operands-v1/head-{head:02d}"
+        manifest = json.loads(checked(f"{root}/manifest.json", item["manifest_sha256"]))
+        if (
+            item["head"] != head
+            or manifest["matrix_shape"] != [50, 256, 1018]
+            or manifest["head_index"] != head
+            or manifest["files"] != item["files"]
+            or manifest["program_sha256"] != top["program_sha256"]
+            or manifest["measured_softmax_output_sha256"] != top["measured_softmax_output_sha256"]
+            or manifest["activation_e8m0_code"] != 127
+            or manifest["weight_e8m0_code"] != 127
+        ):
+            raise ValueError("value-product operand contract differs")
+        for name, record in item["files"].items():
+            checked(f"{root}/{name}", record["sha256"], size=record["bytes"])
+        profile = data[f"pi_value_product_head_{head}_profile"]
+        verified = data[f"pi_value_product_head_{head}_verification"]
+        factor = factors["rows"][head]
+        if (
+            profile["schema"] != "atlas.real_source_matrix_profile.v1"
+            or profile["source_shape"] != [50, 256, 1018]
+            or profile["real_operand_manifest_sha256"] != item["manifest_sha256"]
+            or profile["program_sha256"] != top["program_sha256"]
+            or profile["model_revision"] != "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"
+            or profile["memory_contract"]["backend"] != "CurveMemoryBackend"
+            or profile["memory_contract"]["numerics"] != "rtl"
+            or profile["memory_contract"]["curve_sha256"]
+            != "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469"
+            or len(profile["samples"]) != 2
+            or verified["schema"] != "atlas.real_source_matrix_verification.v1"
+            or verified["receipt_sha256"] != checksums[f"pi_value_product_head_{head}_profile"]["sha256"]
+            or verified["operand_manifest_sha256"] != item["manifest_sha256"]
+            or verified["program_sha256"] != top["program_sha256"]
+            or verified["rtl_fma_sampled_mac_checks"] < 4
+            or factor["head"] != head
+            or abs(factor["selected_scale0_error"]["rms"] - verified["format_only_vs_source_f32"]["rms"]) > 1e-5
+        ):
+            raise ValueError("value-product model receipt or factor analysis differs")
+        for index, sample in enumerate(profile["samples"]):
+            checked(
+                f"pi05-value-product-head{head:02d}-output-v1/sample-{index:02d}.bin",
+                sample["output_sha256"],
+                size=32768,
+            )
+        cycles = [sample["device_cycles"] for sample in profile["samples"]]
+        if (
+            verified["model_cycles"] != cycles
+            or verified["output_sha256"] != profile["samples"][0]["output_sha256"]
+            or verified["cycle_repeatability_criterion_passed"] != profile["repeatability"]["passed"]
+        ):
+            raise ValueError("value-product verified output differs")
+        sample = profile["samples"][0]
+        rows.append(
+            {
+                "head": head,
+                "M": 50,
+                "N": 256,
+                "K": 1018,
+                "model_cycles_first": cycles[0],
+                "model_cycles_second": cycles[1],
+                "strict_repeatability_passed": verified["cycle_repeatability_criterion_passed"],
+                "dma_load_bytes": sample["dma_load_bytes"],
+                "dma_store_bytes": sample["dma_store_bytes"],
+                "mxu0_peak_fraction": sample["mxu0_peak_fraction"],
+                "resource_bound_utilization": sample["resource_bound_utilization"],
+                "source_rms": verified["source_rms_f32"],
+                "device_source_error_rms": verified["error_vs_source_f32"]["rms"],
+                "device_format_error_rms": verified["error_vs_format_only_f32"]["rms"],
+                "upstream_probability_error_rms": factor["upstream_measured_probability_error"]["rms"],
+                "value_only_format_error_rms": factor["value_only_e4m3_error"]["rms"],
+                "selected_format_error_rms": factor["selected_scale0_error"]["rms"],
+                "hypothetical_shift8_format_error_rms": factor["shifts"][8]["format_only_error_vs_source"]["rms"],
+                "selected_nonzero_probability_fraction": factor["shifts"][0]["nonzero_probability_fraction"],
+                "hypothetical_shift8_nonzero_probability_fraction": factor["shifts"][8]["nonzero_probability_fraction"],
+                "output_sha256": verified["output_sha256"],
+            }
+        )
+    if len({item["files"]["weight-e4m3.bin"]["sha256"] for item in top["heads"]}) != 1:
+        raise ValueError("GQA shared V operand differs across heads")
+    return rows
+
+
+def real_value_product_figure(rows: list[dict], out: Path) -> None:
+    heads = [row["head"] for row in rows]
+    fig, axes = plt.subplots(1, 3, figsize=(17, 4.8))
+    baseline = min(row["model_cycles_second"] for row in rows) // 1000 * 1000
+    axes[0].plot(heads, [row["model_cycles_first"] - baseline for row in rows], "o", label="first", color="#3569a8")
+    axes[0].plot(heads, [row["model_cycles_second"] - baseline for row in rows], "x", label="second", color="#e38c3b")
+    axes[0].set(xlabel="GQA query head", ylabel=f"Model cycles above {baseline:,}")
+    axes[0].legend(frameon=False, fontsize=8)
+    for field, label, color in (
+        ("upstream_probability_error_rms", "Measured P, F32 V", "#698f62"),
+        ("value_only_format_error_rms", "Source P, E4M3 V", "#6c5b7b"),
+        ("selected_format_error_rms", "Selected scale 0, format only", "#e38c3b"),
+        ("device_source_error_rms", "Selected scale 0, model", "#3569a8"),
+        ("hypothetical_shift8_format_error_rms", "Shift +8, format only", "#b65f73"),
+    ):
+        axes[1].plot(heads, [row[field] for row in rows], marker="o", label=label, color=color)
+    axes[1].set(xlabel="GQA query head", ylabel="RMS error versus source P·V")
+    axes[1].legend(frameon=False, fontsize=7)
+    axes[2].plot(
+        heads,
+        [100 * row["selected_nonzero_probability_fraction"] for row in rows],
+        "o",
+        color="#e38c3b",
+        label="Selected scale 0",
+    )
+    axes[2].plot(
+        heads,
+        [100 * row["hypothetical_shift8_nonzero_probability_fraction"] for row in rows],
+        "x",
+        color="#b65f73",
+        label="Shift +8, format only",
+    )
+    axes[2].set(xlabel="GQA query head", ylabel="Nonzero E4M3 probability codes (%)")
+    axes[2].legend(frameon=False, fontsize=8)
+    for ax in axes:
+        ax.set_xticks(heads)
+    fig.suptitle(
+        "π₀.₅ expert P·V: eight measured value GEMMs from staged softmax probabilities\n"
+        "Selected E8M0=127 measured on calibrated npu_model; shift +8 is an uncompiled format-only proposal"
+    )
+    fig.tight_layout()
+    save(fig, out / "31_pi05_staged_attention_value_product")
+
+
 def staged_attention_rows(data: dict, evidence_root: Path, checksums: dict) -> list[dict]:
     """Check the measured score → scale → softmax byte chain and return per-head error."""
     assembly = data["pi_measured_score_assembly"]
@@ -3216,6 +3418,7 @@ def write_index(out: Path) -> None:
         ("28_pi05_balanced_softmax_device", "π₀.₅ softmax: measured left-to-right and balanced Atlas programs"),
         ("29_pi05_real_attention_score_heads", "π₀.₅ real Q·Kᵀ score GEMM: eight GQA heads"),
         ("30_pi05_staged_attention_score_softmax", "π₀.₅ staged score GEMM, scale, and softmax"),
+        ("31_pi05_staged_attention_value_product", "π₀.₅ staged softmax output through eight P·V GEMMs"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -3266,6 +3469,9 @@ def write_index(out: Path) -> None:
             "- [π₀.₅ staged score-to-softmax path](pi05_staged_attention_score_softmax.csv) — "
             "measured score outputs passed through separately measured scale and balanced softmax programs; "
             "no host-ISA or complete attention timing.",
+            "- [π₀.₅ staged value product](pi05_staged_attention_value_product.csv) — "
+            "measured softmax probabilities passed to eight separately measured P·V GEMMs; "
+            "selected E8M0=127 versus an uncompiled format-only probability scale sweep.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -3408,6 +3614,7 @@ def main() -> None:
     expected_operand_edges = validate_ledger_tables(data, operand_csv)
     real_score_rows = real_attention_score_rows(data, args.evidence_root, checksums)
     staged_score_rows = staged_attention_rows(data, args.evidence_root, checksums)
+    value_product_rows = real_value_product_rows(data, args.evidence_root, checksums)
     product = None
     if args.out is None:
         from merlin.common.artifacts import new_product
@@ -3455,6 +3662,7 @@ def main() -> None:
     )
     real_attention_score_figure(real_score_rows, out)
     staged_attention_figure(staged_score_rows, out)
+    real_value_product_figure(value_product_rows, out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -3563,6 +3771,10 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=list(staged_score_rows[0]))
         writer.writeheader()
         writer.writerows(staged_score_rows)
+    with (out / "pi05_staged_attention_value_product.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(value_product_rows[0]))
+        writer.writeheader()
+        writer.writerows(value_product_rows)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -3831,6 +4043,10 @@ def main() -> None:
         "pi_expert_q_native_model_cycles": data["pi_expert_q_profile"]["samples"][0]["device_cycles"],
         "pi_expert_real_projection_bodies_measured": len(EXPERT_PROJECTIONS),
         "pi_expert_real_attention_score_heads_measured": len(real_score_rows),
+        "pi_expert_real_value_product_heads_measured": len(value_product_rows),
+        "pi_expert_real_value_product_strict_cycle_repeatability_passed": all(
+            row["strict_repeatability_passed"] for row in value_product_rows
+        ),
         "pi_expert_measured_score_scale_model_cycles": data["pi_measured_score_scale_profile"]["samples"][0][
             "device_model_cycles"
         ],
