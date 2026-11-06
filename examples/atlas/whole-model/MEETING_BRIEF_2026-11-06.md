@@ -129,6 +129,17 @@ tables, and a manifest of input and output hashes.
   [complete-body analysis](PATCH_CONV_MATRIX_DIAGNOSTIC.md) gives the replay
   and verification scope. This remains a matrix body, not a timed complete
   convolution or a selected semantic MXU1 lowering.
+- The same pinned MXU1 program was then measured on the other two camera
+  images from that public observation. All three use the same checkpoint
+  weights and E8M0 codes **119/117**. Ideal FP8 RMS error versus source FP32
+  is **0.01650/0.01681/0.01686** for high/left/right; measured MXU1
+  matrix-body RMS is **0.01727/0.01759/0.01765**. Each camera has 288 tiles,
+  two identical **10,085,184-cycle** runs, and an independent full-output
+  check with 1,440 sampled cells matching the pinned RTL arithmetic mirror.
+  This is one observation with three image operands, not representative
+  calibration or a measured vision encoder. The package's
+  `patch_camera_operand_variation.csv` records the exact operand and output
+  hashes.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently
@@ -223,6 +234,7 @@ not a calibration set or model accuracy measurement.
 | `18_real_patch_panel_error` | Source and ideal-FP8 error across all 12 real patch matrix panels | Pinned `npu_model`; one camera and checkpoint weight |
 | `19_real_patch_mxu_accumulation_comparison` | MXU0/MXU1 numerical error and model cycles on identical real input bytes | Pinned `npu_model`; one 32×32 output tile, no RTL run |
 | `20_real_patch_mxu_full_matrix_error` | MXU0/MXU1 RMS error across every real patch matrix panel and the complete output | Pinned `npu_model`; same bytes, distinct launch schedules, no RTL run |
+| `21_real_patch_camera_operand_variation` | Ideal FP8 and measured MXU1 matrix-body error for the three public camera inputs | Pinned `npu_model`; one observation, same patch weights and program, no RTL run |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains

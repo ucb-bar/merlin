@@ -112,8 +112,10 @@ def probe(args: argparse.Namespace) -> dict:
     from openpi.models.model import restore_params
     from openpi.shared.image_tools import resize_with_pad_torch
 
-    camera = "cam_high"
-    image_record = next(image for image in observation["images"] if image["camera"] == camera)
+    camera = args.camera
+    image_record = next((image for image in observation["images"] if image["camera"] == camera), None)
+    if image_record is None:
+        raise ValueError(f"camera absent from pinned observation: {camera}")
     image_path = args.observation / f"{camera}.image"
     if _sha(image_path) != image_record["sha256"]:
         raise ValueError("camera bytes differ from public observation manifest")
@@ -253,6 +255,7 @@ def main() -> None:
     parser.add_argument("--checkpoint-receipt", type=Path, required=True)
     parser.add_argument("--observation", type=Path, required=True)
     parser.add_argument("--observation-receipt", type=Path, required=True)
+    parser.add_argument("--camera", default="cam_high")
     parser.add_argument("--openpi-source", type=Path, required=True)
     parser.add_argument("--npu-model-source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

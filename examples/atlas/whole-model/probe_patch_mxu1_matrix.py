@@ -35,6 +35,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--operands", type=Path, required=True)
+    parser.add_argument("--observation-report", type=Path)
     parser.add_argument("--tile-bundle", type=Path, required=True)
     parser.add_argument("--atlas-source", type=Path, required=True)
     parser.add_argument("--model-root", type=Path, required=True)
@@ -72,12 +73,24 @@ def main() -> None:
         if digest((bundle / name).read_bytes()) != expected:
             raise ValueError(f"same-tile replay input changed: {name}")
     operand_manifest_bytes = (args.operands / "manifest.json").read_bytes()
-    if digest(operand_manifest_bytes) != tile_receipt["operand_manifest_sha256"]:
-        raise ValueError("real patch operand manifest changed")
+    operand_manifest_sha256 = digest(operand_manifest_bytes)
+    if operand_manifest_sha256 != tile_receipt["operand_manifest_sha256"]:
+        if args.observation_report is None:
+            raise ValueError("new camera operands require a pinned observation report")
+        observation_report = json.loads(args.observation_report.read_text())
+        if (
+            observation_report["schema"] != "merlin.atlas_pi05_public_vision_format_probe.v1"
+            or observation_report["matrix_operands"]["manifest_sha256"] != operand_manifest_sha256
+            or observation_report["npu_model_revision"] != args.model_revision
+            or observation_report["camera"] not in ("cam_left_wrist", "cam_right_wrist")
+        ):
+            raise ValueError("new camera operands differ from pinned observation report")
+    elif args.observation_report is not None:
+        raise ValueError("baseline operands must use the sealed first-tile receipt")
     operand_manifest = json.loads(operand_manifest_bytes)
     if operand_manifest["matrix_shape"] != [256, 1152, 588]:
         raise ValueError("source patch shape changed")
-    for name in ("source-output-f32.bin", "format-output-f32.bin", "bias-f32.bin"):
+    for name in ("patches-e4m3.bin", "weights-e4m3.bin", "source-output-f32.bin", "format-output-f32.bin", "bias-f32.bin"):
         payload = (args.operands / name).read_bytes()
         if digest(payload) != operand_manifest["files"][name]["sha256"]:
             raise ValueError(f"source or format reference changed: {name}")
@@ -123,7 +136,7 @@ def main() -> None:
                 first = raw
             elif raw != first:
                 raise ValueError("matrix tile outputs differ across repetitions")
-        if tile_index == 0 and (
+        if tile_index == 0 and args.observation_report is None and (
             first != (bundle / "mxu1-sample-00.bin").read_bytes()
             or measured["samples"][0]["device_cycles"] != tile_receipt["samples"][0]["device_cycles"]
         ):
@@ -154,6 +167,7 @@ def main() -> None:
         "tile_program_sha256": digest(binary),
         "tile_probe_sha256": digest(receipt_bytes),
         "operand_manifest_sha256": digest(operand_manifest_bytes),
+        "observation_report_sha256": digest(args.observation_report.read_bytes()) if args.observation_report else None,
         "model_revision": args.model_revision,
         "memory_contract": tile_receipt["memory_contract"],
         "warmup_per_tile": args.warmup,

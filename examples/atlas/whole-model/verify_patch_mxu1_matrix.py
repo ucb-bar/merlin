@@ -30,6 +30,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--operands", type=Path, required=True)
+    parser.add_argument("--observation-report", type=Path)
     parser.add_argument("--tile-bundle", type=Path, required=True)
     parser.add_argument("--atlas-source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -43,6 +44,22 @@ def main() -> None:
     manifest = json.loads(operand_manifest_bytes)
     bundle_bytes = (args.tile_bundle / "probe.json").read_bytes()
     bundle = json.loads(bundle_bytes)
+    if receipt["operand_manifest_sha256"] == bundle["operand_manifest_sha256"]:
+        if args.observation_report is not None or receipt.get("observation_report_sha256") is not None:
+            raise ValueError("baseline matrix must use its sealed first-tile observation")
+    else:
+        if args.observation_report is None:
+            raise ValueError("new camera matrix requires its pinned observation report")
+        observation_report_bytes = args.observation_report.read_bytes()
+        observation_report = json.loads(observation_report_bytes)
+        if (
+            receipt.get("observation_report_sha256") != digest(observation_report_bytes)
+            or observation_report["schema"] != "merlin.atlas_pi05_public_vision_format_probe.v1"
+            or observation_report["matrix_operands"]["manifest_sha256"] != digest(operand_manifest_bytes)
+            or observation_report["npu_model_revision"] != bundle["model_revision"]
+            or observation_report["camera"] not in ("cam_left_wrist", "cam_right_wrist")
+        ):
+            raise ValueError("new camera matrix observation identity changed")
     if (
         receipt["schema"] != "merlin.atlas_pi05_real_patch_mxu1_matrix_body.v1"
         or receipt["scope"] != "hand-scheduled MXU1 real patch matrix body, not full convolution or semantic selection"
@@ -153,10 +170,13 @@ def main() -> None:
     if (
         receipt["aggregate_model_cycles"] != [cycle_sum, cycle_sum]
         or receipt["aggregate_dma_bytes_by_operand"] != {key: [value, value] for key, value in transfer_sum.items()}
-        or output[:32, :32].reshape(32, 2, 16).transpose(1, 0, 2).tobytes()
-        != (args.tile_bundle / "mxu1-sample-00.bin").read_bytes()
     ):
         raise ValueError("full matrix sums or first-tile anchor changed")
+    if args.observation_report is None and (
+        output[:32, :32].reshape(32, 2, 16).transpose(1, 0, 2).tobytes()
+        != (args.tile_bundle / "mxu1-sample-00.bin").read_bytes()
+    ):
+        raise ValueError("baseline first-tile anchor changed")
     for m_panel in range(2):
         for n_panel in range(6):
             m_slice = slice(m_panel * 128, (m_panel + 1) * 128)

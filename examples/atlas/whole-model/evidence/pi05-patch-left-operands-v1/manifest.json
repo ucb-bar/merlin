@@ -1,0 +1,35 @@
+{
+  "files": {
+    "bias-f32.bin": {
+      "bytes": 4608,
+      "sha256": "ea23a107dcee87a77e6def55e159cd41d05e0528a654be61dda2697a8440c29c"
+    },
+    "format-output-f32.bin": {
+      "bytes": 1179648,
+      "sha256": "7bf7591f860eb91e3f5c4c037891ceac664734810ebe7adb28afff18c2b6e03e"
+    },
+    "patches-e4m3.bin": {
+      "bytes": 150528,
+      "sha256": "9597fa27c6049e1c3acba89321c9ec97b79d12b844e1c47af69769fa9a356410"
+    },
+    "source-output-f32.bin": {
+      "bytes": 1179648,
+      "sha256": "d049f1c37bf6bcb65b0eb7f74e30c3fc3a61b183fe5c91897216fa80824d0e6c"
+    },
+    "weights-e4m3.bin": {
+      "bytes": 677376,
+      "sha256": "96cfecae1cc1affb09452913be655b7ac5a09260fae5f6db524420cef18bb727"
+    }
+  },
+  "image_e8m0_code": 119,
+  "matrix_operand_layout": "logical row-major E4M3 bits, before Atlas pair-half tiling",
+  "matrix_shape": [
+    256,
+    1152,
+    588
+  ],
+  "output_layout": "row-major patch index \u00d7 output channel f32, including source bias",
+  "schema": "merlin.pi05_patch_matrix_real_operands.v1",
+  "scope": "one public camera image and pinned checkpoint; quantized body operands only",
+  "weight_e8m0_code": 117
+}

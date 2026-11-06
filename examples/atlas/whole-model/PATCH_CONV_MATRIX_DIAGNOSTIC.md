@@ -174,6 +174,23 @@ isolated MXU speed comparison. The controlled one-tile pair above is the
 unit-level timing comparison. Neither route includes full convolution host
 work or an RTL cycle measurement.
 
+The same MXU1 program and pinned memory curve were also run on the
+`cam_left_wrist` and `cam_right_wrist` images from the **same** public
+observation. Both use the same checkpoint patch weight, E8M0 codes 119/117,
+and 288 complete output tiles. Independent full-output verifiers checked all
+294,912 BF16 cells and 1,440 sampled RTL arithmetic-mirror cells per camera,
+with zero sampled mismatches. Two model runs agree byte for byte and each sum
+to **10,085,184 cycles** for either image. Source-FP32 RMS errors after offline
+scale and bias are **0.01759** and **0.01765**, compared with **0.01727** for
+`cam_high`; ideal FP8 RMS errors are **0.01681**, **0.01686**, and **0.01650**,
+respectively. The [left](evidence/pi05-patch-left-mxu1-full-v1/matrix-body.json)
+and [right](evidence/pi05-patch-right-mxu1-full-v1/matrix-body.json) receipts,
+their independent verifications, exact operands, and repeated outputs are
+retained in the meeting package. Three images from one dataset row are an
+operand variation check, not representative scale calibration. This remains
+a device matrix-body measurement, without timed patch extraction,
+quantization, bias, the vision encoder, or RTL.
+
 With the managed task's pinned `npu_model` interpreter and source, replay
 the complete MXU1 matrix body from the retained package inputs using fresh
 task-local paths:
