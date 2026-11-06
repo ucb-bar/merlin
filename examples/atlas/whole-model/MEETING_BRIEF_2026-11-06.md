@@ -43,6 +43,16 @@ tables, and a manifest of input and output hashes.
   format-only P·V mean RMS error from **0.06171 to 0.04027**, while measured
   upstream probability error with F32 V is **0.03863**. The shifted contract
   has not been compiled or run on the device.
+- The eight measured P·V outputs also feed a separately measured π₀.₅ O
+  projection. Its selected `[50,1024,2048]` program takes **7,327,593** and
+  **7,327,566** model cycles on repeated runs, with identical output bytes;
+  staged output RMS error against the source O projection is **0.12088**.
+  Source Q/K/V inputs and Python staging remain, so this is **not** a composed
+  attention or layer latency. A format-only audit of all seven selected
+  projection regions finds their scale-zero E4M3 errors **4.09–9.75×** the
+  isolated scaled format errors on the same captured source tensors. The
+  application needs distinct per-region precision contracts before its
+  numerical accuracy can be qualified.
 - Two full-shape **diagnostic projections** ran on pinned `npu_model` with
   synthetic admitted E4M3 inputs: Gemma decode gate `(1,9216,2304)` takes
   **37,046,592 warm model cycles** across 144 launches; π₀.₅ expert gate
@@ -311,6 +321,8 @@ not a calibration set or model accuracy measurement.
 | `29_pi05_real_attention_score_heads` | Eight source-derived Q·Kᵀ head cycles and error | Pinned `npu_model`; separate heads |
 | `30_pi05_staged_attention_score_softmax` | Error propagation through measured score, scale, and softmax | Pinned `npu_model`; Python staging, no composed attention |
 | `31_pi05_staged_attention_value_product` | Measured P·V head timing, source error, and hypothetical probability-scale factor | Pinned `npu_model` selected scale; shifted scale format only |
+| `32_pi05_application_projection_scales` | Scale-zero application versus isolated scaled format errors across seven expert projections | Generated C conversions and format-only matrix products; no device application run |
+| `33_pi05_staged_attention_output_projection` | Measured O projection timing and staged source error | Pinned `npu_model`; source Q/K/V and Python staging, no composed attention |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains

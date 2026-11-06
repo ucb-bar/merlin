@@ -16,7 +16,11 @@ The [staged attention score and softmax probe](STAGEWISE_ATTENTION_SCORE_SOFTMAX
 passes measured Q·Kᵀ values through separately measured score scaling and
 softmax programs. The [staged value-product probe](STAGEWISE_ATTENTION_VALUE_PRODUCT.md)
 continues with eight measured P·V heads and an uncompiled probability-scale
-ablation. Neither path measures a complete attention or layer execution.
+ablation. The [staged O projection](STAGEWISE_ATTENTION_OUTPUT_PROJECTION.md)
+feeds those measured heads into the selected output-projection program. The
+[application quantization audit](APPLICATION_QUANTIZATION_GAP.md) compares its
+scale-zero conversions with the isolated scaled projection contracts. These
+separate programs do not measure a complete attention or layer execution.
 The [π₀.₅ patch-convolution matrix diagnostic](PATCH_CONV_MATRIX_DIAGNOSTIC.md)
 records source flattening, compiler factors, and the missing full-convolution
 steps.

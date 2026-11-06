@@ -136,6 +136,15 @@ INPUTS.update(
 INPUTS["pi_attention_score_operands"] = "pi05-attention-score-operands-v4.json"
 INPUTS["pi_value_product_operands"] = "pi05-value-product-operands-v1.json"
 INPUTS["pi_value_product_factors"] = "pi05-value-product-factor-analysis-v2.json"
+INPUTS["pi_application_scale_audit"] = "pi05-application-projection-scale-audit-v1.json"
+INPUTS.update(
+    {
+        "pi_staged_o_operands": "pi05-staged-o-operands-v1.json",
+        "pi_staged_o_profile": "pi05-staged-o-profile-v1.json",
+        "pi_staged_o_verification": "pi05-staged-o-verification-v1.json",
+        "pi_staged_o_analysis": "pi05-staged-o-analysis-v1.json",
+    }
+)
 INPUTS.update(
     {
         "pi_measured_score_assembly": "pi05-measured-attention-scores-v2.json",
@@ -2026,6 +2035,260 @@ def real_value_product_figure(rows: list[dict], out: Path) -> None:
     save(fig, out / "31_pi05_staged_attention_value_product")
 
 
+def application_projection_scale_rows(data: dict, evidence_root: Path, checksums: dict) -> list[dict]:
+    """Audit every selected generated C projection scale against source fixtures."""
+    report = data["pi_application_scale_audit"]
+    if (
+        report["schema"] != "merlin.pi05_application_projection_scale_audit.v1"
+        or report["selected_generated_c_conversion_checked_regions"] != 7
+        or report["selected_application_executed"]
+        or len(report["rows"]) != 7
+        or report["compiled_application_manifest_sha256"]
+        != data["pi_value_product_operands"]["application_manifest_sha256"]
+        or report["projection_fixture_sha256"] != data["pi_value_product_operands"]["projection_fixture_sha256"]
+        or report["application_input_fixture_sha256"] != data["pi_value_product_factors"]["application_fixture_sha256"]
+    ):
+        raise ValueError("application projection-scale audit provenance differs")
+
+    def checked(relative: str, expected: str) -> None:
+        raw = (evidence_root / relative).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError(f"application scale evidence differs: {relative}")
+        checksums[f"pi_application_scale:{relative}"] = {"path": relative, "sha256": expected}
+
+    projection = json.loads((evidence_root / "pi05-value-product-source-projection-manifest-v1.json").read_text())
+    application = json.loads((evidence_root / "pi05-value-product-source-application-manifest-v1.json").read_text())
+    names = (
+        ("q", "self_attn.q_proj", 41, 2),
+        ("k", "self_attn.k_proj", 50, 3),
+        ("v", "self_attn.v_proj", 59, 4),
+        ("o", "self_attn.o_proj", 133, 5),
+        ("gate", "mlp.gate_proj", 160, 8),
+        ("up", "mlp.up_proj", 167, 9),
+        ("down", "mlp.down_proj", 174, 10),
+    )
+    rows = []
+    for row, (short, name, index, weight_index) in zip(report["rows"], names, strict=True):
+        native = f"region_{index:03d}"
+        isolated_key = "pi_expert_q_operands" if short == "q" else f"pi_expert_{short}_operands"
+        weight_record = application["inputs"][weight_index]
+        if (
+            row["projection"] != short
+            or row["native_segment"] != f"segments/{native}"
+            or row["selected_conversion_policy"]
+            != "f32-to-e4m3-finite-normal-rne-flush-subnormal-positive-zero-scale-0"
+            or row["isolated_operand_manifest_sha256"] != checksums[isolated_key]["sha256"]
+            or row["generated_c_input_conversion_checked_elements"][1] * 4 != weight_record["bytes"]
+            or row["generated_c_input_conversion_checked_elements"][0] * 4
+            != projection["rows"][name]["activation"]["bytes"]
+            or data[isolated_key]["format_error_rms"] != row["isolated_format_only_error_rms"]
+            or data[isolated_key]["activation_e8m0_code"] != row["isolated_bf16_to_fp8_activation_e8m0_code"]
+            or data[isolated_key]["weight_e8m0_code"] != row["isolated_bf16_to_fp8_weight_e8m0_code"]
+        ):
+            raise ValueError(f"application scale audit row differs: {short}")
+        checked(f"pi05-expert-application-inputs-v1/{weight_record['filename']}", weight_record["sha256"])
+        checked(f"pi05-application-scale-region{index:03d}-host-v1.c", row["selected_generated_c_sha256"])
+        checked(f"pi05-application-scale-region{index:03d}-program-v1.bin", row["selected_program_sha256"])
+        rows.append(
+            {
+                "projection": short,
+                "M": row["source_shape"][0],
+                "N": row["source_shape"][1],
+                "K": row["source_shape"][2],
+                "source_output_rms": row["source_output_rms"],
+                "selected_scale_zero_format_error_rms": row["selected_format_only_error_rms"],
+                "isolated_scaled_format_error_rms": row["isolated_format_only_error_rms"],
+                "selected_to_isolated_error_ratio": row["selected_to_isolated_error_ratio"],
+                "selected_activation_zero_fraction": row["selected_activation_zero_fraction"],
+                "selected_weight_zero_fraction": row["selected_weight_zero_fraction"],
+                "isolated_activation_e8m0_code": row["isolated_bf16_to_fp8_activation_e8m0_code"],
+                "isolated_weight_e8m0_code": row["isolated_bf16_to_fp8_weight_e8m0_code"],
+                "generated_c_activation_elements_checked": row["generated_c_input_conversion_checked_elements"][0],
+                "generated_c_weight_elements_checked": row["generated_c_input_conversion_checked_elements"][1],
+            }
+        )
+    return rows
+
+
+def application_projection_scale_figure(rows: list[dict], out: Path) -> None:
+    import numpy as np
+
+    labels = [
+        row["projection"].upper() if row["projection"] in ("q", "k", "v", "o") else row["projection"] for row in rows
+    ]
+    indices = np.arange(len(rows))
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.7))
+    axes[0].bar(
+        indices - 0.2,
+        [row["selected_scale_zero_format_error_rms"] for row in rows],
+        width=0.4,
+        color="#e38c3b",
+        label="Selected app scale 0",
+    )
+    axes[0].bar(
+        indices + 0.2,
+        [row["isolated_scaled_format_error_rms"] for row in rows],
+        width=0.4,
+        color="#3569a8",
+        label="Isolated scaled probe",
+    )
+    axes[0].set(ylabel="Format-only RMS error vs source", xticks=indices, xticklabels=labels)
+    axes[0].legend(frameon=False, fontsize=8)
+    axes[1].bar(indices, [row["selected_to_isolated_error_ratio"] for row in rows], color="#b65f73")
+    axes[1].set(ylabel="Selected / isolated RMS error", xticks=indices, xticklabels=labels)
+    axes[2].bar(indices, [100 * row["selected_weight_zero_fraction"] for row in rows], color="#698f62")
+    axes[2].set(ylabel="Selected E4M3 weight codes zero (%)", xticks=indices, xticklabels=labels)
+    fig.suptitle(
+        "π₀.₅ expert projection quantization: generated application C versus isolated scaled probes\n"
+        "One seeded source layer; format-only comparisons, not a seven-region application run"
+    )
+    fig.tight_layout()
+    save(fig, out / "32_pi05_application_projection_quantization_gap")
+
+
+def staged_o_projection_row(data: dict, evidence_root: Path, checksums: dict) -> dict:
+    """Check measured P·V → selected O projection bytes and factor provenance."""
+    top = data["pi_staged_o_operands"]
+    profile = data["pi_staged_o_profile"]
+    verified = data["pi_staged_o_verification"]
+    analysis = data["pi_staged_o_analysis"]
+    root = "pi05-staged-o-operands-v1"
+
+    def checked(relative: str, expected: str, *, size: int | None = None) -> bytes:
+        raw = (evidence_root / relative).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected or (size is not None and len(raw) != size):
+            raise ValueError(f"staged O evidence differs: {relative}")
+        checksums[f"pi_staged_o:{relative}"] = {"path": relative, "sha256": expected}
+        return raw
+
+    manifest = json.loads(checked(f"{root}/manifest.json", top["operand_manifest_sha256"]))
+    if (
+        top["schema"] != "merlin.atlas_pi05_staged_o_projection_operands.v1"
+        or top["device_execution"]
+        or top["composed_attention_executed"]
+        or top["host_conversion_checked_elements"] != [102400, 2097152]
+        or manifest["schema"] != "merlin.atlas_real_matrix_operands.v1"
+        or manifest["matrix_shape"] != [50, 1024, 2048]
+        or manifest["activation_e8m0_code"] != 127
+        or manifest["weight_e8m0_code"] != 127
+        or manifest["value_product_operand_receipt_sha256"] != checksums["pi_value_product_operands"]["sha256"]
+        or manifest["generated_host_c_sha256"] != top["generated_host_c_sha256"]
+        or manifest["compiled_application_manifest_sha256"]
+        != data["pi_value_product_operands"]["application_manifest_sha256"]
+        or profile["schema"] != "atlas.real_source_matrix_profile.v1"
+        or profile["real_operand_manifest_sha256"] != top["operand_manifest_sha256"]
+        or profile["program_sha256"] != manifest["program_sha256"]
+        or profile["source_shape"] != [50, 1024, 2048]
+        or profile["model_revision"] != "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"
+        or profile["memory_contract"]["backend"] != "CurveMemoryBackend"
+        or profile["memory_contract"]["numerics"] != "rtl"
+        or profile["memory_contract"]["curve_sha256"]
+        != "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469"
+        or verified["schema"] != "atlas.real_source_matrix_verification.v1"
+        or verified["receipt_sha256"] != checksums["pi_staged_o_profile"]["sha256"]
+        or verified["operand_manifest_sha256"] != top["operand_manifest_sha256"]
+        or verified["rtl_fma_sampled_mac_checks"] < 4
+        or analysis["schema"] != "merlin.pi05_staged_o_projection_analysis.v1"
+        or analysis["operand_manifest_sha256"] != top["operand_manifest_sha256"]
+        or analysis["operand_receipt_sha256"] != checksums["pi_staged_o_operands"]["sha256"]
+        or analysis["profile_sha256"] != checksums["pi_staged_o_profile"]["sha256"]
+        or analysis["verification_sha256"] != checksums["pi_staged_o_verification"]["sha256"]
+        or analysis["hypothetical_isolated_scales_compiled_or_measured_on_staged_input"]
+        or analysis["composed_attention_or_layer_executed"]
+    ):
+        raise ValueError("staged output-projection model or analysis provenance differs")
+    for name, record in manifest["files"].items():
+        checked(f"{root}/{name}", record["sha256"], size=record["bytes"])
+    checked(f"{root}/staged-activation-f32.bin", manifest["staged_pv_activation_sha256"], size=50 * 2048 * 4)
+    if (
+        manifest["staged_pv_activation_sha256"] != top["staged_activation_sha256"]
+        or manifest["staged_pv_activation_sha256"] != analysis["staged_activation_sha256"]
+        or manifest["source_pv_activation_sha256"] != top["source_activation_sha256"]
+        or manifest["files"]["source-output-f32.bin"]["sha256"] != top["source_output_sha256"]
+        or manifest["application_fixture_sha256"] != analysis["source_application_fixture_sha256"]
+        or manifest["projection_fixture_sha256"] != analysis["source_projection_fixture_sha256"]
+        or analysis["isolated_o_operand_manifest_sha256"] != checksums["pi_expert_o_operands"]["sha256"]
+    ):
+        raise ValueError("staged O source or isolated scale binding differs")
+    application = json.loads((evidence_root / "pi05-value-product-compiled-application-manifest-v1.json").read_text())
+    segment = next(item for item in application["segments"] if item["path"] == "segments/region_133")
+    checked("pi05-staged-o-region133-manifest-v1.json", segment["manifest_sha256"])
+    checked("pi05-staged-o-region133-execution-plan-v1.json", profile["execution_plan_sha256"])
+    checked("pi05-application-scale-region133-program-v1.bin", top["program_sha256"])
+    checked("pi05-application-scale-region133-host-v1.c", top["generated_host_c_sha256"])
+    if len(profile["samples"]) != 2 or verified["model_cycles"] != [x["device_cycles"] for x in profile["samples"]]:
+        raise ValueError("staged O repeated samples differ")
+    for index, sample in enumerate(profile["samples"]):
+        checked(f"pi05-staged-o-output-v1/sample-{index:02d}.bin", sample["output_sha256"], size=131072)
+    if (
+        profile["samples"][0]["output_sha256"] != profile["samples"][1]["output_sha256"]
+        or profile["samples"][0]["output_sha256"] != verified["output_sha256"]
+        or profile["samples"][0]["output_sha256"] != analysis["model_output_sha256"]
+        or not verified["cycle_repeatability_criterion_passed"]
+        or abs(
+            analysis["results"]["selected_e4m3_both_operands_npu_model"]["rms"] - verified["error_vs_source_f32"]["rms"]
+        )
+        > 1e-6
+    ):
+        raise ValueError("staged O raw output or error differs")
+    first = profile["samples"][0]
+    return {
+        "M": 50,
+        "N": 1024,
+        "K": 2048,
+        "model_cycles_first": first["device_cycles"],
+        "model_cycles_second": profile["samples"][1]["device_cycles"],
+        "strict_repeatability_passed": verified["cycle_repeatability_criterion_passed"],
+        "dma_load_bytes": first["dma_load_bytes"],
+        "dma_store_bytes": first["dma_store_bytes"],
+        "mxu0_peak_fraction": first["mxu0_peak_fraction"],
+        "resource_bound_utilization": first["resource_bound_utilization"],
+        "source_output_rms": verified["source_rms_f32"],
+        **{key + "_rms": value["rms"] for key, value in analysis["results"].items()},
+        "model_output_sha256": verified["output_sha256"],
+    }
+
+
+def staged_o_projection_figure(row: dict, out: Path) -> None:
+    keys = (
+        ("measured_pv_with_f32_o_weight_rms", "Measured P·V, F32 W", "#698f62"),
+        ("selected_e4m3_o_activation_with_f32_weight_rms", "E4M3 A, F32 W", "#6c5b7b"),
+        ("measured_pv_with_selected_e4m3_o_weight_rms", "F32 A, E4M3 W", "#e38c3b"),
+        ("selected_e4m3_both_operands_format_only_rms", "Selected format only", "#c06c84"),
+        ("selected_e4m3_both_operands_npu_model_rms", "Selected model run", "#3569a8"),
+        ("isolated_scaled_bf16_to_fp8_both_operands_format_only_rms", "Scaled candidate, format only", "#b65f73"),
+    )
+    fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
+    axes[0].barh(
+        [item[1] for item in reversed(keys)],
+        [row[item[0]] for item in reversed(keys)],
+        color=[item[2] for item in reversed(keys)],
+    )
+    axes[0].set(xlabel="RMS error versus source O output")
+    axes[1].bar(
+        ["MXU0 useful peak", "DRAM resource charge"],
+        [100 * row["mxu0_peak_fraction"], 100 * row["resource_bound_utilization"]],
+        color=["#3569a8", "#e38c3b"],
+    )
+    axes[1].set(ylabel="Percent", ylim=(0, 100))
+    axes[1].text(
+        0.5,
+        0.95,
+        f"{row['model_cycles_first']:,} first-sample model cycles\n"
+        f"{row['dma_load_bytes']:,} B load; {row['dma_store_bytes']:,} B store",
+        transform=axes[1].transAxes,
+        ha="center",
+        va="top",
+        fontsize=9,
+    )
+    fig.suptitle(
+        "π₀.₅ staged P·V → O projection: selected application conversion and model run\n"
+        "Separate device programs with Python staging; scaled candidate is format only; no composed attention"
+    )
+    fig.tight_layout()
+    save(fig, out / "33_pi05_staged_attention_output_projection")
+
+
 def staged_attention_rows(data: dict, evidence_root: Path, checksums: dict) -> list[dict]:
     """Check the measured score → scale → softmax byte chain and return per-head error."""
     assembly = data["pi_measured_score_assembly"]
@@ -3419,6 +3682,8 @@ def write_index(out: Path) -> None:
         ("29_pi05_real_attention_score_heads", "π₀.₅ real Q·Kᵀ score GEMM: eight GQA heads"),
         ("30_pi05_staged_attention_score_softmax", "π₀.₅ staged score GEMM, scale, and softmax"),
         ("31_pi05_staged_attention_value_product", "π₀.₅ staged softmax output through eight P·V GEMMs"),
+        ("32_pi05_application_projection_quantization_gap", "π₀.₅ generated application projection scale gap"),
+        ("33_pi05_staged_attention_output_projection", "π₀.₅ measured P·V through selected O projection"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -3472,6 +3737,12 @@ def write_index(out: Path) -> None:
             "- [π₀.₅ staged value product](pi05_staged_attention_value_product.csv) — "
             "measured softmax probabilities passed to eight separately measured P·V GEMMs; "
             "selected E8M0=127 versus an uncompiled format-only probability scale sweep.",
+            "- [π₀.₅ application projection scales](pi05_application_projection_quantization.csv) — "
+            "seven generated C scale-zero boundaries checked against source and isolated scaled probes; "
+            "format-only gap, no composed layer run.",
+            "- [π₀.₅ staged O projection](pi05_staged_attention_output_projection.csv) — "
+            "measured P·V outputs passed to the selected application O projection, repeated on npu_model; "
+            "no composed attention or layer timing.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -3615,6 +3886,8 @@ def main() -> None:
     real_score_rows = real_attention_score_rows(data, args.evidence_root, checksums)
     staged_score_rows = staged_attention_rows(data, args.evidence_root, checksums)
     value_product_rows = real_value_product_rows(data, args.evidence_root, checksums)
+    application_scale_rows = application_projection_scale_rows(data, args.evidence_root, checksums)
+    staged_o_row = staged_o_projection_row(data, args.evidence_root, checksums)
     product = None
     if args.out is None:
         from merlin.common.artifacts import new_product
@@ -3663,6 +3936,8 @@ def main() -> None:
     real_attention_score_figure(real_score_rows, out)
     staged_attention_figure(staged_score_rows, out)
     real_value_product_figure(value_product_rows, out)
+    application_projection_scale_figure(application_scale_rows, out)
+    staged_o_projection_figure(staged_o_row, out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -3775,6 +4050,14 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=list(value_product_rows[0]))
         writer.writeheader()
         writer.writerows(value_product_rows)
+    with (out / "pi05_application_projection_quantization.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(application_scale_rows[0]))
+        writer.writeheader()
+        writer.writerows(application_scale_rows)
+    with (out / "pi05_staged_attention_output_projection.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(staged_o_row))
+        writer.writeheader()
+        writer.writerow(staged_o_row)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -4022,7 +4305,9 @@ def main() -> None:
             "one same-tile real MXU0/MXU1 model comparison and three complete real MXU1 matrix-body diagnostics, "
             "seven real-checkpoint expert projections with seeded source activations, "
             "eight source-derived expert Q-K score GEMMs with identical GQA K and varying Q operands, "
-            "one stagewise measured Q-K score, pointwise scale, and balanced softmax value path, "
+            "one stagewise measured Q-K score, pointwise scale, balanced softmax, eight P-V heads, "
+            "and one separately measured O projection with Python staging; seven selected projection "
+            "scale-zero format audits, "
             "one generated real-value expert softmax device region with independently checked C packing, "
             "one full hand-scheduled MXU1 Q matrix diagnostic on the same physical operand bytes, "
             "and two first-panel QEMU-host/npu_model diagnostics"
@@ -4044,6 +4329,9 @@ def main() -> None:
         "pi_expert_real_projection_bodies_measured": len(EXPERT_PROJECTIONS),
         "pi_expert_real_attention_score_heads_measured": len(real_score_rows),
         "pi_expert_real_value_product_heads_measured": len(value_product_rows),
+        "pi_expert_application_projection_scale_regions_audited": len(application_scale_rows),
+        "pi_expert_staged_o_projection_model_cycles": staged_o_row["model_cycles_first"],
+        "pi_expert_staged_o_projection_source_error_rms": staged_o_row["selected_e4m3_both_operands_npu_model_rms"],
         "pi_expert_real_value_product_strict_cycle_repeatability_passed": all(
             row["strict_repeatability_passed"] for row in value_product_rows
         ),
