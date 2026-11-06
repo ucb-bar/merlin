@@ -148,7 +148,8 @@ def plot(data: list[dict], out: Path) -> None:
 
     fig.subplots_adjust(left=0.045, right=0.98, bottom=0.17, top=0.89, wspace=0.42)
     for extension in ("pdf", "png"):
-        fig.savefig(out / f"pi05_selected_projections.{extension}", dpi=300)
+        metadata = {"CreationDate": None, "ModDate": None} if extension == "pdf" else None
+        fig.savefig(out / f"pi05_selected_projections.{extension}", dpi=300, metadata=metadata)
     plt.close(fig)
 
 
