@@ -84,3 +84,7 @@ sensitivity. The source π₀.₅ patch convolution currently has
 `unsupported_semantics`, and Gemma's source softcap and π₀.₅'s source
 `cumsum` block full application compilation. Complete layer cycles,
 RTL/board latency, model accuracy, and energy have not been measured.
+Two complete-shape **diagnostic projection** timings with synthetic admitted
+FP8 operands are reported in the
+[persistent-Core profile](COMPLETE_PROJECTION_PROFILE.md); they do not fill
+those composed-layer gaps.

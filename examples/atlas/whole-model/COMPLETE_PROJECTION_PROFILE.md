@@ -20,6 +20,44 @@ and packed in Atlas's pair-half output layout. These checks establish the
 compiled projection's result for these admitted operands. They do not establish
 model quantization accuracy, checkpoint fidelity, or full-layer semantics.
 
+## Measured results
+
+These are complete source-shape runs on one persistent `npu_model.Core` per
+projection. Both samples passed the independent
+[receipt verifier](verify_complete_projection_receipt.py), including every
+launch, the whole output, adjacent DRAM, and exact fixture bytes. The second
+sample follows the first on the same Core and is the warm device figure in the
+rate columns.
+
+| Projection | M lane fill | Launches/sample | Device cycles: first / warm | DMA load + store bytes/sample | Useful FLOPs/cycle (warm) | Useful MXU0 peak fraction (warm) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Gemma decode gate](evidence/gemma-decode-complete-v4.json) `(1,9216,2304)` | 1/32 = 3.125% | 144 | 37,046,619 / **37,046,592** | 42,467,328 + 589,824 | 1.1463 | 0.0560% |
+| [π₀.₅ expert gate](evidence/pi05-expert-complete-v4.json) `(50,4096,1024)` | 50/64 = 78.125% | 26 | 15,076,907 / **15,076,880** | 17,039,360 + 532,480 | 27.8194 | 1.3584% |
+
+| Projection | Actual DMA bytes/model cycle (warm) | Resource-bound cycles / measured cycles (warm) | Cold validation, decode, and Core setup wall time | Complete-run driver wall time: first / warm |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma decode gate | 1.1622 | 29,148,768 / 37,046,592 = 78.68% | 0.167 s | 1,886 / 1,703 s |
+| π₀.₅ expert gate | 1.1655 | 11,896,430 / 15,076,880 = 78.91% | 0.142 s | 791 / 774 s |
+
+The first and warm complete-shape samples differ by 27 cycles for each
+projection, a relative spread below `2e-6`. Every panel's largest
+schedule-independent resource charge is DRAM in the pinned model. The warm
+π₀.₅ projection processes 9.88× as many useful FLOPs as Gemma decode in
+2.46× fewer modeled cycles, yielding 24.27× useful FLOPs/cycle. Its observed
+useful work per actual DMA byte is 23.87 versus Gemma's 0.986 FLOPs/byte.
+Gemma's load bytes split evenly between activation and weight at 21,233,664
+each; π₀.₅'s split evenly at 8,519,680 each. These are observed DMA requests,
+including repeated tile loads, rather than logical source tensor bytes.
+Gemma's one active M row and π₀.₅'s 50 rows show a sharp fill difference;
+these measurements do not isolate an individual cause of the timing gap.
+
+The driver wall times include input packing, DRAM staging, model execution,
+and bytewise verification. They are experiment runtimes, not chip latency.
+The model-cycle figures exclude host ISA dispatch and checkpoint data paths.
+The resource-bound percentage uses the measured model cycles as its explicit
+denominator; it is a roofline lower-bound fraction, not measured MXU or DRAM
+occupancy. RTL and board latency remain unverified.
+
 ## Reproduce
 
 From the managed `atlas-full-model-integration` task directory, after

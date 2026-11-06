@@ -46,6 +46,28 @@ body profiles without this pinned memory contract.
 | π₀.₅ vision `(256,1152,1152)` | `(128,64,1152)` | 520,515 | 1.77% |
 | π₀.₅ action projection `(1,3072,1024)` | `(1,192,1024)` | 347,935 | 0.06% |
 
+Two diagnostic projections have now been measured at their **complete source
+shapes** on one persistent pinned `npu_model.Core` per shape. Each sample
+executes every planned tile and device DMA transfer; these cycle totals are
+observed, not a body-cycle extrapolation. The second sample follows the first
+on the same Core. Both outputs, adjacent DRAM, launch order, DMA accounting,
+and independent RTL fixture bytes pass the
+[receipt verifier](verify_complete_projection_receipt.py). The operands are
+admitted synthetic E4M3 values with effective scale one; quantization
+accuracy on real model values is separate and unmeasured.
+
+| Source projection M,N,K | Complete launches/sample | Model cycles: first / warm | Actual load + store bytes/sample | Useful MXU0 peak fraction (warm) | Resource-bound cycles / measured cycles (warm) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Gemma decode gate](evidence/gemma-decode-complete-v4.json) `(1,9216,2304)` | 144 | 37,046,619 / **37,046,592** | 42,467,328 + 589,824 | 0.0560% | 29,148,768 / 37,046,592 = 78.68% |
+| [π₀.₅ expert gate](evidence/pi05-expert-complete-v4.json) `(50,4096,1024)` | 26 | 15,076,907 / **15,076,880** | 17,039,360 + 532,480 | 1.3584% | 11,896,430 / 15,076,880 = 78.91% |
+
+The resource bound sums the largest schedule-independent charge of each
+serialized panel; DRAM is that charge on every panel. Its denominator is the
+reported complete-shape model cycles. The
+[complete-profile comparison](COMPLETE_PROJECTION_PROFILE.md) reports useful
+FLOPs/cycle, actual DMA throughput, cold setup, warm execution, and exact
+reproduction commands.
+
 These are modeled cycles; they exclude host dispatch and are not RTL or board
 measurements. The body may cover only part of M or N, so multiplying its cycles
 by a launch count would invent a full-layer latency and ignore reuse,
