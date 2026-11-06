@@ -1,9 +1,9 @@
 """Decompose an explicitly selected row-softmax policy across column tiles.
 
-The selected policy defines the rounding at every primitive, including the
-left-to-right combination of tile sums. This is not a reassociation rule for
-an arbitrary floating-point reduction. Target layout and instructions remain
-in the selected provider; descriptors come from its existing catalog.
+The selected policy defines the rounding at every primitive and the exact
+tile-sum order. Balanced pairwise accumulation is a separate explicit policy,
+not a reassociation of an arbitrary floating-point reduction. Target layout
+and instructions remain in the selected provider.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ class RowSoftmaxTiling:
     policy: str
     descriptor_records: tuple[tuple[str, str], ...]
     empty_rows_zero: bool = False
+    sum_order: str = "left_to_right"
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -68,7 +69,7 @@ class RowSoftmaxTiling:
             "column_tiles": self.column_tiles,
             "pad_element_hex": self.pad_element.hex(),
             "tile_max_order": "left_to_right",
-            "tile_sum_order": "left_to_right",
+            "tile_sum_order": self.sum_order,
             "normalization_scope": "all_valid_columns_in_each_source_row",
             "descriptors": dict(self.descriptor_records),
             "regions": [
@@ -103,6 +104,7 @@ def decompose_row_softmax(
     policy: str,
     pad_element: bytes,
     empty_rows_zero: bool = False,
+    sum_order: str = "left_to_right",
 ) -> RowSoftmaxTiling:
     """Use one global maximum and denominator for every row, including N tails.
 
@@ -113,6 +115,8 @@ def decompose_row_softmax(
     masked = source.nodes[-1].op == "masked_softmax"
     if type(empty_rows_zero) is not bool or empty_rows_zero and not masked:
         raise ValueError("zero empty rows require an explicitly masked softmax")
+    if sum_order not in {"left_to_right", "balanced_pairwise"}:
+        raise ValueError("unsupported softmax tile sum order")
     if (
         len(source.nodes) != (3 if masked else 2)
         or source.constants
@@ -234,9 +238,17 @@ def decompose_row_softmax(
                 exponential = operation("multiply", (exponential, name))
             exponentials.append(exponential)
             sums.append(operation("row_sum", (exponential,)))
-        denominator = sums[0]
-        for partial in sums[1:]:
-            denominator = operation("combine_sum", (denominator, partial))
+        if sum_order == "left_to_right":
+            denominator = sums[0]
+            for partial in sums[1:]:
+                denominator = operation("combine_sum", (denominator, partial))
+        else:
+            while len(sums) > 1:
+                sums = [
+                    operation("combine_sum", (sums[index], sums[index + 1])) if index + 1 < len(sums) else sums[index]
+                    for index in range(0, len(sums), 2)
+                ]
+            denominator = sums[0]
         if empty_rows_zero:
             # Nonempty rows have an exp(0)=1 lane. Empty rows have zero sum.
             # Flooring by one therefore preserves the former and keeps the
@@ -265,7 +277,9 @@ def decompose_row_softmax(
             source_identity=identity,
         )
         regions.append(RowSoftmaxRegion(row_start, min(tm, m - row_start), request))
-    return RowSoftmaxTiling(source, tile_type, tuple(regions), pad_element, policy, descriptor_records, empty_rows_zero)
+    return RowSoftmaxTiling(
+        source, tile_type, tuple(regions), pad_element, policy, descriptor_records, empty_rows_zero, sum_order
+    )
 
 
 def materialize_row_softmax_inputs(

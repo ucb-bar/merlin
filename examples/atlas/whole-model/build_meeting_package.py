@@ -72,6 +72,11 @@ INPUTS = {
     "pi_expert_real_softmax_repeat": "pi05-expert-real-softmax-v5.json",
     "pi_expert_real_softmax_verification": "pi05-expert-real-softmax-verification-v1.json",
     "pi_expert_real_softmax_denominator": "pi05-expert-real-softmax-denominator-analysis-v1.json",
+    "pi_expert_balanced_application": "pi05-one-expert-layer-balanced-softmax-emit-v1.json",
+    "pi_expert_balanced_prepare": "pi05-expert-balanced-softmax-prepare-v1.json",
+    "pi_expert_balanced_profile": "pi05-expert-balanced-softmax-profile-v1.json",
+    "pi_expert_balanced_repeat": "pi05-expert-balanced-softmax-repeat-v1.json",
+    "pi_expert_balanced_verification": "pi05-expert-balanced-softmax-verification-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -486,6 +491,60 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or softmax_denominator["rtl_executed"]
     ):
         raise ValueError("pi0.5 real softmax denominator analysis changed scope")
+    balanced_app = data["pi_expert_balanced_application"]
+    balanced_prepare = data["pi_expert_balanced_prepare"]
+    balanced_profile = data["pi_expert_balanced_profile"]
+    balanced_repeat = data["pi_expert_balanced_repeat"]
+    balanced_verified = data["pi_expert_balanced_verification"]
+    if (
+        balanced_app["schema"] != "merlin.atlas_full_application_probe.v1"
+        or balanced_app["status"] != "emitted_diagnostic"
+        or balanced_app["program_count"] != 48
+        or not balanced_app["finite_guarded_additive_mask"]
+        or not balanced_app["balanced_masked_softmax"]
+        or balanced_app["semantic_request_digest"] != data["pi_one_layer_finite_mask"]["semantic_request_digest"]
+        or balanced_app["linalg_sha256"] != data["pi_one_layer_finite_mask"]["source_linalg_sha256"]
+        or balanced_app["model_execution"]
+        or balanced_app["numerical_qualification"]
+        or balanced_prepare["schema"] != "merlin.atlas_pi05_expert_softmax_host_prepare_probe.v1"
+        or balanced_prepare["source_report_sha256"] != checksums["pi_expert_checkpoint_source"]["sha256"]
+        or balanced_prepare["projection_fixture_sha256"] != checksums["pi_expert_projection_source"]["sha256"]
+        or balanced_prepare["application_fixture_sha256"] != checksums["pi_expert_application_fixture"]["sha256"]
+        or not balanced_prepare["generated_host_prepare_accepted"]
+        or balanced_prepare["files"] != softmax_prepare["files"]
+        or balanced_profile["schema"] != "merlin.atlas_pi05_expert_real_softmax_profile.v1"
+        or balanced_profile["host_prepare_sha256"] != checksums["pi_expert_balanced_prepare"]["sha256"]
+        or balanced_profile["model_revision"] != softmax_profile["model_revision"]
+        or balanced_profile["memory_backend"] != softmax_profile["memory_backend"]
+        or balanced_profile["memory_curve_sha256"] != softmax_profile["memory_curve_sha256"]
+        or balanced_profile["numerics"] != "rtl"
+        or balanced_profile["score_shape"] != softmax_profile["score_shape"]
+        or balanced_profile["output_sha256"]
+        != softmax_denominator["candidates"]["counterfactual_balanced_bf16_chop"]["output_sha256"]
+        or balanced_profile["device_model_cycles"] <= softmax_profile["device_model_cycles"]
+        or balanced_profile["error_vs_source_f32"]["rms"] >= softmax_profile["error_vs_source_f32"]["rms"]
+        or balanced_profile["host_isa_executed"]
+        or balanced_profile["composed_layer_executed"]
+        or balanced_profile["rtl_executed"]
+        or balanced_repeat["program_sha256"] != balanced_profile["program_sha256"]
+        or balanced_repeat["input_image_sha256"] != balanced_profile["input_image_sha256"]
+        or balanced_repeat["output_sha256"] != balanced_profile["output_sha256"]
+        or balanced_repeat["device_model_cycles"] != balanced_profile["device_model_cycles"]
+        or balanced_verified["schema"] != "merlin.atlas_pi05_expert_real_softmax_verification.v1"
+        or balanced_verified["profile_sha256"] != checksums["pi_expert_balanced_profile"]["sha256"]
+        or balanced_verified["repeat_profile_sha256"] != checksums["pi_expert_balanced_repeat"]["sha256"]
+        or balanced_verified["host_prepare_sha256"] != checksums["pi_expert_balanced_prepare"]["sha256"]
+        or not balanced_verified["generated_c_packed_input_matches_model_image"]
+        or not balanced_verified["generated_c_scattered_output_matches_saved_output"]
+        or not balanced_verified["repeated_cold_run_matches_cycles_and_output"]
+        or balanced_verified["checked_output_cells"] != 407200
+        or balanced_verified["masked_nonzero_cells"] != 0
+        or len(balanced_verified["model_row_sums"]) != 400
+        or balanced_verified["model_row_sum_range"] != balanced_profile["output_row_sums_range"]
+        or balanced_verified["rtl_timing_measured"]
+        or balanced_verified["composed_layer_executed"]
+    ):
+        raise ValueError("pi0.5 balanced softmax device receipt changed scope")
     for name, (source_name, shape, _region) in EXPERT_PROJECTIONS.items():
         source_row = projection_source["rows"][source_name]
         format_row = source_layer["format_ablation"][source_name]
@@ -1561,6 +1620,33 @@ def expert_softmax_denominator_figure(analysis: dict, out: Path) -> None:
     )
     fig.tight_layout()
     save(fig, out / "27_pi05_expert_softmax_denominator")
+
+
+def expert_balanced_softmax_figure(old: dict, new: dict, old_rows: dict, new_rows: dict, out: Path) -> None:
+    labels = ("Left-to-right", "Balanced pairwise")
+    colors = ("#3569a8", "#e38c3b")
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.7))
+    axes[0].bar(labels, [old["device_model_cycles"] / 1e6, new["device_model_cycles"] / 1e6], color=colors)
+    axes[0].set(ylabel="Millions of npu_model cycles")
+    axes[1].scatter(range(400), old_rows["model_row_sums"], s=8, alpha=0.55, color=colors[0], label=labels[0])
+    axes[1].scatter(range(400), new_rows["model_row_sums"], s=8, alpha=0.55, color=colors[1], label=labels[1])
+    axes[1].axhline(1, color="black", linewidth=0.8)
+    axes[1].set(xlabel="Attention row", ylabel="Sum of probabilities")
+    axes[1].legend(frameon=False, fontsize=8)
+    axes[2].bar(
+        labels,
+        [old["error_vs_source_f32"]["rms"] * 1e4, new["error_vs_source_f32"]["rms"] * 1e4],
+        color=colors,
+    )
+    axes[2].set(ylabel="RMS error vs source (×10⁻⁴)")
+    for ax in (axes[0], axes[2]):
+        ax.tick_params(axis="x", labelrotation=17)
+    fig.suptitle(
+        "π₀.₅ expert softmax: two compiled policies on the same captured scores\n"
+        "Pinned npu_model RTL numerics and calibrated DMA; source layer and RTL still unexecuted"
+    )
+    fig.tight_layout()
+    save(fig, out / "28_pi05_balanced_softmax_device")
 
 
 def profile_figure(data: dict, out: Path) -> None:
@@ -2788,6 +2874,7 @@ def write_index(out: Path) -> None:
             "27_pi05_expert_softmax_denominator",
             "π₀.₅ softmax denominator: exact replay and uncompiled reduction estimates",
         ),
+        ("28_pi05_balanced_softmax_device", "π₀.₅ softmax: measured left-to-right and balanced Atlas programs"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -2830,6 +2917,8 @@ def write_index(out: Path) -> None:
             "400 source-derived rows, generated host C input packing and device-model output; no complete layer.",
             "- [π₀.₅ softmax denominator analysis](evidence/pi05-expert-real-softmax-denominator-analysis-v1.json) — "
             "bit-exact arithmetic replay; balanced and FP32 reductions are uncompiled estimates.",
+            "- [π₀.₅ compiled softmax policy comparison](pi05_expert_balanced_softmax_rows.csv) — "
+            "two measured device programs on the same captured scores; no complete layer.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -2880,6 +2969,11 @@ def write_index(out: Path) -> None:
             "- [π₀.₅ exact softmax arithmetic replay]"
             "(evidence/pi05-expert-real-softmax-denominator-analysis-v1.json) — "
             "all output cells match; the three alternative reductions are arithmetic estimates without device timing.",
+            "- [π₀.₅ balanced softmax diagnostic application]"
+            "(evidence/pi05-one-expert-layer-balanced-softmax-emit-v1.json), "
+            "[device profile](evidence/pi05-expert-balanced-softmax-profile-v1.json), and "
+            "[independent verifier](evidence/pi05-expert-balanced-softmax-verification-v1.json) — "
+            "48 regions emitted, one softmax region measured twice; no complete-layer or RTL run.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "
@@ -3003,6 +3097,13 @@ def main() -> None:
     expert_projections_figure(expert_rows, out)
     expert_softmax_figure(data["pi_expert_real_softmax_verification"], out)
     expert_softmax_denominator_figure(data["pi_expert_real_softmax_denominator"], out)
+    expert_balanced_softmax_figure(
+        data["pi_expert_real_softmax_profile"],
+        data["pi_expert_balanced_profile"],
+        data["pi_expert_real_softmax_verification"],
+        data["pi_expert_balanced_verification"],
+        out,
+    )
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -3066,6 +3167,39 @@ def main() -> None:
                     softmax_verified["source_row_sums"],
                     softmax_verified["model_row_sums"],
                     softmax_verified["per_row_source_error_rms"],
+                    strict=True,
+                )
+            )
+        )
+    balanced_verified = data["pi_expert_balanced_verification"]
+    with (out / "pi05_expert_balanced_softmax_rows.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            (
+                "row",
+                "source_probability_sum",
+                "left_to_right_device_sum",
+                "balanced_device_sum",
+                "left_to_right_source_error_rms",
+                "balanced_source_error_rms",
+            )
+        )
+        writer.writerows(
+            (
+                index,
+                source_sum,
+                old_sum,
+                new_sum,
+                old_error,
+                new_error,
+            )
+            for index, (source_sum, old_sum, new_sum, old_error, new_error) in enumerate(
+                zip(
+                    softmax_verified["source_row_sums"],
+                    softmax_verified["model_row_sums"],
+                    balanced_verified["model_row_sums"],
+                    softmax_verified["per_row_source_error_rms"],
+                    balanced_verified["per_row_source_error_rms"],
                     strict=True,
                 )
             )
@@ -3221,6 +3355,55 @@ def main() -> None:
         if actual != expected:
             raise ValueError(f"real source softmax program or output changed: {relative}")
         checksums[f"pi_expert_real_softmax:{relative}"] = {"path": relative, "sha256": actual}
+    balanced_app_manifest_relative = "pi05-one-expert-layer-balanced-softmax-manifest-v1.json"
+    balanced_app_manifest_raw = (args.evidence_root / balanced_app_manifest_relative).read_bytes()
+    balanced_app_manifest = json.loads(balanced_app_manifest_raw)
+    balanced_compiled = data["pi_expert_balanced_profile"]
+    if (
+        balanced_app_manifest["schema"] != "merlin.semantic_application.v1"
+        or len(balanced_app_manifest["segments"]) != 48
+        or balanced_app_manifest["request_digest"] != data["pi_expert_balanced_application"]["semantic_request_digest"]
+        or balanced_app_manifest["stage_artifacts"]["segments/region_117/program.bin"]
+        != balanced_compiled["program_sha256"]
+        or balanced_app_manifest["stage_artifacts"]["c-package/combined/full_model_probe_combined.c"]
+        != data["pi_expert_balanced_prepare"]["combined_c_sha256"]
+    ):
+        raise ValueError("balanced softmax application artifact changed identity")
+    checksums["pi_expert_balanced_application_manifest"] = {
+        "path": balanced_app_manifest_relative,
+        "sha256": hashlib.sha256(balanced_app_manifest_raw).hexdigest(),
+    }
+    balanced_host_dir = "pi05-balanced-softmax-prepare-v1"
+    balanced_host = data["pi_expert_balanced_prepare"]
+    balanced_host_c = f"{balanced_host_dir}/region_117_softmax_prepare.c"
+    balanced_extra = {
+        "pi05-expert-balanced-softmax-combined-v1.c": balanced_host["combined_c_sha256"],
+        balanced_host_c: balanced_host["extracted_c_sha256"],
+        "pi05-expert-balanced-softmax-program-v1.bin": balanced_compiled["program_sha256"],
+        "pi05-expert-balanced-softmax-execution-plan-v1.json": balanced_compiled["execution_plan_sha256"],
+        "pi05-expert-balanced-softmax-manifest-v1.json": balanced_compiled["compiled_manifest_sha256"],
+        "pi05-expert-balanced-softmax-output-v1.bin": balanced_compiled["output_sha256"],
+        "pi05-expert-balanced-softmax-physical-output-v1.bin": balanced_compiled["output_physical_sha256"],
+        "pi05-expert-balanced-softmax-repeat-output-v1.bin": data["pi_expert_balanced_repeat"]["output_sha256"],
+        "pi05-expert-balanced-softmax-verifier-packing-v1.c": data["pi_expert_balanced_verification"][
+            "generated_c_packing_sha256"
+        ],
+    }
+    balanced_row_manifest = json.loads(
+        (args.evidence_root / "pi05-expert-balanced-softmax-manifest-v1.json").read_text()
+    )
+    for filename in ("row-softmax-plan.json", "source-request.json"):
+        balanced_extra[f"pi05-expert-balanced-softmax-{filename.removesuffix('.json')}-v1.json"] = (
+            balanced_row_manifest["stage_artifacts"][filename]
+        )
+    for filename, record in balanced_host["files"].items():
+        balanced_extra[f"{balanced_host_dir}/{filename}"] = record["sha256"]
+    for relative, expected in balanced_extra.items():
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != expected:
+            raise ValueError(f"balanced softmax artifact differs: {relative}")
+        checksums[f"pi_expert_balanced_softmax:{relative}"] = {"path": relative, "sha256": actual}
     for name in EXPERT_ADDITIONAL:
         operand_manifest = data[f"pi_expert_{name}_operands"]
         profile = data[f"pi_expert_{name}_profile"]

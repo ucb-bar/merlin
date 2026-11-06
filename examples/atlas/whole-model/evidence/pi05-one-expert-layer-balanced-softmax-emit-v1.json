@@ -1,0 +1,18 @@
+{
+  "application_memory_bytes": 8589934592,
+  "balanced_masked_softmax": true,
+  "finite_guarded_additive_mask": true,
+  "hypothetical_host_tanhf": false,
+  "io_memory_bytes": 67108864,
+  "linalg_sha256": "a39072c25eafb2fd01626bb7b2409bac4b1305c1874b1744d09376a51292240c",
+  "model_execution": false,
+  "numerical_qualification": false,
+  "policy_sha256": "6d09319096cd6017e2fc3fb190000e9356502b540e56ea6673263d739382adcb",
+  "precision_evidence": "synthetic_zero_scale_exponents_and_unbound_math_archive_no_calibration",
+  "program_count": 48,
+  "schema": "merlin.atlas_full_application_probe.v1",
+  "semantic_request_digest": "2fcde3224c85c97e6b1fc0b21270984071b19b27eae1f5bcb45667c20644aa35",
+  "source_constant_folds": 0,
+  "source_dead_computations": 0,
+  "status": "emitted_diagnostic"
+}

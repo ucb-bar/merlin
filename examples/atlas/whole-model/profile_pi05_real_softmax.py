@@ -132,7 +132,8 @@ def main() -> None:
         or execution["shape"] != [400, 1018]
         or execution["groups"] != 13
         or execution["readonly_stride_bytes"] != 131072
-        or execution["output_stride_bytes"] != 81920
+        or execution["output_stride_bytes"] < 32 * 2048
+        or execution["output_stride_bytes"] % 2048
         or plan["column_tiles"] != 32
         or plan["mask_application"] != "multiply-exponentials-before-global-row-sum"
     ):

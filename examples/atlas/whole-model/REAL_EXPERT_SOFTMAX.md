@@ -74,16 +74,47 @@ as the dominant measured normalization loss on these rows.
 | Reduction of the same exponentials | Mean denominator / exact sum | Mean probability row sum | RMS error vs source |
 | --- | ---: | ---: | ---: |
 | Selected left-to-right BF16 chop, measured on device model | 0.960835 | 1.038389 | 0.00039004 |
-| Balanced BF16 chop, arithmetic estimate | 0.989407 | 1.008160 | 0.00014891 |
+| Balanced BF16 chop, initial arithmetic estimate | 0.989407 | 1.008160 | 0.00014891 |
 | FP32 sum of BF16 tile sums, arithmetic estimate | 0.999996 | 0.997528 | 0.00012755 |
 | FP32 sum of all BF16 exponentials, arithmetic estimate | 1.000054 | 0.997431 | 0.00012666 |
 
-The alternatives have **not** been compiled or timed. They show numerical
-headroom, not a validated replacement implementation. Figure
-`27_pi05_expert_softmax_denominator` separates the measured output from these
-estimates. A balanced reduction could use the existing BF16 add primitive under
-a distinct explicit numerical policy; FP32 accumulation would need a qualified
-implementation on this target.
+The replay's three alternative rows were arithmetic estimates. The balanced
+variant was subsequently compiled and measured as described below; the FP32
+alternatives remain uncompiled. Figure `27_pi05_expert_softmax_denominator`
+retains the replay and its original evidence tiers.
+
+## Explicit balanced policy on the device model
+
+Merlin now forms a pairwise tree of the same 32 BF16 tile sums under a **distinct
+numerical policy**. Atlas accepts that policy through its semantic softmax,
+row-loop compiler, generated C package, and full diagnostic application. The
+[one-expert-layer compilation receipt](evidence/pi05-one-expert-layer-balanced-softmax-emit-v1.json)
+records all 48 regions emitted; its region 117 program is 6,166 words, versus
+5,941 for the original policy. The original policy recompiles to its previous
+program hash.
+
+The new [generated host C preparation](evidence/pi05-expert-balanced-softmax-prepare-v1.json)
+accepts the same source scores and mask and produces byte-identical BF16 inputs.
+It still rejects the invalid mask, fully excluded row, and NaN score. Two
+independent cold device-model runs returned identical cycles and output hashes.
+The [profile](evidence/pi05-expert-balanced-softmax-profile-v1.json) and
+[independent packing and output verifier](evidence/pi05-expert-balanced-softmax-verification-v1.json)
+bind the generated C, 64 MiB I/O memory, calibrated DMA curve, RTL numeric mode,
+and all 407,200 probabilities. The measured output hash **exactly matches** the
+earlier balanced arithmetic estimate.
+
+| Measured region 117 policy | Model cycles | DMA load / store | Mean row sum | Largest row sum | RMS error vs source |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Left-to-right BF16 chop | 7,073,477 | 5,724,160 B / 3,407,872 B | 1.038389 | 1.071525 | 0.00039004 |
+| Balanced BF16 chop | 7,352,276 | 5,724,160 B / 3,807,232 B | 1.008160 | 1.025977 | 0.00014890 |
+
+The balanced policy costs **278,799 model cycles (3.94%)** and reduces source
+probability RMS error by **61.8%** on these seeded rows. The added DMA stores
+come from its compiled scratch schedule. Figure
+`28_pi05_balanced_softmax_device` and
+`pi05_expert_balanced_softmax_rows.csv` compare the two measured programs.
+Neither complete attention propagation nor full-layer, RTL, or board timing has
+been measured, so this does not yet establish model quality or RTL speedup.
 
 The next gate is to measure and qualify the Q·Kᵀ and value-product regions
 with outputs propagated from the checkpoint-backed Q/K/V projections, then

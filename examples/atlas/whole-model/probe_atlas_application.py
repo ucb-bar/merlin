@@ -21,7 +21,12 @@ from atlas_mlir_native.gelu import GELU_POLICY
 from atlas_mlir_native.pointwise import POINTWISE_POLICY
 from atlas_mlir_native.pointwise_math import MATH_POLICY
 from atlas_mlir_native.reduction import REDUCTION_POLICY
-from atlas_mlir_native.row_softmax import GUARDED_SOFTMAX_POLICY, MASKED_SOFTMAX_POLICY, SOFTMAX_POLICY
+from atlas_mlir_native.row_softmax import (
+    BALANCED_MASKED_SOFTMAX_POLICY,
+    GUARDED_SOFTMAX_POLICY,
+    MASKED_SOFTMAX_POLICY,
+    SOFTMAX_POLICY,
+)
 from atlas_mlir_native.sigmoid import SIGMOID_POLICY
 from atlas_mlir_native.softmax_precision import FINITE_GUARDED_ADDITIVE_MASK_POLICY
 
@@ -37,7 +42,9 @@ from merlin.semantic_compiler.snapshot import open_native_snapshot
 from merlin.semantic_compiler.source_preparation import preparation_counts, prepare_source
 
 
-def diagnostic_policy(source_sha256: str, *, finite_guarded_additive_mask: bool = False) -> dict:
+def diagnostic_policy(
+    source_sha256: str, *, finite_guarded_additive_mask: bool = False, balanced_masked_softmax: bool = False
+) -> dict:
     """Select the broadest v20 routes, with uncalibrated placeholders."""
     policy = {
         "schema": "atlas.diagnostic_application_precision.v20",
@@ -61,7 +68,7 @@ def diagnostic_policy(source_sha256: str, *, finite_guarded_additive_mask: bool 
         "reduction": REDUCTION_POLICY,
         "pointwise_math": MATH_POLICY,
         "sigmoid": SIGMOID_POLICY,
-        "masked_softmax": MASKED_SOFTMAX_POLICY,
+        "masked_softmax": BALANCED_MASKED_SOFTMAX_POLICY if balanced_masked_softmax else MASKED_SOFTMAX_POLICY,
         "host_predicates": ["f32_nonzero", "mask", "select", "bucketize"],
         "host_integer_ops": list(INTEGER_OPERATIONS),
         "guarded_masked_softmax": GUARDED_SOFTMAX_POLICY,
@@ -103,6 +110,11 @@ def main() -> None:
         help="admit only 0/0xff333332 masks and reject fully excluded rows before device I/O",
     )
     parser.add_argument(
+        "--balanced-masked-softmax",
+        action="store_true",
+        help="select the explicit balanced BF16 denominator policy for masked softmax regions",
+    )
+    parser.add_argument(
         "--hypothetical-host-tanhf",
         action="store_true",
         help="diagnose past Gemma soft-cap tanh without claiming source equivalence or a linked math supplier",
@@ -126,6 +138,7 @@ def main() -> None:
         "io_memory_bytes": args.io_memory_bytes,
         "hypothetical_host_tanhf": args.hypothetical_host_tanhf,
         "finite_guarded_additive_mask": args.finite_guarded_additive_mask,
+        "balanced_masked_softmax": args.balanced_masked_softmax,
         "model_execution": False,
         "numerical_qualification": False,
     }
@@ -137,7 +150,11 @@ def main() -> None:
             else nullcontext()
         )
         with patch.dict(UNARY_MATH_OPERATIONS, tanhf), io_context:
-            policy = diagnostic_policy(source_sha, finite_guarded_additive_mask=args.finite_guarded_additive_mask)
+            policy = diagnostic_policy(
+                source_sha,
+                finite_guarded_additive_mask=args.finite_guarded_additive_mask,
+                balanced_masked_softmax=args.balanced_masked_softmax,
+            )
             policy_raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
             report["policy_sha256"] = hashlib.sha256(policy_raw).hexdigest()
             source = translate_linalg_text(
