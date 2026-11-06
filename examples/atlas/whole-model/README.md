@@ -1,6 +1,9 @@
 # Atlas: whole-model entrypoints
 
 For the 2026-11-06 bringup review, see the [meeting brief and figure set](MEETING_BRIEF_2026-11-06.md).
+The generated package includes a 43-row `coverage_matrix.csv` that labels
+planned family/phase demand, diagnostic bodies, measured bodies, and missing
+source-equivalent operator, layer, and RTL evidence.
 The [measured M/N/K sweep](MEASURED_SHAPE_SWEEP.md) records the diagnostic
 π₀.₅ expert projection receipts and their pinned memory/numeric contract.
 The [attention-score probes](ATTENTION_SCORE_PROBES.md) record Q·Kᵀ bodies for

@@ -6,7 +6,8 @@ denoise steps. The source contract is SHA-256
 `2988fd3b394baeebefc36b630f464543043483561e7d3c15f6daf22dffcea53d`.
 The [package generator](build_meeting_package.py) validates the contract and
 writes PNG/SVG plots, `shape_demand.csv`, `layers.csv`, `operations.csv`,
-`operands.csv`, measurement tables, and a manifest of input and output hashes.
+`operands.csv`, a 43-row family/phase `coverage_matrix.csv`, measurement
+tables, and a manifest of input and output hashes.
 
 ## What we can say in the meeting
 
@@ -56,6 +57,11 @@ writes PNG/SVG plots, `shape_demand.csv`, `layers.csv`, `operations.csv`,
   `unsupported_semantics`; the full Gemma application refuses an unqualified
   source-f32 attention `tanh` used in the soft-cap path; π₀.₅'s Meta export
   retains a floating `cumsum`/`func.call` admission issue.
+- The package's `coverage_matrix.csv`
+  separates planned workload calls and kernel-library status from diagnostic
+  compiler bodies, measured synthetic bodies, source-equivalent operators,
+  source-equivalent layers, and same-program RTL. All 43 demanded family/phase
+  rows still have zero measured source-equivalent operators and layers.
 - Focused composition probes now reach the target compiler with **one Gemma
   decoder layer** and **one π₀.₅ expert decoder layer**. The Gemma one-layer
   model emits Linalg with 181 importer-decomposed operations and zero opaque calls, then

@@ -854,6 +854,68 @@ def measured_attention_figure(rows: list[dict], out: Path) -> None:
     save(fig, out / "13_measured_attention_score_shape_sweep")
 
 
+def coverage_matrix_rows(data: dict) -> list[dict]:
+    """Keep structural demand separate from diagnostic bodies and full operators."""
+    measured = {
+        ("gemma/decode", "gemm"): (1, 0),
+        ("pi05/denoise_step", "gemm"): (1, 7),
+        ("gemma/decode", "attention"): (1, 7),
+        ("pi05/denoise_step", "attention"): (1, 6),
+        ("pi05/prefix", "attention"): (1, 2),
+    }
+    statuses = {}
+    for demand in data["demand"]["rows"]:
+        statuses.setdefault((demand["phase"], demand["family"]), set()).add(demand["kernel_library_coverage"])
+    rows = []
+    for family in data["matrix"]["family_matrix"]:
+        name = family["family"]
+        for phase in PHASES:
+            item = family["phases"].get(phase)
+            if not item or not item["calls"]:
+                continue
+            anchor, variants = measured.get((phase, name), (0, 0))
+            diagnostic = (
+                "compiled_matrix_body_only"
+                if name == "gemm"
+                else "compiled_qk_score_body_only"
+                if name == "attention"
+                else "unsupported_semantics"
+                if name == "conv_patch"
+                else "no_same_shape_diagnostic_measurement"
+            )
+            rows.append(
+                {
+                    "phase": phase,
+                    "family": name,
+                    "planned_workload_calls": item["calls"],
+                    "distinct_source_geometries": item["distinct_geometries"],
+                    "source_dtypes": "|".join(item["source_dtypes"]),
+                    "known_source_flops": item["known_flops"],
+                    "calls_without_flop_formula": item["unknown_flop_calls"],
+                    "source_logical_bytes": item["known_logical_bytes"],
+                    "calls_without_logical_byte_formula": item["unknown_byte_calls"],
+                    "kernel_library_coverage": "|".join(sorted(statuses.get((phase, name), ()))),
+                    "diagnostic_compiler_status": diagnostic,
+                    "npu_model_measured_anchor_shapes": anchor,
+                    "npu_model_measured_one_axis_variants": variants,
+                    "full_operator_source_equivalent_npu_model_measured": False,
+                    "full_layer_source_equivalent_npu_model_measured": False,
+                    "rtl_same_program_measured": False,
+                }
+            )
+    if len(rows) != 43:
+        raise ValueError("family/phase coverage matrix changed")
+    for family, expected in (("gemm", 9), ("attention", len(ATTENTION_MEASURED))):
+        observed = sum(
+            row["npu_model_measured_anchor_shapes"] + row["npu_model_measured_one_axis_variants"]
+            for row in rows
+            if row["family"] == family
+        )
+        if observed != expected:
+            raise ValueError(f"{family} diagnostic measurement count changed")
+    return rows
+
+
 def readiness_figure(data: dict, out: Path) -> None:
     cases = data["matrix"]["compiler_cases"]
     rows = [
@@ -955,7 +1017,14 @@ def operand_figure(operand_csv: Path, out: Path) -> int:
     return rows
 
 
-def write_csvs(data: dict, out: Path, evidence_root: Path, sweep_rows: list[dict], attention_rows: list[dict]) -> None:
+def write_csvs(
+    data: dict,
+    out: Path,
+    evidence_root: Path,
+    sweep_rows: list[dict],
+    attention_rows: list[dict],
+    coverage_rows: list[dict],
+) -> None:
     with (out / "shape_demand.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
@@ -1055,6 +1124,10 @@ def write_csvs(data: dict, out: Path, evidence_root: Path, sweep_rows: list[dict
         writer = csv.DictWriter(f, fieldnames=list(attention_rows[0]))
         writer.writeheader()
         writer.writerows(attention_rows)
+    with (out / "coverage_matrix.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(coverage_rows[0]))
+        writer.writeheader()
+        writer.writerows(coverage_rows)
 
 
 def write_index(out: Path) -> None:
@@ -1090,6 +1163,7 @@ def write_index(out: Path) -> None:
             "## Tables",
             "",
             "- [Shape demand](shape_demand.csv) — weighted source-family rows and geometries.",
+            "- [Coverage matrix](coverage_matrix.csv) — every demanded family/phase and its evidence tier.",
             "- [Layers](layers.csv) — all layer/phase rows and missing performance fields.",
             "- [Operations](operations.csv) — every observed FX call and weighted known work.",
             "- [Operands](operands.csv) — every observed FX input/output edge.",
@@ -1200,11 +1274,12 @@ def main() -> None:
     measured_sweep_figure(sweep_rows, out)
     attention_rows = measured_attention_rows(data, args.evidence_root)
     measured_attention_figure(attention_rows, out)
+    coverage_rows = coverage_matrix_rows(data)
     readiness_figure(data, out)
     operand_edges = operand_figure(operand_csv, out)
     if operand_edges != expected_operand_edges:
         raise ValueError("operand figure row count disagrees with ledger")
-    write_csvs(data, out, args.evidence_root, sweep_rows, attention_rows)
+    write_csvs(data, out, args.evidence_root, sweep_rows, attention_rows, coverage_rows)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -1234,6 +1309,7 @@ def main() -> None:
             r["full_layer_latency_cycles"] is not None for r in data["ledger"]["layers"]
         ),
         "source_shape_rows": len(data["demand"]["rows"]),
+        "coverage_family_phase_rows": len(coverage_rows),
         "gemm_ablation_cases": len(data["gemm_ablation"]["cases"]),
         "attention_ablation_cases": len(data["attention_ablation"]["cases"]),
         "projection_shapes_measured": 9,
