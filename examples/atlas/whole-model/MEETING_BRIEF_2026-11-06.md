@@ -140,6 +140,19 @@ tables, and a manifest of input and output hashes.
   calibration or a measured vision encoder. The package's
   `patch_camera_operand_variation.csv` records the exact operand and output
   hashes.
+- A **checkpoint-backed π₀.₅ expert Q projection** now has a complete
+  `(50,2048,1024)` device-model receipt. Its weight is from `pi05_base` and
+  its activation is reconstructed from the pinned source layer's seeded
+  hidden state and condition. Two runs take **7,421,545** and **7,421,518**
+  model cycles and produce identical BF16 bytes. Each loads **4,194,304 B**
+  of activation tiles and **4,194,304 B** of weight tiles, and stores
+  **262,144 B**. Useful MXU0 peak fraction is **1.380%**; DRAM's resource
+  bound is **78.918%** of the first run. Against the source FP32 Q output,
+  E4M3 format-only RMS error is **0.01775** and the device-model RMS error
+  after offline scale is **0.10378**. An independent checker verifies every
+  output cell's decoded error and five selected RTL arithmetic MAC lanes.
+  See the [receipt and plot analysis](REAL_EXPERT_Q_DIAGNOSTIC.md). This is
+  one projection, not a complete layer, model accuracy or RTL timing.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently

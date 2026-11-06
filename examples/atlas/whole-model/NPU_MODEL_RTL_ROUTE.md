@@ -60,6 +60,17 @@ placeholder. A real RV64 math and libc supply must be pinned, linked, and
 numerically qualified before the 18-input source fixture can be run through
 the host/device bridge.
 
+One generated device region has now executed separately with source-derived
+operands: the π₀.₅ expert layer 0 Q projection, `(50,2048,1024)`. Its real
+checkpoint weight and seeded source activation are packed to E4M3 under
+E8M0 scale codes 120/116. Two `npu_model` runs give 7,421,545 and 7,421,518
+model cycles with identical output bytes and the calibrated DMA curve above.
+The [independent receipt](REAL_EXPERT_Q_DIAGNOSTIC.md) records 8,388,608 load
+bytes, 262,144 store bytes, 1.380% useful MXU0 peak fraction, and 0.10378
+RMS error against the source FP32 projection. This establishes a complete
+projection on the device model, but does not execute the generated RV64 host
+application or full expert layer. RTL output and timing remain unmeasured.
+
 Reproduce the object probe from the managed Merlin worktree with fresh paths:
 
 ```sh

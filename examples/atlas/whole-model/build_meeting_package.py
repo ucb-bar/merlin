@@ -61,6 +61,9 @@ INPUTS = {
     "pi_expert_application_c": "pi05-expert-application-c-v1.json",
     "pi_expert_application_fixture": "pi05-expert-application-input-fixture-v1.json",
     "pi_expert_rv64_object": "pi05-expert-rv64-object-v1.json",
+    "pi_expert_q_operands": "pi05-expert-q-real-operands-v1.json",
+    "pi_expert_q_profile": "pi05-expert-q-real-profile-v1.json",
+    "pi_expert_q_verification": "pi05-expert-q-real-verification-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -287,6 +290,50 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or rv64["source_equivalence_qualified"]
     ):
         raise ValueError("pi0.5 generated RV64 object receipt changed scope")
+    q_operands = data["pi_expert_q_operands"]
+    q_baseline = next(
+        row for row in source_layer["format_ablation"]["self_attn.q_proj"]["rows"] if row["axis"] == "baseline"
+    )
+    if (
+        q_operands["schema"] != "merlin.atlas_real_projection_operands.v1"
+        or q_operands["matrix_shape"] != [50, 2048, 1024]
+        or q_operands["source_fixture_sha256"] != checksums["pi_expert_application_fixture"]["sha256"]
+        or q_operands["source_report_sha256"] != checksums["pi_expert_checkpoint_source"]["sha256"]
+        or q_operands["activation_e8m0_code"] != q_baseline["activation"]["e8m0_code"]
+        or q_operands["weight_e8m0_code"] != q_baseline["weight"]["e8m0_code"]
+        or abs(q_operands["format_error_rms"] - q_baseline["output_error"]["rms"]) > 1e-6
+        or q_operands["atlas_execution"]
+        or q_operands["source_layer_equivalence_qualified"]
+    ):
+        raise ValueError("pi0.5 expert Q operand fixture changed scope")
+    q_profile = data["pi_expert_q_profile"]
+    q_verification = data["pi_expert_q_verification"]
+    q_samples = q_profile["samples"]
+    if (
+        q_profile["schema"] != "atlas.real_checkpoint_projection_profile.v1"
+        or q_profile["source_shape"] != [50, 2048, 1024]
+        or q_profile["model_revision"] != q_operands["npu_model_revision"]
+        or q_profile["real_operand_manifest_sha256"] != checksums["pi_expert_q_operands"]["sha256"]
+        or q_profile["memory_contract"]["backend"] != "CurveMemoryBackend"
+        or q_profile["memory_contract"]["numerics"] != "rtl"
+        or q_profile["memory_contract"]["curve_sha256"]
+        != "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469"
+        or q_profile["rtl_status"] != "unverified"
+        or len(q_samples) != 2
+        or not q_profile["repeatability"]["passed"]
+        or any(s["output_sha256"] != q_samples[0]["output_sha256"] for s in q_samples)
+        or any(s["dma_bytes_by_operand"] != q_samples[0]["dma_bytes_by_operand"] for s in q_samples)
+        or q_verification["schema"] != "merlin.atlas_pi05_real_expert_q_verification.v1"
+        or q_verification["receipt_sha256"] != checksums["pi_expert_q_profile"]["sha256"]
+        or q_verification["operand_manifest_sha256"] != checksums["pi_expert_q_operands"]["sha256"]
+        or q_verification["program_sha256"] != q_profile["program_sha256"]
+        or q_verification["output_sha256"] != q_samples[0]["output_sha256"]
+        or q_verification["device_cycles"] != [s["device_cycles"] for s in q_samples]
+        or q_verification["rtl_fma_sampled_mac_checks"] != 5
+        or q_verification["rtl_timing_measured"]
+        or q_verification["source_layer_equivalence_qualified"]
+    ):
+        raise ValueError("pi0.5 expert Q model receipt changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -1095,6 +1142,50 @@ def expert_checkpoint_scale_figure(data: dict, out: Path) -> None:
     )
     fig.tight_layout()
     save(fig, out / "22_pi05_expert_checkpoint_scale_sensitivity")
+
+
+def expert_q_real_figure(data: dict, out: Path) -> None:
+    """Display the measured projection and its independent numerical check."""
+    sample = data["pi_expert_q_profile"]["samples"][0]
+    checked = data["pi_expert_q_verification"]
+    source_rms = checked["source_rms_f32"]
+    labels = ("E4M3 format only", "Atlas MXU0 vs format", "Atlas MXU0 vs source")
+    errors = (
+        checked["format_only_vs_source_f32"]["rms"],
+        checked["model_vs_format_only_f32"]["rms"],
+        checked["model_vs_source_f32"]["rms"],
+    )
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6))
+    axes[0].barh(labels, [100 * error / source_rms for error in errors], color=("#698f62", "#e38c3b", "#3569a8"))
+    axes[0].invert_yaxis()
+    axes[0].set_xlabel("RMS error / source projection RMS (%)")
+    for index, value in enumerate(errors):
+        axes[0].text(100 * value / source_rms, index, f"  {value:.4f} RMS", va="center", fontsize=9)
+    axes[0].set_xlim(0, 4.7)
+    charges = sample["resource_charges"]
+    axes[1].bar(
+        ("DRAM bound", "MXU0 charge", "Other charges"),
+        (charges["DRAM"], charges["MXU0"], sum(value for key, value in charges.items() if key not in ("DRAM", "MXU0"))),
+        color=("#e38c3b", "#3569a8", "#9b9b9b"),
+    )
+    axes[1].set_ylabel("Resource charge (model cycles)")
+    axes[1].set_ylim(0, sample["device_cycles"] * 1.1)
+    axes[1].text(
+        0.5,
+        0.95,
+        f"Observed: {sample['device_cycles']:,} model cycles\n"
+        f"Useful MXU0 peak fraction: {sample['mxu0_peak_fraction']:.2%}",
+        transform=axes[1].transAxes,
+        ha="center",
+        va="top",
+        fontsize=9,
+    )
+    fig.suptitle(
+        "π₀.₅ expert layer 0 Q projection (50×2048×1024)\n"
+        "Real checkpoint weight, seeded source activation; pinned npu_model, no RTL or full-layer run"
+    )
+    fig.tight_layout()
+    save(fig, out / "23_pi05_expert_q_real_device")
 
 
 def profile_figure(data: dict, out: Path) -> None:
@@ -2311,6 +2402,7 @@ def write_index(out: Path) -> None:
         ("20_real_patch_mxu_full_matrix_error", "Real π₀.₅ full matrix-body MXU0/MXU1 numerical error"),
         ("21_real_patch_camera_operand_variation", "Real π₀.₅ camera operand variation on the MXU1 matrix body"),
         ("22_pi05_expert_checkpoint_scale_sensitivity", "Real-weight π₀.₅ expert projection format sensitivity"),
+        ("23_pi05_expert_q_real_device", "Real-weight π₀.₅ expert Q projection: model cycles and numerical error"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -2343,6 +2435,8 @@ def write_index(out: Path) -> None:
             "- [Real patch scale sweep](patch_real_scale_sweep.csv) — one camera, first panel, one-step E8M0 changes.",
             "- [π₀.₅ checkpoint expert scale sweep](pi05_expert_checkpoint_scale_sweep.csv) — "
             "seven source projections, real weights, seeded synthetic activations, format only.",
+            "- [π₀.₅ expert Q measured projection](pi05_expert_q_real_projection.csv) — "
+            "checkpoint weight, seeded source activation, model cycles and numerical error.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -2372,6 +2466,12 @@ def write_index(out: Path) -> None:
             "96,792,288 staged bytes, no application run.",
             "- [π₀.₅ generated RV64 object](evidence/pi05-expert-rv64-object-v1.json) — "
             "C codegen passes; math and libc symbols remain unbound, no host ELF run.",
+            "- [π₀.₅ real-weight expert Q operands](evidence/pi05-expert-q-real-operands-v1.json) — "
+            "source-derived activation and checkpoint weight in E4M3; "
+            "[full projection model profile](evidence/pi05-expert-q-real-profile-v1.json), "
+            "[independent verification](evidence/pi05-expert-q-real-verification-v1.json), "
+            "and [operand/output bytes](evidence/pi05-expert-q-real-operands-v1/activation-e4m3.bin). "
+            "This is one projection, with no RTL or complete-layer run.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "
@@ -2411,7 +2511,8 @@ def write_index(out: Path) -> None:
             "Pass that directory as `--evidence-root` to `build_meeting_package.py` with a fresh output path.",
             "The manifest records input SHA-256 hashes so a rebuilt package can verify its source bytes.",
             "",
-            "Source logical bytes are not measured device DMA bytes. Projection cycles use synthetic E4M3 inputs.",
+            "Source logical bytes are not measured device DMA bytes. Most projection cycles use synthetic E4M3 "
+            "inputs; expert Q uses a source-derived seeded activation and checkpoint weight.",
             "",
         )
     )
@@ -2488,6 +2589,7 @@ def main() -> None:
     )
     scale_figure(data, out)
     expert_checkpoint_scale_figure(data, out)
+    expert_q_real_figure(data, out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -2508,6 +2610,29 @@ def main() -> None:
     if operand_edges != expected_operand_edges:
         raise ValueError("operand figure row count disagrees with ledger")
     write_csvs(data, out, args.evidence_root, sweep_rows, attention_rows, coverage_rows)
+    q_sample = data["pi_expert_q_profile"]["samples"][0]
+    q_check = data["pi_expert_q_verification"]
+    with (out / "pi05_expert_q_real_projection.csv").open("w", newline="") as f:
+        row = {
+            "model": "pi05",
+            "layer": 0,
+            "projection": "self_attn.q_proj",
+            "M": 50,
+            "N": 2048,
+            "K": 1024,
+            "device_model_cycles": q_sample["device_cycles"],
+            "dma_activation_load_bytes": q_sample["dma_bytes_by_operand"]["activation_load"],
+            "dma_weight_load_bytes": q_sample["dma_bytes_by_operand"]["weight_load"],
+            "dma_output_store_bytes": q_sample["dma_bytes_by_operand"]["output_store"],
+            "mxu0_peak_fraction": q_sample["mxu0_peak_fraction"],
+            "dram_bound_fraction": q_sample["resource_bound_utilization"],
+            "format_only_error_rms": q_check["format_only_vs_source_f32"]["rms"],
+            "model_error_rms": q_check["model_vs_source_f32"]["rms"],
+            "source_output_rms": q_check["source_rms_f32"],
+        }
+        writer = csv.DictWriter(f, fieldnames=list(row))
+        writer.writeheader()
+        writer.writerow(row)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -2569,6 +2694,27 @@ def main() -> None:
             if actual != record["sha256"]:
                 raise ValueError(f"{side} real MXU1 operand changed: {relative}")
             checksums[f"patch_{side}_operand:{name}"] = {"path": relative, "sha256": actual}
+    q_operands = data["pi_expert_q_operands"]
+    for name, record in q_operands["files"].items():
+        relative = f"pi05-expert-q-real-operands-v1/{name}"
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != record["sha256"] or len(raw) != record["bytes"]:
+            raise ValueError(f"expert Q operand changed: {relative}")
+        checksums[f"pi_expert_q_operand:{name}"] = {"path": relative, "sha256": actual}
+    for name in ("sample-00.bin", "sample-01.bin"):
+        relative = f"pi05-expert-q-real-profile-output-v1/{name}"
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != data["pi_expert_q_verification"]["output_sha256"] or len(raw) != 262_144:
+            raise ValueError(f"expert Q device output changed: {relative}")
+        checksums[f"pi_expert_q_output:{name}"] = {"path": relative, "sha256": actual}
+    relative = "pi05-expert-q-real-program-v1.bin"
+    raw = (args.evidence_root / relative).read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != data["pi_expert_q_profile"]["program_sha256"]:
+        raise ValueError("expert Q program changed")
+    checksums["pi_expert_q_program"] = {"path": relative, "sha256": actual}
     embed_evidence(args.evidence_root, out, checksums)
     write_index(out)
     manifest = {
@@ -2588,6 +2734,7 @@ def main() -> None:
             "18 measured score-body shapes, four synthetic complete patch matrix shapes, "
             "one real complete patch matrix body with four first-panel scale variants, "
             "one same-tile real MXU0/MXU1 model comparison and three complete real MXU1 matrix-body diagnostics, "
+            "one real-checkpoint expert Q projection with seeded source activation, "
             "and two first-panel QEMU-host/npu_model diagnostics"
         ),
         "observed_fx_calls": len(data["ledger"]["operations"]),

@@ -245,6 +245,17 @@ pins 96,792,288 input bytes and the
 fixture remains task-local and can be regenerated from the verified checkpoint
 and seed. Staging is not execution of the generated Atlas application.
 
+The staged fixture also feeds a measured **expert layer 0 Q projection**.
+[`prepare_pi05_expert_q_operands.py`](prepare_pi05_expert_q_operands.py)
+reconstructs the exact source activation, checks its hash, and packs it and
+the public checkpoint Q weight with pinned E4M3/E8M0 arithmetic. The
+`region_041` program of the conditional one-layer application runs the
+complete `(50,2048,1024)` projection on the pinned device model. Its
+[profile and independent verification](REAL_EXPERT_Q_DIAGNOSTIC.md) record
+model cycles, physical DMA bytes, numerical error, and exact reproduction
+commands. This measures one projection; the composed source layer has still
+not run on Atlas.
+
 [`probe_pi05_weight_quant.py`](probe_pi05_weight_quant.py) restores the verified
 Orbax params and selects the real `action_in_proj` weight and bias. It probes
 the pinned `npu_model` RTL FP8Pack/E8M0 and BF16 format on a seeded synthetic
