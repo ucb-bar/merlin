@@ -53,6 +53,19 @@ tables, and a manifest of input and output hashes.
   isolated scaled format errors on the same captured source tensors. The
   application needs distinct per-region precision contracts before its
   numerical accuracy can be qualified.
+- Propagating the **separately measured, explicitly scaled Q/K/V projection
+  outputs** through source F32 rotary, mask, softmax, P·V, and O math gives
+  **0.03364 O-output RMS error** on this seeded expert input (8.70% of source
+  O RMS). The source reconstruction matches captured score, P·V, and O bytes.
+  Q-only, K-only, and V-only substitutions yield O errors of 0.04423,
+  0.01326, and 0.00318 respectively. Substituting the separately measured
+  hand-scheduled **MXU1 Q** output on identical packed Q operands lowers the
+  Q+K+V offline O error to **0.01767 RMS**; MXU1 Q takes **7,410,048** model
+  cycles versus **7,421,545** for the native MXU0 Q program. This is an
+  offline numerical factor analysis; downstream device programs have **not**
+  run on those measured projection outputs, their scale contract differs
+  from the selected application, and semantic compilation has not chosen
+  MXU1 for Q.
 - Two full-shape **diagnostic projections** ran on pinned `npu_model` with
   synthetic admitted E4M3 inputs: Gemma decode gate `(1,9216,2304)` takes
   **37,046,592 warm model cycles** across 144 launches; π₀.₅ expert gate
@@ -323,6 +336,7 @@ not a calibration set or model accuracy measurement.
 | `31_pi05_staged_attention_value_product` | Measured P·V head timing, source error, and hypothetical probability-scale factor | Pinned `npu_model` selected scale; shifted scale format only |
 | `32_pi05_application_projection_scales` | Scale-zero application versus isolated scaled format errors across seven expert projections | Generated C conversions and format-only matrix products; no device application run |
 | `33_pi05_staged_attention_output_projection` | Measured O projection timing and staged source error | Pinned `npu_model`; source Q/K/V and Python staging, no composed attention |
+| `34_pi05_measured_qkv_source_attention_propagation` | Q/K/V measured-output factor errors, including MXU1 Q, through source attention math | Pinned model projection outputs; downstream F32 PyTorch only |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains

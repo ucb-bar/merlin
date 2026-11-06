@@ -21,6 +21,10 @@ feeds those measured heads into the selected output-projection program. The
 [application quantization audit](APPLICATION_QUANTIZATION_GAP.md) compares its
 scale-zero conversions with the isolated scaled projection contracts. These
 separate programs do not measure a complete attention or layer execution.
+The [measured Q/K/V propagation analysis](MEASURED_QKV_PROPAGATION.md) uses the
+isolated projection outputs in source F32 downstream attention math to
+separate projection-error contributions; the downstream programs have not run
+on those projected values.
 The [π₀.₅ patch-convolution matrix diagnostic](PATCH_CONV_MATRIX_DIAGNOSTIC.md)
 records source flattening, compiler factors, and the missing full-convolution
 steps.

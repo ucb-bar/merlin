@@ -137,6 +137,7 @@ INPUTS["pi_attention_score_operands"] = "pi05-attention-score-operands-v4.json"
 INPUTS["pi_value_product_operands"] = "pi05-value-product-operands-v1.json"
 INPUTS["pi_value_product_factors"] = "pi05-value-product-factor-analysis-v2.json"
 INPUTS["pi_application_scale_audit"] = "pi05-application-projection-scale-audit-v1.json"
+INPUTS["pi_measured_qkv_propagation"] = "pi05-measured-qkv-propagation-v2.json"
 INPUTS.update(
     {
         "pi_staged_o_operands": "pi05-staged-o-operands-v1.json",
@@ -2453,6 +2454,122 @@ def staged_attention_figure(rows: list[dict], out: Path) -> None:
     save(fig, out / "30_pi05_staged_attention_score_softmax")
 
 
+def measured_qkv_propagation_rows(data: dict, evidence_root: Path, checksums: dict) -> list[dict]:
+    report = data["pi_measured_qkv_propagation"]
+    if (
+        report["schema"] != "merlin.pi05_measured_qkv_source_attention_propagation.v2"
+        or report["complete_attention_or_layer_executed"]
+        or report["downstream_ops_compiled_or_measured_with_these_qkv"]
+        or [item["measured_projections"] for item in report["cases"]]
+        != ["q", "k", "v", "qk", "qv", "kv", "qkv", "q_mxu1", "q_mxu1_kv"]
+    ):
+        raise ValueError("measured QKV source-math propagation scope differs")
+
+    def checked(relative: str, expected: str) -> bytes:
+        raw = (evidence_root / relative).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError(f"measured QKV evidence differs: {relative}")
+        checksums[f"pi_measured_qkv:{relative}"] = {"path": relative, "sha256": expected}
+        return raw
+
+    projection = json.loads(
+        checked("pi05-expert-projection-source-v1/manifest.json", report["projection_fixture_sha256"])
+    )
+    application = json.loads(
+        checked("pi05-expert-application-inputs-v1/manifest.json", report["application_fixture_sha256"])
+    )
+    if (
+        projection["application_input_fixture_sha256"] != report["application_fixture_sha256"]
+        or report["softmax_prepare_sha256"] != checksums["pi_expert_softmax_prepare"]["sha256"]
+    ):
+        raise ValueError("measured QKV source fixture binding differs")
+    for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"):
+        for role in ("source-output", "activation") if name == "self_attn.o_proj" else ("source-output",):
+            record = projection["rows"][name][role]
+            checked(f"pi05-expert-projection-source-v1/{record['filename']}", record["sha256"])
+    for index in (5, 11, 12, 14, 15, 16):
+        record = application["inputs"][index]
+        checked(f"pi05-expert-application-inputs-v1/{record['filename']}", record["sha256"])
+    for name, expected in (
+        ("source-scores-f32.bin", report["source_score_sha256"]),
+        ("source-mask-f32.bin", report["source_mask_sha256"]),
+    ):
+        checked(f"pi05-expert-softmax-prepare-v3/{name}", expected)
+    for name in "qkv":
+        receipt = report["measured_projection_receipts"][name]
+        profile = json.loads(checked(f"pi05-expert-{name}-real-profile-v1.json", receipt["profile_sha256"]))
+        manifest = json.loads(
+            checked(f"pi05-expert-{name}-real-operands-v1/manifest.json", receipt["operand_manifest_sha256"])
+        )
+        if (
+            profile["real_operand_manifest_sha256"] != receipt["operand_manifest_sha256"]
+            or profile["samples"][0]["output_sha256"] != receipt["physical_output_sha256"]
+            or profile["samples"][0]["numerical_comparison"]["scaled_output_sha256"] != receipt["scaled_output_sha256"]
+            or receipt["model_cycles"] != [sample["device_cycles"] for sample in profile["samples"]]
+            or receipt["scale_codes"] != [manifest["activation_e8m0_code"], manifest["weight_e8m0_code"]]
+        ):
+            raise ValueError(f"measured {name.upper()} projection binding differs")
+        for sample in profile["samples"]:
+            checked(f"pi05-expert-{name}-real-profile-output-v1/{sample['output_file']}", sample["output_sha256"])
+    mxu1 = report["measured_projection_receipts"]["q_mxu1"]
+    mxu1_matrix = data["pi_expert_q_mxu1_full"]
+    if (
+        mxu1["matrix_receipt_sha256"] != checksums["pi_expert_q_mxu1_full"]["sha256"]
+        or mxu1["physical_output_sha256"] != mxu1_matrix["mxu1_output_sha256"]
+        or mxu1["model_cycles"] != mxu1_matrix["aggregate_model_cycles"]
+        or not mxu1["same_physical_e4m3_input_bytes_as_q_mxu0"]
+        or mxu1["semantic_mxu1_selected"]
+    ):
+        raise ValueError("measured MXU1 Q source-math propagation differs")
+    for repeat in range(2):
+        checked(f"pi05-expert-q-mxu1-full-v1/full-output-sample-{repeat:02d}.bin", mxu1["physical_output_sha256"])
+    rows = []
+    for case in report["cases"]:
+        if not case["finite"]:
+            raise ValueError("measured QKV propagation is nonfinite")
+        row = {"measured_projections": case["measured_projections"]}
+        for stage, key in (
+            ("score", "scores"),
+            ("probability", "probabilities"),
+            ("context", "context"),
+            ("o_output", "o_output"),
+        ):
+            row[f"{stage}_error_rms"] = case[f"{stage}_error"]["rms"]
+            row[f"{stage}_relative_error"] = case[f"{stage}_error"]["rms"] / report["source_output_rms"][key]
+        rows.append(row)
+    return rows
+
+
+def measured_qkv_propagation_figure(rows: list[dict], out: Path) -> None:
+    labels = [
+        {"q_mxu1": "Q1", "q_mxu1_kv": "Q1KV"}.get(row["measured_projections"], row["measured_projections"].upper())
+        for row in rows
+    ]
+    fig, axes = plt.subplots(1, 2, figsize=(16, 5.3))
+    indices = list(range(len(rows)))
+    for axis, stages in zip(axes, (("score", "probability"), ("context", "o_output")), strict=True):
+        for offset, stage, color, title in (
+            (-0.17, stages[0], "#3569a8", stages[0].replace("_", " ").title()),
+            (0.17, stages[1], "#e38c3b", stages[1].replace("_", " ").title()),
+        ):
+            axis.bar(
+                [index + offset for index in indices],
+                [100 * row[f"{stage}_relative_error"] for row in rows],
+                0.34,
+                label=title,
+                color=color,
+            )
+        axis.set_xticks(indices, labels)
+        axis.set(ylabel="RMS error / source RMS (%)", xlabel="Measured projection outputs substituted")
+        axis.legend(loc="upper left", bbox_to_anchor=(0, 1.10), ncol=2, frameon=False, fontsize=8)
+    fig.suptitle(
+        "π₀.₅ expert: measured Q/K/V projection errors propagated through source attention math\n"
+        "Q1 = hand-scheduled MXU1 Q; downstream rotary, mask, softmax, P·V and O are PyTorch F32"
+    )
+    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    save(fig, out / "34_pi05_measured_qkv_source_attention_propagation")
+
+
 def profile_figure(data: dict, out: Path) -> None:
     profiles = (data["gemma_projection"], data["pi_projection"])
     labels = ("Gemma decode gate", "π₀.₅ expert gate")
@@ -3684,6 +3801,10 @@ def write_index(out: Path) -> None:
         ("31_pi05_staged_attention_value_product", "π₀.₅ staged softmax output through eight P·V GEMMs"),
         ("32_pi05_application_projection_quantization_gap", "π₀.₅ generated application projection scale gap"),
         ("33_pi05_staged_attention_output_projection", "π₀.₅ measured P·V through selected O projection"),
+        (
+            "34_pi05_measured_qkv_source_attention_propagation",
+            "π₀.₅ measured Q/K/V and MXU1 Q output error through source attention math",
+        ),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -3743,6 +3864,9 @@ def write_index(out: Path) -> None:
             "- [π₀.₅ staged O projection](pi05_staged_attention_output_projection.csv) — "
             "measured P·V outputs passed to the selected application O projection, repeated on npu_model; "
             "no composed attention or layer timing.",
+            "- [π₀.₅ measured Q/K/V propagation](pi05_measured_qkv_source_attention_propagation.csv) — "
+            "measured MXU0 Q/K/V or MXU1 Q outputs substituted into source F32 rotary, softmax, P·V, and O math; "
+            "downstream programs not rerun on these values.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -3888,6 +4012,7 @@ def main() -> None:
     value_product_rows = real_value_product_rows(data, args.evidence_root, checksums)
     application_scale_rows = application_projection_scale_rows(data, args.evidence_root, checksums)
     staged_o_row = staged_o_projection_row(data, args.evidence_root, checksums)
+    measured_qkv_rows = measured_qkv_propagation_rows(data, args.evidence_root, checksums)
     product = None
     if args.out is None:
         from merlin.common.artifacts import new_product
@@ -3938,6 +4063,7 @@ def main() -> None:
     real_value_product_figure(value_product_rows, out)
     application_projection_scale_figure(application_scale_rows, out)
     staged_o_projection_figure(staged_o_row, out)
+    measured_qkv_propagation_figure(measured_qkv_rows, out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -4058,6 +4184,10 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=list(staged_o_row))
         writer.writeheader()
         writer.writerow(staged_o_row)
+    with (out / "pi05_measured_qkv_source_attention_propagation.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(measured_qkv_rows[0]))
+        writer.writeheader()
+        writer.writerows(measured_qkv_rows)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -4309,6 +4439,7 @@ def main() -> None:
             "and one separately measured O projection with Python staging; seven selected projection "
             "scale-zero format audits, "
             "one generated real-value expert softmax device region with independently checked C packing, "
+            "one format-only propagation of measured Q/K/V projection outputs through source F32 attention math, "
             "one full hand-scheduled MXU1 Q matrix diagnostic on the same physical operand bytes, "
             "and two first-panel QEMU-host/npu_model diagnostics"
         ),
@@ -4332,6 +4463,8 @@ def main() -> None:
         "pi_expert_application_projection_scale_regions_audited": len(application_scale_rows),
         "pi_expert_staged_o_projection_model_cycles": staged_o_row["model_cycles_first"],
         "pi_expert_staged_o_projection_source_error_rms": staged_o_row["selected_e4m3_both_operands_npu_model_rms"],
+        "pi_expert_measured_qkv_mxu0_source_attention_o_error_rms": measured_qkv_rows[6]["o_output_error_rms"],
+        "pi_expert_measured_qkv_mxu1_source_attention_o_error_rms": measured_qkv_rows[-1]["o_output_error_rms"],
         "pi_expert_real_value_product_strict_cycle_repeatability_passed": all(
             row["strict_repeatability_passed"] for row in value_product_rows
         ),
