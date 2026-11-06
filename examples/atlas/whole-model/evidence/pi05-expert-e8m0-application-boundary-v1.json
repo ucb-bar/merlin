@@ -1,0 +1,30 @@
+{
+  "schema": "merlin.atlas_e8m0_application_boundary.v1",
+  "scope": "pi05_one_expert_layer_diagnostic",
+  "source_linalg_sha256": "a39072c25eafb2fd01626bb7b2409bac4b1305c1874b1744d09376a51292240c",
+  "selection_sha256": "4c0ff11a323cb78aec3a108a4436648b6d1a85169baceb874ebecb5c28660b27",
+  "compile_status": "emitted_diagnostic",
+  "selected_device_segments": 48,
+  "distinct_selected_binary_sha256": 25,
+  "ordered_binary_sha256_equal_to_global_scale_layout_fold_v5": true,
+  "region_033_generated_c_sha256": "a33db87e217eebe9aa1ceb2d11dda10528fb6668217ff4d1cb543baaefc05fac",
+  "pinned_npu_model_numerics": "rtl",
+  "q_activation": {
+    "source_shape": [50, 1024],
+    "source_f32_sha256": "6fe303e4adeee0962a8b934b75bd3addcc7a72793d6a1a08c2a6114d4aa279f4",
+    "e8m0_code": 121,
+    "packed_bytes": 51200,
+    "packed_sha256": "89d88fd8d82c068874d23bc019454c7148123f223e8591de00c9dbc090be53aa",
+    "generated_c_vs_rtl_mismatches": 0
+  },
+  "q_weight": {
+    "source_shape": [2048, 1024],
+    "source_f32_sha256": "87597390a0233d965afd0e0f3e9dd629bf94673049800bcb6dfa88c628c4e3b4",
+    "e8m0_code": 117,
+    "packed_bytes": 2097152,
+    "packed_sha256": "18b5cf1f20df50e38653c3aa3a45d9e1a8117c1f51d02b1ef634cb677f1f0344",
+    "generated_c_vs_rtl_mismatches": 0
+  },
+  "model_execution": false,
+  "model_quality_measured": false
+}

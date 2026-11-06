@@ -46,6 +46,7 @@ class FloatBoundarySpec:
     pre_encode_scale_exponent: int = 0  # Multiply source by 2**e before encoding.
     canonicalize_negative_zero: bool = False  # Explicit lossy source-boundary choice.
     post_decode_scale_exponent: int = 0  # Restore logical units after a scaled contraction.
+    rtl_fp8pack_scale_code: int | None = None  # BF16 RNE, then RTL FP8Pack with E8M0 division.
 
     def __post_init__(self) -> None:
         if not self.policy or self.direction not in {"encode", "decode"}:
@@ -80,6 +81,21 @@ class FloatBoundarySpec:
             raise ValueError("post-decode scale exponent must be an integer in [-64, 64]")
         if self.direction == "encode" and self.post_decode_scale_exponent:
             raise ValueError("encode cannot have a post-decode scale")
+        if self.rtl_fp8pack_scale_code is not None and (
+            type(self.rtl_fp8pack_scale_code) is not int
+            or not 95 <= self.rtl_fp8pack_scale_code <= 159
+            or self.direction != "encode"
+            or self.format != "fp8_e4m3"
+            or self.pre_encode_scale_exponent != 127 - self.rtl_fp8pack_scale_code
+            or not self.flush_below_normal
+            or maximum != 15
+            or self.admitted_code_ranges
+            not in {
+                ((0, 0), (8, 119), (136, 247)),
+                ((0, 0), (8, 126), (136, 254)),
+            }
+        ):
+            raise ValueError("RTL FP8Pack needs its BF16/E8M0/E4M3 code contract")
         bit_max = (1 << storage_bits(self.format)) - 1
         previous = -1
         for low, high in self.admitted_code_ranges:
@@ -105,6 +121,8 @@ class FloatBoundarySpec:
             record["canonicalize_negative_zero"] = True
         if self.post_decode_scale_exponent:
             record["post_decode_scale_exponent"] = self.post_decode_scale_exponent
+        if self.rtl_fp8pack_scale_code is not None:
+            record["rtl_fp8pack_scale_code"] = self.rtl_fp8pack_scale_code
         return record
 
     def encode(self, source: np.ndarray) -> np.ndarray:
@@ -113,6 +131,16 @@ class FloatBoundarySpec:
             raise ValueError("encode requires a float32 source array and an encode policy")
         if not np.isfinite(source).all():
             raise ValueError("nonfinite source is outside the selected boundary policy")
+        if self.rtl_fp8pack_scale_code is not None:
+            from .rtl_fp8pack import rtl_fp8pack_codes
+
+            codes = rtl_fp8pack_codes(source, self.rtl_fp8pack_scale_code)
+            admitted = np.zeros(codes.shape, dtype=np.bool_)
+            for low, high in self.admitted_code_ranges:
+                admitted |= (codes >= low) & (codes <= high)
+            if not admitted.all():
+                raise ValueError("RTL FP8Pack emitted a code outside the selected target input domain")
+            return codes
         eb, mb, bias, scheme = float_format_params(self.format)
         top = (1 << eb) - 1
         maximum = (

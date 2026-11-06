@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from atlas_mlir_native.application import AtlasApplicationAdapter
-from atlas_mlir_native.application_precision import SCALED_CONTRACTION_POLICY
+from atlas_mlir_native.application_precision import RTL_PACK_CONTRACTION_POLICY, SCALED_CONTRACTION_POLICY
 from atlas_mlir_native.binding import TARGET_IDENTITY
 from atlas_mlir_native.gelu import GELU_POLICY
 from atlas_mlir_native.pointwise import POINTWISE_POLICY
@@ -48,6 +48,7 @@ def diagnostic_policy(
     finite_guarded_additive_mask: bool = False,
     balanced_masked_softmax: bool = False,
     contraction_scale_exponents: tuple[int, int] = (0, 0),
+    atlas_e8m0_scales: dict[str, list[int]] | None = None,
 ) -> dict:
     """Select the broadest v20 routes, with uncalibrated placeholders."""
     policy = {
@@ -97,6 +98,12 @@ def diagnostic_policy(
             },
         },
     }
+    if atlas_e8m0_scales is not None:
+        policy["schema"] = "atlas.diagnostic_application_precision.v22"
+        policy["contraction"] = {
+            "policy": RTL_PACK_CONTRACTION_POLICY,
+            "scale_codes_by_node": atlas_e8m0_scales,
+        }
     if finite_guarded_additive_mask:
         policy["finite_guarded_additive_softmax"] = FINITE_GUARDED_ADDITIVE_MASK_POLICY
     return policy
@@ -111,6 +118,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--memory-bytes", type=int, default=1 << 30)
     parser.add_argument("--io-memory-bytes", type=int)
+    parser.add_argument("--atlas-e8m0-scales", type=Path, help="per-contraction Atlas E8M0 code pairs JSON")
     parser.add_argument(
         "--contraction-scale-exponents",
         type=int,
@@ -141,16 +149,34 @@ def main() -> None:
         or args.memory_bytes <= 0
         or (args.io_memory_bytes is not None and args.io_memory_bytes <= 0)
         or any(not -32 <= exponent <= 32 for exponent in args.contraction_scale_exponents)
+        or args.atlas_e8m0_scales is not None
+        and tuple(args.contraction_scale_exponents) != (0, 0)
     ):
         parser.error("fresh artifact/report paths and positive memory budgets required")
     raw = args.linalg.read_bytes()
     source_sha = hashlib.sha256(raw).hexdigest()
+    atlas_e8m0_scales = None
+    if args.atlas_e8m0_scales:
+        scale_raw = args.atlas_e8m0_scales.read_bytes()
+        selection = json.loads(scale_raw)
+        if (
+            not isinstance(selection, dict)
+            or set(selection)
+            != {"schema", "scope", "source_sha256", "qualification", "selection_basis", "scale_codes_by_node"}
+            or selection["schema"] != "merlin.atlas_e8m0_application_selection.v1"
+            or selection["source_sha256"] != source_sha
+            or selection["qualification"] != "format_only; model_quality_unmeasured"
+        ):
+            parser.error("Atlas E8M0 selection does not bind this source and format scope")
+        atlas_e8m0_scales = selection["scale_codes_by_node"]
     report = {
         "schema": "merlin.atlas_full_application_probe.v1",
         "status": "not_compiled",
         "linalg_sha256": source_sha,
         "precision_evidence": (
-            "synthetic_zero_scale_exponents_and_unbound_math_archive_no_calibration"
+            "atlas_bf16_rne_e8m0_rtl_fp8pack_per_contraction_format_only"
+            if atlas_e8m0_scales is not None
+            else "synthetic_zero_scale_exponents_and_unbound_math_archive_no_calibration"
             if tuple(args.contraction_scale_exponents) == (0, 0)
             else "format_only_chosen_global_scale_exponents_and_unbound_math_archive_no_device_calibration"
         ),
@@ -162,6 +188,8 @@ def main() -> None:
         "model_execution": False,
         "numerical_qualification": False,
     }
+    if args.atlas_e8m0_scales:
+        report["atlas_e8m0_selection_sha256"] = hashlib.sha256(scale_raw).hexdigest()
     if tuple(args.contraction_scale_exponents) != (0, 0):
         report["contraction_scale_exponents"] = list(args.contraction_scale_exponents)
     try:
@@ -177,6 +205,7 @@ def main() -> None:
                 finite_guarded_additive_mask=args.finite_guarded_additive_mask,
                 balanced_masked_softmax=args.balanced_masked_softmax,
                 contraction_scale_exponents=tuple(args.contraction_scale_exponents),
+                atlas_e8m0_scales=atlas_e8m0_scales,
             )
             policy_raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
             report["policy_sha256"] = hashlib.sha256(policy_raw).hexdigest()

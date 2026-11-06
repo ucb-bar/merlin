@@ -1,27 +1,44 @@
-# π₀.₅ application projection quantization gap
+# π₀.₅ Atlas quantization status
 
 ## Hardware-format status
 
-The current full-application compile is **not yet an Atlas-native quantized
-model**. Its source graph is F32. The selected application boundary converts
-F32 operands in generated host C directly to finite-normal E4M3, with one
-global activation/weight exponent pair (+3/+11 in the retained compiled
-probe), and restores the BF16 MXU result by exponent −14. This exercises real
-Atlas E4M3 MXU0 and BF16 output programs, but the conversion is a diagnostic
-compiler policy. The pinned `npu_model` experiments use the RTL `FP8Pack`
-conversion on BF16 inputs with explicit E8M0 scale codes. Their E4M3 codes can
-include exponent-15 values that the application boundary rejects. The
-model2mlir TorchAO `fp8` scheme is also not an Atlas E4M3/E8M0 contract.
+The current one-expert-layer application has an **Atlas-native format boundary**
+but its source graph is still F32; it is not a TorchAO-quantized full model.
+The application policy selects an E8M0 activation/weight code pair for each of
+12 contraction sites in `pi05_expert_e8m0_scales.json`. Generated host C rounds
+each F32 operand to BF16, applies the selected E8M0 code, and packs RTL E4M3
+bytes. The contraction returns BF16 and restores the binary scale. The
+compiler emits 48 selected device segments (25 distinct binary hashes), with the same program bytes as
+the earlier global-scale diagnostic. The Q activation (51,200 bytes) and Q
+weight (2,097,152 bytes) generated C outputs match pinned `npu_model`
+RTL `FP8Pack` byte for byte on captured inputs.
 
-The required next implementation is an explicit Atlas quantization contract
-per compiled region: BF16 input rounding, E8M0 activation and weight scales,
-RTL-compatible FP8 packing and admission, BF16 MXU output, and scale
-restoration. Projection, QK, P·V, convolution, and VPU operations need their
-own region decisions rather than one projection scale pair. Numerical model
-quality is a separate qualification step.
+Seven projection pairs use pinned one-layer scale sweeps with an exponent step
+to keep the selected inputs in the compiler's finite-normal E4M3 domain. The
+other five pairs are provisional format-only selections. No model-quality or
+complete-application execution claim follows from this compile.
+
+`model2mlir` now has a TorchAO `atlas_e8m0_fp8_linear` transform for
+`nn.Linear`: it stores weights in FP8 E4M3FN, packs activations through
+BF16/E8M0 at runtime, and exports native `f8E4M3FN` MLIR types and the FP8
+rounding cast. This was verified on a two-Linear example with zero opaque ops.
+The π₀.₅ expert source still contains functional matmuls, so this Linear
+transform has **not** been applied to that full graph or linked to the
+compiled Atlas application. Gemma 2 2B has not yet been captured through this
+new transform. Extending the transform to functional matmuls and fusing the
+quantized capture into Atlas semantic contractions remain the integration
+steps.
+
+The compiler currently admits only finite-normal E4M3 codes even though RTL
+`FP8Pack` can emit exponent-15 values. Scale selection needs representative
+inputs and either a proven full RTL input domain in the target or a guarded
+finite-normal policy. Convolution and VPU regions need their own format and
+precision decisions. Numerical model quality is a separate qualification.
+
+## Earlier global-scale diagnostic
 
 The compiled one-expert-layer application is a diagnostic semantic lowering.
-Its seven projection regions currently convert F32 operands directly to
+Its seven projection regions converted F32 operands directly to
 finite-normal E4M3 with **scale zero**. The earlier isolated real-weight
 projection experiments use source F32 rounded to BF16 and then `npu_model`
 RTL FP8 conversion with explicit E8M0 activation and weight scales. These are
@@ -56,8 +73,8 @@ hidden state, prefix cache, conditioning, and mask. These numbers therefore
 identify a concrete compilation policy gap, not a representative model
 accuracy estimate.
 
-The existing `atlas-mlir` diagnostic application policy has an
-`operand_scale_exponents` pair, but it applies **one pair globally** to every
+The earlier `atlas-mlir` diagnostic application policy used an
+`operand_scale_exponents` pair and applied **one pair globally** to every
 contraction region. The [global projection scale probe](GLOBAL_PROJECTION_SCALE_CANDIDATES.md)
 finds that +3/+11 is a plausible shared pair for **these seven projections**
 on this one input, with a worst format-only error of 3.81% of source output

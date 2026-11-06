@@ -34,21 +34,32 @@ def render_bf16_codes_c(spec: FloatBoundarySpec, count: int, prefix: str) -> str
     would change already encoded values. As with the f32 encoder, callers
     provide valid disjoint buffers and the complete domain is checked first.
     """
-    if (type(count) is not int or count <= 0 or not prefix or not prefix.isascii()
-            or not prefix.isidentifier() or not prefix[0].isalpha()
-            or spec.direction != "encode" or spec.format != "bf16"
-            or spec.pre_encode_scale_exponent or spec.flush_below_normal
-            or spec.canonicalize_negative_zero):
+    if (
+        type(count) is not int
+        or count <= 0
+        or not prefix
+        or not prefix.isascii()
+        or not prefix.isidentifier()
+        or not prefix[0].isalpha()
+        or spec.direction != "encode"
+        or spec.format != "bf16"
+        or spec.pre_encode_scale_exponent
+        or spec.flush_below_normal
+        or spec.canonicalize_negative_zero
+    ):
         raise ValueError("raw BF16 input needs a code-domain policy without numerical conversion")
     eb, mb, _, scheme = float_format_params(spec.format)
     if (eb, mb, scheme) != (8, 7, "ieee"):
         raise ValueError("raw BF16 input requires its IEEE exponent layout")
     maximum = (1 << eb) - 2 if spec.max_normal_exponent_code is None else spec.max_normal_exponent_code
     limit = (maximum << mb) | ((1 << mb) - 1)
-    admitted = " || ".join(
-        f"(code >= {low}u && code <= {high}u)" if low else f"code <= {high}u"
-        for low, high in spec.admitted_code_ranges
-    ) or "1"
+    admitted = (
+        " || ".join(
+            f"(code >= {low}u && code <= {high}u)" if low else f"code <= {high}u"
+            for low, high in spec.admitted_code_ranges
+        )
+        or "1"
+    )
     return f"""#include <stddef.h>
 #include <stdint.h>
 _Static_assert(SIZE_MAX/2 >= {count}ULL, "source tensor exceeds host size_t");
@@ -137,6 +148,8 @@ def render_f32_operand_c(conversion: BoundaryConversion, prefix: str) -> str:
         if spec.pre_encode_scale_exponent:
             raise ValueError("C BF16 conversion does not support a pre-encode scale")
         return _render_bf16_operand_c(conversion, prefix, source_index)
+    if spec.rtl_fp8pack_scale_code is not None:
+        return _render_rtl_fp8pack_operand_c(conversion, prefix, source_index)
     codebook = prefix + "_codebook"
     table = "\n".join(render_finite_f32_codebook_c(codebook, finite_f32_codebook(spec)))
     return f"""#include <float.h>
@@ -160,6 +173,55 @@ static int {prefix}(const float *source, uint8_t *output) {{
     }}
   }}
   return MERLIN_F32_U8_OK;
+}}
+"""
+
+
+def _render_rtl_fp8pack_operand_c(conversion: BoundaryConversion, prefix: str, source_index: str) -> str:
+    """Integer-only BF16 RNE and RTL FP8Pack for one fixed E8M0 scale."""
+    spec = conversion.spec
+    assert spec is not None and spec.rtl_fp8pack_scale_code is not None
+    rows, cols = conversion.target_type.shape
+    scale_code = spec.rtl_fp8pack_scale_code
+    admitted = " || ".join(
+        f"(code>={low}u && code<={high}u)" if low else f"code<={high}u" for low, high in spec.admitted_code_ranges
+    )
+    return f"""#include <float.h>
+#include <stddef.h>
+#include <stdint.h>
+_Static_assert(sizeof(float)==4 && FLT_RADIX==2 && FLT_MANT_DIG==24 && FLT_MAX_EXP==128,
+               "RTL FP8Pack source requires binary32 float");
+_Static_assert(SIZE_MAX/4 >= {rows * cols}ULL, "source tensor exceeds host size_t");
+static int {prefix}(const float *source,uint8_t *output) {{
+  if (!source || !output) return 1;
+  for (unsigned pass=0; pass<2; ++pass) {{
+    for (size_t row=0; row<{rows}u; ++row) {{
+      for (size_t col=0; col<{cols}u; ++col) {{
+        uint32_t bits;
+        __builtin_memcpy(&bits,source+({source_index}),4u);
+        if ((bits&0x7f800000u)==0x7f800000u) return 1;
+        uint32_t raw=(bits+0x7fffu+((bits>>16)&1u))>>16;
+        unsigned sign=raw>>15, exponent=(raw>>7)&255u, mantissa=raw&127u;
+        unsigned code;
+        if (exponent==0u || (exponent==255u && mantissa!=0u)) code=0u;
+        else if (exponent==255u) code=(sign<<7)|0x7eu;
+        else {{
+          int adjusted=(int)exponent-127-({scale_code}-127);
+          unsigned significand=128u|mantissa, truncated=significand>>4;
+          unsigned rounded=truncated+((significand&8u)!=0u &&
+                           ((significand&7u)!=0u || (truncated&1u)!=0u));
+          if (rounded==16u) {{ ++adjusted; rounded=8u; }}
+          unsigned fraction=(rounded-8u)&7u;
+          if (adjusted>8 || (adjusted==8 && fraction==7u)) code=(sign<<7)|0x7eu;
+          else if (adjusted< -6) code=0u;
+          else code=(sign<<7)|((unsigned)(adjusted+7)<<3)|fraction;
+        }}
+        if (!({admitted})) return 2;
+        if (pass) output[row*{cols}u+col]=(uint8_t)code;
+      }}
+    }}
+  }}
+  return 0;
 }}
 """
 
