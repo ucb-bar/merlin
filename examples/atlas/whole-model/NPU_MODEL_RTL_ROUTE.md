@@ -60,16 +60,35 @@ placeholder. A real RV64 math and libc supply must be pinned, linked, and
 numerically qualified before the 18-input source fixture can be run through
 the host/device bridge.
 
-One generated device region has now executed separately with source-derived
-operands: the π₀.₅ expert layer 0 Q projection, `(50,2048,1024)`. Its real
-checkpoint weight and seeded source activation are packed to E4M3 under
-E8M0 scale codes 120/116. Two `npu_model` runs give 7,421,545 and 7,421,518
-model cycles with identical output bytes and the calibrated DMA curve above.
-The [independent receipt](REAL_EXPERT_Q_DIAGNOSTIC.md) records 8,388,608 load
-bytes, 262,144 store bytes, 1.380% useful MXU0 peak fraction, and 0.10378
-RMS error against the source FP32 projection. This establishes a complete
-projection on the device model, but does not execute the generated RV64 host
-application or full expert layer. RTL output and timing remain unmeasured.
+The [source-value finite-mask host probe](evidence/pi05-expert-softmax-prepare-v3.json)
+does exercise one generated C component: the `region_117` score and mask
+admission and BF16 packer. It reconstructs all 407,200 source scores from the
+staged Q/K outputs and prefix key, and the C accepts the seeded source mask
+while rejecting three invalid inputs. The receipt retains source and packed
+byte hashes. It does not call the device region, link the RV64 application, or
+measure host or device cycles.
+
+The [compiled softmax region measurement](REAL_EXPERT_SOFTMAX.md) then stages
+those same source-derived scores and keep codes for generated `region_117` on
+the pinned device model. Two cold runs match at 7,073,477 model cycles with
+identical output; the generated C packers and scatter routine independently
+check the physical input/output layout. The source probabilities sum to about
+1 per row, while the device-model rows sum to 1.015–1.072. This numerical
+drift must be qualified before a composed attention or layer result can be
+called source-equivalent. Host ISA, RTL, and board execution remain absent
+for this region.
+
+Seven generated GEMM regions have now executed separately with source-derived
+operands: the π₀.₅ expert layer 0 Q/K/V/O and gate/up/down projections. The
+public checkpoint weights and seeded source activations are packed to E4M3
+under pinned E8M0 codes. The [per-projection receipts and table](REAL_EXPERT_PROJECTIONS.md)
+record warm model cycles from 927,758 to 14,842,958, physical DMA,
+1.380–1.406% useful MXU0 peak fractions, and full-output numerical error.
+Q alone takes 7,421,545 cold and 7,421,518 warm model cycles, with
+8,388,608 load bytes, 262,144 store bytes, and 0.10378 RMS error against
+its source FP32 projection. These measurements cover independent complete
+projections; they do not execute the generated RV64 host application or a
+composed expert layer. RTL output and timing remain unmeasured.
 
 The same Q operands were also measured on a hand-scheduled MXU1 path over
 all 128 output tiles. The [full receipt and independent audit](REAL_EXPERT_Q_DIAGNOSTIC.md)

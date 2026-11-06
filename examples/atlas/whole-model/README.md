@@ -225,6 +225,20 @@ The generated meeting package includes a seven-projection figure and
 `pi05_expert_checkpoint_scale_sweep.csv`.
 These are format-only errors, not Atlas device or composed-layer errors.
 
+The [generated softmax host preparation probe](evidence/pi05-expert-softmax-prepare-v3.json)
+reconstructs the source expert layer's 407,200 attention scores from staged
+Q/K outputs and prefix keys, checks them against the pinned source statistics,
+and calls the actual generated `region_117` C admission and BF16 packing
+functions. The source mask has only `0x00000000` and `0xff333332` values and
+534 allowed columns per row. The C accepts the source values and rejects an
+invalid mask code, a fully excluded row, and a NaN score. This validates the
+host input path for one softmax region. The [real softmax device result](REAL_EXPERT_SOFTMAX.md)
+runs the compiled region on those exact source-derived bytes. Two cold model
+runs take 7,073,477 cycles and produce the same output. The independent check
+finds output probability row sums of 1.015–1.072 versus about 1.0 in the
+source. This is a numerical qualification issue, with no complete-layer or
+RTL timing claim.
+
 ```sh
 PYTHONPATH="$TMPDIR/openpi_source/src" "$TMPDIR/pi05-venv/bin/python" \
   examples/atlas/whole-model/probe_pi05_expert_checkpoint.py \
@@ -246,7 +260,7 @@ fixture remains task-local and can be regenerated from the verified checkpoint
 and seed. Staging is not execution of the generated Atlas application.
 
 The staged fixture also feeds a measured **expert layer 0 Q projection**.
-[`prepare_pi05_expert_q_operands.py`](prepare_pi05_expert_q_operands.py)
+[`prepare_pi05_expert_projection_operands.py`](prepare_pi05_expert_projection_operands.py)
 reconstructs the exact source activation, checks its hash, and packs it and
 the public checkpoint Q weight with pinned E4M3/E8M0 arithmetic. The
 `region_041` program of the conditional one-layer application runs the
@@ -257,6 +271,13 @@ commands. This measures one projection; the composed source layer has still
 not run on Atlas. A separate hand-scheduled MXU1 diagnostic covers all 128
 output tiles with identical physical E4M3 operands and a full-output
 comparison; it is not a selected semantic compiler lowering.
+
+The [seven-projection measurement table](REAL_EXPERT_PROJECTIONS.md) extends
+that check to K, V, O, gate, up, and down at their full source shapes. Each
+uses its own checkpoint weight and source-derived activation. The meeting
+package retains the seven receipts, raw output bytes, independent checks, and
+the per-projection latency, DMA, utilization, and error comparison. The
+projections are independent measurements; no composed layer has run.
 
 [`probe_pi05_weight_quant.py`](probe_pi05_weight_quant.py) restores the verified
 Orbax params and selects the real `action_in_proj` weight and bias. It probes

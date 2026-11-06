@@ -66,6 +66,18 @@ variants around the π₀.₅ anchor. The [attention-score probes](ATTENTION_SCO
 add two Q·Kᵀ-only bodies. Neither set fills a source-equivalent layer latency
 or utilization field in the ledger.
 
+The [seven π₀.₅ expert projection receipts](REAL_EXPERT_PROJECTIONS.md) now
+measure Q/K/V/O and gate/up/down at complete source shapes with public
+checkpoint weights and seeded source-layer activations. Warm cycles span
+927,758–14,842,958; useful MXU0 peak fractions are 1.380–1.406%, with
+physical DMA and numerical error retained per operand. The
+[compiled real-value softmax region](REAL_EXPERT_SOFTMAX.md) takes 7,073,477
+model cycles on 400 source-derived rows, with 5,724,160 B loaded and
+3,407,872 B stored. Its output rows sum to 1.015–1.072 rather than the
+source's approximately 1.0. The projections use source activations
+independently and the softmax result has not propagated downstream. These
+operator measurements do not fill any full-layer latency or utilization cell.
+
 The resource bound sums the largest schedule-independent charge of each
 serialized panel; DRAM is that charge on every panel. Its denominator is the
 reported complete-shape model cycles. The

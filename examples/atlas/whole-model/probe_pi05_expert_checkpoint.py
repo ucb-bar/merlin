@@ -195,6 +195,45 @@ def _stage_application_fixture(
     }
 
 
+def _stage_projection_fixture(
+    destination: Path,
+    report_bytes: bytes,
+    application_fixture: dict,
+    captures: dict[str, torch.Tensor],
+    source_outputs: dict[str, torch.Tensor],
+    projection_names: tuple[str, ...],
+) -> None:
+    if application_fixture is None:
+        raise ValueError("projection fixture requires compiled application fixture")
+    destination.mkdir(parents=True, exist_ok=False)
+    rows = {}
+    for name in projection_names:
+        stem = name.replace(".", "-")
+        activation = np.ascontiguousarray(captures[name].float().reshape(-1, captures[name].shape[-1]).numpy())
+        source_output = np.ascontiguousarray(source_outputs[name].numpy())
+        files = {}
+        for kind, array in (("activation", activation), ("source-output", source_output)):
+            filename = f"{stem}-{kind}-f32.bin"
+            payload = array.tobytes()
+            (destination / filename).write_bytes(payload)
+            files[kind] = {
+                "filename": filename,
+                "shape": list(array.shape),
+                "bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        rows[name] = files
+    manifest = {
+        "schema": "merlin.atlas_pi05_expert_projection_source_fixture.v1",
+        "source_report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+        "application_input_fixture_sha256": application_fixture["manifest_sha256"],
+        "rows": rows,
+        "atlas_execution": False,
+        "source_layer_equivalence_qualified": False,
+    }
+    (destination / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
 def probe(args: argparse.Namespace) -> dict:
     spec = _verified_sources(args)
     sys.path.insert(0, str(args.openpi_source / "src"))
@@ -313,12 +352,14 @@ def probe(args: argparse.Namespace) -> dict:
             output,
         )
     format_ablation = {}
+    source_outputs = {}
     for name in projection_names:
         module = layer.get_submodule(name)
         activation = captures[name].float().reshape(-1, module.in_features).to(torch.bfloat16)
         weight = module.weight.detach().to(torch.bfloat16)
         source_projection = torch.nn.functional.linear(captures[name].float(), module.weight.float())
         source_projection = source_projection.reshape(-1, module.out_features)
+        source_outputs[name] = source_projection
         a_code, w_code = _scale_code(activation), _scale_code(weight)
         rows = sweep_scales(
             activation=activation,
@@ -337,7 +378,7 @@ def probe(args: argparse.Namespace) -> dict:
             "source_output_rms": float(source_projection.square().mean().sqrt()),
             "rows": rows,
         }
-    return {
+    report = {
         "schema": "merlin.atlas_pi05_expert_checkpoint_probe.v1",
         "scope": "source_pytorch_one_expert_layer_with_real_checkpoint_weights_and_seeded_synthetic_inputs",
         "checkpoint_manifest_sha256": _sha(MANIFEST),
@@ -369,6 +410,14 @@ def probe(args: argparse.Namespace) -> dict:
         "source_equivalence_qualified": False,
         "model_accuracy_measured": False,
     }
+    report_bytes = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
+    if args.expected_source_report is not None and report_bytes != args.expected_source_report.read_bytes():
+        raise ValueError("repeated source expert layer differs from pinned report")
+    if args.projection_fixture_out is not None:
+        _stage_projection_fixture(
+            args.projection_fixture_out, report_bytes, fixture, captures, source_outputs, projection_names
+        )
+    return report
 
 
 def main() -> None:
@@ -379,6 +428,8 @@ def main() -> None:
     parser.add_argument("--npu-model-source", required=True, type=Path)
     parser.add_argument("--application-c", type=Path)
     parser.add_argument("--fixture-out", type=Path)
+    parser.add_argument("--expected-source-report", type=Path)
+    parser.add_argument("--projection-fixture-out", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if args.out.exists():
@@ -387,6 +438,10 @@ def main() -> None:
         parser.error("--application-c and --fixture-out must be supplied together")
     if args.fixture_out is not None and args.fixture_out.exists():
         parser.error("fresh fixture directory required")
+    if args.projection_fixture_out is not None and args.projection_fixture_out.exists():
+        parser.error("fresh projection fixture directory required")
+    if args.projection_fixture_out is not None and args.fixture_out is None:
+        parser.error("projection fixture requires application fixture")
     report = probe(args)
     args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(json.dumps({"source_layer_executed": True, "output_rms": report["output_rms"]}))

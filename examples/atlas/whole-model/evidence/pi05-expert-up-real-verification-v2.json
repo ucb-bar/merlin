@@ -1,0 +1,57 @@
+{
+  "device_cycles": [
+    14842985,
+    14842958
+  ],
+  "dma_bytes_by_operand": {
+    "activation_load": 8388608,
+    "output_store": 524288,
+    "weight_load": 8388608
+  },
+  "dma_load_bytes": 16777216,
+  "dma_store_bytes": 524288,
+  "format_only_vs_source_f32": {
+    "max_abs": 0.1980288028717041,
+    "mean_abs": 0.027849576588520223,
+    "rms": 0.03515490229624697
+  },
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_latency_mode": "unloaded",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096,
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "numerics": "rtl",
+    "vmem_size": 1572864
+  },
+  "model_vs_format_only_f32": {
+    "max_abs": 0.33746337890625,
+    "mean_abs": 0.024893435558769852,
+    "rms": 0.03569006827625845
+  },
+  "model_vs_source_f32": {
+    "max_abs": 0.40430498123168945,
+    "mean_abs": 0.03847171330360766,
+    "rms": 0.05004446969357626
+  },
+  "operand_manifest_sha256": "e6575d3a2fd07ad0fb441463c880f817fa456724316212ab583812d5c91a47d8",
+  "output_sha256": "69646c75d3db9dd2dff8a703e0414b242308185a9f7d60569044dfc7f8ceda0c",
+  "program_sha256": "eca34a3da05b4047c55c6ff41bc7ea63cc155f7cf988e86a80c979f53c139fea",
+  "receipt_sha256": "c8bcfaab617ab3c4fd3c5e2e61bd47b4cd8fd298b982705b6f1cc83a44edf705",
+  "rtl_fma_sampled_mac_checks": 5,
+  "rtl_timing_measured": false,
+  "schema": "merlin.atlas_pi05_real_expert_projection_verification.v1",
+  "scope": "one_complete_expert_up_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation",
+  "source_layer_equivalence_qualified": false,
+  "source_rms_f32": 1.0124830465181978,
+  "worst_unrounded_dot_coordinate": [
+    18,
+    4012
+  ]
+}

@@ -66,6 +66,11 @@ INPUTS = {
     "pi_expert_q_verification": "pi05-expert-q-real-verification-v1.json",
     "pi_expert_q_mxu1_full": "pi05-expert-q-mxu1-full-v1/matrix-body.json",
     "pi_expert_q_mxu1_verification": "pi05-expert-q-mxu1-full-verification-v1.json",
+    "pi_expert_projection_source": "pi05-expert-projection-source-v1.json",
+    "pi_expert_softmax_prepare": "pi05-expert-softmax-prepare-v3.json",
+    "pi_expert_real_softmax_profile": "pi05-expert-real-softmax-v6.json",
+    "pi_expert_real_softmax_repeat": "pi05-expert-real-softmax-v5.json",
+    "pi_expert_real_softmax_verification": "pi05-expert-real-softmax-verification-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -103,6 +108,28 @@ INPUTS = {
 }
 
 PATCH_SCALE_VARIANTS = ("activation-minus1", "activation-plus1", "weight-minus1", "weight-plus1")
+EXPERT_PROJECTIONS = {
+    "q": ("self_attn.q_proj", [50, 2048, 1024], 41),
+    "k": ("self_attn.k_proj", [50, 256, 1024], 50),
+    "v": ("self_attn.v_proj", [50, 256, 1024], 59),
+    "o": ("self_attn.o_proj", [50, 1024, 2048], 133),
+    "gate": ("mlp.gate_proj", [50, 4096, 1024], 160),
+    "up": ("mlp.up_proj", [50, 4096, 1024], 167),
+    "down": ("mlp.down_proj", [50, 1024, 4096], 174),
+}
+EXPERT_ADDITIONAL = tuple(name for name in EXPERT_PROJECTIONS if name != "q")
+EXPERT_PROFILE_VERSION = {name: ("v3" if name in ("k", "v") else "v2") for name in EXPERT_ADDITIONAL}
+INPUTS.update(
+    {
+        f"pi_expert_{name}_{kind}": f"pi05-expert-{name}-real-{kind}-"
+        f"{'v1' if kind == 'operands' else EXPERT_PROFILE_VERSION[name]}.json"
+        for name in EXPERT_ADDITIONAL
+        for kind in ("operands", "profile", "verification")
+    }
+)
+INPUTS.update(
+    {f"pi_expert_{name}_raw_profile": f"pi05-expert-{name}-real-profile-raw-v1.json" for name in EXPERT_ADDITIONAL}
+)
 PATCH_MEASURED_VARIANTS = (
     ("M289", "patch_matrix_m289", 4),
     ("N1280", "patch_matrix_n1280", 8),
@@ -366,6 +393,147 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or q_mxu1_verify["source_layer_equivalence_qualified"]
     ):
         raise ValueError("pi0.5 expert Q MXU1 diagnostic changed scope")
+    projection_source = data["pi_expert_projection_source"]
+    if (
+        projection_source["schema"] != "merlin.atlas_pi05_expert_projection_source_fixture.v1"
+        or projection_source["source_report_sha256"] != checksums["pi_expert_checkpoint_source"]["sha256"]
+        or projection_source["application_input_fixture_sha256"] != checksums["pi_expert_application_fixture"]["sha256"]
+        or set(projection_source["rows"]) != {item[0] for item in EXPERT_PROJECTIONS.values()}
+        or projection_source["atlas_execution"]
+        or projection_source["source_layer_equivalence_qualified"]
+    ):
+        raise ValueError("pi0.5 projection source fixture changed scope")
+    softmax_prepare = data["pi_expert_softmax_prepare"]
+    if (
+        softmax_prepare["schema"] != "merlin.atlas_pi05_expert_softmax_host_prepare_probe.v1"
+        or softmax_prepare["scope"] != "generated_region_117_host_admission_and_bf16_packing_only"
+        or softmax_prepare["source_report_sha256"] != checksums["pi_expert_checkpoint_source"]["sha256"]
+        or softmax_prepare["projection_fixture_sha256"] != checksums["pi_expert_projection_source"]["sha256"]
+        or softmax_prepare["application_fixture_sha256"] != checksums["pi_expert_application_fixture"]["sha256"]
+        or softmax_prepare["combined_c_sha256"]
+        != data["pi_one_layer_finite_mask"]["artifact_sha256"]["c-package/combined/full_model_probe_combined.c"]
+        or softmax_prepare["scores_shape"] != [1, 8, 50, 1018]
+        or softmax_prepare["score_range_f32"] != source_layer["source_score_range_f32"]
+        or softmax_prepare["source_mask_codes"] != ["0x00000000", "0xff333332"]
+        or softmax_prepare["allowed_per_row"] != [534]
+        or softmax_prepare["checked_score_cells"] != 407200
+        or not softmax_prepare["generated_host_prepare_accepted"]
+        or set(softmax_prepare["rejected_mutations"]) != {"invalid_mask_value", "fully_excluded_row", "nan_score"}
+        or not all(softmax_prepare["rejected_mutations"].values())
+        or softmax_prepare["device_region_executed"]
+        or softmax_prepare["composed_layer_executed"]
+        or softmax_prepare["rtl_executed"]
+    ):
+        raise ValueError("pi0.5 source softmax host admission changed scope")
+    softmax_profile = data["pi_expert_real_softmax_profile"]
+    softmax_repeat = data["pi_expert_real_softmax_repeat"]
+    softmax_verified = data["pi_expert_real_softmax_verification"]
+    if (
+        softmax_profile["schema"] != "merlin.atlas_pi05_expert_real_softmax_profile.v1"
+        or softmax_profile["scope"] != "one_source_derived_expert_layer_0_attention_softmax_device_region"
+        or softmax_profile["host_prepare_sha256"] != checksums["pi_expert_softmax_prepare"]["sha256"]
+        or softmax_profile["program_sha256"]
+        != data["pi_one_layer_finite_mask"]["artifact_sha256"]["segments/region_117/program.bin"]
+        or softmax_profile["model_revision"] != "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"
+        or softmax_profile["memory_backend"] != "CurveMemoryBackend"
+        or softmax_profile["memory_curve_sha256"] != q_profile["memory_contract"]["curve_sha256"]
+        or softmax_profile["numerics"] != "rtl"
+        or softmax_profile["score_shape"] != [1, 8, 50, 1018]
+        or softmax_profile["groups"] != 13
+        or softmax_profile["device_model_cycles"] <= 0
+        or softmax_profile["output_bytes"] != 400 * 1018 * 2
+        or softmax_profile["output_physical_bytes"] != 13 * 32 * 2048
+        or not softmax_profile["device_region_executed"]
+        or softmax_profile["host_isa_executed"]
+        or softmax_profile["composed_layer_executed"]
+        or softmax_profile["rtl_executed"]
+        or softmax_repeat["program_sha256"] != softmax_profile["program_sha256"]
+        or softmax_repeat["input_image_sha256"] != softmax_profile["input_image_sha256"]
+        or softmax_repeat["output_sha256"] != softmax_profile["output_sha256"]
+        or softmax_repeat["device_model_cycles"] != softmax_profile["device_model_cycles"]
+        or softmax_verified["schema"] != "merlin.atlas_pi05_expert_real_softmax_verification.v1"
+        or softmax_verified["profile_sha256"] != checksums["pi_expert_real_softmax_profile"]["sha256"]
+        or softmax_verified["repeat_profile_sha256"] != checksums["pi_expert_real_softmax_repeat"]["sha256"]
+        or softmax_verified["host_prepare_sha256"] != checksums["pi_expert_softmax_prepare"]["sha256"]
+        or not softmax_verified["generated_c_packed_input_matches_model_image"]
+        or not softmax_verified["generated_c_scattered_output_matches_saved_output"]
+        or not softmax_verified["repeated_cold_run_matches_cycles_and_output"]
+        or softmax_verified["checked_output_cells"] != 407200
+        or softmax_verified["masked_nonzero_cells"] != 0
+        or len(softmax_verified["model_row_sums"]) != 400
+        or len(softmax_verified["source_row_sums"]) != 400
+        or len(softmax_verified["per_row_source_error_rms"]) != 400
+        or softmax_verified["model_row_sum_range"] != softmax_profile["output_row_sums_range"]
+        or softmax_verified["rtl_timing_measured"]
+        or softmax_verified["composed_layer_executed"]
+    ):
+        raise ValueError("pi0.5 real softmax device receipt changed scope")
+    for name, (source_name, shape, _region) in EXPERT_PROJECTIONS.items():
+        source_row = projection_source["rows"][source_name]
+        format_row = source_layer["format_ablation"][source_name]
+        if (
+            source_row["activation"]["shape"] != [shape[0], shape[2]]
+            or source_row["source-output"]["shape"] != [shape[0], shape[1]]
+            or source_row["activation"]["sha256"] != format_row["activation_sha256"]
+        ):
+            raise ValueError(f"pi0.5 source projection fixture differs: {name}")
+        if name == "q":
+            continue
+        operands = data[f"pi_expert_{name}_operands"]
+        profile = data[f"pi_expert_{name}_profile"]
+        raw_profile = data[f"pi_expert_{name}_raw_profile"]
+        verified = data[f"pi_expert_{name}_verification"]
+        baseline = next(row for row in format_row["rows"] if row["axis"] == "baseline")
+        expected_operand_kind = (
+            f"public_pi05_checkpoint_{name}_weight_and_seeded_source_activation_e4m3; not representative calibration"
+        )
+        correction = profile.get("descriptive_label_correction", {})
+        if (
+            operands["schema"] != "merlin.atlas_real_projection_operands.v1"
+            or operands["scope"]
+            != f"pi05_expert_layer_0_{name}_projection_real_checkpoint_weight_seeded_source_activation"
+            or operands["matrix_shape"] != shape
+            or operands["source_fixture_sha256"] != checksums["pi_expert_application_fixture"]["sha256"]
+            or operands["source_report_sha256"] != checksums["pi_expert_checkpoint_source"]["sha256"]
+            or operands["activation_e8m0_code"] != baseline["activation"]["e8m0_code"]
+            or operands["weight_e8m0_code"] != baseline["weight"]["e8m0_code"]
+            or abs(operands["format_error_rms"] - baseline["output_error"]["rms"]) > 1e-6
+            or operands.get("projection_fixture_sha256")
+            != (checksums["pi_expert_projection_source"]["sha256"] if name in ("o", "gate", "up", "down") else None)
+            or operands["atlas_execution"]
+            or operands["source_layer_equivalence_qualified"]
+            or profile["schema"] != "atlas.real_checkpoint_projection_profile.v1"
+            or profile["scope"] != "one_real_checkpoint_projection_complete_shape"
+            or profile["operand_kind"] != expected_operand_kind
+            or profile["source_shape"] != shape
+            or profile["body_shape"] != shape
+            or profile["launch_counts"] != [1, 1]
+            or profile["measured_launch_counts"] != [1, 1]
+            or profile["real_operand_manifest_sha256"] != checksums[f"pi_expert_{name}_operands"]["sha256"]
+            or profile["memory_contract"]["curve_sha256"] != q_profile["memory_contract"]["curve_sha256"]
+            or profile["memory_contract"]["numerics"] != "rtl"
+            or profile["memory_contract"]["backend"] != "CurveMemoryBackend"
+            or profile["rtl_status"] != "unverified"
+            or not profile["repeatability"]["passed"]
+            or len(profile["samples"]) != 2
+            or any(sample["output_sha256"] != profile["samples"][0]["output_sha256"] for sample in profile["samples"])
+            or correction.get("raw_receipt_sha256") != checksums[f"pi_expert_{name}_raw_profile"]["sha256"]
+            or correction.get("field") != "operand_kind"
+            or correction.get("old") != raw_profile["operand_kind"]
+            or correction.get("new") != expected_operand_kind
+            or correction.get("measurement_fields_changed")
+            or any(raw_profile[key] != profile[key] for key in raw_profile if key != "operand_kind")
+            or verified["schema"] != "merlin.atlas_pi05_real_expert_projection_verification.v1"
+            or verified["receipt_sha256"] != checksums[f"pi_expert_{name}_profile"]["sha256"]
+            or verified["operand_manifest_sha256"] != checksums[f"pi_expert_{name}_operands"]["sha256"]
+            or verified["program_sha256"] != profile["program_sha256"]
+            or verified["output_sha256"] != profile["samples"][0]["output_sha256"]
+            or verified["device_cycles"] != [sample["device_cycles"] for sample in profile["samples"]]
+            or verified["rtl_fma_sampled_mac_checks"] != 5
+            or verified["rtl_timing_measured"]
+            or verified["source_layer_equivalence_qualified"]
+        ):
+            raise ValueError(f"pi0.5 checkpoint projection receipt changed scope: {name}")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -1259,6 +1427,89 @@ def expert_q_mxu1_figure(data: dict, out: Path) -> None:
     )
     fig.tight_layout()
     save(fig, out / "24_pi05_expert_q_mxu1_tile_error")
+
+
+def expert_projection_rows(data: dict) -> list[dict]:
+    rows = []
+    for name, (source_name, shape, region) in EXPERT_PROJECTIONS.items():
+        profile = data["pi_expert_q_profile" if name == "q" else f"pi_expert_{name}_profile"]
+        verified = data["pi_expert_q_verification" if name == "q" else f"pi_expert_{name}_verification"]
+        sample = profile["samples"][-1]
+        rows.append(
+            {
+                "projection": name,
+                "source_name": source_name,
+                "compiled_region": region,
+                "M": shape[0],
+                "N": shape[1],
+                "K": shape[2],
+                "warm_device_model_cycles": sample["device_cycles"],
+                "dma_activation_load_bytes": sample["dma_bytes_by_operand"]["activation_load"],
+                "dma_weight_load_bytes": sample["dma_bytes_by_operand"]["weight_load"],
+                "dma_output_store_bytes": sample["dma_bytes_by_operand"]["output_store"],
+                "mxu0_peak_fraction": sample["mxu0_peak_fraction"],
+                "dram_resource_bound_fraction": sample["resource_bound_utilization"],
+                "source_output_rms": verified["source_rms_f32"],
+                "format_only_error_rms": verified["format_only_vs_source_f32"]["rms"],
+                "device_model_error_rms": verified["model_vs_source_f32"]["rms"],
+                "device_model_vs_format_error_rms": verified["model_vs_format_only_f32"]["rms"],
+            }
+        )
+    return rows
+
+
+def expert_projections_figure(rows: list[dict], out: Path) -> None:
+    names = [row["projection"].upper() if len(row["projection"]) == 1 else row["projection"] for row in rows]
+    x = list(range(len(rows)))
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.8))
+    axes[0].bar(x, [row["warm_device_model_cycles"] / 1e6 for row in rows], color="#3569a8")
+    axes[0].set_ylabel("Millions of warm npu_model cycles")
+    axes[1].bar(x, [100 * row["mxu0_peak_fraction"] for row in rows], color="#698f62")
+    axes[1].set_ylabel("Useful MXU0 peak fraction (%)")
+    axes[2].bar(
+        [value - 0.2 for value in x],
+        [100 * row["format_only_error_rms"] / row["source_output_rms"] for row in rows],
+        width=0.4,
+        label="E4M3 format only",
+        color="#e38c3b",
+    )
+    axes[2].bar(
+        [value + 0.2 for value in x],
+        [100 * row["device_model_error_rms"] / row["source_output_rms"] for row in rows],
+        width=0.4,
+        label="Atlas MXU0 model",
+        color="#3569a8",
+    )
+    axes[2].set_ylabel("RMS error / source output RMS (%)")
+    axes[2].legend(frameon=False, fontsize=8)
+    for ax in axes:
+        ax.set_xticks(x, names, rotation=40)
+    fig.suptitle(
+        "π₀.₅ expert layer 0: all seven real-weight projections\n"
+        "Seeded source activations; pinned npu_model RTL numerics and calibrated DMA, no complete-layer run"
+    )
+    fig.tight_layout()
+    save(fig, out / "25_pi05_expert_real_projections")
+
+
+def expert_softmax_figure(verified: dict, out: Path) -> None:
+    model_sums = verified["model_row_sums"]
+    source_sums = verified["source_row_sums"]
+    errors = verified["per_row_source_error_rms"]
+    rows = list(range(len(model_sums)))
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.7))
+    axes[0].scatter(rows, model_sums, s=9, alpha=0.6, color="#3569a8", label="Atlas device model")
+    axes[0].plot(rows, source_sums, linewidth=1, color="#e38c3b", label="PyTorch source")
+    axes[0].set(xlabel="Attention row (head × query)", ylabel="Sum of output probabilities")
+    axes[0].legend(frameon=False, fontsize=8)
+    axes[1].scatter(model_sums, errors, s=12, alpha=0.65, color="#698f62")
+    axes[1].set(xlabel="Atlas output row sum", ylabel="RMS error vs source probabilities")
+    fig.suptitle(
+        "π₀.₅ expert softmax: generated region 117 on 400 source-derived rows\n"
+        "npu_model RTL numerics and calibrated DMA; source mask accepted by generated host C, no layer run"
+    )
+    fig.tight_layout()
+    save(fig, out / "26_pi05_expert_real_softmax")
 
 
 def profile_figure(data: dict, out: Path) -> None:
@@ -2477,6 +2728,11 @@ def write_index(out: Path) -> None:
         ("22_pi05_expert_checkpoint_scale_sensitivity", "Real-weight π₀.₅ expert projection format sensitivity"),
         ("23_pi05_expert_q_real_device", "Real-weight π₀.₅ expert Q projection: model cycles and numerical error"),
         ("24_pi05_expert_q_mxu1_tile_error", "Real-weight π₀.₅ expert Q: MXU0/MXU1 source error by output tile"),
+        (
+            "25_pi05_expert_real_projections",
+            "Real-weight π₀.₅ expert: all seven projection cycles, utilization, and error",
+        ),
+        ("26_pi05_expert_real_softmax", "Source-derived π₀.₅ expert softmax: row sums and source error"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -2513,6 +2769,10 @@ def write_index(out: Path) -> None:
             "checkpoint weight, seeded source activation, model cycles and numerical error.",
             "- [π₀.₅ expert Q tile comparison](pi05_expert_q_mxu1_tiles.csv) — "
             "all 128 output tiles, identical physical operands; distinct launch schedules.",
+            "- [π₀.₅ seven real-weight projections](pi05_expert_real_projections.csv) — "
+            "Q/K/V/O and gate/up/down device-model bodies from one source expert layer; no complete layer.",
+            "- [π₀.₅ real expert softmax rows](pi05_expert_real_softmax_rows.csv) — "
+            "400 source-derived rows, generated host C input packing and device-model output; no complete layer.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -2552,6 +2812,14 @@ def write_index(out: Path) -> None:
             "[independent verification](evidence/pi05-expert-q-mxu1-full-verification-v1.json), "
             "and [full output bytes](evidence/pi05-expert-q-mxu1-full-v1/full-output-sample-00.bin) — "
             "128 fresh hand-scheduled tiles with native MXU0 physical inputs; no semantic MXU1 selection or RTL run.",
+            "- [π₀.₅ seven-projection source fixture](evidence/pi05-expert-projection-source-v1.json) — "
+            "checkpoint weights and source-derived seeded activations. "
+            "The six added model profiles and independent verifications are embedded in `evidence/`.",
+            "- [π₀.₅ generated softmax host preparation](evidence/pi05-expert-softmax-prepare-v3.json) — "
+            "source scores accepted by compiled C with finite-mask guards; no device softmax or layer run.",
+            "- [π₀.₅ real expert softmax device profile](evidence/pi05-expert-real-softmax-v6.json) and "
+            "[independent C-packing/output check](evidence/pi05-expert-real-softmax-verification-v1.json) — "
+            "400 source-derived rows on calibrated npu_model; no complete-layer or RTL run.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "
@@ -2671,6 +2939,9 @@ def main() -> None:
     expert_checkpoint_scale_figure(data, out)
     expert_q_real_figure(data, out)
     expert_q_mxu1_figure(data, out)
+    expert_rows = expert_projection_rows(data)
+    expert_projections_figure(expert_rows, out)
+    expert_softmax_figure(data["pi_expert_real_softmax_verification"], out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -2719,6 +2990,25 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=list(q_tile_rows[0]))
         writer.writeheader()
         writer.writerows(q_tile_rows)
+    with (out / "pi05_expert_real_projections.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(expert_rows[0]))
+        writer.writeheader()
+        writer.writerows(expert_rows)
+    softmax_verified = data["pi_expert_real_softmax_verification"]
+    with (out / "pi05_expert_real_softmax_rows.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(("row", "source_probability_sum", "device_probability_sum", "device_vs_source_rms"))
+        writer.writerows(
+            (index, source_sum, model_sum, row_error)
+            for index, (source_sum, model_sum, row_error) in enumerate(
+                zip(
+                    softmax_verified["source_row_sums"],
+                    softmax_verified["model_row_sums"],
+                    softmax_verified["per_row_source_error_rms"],
+                    strict=True,
+                )
+            )
+        )
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -2825,6 +3115,77 @@ def main() -> None:
         if raw != expected.encode():
             raise ValueError(f"expert Q MXU1 source differs: {relative}")
         checksums[f"pi_expert_q_mxu1_replay:{name}"] = {"path": relative, "sha256": hashlib.sha256(raw).hexdigest()}
+    source_fixture = data["pi_expert_projection_source"]
+    for source_name, files in source_fixture["rows"].items():
+        for kind, record in files.items():
+            relative = f"pi05-expert-projection-source-v1/{record['filename']}"
+            raw = (args.evidence_root / relative).read_bytes()
+            actual = hashlib.sha256(raw).hexdigest()
+            if len(raw) != record["bytes"] or actual != record["sha256"]:
+                raise ValueError(f"expert source projection file changed: {relative}")
+            checksums[f"pi_expert_source:{source_name}:{kind}"] = {"path": relative, "sha256": actual}
+    softmax_c_relative = "pi05-expert-softmax-prepare-v3/region_117_softmax_prepare.c"
+    softmax_c = (args.evidence_root / softmax_c_relative).read_bytes()
+    if hashlib.sha256(softmax_c).hexdigest() != data["pi_expert_softmax_prepare"]["extracted_c_sha256"]:
+        raise ValueError("generated softmax C excerpt changed")
+    checksums["pi_expert_softmax_prepare_c"] = {
+        "path": softmax_c_relative,
+        "sha256": hashlib.sha256(softmax_c).hexdigest(),
+    }
+    for filename, record in data["pi_expert_softmax_prepare"]["files"].items():
+        relative = f"pi05-expert-softmax-prepare-v3/{filename}"
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if len(raw) != record["bytes"] or actual != record["sha256"]:
+            raise ValueError(f"source softmax input or packed output changed: {relative}")
+        checksums[f"pi_expert_softmax_prepare:{filename}"] = {"path": relative, "sha256": actual}
+    softmax_profile = data["pi_expert_real_softmax_profile"]
+    softmax_verify = data["pi_expert_real_softmax_verification"]
+    softmax_compiled = json.loads((args.evidence_root / "pi05-expert-real-softmax-manifest-v1.json").read_text())
+    softmax_extra = {
+        "pi05-expert-real-softmax-program-v1.bin": softmax_profile["program_sha256"],
+        "pi05-expert-real-softmax-execution-plan-v1.json": softmax_profile["execution_plan_sha256"],
+        "pi05-expert-real-softmax-manifest-v1.json": softmax_profile["compiled_manifest_sha256"],
+        "pi05-expert-real-softmax-row-softmax-plan-v1.json": softmax_compiled["stage_artifacts"][
+            "row-softmax-plan.json"
+        ],
+        "pi05-expert-real-softmax-verifier-packing-v1.c": softmax_verify["generated_c_packing_sha256"],
+        "pi05-expert-real-softmax-output-v6.bin": softmax_profile["output_sha256"],
+        "pi05-expert-real-softmax-physical-output-v6.bin": softmax_profile["output_physical_sha256"],
+        "pi05-expert-real-softmax-output-v5.bin": data["pi_expert_real_softmax_repeat"]["output_sha256"],
+    }
+    for relative, expected in softmax_extra.items():
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != expected:
+            raise ValueError(f"real source softmax program or output changed: {relative}")
+        checksums[f"pi_expert_real_softmax:{relative}"] = {"path": relative, "sha256": actual}
+    for name in EXPERT_ADDITIONAL:
+        operand_manifest = data[f"pi_expert_{name}_operands"]
+        profile = data[f"pi_expert_{name}_profile"]
+        for filename, record in operand_manifest["files"].items():
+            relative = f"pi05-expert-{name}-real-operands-v1/{filename}"
+            raw = (args.evidence_root / relative).read_bytes()
+            actual = hashlib.sha256(raw).hexdigest()
+            if len(raw) != record["bytes"] or actual != record["sha256"]:
+                raise ValueError(f"expert {name} operand changed: {relative}")
+            checksums[f"pi_expert_{name}_operand:{filename}"] = {"path": relative, "sha256": actual}
+        output_version = "v2" if name in ("k", "v") else "v1"
+        shape = EXPERT_PROJECTIONS[name][1]
+        output_bytes = ((shape[0] + 31) // 32) * ((shape[1] + 31) // 32) * 2048
+        for index, sample in enumerate(profile["samples"]):
+            relative = f"pi05-expert-{name}-real-profile-output-{output_version}/sample-{index:02d}.bin"
+            raw = (args.evidence_root / relative).read_bytes()
+            actual = hashlib.sha256(raw).hexdigest()
+            if len(raw) != output_bytes or actual != sample["output_sha256"]:
+                raise ValueError(f"expert {name} model output changed: {relative}")
+            checksums[f"pi_expert_{name}_output:{index}"] = {"path": relative, "sha256": actual}
+        relative = f"pi05-expert-{name}-real-program-v1.bin"
+        raw = (args.evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != profile["program_sha256"]:
+            raise ValueError(f"expert {name} program changed")
+        checksums[f"pi_expert_{name}_program"] = {"path": relative, "sha256": actual}
     embed_evidence(args.evidence_root, out, checksums)
     write_index(out)
     manifest = {
@@ -2844,7 +3205,8 @@ def main() -> None:
             "18 measured score-body shapes, four synthetic complete patch matrix shapes, "
             "one real complete patch matrix body with four first-panel scale variants, "
             "one same-tile real MXU0/MXU1 model comparison and three complete real MXU1 matrix-body diagnostics, "
-            "one real-checkpoint expert Q projection with seeded source activation, "
+            "seven real-checkpoint expert projections with seeded source activations, "
+            "one generated real-value expert softmax device region with independently checked C packing, "
             "one full hand-scheduled MXU1 Q matrix diagnostic on the same physical operand bytes, "
             "and two first-panel QEMU-host/npu_model diagnostics"
         ),
@@ -2862,6 +3224,12 @@ def main() -> None:
             r["full_layer_latency_cycles"] is not None for r in data["ledger"]["layers"]
         ),
         "pi_expert_q_native_model_cycles": data["pi_expert_q_profile"]["samples"][0]["device_cycles"],
+        "pi_expert_real_projection_bodies_measured": len(EXPERT_PROJECTIONS),
+        "pi_expert_real_softmax_device_model_cycles": data["pi_expert_real_softmax_profile"]["device_model_cycles"],
+        "pi_expert_real_softmax_output_rows": len(data["pi_expert_real_softmax_verification"]["model_row_sums"]),
+        "pi_expert_real_softmax_max_probability_row_sum": data["pi_expert_real_softmax_verification"][
+            "model_row_sum_range"
+        ][1],
         "pi_expert_q_mxu1_aggregate_model_cycles": data["pi_expert_q_mxu1_full"]["aggregate_model_cycles"][0],
         "pi_expert_q_mxu1_tiles_measured": data["pi_expert_q_mxu1_full"]["tiles_measured"],
         "pi_expert_q_mxu1_lower_error_tiles": data["pi_expert_q_mxu1_verification"]["tiles_with_mxu1_lower_source_rms"],

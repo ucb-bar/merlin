@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independently verify the real-weight π₀.₅ expert Q model profile."""
+"""Independently verify real-weight π₀.₅ expert projection model profiles."""
 
 from __future__ import annotations
 
@@ -56,6 +56,26 @@ def verify(args: argparse.Namespace) -> dict:
     receipt = json.loads(receipt_bytes)
     manifest_bytes = (args.operands / "manifest.json").read_bytes()
     manifest = json.loads(manifest_bytes)
+    shapes = {
+        "q": (2048, 1024),
+        "k": (256, 1024),
+        "v": (256, 1024),
+        "o": (1024, 2048),
+        "gate": (4096, 1024),
+        "up": (4096, 1024),
+        "down": (1024, 4096),
+    }
+    projection = next(
+        (
+            name
+            for name in shapes
+            if manifest.get("scope")
+            == f"pi05_expert_layer_0_{name}_projection_real_checkpoint_weight_seeded_source_activation"
+        ),
+        None,
+    )
+    require(projection is not None, "unsupported source projection")
+    expected_n, expected_k = shapes[projection]
     compiled_manifest = json.loads((args.compiled / "manifest.json").read_text())
     execution_bytes = (args.compiled / "execution_plan.json").read_bytes()
     execution = json.loads(execution_bytes)
@@ -63,10 +83,10 @@ def verify(args: argparse.Namespace) -> dict:
     require(receipt["schema"] == "atlas.real_checkpoint_projection_profile.v1", "receipt schema differs")
     require(receipt["scope"] == "one_real_checkpoint_projection_complete_shape", "measurement scope differs")
     require(manifest["schema"] == "merlin.atlas_real_projection_operands.v1", "operand schema differs")
-    require(receipt["source_shape"] == manifest["matrix_shape"] == [50, 2048, 1024], "source shape differs")
-    require(receipt["body_shape"] == [50, 2048, 1024], "body shape differs")
+    require(receipt["source_shape"] == manifest["matrix_shape"] == [50, expected_n, expected_k], "source shape differs")
+    require(receipt["body_shape"] == [50, expected_n, expected_k], "body shape differs")
     require(receipt["launch_counts"] == receipt["measured_launch_counts"] == [1, 1], "launch count differs")
-    require(execution.get("streaming") is None and execution["shape"] == [50, 2048], "compiled plan differs")
+    require(execution.get("streaming") is None and execution["shape"] == [50, expected_n], "compiled plan differs")
     require(receipt["execution_plan_sha256"] == digest(execution_bytes), "execution plan hash differs")
     require(receipt["real_operand_manifest_sha256"] == digest(manifest_bytes), "operand manifest differs")
     require(receipt["program_sha256"] == compiled_manifest["binary_sha256"] == digest(program), "program differs")
@@ -147,7 +167,7 @@ def verify(args: argparse.Namespace) -> dict:
     a_bits = np.frombuffer(files["activation-e4m3.bin"], dtype=np.uint8).reshape(m, k)
     w_bits = np.frombuffer(files["weight-e4m3.bin"], dtype=np.uint8).reshape(n, k)
     worst = tuple(map(int, np.unravel_index(np.abs(raw - ideal).argmax(), raw.shape)))
-    positions = [(0, 0), (0, 1), (25, 1000), (49, 2047), worst]
+    positions = [(0, 0), (0, 1), (25, min(1000, n - 1)), (49, n - 1), worst]
     for row, col in positions:
         accumulator = 0
         for reduction in range(k):
@@ -158,7 +178,11 @@ def verify(args: argparse.Namespace) -> dict:
         require(observed == accumulator, f"RTL FMA differs at {(row, col)}")
     actual = raw * scale
     return {
-        "schema": "merlin.atlas_pi05_real_expert_q_verification.v1",
+        "schema": (
+            "merlin.atlas_pi05_real_expert_q_verification.v1"
+            if projection == "q"
+            else "merlin.atlas_pi05_real_expert_projection_verification.v1"
+        ),
         "receipt_sha256": digest(receipt_bytes),
         "operand_manifest_sha256": digest(manifest_bytes),
         "program_sha256": digest(program),
@@ -174,7 +198,9 @@ def verify(args: argparse.Namespace) -> dict:
         "model_vs_format_only_f32": error(actual, formatted),
         "rtl_fma_sampled_mac_checks": len(positions),
         "worst_unrounded_dot_coordinate": list(worst),
-        "scope": "one_complete_expert_q_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation",
+        "scope": (
+            f"one_complete_expert_{projection}_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation"
+        ),
         "source_layer_equivalence_qualified": False,
         "rtl_timing_measured": False,
     }

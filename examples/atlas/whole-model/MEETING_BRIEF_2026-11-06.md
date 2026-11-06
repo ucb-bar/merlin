@@ -165,6 +165,34 @@ tables, and a manifest of input and output hashes.
   its first run. The different launch schedules make those totals
   unsuitable as an isolated MXU unit-speed comparison. Merlin does not
   select this MXU1 path, and neither run is a complete layer or RTL timing.
+- The same public checkpoint and seeded source-layer run now support **all
+  seven expert-layer projection measurements**: Q/K/V/O and gate/up/down.
+  Their generated programs ran at full source shapes on the pinned,
+  calibrated device model. Warm model cycles span **927,758** for K/V through
+  **14,842,958** for gate/up; useful MXU0 peak fractions span
+  **1.380–1.406%**, and the model's DRAM resource bound accounts for
+  **78.618–78.919%** of observed cycles. E4M3 format-only RMS error spans
+  **0.546–3.667%** of source output RMS; measured device-output RMS error
+  spans **3.154–5.830%**. Every projection has byte-identical repeated
+  outputs and independent full-output, error, and hash checks plus five sampled
+  RTL arithmetic cells. [The per-projection table](REAL_EXPERT_PROJECTIONS.md)
+  and `pi05_expert_real_projections.csv` preserve dimensions, DMA, latency,
+  utilization, and numerical error. These runs use source activations for
+  every projection; they have not composed the seven device outputs into a
+  layer and are not RTL cycle measurements.
+- The generated `region_117` host softmax admission/packing functions accept
+  all **407,200** source-derived score cells and the pinned finite mask,
+  produce the expected BF16 score/keep bytes, and reject an invalid mask
+  code, a fully excluded row, and a NaN score. The
+  [receipt](evidence/pi05-expert-softmax-prepare-v3.json) binds the generated
+  C and source fixtures. The compiled region then ran on the pinned device
+  model with those source-derived bytes. Two cold runs match at **7,073,477**
+  model cycles, **5,724,160 B** DMA load, **3,407,872 B** DMA store, and
+  identical output. An [independent check](REAL_EXPERT_SOFTMAX.md) uses the
+  generated C tile packers and scatter routine to verify all 407,200 output
+  cells. Device probability rows sum to **1.015–1.072** versus about **1.0**
+  in PyTorch; 47/400 exceed 1.05. This numerical drift is a critical
+  source-equivalence issue. No composed layer or RTL timing was measured.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently
@@ -261,6 +289,10 @@ not a calibration set or model accuracy measurement.
 | `20_real_patch_mxu_full_matrix_error` | MXU0/MXU1 RMS error across every real patch matrix panel and the complete output | Pinned `npu_model`; same bytes, distinct launch schedules, no RTL run |
 | `21_real_patch_camera_operand_variation` | Ideal FP8 and measured MXU1 matrix-body error for the three public camera inputs | Pinned `npu_model`; one observation, same patch weights and program, no RTL run |
 | `22_pi05_expert_checkpoint_scale_sensitivity` | Relative RMS format error for each of seven real-weight expert projections across E8M0 activation/weight offsets | Pinned RTL FP8 pack/unpack; synthetic source activations and ideal float matrix multiplication, no Atlas run |
+| `23_pi05_expert_q_real_device` | One real-checkpoint Q projection's measured model cycles, DMA, and numerical error | Pinned `npu_model`; source activation, no layer run |
+| `24_pi05_expert_q_mxu1_tile_error` | Full Q source-error comparison across all 128 output tiles on equal packed inputs | Pinned `npu_model`; hand-scheduled MXU1 diagnostic |
+| `25_pi05_expert_real_projections` | All seven real-weight projection model cycles, MXU0 useful fraction, and source error | Pinned `npu_model`; independent source activations, no layer run |
+| `26_pi05_expert_real_softmax` | Source-derived expert softmax row sums and per-row source error | Pinned `npu_model`; generated host packing and device region, no layer run |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains

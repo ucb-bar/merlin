@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare real-weight π₀.₅ expert Q operands for one compiled Atlas GEMM.
+"""Prepare real-weight π₀.₅ expert projection operands for compiled Atlas GEMMs.
 
 The activation comes from the pinned PyTorch source layer with seeded synthetic
 hidden state and condition. The weight comes from the public Orbax checkpoint.
@@ -27,6 +27,15 @@ def _load(fixture: Path, record: dict) -> bytes:
 
 
 def prepare(args: argparse.Namespace) -> dict:
+    projection_name, weight_index, width, reduction = {
+        "q": ("self_attn.q_proj", 2, 2048, 1024),
+        "k": ("self_attn.k_proj", 3, 256, 1024),
+        "v": ("self_attn.v_proj", 4, 256, 1024),
+        "o": ("self_attn.o_proj", 5, 1024, 2048),
+        "gate": ("mlp.gate_proj", 8, 4096, 1024),
+        "up": ("mlp.up_proj", 9, 4096, 1024),
+        "down": ("mlp.down_proj", 10, 1024, 4096),
+    }[args.projection]
     source = json.loads(args.source_report.read_text())
     fixture_path = args.source_fixture / "manifest.json"
     fixture = json.loads(fixture_path.read_text())
@@ -42,7 +51,6 @@ def prepare(args: argparse.Namespace) -> dict:
     sys.path.insert(0, str(args.openpi_source / "src"))
     sys.path.insert(0, str(args.npu_model_source))
     from npu_model.configs.numerics import RtlNumerics
-    from transformers.models.gemma.modeling_gemma import GemmaRMSNorm
 
     torch.set_num_threads(1)
     torch.set_grad_enabled(False)
@@ -50,7 +58,7 @@ def prepare(args: argparse.Namespace) -> dict:
     expected_names = {
         0: "input_layernorm.dense.weight",
         1: "input_layernorm.dense.bias",
-        2: "self_attn.q_proj.weight",
+        weight_index: f"{projection_name}.weight",
         12: "hidden",
         17: "condition",
     }
@@ -64,15 +72,51 @@ def prepare(args: argparse.Namespace) -> dict:
         value = np.frombuffer(_load(args.source_fixture, record), dtype=dtype).copy().reshape(record["shape"])
         return torch.from_numpy(value)
 
-    norm = GemmaRMSNorm(1024, eps=1e-6, cond_dim=1024).eval()
-    norm.load_state_dict({"dense.weight": tensor(0), "dense.bias": tensor(1)}, strict=True)
-    activation = norm(tensor(12), tensor(17))[0].reshape(50, 1024)
+    projection_fixture_sha = None
+    if args.projection_fixture is not None:
+        staged_manifest_path = args.projection_fixture / "manifest.json"
+        staged = json.loads(staged_manifest_path.read_text())
+        if (
+            staged["schema"] != "merlin.atlas_pi05_expert_projection_source_fixture.v1"
+            or staged["source_report_sha256"] != _sha(args.source_report)
+            or staged["application_input_fixture_sha256"] != _sha(fixture_path)
+        ):
+            raise ValueError("source projection fixture differs")
+        files = staged["rows"][projection_name]
+
+        def staged_tensor(kind: str, shape: list[int]) -> torch.Tensor:
+            record = files[kind]
+            payload = (args.projection_fixture / record["filename"]).read_bytes()
+            if (
+                record["shape"] != shape
+                or len(payload) != record["bytes"]
+                or hashlib.sha256(payload).hexdigest() != record["sha256"]
+            ):
+                raise ValueError(f"source projection {kind} differs")
+            return torch.from_numpy(np.frombuffer(payload, dtype="<f4").copy().reshape(shape))
+
+        activation = staged_tensor("activation", [50, reduction])
+        staged_output = staged_tensor("source-output", [50, width])
+        projection_fixture_sha = _sha(staged_manifest_path)
+    elif args.projection in ("q", "k", "v"):
+        from transformers.models.gemma.modeling_gemma import GemmaRMSNorm
+
+        norm = GemmaRMSNorm(1024, eps=1e-6, cond_dim=1024).eval()
+        norm.load_state_dict({"dense.weight": tensor(0), "dense.bias": tensor(1)}, strict=True)
+        activation = norm(tensor(12), tensor(17))[0].reshape(50, 1024)
+        staged_output = None
+    else:
+        raise ValueError("O and MLP projections require a source projection fixture")
     activation_hash = hashlib.sha256(activation.numpy().tobytes()).hexdigest()
-    q_record = source["format_ablation"]["self_attn.q_proj"]
-    if activation_hash != q_record["activation_sha256"]:
-        raise ValueError("reconstructed Q activation differs from source layer")
-    weight = tensor(2)
-    baseline = next(row for row in q_record["rows"] if row["axis"] == "baseline")
+    projection_record = source["format_ablation"][projection_name]
+    if activation_hash != projection_record["activation_sha256"]:
+        raise ValueError("reconstructed projection activation differs from source layer")
+    weight = tensor(weight_index)
+    if list(weight.shape) != [width, reduction]:
+        raise ValueError("checkpoint projection weight shape differs")
+    if hashlib.sha256(weight.numpy().tobytes()).hexdigest() != source["weight_sha256"][f"{projection_name}.weight"]:
+        raise ValueError("checkpoint projection weight differs from source report")
+    baseline = next(row for row in projection_record["rows"] if row["axis"] == "baseline")
     a_code = baseline["activation"]["e8m0_code"]
     w_code = baseline["weight"]["e8m0_code"]
     a_fp8 = RtlNumerics.to_fp8(activation.to(torch.bfloat16), a_code)
@@ -80,11 +124,13 @@ def prepare(args: argparse.Namespace) -> dict:
     restored_a = RtlNumerics.from_fp8(a_fp8, a_code).float()
     restored_w = RtlNumerics.from_fp8(w_fp8, w_code).float()
     source_output = torch.nn.functional.linear(activation, weight)
+    if staged_output is not None and not torch.equal(source_output, staged_output):
+        raise ValueError("recomputed projection output differs from source capture")
     format_output = torch.nn.functional.linear(restored_a, restored_w)
     difference = format_output - source_output
     rms = float(difference.square().mean().sqrt())
     if abs(rms - baseline["output_error"]["rms"]) > 1e-6:
-        raise ValueError("format-only Q error differs from source report")
+        raise ValueError("format-only projection error differs from source report")
     payloads = {
         "activation-e4m3.bin": a_fp8.view(torch.uint8).numpy().tobytes(),
         "weight-e4m3.bin": w_fp8.view(torch.uint8).numpy().tobytes(),
@@ -96,11 +142,11 @@ def prepare(args: argparse.Namespace) -> dict:
         (args.out_dir / name).write_bytes(payload)
     manifest = {
         "schema": "merlin.atlas_real_projection_operands.v1",
-        "scope": "pi05_expert_layer_0_q_projection_real_checkpoint_weight_seeded_source_activation",
+        "scope": f"pi05_expert_layer_0_{args.projection}_projection_real_checkpoint_weight_seeded_source_activation",
         "source_fixture_sha256": _sha(fixture_path),
         "source_report_sha256": _sha(args.source_report),
         "npu_model_revision": source["npu_model_revision"],
-        "matrix_shape": [50, 2048, 1024],
+        "matrix_shape": [50, width, reduction],
         "activation_e8m0_code": a_code,
         "weight_e8m0_code": w_code,
         "source_activation_sha256": activation_hash,
@@ -113,6 +159,8 @@ def prepare(args: argparse.Namespace) -> dict:
         "atlas_execution": False,
         "source_layer_equivalence_qualified": False,
     }
+    if projection_fixture_sha is not None:
+        manifest["projection_fixture_sha256"] = projection_fixture_sha
     (args.out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return manifest
 
@@ -120,6 +168,8 @@ def prepare(args: argparse.Namespace) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-report", required=True, type=Path)
+    parser.add_argument("--projection", choices=("q", "k", "v", "o", "gate", "up", "down"), default="q")
+    parser.add_argument("--projection-fixture", type=Path)
     parser.add_argument("--source-fixture", required=True, type=Path)
     parser.add_argument("--openpi-source", required=True, type=Path)
     parser.add_argument("--npu-model-source", required=True, type=Path)

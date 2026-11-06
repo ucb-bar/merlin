@@ -373,6 +373,14 @@ def measure(args):
     )
     if real_patch and (m, n, k) != (256, 1152, 588):
         raise ValueError("real patch operand mode requires pinned π₀.₅ geometry")
+    projection_name = None
+    if real_projection:
+        projection_scope = real_operands["manifest"]["scope"]
+        projection_name = projection_scope.removeprefix("pi05_expert_layer_0_").removesuffix(
+            "_projection_real_checkpoint_weight_seeded_source_activation"
+        )
+        if projection_name not in ("q", "k", "v", "o", "gate", "up", "down"):
+            raise ValueError("unsupported real projection operand scope")
     first_panel = args.real_patch_first_panel or args.real_projection_first_panel
     output_dir = args.real_patch_output_dir if real_patch else args.real_projection_output_dir
     if real_operands:
@@ -413,7 +421,10 @@ def measure(args):
         "operand_kind": (
             "one_public_camera_and_pinned_pi05_checkpoint_e4m3; not representative calibration"
             if real_patch
-            else "public_pi05_checkpoint_q_weight_and_seeded_source_activation_e4m3; not representative calibration"
+            else (
+                f"public_pi05_checkpoint_{projection_name}_weight_and_seeded_source_activation_e4m3; "
+                "not representative calibration"
+            )
             if real_projection
             else "deterministic_synthetic_admitted_e4m3; not model accuracy"
         ),

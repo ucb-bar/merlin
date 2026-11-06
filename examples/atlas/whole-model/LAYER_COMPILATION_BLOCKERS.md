@@ -173,6 +173,23 @@ codes are `0` or `0xff333332`. This is a source-construction proof, not a
 checkpoint or compiled-layer run. The isolated layer still accepts an arbitrary
 external mask, so its runtime guard must stay.
 
+The [source-value host packing probe](evidence/pi05-expert-softmax-prepare-v3.json)
+reconstructs the exact 407,200 source attention scores from the captured Q/K
+projection outputs and prefix key, then matches the source report's score
+range and BF16 softmax proxy statistics exactly. It extracts and compiles the
+generated `region_117` C admission and packing functions. They accept the
+seeded source mask and scores, produce all expected BF16 score and keep codes,
+and reject an invalid mask code, a fully excluded row, and a NaN score. The
+packaged receipt retains the source score/mask and packed byte hashes. This
+closes the host admission check for this one seeded input.
+
+The [same compiled softmax region](REAL_EXPERT_SOFTMAX.md) has now run on
+`npu_model` with those source-derived bytes. Its two cold samples match at
+7,073,477 model cycles, and an independent generated-C pack/scatter check
+verifies all 407,200 output cells. Device probability rows sum to
+1.015–1.072, while source rows sum to about 1.0. The composed layer remains
+unexecuted; numerical qualification of this softmax policy is the next gate.
+
 The [checkpoint source-layer probe](evidence/pi05-expert-checkpoint-source-v1.json)
 now converts all 11 expert layer-0 parameters from the verified public Orbax
 checkpoint, independently checks Q/K/V/O and MLP weight layouts, and executes

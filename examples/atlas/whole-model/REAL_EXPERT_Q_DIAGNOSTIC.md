@@ -79,7 +79,7 @@ application already staged under the task's `$TMPDIR`:
 
 ```sh
 PYTHONPATH="$TMPDIR/openpi_source/src" "$TMPDIR/pi05-venv/bin/python" \
-  examples/atlas/whole-model/prepare_pi05_expert_q_operands.py \
+  examples/atlas/whole-model/prepare_pi05_expert_projection_operands.py \
   --source-report examples/atlas/whole-model/evidence/pi05-expert-checkpoint-source-v1.json \
   --source-fixture "$TMPDIR/pi05-expert-application-inputs-v1" \
   --openpi-source "$TMPDIR/openpi_source" \
