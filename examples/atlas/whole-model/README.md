@@ -216,12 +216,22 @@ up to 0.00914 absolute; this proxy does not execute Atlas softmax. The run
 supplies a source reference for the next Atlas comparison; it does not measure
 Atlas latency, layer error, or model accuracy.
 
+The same run uses pinned `npu_model` RTL FP8 pack/unpack to sweep independent
+E8M0 activation and weight exponents by −2 through +2 for Q, K, V, O, and
+gate/up/down. With ideal float matrix multiplication after unpack, baseline
+projection RMS errors range from 0.55% to 3.67% of each source projection's
+RMS on these synthetic activations; none has a baseline saturation candidate.
+The generated meeting package includes a seven-projection figure and
+`pi05_expert_checkpoint_scale_sweep.csv`.
+These are format-only errors, not Atlas device or composed-layer errors.
+
 ```sh
 PYTHONPATH="$TMPDIR/openpi_source/src" "$TMPDIR/pi05-venv/bin/python" \
   examples/atlas/whole-model/probe_pi05_expert_checkpoint.py \
   --checkpoint "$TMPDIR/pi05_base" \
   --checkpoint-receipt "$TMPDIR/pi05_checkpoint_full_receipt-v1.json" \
   --openpi-source "$TMPDIR/openpi_source" \
+  --npu-model-source "$TMPDIR/npu_model_source" \
   --out "$TMPDIR/pi05-expert-checkpoint-source.json"
 ```
 

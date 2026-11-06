@@ -235,6 +235,7 @@ not a calibration set or model accuracy measurement.
 | `19_real_patch_mxu_accumulation_comparison` | MXU0/MXU1 numerical error and model cycles on identical real input bytes | Pinned `npu_model`; one 32×32 output tile, no RTL run |
 | `20_real_patch_mxu_full_matrix_error` | MXU0/MXU1 RMS error across every real patch matrix panel and the complete output | Pinned `npu_model`; same bytes, distinct launch schedules, no RTL run |
 | `21_real_patch_camera_operand_variation` | Ideal FP8 and measured MXU1 matrix-body error for the three public camera inputs | Pinned `npu_model`; one observation, same patch weights and program, no RTL run |
+| `22_pi05_expert_checkpoint_scale_sensitivity` | Relative RMS format error for each of seven real-weight expert projections across E8M0 activation/weight offsets | Pinned RTL FP8 pack/unpack; synthetic source activations and ideal float matrix multiplication, no Atlas run |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains
@@ -254,6 +255,12 @@ parameters, seven independent projection layout checks, and seeded synthetic
 hidden state, conditioning, prefix KV, and mask. The output is finite and
 hash-pinned. Atlas has not executed that composed layer, so this adds a source
 reference without increasing the count of complete measured layers.
+The same receipt includes a nine-choice E8M0 scale sweep for each Q/K/V/O and
+gate/up/down projection. Baseline format-only RMS errors are 0.55%–3.67% of
+their source projection RMS on seeded synthetic activations, and all seven
+baseline choices have zero saturation candidates. The figure and CSV retain
+every shifted scale, flush count, and error rather than treating this as
+layer accuracy.
 
 ## PR status and ownership
 

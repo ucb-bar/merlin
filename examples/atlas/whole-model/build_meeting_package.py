@@ -21,6 +21,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.colors import LogNorm
 from matplotlib.ticker import MaxNLocator
 
 INPUTS = {
@@ -232,9 +233,16 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         source_layer["schema"] != "merlin.atlas_pi05_expert_checkpoint_probe.v1"
         or source_layer["output_shape"] != [1, 50, 1024]
         or source_layer["mask_allowed_per_row"] != 534
+        or source_layer["npu_model_revision"] != "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"
         or len(source_layer["weight_sha256"]) != 11
+        or len(source_layer["format_ablation"]) != 7
+        or any(
+            len(item["rows"]) != 9 or item["source_output_rms"] <= 0
+            for item in source_layer["format_ablation"].values()
+        )
         or not source_layer["source_layer_executed"]
         or source_layer["bf16_score_rounding_proxy_is_atlas_execution"]
+        or source_layer["format_ablation_is_atlas_execution"]
         or source_layer["atlas_layer_executed"]
         or source_layer["source_equivalence_qualified"]
         or source_layer["model_accuracy_measured"]
@@ -971,6 +979,83 @@ def scale_figure(data: dict, out: Path) -> None:
     )
     fig.tight_layout()
     save(fig, out / "06_operand_scale_sensitivity")
+
+
+def expert_checkpoint_scale_figure(data: dict, out: Path) -> None:
+    """Show independent E8M0 A/W sweeps for the real-weight expert layer."""
+    ablation = data["pi_expert_checkpoint_source"]["format_ablation"]
+    names = list(sorted(ablation))
+    choices = [
+        ("activation", -2),
+        ("activation", -1),
+        ("baseline", 0),
+        ("activation", 1),
+        ("activation", 2),
+        ("weight", -2),
+        ("weight", -1),
+        ("weight", 1),
+        ("weight", 2),
+    ]
+    labels = ("A−2", "A−1", "base", "A+1", "A+2", "W−2", "W−1", "W+1", "W+2")
+    matrix = []
+    csv_rows = []
+    for name in names:
+        record = ablation[name]
+        rows = {(row["axis"], row["offset"]): row for row in record["rows"]}
+        if set(rows) != set(choices):
+            raise ValueError(f"unexpected expert scale choices: {name}")
+        source_rms = record["source_output_rms"]
+        matrix.append([])
+        for axis, offset in choices:
+            row = rows[(axis, offset)]
+            relative = row["output_error"]["rms"] / source_rms
+            matrix[-1].append(relative)
+            csv_rows.append(
+                {
+                    "projection": name,
+                    "scale_axis": axis,
+                    "e8m0_offset": offset,
+                    "activation_e8m0_code": row["activation"]["e8m0_code"],
+                    "weight_e8m0_code": row["weight"]["e8m0_code"],
+                    "activation_saturation_candidates": row["activation"]["saturation_candidates"],
+                    "weight_saturation_candidates": row["weight"]["saturation_candidates"],
+                    "activation_flushed_nonzero": row["activation"]["flushed_nonzero"],
+                    "weight_flushed_nonzero": row["weight"]["flushed_nonzero"],
+                    "source_output_rms": source_rms,
+                    "format_output_error_rms": row["output_error"]["rms"],
+                    "relative_rms_error": relative,
+                }
+            )
+    with (out / "pi05_expert_checkpoint_scale_sweep.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(csv_rows[0]))
+        writer.writeheader()
+        writer.writerows(csv_rows)
+    minimum = min(min(row) for row in matrix)
+    maximum = max(max(row) for row in matrix)
+    fig, ax = plt.subplots(figsize=(11, 5.2))
+    image = ax.imshow(matrix, cmap="viridis", aspect="auto", norm=LogNorm(vmin=minimum, vmax=maximum))
+    ax.grid(False)
+    ax.set_yticks(range(len(names)), [name.replace("self_attn.", "attn.").replace(".weight", "") for name in names])
+    ax.set_xticks(range(len(labels)), labels)
+    for row_index, row in enumerate(matrix):
+        for col_index, value in enumerate(row):
+            ax.text(
+                col_index,
+                row_index,
+                f"{100 * value:.1f}%",
+                ha="center",
+                va="center",
+                color="white" if value < (minimum * maximum) ** 0.5 else "black",
+                fontsize=8,
+            )
+    fig.colorbar(image, ax=ax, label="RMS format error / source projection RMS")
+    ax.set_title(
+        "π₀.₅ expert layer 0: E4M3 format sensitivity by projection and E8M0 offset\n"
+        "Real public weights and seeded synthetic activations; pinned RTL pack/unpack, "
+        "ideal float GEMM, no Atlas execution"
+    )
+    fig.tight_layout()
+    save(fig, out / "22_pi05_expert_checkpoint_scale_sensitivity")
 
 
 def profile_figure(data: dict, out: Path) -> None:
@@ -2186,6 +2271,7 @@ def write_index(out: Path) -> None:
         ("19_real_patch_mxu_accumulation_comparison", "Real π₀.₅ one-tile MXU0/MXU1 comparison"),
         ("20_real_patch_mxu_full_matrix_error", "Real π₀.₅ full matrix-body MXU0/MXU1 numerical error"),
         ("21_real_patch_camera_operand_variation", "Real π₀.₅ camera operand variation on the MXU1 matrix body"),
+        ("22_pi05_expert_checkpoint_scale_sensitivity", "Real-weight π₀.₅ expert projection format sensitivity"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -2216,6 +2302,8 @@ def write_index(out: Path) -> None:
             "- [Patch matrix factors](patch_matrix_factor_sweep.csv) — compiled im2col matrix body only.",
             "- [Patch MAC K-prefix arithmetic](patch_mac_prefix.csv) — 65 real lanes; MXU1 is arithmetic only.",
             "- [Real patch scale sweep](patch_real_scale_sweep.csv) — one camera, first panel, one-step E8M0 changes.",
+            "- [π₀.₅ checkpoint expert scale sweep](pi05_expert_checkpoint_scale_sweep.csv) — "
+            "seven source projections, real weights, seeded synthetic activations, format only.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -2355,6 +2443,7 @@ def main() -> None:
         data["attention_ablation"]["cases"], "Attention score matrix M/N/K boundaries", "05_attention_ablation", out
     )
     scale_figure(data, out)
+    expert_checkpoint_scale_figure(data, out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)

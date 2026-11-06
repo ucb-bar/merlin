@@ -184,6 +184,12 @@ input; that is a proxy, not an Atlas softmax result. The receipt pins input,
 weight, and output hashes. This is the source reference
 for the next comparison, with no Atlas layer execution or source-equivalence
 qualification yet.
+The receipt also sweeps independent E8M0 activation and weight exponents for
+all seven expert projections using pinned RTL FP8 pack/unpack and ideal float
+matrix multiplication after unpack. Baseline relative RMS format error ranges
+from 0.55% to 3.67% across those projections, with no baseline saturation
+candidates. The activations are synthetic and the numbers are not composed
+layer error or device cycles.
 
 Reproduce with a fresh snapshot built under
 `CodegenOptions(io_memory_bytes=67108864)` and the current Merlin source

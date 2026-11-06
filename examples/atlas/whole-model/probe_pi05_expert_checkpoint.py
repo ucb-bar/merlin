@@ -17,7 +17,8 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from probe_pi05_weight_quant import MANIFEST, SPEC, _sha
+from ablate_operand_scales import sweep_scales
+from probe_pi05_weight_quant import MANIFEST, NPU_REVISION, NPU_SHA256, SPEC, _metrics, _scale_code, _sha
 
 CONVERTER_SHA256 = "62980fda1a1b1a09167d413232a2a9295db8370e52b58a70cfba52ef5d88c440"
 
@@ -45,6 +46,9 @@ def _verified_sources(args: argparse.Namespace) -> dict:
     for relative, expected in spec["openpi_source_sha256"].items():
         if relative.startswith(prefix) and _sha(installed / relative.removeprefix(prefix)) != expected:
             raise ValueError(f"installed Transformers replacement differs from pinned OpenPI: {relative}")
+    for relative, expected in NPU_SHA256.items():
+        if _sha(args.npu_model_source / relative) != expected:
+            raise ValueError(f"npu_model source differs from pinned revision: {relative}")
     return spec
 
 
@@ -105,6 +109,8 @@ def _layout_checks(mapped: dict[str, np.ndarray], source: dict[str, np.ndarray])
 def probe(args: argparse.Namespace) -> dict:
     spec = _verified_sources(args)
     sys.path.insert(0, str(args.openpi_source / "src"))
+    sys.path.insert(0, str(args.npu_model_source))
+    from npu_model.configs.numerics import RtlNumerics
     from openpi.models.model import restore_params
     from transformers.models.gemma.configuration_gemma import GemmaConfig
     from transformers.models.gemma.modeling_gemma import (
@@ -115,6 +121,7 @@ def probe(args: argparse.Namespace) -> dict:
     )
 
     torch.set_num_threads(1)
+    torch.set_grad_enabled(False)
     params = restore_params(args.checkpoint / "params", restore_type=np.ndarray, dtype="float32")
     mapped, source = _weight_map(params)
     checks = _layout_checks(mapped, source)
@@ -149,6 +156,22 @@ def probe(args: argparse.Namespace) -> dict:
     allowed = torch.ones((1, 1, 50, 1018), dtype=torch.bool)
     allowed[..., :968:2] = False
     mask = torch.where(allowed, 0.0, -2.3819763e38)
+    captures = {}
+    projection_names = (
+        "self_attn.q_proj",
+        "self_attn.k_proj",
+        "self_attn.v_proj",
+        "self_attn.o_proj",
+        "mlp.gate_proj",
+        "mlp.up_proj",
+        "mlp.down_proj",
+    )
+    hooks = [
+        layer.get_submodule(name).register_forward_pre_hook(
+            lambda _module, inputs, *, name=name: captures.update({name: inputs[0].detach().clone()})
+        )
+        for name in projection_names
+    ]
     with torch.no_grad():
         output = layer(
             hidden,
@@ -169,6 +192,8 @@ def probe(args: argparse.Namespace) -> dict:
         source_probs = torch.softmax(scores + mask, dim=-1, dtype=torch.float32)
         rounded_scores = scores.to(torch.bfloat16).float()
         rounded_probs = torch.softmax(rounded_scores.masked_fill(~allowed, float("-inf")), dim=-1)
+    for hook in hooks:
+        hook.remove()
     if output.shape != hidden.shape or not torch.isfinite(output).all():
         raise ValueError("source expert layer produced invalid output")
     if not torch.isfinite(scores).all():
@@ -188,6 +213,31 @@ def probe(args: argparse.Namespace) -> dict:
             ("mask", mask),
         )
     }
+    format_ablation = {}
+    for name in projection_names:
+        module = layer.get_submodule(name)
+        activation = captures[name].float().reshape(-1, module.in_features).to(torch.bfloat16)
+        weight = module.weight.detach().to(torch.bfloat16)
+        source_projection = torch.nn.functional.linear(captures[name].float(), module.weight.float())
+        source_projection = source_projection.reshape(-1, module.out_features)
+        a_code, w_code = _scale_code(activation), _scale_code(weight)
+        rows = sweep_scales(
+            activation=activation,
+            weight=weight,
+            activation_code=a_code,
+            weight_code=w_code,
+            source_output=source_projection,
+            compute=lambda a, w: torch.nn.functional.linear(a, w),
+            metrics=_metrics,
+            numerics=RtlNumerics,
+        )
+        format_ablation[name] = {
+            "activation_shape": list(captures[name].shape),
+            "activation_sha256": hashlib.sha256(captures[name].contiguous().numpy().tobytes()).hexdigest(),
+            "weight_shape": list(weight.shape),
+            "source_output_rms": float(source_projection.square().mean().sqrt()),
+            "rows": rows,
+        }
     return {
         "schema": "merlin.atlas_pi05_expert_checkpoint_probe.v1",
         "scope": "source_pytorch_one_expert_layer_with_real_checkpoint_weights_and_seeded_synthetic_inputs",
@@ -195,6 +245,8 @@ def probe(args: argparse.Namespace) -> dict:
         "checkpoint_receipt_sha256": _sha(args.checkpoint_receipt),
         "openpi_commit": spec["sources"]["openpi_commit"],
         "openpi_converter_sha256": CONVERTER_SHA256,
+        "npu_model_revision": NPU_REVISION,
+        "npu_source_sha256": NPU_SHA256,
         "weight_shapes": {name: list(value.shape) for name, value in sorted(mapped.items())},
         "weight_sha256": weight_hashes,
         "layout_max_abs": checks,
@@ -210,6 +262,8 @@ def probe(args: argparse.Namespace) -> dict:
         "bf16_score_rounding_softmax_proxy_max_abs": float((source_probs - rounded_probs).abs().max()),
         "bf16_score_rounding_softmax_proxy_rms": float((source_probs - rounded_probs).square().mean().sqrt()),
         "bf16_score_rounding_proxy_is_atlas_execution": False,
+        "format_ablation": format_ablation,
+        "format_ablation_is_atlas_execution": False,
         "source_layer_executed": True,
         "atlas_layer_executed": False,
         "source_equivalence_qualified": False,
@@ -222,6 +276,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--checkpoint-receipt", required=True, type=Path)
     parser.add_argument("--openpi-source", required=True, type=Path)
+    parser.add_argument("--npu-model-source", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if args.out.exists():
