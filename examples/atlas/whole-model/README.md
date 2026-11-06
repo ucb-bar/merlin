@@ -1,6 +1,8 @@
 # Atlas: whole-model entrypoints
 
 For the 2026-11-06 bringup review, see the [meeting brief and figure set](MEETING_BRIEF_2026-11-06.md).
+The [split PR merge audit](PR_MERGE_READINESS_2026-11-06.md) records the
+published heads, local commits, checked gates, and remaining merge blockers.
 The generated package includes a 43-row `coverage_matrix.csv` that labels
 planned family/phase demand, diagnostic bodies, measured bodies, and missing
 source-equivalent operator, layer, and RTL evidence.

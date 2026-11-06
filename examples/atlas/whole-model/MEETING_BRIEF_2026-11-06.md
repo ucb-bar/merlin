@@ -178,6 +178,9 @@ the two QEMU first-panel runs.
 
 ## PR status and ownership
 
+The [split PR merge audit](PR_MERGE_READINESS_2026-11-06.md) records local
+commits and the gate evidence behind this summary.
+
 GitHub PR metadata rechecked 2026-11-06 01:16 Pacific time:
 
 | PR | State and target | Role |
