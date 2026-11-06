@@ -56,6 +56,7 @@ INPUTS = {
     "attention_sweep_verification": "attention-sweep-verification-v1.json",
     "pi_mask_probe": "pi05-mask-sentinel-probe-v1.json",
     "pi_denoise_mask_domain": "pi05-denoise-mask-domain-v1.json",
+    "pi_expert_checkpoint_source": "pi05-expert-checkpoint-source-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -226,6 +227,19 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or domain["source_layer_equivalence"]
     ):
         raise ValueError("pi0.5 source denoise-mask proof changed scope")
+    source_layer = data["pi_expert_checkpoint_source"]
+    if (
+        source_layer["schema"] != "merlin.atlas_pi05_expert_checkpoint_probe.v1"
+        or source_layer["output_shape"] != [1, 50, 1024]
+        or source_layer["mask_allowed_per_row"] != 534
+        or len(source_layer["weight_sha256"]) != 11
+        or not source_layer["source_layer_executed"]
+        or source_layer["bf16_score_rounding_proxy_is_atlas_execution"]
+        or source_layer["atlas_layer_executed"]
+        or source_layer["source_equivalence_qualified"]
+        or source_layer["model_accuracy_measured"]
+    ):
+        raise ValueError("pi0.5 checkpoint source-layer receipt changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -2224,6 +2238,8 @@ def write_index(out: Path) -> None:
             "finite sentinel and fully excluded row behavior.",
             "- [π₀.₅ denoise mask construction](evidence/pi05-denoise-mask-domain-v1.json) — "
             "all 50 suffix columns remain allowed for model-generated masks.",
+            "- [π₀.₅ checkpoint expert-layer source run](evidence/pi05-expert-checkpoint-source-v1.json) — "
+            "real public weights and seeded synthetic inputs; no Atlas layer execution.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "

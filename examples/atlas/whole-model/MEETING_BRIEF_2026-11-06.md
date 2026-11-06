@@ -248,6 +248,12 @@ factors, and `patch_mac_prefix.csv` with the selected real-operand lanes. The
 source/format error for each body. The
 [host ISA diagnostic summary](evidence/host-isa-diagnostic-v1.json) records
 the two QEMU first-panel runs.
+The [π₀.₅ expert checkpoint source receipt](evidence/pi05-expert-checkpoint-source-v1.json)
+records a pinned PyTorch layer-0 run with all 11 real public checkpoint
+parameters, seven independent projection layout checks, and seeded synthetic
+hidden state, conditioning, prefix KV, and mask. The output is finite and
+hash-pinned. Atlas has not executed that composed layer, so this adds a source
+reference without increasing the count of complete measured layers.
 
 ## PR status and ownership
 
@@ -273,7 +279,7 @@ The published #61 head has three failing jobs: `ruff` reports unformatted files
 under `examples/atlas/model_bringup/`; `docs-freshness` finds retired
 `output/` write targets in `docs/host-iss.md`, `docs/model-handoff.md`, and
 `docs/traffic-reuse.md` there; and `fast` also fails the doc-path gate.
-Four **local commits on top of Nicolas's unchanged #61 commits** repair the
+Five **local commits on top of Nicolas's unchanged #61 commits** repair the
 retired doc paths and the format gate while preserving 178 of 179 moved Python
 files byte for byte. The one fixture path edit removes an author-specific
 checkout path. A target-owned frozen relocation manifest keeps the shared
@@ -296,7 +302,7 @@ either PR.
 
 ## Ranked critical path after this snapshot
 
-1. Make the split PRs reviewable: evaluate the four local #61 fix commits,
+1. Make the split PRs reviewable: evaluate the five local #61 fix commits,
    resolve the inherited wiring-ratchet gate without growing its ledger, run
    the full PR checks, and obtain any required #26 review. Keep Nicolas's
    commits intact and put any accepted fixes on top.
@@ -305,10 +311,11 @@ either PR.
    refusal, then including RoPE, norms, masking,
    softmax, and residuals. Compare its outputs with the source layer using a
    justified Atlas precision policy and representative operands.
-3. Admit a **source-equivalent π₀.₅ expert/denoise layer**, resolving the
-   isolated expert layer's `source_f32_reduce_max_unqualified` softmax refusal
-   with a policy for its finite mask sentinel and fully excluded rows, then
-   adding complete attention. Resolve the full model's floating `cumsum`
+3. Admit a **source-equivalent π₀.₅ expert/denoise layer**. The conditional
+   finite-mask route emits all isolated layer regions, and the checkpoint
+   source run now supplies a reproducible reference. Stage its actual
+   operands and FP8 scales, run the generated Atlas layer, and compare every
+   intermediate and final output with the source. Resolve the full model's floating `cumsum`
    source operation separately. For the vision prefix, add patch extraction,
    bias, and a numerically qualified reduction route; the first real patch
    panel shows a substantial MXU0 accumulation error at K=588. Evaluate an

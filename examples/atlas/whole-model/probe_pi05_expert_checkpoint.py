@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Run one pi0.5 PyTorch expert layer with public checkpoint weights.
+
+Layer inputs and prefix KV are seeded synthetic tensors. This checks the
+JAX-to-PyTorch weight layout and source execution, not Atlas accuracy.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+
+import numpy as np
+import torch
+from probe_pi05_weight_quant import MANIFEST, SPEC, _sha
+
+CONVERTER_SHA256 = "62980fda1a1b1a09167d413232a2a9295db8370e52b58a70cfba52ef5d88c440"
+
+
+def _verified_sources(args: argparse.Namespace) -> dict:
+    manifest = json.loads(MANIFEST.read_text())
+    receipt = json.loads(args.checkpoint_receipt.read_text())
+    if (
+        receipt["source_manifest_sha256"] != _sha(MANIFEST)
+        or not receipt["complete"]
+        or set(receipt["verified_objects"]) != {row["name"] for row in manifest["objects"]}
+        or receipt["verified_bytes"] != sum(int(row["size"]) for row in manifest["objects"])
+    ):
+        raise ValueError("complete generation-pinned checkpoint receipt required")
+    spec = json.loads(SPEC.read_text())
+    for relative, expected in spec["openpi_source_sha256"].items():
+        if _sha(args.openpi_source / "src/openpi" / relative) != expected:
+            raise ValueError(f"OpenPI source differs from pinned contract: {relative}")
+    if _sha(args.openpi_source / "examples/convert_jax_model_to_pytorch.py") != CONVERTER_SHA256:
+        raise ValueError("OpenPI JAX-to-PyTorch converter differs from pinned source")
+    if importlib.metadata.version("transformers") != spec["sources"]["transformers_pinned_version"]:
+        raise ValueError("Transformers version differs from pinned source contract")
+    installed = Path(find_spec("transformers").origin).parent
+    prefix = "models_pytorch/transformers_replace/"
+    for relative, expected in spec["openpi_source_sha256"].items():
+        if relative.startswith(prefix) and _sha(installed / relative.removeprefix(prefix)) != expected:
+            raise ValueError(f"installed Transformers replacement differs from pinned OpenPI: {relative}")
+    return spec
+
+
+def _weight_map(params: dict) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    layers = params["PaliGemma"]["llm"]["layers"]
+    attn = layers["attn"]
+    mlp = layers["mlp_1"]
+    q = np.asarray(attn["q_einsum_1"]["w"][0])
+    kv = np.asarray(attn["kv_einsum_1"]["w"][0])
+    o = np.asarray(attn["attn_vec_einsum_1"]["w"][0])
+    gating = np.asarray(mlp["gating_einsum"][0])
+    down = np.asarray(mlp["linear"][0])
+    pre = layers["pre_attention_norm_1"]["Dense_0"]
+    post = layers["pre_ffw_norm_1"]["Dense_0"]
+    mapped = {
+        "self_attn.q_proj.weight": q.transpose(0, 2, 1).reshape(2048, 1024),
+        "self_attn.k_proj.weight": kv[0, 0].T,
+        "self_attn.v_proj.weight": kv[1, 0].T,
+        "self_attn.o_proj.weight": o.reshape(2048, 1024).T,
+        "mlp.gate_proj.weight": gating[0].T,
+        "mlp.up_proj.weight": gating[1].T,
+        "mlp.down_proj.weight": down.T,
+        "input_layernorm.dense.weight": np.asarray(pre["kernel"][0]).T,
+        "input_layernorm.dense.bias": np.asarray(pre["bias"][0]),
+        "post_attention_layernorm.dense.weight": np.asarray(post["kernel"][0]).T,
+        "post_attention_layernorm.dense.bias": np.asarray(post["bias"][0]),
+    }
+    sources = {"q": q, "kv": kv, "o": o, "gating": gating, "down": down}
+    return mapped, sources
+
+
+def _layout_checks(mapped: dict[str, np.ndarray], source: dict[str, np.ndarray]) -> dict[str, float]:
+    rng = np.random.default_rng(17)
+    x = rng.standard_normal((3, 1024), dtype=np.float32)
+    heads = rng.standard_normal((3, 8, 256), dtype=np.float32)
+    mid = rng.standard_normal((3, 4096), dtype=np.float32)
+    checks = {
+        "q": (x @ mapped["self_attn.q_proj.weight"].T, np.einsum("bd,ndh->bnh", x, source["q"]).reshape(3, 2048)),
+        "k": (x @ mapped["self_attn.k_proj.weight"].T, np.einsum("bd,kdh->bkh", x, source["kv"][0]).reshape(3, 256)),
+        "v": (x @ mapped["self_attn.v_proj.weight"].T, np.einsum("bd,kdh->bkh", x, source["kv"][1]).reshape(3, 256)),
+        "o": (
+            heads.reshape(3, 2048) @ mapped["self_attn.o_proj.weight"].T,
+            np.einsum("bnh,nhd->bd", heads, source["o"]),
+        ),
+        "gate": (x @ mapped["mlp.gate_proj.weight"].T, x @ source["gating"][0]),
+        "up": (x @ mapped["mlp.up_proj.weight"].T, x @ source["gating"][1]),
+        "down": (mid @ mapped["mlp.down_proj.weight"].T, mid @ source["down"]),
+    }
+    result = {}
+    for name, (actual, expected) in checks.items():
+        error = float(np.max(np.abs(actual - expected)))
+        if not np.allclose(actual, expected, rtol=2e-5, atol=2e-4):
+            raise ValueError(f"{name} JAX/PyTorch layout check failed: {error}")
+        result[name] = error
+    return result
+
+
+def probe(args: argparse.Namespace) -> dict:
+    spec = _verified_sources(args)
+    sys.path.insert(0, str(args.openpi_source / "src"))
+    from openpi.models.model import restore_params
+    from transformers.models.gemma.configuration_gemma import GemmaConfig
+    from transformers.models.gemma.modeling_gemma import (
+        GemmaDecoderLayer,
+        GemmaRotaryEmbedding,
+        apply_rotary_pos_emb,
+        repeat_kv,
+    )
+
+    torch.set_num_threads(1)
+    params = restore_params(args.checkpoint / "params", restore_type=np.ndarray, dtype="float32")
+    mapped, source = _weight_map(params)
+    checks = _layout_checks(mapped, source)
+    config = GemmaConfig(
+        hidden_size=1024,
+        intermediate_size=4096,
+        num_attention_heads=8,
+        num_key_value_heads=1,
+        head_dim=256,
+        num_hidden_layers=18,
+        hidden_activation="gelu_pytorch_tanh",
+        use_adarms=True,
+        adarms_cond_dim=1024,
+    )
+    layer = GemmaDecoderLayer(config, 0).eval()
+    expected_keys = set(layer.state_dict())
+    if set(mapped) != expected_keys:
+        raise ValueError(
+            f"expert parameter mismatch: missing={expected_keys - set(mapped)}, extra={set(mapped) - expected_keys}"
+        )
+    for name, array in mapped.items():
+        if array.shape != tuple(layer.state_dict()[name].shape) or not np.isfinite(array).all():
+            raise ValueError(f"invalid {name} shape or value")
+    layer.load_state_dict({name: torch.from_numpy(array.copy()) for name, array in mapped.items()}, strict=True)
+    rotary = GemmaRotaryEmbedding(config)
+    generator = torch.Generator().manual_seed(29)
+    hidden = torch.randn((1, 50, 1024), generator=generator)
+    condition = torch.randn((1, 1024), generator=generator)
+    prefix_key = torch.randn((1, 1, 968, 256), generator=generator)
+    prefix_value = torch.randn((1, 1, 968, 256), generator=generator)
+    positions = torch.arange(968, 1018).unsqueeze(0)
+    allowed = torch.ones((1, 1, 50, 1018), dtype=torch.bool)
+    allowed[..., :968:2] = False
+    mask = torch.where(allowed, 0.0, -2.3819763e38)
+    with torch.no_grad():
+        output = layer(
+            hidden,
+            attention_mask=mask,
+            position_ids=positions,
+            past_key_value=[(prefix_key, prefix_value)],
+            use_cache=False,
+            position_embeddings=rotary(hidden, positions),
+            adarms_cond=condition,
+        )[0]
+        normalized, _ = layer.input_layernorm(hidden, condition)
+        q = layer.self_attn.q_proj(normalized).view(1, 50, 8, 256).transpose(1, 2)
+        k = layer.self_attn.k_proj(normalized).view(1, 50, 1, 256).transpose(1, 2)
+        cos, sin = rotary(hidden, positions)
+        q, k = apply_rotary_pos_emb(q, k, cos, sin)
+        all_keys = repeat_kv(torch.cat((prefix_key, k), dim=2), 8)
+        scores = torch.matmul(q, all_keys.transpose(2, 3)) * layer.self_attn.scaling
+        source_probs = torch.softmax(scores + mask, dim=-1, dtype=torch.float32)
+        rounded_scores = scores.to(torch.bfloat16).float()
+        rounded_probs = torch.softmax(rounded_scores.masked_fill(~allowed, float("-inf")), dim=-1)
+    if output.shape != hidden.shape or not torch.isfinite(output).all():
+        raise ValueError("source expert layer produced invalid output")
+    if not torch.isfinite(scores).all():
+        raise ValueError("source expert scores contain nonfinite values")
+    weight_hashes = {
+        name: hashlib.sha256(np.ascontiguousarray(value).tobytes()).hexdigest()
+        for name, value in sorted(mapped.items())
+    }
+    input_hashes = {
+        name: hashlib.sha256(tensor.contiguous().numpy().tobytes()).hexdigest()
+        for name, tensor in (
+            ("hidden", hidden),
+            ("condition", condition),
+            ("prefix_key", prefix_key),
+            ("prefix_value", prefix_value),
+            ("positions", positions),
+            ("mask", mask),
+        )
+    }
+    return {
+        "schema": "merlin.atlas_pi05_expert_checkpoint_probe.v1",
+        "scope": "source_pytorch_one_expert_layer_with_real_checkpoint_weights_and_seeded_synthetic_inputs",
+        "checkpoint_manifest_sha256": _sha(MANIFEST),
+        "checkpoint_receipt_sha256": _sha(args.checkpoint_receipt),
+        "openpi_commit": spec["sources"]["openpi_commit"],
+        "openpi_converter_sha256": CONVERTER_SHA256,
+        "weight_shapes": {name: list(value.shape) for name, value in sorted(mapped.items())},
+        "weight_sha256": weight_hashes,
+        "layout_max_abs": checks,
+        "input_seed": 29,
+        "input_sha256": input_hashes,
+        "mask_allowed_per_row": 534,
+        "output_shape": list(output.shape),
+        "output_sha256": hashlib.sha256(output.contiguous().numpy().tobytes()).hexdigest(),
+        "output_rms": float(output.square().mean().sqrt()),
+        "output_max_abs": float(output.abs().max()),
+        "source_score_range_f32": [float(scores.min()), float(scores.max())],
+        "bf16_score_rounding_max_abs": float((scores - rounded_scores).abs().max()),
+        "bf16_score_rounding_softmax_proxy_max_abs": float((source_probs - rounded_probs).abs().max()),
+        "bf16_score_rounding_softmax_proxy_rms": float((source_probs - rounded_probs).square().mean().sqrt()),
+        "bf16_score_rounding_proxy_is_atlas_execution": False,
+        "source_layer_executed": True,
+        "atlas_layer_executed": False,
+        "source_equivalence_qualified": False,
+        "model_accuracy_measured": False,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", required=True, type=Path)
+    parser.add_argument("--checkpoint-receipt", required=True, type=Path)
+    parser.add_argument("--openpi-source", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    if args.out.exists():
+        parser.error("fresh output path required")
+    report = probe(args)
+    args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    print(json.dumps({"source_layer_executed": True, "output_rms": report["output_rms"]}))
+
+
+if __name__ == "__main__":
+    main()

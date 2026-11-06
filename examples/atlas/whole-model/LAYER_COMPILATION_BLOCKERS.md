@@ -173,6 +173,18 @@ codes are `0` or `0xff333332`. This is a source-construction proof, not a
 checkpoint or compiled-layer run. The isolated layer still accepts an arbitrary
 external mask, so its runtime guard must stay.
 
+The [checkpoint source-layer probe](evidence/pi05-expert-checkpoint-source-v1.json)
+now converts all 11 expert layer-0 parameters from the verified public Orbax
+checkpoint, independently checks Q/K/V/O and MLP weight layouts, and executes
+the pinned PyTorch layer with seeded synthetic hidden state, conditioning, and
+prefix KV. The 50×1,018 mask admits 534 columns per row; the output is finite.
+The source attention score range is −23.05 to 13.78. BF16 score rounding alone
+changes softmax probabilities by up to 0.00914 absolute on this synthetic
+input; that is a proxy, not an Atlas softmax result. The receipt pins input,
+weight, and output hashes. This is the source reference
+for the next comparison, with no Atlas layer execution or source-equivalence
+qualification yet.
+
 Reproduce with a fresh snapshot built under
 `CodegenOptions(io_memory_bytes=67108864)` and the current Merlin source
 hashes, then run the probe with fresh output paths:

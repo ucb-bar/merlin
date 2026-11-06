@@ -204,6 +204,27 @@ This verifies the checkpoint transport only. The pinned openpi source provides
 mapping. A deployment calibration must check that conversion and use actual
 representative observations before fixing Atlas FP8 scales or model layer error.
 
+[`probe_pi05_expert_checkpoint.py`](probe_pi05_expert_checkpoint.py) applies
+that pinned conversion to all 11 parameters of expert decoder layer 0, checks
+the seven projection layouts against independent JAX einsums, and executes
+the pinned PyTorch layer with real checkpoint weights. The hidden state,
+conditioning, prefix KV, and mask are reproducible seeded synthetic inputs.
+Its [receipt](evidence/pi05-expert-checkpoint-source-v1.json) records weight,
+input, and output hashes. On this synthetic input, attention scores range from
+−23.05 to 13.78. A BF16 score-rounding proxy changes softmax probabilities by
+up to 0.00914 absolute; this proxy does not execute Atlas softmax. The run
+supplies a source reference for the next Atlas comparison; it does not measure
+Atlas latency, layer error, or model accuracy.
+
+```sh
+PYTHONPATH="$TMPDIR/openpi_source/src" "$TMPDIR/pi05-venv/bin/python" \
+  examples/atlas/whole-model/probe_pi05_expert_checkpoint.py \
+  --checkpoint "$TMPDIR/pi05_base" \
+  --checkpoint-receipt "$TMPDIR/pi05_checkpoint_full_receipt-v1.json" \
+  --openpi-source "$TMPDIR/openpi_source" \
+  --out "$TMPDIR/pi05-expert-checkpoint-source.json"
+```
+
 [`probe_pi05_weight_quant.py`](probe_pi05_weight_quant.py) restores the verified
 Orbax params and selects the real `action_in_proj` weight and bias. It probes
 the pinned `npu_model` RTL FP8Pack/E8M0 and BF16 format on a seeded synthetic
