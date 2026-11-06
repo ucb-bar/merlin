@@ -134,6 +134,17 @@ INPUTS.update(
     }
 )
 INPUTS["pi_attention_score_operands"] = "pi05-attention-score-operands-v4.json"
+INPUTS.update(
+    {
+        "pi_measured_score_assembly": "pi05-measured-attention-scores-v2.json",
+        "pi_measured_score_scale_profile": "pi05-measured-score-scale-profile-v2.json",
+        "pi_measured_score_scale_verification": "pi05-measured-score-scale-verification-v1.json",
+        "pi_measured_score_softmax_prepare": "pi05-measured-score-softmax-prepare-v1.json",
+        "pi_measured_score_softmax_profile": "pi05-measured-score-softmax-profile-v1.json",
+        "pi_measured_score_softmax_repeat": "pi05-measured-score-softmax-profile-v2.json",
+        "pi_measured_score_softmax_verification": "pi05-measured-score-softmax-verification-v1.json",
+    }
+)
 for _head in range(8):
     INPUTS[f"pi_attention_score_head_{_head}_profile"] = f"pi05-attention-score-head{_head:02d}-profile-v1.json"
     INPUTS[f"pi_attention_score_head_{_head}_verification"] = (
@@ -1813,6 +1824,170 @@ def real_attention_score_figure(rows: list[dict], out: Path) -> None:
     save(fig, out / "29_pi05_real_attention_score_heads")
 
 
+def staged_attention_rows(data: dict, evidence_root: Path, checksums: dict) -> list[dict]:
+    """Check the measured score → scale → softmax byte chain and return per-head error."""
+    assembly = data["pi_measured_score_assembly"]
+    scale = data["pi_measured_score_scale_profile"]
+    scale_verified = data["pi_measured_score_scale_verification"]
+    prepare = data["pi_measured_score_softmax_prepare"]
+    softmax = data["pi_measured_score_softmax_profile"]
+    repeat = data["pi_measured_score_softmax_repeat"]
+    verified = data["pi_measured_score_softmax_verification"]
+    direct = data["pi_expert_balanced_verification"]
+
+    def checked(relative: str, expected: str, *, size: int | None = None) -> bytes:
+        raw = (evidence_root / relative).read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != expected or (size is not None and len(raw) != size):
+            raise ValueError(f"staged attention evidence differs: {relative}")
+        checksums[f"pi_attention_stage:{relative}"] = {"path": relative, "sha256": actual}
+        return raw
+
+    if (
+        assembly["schema"] != "merlin.pi05_measured_attention_scores.v1"
+        or assembly["operand_receipt_sha256"] != checksums["pi_attention_score_operands"]["sha256"]
+        or assembly["shape"] != [1, 8, 50, 1018]
+        or len(assembly["heads"]) != 8
+        or scale["schema"] != "atlas.real_pointwise_application_region_profile.v1"
+        or scale["region"] != "region_116"
+        or scale["input0_sha256"] != assembly["score_sha256"]
+        or scale["input1_sha256"] != assembly["scale_constant_sha256"]
+        or scale["numerics"] != "rtl"
+        or scale["memory_curve_sha256"] != "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469"
+        or scale["model_revision"] != "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"
+        or not scale["full_output_matches_independent_bf16_multiply"]
+        or scale_verified["schema"] != "atlas.real_pointwise_application_region_verification.v1"
+        or scale_verified["profile_sha256"] != checksums["pi_measured_score_scale_profile"]["sha256"]
+        or scale_verified["program_sha256"] != scale["program_sha256"]
+        or scale_verified["input0_sha256"] != scale["input0_sha256"]
+        or scale_verified["input1_sha256"] != scale["input1_sha256"]
+        or scale_verified["checked_cells"] != 407200
+        or prepare["schema"] != "merlin.atlas_pi05_measured_score_softmax_prepare.v1"
+        or prepare["score_assembly_sha256"] != checksums["pi_measured_score_assembly"]["sha256"]
+        or prepare["scale_profile_sha256"] != checksums["pi_measured_score_scale_profile"]["sha256"]
+        or prepare["source_prepare_sha256"] != checksums["pi_expert_balanced_prepare"]["sha256"]
+        or prepare["checked_score_cells"] != 407200
+        or not prepare["generated_host_prepare_accepted"]
+        or softmax["host_prepare_sha256"] != checksums["pi_measured_score_softmax_prepare"]["sha256"]
+        or softmax["score_origin"] != prepare["score_origin"]
+        or softmax["program_sha256"] != data["pi_expert_balanced_profile"]["program_sha256"]
+        or softmax["numerics"] != "rtl"
+        or softmax["memory_curve_sha256"] != scale["memory_curve_sha256"]
+        or repeat["output_sha256"] != softmax["output_sha256"]
+        or repeat["host_prepare_sha256"] != softmax["host_prepare_sha256"]
+        or repeat["device_model_cycles"] != softmax["device_model_cycles"]
+        or verified["profile_sha256"] != checksums["pi_measured_score_softmax_profile"]["sha256"]
+        or verified["repeat_profile_sha256"] != checksums["pi_measured_score_softmax_repeat"]["sha256"]
+        or not verified["generated_c_packed_input_matches_model_image"]
+        or not verified["generated_c_scattered_output_matches_saved_output"]
+        or not verified["repeated_cold_run_matches_cycles_and_output"]
+        or verified["checked_output_cells"] != 407200
+        or verified["masked_nonzero_cells"] != 0
+        or verified["model_vs_original_source_f32"] is None
+    ):
+        raise ValueError("staged attention score-to-softmax chain differs")
+    checked("pi05-measured-attention-scores-v2.bin", assembly["score_sha256"], size=407200 * 4)
+    checked("pi05-score-scale-constant-v1.bin", assembly["scale_constant_sha256"], size=407200 * 4)
+    checked("pi05-score-scale-application-source-request-v1.json", assembly["application_source_request_sha256"])
+    application = data["pi_expert_balanced_application"]
+    if application["status"] != "emitted_diagnostic":
+        raise ValueError("selected application no longer emitted")
+    app_manifest = json.loads(
+        checked(
+            "pi05-one-expert-layer-balanced-softmax-manifest-v1.json",
+            data["pi_attention_score_operands"]["application_manifest_sha256"],
+        )
+    )
+    segment = next(item for item in app_manifest["segments"] if item["path"] == "segments/region_116")
+    if scale["compiled_manifest_sha256"] != segment["manifest_sha256"]:
+        raise ValueError("score scale compiled manifest differs")
+    checked("pi05-score-scale-region116-program-v1.bin", scale["program_sha256"])
+    checked("pi05-score-scale-region116-host-v1.c", scale["generated_c_sha256"])
+    checked("pi05-score-scale-region116-manifest-v1.json", segment["manifest_sha256"])
+    checked("pi05-score-scale-region116-execution-plan-v1.json", scale["execution_plan_sha256"])
+    if len(scale["samples"]) != 2 or scale_verified["model_cycles"] != [
+        item["device_model_cycles"] for item in scale["samples"]
+    ]:
+        raise ValueError("repeated score scale model runs differ")
+    for sample in scale["samples"]:
+        checked(
+            f"pi05-measured-score-scale-output-v2/{sample['output_file']}", sample["output_sha256"], size=407200 * 2
+        )
+    if scale["samples"][0]["output_sha256"] != prepare["measured_scaled_score_sha256"]:
+        raise ValueError("scaled score output differs from softmax input")
+    if scale_verified["output_sha256"] != scale["samples"][0]["output_sha256"]:
+        raise ValueError("independent scaled output differs")
+    for name, record in prepare["files"].items():
+        checked(f"pi05-measured-score-softmax-prepare-v1/{name}", record["sha256"], size=record["bytes"])
+    if prepare["generated_host_c_sha256"] != data["pi_expert_balanced_prepare"]["extracted_c_sha256"]:
+        raise ValueError("softmax host admission C differs")
+    for version, profile in (("v1", softmax), ("v2", repeat)):
+        checked(f"pi05-measured-score-softmax-output-{version}.bin", profile["output_sha256"], size=407200 * 2)
+        checked(
+            f"pi05-measured-score-softmax-physical-{version}.bin",
+            profile["output_physical_sha256"],
+            size=13 * 32 * 2048,
+        )
+    checked("pi05-measured-score-softmax-verifier-packing-v1.c", verified["generated_c_packing_sha256"])
+    if len(verified["per_row_original_source_error_rms"]) != 400 or len(direct["per_row_source_error_rms"]) != 400:
+        raise ValueError("attention probability row diagnostics differ")
+    rows = []
+    for head in range(8):
+        start, end = head * 50, (head + 1) * 50
+        staged = verified["per_row_original_source_error_rms"][start:end]
+        baseline = direct["per_row_source_error_rms"][start:end]
+        rows.append(
+            {
+                "head": head,
+                "source_score_balanced_softmax_rms": math.sqrt(sum(value * value for value in baseline) / 50),
+                "measured_score_staged_softmax_rms": math.sqrt(sum(value * value for value in staged) / 50),
+                "score_gemm_cycles_per_head": data[f"pi_attention_score_head_{head}_profile"]["samples"][0][
+                    "device_cycles"
+                ],
+                "score_scale_cycles_all_heads": scale["samples"][0]["device_model_cycles"],
+                "softmax_cycles_all_heads": softmax["device_model_cycles"],
+            }
+        )
+    return rows
+
+
+def staged_attention_figure(rows: list[dict], out: Path) -> None:
+    heads = [row["head"] for row in rows]
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 4.8))
+    axes[0].plot(
+        heads,
+        [row["source_score_balanced_softmax_rms"] * 1e3 for row in rows],
+        marker="o",
+        label="Softmax on source scores",
+        color="#3569a8",
+    )
+    axes[0].plot(
+        heads,
+        [row["measured_score_staged_softmax_rms"] * 1e3 for row in rows],
+        marker="o",
+        label="Measured Q·Kᵀ → scale → softmax",
+        color="#e38c3b",
+    )
+    axes[0].set(xlabel="GQA query head", ylabel="Probability RMS error vs source (×10⁻³)")
+    axes[0].set_xticks(heads)
+    axes[0].legend(frameon=False, fontsize=8)
+    labels = ("Q·Kᵀ, one head", "Scale, all heads", "Softmax, all heads")
+    cycles = (
+        rows[0]["score_gemm_cycles_per_head"],
+        rows[0]["score_scale_cycles_all_heads"],
+        rows[0]["softmax_cycles_all_heads"],
+    )
+    axes[1].bar(labels, [value / 1e6 for value in cycles], color=("#3569a8", "#698f62", "#e38c3b"))
+    axes[1].set(ylabel="Millions of npu_model cycles, separate runs")
+    axes[1].tick_params(axis="x", labelrotation=13)
+    fig.suptitle(
+        "π₀.₅ expert score path: actual device outputs propagated between three programs\n"
+        "Independent invocations under calibrated RTL-mode npu_model; no host-ISA or complete attention timing"
+    )
+    fig.tight_layout()
+    save(fig, out / "30_pi05_staged_attention_score_softmax")
+
+
 def profile_figure(data: dict, out: Path) -> None:
     profiles = (data["gemma_projection"], data["pi_projection"])
     labels = ("Gemma decode gate", "π₀.₅ expert gate")
@@ -3040,6 +3215,7 @@ def write_index(out: Path) -> None:
         ),
         ("28_pi05_balanced_softmax_device", "π₀.₅ softmax: measured left-to-right and balanced Atlas programs"),
         ("29_pi05_real_attention_score_heads", "π₀.₅ real Q·Kᵀ score GEMM: eight GQA heads"),
+        ("30_pi05_staged_attention_score_softmax", "π₀.₅ staged score GEMM, scale, and softmax"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -3086,7 +3262,10 @@ def write_index(out: Path) -> None:
             "two measured device programs on the same captured scores; no complete layer.",
             "- [π₀.₅ eight real score GEMMs](pi05_real_attention_score_heads.csv) — "
             "source-derived Q/K operands, generated C E4M3 conversion, repeated npu_model timing, and numerical error; "
-            "the score-to-softmax path and complete layer are unexecuted.",
+            "each GEMM is measured separately.",
+            "- [π₀.₅ staged score-to-softmax path](pi05_staged_attention_score_softmax.csv) — "
+            "measured score outputs passed through separately measured scale and balanced softmax programs; "
+            "no host-ISA or complete attention timing.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -3228,6 +3407,7 @@ def main() -> None:
     operand_csv = args.evidence_root / "latency-utilization-ledger-v4/operands.csv"
     expected_operand_edges = validate_ledger_tables(data, operand_csv)
     real_score_rows = real_attention_score_rows(data, args.evidence_root, checksums)
+    staged_score_rows = staged_attention_rows(data, args.evidence_root, checksums)
     product = None
     if args.out is None:
         from merlin.common.artifacts import new_product
@@ -3274,6 +3454,7 @@ def main() -> None:
         out,
     )
     real_attention_score_figure(real_score_rows, out)
+    staged_attention_figure(staged_score_rows, out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)
@@ -3378,6 +3559,10 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=list(real_score_rows[0]))
         writer.writeheader()
         writer.writerows(real_score_rows)
+    with (out / "pi05_staged_attention_score_softmax.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(staged_score_rows[0]))
+        writer.writeheader()
+        writer.writerows(staged_score_rows)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
@@ -3625,6 +3810,7 @@ def main() -> None:
             "one same-tile real MXU0/MXU1 model comparison and three complete real MXU1 matrix-body diagnostics, "
             "seven real-checkpoint expert projections with seeded source activations, "
             "eight source-derived expert Q-K score GEMMs with identical GQA K and varying Q operands, "
+            "one stagewise measured Q-K score, pointwise scale, and balanced softmax value path, "
             "one generated real-value expert softmax device region with independently checked C packing, "
             "one full hand-scheduled MXU1 Q matrix diagnostic on the same physical operand bytes, "
             "and two first-panel QEMU-host/npu_model diagnostics"
@@ -3645,6 +3831,15 @@ def main() -> None:
         "pi_expert_q_native_model_cycles": data["pi_expert_q_profile"]["samples"][0]["device_cycles"],
         "pi_expert_real_projection_bodies_measured": len(EXPERT_PROJECTIONS),
         "pi_expert_real_attention_score_heads_measured": len(real_score_rows),
+        "pi_expert_measured_score_scale_model_cycles": data["pi_measured_score_scale_profile"]["samples"][0][
+            "device_model_cycles"
+        ],
+        "pi_expert_measured_score_softmax_model_cycles": data["pi_measured_score_softmax_profile"][
+            "device_model_cycles"
+        ],
+        "pi_expert_staged_score_softmax_source_probability_rms": data["pi_measured_score_softmax_verification"][
+            "model_vs_original_source_f32"
+        ]["rms"],
         "pi_expert_real_attention_score_strict_cycle_repeatability_passed": all(
             row["strict_repeatability_passed"] for row in real_score_rows
         ),

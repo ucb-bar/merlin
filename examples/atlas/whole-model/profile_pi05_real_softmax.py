@@ -94,7 +94,11 @@ def main() -> None:
     host_raw = args.host_prepare.read_bytes()
     host = json.loads(host_raw)
     if (
-        host["schema"] != "merlin.atlas_pi05_expert_softmax_host_prepare_probe.v1"
+        host["schema"]
+        not in (
+            "merlin.atlas_pi05_expert_softmax_host_prepare_probe.v1",
+            "merlin.atlas_pi05_measured_score_softmax_prepare.v1",
+        )
         or not host["generated_host_prepare_accepted"]
         or host["scores_shape"] != [1, 8, 50, 1018]
     ):
@@ -239,7 +243,12 @@ def main() -> None:
         raise ValueError("device softmax produced nonfinite probabilities")
     receipt = {
         "schema": "merlin.atlas_pi05_expert_real_softmax_profile.v1",
-        "scope": "one_source_derived_expert_layer_0_attention_softmax_device_region",
+        "scope": (
+            "one_measured_score_input_expert_attention_softmax_device_region"
+            if host["schema"] == "merlin.atlas_pi05_measured_score_softmax_prepare.v1"
+            else "one_source_derived_expert_layer_0_attention_softmax_device_region"
+        ),
+        "score_origin": host.get("score_origin", "source_derived_unmeasured_scores"),
         "host_prepare_sha256": sha(host_raw),
         "program_sha256": sha(program),
         "compiled_manifest_sha256": sha(manifest_raw),

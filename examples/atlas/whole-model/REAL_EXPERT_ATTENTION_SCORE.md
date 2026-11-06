@@ -66,12 +66,13 @@ RMS values must not be added. The meeting package figure
 DMA bytes, and per-head errors. The package embeds the source-bound operand
 bytes, program, generated C, raw model outputs, and independent verifications.
 
-## Next critical step
+## Stagewise continuation
 
-Run region 116's BF16 score scale on these **measured** region-113 outputs,
-then pass the scaled scores and source mask through the generated region-117
-host preparation and measured softmax program. This would expose the score
-quantization effect on probabilities. It would still leave the value product,
-output projection, residual path, and complete layer unmeasured. The chosen
-E8M0 scale-one input contract also needs a separately qualified scale policy
-before any source-equivalent model claim.
+[The staged score-to-softmax diagnostic](STAGEWISE_ATTENTION_SCORE_SOFTMAX.md)
+now passes these measured region-113 outputs through a measured full-shape
+region-116 score scale and generated-C-prepared balanced region-117 softmax.
+It exposes a larger probability error from the score input than from softmax
+arithmetic alone. The value product, output projection, residual path, and
+complete layer remain unmeasured. The E8M0 scale-one input contract still
+needs a separately qualified scale policy before a source-equivalent model
+claim.

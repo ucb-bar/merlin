@@ -55,6 +55,9 @@ def main() -> None:
     parser.add_argument("--repeat-output", type=Path, required=True)
     parser.add_argument("--compiled", type=Path, required=True)
     parser.add_argument("--combined-c", type=Path, required=True)
+    parser.add_argument("--host-c", type=Path, help="generated host admission C for measured-score inputs")
+    parser.add_argument("--original-source-prepare", type=Path)
+    parser.add_argument("--original-source-prepare-files", type=Path)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -69,10 +72,27 @@ def main() -> None:
     program = (args.compiled / "program.bin").read_bytes()
     execution_raw = (args.compiled / "execution_plan.json").read_bytes()
     execution = json.loads(execution_raw)
-    require(host["schema"] == "merlin.atlas_pi05_expert_softmax_host_prepare_probe.v1", "host receipt differs")
+    measured_score_input = host["schema"] == "merlin.atlas_pi05_measured_score_softmax_prepare.v1"
+    require(
+        host["schema"]
+        in (
+            "merlin.atlas_pi05_expert_softmax_host_prepare_probe.v1",
+            "merlin.atlas_pi05_measured_score_softmax_prepare.v1",
+        ),
+        "host receipt differs",
+    )
     require(profile["schema"] == "merlin.atlas_pi05_expert_real_softmax_profile.v1", "profile schema differs")
     require(profile["host_prepare_sha256"] == sha(host_raw), "host receipt binding differs")
-    require(host["combined_c_sha256"] == sha(combined_raw), "combined C differs")
+    if measured_score_input:
+        require(
+            args.host_c is not None
+            and args.original_source_prepare is not None
+            and args.original_source_prepare_files is not None
+            and host["generated_host_c_sha256"] == sha(args.host_c.read_bytes()),
+            "measured-score generated host admission differs",
+        )
+    else:
+        require(host["combined_c_sha256"] == sha(combined_raw), "combined C differs")
     require(profile["program_sha256"] == sha(program), "compiled program differs")
     require(profile["execution_plan_sha256"] == sha(execution_raw), "compiled plan differs")
     require(profile["model_revision"] == "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5", "model revision differs")
@@ -180,6 +200,38 @@ def main() -> None:
     require(repeat["output_sha256"] == profile["output_sha256"], "repeated output hash differs")
     require(repeat["device_model_cycles"] == profile["device_model_cycles"], "repeated model cycles differ")
     require(sha(args.repeat_output.read_bytes()) == profile["output_sha256"], "repeated output bytes differ")
+    original_source_error = None
+    original_source_row_error = None
+    worst_original_source_cell = None
+    if measured_score_input:
+        original_raw = args.original_source_prepare.read_bytes()
+        original = json.loads(original_raw)
+        require(host["source_prepare_sha256"] == sha(original_raw), "original source receipt differs")
+        original_score_file = args.original_source_prepare_files / "source-scores-f32.bin"
+        original_score_raw = original_score_file.read_bytes()
+        require(
+            len(original_score_raw) == original["files"]["source-scores-f32.bin"]["bytes"]
+            and sha(original_score_raw) == original["files"]["source-scores-f32.bin"]["sha256"]
+            and sha((args.original_source_prepare_files / "source-mask-f32.bin").read_bytes())
+            == host["files"]["source-mask-f32.bin"]["sha256"],
+            "original source scores or mask differ",
+        )
+        original_scores = np.frombuffer(original_score_raw, dtype="<f4").reshape(1, 8, 50, 1018)
+        original_probs = torch.softmax(
+            torch.from_numpy(original_scores.copy()) + torch.from_numpy(mask.copy()), dim=-1, dtype=torch.float32
+        ).numpy()
+        original_source_error = error(actual, original_probs)
+        original_source_row_error = np.sqrt(
+            np.mean((actual.astype(np.float64) - original_probs.astype(np.float64)) ** 2, axis=-1)
+        )
+        worst = np.unravel_index(np.abs(actual - original_probs).argmax(), actual.shape)
+        worst_original_source_cell = {
+            "index": list(map(int, worst)),
+            "device_probability": float(actual[worst]),
+            "source_probability": float(original_probs[worst]),
+            "measured_scaled_score": float(scores[worst]),
+            "source_scaled_score": float(original_scores[worst]),
+        }
     receipt = {
         "schema": "merlin.atlas_pi05_expert_real_softmax_verification.v1",
         "profile_sha256": sha(profile_raw),
@@ -199,6 +251,14 @@ def main() -> None:
         "rows_with_sum_above_1_05": int(np.count_nonzero(row_sums > 1.05)),
         "model_vs_source_f32": source_error,
         "model_vs_bf16_score_proxy": proxy_error,
+        "model_vs_original_source_f32": original_source_error,
+        "worst_original_source_cell": worst_original_source_cell,
+        "per_row_original_source_error_rms": (
+            [float(value) for value in original_source_row_error.reshape(-1)]
+            if original_source_row_error is not None
+            else None
+        ),
+        "score_origin": profile.get("score_origin"),
         "rtl_timing_measured": False,
         "composed_layer_executed": False,
     }
