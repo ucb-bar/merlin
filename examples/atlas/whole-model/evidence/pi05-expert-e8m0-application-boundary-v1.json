@@ -7,7 +7,7 @@
   "selected_device_segments": 48,
   "distinct_selected_binary_sha256": 25,
   "ordered_binary_sha256_equal_to_global_scale_layout_fold_v5": true,
-  "region_033_generated_c_sha256": "a33db87e217eebe9aa1ceb2d11dda10528fb6668217ff4d1cb543baaefc05fac",
+  "region_033_generated_c_sha256": "e50e02530bdfbd493ab7eb2b9b13775aed2308f88286b0e364cdc005912a20bd",
   "pinned_npu_model_numerics": "rtl",
   "q_activation": {
     "source_shape": [50, 1024],
