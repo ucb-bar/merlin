@@ -61,6 +61,11 @@ accuracy on real model values is separate and unmeasured.
 | [Gemma decode gate](evidence/gemma-decode-complete-v4.json) `(1,9216,2304)` | 144 | 37,046,619 / **37,046,592** | 42,467,328 + 589,824 | 0.0560% | 29,148,768 / 37,046,592 = 78.68% |
 | [π₀.₅ expert gate](evidence/pi05-expert-complete-v4.json) `(50,4096,1024)` | 26 | 15,076,907 / **15,076,880** | 17,039,360 + 532,480 | 1.3584% | 11,896,430 / 15,076,880 = 78.91% |
 
+The [measured M/N/K sweep](MEASURED_SHAPE_SWEEP.md) adds seven one-axis
+variants around the π₀.₅ anchor. The [attention-score probes](ATTENTION_SCORE_PROBES.md)
+add two Q·Kᵀ-only bodies. Neither set fills a source-equivalent layer latency
+or utilization field in the ledger.
+
 The resource bound sums the largest schedule-independent charge of each
 serialized panel; DRAM is that charge on every panel. Its denominator is the
 reported complete-shape model cycles. The

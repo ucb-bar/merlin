@@ -39,14 +39,24 @@ def physical_output(m: int, n: int, variant: int) -> bytes:
 
 def first_panel_operand(rows: int, k: int, *, activation: bool) -> bytes:
     """Pack the first panel without importing the runtime's materializer."""
-    expect(k % 32 == 0, "this witness needs an exact K tile")
-    result = bytearray(((rows + 31) // 32) * k * 32)
+    tiles_k = (k + 31) // 32
+    short_head = k % 32
+    result = bytearray(((rows + 31) // 32) * tiles_k * 1024)
     offset = 0
     for tile_row in range(0, rows, 32):
-        for tile_k in range(0, k, 32):
+        for tile_index in range(tiles_k):
+            count = short_head if short_head and tile_index == 0 else 32
+            if tile_index == 0:
+                start = 0
+            elif short_head:
+                start = short_head + (tile_index - 1) * 32
+            else:
+                start = tile_index * 32
+            head_pad = 32 - count
             for row in range(tile_row, tile_row + 32):
-                for inner in range(tile_k, tile_k + 32):
-                    if row < rows and inner in (0, k - 1):
+                for inner in range(32):
+                    logical = start + inner - head_pad
+                    if row < rows and inner >= head_pad and logical in (0, k - 1):
                         result[offset] = 0x38 if activation or row % 2 == 0 else 0xB8
                     offset += 1
     return bytes(result)
@@ -72,20 +82,51 @@ def check_fixture(
         len(lhs) == execution["input_buffer_bytes"][0] and len(rhs) == execution["input_buffer_bytes"][1],
         "fixture input size differs",
     )
-    widths = [len(lhs) // 2048, len(rhs) // 2048]
+    widths = [(len(lhs) + 2047) // 2048, (len(rhs) + 2047) // 2048]
     expect(int(properties["input_count"]) == sum(widths) <= 128, "fixture input count differs")
+    base_address = min(*execution["input_addresses"], execution["output_addresses"][0]) - 64
+    window_end = (
+        max(
+            execution["output_addresses"][0] + execution["output_bytes"],
+            *(
+                address + size
+                for address, size in zip(execution["input_addresses"], execution["input_buffer_bytes"], strict=True)
+            ),
+        )
+        + 64
+    )
+    initial = bytearray((index * 13 + 71) % 256 for index in range(window_end - base_address))
+    for address, payload in zip(execution["input_addresses"], (lhs, rhs), strict=True):
+        initial[address - base_address : address - base_address + len(payload)] = payload
+    staged_hashes = []
     for index, (address, payload) in enumerate(zip(execution["input_addresses"], (lhs, rhs), strict=True)):
         base = sum(widths[:index])
+        padded_size = widths[index] * 2048
+        next_boundary = min(
+            other for other in (*execution["input_addresses"], execution["output_addresses"][0]) if other > address
+        )
+        expect(address + padded_size <= next_boundary, "fixture padding overlaps a declared buffer")
+        staged = bytes(initial[address - base_address : address - base_address + padded_size])
+        staged_hashes.append(digest(staged))
         for chunk in range(widths[index]):
             number = base + chunk
             expect(
                 int(properties[f"input.{number}.address"], 0) == address + chunk * 2048, "fixture input address differs"
             )
             expect(
-                (fixture / f"input-{number}.bin").read_bytes() == payload[chunk * 2048 : (chunk + 1) * 2048],
+                (fixture / f"input-{number}.bin").read_bytes() == staged[chunk * 2048 : (chunk + 1) * 2048],
                 "fixture input bytes differ from scalar witness",
             )
     expect(receipt["rtl_fixture"]["input_sha256"] == [digest(lhs), digest(rhs)], "receipt fixture input hashes differ")
+    if "staged_input_sha256" in receipt["rtl_fixture"]:
+        expect(
+            receipt["rtl_fixture"]["staged_input_sha256"] == staged_hashes,
+            "receipt padded fixture input hashes differ",
+        )
+        expect(
+            receipt["rtl_fixture"]["input_padding"] == "original_guard_bytes_to_2048_boundary",
+            "fixture padding policy differs",
+        )
 
 
 def check_receipt(receipt_path: Path, compiled: Path, fixture: Path) -> dict:

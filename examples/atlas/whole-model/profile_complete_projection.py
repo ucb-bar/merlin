@@ -68,6 +68,8 @@ def make_fixture(
     expected: bytes,
     input_addresses: list[int],
     output_address: int,
+    initial: bytes,
+    base: int,
 ) -> dict:
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "program.bin").write_bytes(binary)
@@ -81,11 +83,18 @@ def make_fixture(
         "max_cycles=1500000",
     ]
     count = 0
+    staged_hashes = []
     for address, payload in zip(input_addresses, packed, strict=True):
-        for offset in range(0, len(payload), 2048):
-            chunk = payload[offset : offset + 2048]
-            if len(chunk) != 2048:
-                raise ValueError("fixture input is not a whole BF16-sized tile")
+        padded_size = (len(payload) + 2047) // 2048 * 2048
+        next_boundary = min(other for other in (*input_addresses, output_address) if other > address)
+        if address + padded_size > next_boundary or address + padded_size > base + len(initial):
+            raise ValueError("fixture padding overlaps a declared buffer")
+        staged = initial[address - base : address - base + padded_size]
+        if staged[: len(payload)] != payload:
+            raise ValueError("fixture input differs from staged DRAM")
+        staged_hashes.append(sha(staged))
+        for offset in range(0, padded_size, 2048):
+            chunk = staged[offset : offset + 2048]
             (folder / f"input-{count}.bin").write_bytes(chunk)
             properties.append(f"input.{count}.address={address + offset:#x}")
             count += 1
@@ -97,6 +106,8 @@ def make_fixture(
         "input_count": count,
         "output_sha256": sha(expected),
         "input_sha256": [sha(x) for x in packed],
+        "staged_input_sha256": staged_hashes,
+        "input_padding": "original_guard_bytes_to_2048_boundary",
     }
 
 
@@ -276,17 +287,19 @@ def measure(args):
             "dma_max_transfer_bytes": config.dma_max_transfer_bytes,
         },
         "cold_setup_seconds": cold_setup_seconds,
+        "warmup_complete_shapes": args.warmup,
         "samples": [],
         "rtl_fixture": None,
         "rtl_status": "unverified",
     }
     try:
-        for variant in range(args.repetitions):
+        for iteration in range(args.warmup + args.repetitions):
+            variant = iteration % 2
             full_output = bytearray(full.buffer_bytes[2])
             full_expected = bytearray(full.buffer_bytes[2])
             seen_tiles = set()
             sample = {
-                "variant": variant % 2,
+                "variant": variant,
                 "launches": [],
                 "device_cycles": 0,
                 "dma_load_bytes": 0,
@@ -301,14 +314,12 @@ def measure(args):
                     m_begin, n_begin = mi * bm, ni * bn
                     m_valid, n_valid = min(bm, m - m_begin), min(bn, n - n_begin)
                     a, w = panel_inputs(
-                        body, m_begin=m_begin, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant % 2
+                        body, m_begin=m_begin, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant
                     )
                     packed = materialize_looped_mnk_inputs(
                         body, {body.source.nodes[0].id: a, body.source.nodes[1].id: w}
                     )
-                    expected = expected_panel(
-                        body, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant % 2
-                    )
+                    expected = expected_panel(body, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant)
                     initial = bytearray(guard)
                     for address, data in zip(input_addresses, packed, strict=True):
                         initial[address - base : address - base + len(data)] = data
@@ -362,7 +373,7 @@ def measure(args):
                             if left != right
                         )
                         raise ValueError(f"launch {(mi, ni)} output or guard differs at {base + first:#x}")
-                    if variant == 0 and mi == 0 and ni == 0:
+                    if iteration == 0 and mi == 0 and ni == 0:
                         receipt["rtl_fixture"] = make_fixture(
                             args.out.parent / (args.out.stem + "-rtl-fixture"),
                             args.fixture_name,
@@ -371,6 +382,8 @@ def measure(args):
                             expected,
                             input_addresses,
                             output_address,
+                            bytes(initial),
+                            base,
                         )
                     output = observed[output_address - base : output_address - base + len(expected)]
                     for local_m in range(body.counts[0]):
@@ -417,7 +430,7 @@ def measure(args):
                     )
                     if args.progress_every and len(sample["launches"]) % args.progress_every == 0:
                         print(
-                            f"{args.fixture_name}: sample {variant + 1}/{args.repetitions}, "
+                            f"{args.fixture_name}: execution {iteration + 1}/{args.warmup + args.repetitions}, "
                             f"launch {len(sample['launches'])}/{math.prod(stream.launch_counts)}",
                             flush=True,
                         )
@@ -434,8 +447,9 @@ def measure(args):
             sample["mxu0_peak_fraction"] = sample["useful_flops_per_cycle"] / 2048
             sample["dma_bytes_per_cycle"] = (sample["dma_load_bytes"] + sample["dma_store_bytes"]) / cycles
             sample["resource_bound_utilization"] = sample["resource_bound_cycles"] / cycles
-            receipt["samples"].append(sample)
-            args.out.write_text(json.dumps(receipt, indent=2) + "\n")
+            if iteration >= args.warmup:
+                receipt["samples"].append(sample)
+                args.out.write_text(json.dumps(receipt, indent=2) + "\n")
         if model_source_identity(args) != identity:
             raise ValueError("model source changed during profiling")
         cycle_values = [row["device_cycles"] for row in receipt["samples"]]
@@ -465,10 +479,11 @@ def main():
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="47b8599d8ffbe5ddd96059ffe2b5be2427a410f5")
     parser.add_argument("--repetitions", type=int, default=2)
+    parser.add_argument("--warmup", type=int, default=0, help="checked complete-shape runs before retained samples")
     parser.add_argument("--max-cycles-per-launch", type=int, default=1500000)
     parser.add_argument("--progress-every", type=int, default=8)
     args = parser.parse_args()
-    if args.repetitions < 2 or args.out.exists() or not args.out.parent.is_dir():
+    if args.repetitions < 2 or args.warmup < 0 or args.out.exists() or not args.out.parent.is_dir():
         parser.error("at least two repetitions and a fresh output path are required")
     result = measure(args)
     print(

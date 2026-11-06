@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import shutil
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -32,6 +33,16 @@ INPUTS = {
     "vision_scale": "pi05_vision_scale_ablation-v1.json",
     "gemma_projection": "gemma-decode-complete-v4.json",
     "pi_projection": "pi05-expert-complete-v4.json",
+    "pi_m63": "pi05-expert-m63-complete-v1.json",
+    "pi_m64": "pi05-expert-m64-complete-v1.json",
+    "pi_m65": "pi05-expert-m65-complete-v1.json",
+    "pi_n4095": "pi05-expert-n4095-complete-v1.json",
+    "pi_n4097": "pi05-expert-n4097-complete-v1.json",
+    "pi_k1023": "pi05-expert-k1023-complete-v1.json",
+    "pi_k1025": "pi05-expert-k1025-complete-v2.json",
+    "gemma_score_body": "gemma-decode-score-body-v1.json",
+    "pi_score_projection": "pi05-expert-score-complete-v2.json",
+    "profile_verification": "meeting-profile-verification-v1.json",
     "gemma_prefill_application": "gemma-prefill-application-v4.json",
     "gemma_decode_application": "gemma-decode-application-v1.json",
     "pi_application": "pi05-application-v1.json",
@@ -45,6 +56,11 @@ PHASES = ("gemma/prefill", "gemma/decode", "pi05/prefix", "pi05/denoise_step")
 PHASE_LABELS = ("Gemma prefill", "Gemma decode ×32", "π₀.₅ prefix", "π₀.₅ denoise ×10")
 PHASE_COLORS = ("#355c7d", "#6c5b7b", "#c06c84", "#f67280")
 FAMILY_COLORS = {"gemm": "#3569a8", "attention": "#e38c3b", "conv_patch": "#698f62"}
+MEASURED_SWEEP = {
+    "M": ("pi_m63", "pi_m64", "pi_m65"),
+    "N": ("pi_n4095", "pi_n4097"),
+    "K": ("pi_k1023", "pi_k1025"),
+}
 
 
 def read_inputs(root: Path) -> tuple[dict, dict]:
@@ -64,7 +80,8 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         raise ValueError("shape demand and coverage matrix have different row counts")
     if any(op["phase"] not in PHASES for op in data["ledger"]["operations"]):
         raise ValueError("ledger contains an unexpected phase")
-    for key in ("gemma_projection", "pi_projection"):
+    projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
+    for key in projection_keys:
         profile = data[key]
         if profile["operand_kind"] != "deterministic_synthetic_admitted_e4m3; not model accuracy":
             raise ValueError(f"{key} no longer matches the documented operand scope")
@@ -78,6 +95,92 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
             raise ValueError(f"{key} uses a different calibrated DMA curve")
         if profile["rtl_status"] != "unverified":
             raise ValueError(f"{key} RTL status changed; update the meeting brief")
+        if len(profile["samples"]) != 2 or not profile["repeatability"]["passed"]:
+            raise ValueError(f"{key} is missing repeatable cold and warm samples")
+        if not profile["correctness"].startswith("all panels"):
+            raise ValueError(f"{key} lacks complete panel checks")
+    if len({data[key]["model_revision"] for key in projection_keys}) != 1:
+        raise ValueError("projection profiles use different npu_model revisions")
+    verification = data["profile_verification"]
+    if (
+        verification["complete_receipts_independently_verified"] != 10
+        or verification["score_bodies_checked"] != 2
+        or verification["rtl_cycles_measured"]
+        or len(verification["results"]) != 11
+        or verification["model_revision"] != data["gemma_projection"]["model_revision"]
+        or verification["memory_curve_sha256"] != data["gemma_projection"]["memory_contract"]["curve_sha256"]
+    ):
+        raise ValueError("meeting profile verification summary changed")
+    source_by_path = {record["path"]: name for name, record in checksums.items()}
+    for row in verification["results"]:
+        key = source_by_path.get(row["name"] + ".json")
+        if (
+            key is None
+            or row["receipt_sha256"] != checksums[key]["sha256"]
+            or row["compiled_program_sha256"] != data[key]["program_sha256"]
+            or row["rtl_status"] != "unverified"
+        ):
+            raise ValueError(f"profile verification does not match evidence: {row['name']}")
+    score = data["gemma_score_body"]
+    if (
+        score["probe_scope"] != "whole_shape_nonstreamed"
+        or score["source_shape"] != [1, 160, 256]
+        or score["correctness"] != "passed"
+        or len(score["device_cycles"]) != 2
+        or score["model_revision"] != data["gemma_projection"]["model_revision"]
+        or score["memory_contract"]["backend_class"] != "CurveMemoryBackend"
+        or score["memory_contract"]["numerics"] != "rtl"
+        or score["memory_contract"]["curve_sha256"] != data["gemma_projection"]["memory_contract"]["curve_sha256"]
+    ):
+        raise ValueError("Gemma score-body receipt changed scope or memory contract")
+    score = data["pi_score_projection"]
+    if (
+        score["source_shape"] != [50, 1018, 256]
+        or score["launch_counts"] != [1, 2]
+        or score["warmup_complete_shapes"] != 1
+        or not score["repeatability"]["passed"]
+        or score["memory_contract"] != data["pi_projection"]["memory_contract"]
+        or score["model_revision"] != data["pi_projection"]["model_revision"]
+    ):
+        raise ValueError("π₀.₅ score-body receipt changed scope or memory contract")
+    baseline = data["pi_projection"]["source_shape"]
+    for axis, keys in MEASURED_SWEEP.items():
+        dimension = "MNK".index(axis)
+        for key in keys:
+            shape = data[key]["source_shape"]
+            changed_axes = sum(value != base for value, base in zip(shape, baseline, strict=True))
+            if changed_axes != 1 or shape[dimension] == baseline[dimension]:
+                raise ValueError(f"{key} is not a one-axis {axis} ablation")
+            if any(shape[i] != baseline[i] for i in range(3) if i != dimension):
+                raise ValueError(f"{key} changes another axis")
+    for key in ("pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys)):
+        profile = data[key]
+        matching = [
+            case
+            for case in data["gemm_ablation"]["cases"]
+            if case["anchor"] == "pi05_expert_gate" and case["shape"] == profile["source_shape"]
+        ]
+        if (
+            len(matching) != 1
+            or matching[0]["status"] != "compiled_diagnostic"
+            or not matching[0]["machine_stream_checked"]
+            or profile["program_sha256"] not in matching[0]["binary_sha256"]
+        ):
+            raise ValueError(f"{key} does not match the checked compiler ablation")
+    for key, anchor in (("gemma_score_body", "gemma_decode_score"), ("pi_score_projection", "pi05_expert_score")):
+        profile = data[key]
+        matching = [
+            case
+            for case in data["attention_ablation"]["cases"]
+            if case["anchor"] == anchor and case["shape"] == profile["source_shape"]
+        ]
+        if (
+            len(matching) != 1
+            or matching[0]["status"] != "compiled_diagnostic"
+            or not matching[0]["machine_stream_checked"]
+            or profile["program_sha256"] not in matching[0]["binary_sha256"]
+        ):
+            raise ValueError(f"{key} does not match the checked attention-score ablation")
     for frontend, application in (
         ("gemma_one_layer_frontend", "gemma_one_layer_application"),
         ("pi_one_layer_frontend", "pi_one_layer_application"),
@@ -87,6 +190,42 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         if data[application]["model_execution"] or data[application]["numerical_qualification"]:
             raise ValueError(f"{application} is no longer purely diagnostic")
     return data, checksums
+
+
+def validate_ledger_tables(data: dict, operand_csv: Path) -> int:
+    operations = data["ledger"]["operations"]
+    layers = data["ledger"]["layers"]
+    flops_by_phase = Counter()
+    bytes_by_phase = Counter()
+    expected_edges = 0
+    complete_bytes = {}
+    for op in operations:
+        phase = op["phase"]
+        repeats = op["workload_repetitions"]
+        expected_edges += len(op["inputs"]) + len(op["outputs"])
+        if op["source_flops_per_call"] is not None:
+            flops_by_phase[phase] += repeats * op["source_flops_per_call"]
+        if op["source_logical_tensor_bytes_per_call"] is not None:
+            bytes_by_phase[phase] += repeats * op["source_logical_tensor_bytes_per_call"]
+            complete_bytes[phase, op["fx_call_index"]] = repeats * op["source_logical_tensor_bytes_per_call"]
+    layer_flops = Counter()
+    layer_bytes = Counter()
+    for row in layers:
+        layer_flops[row["phase"]] += row["known_workload_flops"]
+        layer_bytes[row["phase"]] += row["source_logical_tensor_bytes"]
+    if flops_by_phase != layer_flops or bytes_by_phase != layer_bytes:
+        raise ValueError("operation and layer work totals disagree")
+    edge_counts = Counter()
+    complete_edge_bytes = Counter()
+    with operand_csv.open(newline="") as f:
+        for edge in csv.DictReader(f):
+            key = edge["phase"], int(edge["fx_call_index"])
+            edge_counts[key] += 1
+            if key in complete_bytes:
+                complete_edge_bytes[key] += int(edge["workload_logical_bytes"])
+    if sum(edge_counts.values()) != expected_edges or complete_edge_bytes != complete_bytes:
+        raise ValueError("operation and operand-edge totals disagree")
+    return expected_edges
 
 
 def style() -> None:
@@ -101,12 +240,13 @@ def style() -> None:
             "grid.alpha": 0.18,
             "figure.facecolor": "white",
             "savefig.facecolor": "white",
+            "svg.hashsalt": "atlas-bringup-meeting-v1",
         }
     )
 
 
 def save(fig, path: Path) -> None:
-    fig.savefig(path.with_suffix(".svg"), bbox_inches="tight")
+    fig.savefig(path.with_suffix(".svg"), bbox_inches="tight", metadata={"Date": None})
     fig.savefig(path.with_suffix(".png"), dpi=180, bbox_inches="tight")
     plt.close(fig)
 
@@ -208,6 +348,41 @@ def shape_figure(data: dict, out: Path) -> None:
     )
     fig.tight_layout()
     save(fig, out / "03_attention_and_convolution_shapes")
+
+
+def axis_distribution_figure(data: dict, out: Path) -> None:
+    configurations = (
+        ("gemm", ("M", "N", "K"), "10_gemm_axis_distribution"),
+        (
+            "attention",
+            ("query_tokens", "key_tokens", "head_dim", "kv_heads"),
+            "11_attention_axis_distribution",
+        ),
+    )
+    for family, axes_names, filename in configurations:
+        rows = [r for r in data["demand"]["rows"] if r["family"] == family]
+        fig, axes = plt.subplots(1, len(axes_names), figsize=(4.15 * len(axes_names), 5.2))
+        for ax, axis in zip(axes, axes_names, strict=True):
+            values = sorted({r["geometry"][axis] for r in rows})
+            bottom = [0] * len(values)
+            for phase, label, color in zip(PHASES, PHASE_LABELS, PHASE_COLORS, strict=True):
+                counts = [
+                    sum(r["calls"] for r in rows if r["phase"] == phase and r["geometry"][axis] == value)
+                    for value in values
+                ]
+                ax.bar(range(len(values)), counts, bottom=bottom, color=color, label=label)
+                bottom = [a + b for a, b in zip(bottom, counts)]
+            ax.set_xticks(range(len(values)), [str(value) for value in values], rotation=45, ha="right")
+            ax.set_yscale("symlog", linthresh=1)
+            ax.set_title(axis.replace("_", " "))
+            ax.set_ylabel("Planned source-family calls (log scale)")
+        handles, labels = axes[-1].get_legend_handles_labels()
+        fig.legend(handles, labels, frameon=False, fontsize=8, ncol=4, loc="lower center")
+        fig.suptitle(
+            f"{family.upper()} shape axes across the selected workload\nSource-derived calls; no device latency implied"
+        )
+        fig.tight_layout(rect=(0, 0.08, 1, 0.93))
+        save(fig, out / filename)
 
 
 def ablation_figure(cases: list[dict], title: str, filename: str, out: Path) -> None:
@@ -313,15 +488,155 @@ def profile_figure(data: dict, out: Path) -> None:
         label="Useful MXU0 peak",
     )
     axes[2].set_ylabel("Fraction (%)")
-    axes[2].legend(frameon=False, fontsize=8, loc="lower left")
+    axes[2].set_title("Orange: DRAM bound · blue: useful MXU0 peak", fontsize=9)
+    for i, sample in enumerate(warm):
+        bound_pct = 100 * sample["resource_bound_utilization"]
+        mxu_pct = 100 * sample["mxu0_peak_fraction"]
+        axes[2].text(i - 0.18, bound_pct + 0.7, f"{bound_pct:.2f}%", ha="center", fontsize=8)
+        axes[2].text(i + 0.18, max(mxu_pct + 1.5, 2.0), f"{mxu_pct:.3f}%", ha="center", fontsize=8)
+    axes[2].set_ylim(0, 88)
     for ax in axes:
         ax.set_xticks(x, labels, rotation=20, ha="right")
     fig.suptitle(
         "Complete-shape diagnostic projections on pinned npu_model\n"
         "Synthetic E4M3 inputs; warm sample; calibrated curve; no host/RTL cycles"
     )
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
     save(fig, out / "07_measured_projection_profiles")
+
+
+def measured_sweep_rows(data: dict) -> list[dict]:
+    baseline = data["pi_projection"]
+    rows = []
+    for axis, keys in MEASURED_SWEEP.items():
+        for key in ("pi_projection", *keys):
+            profile = data[key]
+            warm = profile["samples"][1]
+            rows.append(
+                {
+                    "axis": axis,
+                    "dimension": profile["source_shape"]["MNK".index(axis)],
+                    "source_shape": "x".join(str(v) for v in profile["source_shape"]),
+                    "body_shape": "x".join(str(v) for v in profile["body_shape"]),
+                    "baseline": key == "pi_projection",
+                    "launches": len(warm["launches"]),
+                    "launch_grid": "x".join(str(v) for v in profile["launch_counts"]),
+                    "physical_output_tiles_per_launch": math.ceil(profile["body_shape"][0] / 32)
+                    * math.ceil(profile["body_shape"][1] / 32),
+                    "first_model_cycles": profile["samples"][0]["device_cycles"],
+                    "model_cycles": warm["device_cycles"],
+                    "dma_load_bytes": warm["dma_load_bytes"],
+                    "dma_store_bytes": warm["dma_store_bytes"],
+                    "activation_load_bytes": warm["dma_bytes_by_operand"]["activation_load"],
+                    "weight_load_bytes": warm["dma_bytes_by_operand"]["weight_load"],
+                    "output_store_bytes": warm["dma_bytes_by_operand"]["output_store"],
+                    "resource_bound_cycles": warm["resource_bound_cycles"],
+                    "resource_bound_fraction": warm["resource_bound_utilization"],
+                    "useful_mxu0_peak_fraction": warm["mxu0_peak_fraction"],
+                    "program_sha256": profile["program_sha256"],
+                    "source_operand_kind": profile["operand_kind"],
+                    "model_revision": profile["model_revision"],
+                    "memory_curve_sha256": profile["memory_contract"]["curve_sha256"],
+                    "numeric_mode": profile["memory_contract"]["numerics"],
+                    "rtl_status": profile["rtl_status"],
+                }
+            )
+    if baseline["source_shape"] != [50, 4096, 1024]:
+        raise ValueError("measured sweep anchor changed")
+    return rows
+
+
+def measured_sweep_figure(rows: list[dict], out: Path) -> None:
+    fig, axes = plt.subplots(3, 4, figsize=(17, 10), squeeze=False)
+    metrics = (
+        ("model_cycles", "Model cycles / anchor (%)", True),
+        ("dma_load_bytes", "DMA load / anchor (%)", True),
+        ("useful_mxu0_peak_fraction", "Useful MXU0 peak (%)", False),
+        ("resource_bound_fraction", "DRAM bound / cycles (%)", False),
+    )
+    for i, axis in enumerate("MNK"):
+        selected = sorted((r for r in rows if r["axis"] == axis), key=lambda r: r["dimension"])
+        positions = list(range(len(selected)))
+        anchor = next(r for r in selected if r["baseline"])
+        for j, (metric, title, normalize) in enumerate(metrics):
+            ax = axes[i][j]
+            values = [100 * r[metric] / anchor[metric] if normalize else 100 * r[metric] for r in selected]
+            ax.plot(
+                positions,
+                values,
+                color="#3569a8",
+                linewidth=1.6,
+                zorder=1,
+            )
+            for position, row, value in zip(positions, selected, values, strict=True):
+                ax.scatter(
+                    position,
+                    value,
+                    color="#e38c3b" if row["baseline"] else "#3569a8",
+                    s=45,
+                    zorder=2,
+                )
+            if normalize:
+                ax.axhline(100, color="#e38c3b", linestyle="--", linewidth=0.8)
+                spread = max(values) - min(values)
+                padding = max(0.4, spread * 0.16)
+                ax.set_ylim(min(values) - padding, max(values) + padding)
+            elif metric == "resource_bound_fraction":
+                ax.set_ylim(0, 100)
+            else:
+                ax.set_ylim(0, max(values) * 1.15)
+            tick_labels = [
+                f"{r['dimension']}\n{r['launches']} launches" if j == 0 else str(r["dimension"]) for r in selected
+            ]
+            ax.set_xticks(positions, tick_labels)
+            ax.set_xlim(-0.3, len(positions) - 0.7)
+            ax.set_xlabel(f"{axis} dimension")
+            ax.set_ylabel(title)
+    fig.suptitle(
+        "π₀.₅ expert gate one-axis measured shape sweep · anchor (50,4096,1024) in orange\n"
+        "Discrete selected shapes; warm npu_model cycles; synthetic E4M3; calibrated DMA; no host/RTL timing"
+    )
+    fig.tight_layout()
+    save(fig, out / "12_measured_gemm_shape_sweep")
+
+
+def score_probe_rows(data: dict) -> list[dict]:
+    gemma = data["gemma_score_body"]
+    pi = data["pi_score_projection"]
+    return [
+        {
+            "model": "Gemma 2 2B decode",
+            "scope": "QK score matrix only; no mask, softcap, softmax or value product",
+            "operand_kind": "deterministic synthetic admitted E4M3; scale one; not model accuracy",
+            "source_shape_mnk": "1x160x256",
+            "launches": 1,
+            "checked_warmups": 0,
+            "model_cycles": gemma["device_cycles"][1],
+            "dma_load_bytes": None,
+            "dma_store_bytes": None,
+            "program_sha256": gemma["program_sha256"],
+            "model_revision": gemma["model_revision"],
+            "curve_sha256": gemma["memory_contract"]["curve_sha256"],
+            "numeric_mode": gemma["memory_contract"]["numerics"],
+            "rtl_status": "unverified",
+        },
+        {
+            "model": "π₀.₅ expert denoise",
+            "scope": "QK score matrix only; no mask, softmax or value product",
+            "operand_kind": pi["operand_kind"],
+            "source_shape_mnk": "50x1018x256",
+            "launches": 2,
+            "checked_warmups": pi["warmup_complete_shapes"],
+            "model_cycles": pi["samples"][1]["device_cycles"],
+            "dma_load_bytes": pi["samples"][1]["dma_load_bytes"],
+            "dma_store_bytes": pi["samples"][1]["dma_store_bytes"],
+            "program_sha256": pi["program_sha256"],
+            "model_revision": pi["model_revision"],
+            "curve_sha256": pi["memory_contract"]["curve_sha256"],
+            "numeric_mode": pi["memory_contract"]["numerics"],
+            "rtl_status": pi["rtl_status"],
+        },
+    ]
 
 
 def readiness_figure(data: dict, out: Path) -> None:
@@ -425,7 +740,7 @@ def operand_figure(operand_csv: Path, out: Path) -> int:
     return rows
 
 
-def write_csvs(data: dict, out: Path, evidence_root: Path) -> None:
+def write_csvs(data: dict, out: Path, evidence_root: Path, sweep_rows: list[dict]) -> None:
     with (out / "shape_demand.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
@@ -460,7 +775,67 @@ def write_csvs(data: dict, out: Path, evidence_root: Path) -> None:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         writer.writerows(data["ledger"]["layers"])
+    operation_fields = (
+        "model",
+        "phase",
+        "fx_call_index",
+        "layer",
+        "module_path",
+        "module_role",
+        "target",
+        "family",
+        "workload_repetitions",
+        "geometry_json",
+        "inputs_json",
+        "outputs_json",
+        "source_flops_per_call",
+        "known_workload_flops",
+        "source_logical_bytes_per_call",
+        "source_workload_logical_bytes",
+        "diagnostic_body_status",
+        "full_operator_npu_model_cycles",
+        "missing_measurement_reason",
+    )
+    with (out / "operations.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=operation_fields)
+        writer.writeheader()
+        for op in data["ledger"]["operations"]:
+            repeats = op["workload_repetitions"]
+            flops = op["source_flops_per_call"]
+            logical_bytes = op["source_logical_tensor_bytes_per_call"]
+            writer.writerow(
+                {
+                    "model": op["model"],
+                    "phase": op["phase"],
+                    "fx_call_index": op["fx_call_index"],
+                    "layer": op["layer"],
+                    "module_path": op["module_path"],
+                    "module_role": op["module_role"],
+                    "target": op["target"],
+                    "family": op["family"],
+                    "workload_repetitions": repeats,
+                    "geometry_json": json.dumps(op["geometry"], sort_keys=True),
+                    "inputs_json": json.dumps(op["inputs"], sort_keys=True),
+                    "outputs_json": json.dumps(op["outputs"], sort_keys=True),
+                    "source_flops_per_call": flops,
+                    "known_workload_flops": None if flops is None else flops * repeats,
+                    "source_logical_bytes_per_call": logical_bytes,
+                    "source_workload_logical_bytes": None if logical_bytes is None else logical_bytes * repeats,
+                    "diagnostic_body_status": op["compiler_body_evidence"]["status"],
+                    "full_operator_npu_model_cycles": op["full_operator_npu_model_cycles"],
+                    "missing_measurement_reason": op["missing_measurement_reason"],
+                }
+            )
     shutil.copyfile(evidence_root / "latency-utilization-ledger-v4/operands.csv", out / "operands.csv")
+    with (out / "measured_shape_sweep.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(sweep_rows[0]))
+        writer.writeheader()
+        writer.writerows(sweep_rows)
+    score_rows = score_probe_rows(data)
+    with (out / "attention_score_probes.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(score_rows[0]))
+        writer.writeheader()
+        writer.writerows(score_rows)
 
 
 def write_index(out: Path) -> None:
@@ -474,6 +849,9 @@ def write_index(out: Path) -> None:
         ("07_measured_projection_profiles", "Synthetic complete-shape npu_model projections"),
         ("08_operand_size_and_dtype", "Source operand-edge distribution"),
         ("09_compiler_and_layer_readiness", "Compiler and layer readiness"),
+        ("10_gemm_axis_distribution", "GEMM M/N/K distribution"),
+        ("11_attention_axis_distribution", "Attention query/key/head distribution"),
+        ("12_measured_gemm_shape_sweep", "Measured synthetic GEMM M/N/K sensitivity"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -493,7 +871,26 @@ def write_index(out: Path) -> None:
             "",
             "- [Shape demand](shape_demand.csv) — weighted source-family rows and geometries.",
             "- [Layers](layers.csv) — all layer/phase rows and missing performance fields.",
+            "- [Operations](operations.csv) — every observed FX call and weighted known work.",
             "- [Operands](operands.csv) — every observed FX input/output edge.",
+            "- [Measured shape sweep](measured_shape_sweep.csv) — synthetic π₀.₅ expert gate M/N/K variants.",
+            "- [Attention score probes](attention_score_probes.csv) — Q·Kᵀ bodies only, not full attention.",
+            "- [Profile verification](evidence/meeting-profile-verification-v1.json) — "
+            "receipt, program, and fixture checks.",
+            "",
+            "## First composed-layer refusals",
+            "",
+            "- [Gemma one-layer Linalg](blockers/gemma-one-layer.mlir) and "
+            "[application report](blockers/gemma-one-layer-application.json).",
+            "- [π₀.₅ expert-layer Linalg](blockers/pi05-expert-layer.mlir) and "
+            "[application report](blockers/pi05-expert-layer-application.json).",
+            "- The matching `*-source-request.json` files preserve the exact semantic request.",
+            "",
+            "## Regeneration",
+            "",
+            "The `evidence/` directory embeds every input report and operand CSV used by this generator.",
+            "Pass that directory as `--evidence-root` to `build_meeting_package.py` with a fresh output path.",
+            "The manifest records input SHA-256 hashes so a rebuilt package can verify its source bytes.",
             "",
             "Source logical bytes are not measured device DMA bytes. Projection cycles use synthetic E4M3 inputs.",
             "",
@@ -502,12 +899,44 @@ def write_index(out: Path) -> None:
     (out / "INDEX.md").write_text("\n".join(lines))
 
 
+def copy_blocker_evidence(evidence_root: Path, out: Path, checksums: dict) -> None:
+    selected = {
+        "gemma-one-layer.mlir": "gemma-one-layer-decode-frontend-v1.mlir",
+        "gemma-one-layer-frontend.json": "gemma-one-layer-decode-frontend-v1.json",
+        "gemma-one-layer-application.json": "gemma-one-layer-decode-app-v1.json",
+        "gemma-one-layer-source-request.json": "gemma-one-layer-decode-app-attempt-v1/source-request.json",
+        "pi05-expert-layer.mlir": "pi05-one-expert-layer-frontend-v1.mlir",
+        "pi05-expert-layer-frontend.json": "pi05-one-expert-layer-frontend-v1.json",
+        "pi05-expert-layer-application.json": "pi05-one-expert-layer-app-v1.json",
+        "pi05-expert-layer-source-request.json": "pi05-one-expert-layer-app-attempt-v1/source-request.json",
+    }
+    destination = out / "blockers"
+    destination.mkdir()
+    for name, relative in selected.items():
+        raw = (evidence_root / relative).read_bytes()
+        (destination / name).write_bytes(raw)
+        checksums["blocker:" + name] = {"path": relative, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def embed_evidence(evidence_root: Path, out: Path, checksums: dict) -> None:
+    for relative in sorted({record["path"] for record in checksums.values()}):
+        raw = (evidence_root / relative).read_bytes()
+        expected = next(record["sha256"] for record in checksums.values() if record["path"] == relative)
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError(f"evidence changed while building the package: {relative}")
+        destination = out / "evidence" / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-root", required=True, type=Path)
     parser.add_argument("--out", type=Path, help="Empty output directory; omit for a versioned presentation product")
     args = parser.parse_args()
     data, checksums = read_inputs(args.evidence_root)
+    operand_csv = args.evidence_root / "latency-utilization-ledger-v4/operands.csv"
+    expected_operand_edges = validate_ledger_tables(data, operand_csv)
     product = None
     if args.out is None:
         from merlin.common.artifacts import new_product
@@ -516,6 +945,12 @@ def main() -> None:
             "presentation",
             version=1,
             target="atlas",
+            sources=[
+                {
+                    "path": "examples/atlas/whole-model/build_meeting_package.py",
+                    "sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                }
+            ],
             notes="Gemma 2 2B and pi0.5 meeting package; source plan and diagnostic evidence, not model performance",
         )
         out = product.path
@@ -527,28 +962,41 @@ def main() -> None:
     style()
     workload_figure(data, out)
     shape_figure(data, out)
+    axis_distribution_figure(data, out)
     ablation_figure(data["gemm_ablation"]["cases"], "GEMM M/N/K shape boundaries", "04_gemm_ablation", out)
     ablation_figure(
         data["attention_ablation"]["cases"], "Attention score matrix M/N/K boundaries", "05_attention_ablation", out
     )
     scale_figure(data, out)
     profile_figure(data, out)
+    sweep_rows = measured_sweep_rows(data)
+    measured_sweep_figure(sweep_rows, out)
     readiness_figure(data, out)
-    operand_csv = args.evidence_root / "latency-utilization-ledger-v4/operands.csv"
     operand_edges = operand_figure(operand_csv, out)
-    write_csvs(data, out, args.evidence_root)
-    write_index(out)
+    if operand_edges != expected_operand_edges:
+        raise ValueError("operand figure row count disagrees with ledger")
+    write_csvs(data, out, args.evidence_root, sweep_rows)
     checksums["operands"] = {
         "path": "latency-utilization-ledger-v4/operands.csv",
         "sha256": hashlib.sha256(operand_csv.read_bytes()).hexdigest(),
     }
+    copy_blocker_evidence(args.evidence_root, out, checksums)
+    embed_evidence(args.evidence_root, out, checksums)
+    write_index(out)
     manifest = {
         "schema": "merlin.atlas_meeting_package.v1",
+        "generator_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "python_version": sys.version.split()[0],
+        "matplotlib_version": matplotlib.__version__,
         "source_contract_sha256": data["ledger"]["source_contract_sha256"],
+        "atlas_compiler_revision": data["gemm_ablation"]["atlas_commit"],
+        "npu_model_revision": data["gemma_projection"]["model_revision"],
+        "memory_curve_sha256": data["gemma_projection"]["memory_contract"]["curve_sha256"],
         "evidence": checksums,
         "scope": (
             "source-derived decomposition, diagnostic compiler shapes, format-only scale probes, "
-            "two synthetic full-shape npu_model projection profiles"
+            "nine synthetic complete-shape npu_model projections, including seven one-axis variants; "
+            "two score-only probes"
         ),
         "observed_fx_calls": len(data["ledger"]["operations"]),
         "observed_operand_edges": operand_edges,
@@ -559,23 +1007,30 @@ def main() -> None:
         "source_shape_rows": len(data["demand"]["rows"]),
         "gemm_ablation_cases": len(data["gemm_ablation"]["cases"]),
         "attention_ablation_cases": len(data["attention_ablation"]["cases"]),
-        "projection_shapes_measured": 2,
+        "projection_shapes_measured": 9,
+        "measured_shape_sweep_rows": len(sweep_rows),
+        "attention_score_probe_rows": 2,
+        "complete_receipts_independently_verified": data["profile_verification"][
+            "complete_receipts_independently_verified"
+        ],
         "gemma_one_layer_application_status": data["gemma_one_layer_application"]["status"],
         "pi_one_layer_application_status": data["pi_one_layer_application"]["status"],
+        "gemma_one_layer_first_refusal": data["gemma_one_layer_application"]["reason"],
+        "pi_one_layer_first_refusal": data["pi_one_layer_application"]["reason"],
         "numeric_mode": "rtl",
         "rtl_cycles_measured": False,
         "full_model_latency_measured": False,
     }
     manifest["artifacts"] = {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted(out.iterdir())
+        path.relative_to(out).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(out.rglob("*"))
         if path.is_file() and path.name != "manifest.yaml"
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     if product is not None:
-        for path in sorted(out.iterdir()):
+        for path in sorted(out.rglob("*")):
             if path.is_file() and path.name != "manifest.yaml":
-                product.add_artifact(path.name)
+                product.add_artifact(path.relative_to(out).as_posix())
         product.write_manifest()
     print(f"Package: {out}")
     print(json.dumps({k: v for k, v in manifest.items() if k != "evidence"}, indent=2))

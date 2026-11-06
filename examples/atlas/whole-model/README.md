@@ -1,14 +1,19 @@
 # Atlas: whole-model entrypoints
 
-For the 2026-11-06 bringup review, see the [meeting brief and nine figures](MEETING_BRIEF_2026-11-06.md).
+For the 2026-11-06 bringup review, see the [meeting brief and figure set](MEETING_BRIEF_2026-11-06.md).
+The [measured M/N/K sweep](MEASURED_SHAPE_SWEEP.md) records the diagnostic
+π₀.₅ expert projection receipts and their pinned memory/numeric contract.
+The [attention-score probes](ATTENTION_SCORE_PROBES.md) record Q·Kᵀ bodies for
+both models, with full attention still unmeasured.
 
 See the [first shape and scale ablation results](ABLATION_RESULTS.md) and the
 [chip bringup measurement plan](BRINGUP_MEASUREMENTS.md) for the current
 evidence and the RTL/hardware experiments that remain.
 The [all-layer latency and utilization status](LATENCY_UTILIZATION_STATUS.md)
 counts every observed operation and operand edge, preserves numbered layers,
-and separates five partial `npu_model` body profiles and two complete
-diagnostic projection profiles from missing full-layer timings.
+and separates the ledger's five partial `npu_model` body profiles, two
+complete diagnostic anchor projections, and seven shape variants from
+missing full-layer timings.
 [`build_latency_utilization_ledger.py`](build_latency_utilization_ledger.py)
 generates `ledger.json`, `operands.csv`, and `layers.md` from pinned exports and
 compiler reports. Regenerate the π₀.₅ observed export with the current

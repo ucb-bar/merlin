@@ -5,8 +5,8 @@ Evidence snapshot prepared 2026-11-05 Pacific time. The selected workload is
 denoise steps. The source contract is SHA-256
 `2988fd3b394baeebefc36b630f464543043483561e7d3c15f6daf22dffcea53d`.
 The [package generator](build_meeting_package.py) validates the contract and
-writes PNG/SVG plots, `shape_demand.csv`, `layers.csv`, `operands.csv`, and a
-manifest of input and output hashes.
+writes PNG/SVG plots, `shape_demand.csv`, `layers.csv`, `operations.csv`,
+`operands.csv`, measurement tables, and a manifest of input and output hashes.
 
 ## What we can say in the meeting
 
@@ -26,6 +26,23 @@ manifest of input and output hashes.
   DRAM is the resource bound on every serialized panel. The resource-bound
   fractions are **78.68%** and **78.91%**. These values exclude host execution
   and are not RTL or board cycles.
+- The Gemma projection's modeled DMA splits into **21,233,664 activation-load
+  bytes**, **21,233,664 weight-load bytes**, and **589,824 output-store bytes**.
+  The π₀.₅ projection splits into **8,519,680**, **8,519,680**, and **532,480**
+  bytes in the same order. These include repeated panel transfers and are
+  distinct from the source operand sizes in `operands.csv`.
+- Separate **Q·Kᵀ score-body** probes passed at **78,035 model cycles** for
+  Gemma decode `(1,160,256)` and **998,300 model cycles** for the π₀.₅
+  expert `(50,1018,256)`. The latter transferred 1,048,576 load and 131,072
+  store bytes. The [score-probe notes](ATTENTION_SCORE_PROBES.md) state what
+  these omit; neither is a complete attention measurement.
+- The measured π₀.₅ expert-gate M sweep exposes a sharp fit boundary:
+  **M=50 and 64 both take 15,076,880 cycles**, while **M=65 takes
+  22,267,744 cycles**. The compiler's fitted N body falls from 160 to 128,
+  increasing complete-shape launches from 26 to 32. The
+  [M/N/K sweep](MEASURED_SHAPE_SWEEP.md) separates this plan change from
+  source-layer performance. K=1024→1025 adds a physical reduction tile and
+  raises cycles **3.05%** with the launch count still 26.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently
@@ -43,6 +60,11 @@ manifest of input and output hashes.
   calls. These are **first refusal points**, not a list of every
   remaining issue. Both exports have Meta operands and random-init weights;
   neither produced an executable layer or numerical result.
+
+The [blocker analysis](LAYER_COMPILATION_BLOCKERS.md) traces π₀.₅'s refusal
+to a guarded **additive-mask softmax** pattern that the existing separate
+masked and guarded recognizers do not admit together. It identifies the
+Gemma soft-cap numerical contract that a tanh route must qualify.
 
 ## Why these measurements matter
 
@@ -62,10 +84,20 @@ The two projection receipts used `npu_model` revision `47b8599`,
 `ee290sim_vcs_probe.json` SHA-256 is
 `282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469`.
 Output and surrounding memory bytes matched the independent receipt verifier.
+The [verification summary](evidence/meeting-profile-verification-v1.json)
+records ten independently checked complete-shape receipts and the separate
+self-checked Gemma score body, with program hashes and receipt hashes.
 The generated RTL fixture bytes have not been run through RTL. The current
 operand-scale plots are format-only comparisons after E4M3 unpack: one seeded
 action vector and one public camera image, with real π₀.₅ weights. They are
 not a calibration set or model accuracy measurement.
+
+| Timing source for these Gemma/π₀.₅ probes | Current status |
+| --- | --- |
+| `npu_model` device | Measured for the named diagnostic projections and score bodies with pinned memory and numeric mode |
+| QEMU host + `npu_model` device | Existing bridge for Nicolas's workloads; **not run for these Gemma/π₀.₅ probes** |
+| Spike host + Atlas delegate | No integrated delegate or measurement |
+| Standalone RTL / FireSim / board | Fixtures prepared, **no Gemma/π₀.₅ timing result** |
 
 ## Figures
 
@@ -80,19 +112,24 @@ not a calibration set or model accuracy measurement.
 | `07_measured_projection_profiles` | Warm model cycles, actual DMA, bound and MXU fraction | Pinned `npu_model` |
 | `08_operand_size_and_dtype` | Source operand edge distribution | Observed FX export |
 | `09_compiler_and_layer_readiness` | Which evidence stages have been reached | Mixed; explicitly labeled |
+| `10_gemm_axis_distribution` | Weighted source demand across GEMM M, N, and K | Source-derived plan |
+| `11_attention_axis_distribution` | Query/key length, head depth, and KV groups | Source-derived plan |
+| `12_measured_gemm_shape_sweep` | Warm model cycles, DMA, and MXU fraction across M/N/K variants | Pinned `npu_model`; synthetic projection |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
-its `INDEX.md` links to the files.
+its `INDEX.md` links to the files. The package also contains
+`attention_score_probes.csv` for the Q·Kᵀ-only measurements and
+`measured_shape_sweep.csv` with exact per-operand DMA and provenance.
 
 ## PR status and ownership
 
-GitHub state checked 2026-11-05 Pacific time:
+GitHub state checked 2026-11-05 23:18 Pacific time:
 
 | PR | State and target | Role |
 | --- | --- | --- |
 | [Merlin #55](https://github.com/ucb-bar/merlin/pull/55) | Merged into `feat/atlas-model-compilation` | Nicolas's captures, host graphs, and pinned kernel metadata |
-| [Merlin #61](https://github.com/ucb-bar/merlin/pull/61) | Open and mergeable, targeting `feat/atlas-model-compilation` | Moves model-specific runtime, builders, fusion, tests, and runbooks out of atlas-mlir |
-| [atlas-mlir #26](https://github.com/ucb-bar/atlas-mlir/pull/26) | Open and mergeable, targeting `handwritten-implementation` | Compiler, emitter, verifier, and generic host ABI |
+| [Merlin #61](https://github.com/ucb-bar/merlin/pull/61) | Open, conflict-free, **failing CI**, targeting `feat/atlas-model-compilation` | Moves model-specific runtime, builders, fusion, tests, and runbooks out of atlas-mlir |
+| [atlas-mlir #26](https://github.com/ucb-bar/atlas-mlir/pull/26) | Open, conflict-free, GitHub merge state **blocked**, targeting `handwritten-implementation` | Compiler, emitter, verifier, and generic host ABI; current diff is 34 files, +1,887/−94 lines |
 | [atlas-kernels #1](https://github.com/ucb-bar/atlas-kernels/pull/1) | Open draft | Hand-scheduled kernel families and benchmark library |
 
 The local model-decomposition and measurement work is on
@@ -101,25 +138,39 @@ been pushed. Review #61 together with #26 because the new #26 description
 points to #61 for the moved model code. A mergeable GitHub flag does not
 establish full-model compiler readiness.
 
+The current #61 head has three failing jobs: `ruff` reports unformatted files
+under `examples/atlas/model_bringup/`; `docs-freshness` finds retired
+`output/` write targets in `docs/host-iss.md`, `docs/model-handoff.md`, and
+`docs/traffic-reuse.md` there; and `fast` also fails the doc-path gate.
+Those are concrete merge gates. No GitHub check runs were reported for the
+current #26 head; its `blocked` merge state requires a separate review of
+repository policy or required approvals. We have not pushed or commented on
+either PR.
+
 ## Ranked critical path after this snapshot
 
-1. Admit a **source-equivalent composed Gemma decoder layer** through the
+1. Make the split PRs reviewable: format the moved Merlin #61 Python files,
+   replace its three retired `output/` write targets with the repository's
+   artifact/run paths, rerun its three failing jobs, and determine why #26's
+   conflict-free head is still marked blocked. Keep Nicolas's commits intact
+   and put any fixes on top.
+2. Admit a **source-equivalent composed Gemma decoder layer** through the
    semantic compiler, beginning with the proven `source_f32_tanh_unqualified`
    refusal, then including RoPE, norms, masking,
    softmax, and residuals. Compare its outputs with the source layer using a
    justified Atlas precision policy and representative operands.
-2. Admit a **source-equivalent π₀.₅ expert/denoise layer**, resolving the
+3. Admit a **source-equivalent π₀.₅ expert/denoise layer**, resolving the
    isolated expert layer's `source_f32_reduce_max_unqualified` softmax refusal
    and adding complete attention. Resolve the full model's floating `cumsum`
    source operation separately. Add a patch-convolution route for the vision
    prefix.
-3. Bind generated layer plans to the existing QEMU host-to-`npu_model` bridge.
+4. Bind generated layer plans to the existing QEMU host-to-`npu_model` bridge.
    Record real DMA by operand, model cycles, host time, and output errors for
    each composed layer. Do not extrapolate body cycles by launch count.
-4. Run the same program words and bytes on standalone RTL with its recorded
+5. Run the same program words and bytes on standalone RTL with its recorded
    memory configuration; then compare against FireSim or board timing when
    available. Keep the `npu_model` and RTL memory contracts explicit.
-5. Choose E4M3/E8M0/BF16 scales from representative Gemma and robot inputs.
+6. Choose E4M3/E8M0/BF16 scales from representative Gemma and robot inputs.
    Report saturation, underflow, layer output error, and end-to-end model
    quality before describing a quantization policy as qualified.
 
@@ -130,6 +181,8 @@ evidence described in [whole-model README](README.md), create a versioned
 product under `out/artifacts/presentation/atlas/`:
 
 ```sh
+../.tmp/venv/bin/python examples/atlas/whole-model/verify_meeting_profiles.py \
+  --evidence-root ../.tmp --out ../.tmp/meeting-profile-verification-v1.json
 PYTHONPATH=src python3 examples/atlas/whole-model/build_meeting_package.py \
   --evidence-root ../.tmp
 ```

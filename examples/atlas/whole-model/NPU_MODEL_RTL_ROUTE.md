@@ -1,7 +1,9 @@
 # Host ISA, npu_model, and RTL timing route
 
-Nicolas's Atlas bringup branch already contains a host/device bridge at
-`tools/host_iss/run.py` and `tools/host_iss/model_device.py`. It runs the RV64
+Nicolas's split [Merlin #61](https://github.com/ucb-bar/merlin/pull/61)
+contains a host/device bridge at
+`examples/atlas/model_bringup/tools/host_iss/run.py` and
+`examples/atlas/model_bringup/tools/host_iss/model_device.py`. It runs the RV64
 host ELF in QEMU, traps Atlas IMEM/CSR MMIO through the GDB remote protocol,
 and advances one persistent `npu_model.Core` across admitted launches. The
 bridge checks host-staged DRAM, program words, DMA byte counts, output bytes,
@@ -10,6 +12,10 @@ device model cycles. This is the host ISA integration we should adapt for
 Merlin-generated dispatch. A plain Spike run has no Atlas MMIO/DMA device;
 using Spike would require an equivalent MMIO delegate. QEMU is the existing
 working host ISA route and does not need replacing for the device study.
+The Gemma and π₀.₅ receipts in this directory currently run compiled device
+programs directly on `npu_model.Core`; they have **no QEMU or Spike host
+timing**. The composed application probes refuse before executable layer
+dispatch, so host timing for those layers remains blank.
 
 The **profiled device memory contract** is the tuned model default, not an
 unbounded or zero-latency array. At pinned `npu_model` revision
