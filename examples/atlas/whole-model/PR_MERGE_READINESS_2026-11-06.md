@@ -103,6 +103,13 @@ the full suite passes **185/185 CTests** in 70.90 seconds. GitHub reports
 check run is reported. These local tests do not replace hardware, full kit,
 or cross-repository execution qualification.
 
+The same configured #26 build also passes **185/185 CTests** in 79.04 seconds
+with `MERLIN_NATIVE_ROOT` and `PYTHONPATH` pointed at the local #61 fix branch
+`7d6f09f13`, which sits directly on Nicolas's published Merlin head. This
+checks the two PR lines together in the local interpreter; the five Merlin
+fix commits have not been pushed, and the cross-run does not resolve #61's
+inherited CI gates or qualify full-model execution.
+
 The code split is appropriate for review now. Landing #26 does not itself
 create full-model semantic compilation: the current Gemma one-layer application
 first refuses the source attention `tanh`, and π₀.₅'s isolated expert layer
