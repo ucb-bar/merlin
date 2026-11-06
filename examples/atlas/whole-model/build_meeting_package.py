@@ -71,6 +71,7 @@ INPUTS = {
     "pi_expert_real_softmax_profile": "pi05-expert-real-softmax-v6.json",
     "pi_expert_real_softmax_repeat": "pi05-expert-real-softmax-v5.json",
     "pi_expert_real_softmax_verification": "pi05-expert-real-softmax-verification-v1.json",
+    "pi_expert_real_softmax_denominator": "pi05-expert-real-softmax-denominator-analysis-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -428,6 +429,7 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
     softmax_profile = data["pi_expert_real_softmax_profile"]
     softmax_repeat = data["pi_expert_real_softmax_repeat"]
     softmax_verified = data["pi_expert_real_softmax_verification"]
+    softmax_denominator = data["pi_expert_real_softmax_denominator"]
     if (
         softmax_profile["schema"] != "merlin.atlas_pi05_expert_real_softmax_profile.v1"
         or softmax_profile["scope"] != "one_source_derived_expert_layer_0_attention_softmax_device_region"
@@ -468,6 +470,22 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or softmax_verified["composed_layer_executed"]
     ):
         raise ValueError("pi0.5 real softmax device receipt changed scope")
+    if (
+        softmax_denominator["schema"] != "merlin.atlas_pi05_real_softmax_denominator_analysis.v1"
+        or softmax_denominator["scope"] != "exact_arithmetic_replay_and_unmeasured_reduction_counterfactuals"
+        or softmax_denominator["profile_sha256"] != checksums["pi_expert_real_softmax_profile"]["sha256"]
+        or softmax_denominator["model_output_sha256"] != softmax_profile["output_sha256"]
+        or softmax_denominator["checked_output_cells"] != 407200
+        or softmax_denominator["exact_measured_output_cells"] != 407200
+        or softmax_denominator["input_sha256"]
+        != {name: record["sha256"] for name, record in softmax_prepare["files"].items()}
+        or softmax_denominator["candidates"]["selected_left_to_right_bf16_chop"]["output_sha256"]
+        != softmax_profile["output_sha256"]
+        or softmax_denominator["compiled_counterfactuals"]
+        or softmax_denominator["counterfactual_cycles_measured"]
+        or softmax_denominator["rtl_executed"]
+    ):
+        raise ValueError("pi0.5 real softmax denominator analysis changed scope")
     for name, (source_name, shape, _region) in EXPERT_PROJECTIONS.items():
         source_row = projection_source["rows"][source_name]
         format_row = source_layer["format_ablation"][source_name]
@@ -1510,6 +1528,39 @@ def expert_softmax_figure(verified: dict, out: Path) -> None:
     )
     fig.tight_layout()
     save(fig, out / "26_pi05_expert_real_softmax")
+
+
+def expert_softmax_denominator_figure(analysis: dict, out: Path) -> None:
+    keys = (
+        "selected_left_to_right_bf16_chop",
+        "counterfactual_balanced_bf16_chop",
+        "counterfactual_fp32_sum_of_bf16_tiles",
+        "counterfactual_fp32_sum_of_exponentials",
+    )
+    labels = ("Measured left-to-right", "Pairwise BF16 estimate", "FP32 tile-sum estimate", "FP32 exp-sum estimate")
+    colors = ("#3569a8", "#e38c3b", "#698f62", "#8b6ba7")
+    candidates = analysis["candidates"]
+    fig, axes = plt.subplots(1, 3, figsize=(17, 4.8))
+    for key, label, color in zip(keys, labels, colors, strict=True):
+        sums = candidates[key]["row_probability_sums"]
+        axes[0].scatter(range(len(sums)), sums, s=6, alpha=0.4, color=color, label=label)
+    axes[0].axhline(1, color="black", linewidth=0.8)
+    axes[0].set(xlabel="Source attention row", ylabel="Sum of probabilities")
+    axes[0].legend(frameon=False, fontsize=7)
+    x = range(len(keys))
+    axes[1].bar(x, [candidates[key]["denominator_over_exact_exponential_sum"]["mean"] for key in keys], color=colors)
+    axes[1].axhline(1, color="black", linewidth=0.8)
+    axes[1].set(ylabel="Mean denominator / sum of same exponentials", ylim=(0.92, 1.01))
+    axes[2].bar(x, [candidates[key]["source_probability_error_rms"] * 1e4 for key in keys], color=colors)
+    axes[2].set(ylabel="RMS error vs source (×10⁻⁴)")
+    for ax in axes[1:]:
+        ax.set_xticks(list(x), ("LTR", "Pairwise", "FP32 tiles", "FP32 exp"), rotation=25)
+    fig.suptitle(
+        "π₀.₅ expert softmax: exact replay isolates BF16 denominator loss\n"
+        "Only left-to-right is a measured device output; other reductions are uncompiled arithmetic estimates"
+    )
+    fig.tight_layout()
+    save(fig, out / "27_pi05_expert_softmax_denominator")
 
 
 def profile_figure(data: dict, out: Path) -> None:
@@ -2733,6 +2784,10 @@ def write_index(out: Path) -> None:
             "Real-weight π₀.₅ expert: all seven projection cycles, utilization, and error",
         ),
         ("26_pi05_expert_real_softmax", "Source-derived π₀.₅ expert softmax: row sums and source error"),
+        (
+            "27_pi05_expert_softmax_denominator",
+            "π₀.₅ softmax denominator: exact replay and uncompiled reduction estimates",
+        ),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -2773,6 +2828,8 @@ def write_index(out: Path) -> None:
             "Q/K/V/O and gate/up/down device-model bodies from one source expert layer; no complete layer.",
             "- [π₀.₅ real expert softmax rows](pi05_expert_real_softmax_rows.csv) — "
             "400 source-derived rows, generated host C input packing and device-model output; no complete layer.",
+            "- [π₀.₅ softmax denominator analysis](evidence/pi05-expert-real-softmax-denominator-analysis-v1.json) — "
+            "bit-exact arithmetic replay; balanced and FP32 reductions are uncompiled estimates.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -2820,6 +2877,9 @@ def write_index(out: Path) -> None:
             "- [π₀.₅ real expert softmax device profile](evidence/pi05-expert-real-softmax-v6.json) and "
             "[independent C-packing/output check](evidence/pi05-expert-real-softmax-verification-v1.json) — "
             "400 source-derived rows on calibrated npu_model; no complete-layer or RTL run.",
+            "- [π₀.₅ exact softmax arithmetic replay]"
+            "(evidence/pi05-expert-real-softmax-denominator-analysis-v1.json) — "
+            "all output cells match; the three alternative reductions are arithmetic estimates without device timing.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "
@@ -2942,6 +3002,7 @@ def main() -> None:
     expert_rows = expert_projection_rows(data)
     expert_projections_figure(expert_rows, out)
     expert_softmax_figure(data["pi_expert_real_softmax_verification"], out)
+    expert_softmax_denominator_figure(data["pi_expert_real_softmax_denominator"], out)
     profile_figure(data, out)
     sweep_rows = measured_sweep_rows(data)
     measured_sweep_figure(sweep_rows, out)

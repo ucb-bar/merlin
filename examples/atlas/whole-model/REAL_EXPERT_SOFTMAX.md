@@ -60,6 +60,31 @@ deciding whether it is acceptable for model quality. Figure
 `26_pi05_expert_real_softmax` and `pi05_expert_real_softmax_rows.csv` in the
 meeting package retain the per-row distribution.
 
+## Denominator arithmetic
+
+The [source-attributed arithmetic replay](evidence/pi05-expert-real-softmax-denominator-analysis-v1.json)
+recomputes the selected BF16 score subtraction, RTL-derived exponential LUT,
+32 FP32-tree tile sums rounded to BF16, left-to-right BF16-chop tile accumulation,
+RTL-derived reciprocal LUT, and BF16 products. It matches **all 407,200 device
+output cells bit for bit**. The selected denominator averages **0.960835×** the
+sum of those same exponentials; the reciprocal times that denominator averages
+0.997623. This identifies repeated BF16 chopping of the accumulated tile sums
+as the dominant measured normalization loss on these rows.
+
+| Reduction of the same exponentials | Mean denominator / exact sum | Mean probability row sum | RMS error vs source |
+| --- | ---: | ---: | ---: |
+| Selected left-to-right BF16 chop, measured on device model | 0.960835 | 1.038389 | 0.00039004 |
+| Balanced BF16 chop, arithmetic estimate | 0.989407 | 1.008160 | 0.00014891 |
+| FP32 sum of BF16 tile sums, arithmetic estimate | 0.999996 | 0.997528 | 0.00012755 |
+| FP32 sum of all BF16 exponentials, arithmetic estimate | 1.000054 | 0.997431 | 0.00012666 |
+
+The alternatives have **not** been compiled or timed. They show numerical
+headroom, not a validated replacement implementation. Figure
+`27_pi05_expert_softmax_denominator` separates the measured output from these
+estimates. A balanced reduction could use the existing BF16 add primitive under
+a distinct explicit numerical policy; FP32 accumulation would need a qualified
+implementation on this target.
+
 The next gate is to measure and qualify the Q·Kᵀ and value-product regions
 with outputs propagated from the checkpoint-backed Q/K/V projections, then
 run the O projection and compare the composed attention output with the
