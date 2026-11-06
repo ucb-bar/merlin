@@ -3,7 +3,7 @@
 This is a read-only audit of the published PRs plus local checks. No PR comment,
 push, or merge was made. Local fixes preserve Nicolas's existing commits and
 sit on top of them in a separate managed task branch.
-Published PR metadata was rechecked read-only on 2026-11-06 at 02:45 Pacific;
+Published PR metadata was rechecked read-only on 2026-11-06 at 03:15 Pacific;
 both heads and targets remained as listed below.
 
 | PR | Target | Published head | Local result |
@@ -22,8 +22,8 @@ the move identifiable makes later model-specific consolidation reviewable.
 ## Merlin #61
 
 The local branch `codex/atlas-pr61-mergefix` starts at Nicolas's published
-head. Four local commits repair the known new CI failures while retaining
-Nicolas's commits unchanged:
+head. Five local commits repair the known new CI failures and two review issues
+while retaining Nicolas's commits unchanged:
 
 1. `d91be50b5` corrects retired `output/` documentation paths.
 2. `adf467b4e` preserves identical moved source files in the incremental
@@ -31,6 +31,9 @@ Nicolas's commits unchanged:
 3. `618f20957` keeps the relocation exception target owned, so the shared
    format gate remains generic.
 4. `4f10efae4` documents the frozen relocation format pin.
+5. `7d6f09f13` removes `git clone --shared` from the external-view builder and
+   distinguishes the guide's historical 13/1,576 timing result from the
+   retained 1,544/45 CFG-verifier gate reported by atlas-mlir #26.
 
 The frozen manifest checks exact bytes against the PR head. **178 of 179**
 relocated Python files remain byte identical; the one fixture edit removes an
@@ -41,6 +44,14 @@ ownership checks pass. The mutation-proof gate also passes with the CI-style
 Python 3.13 environment. The optional research packages were installed for
 the local downstream check; unresolved generated targets remain explicitly
 unqualified by the semantic and mesh gates.
+
+The documented `make view` path would have cloned the selected `atlas-kernels`
+root with `--shared`, conflicting with this workspace's Git rules. The fifth
+commit stages byte-checked files without a second checkout, checks the
+canonical library revision on build and verify, and refuses view Git metadata.
+An isolated three-owner fixture passed view construction, pin/inventory
+verification, and tamper rejection. The incremental format gate passes. The
+complete authenticated `make check` remains unrun here.
 
 Three independent merge blockers remain visible after those fixes:
 
@@ -89,6 +100,6 @@ measurement receipts.
 Review #26's compiler and generic ABI diff together with #61's relocation.
 Resolve the inherited Merlin base gates through legitimate production wiring,
 documentation reconciliation, and optional-test dependency handling; then
-apply or adapt the four local #61 commits on top of Nicolas's history and run
+apply or adapt the five local #61 commits on top of Nicolas's history and run
 the complete PR workflow. #26 still needs the repository's required review or
 policy action. Neither PR has been pushed or commented on by this audit.
