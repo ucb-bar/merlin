@@ -19,6 +19,23 @@ For example, region 041 starts at a source `f32` Q projection with result shape 
 
 The expert-layer application is a **diagnostic compile**. The retained manifest marks its regions as unexecuted and not included in an ELF. Separate program receipts execute selected real-value regions; they do not establish a connected source-equivalent layer or model run. Gemma prefill/decode compilation still rejects an unqualified source `f32 tanh`; the full π₀.₅ request still rejects a `func.call` boundary. The measured layer-phase count remains **0/122**.
 
+### Host layout operations are current placements, not hardware requirements
+
+The [host layout audit](audit_host_layout_regions.py) checks every generated host C implementation against the retained source request. All 73 `reshape` nodes preserve element count and dtype, but the current generated C copies each output. All 33 `gather` nodes have one input and a static affine index map—**none has a runtime index tensor**. Their maps comprise 21 exact identities, 10 fixed slices, and two broadcasts. The 15 `transpose` nodes and five `concat` nodes also materialize outputs in C.
+
+| Host operation | Regions | Output MiB materialized | Nominal read + write MiB | Main opportunity |
+| --- | ---: | ---: | ---: | --- |
+| reshape | 73 | 86.56 | 173.12 | Use a metadata view when storage order, aliasing, and lifetime permit. |
+| affine gather | 33 | 42.76 | 85.51 | Alias identities; represent fixed slices by offset/strides; fold broadcasts into consumer loads. |
+| transpose | 15 | 98.86 | 197.71 | Compose nine weight transposes with FP8 packing; propagate or retile six activation transposes. |
+| concat | 5 | 2.48 | 4.95 | Write pieces into their final destination, including the KV cache, where the buffer contract permits. |
+
+The sum is **461.3 MiB of nominal source reads plus output writes** for these 126 C regions in one expert-layer request. This is a static count of bytes described by the generated copies, **not measured host DRAM traffic or latency**; cache hits and a revised memory plan change the actual cost. The 121 reshape/gather/transpose regions alone account for about 456.3 MiB.
+
+Nine transposes take argument-fed F32 projection weights, produce 90 MiB of transposed outputs, and feed one MXU0 contraction each. Every following precision plan sets `target_axes_from_source=[1,0]` for the RHS, restoring Atlas's `N×K` packed orientation. Region 038 is a concrete case: host C transposes an 8 MiB `[2048,1024]` weight into `[1024,2048]`; region 041's FP8 pack transposes that value back. A layout-aware pack can read the original argument and remove the intermediate F32 transpose. This requires the packed bytes, scale policy, source correspondence, and aliasing to match the retained contracts.
+
+Atlas VPU operates on BF16 tiles and provides elementwise arithmetic and tile move; it does not provide a general F32 gather or tensor transpose instruction. Atlas XLU can transpose a **32×32 FP8 tile**, which may help after quantization for an activation transpose. Larger tensor permutations also need tile addressing and movement. The first choice is to remove views and compose layouts into producers, consumers, and the FP8 packer; remaining real movement can be assigned to DMA, XLU, or VPU according to format and cost. A region count alone does not measure the host penalty. A connected host/device run should bracket host cycles and actual transferred bytes before claiming a speedup.
+
 ## Shapes requested and shapes measured
 
 `shape_demand.csv` has 42 GEMM family/phase rows representing **29 distinct M×N×K source geometries**, seven distinct attention geometries, and one π₀.₅ patch-convolution geometry. Compilation generated **74 diagnostic shape cases**: 33 GEMM, 28 attention-score, and 13 flattened patch-matrix. Compilation is not a latency measurement.
@@ -71,6 +88,9 @@ Run from this Merlin worktree with the retained task `.tmp` and presentation pac
 python3 examples/atlas/whole-model/audit_generated_lowering.py \
   --application ../.tmp/pi05-global311-application-v4 \
   --out ../.tmp/pi05-global311-lowering-audit-recheck.csv
+python3 examples/atlas/whole-model/audit_host_layout_regions.py \
+  --application ../.tmp/pi05-global311-application-v4 \
+  --out ../.tmp/pi05-global311-host-layout-audit-recheck.csv
 ../.tmp/venv/bin/python examples/atlas/whole-model/plot_pi05_region_flow.py \
   --audit ../.tmp/pi05-global311-lowering-audit-recheck.csv \
   --out ../.tmp/atlas-region-flow-recheck

@@ -172,7 +172,7 @@ def main() -> None:
                 color="#172329",
                 bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.88, "pad": 0.4},
             )
-    for x, label in zip(xs, ("Source operation", "Merlin region", "Executes on"), strict=True):
+    for x, label in zip(xs, ("Source operation", "Merlin region", "Generated placement"), strict=True):
         ax.text(x, 1.015, label, fontsize=11, fontweight="bold", color="#172329")
     fig.subplots_adjust(left=0.015, right=0.985, top=0.91, bottom=0.03)
     for extension in ("pdf", "png"):
