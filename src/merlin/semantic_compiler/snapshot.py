@@ -61,6 +61,7 @@ _NATIVE_SOURCE_FILES = (
     "precision_constants.py",
     "precision_intake.py",
     "precision_transform.py",
+    "rtl_fp8pack.py",
     "predicate_values.py",
     "precision_values.py",
     "reference.py",
@@ -91,6 +92,7 @@ _FRONTEND_SOURCE_FILES = (
     "linalg_extremum_patterns.py",
 )
 _SHARED_SOURCE_FILES = (
+    "compile/c_conversions.py",
     "compile/counted_loop.py",
     "capture/safetensors.py",
     "compile/semantic_regions.py",
