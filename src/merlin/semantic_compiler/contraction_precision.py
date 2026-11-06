@@ -58,12 +58,15 @@ def lower_semantic_contraction(
     arithmetic = dict(result.attrs)
     scalar_add_order = arithmetic.pop("scalar_add_order", None)
     maps = tuple(IndexMap(3, rows, (0, 0)) for rows in _SOURCE_MAPS)
+    oriented_rhs = IndexMap(3, tuple(reversed(_SOURCE_MAPS[1])), (0, 0))
+    conventional = result.index_maps == (*maps, maps[-1])
+    oriented = result.index_maps == (maps[0], oriented_rhs, maps[2], maps[2])
     if (
         result.op != "source_f32_matmul_unqualified"
         or len(result.inputs) != 3
         or scalar_add_order not in {None, "accumulator-product", "product-accumulator"}
         or arithmetic != {"reduction_order": "unresolved", "numeric_semantics": "source-f32-mul-add-unqualified-v1"}
-        or result.index_maps != (*maps, maps[-1])
+        or not (conventional or oriented)
         or source.outputs != (result.id,)
         or source.target_identity != profile.target_identity
         or source.physical_extents
@@ -77,8 +80,8 @@ def lower_semantic_contraction(
             node.type.dtype != "f32" or node.type.numerical_policy != "raw-bit-pattern" or len(node.type.shape) != 2
             for node in (lhs, rhs, seed, result)
         )
-        or lhs.type.shape[1] != rhs.type.shape[0]
-        or result.type.shape != (lhs.type.shape[0], rhs.type.shape[1])
+        or lhs.type.shape[1] != rhs.type.shape[0 if conventional else 1]
+        or result.type.shape != (lhs.type.shape[0], rhs.type.shape[1 if conventional else 0])
         or seed.type != result.type
         or set(node.id for node in source.nodes) != {lhs.id, rhs.id, seed.id, result.id}
     ):
@@ -95,8 +98,9 @@ def lower_semantic_contraction(
         or any(bytes.fromhex(initialization.data_hex))
     ):
         raise ValueError("semantic contraction requires an exact positive-zero initializer")
+    source_rows = (_SOURCE_MAPS[0], _SOURCE_MAPS[1] if conventional else oriented_rhs.coefficients, _SOURCE_MAPS[2])
     permutations = tuple(
-        _permutation(index_map, rows) for index_map, rows in zip(profile.maps, _SOURCE_MAPS, strict=True)
+        _permutation(index_map, rows) for index_map, rows in zip(profile.maps, source_rows, strict=True)
     )
     # The existing looped result interface returns logical M-by-N order.
     if permutations[2] != (0, 1):

@@ -7,7 +7,7 @@ import pytest
 from merlin.compile.semantic_regions import extract_semantic_region
 from merlin.semantic_compiler.contraction_precision import lower_semantic_contraction
 from merlin.semantic_compiler.linalg_bridge import translate_linalg_text
-from merlin.semantic_compiler.model import KernelRequest
+from merlin.semantic_compiler.model import IndexMap, KernelRequest
 from merlin.semantic_compiler.precision_values import FloatBoundarySpec
 from merlin.tests.ir.test_precision_intake import SOURCE, _tile_profile
 
@@ -40,6 +40,24 @@ def test_parsed_contraction_and_serialized_graph_have_the_same_precision_plan():
         lower_semantic_contraction(KernelRequest.from_record(source.record()), profile=profile).record()
         == result.record()
     )
+
+
+def test_preoriented_rhs_requires_no_second_weight_transpose():
+    source, profile = selected()
+    result = source.nodes[-1]
+    rhs_id = result.inputs[1]
+    oriented = IndexMap(3, ((0, 1, 0), (0, 0, 1)), (0, 0))
+    nodes = tuple(
+        replace(node, type=replace(node.type, shape=node.type.shape[::-1])) if node.id == rhs_id
+        else replace(node, index_maps=(node.index_maps[0], oriented, *node.index_maps[2:])) if node.id == result.id
+        else node
+        for node in source.nodes
+    )
+    changed = replace(source, nodes=nodes)
+    lowered = lower_semantic_contraction(changed, profile=profile)
+    assert lowered.inputs[1].target_axes_from_source == (0, 1)
+    assert lowered.inputs[1].source_type.shape == lowered.inputs[1].target_type.shape == (4, 3)
+    assert lowered.request.nodes[-1].index_maps == profile.maps
 
 
 def test_scaled_operands_require_the_inverse_result_scale():

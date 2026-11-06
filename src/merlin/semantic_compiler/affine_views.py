@@ -1,4 +1,4 @@
-"""Preserve complete affine broadcasts through exact casts and pointwise uses.
+"""Compose exact affine views with their consumers before physical lowering.
 
 These are logical indexing rewrites, not physical aliases. Complete source
 coverage keeps the set of validated input elements unchanged. No arithmetic
@@ -7,9 +7,39 @@ rounding boundary, output identity or declared input is removed.
 
 from dataclasses import replace
 
-from .model import SemanticNode, TensorType, pointwise_identity_maps
+from .model import IndexMap, SemanticNode, TensorType, pointwise_identity_maps
 
-SCHEMA = "merlin.affine_view_fusion.v1"
+SCHEMA = "merlin.affine_view_fusion.v2"
+
+
+def _matmul_transposed_rhs(seen, node):
+    """Use the original N-by-K weight when a source transpose is its RHS."""
+    if node.op != "source_f32_matmul_unqualified" or node.effect != "pure" or len(node.inputs) != 3:
+        return node
+    view = seen[node.inputs[1]]
+    if view.op != "transpose" or view.effect != "pure" or len(view.inputs) != 1 or view.attrs:
+        return node
+    base = seen[view.inputs[0]]
+    swap = IndexMap(2, ((0, 1), (1, 0)), (0, 0))
+    identity = pointwise_identity_maps(2, 1)[-1]
+    conventional_rhs = IndexMap(3, ((0, 0, 1), (0, 1, 0)), (0, 0))
+    if (
+        base.type.dtype != "f32"
+        or base.type.numerical_policy != "raw-bit-pattern"
+        or view.type.dtype != "f32"
+        or view.type.numerical_policy != "raw-bit-pattern"
+        or len(base.type.shape) != 2
+        or view.type.shape != base.type.shape[::-1]
+        or view.index_maps != (swap, identity)
+        or len(node.index_maps) != 4
+        or node.index_maps[1] != conventional_rhs
+    ):
+        return node
+    maps = list(node.index_maps)
+    maps[1] = IndexMap(3, (conventional_rhs.coefficients[1], conventional_rhs.coefficients[0]), (0, 0))
+    inputs = list(node.inputs)
+    inputs[1] = base.id
+    return replace(node, inputs=tuple(inputs), index_maps=tuple(maps))
 
 
 def _projection(source, view):
@@ -43,19 +73,22 @@ def _projection(source, view):
 
 
 def fuse_affine_views(source):
-    """Commute exact BF16 widening and absorb complete pointwise broadcasts.
+    """Commute exact casts, bypass identity gathers, and orient matmul weights.
 
-    Only dimension projections with full source coverage are admitted. This
-    deliberately excludes slices, reversals and general affine expressions.
-    Other users and explicit outputs retain their original logical values.
+    Only complete projections and exact rank-two transposes are admitted.
+    This excludes slices, reversals and general affine expressions. Other
+    users and explicit outputs retain their original logical values.
     Dead computations may subsequently be removed by the ordinary exact pass.
     """
     if source.physical_extents or source.boundary_layouts or source.output_layouts:
         raise ValueError("affine view fusion requires an unallocated logical source")
-    nodes, seen, rewrites = [], {}, []
+    nodes, seen, rewrites, aliases = [], {}, [], {}
     occupied = {node.id for node in source.nodes}
     for original in source.nodes:
         node, generated = original, []
+        if any(key in aliases for key in node.inputs):
+            node = replace(node, inputs=tuple(aliases.get(key, key) for key in node.inputs))
+        node = _matmul_transposed_rhs(seen, node)
         if node.op == "bf16_to_f32" and node.effect == "pure" and len(node.inputs) == 1 and node.type.shape:
             view = seen[node.inputs[0]]
             base = seen[view.inputs[0]] if view.op == "gather" and len(view.inputs) == 1 else None
@@ -105,6 +138,16 @@ def fuse_affine_views(source):
             rewrites.append({"original": original.record(), "generated": generated})
         nodes.append(node)
         seen[node.id] = node
+        if (
+            node.op == "gather"
+            and node.effect == "pure"
+            and len(node.inputs) == 1
+            and not node.attrs
+            and node.type.shape
+            and node.type == seen[node.inputs[0]].type
+            and node.index_maps == pointwise_identity_maps(len(node.type.shape), 1)
+        ):
+            aliases[node.id] = node.inputs[0]
     result = replace(source, nodes=tuple(nodes)) if rewrites else source
     return result, {
         "schema": SCHEMA,
