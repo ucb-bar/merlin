@@ -1215,6 +1215,77 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
     return rows
 
 
+def diagnostic_flop_rows(data: dict) -> list[dict]:
+    """Count source-known arithmetic behind compiled diagnostic body shapes."""
+    demand = {
+        phase: sum(row["flops"] or 0 for row in data["demand"]["rows"] if row["phase"] == phase) for phase in PHASES
+    }
+    rows = []
+    for phase in PHASES:
+        observed = [op for op in data["ledger"]["operations"] if op["phase"] == phase]
+        known = sum(
+            op["source_flops_per_call"] * op["workload_repetitions"]
+            for op in observed
+            if op["source_flops_per_call"] is not None
+        )
+        compiled = sum(
+            op["source_flops_per_call"] * op["workload_repetitions"]
+            for op in observed
+            if op["source_flops_per_call"] is not None
+            and op["compiler_body_evidence"]["status"] == "compiled_diagnostic"
+        )
+        if known != demand[phase] or not 0 <= compiled <= known:
+            raise ValueError("diagnostic source arithmetic differs from shape demand")
+        rows.append(
+            {
+                "phase": phase,
+                "source_known_workload_flops": known,
+                "compiled_diagnostic_body_source_flops": compiled,
+                "known_flops_without_compiled_diagnostic_body": known - compiled,
+                "compiled_diagnostic_fraction_of_known_flops": compiled / known if known else None,
+                "observed_fx_calls": len(observed),
+                "observed_fx_compiled_diagnostic_calls": sum(
+                    op["compiler_body_evidence"]["status"] == "compiled_diagnostic" for op in observed
+                ),
+                "observed_fx_calls_without_flop_formula": sum(op["source_flops_per_call"] is None for op in observed),
+                "source_equivalent_full_layers_measured": sum(
+                    layer["full_layer_latency_cycles"] is not None
+                    for layer in data["ledger"]["layers"]
+                    if layer["phase"] == phase
+                ),
+                "scope": "source-derived known FLOPs behind diagnostic body compilation; no full operator timing",
+            }
+        )
+    known_total = sum(row["source_known_workload_flops"] for row in rows)
+    compiled_total = sum(row["compiled_diagnostic_body_source_flops"] for row in rows)
+    rows.append(
+        {
+            "phase": "total",
+            "source_known_workload_flops": known_total,
+            "compiled_diagnostic_body_source_flops": compiled_total,
+            "known_flops_without_compiled_diagnostic_body": known_total - compiled_total,
+            "compiled_diagnostic_fraction_of_known_flops": compiled_total / known_total,
+            "observed_fx_calls": sum(row["observed_fx_calls"] for row in rows),
+            "observed_fx_compiled_diagnostic_calls": sum(row["observed_fx_compiled_diagnostic_calls"] for row in rows),
+            "observed_fx_calls_without_flop_formula": sum(
+                row["observed_fx_calls_without_flop_formula"] for row in rows
+            ),
+            "source_equivalent_full_layers_measured": sum(
+                row["source_equivalent_full_layers_measured"] for row in rows
+            ),
+            "scope": "source-derived known FLOPs behind diagnostic body compilation; no full operator timing",
+        }
+    )
+    if (
+        known_total != 5865490743296
+        or compiled_total != 5839989112832
+        or rows[-1]["observed_fx_compiled_diagnostic_calls"] != 1324
+        or rows[-1]["observed_fx_calls"] != 11247
+    ):
+        raise ValueError("source arithmetic coverage changed from pinned ledger")
+    return rows
+
+
 def patch_matrix_rows(data: dict) -> list[dict]:
     rows = []
     for index, case in enumerate(data["patch_matrix_ablation"]["cases"]):
@@ -1852,6 +1923,11 @@ def write_csvs(
         writer = csv.DictWriter(f, fieldnames=list(coverage_rows[0]))
         writer.writeheader()
         writer.writerows(coverage_rows)
+    flop_rows = diagnostic_flop_rows(data)
+    with (out / "diagnostic_flop_coverage.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(flop_rows[0]))
+        writer.writeheader()
+        writer.writerows(flop_rows)
     patch_rows = patch_matrix_rows(data)
     with (out / "patch_matrix_factor_sweep.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(patch_rows[0]))
@@ -1929,6 +2005,8 @@ def write_index(out: Path) -> None:
             "",
             "- [Shape demand](shape_demand.csv) — weighted source-family rows and geometries.",
             "- [Coverage matrix](coverage_matrix.csv) — every demanded family/phase and its evidence tier.",
+            "- [Diagnostic FLOP coverage](diagnostic_flop_coverage.csv) — weighted known source arithmetic "
+            "behind compiled body shapes; no full operators or layers executed.",
             "- [Layers](layers.csv) — all layer/phase rows and missing performance fields.",
             "- [Operations](operations.csv) — every observed FX call and weighted known work.",
             "- [Operands](operands.csv) — every observed FX input/output edge.",
@@ -2070,6 +2148,7 @@ def main() -> None:
     attention_rows = measured_attention_rows(data, args.evidence_root)
     measured_attention_figure(attention_rows, out)
     coverage_rows = coverage_matrix_rows(data)
+    flop_rows = diagnostic_flop_rows(data)
     patch_matrix_figure(patch_matrix_rows(data), out)
     patch_mac_precision_figure(data, out)
     patch_scale_figure(patch_scale_rows(data), out)
@@ -2150,6 +2229,11 @@ def main() -> None:
         "observed_fx_calls": len(data["ledger"]["operations"]),
         "observed_fx_diagnostic_bodies_compiled": 1324,
         "observed_fx_diagnostic_bodies_unsupported": 3,
+        "source_known_workload_flops": flop_rows[-1]["source_known_workload_flops"],
+        "source_known_workload_flops_with_compiled_diagnostic_body": flop_rows[-1][
+            "compiled_diagnostic_body_source_flops"
+        ],
+        "source_known_workload_diagnostic_body_fraction": flop_rows[-1]["compiled_diagnostic_fraction_of_known_flops"],
         "observed_operand_edges": operand_edges,
         "layer_phase_rows": len(data["ledger"]["layers"]),
         "measured_complete_layer_rows": sum(

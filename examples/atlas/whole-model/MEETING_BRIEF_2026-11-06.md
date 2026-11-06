@@ -20,6 +20,12 @@ tables, and a manifest of input and output hashes.
   of the score and value attention matmuls. The other 9,920 have no same-shape
   body verdict recorded, and three patch convolutions refuse. This is not a
   fraction of source operators, layers, or model FLOPs executed on Atlas.
+- Those compiled body shapes account for **5.840/5.865 TFLOPs (99.56%)** of
+  the selected workload's *known source arithmetic*, weighted by phase
+  repetitions. The [phase table](build_meeting_package.py) emits the exact
+  integers as `diagnostic_flop_coverage.csv`. This is geometric compiler
+  coverage only: elementwise calls without a FLOP formula are excluded, and
+  **0/122 source-equivalent layer/phase rows** have measured Atlas latency.
 - All **29 source-derived GEMM geometries** and **10 observed Q·Kᵀ score
   geometries** compile as diagnostic matrix bodies. The 33 GEMM and 28
   attention-score one-axis ablation cases also compile. A score body omits

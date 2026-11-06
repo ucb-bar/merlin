@@ -3,6 +3,8 @@
 This is a read-only audit of the published PRs plus local checks. No PR comment,
 push, or merge was made. Local fixes preserve Nicolas's existing commits and
 sit on top of them in a separate managed task branch.
+Published PR metadata was rechecked read-only on 2026-11-06 at 02:45 Pacific;
+both heads and targets remained as listed below.
 
 | PR | Target | Published head | Local result |
 | --- | --- | --- | --- |
