@@ -60,6 +60,7 @@ INPUTS = {
     "pi_expert_checkpoint_source": "pi05-expert-checkpoint-source-v1.json",
     "pi_expert_application_c": "pi05-expert-application-c-v1.json",
     "pi_expert_application_fixture": "pi05-expert-application-input-fixture-v1.json",
+    "pi_expert_rv64_object": "pi05-expert-rv64-object-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -263,6 +264,7 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or binding["application_c_sha256"] != checksums["pi_expert_application_c"]["sha256"]
         or fixture["application_c_sha256"] != binding["application_c_sha256"]
         or fixture["source_output_sha256"] != source_layer["output_sha256"]
+        or application["host_linkage"][0]["archive_sha256"] != "0" * 64
         or len(fixture["inputs"]) != 18
         or any(
             row["compiled_name"] != application["inputs"][index]
@@ -272,6 +274,19 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         )
     ):
         raise ValueError("pi0.5 expert application input fixture changed scope")
+    rv64 = data["pi_expert_rv64_object"]
+    if (
+        rv64["schema"] != "merlin.atlas_rv64_generated_application_object_probe.v1"
+        or rv64["target"] != "riscv64-unknown-elf"
+        or rv64["mabi"] != "lp64d"
+        or rv64["unresolved_symbols"] != ["cosf", "memcpy", "memset", "sinf"]
+        or not rv64["compiled"]
+        or rv64["linked"]
+        or rv64["host_isa_executed"]
+        or rv64["atlas_device_executed"]
+        or rv64["source_equivalence_qualified"]
+    ):
+        raise ValueError("pi0.5 generated RV64 object receipt changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -2355,6 +2370,8 @@ def write_index(out: Path) -> None:
             "- [π₀.₅ compiled application input ABI](evidence/pi05-expert-application-c-v1.json) and "
             "[18-input fixture manifest](evidence/pi05-expert-application-input-fixture-v1.json) — "
             "96,792,288 staged bytes, no application run.",
+            "- [π₀.₅ generated RV64 object](evidence/pi05-expert-rv64-object-v1.json) — "
+            "C codegen passes; math and libc symbols remain unbound, no host ELF run.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "

@@ -265,6 +265,9 @@ The compiler's [application C ABI](evidence/pi05-expert-application-c-v1.json)
 matches an [18-input source fixture](evidence/pi05-expert-application-input-fixture-v1.json)
 containing 96,792,288 bytes and a hashed source output. The fixture binaries
 are task-local; no generated application or complete layer has run yet.
+The [RV64 object probe](evidence/pi05-expert-rv64-object-v1.json) compiled the
+generated C for LP64D; `cosf`, `sinf`, `memcpy`, and `memset` still need a
+pinned link supply. There is no runnable host ELF for this layer yet.
 
 ## PR status and ownership
 

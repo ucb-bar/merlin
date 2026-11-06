@@ -199,6 +199,10 @@ rehash-verified in the managed task's `.tmp/`. This closes the input-staging
 step. The generated C still needs a bound math archive, platform contexts,
 device dispatch, and output comparison before any layer-level latency or
 accuracy claim.
+The generated combined C also compiles to an RV64GC/LP64D object; its
+[receipt](evidence/pi05-expert-rv64-object-v1.json) lists the remaining
+`cosf`, `sinf`, `memcpy`, and `memset` link symbols. This is a host codegen
+check, not QEMU or `npu_model` execution.
 
 Reproduce with a fresh snapshot built under
 `CodegenOptions(io_memory_bytes=67108864)` and the current Merlin source

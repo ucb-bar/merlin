@@ -49,6 +49,26 @@ This is a symbolic allocation choice, not a qualified board mapping or a
 measurement with that entire window populated. Their 8 GiB host arenas are
 also symbolic and have not been checked against the board-support memory map.
 
+The [π₀.₅ generated RV64 object probe](evidence/pi05-expert-rv64-object-v1.json)
+compiled the full conditional one-layer C package as an RV64GC/LP64D object
+using Clang, with minimal declaration-only headers for bare-metal `math.h`
+and `string.h`. The resulting object is 5.8 MiB and has exactly four
+unresolved symbols: `cosf`, `sinf`, `memcpy`, and `memset`. This verifies C
+code generation for the target ISA but does not link or execute a host ELF.
+The selected math archive in the compiler artifact still has a zero SHA-256
+placeholder. A real RV64 math and libc supply must be pinned, linked, and
+numerically qualified before the 18-input source fixture can be run through
+the host/device bridge.
+
+Reproduce the object probe from the managed Merlin worktree with fresh paths:
+
+```sh
+python3 examples/atlas/whole-model/probe_rv64_application_object.py \
+  --combined-c "$TMPDIR/pi-one-layer-finite-mask-64m-app-v1/c-package/combined/full_model_probe_combined.c" \
+  --out-dir "$TMPDIR/pi05-expert-rv64-object-new" \
+  --out "$TMPDIR/pi05-expert-rv64-object-new.json"
+```
+
 The task branch's `atlas-mlir/tools/profile_looped_model.py` at `5ed2222` checks the
 instantiated backend on every repetition and records the
 curve hash, DMA geometry, numeric mode, and profiler source hash. The five
