@@ -21,8 +21,33 @@ class GuardedMaskedRowSoftmaxSource(MaskedRowSoftmaxSource):
         }
 
 
+@dataclass(frozen=True)
+class GuardedAdditiveMaskedRowSoftmaxSource(MaskedRowSoftmaxSource):
+    """The source adds a floating mask before its row maximum and guard."""
+
+    normalization_result: str
+
+    def record(self):
+        return {
+            **super().record(),
+            "mask_values": "unqualified_source_f32_addends",
+            "source_guard": "row-maximum-equals-negative-infinity",
+            "normalization_result": self.normalization_result,
+        }
+
+
 def recognize_guarded_masked_row_softmax(request, result_id):
-    """Check the complete select(mask,-inf,scores) -> guarded softmax region.
+    """Check the complete Boolean select(mask,-inf,scores) -> guarded region."""
+    return _recognize_guarded_masked_row_softmax(request, result_id, additive=False)
+
+
+def recognize_guarded_additive_masked_row_softmax(request, result_id):
+    """Check the complete score + floating mask -> guarded softmax region."""
+    return _recognize_guarded_masked_row_softmax(request, result_id, additive=True)
+
+
+def _recognize_guarded_masked_row_softmax(request, result_id, *, additive):
+    """Account for the guard and all consumers before selecting a mask policy.
 
     The guard may share the normalization maximum or repeat its exact source
     operation. No finite-value or numerical-equivalence assumption is made here;
@@ -119,32 +144,47 @@ def recognize_guarded_masked_row_softmax(request, result_id):
         guard_max.inputs[0] == maximum.inputs[0] and guard_max.semantic_key() == maximum.semantic_key(),
         "guard maximum differs from normalization maximum",
     )
-    masked = pure(core.scores, "select", 3)
-    require(
-        masked.type == result.type and not masked.attrs and masked.index_maps == (identity,) * 4,
-        "score mask select differs",
-    )
-    literal(masked.inputs[1], bytes.fromhex("000080ff"), shape)
-    mask_view = request.node(masked.inputs[0])
-    if mask_view.op == "gather":
-        mask_view = pure(mask_view.id, "gather", 1)
+    if additive:
+        masked = pure(core.scores, "f32_add", 2)
         require(
-            not mask_view.attrs
-            and len(mask_view.index_maps) == 2
-            and mask_view.index_maps[-1] == identity
-            and mask_view.type == TensorType(shape, "i1", "boolean"),
-            "mask broadcast differs",
+            masked.type == result.type
+            and dict(masked.attrs) == {"numeric_semantics": "ieee754-f32-add-rne-v1"}
+            and len(masked.index_maps) == 3
+            and masked.index_maps[0] == identity
+            and masked.index_maps[-1] == identity,
+            "score mask addition differs",
         )
-        mask = request.node(mask_view.inputs[0])
-        mapping = mask_view.index_maps[0]
+        scores = request.node(masked.inputs[0])
+        mask = request.node(masked.inputs[1])
+        mapping = masked.index_maps[1]
     else:
-        mask, mapping = mask_view, identity
-    scores = request.node(masked.inputs[2])
+        masked = pure(core.scores, "select", 3)
+        require(
+            masked.type == result.type and not masked.attrs and masked.index_maps == (identity,) * 4,
+            "score mask select differs",
+        )
+        literal(masked.inputs[1], bytes.fromhex("000080ff"), shape)
+        mask_view = request.node(masked.inputs[0])
+        if mask_view.op == "gather":
+            mask_view = pure(mask_view.id, "gather", 1)
+            require(
+                not mask_view.attrs
+                and len(mask_view.index_maps) == 2
+                and mask_view.index_maps[-1] == identity
+                and mask_view.type == TensorType(shape, "i1", "boolean"),
+                "mask broadcast differs",
+            )
+            mask = request.node(mask_view.inputs[0])
+            mapping = mask_view.index_maps[0]
+        else:
+            mask, mapping = mask_view, identity
+        scores = request.node(masked.inputs[2])
     require(
         scores.type == result.type
         and scores.effect in {"input", "constant", "pure"}
         and mask.effect in {"input", "constant", "pure"}
-        and mask.type == TensorType(mask.type.shape, "i1", "boolean")
+        and mask.type
+        == TensorType(mask.type.shape, "f32" if additive else "i1", "raw-bit-pattern" if additive else "boolean")
         and mapping.loop_rank == rank
         and len(mapping.coefficients) == len(mask.type.shape),
         "mask or scores have incompatible types",
@@ -160,7 +200,8 @@ def recognize_guarded_masked_row_softmax(request, result_id):
         not any(n.id not in computations and hidden.intersection(n.inputs) for n in request.nodes),
         "intermediate has an outside consumer",
     )
-    return GuardedMaskedRowSoftmaxSource(
+    source_class = GuardedAdditiveMaskedRowSoftmaxSource if additive else GuardedMaskedRowSoftmaxSource
+    return source_class(
         core.source_digest,
         scores.id,
         result_id,

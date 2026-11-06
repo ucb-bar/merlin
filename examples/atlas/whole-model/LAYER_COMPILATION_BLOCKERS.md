@@ -106,7 +106,8 @@ OpenPI expert decoder layer 0. It supplies Meta hidden states
 prefix key/value tensors `[1,1,968,256]`, and AdaRMS condition `[1,1024]`.
 The wrapper executes the source layer's AdaRMS, RoPE, attention, gated
 residuals, and MLP path. FXImporter emits Linalg with zero opaque calls.
-The application compiler first refuses `op187r0`,
+The application compiler without the new conditional mask selection first
+refuses `op187r0`,
 `source_f32_reduce_max_unqualified`, shape `[1,8,50]`.
 
 The refused maximum is part of a **guarded additive-mask softmax**. In the
@@ -117,8 +118,8 @@ the normalization maximum; `op202r0` exponentiates the shifted scores;
 for a guarded row. The existing ordinary row-softmax recognizer accepts
 `op209r0`. The additive-mask recognizer rejects it because the mask addition
 has the guard maximum as an outside consumer. The guarded recognizer expects a
-Boolean mask selection rather than this floating additive-mask form. The
-missing route is therefore a **single recognition and lowering contract for
+Boolean mask selection rather than this floating additive-mask form. At that
+checkpoint the missing route was a **single recognition and lowering contract for
 the whole guarded additive-mask region**, with mask-value and all-masked-row
 admission, not a standalone maximum kernel.
 
@@ -131,7 +132,7 @@ negative-infinity maximum guard remains false. The current Atlas additive-mask
 policy admits only exact `0`/`-inf` and rejects fully masked rows; its Boolean
 guarded policy selects zero for fully masked rows. Neither can be substituted
 for this source pattern without changing the mask and empty-row behavior.
-The next compiler step must preserve the finite sentinel or explicitly prove
+Any selected route must preserve the finite sentinel or explicitly prove
 that the model's admitted masks never contain a fully excluded row and qualify
 the precision change on the remaining rows. The isolated layer accepts the
 mask as a dynamic f32 input, so that proof is not present at compile time.
@@ -140,7 +141,49 @@ This isolated layer bypasses the full graph's floating `cumsum`/`func.call`
 frontend issue; that separate issue still blocks a complete π₀.₅ application.
 The prefix vision path also needs its own patch-convolution route.
 
-Reproduce with fresh paths:
+### Conditional finite-mask compiler route
+
+The [diagnostic receipt](evidence/pi05-one-expert-layer-finite-mask-emit-v1.json)
+records a stricter route for this exact source pattern. Merlin recognizes the
+complete guarded additive-mask softmax, including both maxima and the final
+guard. The generated host packing admits only f32 `0x00000000` and the pinned
+finite `0xff333332` sentinel, checks bounded score conversion, and rejects a
+fully excluded row **before any device I/O**. This deliberately narrows the
+dynamic input domain; the source would instead return nonzero probabilities
+for a fully excluded row. The selected Atlas device program remains the
+nonempty masked BF16 row-softmax.
+
+With a 64 MiB selected device I/O window and an 8 GiB symbolic host arena,
+the one-expert-layer diagnostic emits 48 device and 131 host regions. Region
+117 is the finite-mask softmax. Its artifact manifest and combined C source
+both rebuilt byte for byte. The emitted C has not been linked or run with the
+source layer's values. Scores and masks have not been staged, and FP8 scale
+exponents are synthetic zeros; no model-level quality or physical memory
+mapping follows from this result. The ledger still counts **zero**
+source-equivalent layers.
+
+Reproduce with a fresh snapshot built under
+`CodegenOptions(io_memory_bytes=67108864)` and the current Merlin source
+hashes, then run the probe with fresh output paths:
+
+```sh
+ATLAS_OOT_BIN_DIR=../.tmp/atlas-build/bin PYTHONPATH=src:../atlas-mlir/python \
+  ../.tmp/venv/bin/python examples/atlas/whole-model/probe_atlas_application.py \
+  --linalg ../.tmp/pi05-one-expert-layer-frontend-v1.mlir \
+  --snapshot ../.tmp/pi-one-layer-finite-mask-64m-snapshot-v1 \
+  --atlas-source ../atlas-mlir \
+  --artifact ../.tmp/pi-one-layer-finite-mask-repro-new \
+  --out ../.tmp/pi-one-layer-finite-mask-repro-new.json \
+  --memory-bytes 8589934592 --io-memory-bytes 67108864 \
+  --finite-guarded-additive-mask
+```
+
+The next numerical gate is to stage real expert-layer scores and masks,
+measure how often the runtime domain checks accept them, and compare the
+complete layer output against OpenPI. If any row is fully excluded, a
+source-preserving route needs a separate policy for that case.
+
+Reproduce the original first refusal with fresh paths:
 
 ```sh
 ../.tmp/pi05-venv/bin/python \

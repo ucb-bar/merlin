@@ -23,6 +23,7 @@ from atlas_mlir_native.pointwise_math import MATH_POLICY
 from atlas_mlir_native.reduction import REDUCTION_POLICY
 from atlas_mlir_native.row_softmax import GUARDED_SOFTMAX_POLICY, MASKED_SOFTMAX_POLICY, SOFTMAX_POLICY
 from atlas_mlir_native.sigmoid import SIGMOID_POLICY
+from atlas_mlir_native.softmax_precision import FINITE_GUARDED_ADDITIVE_MASK_POLICY
 
 from merlin.compile.c_float_arithmetic import FLOAT_ARITHMETIC_OPERATIONS
 from merlin.compile.c_float_casts import FLOAT_CAST_OPERATIONS
@@ -36,9 +37,9 @@ from merlin.semantic_compiler.snapshot import open_native_snapshot
 from merlin.semantic_compiler.source_preparation import preparation_counts, prepare_source
 
 
-def diagnostic_policy(source_sha256: str) -> dict:
+def diagnostic_policy(source_sha256: str, *, finite_guarded_additive_mask: bool = False) -> dict:
     """Select the broadest v20 routes, with uncalibrated placeholders."""
-    return {
+    policy = {
         "schema": "atlas.diagnostic_application_precision.v20",
         "source_sha256": source_sha256,
         "target_identity": TARGET_IDENTITY,
@@ -82,6 +83,9 @@ def diagnostic_policy(source_sha256: str) -> dict:
             },
         },
     }
+    if finite_guarded_additive_mask:
+        policy["finite_guarded_additive_softmax"] = FINITE_GUARDED_ADDITIVE_MASK_POLICY
+    return policy
 
 
 def main() -> None:
@@ -93,6 +97,11 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--memory-bytes", type=int, default=1 << 30)
     parser.add_argument("--io-memory-bytes", type=int)
+    parser.add_argument(
+        "--finite-guarded-additive-mask",
+        action="store_true",
+        help="admit only 0/0xff333332 masks and reject fully excluded rows before device I/O",
+    )
     parser.add_argument(
         "--hypothetical-host-tanhf",
         action="store_true",
@@ -116,6 +125,7 @@ def main() -> None:
         "application_memory_bytes": args.memory_bytes,
         "io_memory_bytes": args.io_memory_bytes,
         "hypothetical_host_tanhf": args.hypothetical_host_tanhf,
+        "finite_guarded_additive_mask": args.finite_guarded_additive_mask,
         "model_execution": False,
         "numerical_qualification": False,
     }
@@ -127,7 +137,7 @@ def main() -> None:
             else nullcontext()
         )
         with patch.dict(UNARY_MATH_OPERATIONS, tanhf), io_context:
-            policy = diagnostic_policy(source_sha)
+            policy = diagnostic_policy(source_sha, finite_guarded_additive_mask=args.finite_guarded_additive_mask)
             policy_raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
             report["policy_sha256"] = hashlib.sha256(policy_raw).hexdigest()
             source = translate_linalg_text(

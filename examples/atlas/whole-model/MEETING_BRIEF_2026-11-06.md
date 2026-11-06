@@ -360,3 +360,11 @@ byte. The math supplier and source equivalence are unqualified; no model values,
 QEMU, RTL, or physical platform memory were exercised. It adds **zero**
 source-equivalent measured layers. The [blocker note](LAYER_COMPILATION_BLOCKERS.md)
 records the intermediate memory refusals and the remaining gates.
+
+The [π₀.₅ expert-layer finite-mask diagnostic](evidence/pi05-one-expert-layer-finite-mask-emit-v1.json)
+now emits 48 device and 131 host regions. Its host mask packing accepts only
+the pinned finite sentinel and zero, and rejects fully excluded rows before
+device I/O. The artifact manifest and combined C source reproduced byte for
+byte. This is conditional compiler reachability with synthetic scale exponents;
+the dynamic mask domain has not been checked against real expert-layer values.
+It adds **zero** source-equivalent measured layers and no whole-model latency.

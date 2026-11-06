@@ -3,7 +3,10 @@
 from math import prod
 
 from merlin.compile.c_conversions import render_f32_array_c
-from merlin.semantic_compiler.guarded_softmax_source import GuardedMaskedRowSoftmaxSource
+from merlin.semantic_compiler.guarded_softmax_source import (
+    GuardedAdditiveMaskedRowSoftmaxSource,
+    GuardedMaskedRowSoftmaxSource,
+)
 
 
 def render_masked_softmax_inputs(region, mask_shape, spec, pad_element, prefix):
@@ -14,6 +17,7 @@ def render_masked_softmax_inputs(region, mask_shape, spec, pad_element, prefix):
     """
     shape = region.shape
     guarded = isinstance(region, GuardedMaskedRowSoftmaxSource)
+    finite_additive = isinstance(region, GuardedAdditiveMaskedRowSoftmaxSource)
     count = prod(shape)
     mapping = region.mask_map
     if (
@@ -50,6 +54,13 @@ def render_masked_softmax_inputs(region, mask_shape, spec, pad_element, prefix):
         if guarded
         else "uint32_t bits; __builtin_memcpy(&bits,(const uint8_t *)mask+4u*at,4u);"
     )
+    admitted = (
+        "bits>1u"
+        if guarded
+        else "bits!=0u && bits!=0xff333332u"
+        if finite_additive
+        else "bits!=0u && bits!=0xff800000u"
+    )
     return (
         render_f32_array_c(spec, count, prefix + "_encode")
         + f"""
@@ -60,7 +71,7 @@ static size_t {prefix}_mask_index(size_t index) {{
 static int {prefix}_prepare(const float *scores,const void *mask,uint8_t *encoded,uint8_t *keep) {{
   for (size_t i=0; i<{prod(mask_shape)}u; ++i) {{
     size_t at=i; {load}
-    if ({"bits>1u" if guarded else "bits!=0u && bits!=0xff800000u"}) return 1;
+    if ({admitted}) return 1;
   }}
   for (size_t row=0; row<{prod(shape[:-1])}u; ++row) {{
     unsigned any=0;

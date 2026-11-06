@@ -125,3 +125,61 @@ def test_guarded_boolean_mask_accepts_empty_rows_and_checks_canonical_bytes(tmp_
         encoded.raw, keep.raw = b"\xa5" * 60, b"\xcd" * 60
         assert library.prepare(a.ctypes.data, m.ctypes.data, encoded, keep) != 0
         assert encoded.raw == b"\xa5" * 60 and keep.raw == b"\xcd" * 60
+
+
+def test_guarded_additive_finite_mask_rejects_empty_rows_before_device_io(tmp_path):
+    from merlin.semantic_compiler.guarded_softmax_source import recognize_guarded_additive_masked_row_softmax
+    from merlin.tests.ir.test_guarded_additive_softmax_source import additive_graph
+
+    region = recognize_guarded_additive_masked_row_softmax(additive_graph(), "guarded")
+    spec = FloatBoundarySpec("test", "bf16", "encode", admitted_code_ranges=((0, 0), (0x3E80, 0x4200)))
+    helper = render_masked_softmax_inputs(region, region.mask_shape, spec, b"\x00\xc2", "finite")
+    (tmp_path / "finite.c").write_text(
+        helper + "\nint prepare(const float *s,const void *m,"
+        "unsigned char *o,unsigned char *k){return finite_prepare(s,m,o,k);}\n"
+    )
+    subprocess.run(
+        [
+            shutil.which("cc"),
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-shared",
+            "-fPIC",
+            "finite.c",
+            "-o",
+            "finite.so",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+    )
+    library = ctypes.CDLL(str(tmp_path / "finite.so"))
+    library.prepare.argtypes = [ctypes.c_void_p] * 4
+    scores = np.arange(30, dtype="<f4").reshape(2, 3, 5) / 4
+    sentinel = np.array([0xFF333332], dtype="<u4").view("<f4")[0]
+    mask = np.array(
+        [[0, sentinel, 0, sentinel, 0], [sentinel, sentinel, 0, 0, sentinel], [0, 0, sentinel, 0, sentinel]],
+        dtype="<f4",
+    )
+    encoded, keep = ctypes.create_string_buffer(60), ctypes.create_string_buffer(60)
+    assert library.prepare(scores.ctypes.data, mask.ctypes.data, encoded, keep) == 0
+    active = np.broadcast_to(mask == 0, scores.shape)
+    bits = scores.view("<u4")
+    expected = ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype("<u2")
+    expected[~active] = 0xC200
+    assert encoded.raw == expected.tobytes()
+    assert keep.raw == np.where(active, 0x3F80, 0).astype("<u2").tobytes()
+    for fault in ("wrong_sentinel", "all_excluded", "nan_score"):
+        trial_scores, trial_mask = scores.copy(), mask.copy()
+        if fault == "wrong_sentinel":
+            trial_mask[-1, -1] = -np.inf
+        elif fault == "all_excluded":
+            trial_mask[-1] = sentinel
+        else:
+            trial_scores[-1, -1, -1] = np.nan
+        encoded.raw, keep.raw = b"\xa5" * 60, b"\xcd" * 60
+        assert library.prepare(trial_scores.ctypes.data, trial_mask.ctypes.data, encoded, keep) != 0
+        assert encoded.raw == b"\xa5" * 60 and keep.raw == b"\xcd" * 60

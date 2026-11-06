@@ -51,6 +51,7 @@ INPUTS = {
     "gemma_one_layer_counterfactual": "gemma-one-layer-counterfactual-emit-v1.json",
     "pi_one_layer_frontend": "pi05-one-expert-layer-frontend-v1.json",
     "pi_one_layer_application": "pi05-one-expert-layer-app-v1.json",
+    "pi_one_layer_finite_mask": "pi05-one-expert-layer-finite-mask-emit-v1.json",
     "host_isa_diagnostic": "host-isa-diagnostic-v1.json",
     "attention_sweep_verification": "attention-sweep-verification-v1.json",
     "pi_mask_probe": "pi05-mask-sentinel-probe-v1.json",
@@ -199,6 +200,19 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or counterfactual["device_io_window_platform_mapping_qualified"]
     ):
         raise ValueError("Gemma counterfactual compiler receipt changed scope")
+    finite_mask = data["pi_one_layer_finite_mask"]
+    if (
+        finite_mask["status"] != "emitted_diagnostic"
+        or finite_mask["compiled_device_regions"] != 48
+        or finite_mask["selected_host_regions"] != 131
+        or finite_mask["admitted_mask_f32_codes"] != ["0x00000000", "0xff333332"]
+        or finite_mask["fully_excluded_row_policy"] != "reject_before_device_io"
+        or not finite_mask["host_mask_c_has_required_checks"]
+        or finite_mask["model_execution"]
+        or finite_mask["source_layer_equivalence"]
+        or finite_mask["device_io_window_platform_mapping_qualified"]
+    ):
+        raise ValueError("pi0.5 finite-mask compiler receipt changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -1765,7 +1779,10 @@ def patch_camera_rows(data: dict) -> list[dict]:
                 "output_bf16_cells": check["output_bf16_cells_checked"],
                 "program_sha256": body["tile_program_sha256"],
                 "operand_manifest_sha256": body["operand_manifest_sha256"],
-                "scope": "one public observation; complete device matrix body only; no patch extraction, quantization, bias or RTL timing",
+                "scope": (
+                    "one public observation; complete device matrix body only; "
+                    "no patch extraction, quantization, bias or RTL timing"
+                ),
             }
         )
     return rows
@@ -2186,6 +2203,8 @@ def write_index(out: Path) -> None:
             "one first GEMM panel per model.",
             "- [Gemma one-layer counterfactual](evidence/gemma-one-layer-counterfactual-emit-v1.json) — "
             "70 emitted device regions with hypothetical host tanhf and symbolic memory; no model run.",
+            "- [π₀.₅ one-layer finite mask](evidence/pi05-one-expert-layer-finite-mask-emit-v1.json) — "
+            "48 emitted device regions; bounded mask admission, no model run.",
             "- [Attention sweep verification](evidence/attention-sweep-verification-v1.json) — "
             "compiled programs, model receipts, and staged fixture checks.",
             "- [π₀.₅ source mask probe](evidence/pi05-mask-sentinel-probe-v1.json) — "
