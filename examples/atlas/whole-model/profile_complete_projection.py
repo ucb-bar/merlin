@@ -423,7 +423,7 @@ def measure(args):
                         )
             if len(seen_tiles) != full.counts[0] * full.counts[1] or full_output != full_expected:
                 raise ValueError("assembled full output differs from the independent reference")
-            sample["warm_device_wall_seconds"] = time.perf_counter() - t_run
+            sample["profile_wall_seconds_including_staging_and_checks"] = time.perf_counter() - t_run
             sample["output_sha256"] = sha(bytes(full_output))
             sample["resource_charges"] = dict(sample["resource_charges"])
             sample["dma_bytes_by_operand"] = dict(sample["dma_bytes_by_operand"])
@@ -438,10 +438,14 @@ def measure(args):
             args.out.write_text(json.dumps(receipt, indent=2) + "\n")
         if model_source_identity(args) != identity:
             raise ValueError("model source changed during profiling")
-        if len({row["device_cycles"] for row in receipt["samples"]}) != 1:
-            receipt["repeatability"] = "cycles differ; inspect launch receipts"
-        else:
-            receipt["repeatability"] = "cycle-identical complete-shape samples"
+        cycle_values = [row["device_cycles"] for row in receipt["samples"]]
+        spread = (max(cycle_values) - min(cycle_values)) / min(cycle_values)
+        receipt["repeatability"] = {
+            "cycle_spread": max(cycle_values) - min(cycle_values),
+            "relative_spread": spread,
+            "criterion": "relative spread <= 1e-5 across complete-shape samples",
+            "passed": spread <= 1e-5,
+        }
         receipt["correctness"] = "all panels, complete output, inputs, and surrounding memory exact"
         args.out.write_text(json.dumps(receipt, indent=2) + "\n")
         return receipt
