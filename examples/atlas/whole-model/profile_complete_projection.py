@@ -141,14 +141,13 @@ def load_real_patch_operands(directory: Path, expected_shape: tuple[int, int, in
     }
 
 
-def load_real_projection_operands(directory: Path, expected_shape: tuple[int, int, int]) -> dict:
-    """Load one checkpoint-weight GEMM with a source-derived activation."""
+def load_real_projection_operands(directory: Path, expected_shape: tuple[int, int, int], *, generic=False) -> dict:
+    """Load one source-backed GEMM, retaining the checkpoint projection schema."""
     manifest_path = directory / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    if manifest["schema"] != "merlin.atlas_real_projection_operands.v1" or manifest["matrix_shape"] != list(
-        expected_shape
-    ):
-        raise ValueError("real projection operand shape or schema differs")
+    expected_schema = "merlin.atlas_real_matrix_operands.v1" if generic else "merlin.atlas_real_projection_operands.v1"
+    if manifest["schema"] != expected_schema or manifest["matrix_shape"] != list(expected_shape):
+        raise ValueError("real matrix operand shape or schema differs")
     payloads = {}
     for name, record in manifest["files"].items():
         payload = (directory / name).read_bytes()
@@ -361,20 +360,25 @@ def measure(args):
     cold_setup_seconds = time.perf_counter() - t0
     m, n, k = full.extents
     real_patch = args.real_patch_operands is not None
-    real_projection = args.real_projection_operands is not None
-    if real_patch and real_projection:
+    generic_matrix = args.real_matrix_operands is not None
+    real_projection = args.real_projection_operands is not None or generic_matrix
+    if sum((real_patch, args.real_projection_operands is not None, generic_matrix)) > 1:
         raise ValueError("select only one real operand mode")
     real_operands = (
         load_real_patch_operands(args.real_patch_operands, (m, n, k))
         if real_patch
-        else load_real_projection_operands(args.real_projection_operands, (m, n, k))
+        else load_real_projection_operands(
+            args.real_matrix_operands if generic_matrix else args.real_projection_operands,
+            (m, n, k),
+            generic=generic_matrix,
+        )
         if real_projection
         else None
     )
     if real_patch and (m, n, k) != (256, 1152, 588):
         raise ValueError("real patch operand mode requires pinned π₀.₅ geometry")
     projection_name = None
-    if real_projection:
+    if real_projection and not generic_matrix:
         projection_scope = real_operands["manifest"]["scope"]
         projection_name = projection_scope.removeprefix("pi05_expert_layer_0_").removesuffix(
             "_projection_real_checkpoint_weight_seeded_source_activation"
@@ -382,7 +386,13 @@ def measure(args):
         if projection_name not in ("q", "k", "v", "o", "gate", "up", "down"):
             raise ValueError("unsupported real projection operand scope")
     first_panel = args.real_patch_first_panel or args.real_projection_first_panel
-    output_dir = args.real_patch_output_dir if real_patch else args.real_projection_output_dir
+    output_dir = (
+        args.real_patch_output_dir
+        if real_patch
+        else args.real_matrix_output_dir
+        if generic_matrix
+        else args.real_projection_output_dir
+    )
     if real_operands:
         if output_dir is None:
             raise ValueError("real output directory is required for independent verification")
@@ -403,6 +413,8 @@ def measure(args):
         "schema": (
             "atlas.real_patch_matrix_body_profile.v1"
             if real_patch
+            else "atlas.real_source_matrix_profile.v1"
+            if generic_matrix
             else "atlas.real_checkpoint_projection_profile.v1"
             if real_projection
             else "atlas.complete_projection_profile.v1"
@@ -412,6 +424,8 @@ def measure(args):
             if real_patch and first_panel
             else "one_real_camera_flattened_matrix_body"
             if real_patch
+            else "one_real_source_matrix_complete_shape"
+            if generic_matrix
             else "one_real_checkpoint_projection_first_panel"
             if first_panel
             else "one_real_checkpoint_projection_complete_shape"
@@ -421,6 +435,8 @@ def measure(args):
         "operand_kind": (
             "one_public_camera_and_pinned_pi05_checkpoint_e4m3; not representative calibration"
             if real_patch
+            else real_operands["manifest"]["operand_kind"]
+            if generic_matrix
             else (
                 f"public_pi05_checkpoint_{projection_name}_weight_and_seeded_source_activation_e4m3; "
                 "not representative calibration"
@@ -448,6 +464,8 @@ def measure(args):
         "scale_contract": (
             "E8M0 scales pinned in operand manifest; raw E4M3 input bits, offline output rescale and source bias"
             if real_patch
+            else real_operands["manifest"]["scale_contract"]
+            if generic_matrix
             else "E8M0 scales pinned in operand manifest; raw E4M3 input bits, offline output rescale, zero bias"
             if real_projection
             else "raw E4M3 input bits; no dynamic scale operands"
@@ -730,20 +748,30 @@ def main():
     parser.add_argument("--progress-every", type=int, default=8)
     parser.add_argument("--real-patch-operands", type=Path, help="one pinned public camera and checkpoint operand set")
     parser.add_argument("--real-projection-operands", type=Path, help="checkpoint-weight GEMM operand set")
+    parser.add_argument("--real-matrix-operands", type=Path, help="source-backed generic GEMM operand set")
     parser.add_argument(
         "--real-patch-first-panel", action="store_true", help="measure one panel of real dense operands"
     )
     parser.add_argument("--real-patch-output-dir", type=Path, help="raw measured outputs for independent verification")
     parser.add_argument("--real-projection-first-panel", action="store_true", help="measure one projection panel")
     parser.add_argument("--real-projection-output-dir", type=Path, help="raw measured projection outputs")
+    parser.add_argument("--real-matrix-output-dir", type=Path, help="raw measured generic GEMM outputs")
     parser.add_argument("--real-rtl-fixture", action="store_true", help="retain one real first-panel RTL fixture")
     args = parser.parse_args()
     if args.real_patch_first_panel and not args.real_patch_operands:
         parser.error("first-panel mode requires real patch operands")
     if args.real_projection_first_panel and not args.real_projection_operands:
         parser.error("projection first-panel mode requires real projection operands")
-    if args.real_patch_operands and args.real_projection_operands:
+    if (
+        sum(
+            path is not None
+            for path in (args.real_patch_operands, args.real_projection_operands, args.real_matrix_operands)
+        )
+        > 1
+    ):
         parser.error("select only one real operand mode")
+    if args.real_matrix_operands is not None and args.real_matrix_output_dir is None:
+        parser.error("real matrix operands require an output directory")
     if args.real_rtl_fixture and not (
         (args.real_patch_operands and args.real_patch_first_panel)
         or (args.real_projection_operands and args.real_projection_first_panel)
