@@ -3,8 +3,12 @@
 This is a read-only audit of the published PRs plus local checks. No PR comment,
 push, or merge was made. Local fixes preserve Nicolas's existing commits and
 sit on top of them in a separate managed task branch.
-Published PR metadata was rechecked read-only on 2026-11-06 at 03:15 Pacific;
-both heads and targets remained as listed below.
+Published PR metadata and head workflow runs were rechecked read-only on
+2026-11-06 at 05:20 Pacific; both heads and targets remained as listed below.
+Merlin #61's published `docs` and `pr-fast` head workflows still report
+failure. No PR-triggered workflow run is reported for atlas-mlir #26's head.
+The five Merlin fixes below remain **local only** under the user's explicit
+no-push instruction; the published PR therefore does not contain them.
 
 | PR | Target | Published head | Local result |
 | --- | --- | --- | --- |
