@@ -50,9 +50,27 @@ tables, and a manifest of input and output hashes.
   Source Q/K/V inputs and Python staging remain, so this is **not** a composed
   attention or layer latency. A format-only audit of all seven selected
   projection regions finds their scale-zero E4M3 errors **4.09–9.75×** the
-  isolated scaled format errors on the same captured source tensors. The
-  application needs distinct per-region precision contracts before its
-  numerical accuracy can be qualified.
+  isolated scaled format errors on the same captured source tensors. A
+  separate format-only sweep finds **+3/+11** is a plausible global pair for
+  these seven projections on this input: the largest error is **3.81%** of
+  source output RMS. A +3/+11 diagnostic application has now compiled all
+  48 device segments, and its generated C input conversion matches the
+  captured Q and down projection operands. The Q matrix body takes
+  **7,421,545/7,421,518** model cycles with identical output bytes, and
+  its actual source error is **0.11580 RMS** versus **0.03826 RMS**
+  format-only. A separately hand-scheduled MXU1 Q program on the **same
+  E4M3 bytes** yields **0.04093 RMS** source error and 7,410,048 model cycles;
+  all 128 output tiles and 640 sampled arithmetic cells pass an independent
+  check. The compiled down matrix body takes **14,561,129/14,561,102**
+  model cycles and has **0.16060 RMS** source error versus **0.05737 RMS**
+  format-only. Both MXU0 outputs repeat byte for byte. Semantic compilation
+  has not selected MXU1 for Q, and no complete layer has run. The isolated
+  RTL `FP8Pack` operands also contain **2,085 exponent-15 E4M3 codes** rejected
+  by the selected application's finite-normal input policy; their model
+  receipts are diagnostic for their own bytes, not interchangeable with the
+  selected application. A consistent precision policy still needs device
+  output for the remaining regions and representative-input qualification,
+  including attention inputs.
 - Propagating the **separately measured, explicitly scaled Q/K/V projection
   outputs** through source F32 rotary, mask, softmax, P·V, and O math gives
   **0.03364 O-output RMS error** on this seeded expert input (8.70% of source
@@ -337,6 +355,8 @@ not a calibration set or model accuracy measurement.
 | `32_pi05_application_projection_scales` | Scale-zero application versus isolated scaled format errors across seven expert projections | Generated C conversions and format-only matrix products; no device application run |
 | `33_pi05_staged_attention_output_projection` | Measured O projection timing and staged source error | Pinned `npu_model`; source Q/K/V and Python staging, no composed attention |
 | `34_pi05_measured_qkv_source_attention_propagation` | Q/K/V measured-output factor errors, including MXU1 Q, through source attention math | Pinned model projection outputs; downstream F32 PyTorch only |
+| `35_pi05_global_projection_scale_candidates` | Global projection scale and isolated-code admission sweep | Six-pair E4M3 format-only sweep; +3/+11 separately compiled |
+| `36_pi05_compiled_global_scale_model_error` | Captured Q/down +3/+11 format versus measured MXU0 error, with same-byte MXU1 Q | Two complete GEMM bodies and one hand-scheduled Q comparison; no full layer |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains

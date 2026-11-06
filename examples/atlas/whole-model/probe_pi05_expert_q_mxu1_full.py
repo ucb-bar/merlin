@@ -52,10 +52,16 @@ def main() -> None:
     args.out.mkdir(parents=True)
     manifest_bytes = (args.operands / "manifest.json").read_bytes()
     manifest = json.loads(manifest_bytes)
+    supported = manifest["schema"] == "merlin.atlas_real_projection_operands.v1" or (
+        manifest["schema"] == "merlin.atlas_real_matrix_operands.v1"
+        and manifest["scope"] == "pi05_expert_layer_0_q_compiled_diagnostic_global_scale_3_11"
+        and manifest["activation_e8m0_code"] == 124
+        and manifest["weight_e8m0_code"] == 116
+    )
     if (
-        manifest["schema"] != "merlin.atlas_real_projection_operands.v1"
+        not supported
         or manifest["matrix_shape"] != [M, N, K]
-        or manifest["npu_model_revision"] != args.model_revision
+        or manifest.get("npu_model_revision", args.model_revision) != args.model_revision
     ):
         raise ValueError("expert Q operand contract differs")
     files = {}

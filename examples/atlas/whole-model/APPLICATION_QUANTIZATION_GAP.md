@@ -38,13 +38,29 @@ accuracy estimate.
 
 The existing `atlas-mlir` diagnostic application policy has an
 `operand_scale_exponents` pair, but it applies **one pair globally** to every
-contraction region. This layer needs distinct contracts for Q/K/V, O, MLP,
-attention P, and attention score operands. A sound route should carry a
-per-region precision decision from Merlin's model decomposition to the Atlas
-application plan, with generated C input scaling, output unit restoration,
-admission checks, and source-layer error verification. Calibrating those
-decisions requires representative inputs; the isolated scale choices here
-are diagnostics on one seeded source run.
+contraction region. The [global projection scale probe](GLOBAL_PROJECTION_SCALE_CANDIDATES.md)
+finds that +3/+11 is a plausible shared pair for **these seven projections**
+on this one input, with a worst format-only error of 3.81% of source output
+RMS. A +3/+11 diagnostic application now compiles 48 device segments;
+[Q and down projection bodies](COMPILED_GLOBAL_SCALE_DIAGNOSTIC.md) have
+independently verified model output. Their MXU0 RMS errors are 4.31% and
+4.61% of source output RMS, versus 1.42% and 1.65% format-only. A same-byte
+hand-scheduled MXU1 Q diagnostic reaches 1.52% RMS; semantic compilation
+has not selected it. The attention score and probability
+contractions have different operand ranges; P·V already shows substantial
+probability underflow at scale zero. A sound route should test remaining
+regions and, where required, carry per-region precision decisions
+from Merlin's model decomposition to the Atlas application plan, with
+generated C input scaling, output unit restoration, admission checks, and
+source-layer error verification. Calibrating choices requires representative
+inputs; the isolated scale choices here are diagnostics on one seeded run.
+
+The isolated `npu_model` RTL `FP8Pack` operands include 2,085 exponent-15
+E4M3 codes that the selected application's finite-normal input policy would
+reject. The isolated timing and accuracy receipts describe their own bytes,
+but those bytes are not interchangeable with the selected application input
+contract. The global-scale probe records the per-projection counts and
+converter difference.
 
 The staged attention P·V result is also affected: with the selected scale-one
 conversion, only about 1.05% of probability E4M3 codes are nonzero. A +8

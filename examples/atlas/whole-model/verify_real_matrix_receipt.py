@@ -106,7 +106,31 @@ def check(args: argparse.Namespace) -> dict:
     counts = receipt["launch_counts"]
     require(counts == [(m + bm - 1) // bm, (n + bn - 1) // bn], "source coverage differs")
     require(len(receipt["samples"]) >= 2, "repeated samples missing")
-    require(manifest["activation_e8m0_code"] == manifest["weight_e8m0_code"] == 127, "operand scale differs")
+    require(
+        manifest["activation_e8m0_code"] == args.expected_activation_e8m0_code
+        and manifest["weight_e8m0_code"] == args.expected_weight_e8m0_code,
+        "operand scale differs from the explicitly requested contract",
+    )
+    if args.compiled_application is not None:
+        app_raw = (args.compiled_application / "manifest.json").read_bytes()
+        app = json.loads(app_raw)
+        require(manifest["compiled_application_manifest_sha256"] == digest(app_raw), "application manifest differs")
+        native = "segments/" + args.compiled.name
+        region = next((row for row in app["regions"] if row["native_programs"] == [native]), None)
+        require(region is not None and region["description"]["kind"] == "contraction", "application region differs")
+        precision = region["description"]["precision_plan"]
+        require(
+            [item["conversion_spec"] for item in precision["inputs"]] == manifest["selected_input_conversion_specs"]
+            and precision["output"]["conversion_spec"] == manifest["selected_output_conversion_spec"],
+            "application conversion contract differs",
+        )
+        require(
+            [item["pre_encode_scale_exponent"] for item in manifest["selected_input_conversion_specs"]]
+            == [127 - args.expected_activation_e8m0_code, 127 - args.expected_weight_e8m0_code]
+            and manifest["selected_output_conversion_spec"]["post_decode_scale_exponent"]
+            == args.expected_activation_e8m0_code + args.expected_weight_e8m0_code - 254,
+            "requested scale codes differ from compiled application conversion",
+        )
     scale = 2.0 ** (manifest["activation_e8m0_code"] + manifest["weight_e8m0_code"] - 254)
     source = np.frombuffer(files["source-output-f32.bin"], dtype="<f4").reshape(m, n)
     formatted = np.frombuffer(files["format-output-f32.bin"], dtype="<f4").reshape(m, n)
@@ -202,6 +226,9 @@ def main() -> None:
     parser.add_argument("--operands", type=Path, required=True)
     parser.add_argument("--outputs", type=Path, required=True)
     parser.add_argument("--model-root", type=Path, required=True)
+    parser.add_argument("--expected-activation-e8m0-code", type=int, default=127)
+    parser.add_argument("--expected-weight-e8m0-code", type=int, default=127)
+    parser.add_argument("--compiled-application", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():

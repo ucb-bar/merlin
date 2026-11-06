@@ -58,8 +58,15 @@ def main() -> None:
     require(report["complete"] and report["tiles_measured"] == M_TILES * N_TILES, "incomplete matrix")
     require(report["source_shape"] == [M, N, K] and report["tile_shape"] == [32, 32, K], "shape differs")
     require(report["operand_manifest_sha256"] == digest(manifest_bytes), "operand manifest differs")
+    scaled_application = (
+        manifest["schema"] == "merlin.atlas_real_matrix_operands.v1"
+        and manifest["scope"] == "pi05_expert_layer_0_q_compiled_diagnostic_global_scale_3_11"
+        and manifest["activation_e8m0_code"] == 124
+        and manifest["weight_e8m0_code"] == 116
+    )
     require(
-        manifest["matrix_shape"] == [M, N, K] and manifest["npu_model_revision"] == MODEL_REVISION,
+        manifest["matrix_shape"] == [M, N, K]
+        and (scaled_application or manifest["npu_model_revision"] == MODEL_REVISION),
         "operand identity differs",
     )
     require(report["model_revision"] == native_profile["model_revision"] == MODEL_REVISION, "model revision differs")

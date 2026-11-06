@@ -21,6 +21,12 @@ feeds those measured heads into the selected output-projection program. The
 [application quantization audit](APPLICATION_QUANTIZATION_GAP.md) compares its
 scale-zero conversions with the isolated scaled projection contracts. These
 separate programs do not measure a complete attention or layer execution.
+The [global projection scale probe](GLOBAL_PROJECTION_SCALE_CANDIDATES.md)
+tests six shared format-only scale pairs and counts isolated FP8 codes outside
+the selected application's input domain.
+The [compiled +3/+11 diagnostic](COMPILED_GLOBAL_SCALE_DIAGNOSTIC.md) binds
+generated C conversion to captured Q and down operands, measures both MXU0
+matrix bodies, and compares Q with same-byte hand-scheduled MXU1.
 The [measured Q/K/V propagation analysis](MEASURED_QKV_PROPAGATION.md) uses the
 isolated projection outputs in source F32 downstream attention math to
 separate projection-error contributions; the downstream programs have not run

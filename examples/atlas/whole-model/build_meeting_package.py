@@ -138,6 +138,9 @@ INPUTS["pi_value_product_operands"] = "pi05-value-product-operands-v1.json"
 INPUTS["pi_value_product_factors"] = "pi05-value-product-factor-analysis-v2.json"
 INPUTS["pi_application_scale_audit"] = "pi05-application-projection-scale-audit-v1.json"
 INPUTS["pi_measured_qkv_propagation"] = "pi05-measured-qkv-propagation-v2.json"
+INPUTS["pi_global_scale_candidates"] = "pi05-global-projection-scale-candidates-v3.json"
+INPUTS["pi_scaled_application_operands"] = "pi05-scaled-application-projection-operands-v1.json"
+INPUTS["pi_compiled_global_scale"] = "pi05-compiled-global-scale-v2.json"
 INPUTS.update(
     {
         "pi_staged_o_operands": "pi05-staged-o-operands-v1.json",
@@ -2141,10 +2144,290 @@ def application_projection_scale_figure(rows: list[dict], out: Path) -> None:
     axes[2].set(ylabel="Selected E4M3 weight codes zero (%)", xticks=indices, xticklabels=labels)
     fig.suptitle(
         "π₀.₅ expert projection quantization: generated application C versus isolated scaled probes\n"
-        "One seeded source layer; format-only comparisons, not a seven-region application run"
+        "Different converter/input domains; format-only on one seeded layer, no seven-region application run"
     )
     fig.tight_layout()
     save(fig, out / "32_pi05_application_projection_quantization_gap")
+
+
+def global_projection_scale_rows(data: dict, evidence_root: Path, checksums: dict) -> tuple[list[dict], list[dict]]:
+    """Check selected-domain loss in isolated codes and global format-only candidates."""
+    import numpy as np
+
+    report = data["pi_global_scale_candidates"]
+    audit = data["pi_application_scale_audit"]
+    if (
+        report["schema"] != "merlin.pi05_global_projection_scale_candidates.v2"
+        or report["alternative_scales_compiled_or_measured"]
+        or report["selected_audit_sha256"] != checksums["pi_application_scale_audit"]["sha256"]
+        or report["compiled_application_manifest_sha256"] != audit["compiled_application_manifest_sha256"]
+        or report["projection_fixture_sha256"] != audit["projection_fixture_sha256"]
+        or report["application_input_fixture_sha256"] != audit["application_input_fixture_sha256"]
+        or report["global_pairs"] != [[0, 0], [7, 11], [6, 10], [3, 11], [6, 11], [7, 10]]
+        or len(report["rows"]) != 7
+    ):
+        raise ValueError("global projection scale candidate scope differs")
+    source_manifest = evidence_root / "pi05-one-expert-layer-balanced-softmax-manifest-v1.json"
+    if hashlib.sha256(source_manifest.read_bytes()).hexdigest() != report["compiled_application_manifest_sha256"]:
+        raise ValueError("global scale application manifest differs")
+    projection_manifest_relative = "pi05-expert-projection-source-v1/manifest.json"
+    projection_manifest_raw = (evidence_root / projection_manifest_relative).read_bytes()
+    if hashlib.sha256(projection_manifest_raw).hexdigest() != report["projection_fixture_sha256"]:
+        raise ValueError("global scale source projection manifest differs")
+    checksums[f"pi_global_scale:{projection_manifest_relative}"] = {
+        "path": projection_manifest_relative,
+        "sha256": report["projection_fixture_sha256"],
+    }
+    projection_manifest = json.loads(projection_manifest_raw)
+    application_manifest_relative = "pi05-expert-application-inputs-v1/manifest.json"
+    application_manifest_raw = (evidence_root / application_manifest_relative).read_bytes()
+    if hashlib.sha256(application_manifest_raw).hexdigest() != report["application_input_fixture_sha256"]:
+        raise ValueError("global scale source application fixture differs")
+    checksums[f"pi_global_scale:{application_manifest_relative}"] = {
+        "path": application_manifest_relative,
+        "sha256": report["application_input_fixture_sha256"],
+    }
+    rows, domains = [], []
+    for row, audit_row in zip(report["rows"], audit["rows"], strict=True):
+        short = audit_row["projection"]
+        if (
+            row["projection"] != short
+            or row["source_shape"] != audit_row["source_shape"]
+            or row["selected_program_sha256"] != audit_row["selected_program_sha256"]
+            or len(row["candidates"]) != 7
+            or row["candidates"][0]["policy"] != "global_0_0"
+            or row["candidates"][-1]["policy"] != "mapped_isolated_codes"
+            or abs(row["candidates"][0]["format_only_error_rms"] - audit_row["selected_format_only_error_rms"]) > 1e-6
+        ):
+            raise ValueError(f"global scale row differs: {short}")
+        source_name = f"self_attn.{short}_proj" if short in ("q", "k", "v", "o") else f"mlp.{short}_proj"
+        for role in ("activation", "source-output"):
+            record = projection_manifest["rows"][source_name][role]
+            relative = f"pi05-expert-projection-source-v1/{record['filename']}"
+            if hashlib.sha256((evidence_root / relative).read_bytes()).hexdigest() != record["sha256"]:
+                raise ValueError(f"global scale {short} source {role} differs")
+            checksums[f"pi_global_scale:{relative}"] = {"path": relative, "sha256": record["sha256"]}
+        isolated_root = f"pi05-expert-{short}-real-operands-v1"
+        isolated = data["pi_expert_q_operands" if short == "q" else f"pi_expert_{short}_operands"]
+        isolated_manifest_relative = f"{isolated_root}/manifest.json"
+        isolated_manifest_raw = (evidence_root / isolated_manifest_relative).read_bytes()
+        if hashlib.sha256(isolated_manifest_raw).hexdigest() != audit_row["isolated_operand_manifest_sha256"]:
+            raise ValueError(f"isolated {short} manifest differs")
+        checksums[f"pi_global_scale:{isolated_manifest_relative}"] = {
+            "path": isolated_manifest_relative,
+            "sha256": audit_row["isolated_operand_manifest_sha256"],
+        }
+        for role in ("activation", "weight"):
+            relative = f"{isolated_root}/{role}-e4m3.bin"
+            raw = (evidence_root / relative).read_bytes()
+            expected = isolated["files"][f"{role}-e4m3.bin"]["sha256"]
+            if hashlib.sha256(raw).hexdigest() != expected:
+                raise ValueError(f"isolated {short} {role} codes differ")
+            checksums[f"pi_global_scale:{relative}"] = {"path": relative, "sha256": expected}
+            codes = np.frombuffer(raw, dtype=np.uint8)
+            outside = ((codes != 0) & ((codes < 8) | ((codes > 119) & (codes < 136)) | (codes > 247))).sum()
+            domain = row["isolated_code_domain"][role]
+            if (
+                domain["elements"] != codes.size
+                or domain["outside_selected_application_domain"] != outside
+                or domain["exponent_15"] != int((((codes >> 3) & 15) == 15).sum())
+            ):
+                raise ValueError(f"isolated {short} {role} selected-domain count differs")
+            domains.append(
+                {
+                    "projection": short,
+                    "operand": role,
+                    "elements": int(codes.size),
+                    "outside_selected_domain": int(outside),
+                    "exponent_15": domain["exponent_15"],
+                }
+            )
+        for index, candidate in enumerate(row["candidates"]):
+            expected_pair = (
+                report["global_pairs"][index]
+                if index < len(report["global_pairs"])
+                else row["application_exponents_mapped_from_isolated_e8m0_codes"]
+            )
+            if candidate["input_exponents"] != expected_pair or candidate["format_only_error_rms"] < 0:
+                raise ValueError(f"global scale candidate differs: {short}")
+            rows.append(
+                {
+                    "projection": short,
+                    "policy": candidate["policy"],
+                    "activation_exponent": candidate["input_exponents"][0],
+                    "weight_exponent": candidate["input_exponents"][1],
+                    "format_only_error_rms": candidate["format_only_error_rms"],
+                    "relative_error": candidate["relative_error"],
+                    "activation_zero_fraction": candidate["activation_zero_fraction"],
+                    "weight_zero_fraction": candidate["weight_zero_fraction"],
+                }
+            )
+    return rows, domains
+
+
+def global_projection_scale_figure(rows: list[dict], domains: list[dict], out: Path) -> None:
+    import numpy as np
+
+    projections = ("q", "k", "v", "o", "gate", "up", "down")
+    policies = (
+        "global_0_0",
+        "global_7_11",
+        "global_6_10",
+        "global_3_11",
+        "global_6_11",
+        "global_7_10",
+        "mapped_isolated_codes",
+    )
+    values = np.asarray(
+        [
+            [
+                next(row["relative_error"] for row in rows if row["projection"] == p and row["policy"] == q)
+                for q in policies
+            ]
+            for p in projections
+        ]
+    )
+    fig, axes = plt.subplots(1, 2, figsize=(16.5, 5.5), gridspec_kw={"width_ratios": (1.7, 1)})
+    image = axes[0].imshow(values, cmap="YlOrRd", norm=LogNorm(vmin=0.005, vmax=0.5), aspect="auto")
+    axes[0].set_xticks(
+        range(len(policies)), ("0/0", "+7/+11", "+6/+10", "+3/+11", "+6/+11", "+7/+10", "mapped\nisolated")
+    )
+    axes[0].set_yticks(range(len(projections)), (p.upper() if p in "qkvo" else p for p in projections))
+    axes[0].set(xlabel="F32→E4M3 input scale exponents (activation/weight)", ylabel="Projection")
+    for y in range(len(projections)):
+        for x in range(len(policies)):
+            axes[0].text(x, y, f"{100 * values[y, x]:.1f}%", ha="center", va="center", fontsize=8)
+    fig.colorbar(image, ax=axes[0], label="Format-only RMS / source RMS")
+    a = [
+        next(
+            row["outside_selected_domain"]
+            for row in domains
+            if row["projection"] == p and row["operand"] == "activation"
+        )
+        for p in projections
+    ]
+    w = [
+        next(row["outside_selected_domain"] for row in domains if row["projection"] == p and row["operand"] == "weight")
+        for p in projections
+    ]
+    index = np.arange(len(projections))
+    axes[1].bar(index - 0.2, a, 0.4, label="Activation", color="#3569a8")
+    axes[1].bar(index + 0.2, w, 0.4, label="Weight", color="#e38c3b")
+    axes[1].set(
+        xticks=index,
+        xticklabels=(p.upper() if p in "qkvo" else p for p in projections),
+        ylabel="Isolated E4M3 codes outside selected input domain",
+    )
+    axes[1].legend(frameon=False, fontsize=8)
+    fig.suptitle(
+        "π₀.₅ expert projection scales: six global format-only candidates and isolated-code admission\n"
+        "Six-pair sweep is format-only; +3/+11 compiled separately; isolated FP8Pack has out-of-domain codes"
+    )
+    fig.tight_layout()
+    save(fig, out / "35_pi05_global_projection_scale_candidates")
+
+
+def compiled_global_scale_rows(data: dict, evidence_root: Path, checksums: dict) -> list[dict]:
+    report = data["pi_compiled_global_scale"]
+    if (
+        report["schema"] != "merlin.pi05_compiled_global_scale_diagnostic.v1"
+        or report["scope"] != "two_separate_captured_projection_matrix_bodies_from_compiled_global_3_11_application"
+        or report["compiled_application_programs"] != 48
+        or report["model_revision"] != "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5"
+        or report["memory_curve_sha256"] != "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469"
+        or report["numerics"] != "rtl"
+        or report["complete_layer_executed"]
+        or report["rtl_simulated"]
+        or report["model_quality_qualified"]
+        or [row["projection"] for row in report["rows"]] != ["q", "down"]
+        or report["q_mxu1"]["semantic_mxu1_selected"]
+        or not report["q_mxu1"]["same_physical_e4m3_input_bytes"]
+        or report["q_mxu1"]["rtl_arithmetic_cells_checked"] != 640
+    ):
+        raise ValueError("compiled global scale diagnostic scope differs")
+    for relative, expected in report["files"].items():
+        raw = (evidence_root / relative).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError(f"compiled global scale evidence differs: {relative}")
+        checksums[f"pi_compiled_global_scale:{relative}"] = {"path": relative, "sha256": expected}
+    if (
+        report["files"]["pi05-global311-application-v4/manifest.json"]
+        != data["pi_scaled_application_operands"]["compiled_application_manifest_sha256"]
+    ):
+        raise ValueError("compiled global scale application binding differs")
+    rows = []
+    for row in report["rows"]:
+        if (
+            len(row["model_cycles"]) != 2
+            or (max(row["model_cycles"]) - min(row["model_cycles"])) / min(row["model_cycles"]) > 1e-5
+            or row["rtl_fma_sampled_mac_checks"] < 4
+        ):
+            raise ValueError("compiled global scale profile differs")
+        rows.append(
+            {
+                "projection": row["projection"],
+                "source_shape": "x".join(map(str, row["source_shape"])),
+                "model_cycles_first": row["model_cycles"][0],
+                "model_cycles_second": row["model_cycles"][1],
+                "format_only_error_rms": row["format_only_error_rms"],
+                "model_error_rms": row["model_error_rms"],
+                "model_vs_format_error_rms": row["model_vs_format_error_rms"],
+                "format_only_relative_rms": row["format_only_relative_rms"],
+                "model_relative_rms": row["model_relative_rms"],
+                "program_sha256": row["program_sha256"],
+                "output_sha256": row["output_sha256"],
+                "mxu1_model_cycles": report["q_mxu1"]["model_cycles"][0] if row["projection"] == "q" else None,
+                "mxu1_model_error_rms": report["q_mxu1"]["model_error_rms"] if row["projection"] == "q" else None,
+                "mxu1_model_relative_rms": report["q_mxu1"]["model_relative_rms"] if row["projection"] == "q" else None,
+            }
+        )
+    return rows
+
+
+def compiled_global_scale_figure(rows: list[dict], out: Path) -> None:
+    fig, ax = plt.subplots(figsize=(9.3, 5.2))
+    labels = [row["projection"].upper() if row["projection"] == "q" else row["projection"] for row in rows]
+    index = range(len(rows))
+    ax.bar(
+        [x - 0.22 for x in index],
+        [100 * r["format_only_relative_rms"] for r in rows],
+        0.22,
+        color="#e38c3b",
+        label="E4M3 format only",
+    )
+    ax.bar(
+        [x for x in index],
+        [100 * r["model_relative_rms"] for r in rows],
+        0.22,
+        color="#3569a8",
+        label="Compiled MXU0 on npu_model",
+    )
+    ax.bar(
+        [index[0] + 0.22],
+        [100 * rows[0]["mxu1_model_relative_rms"]],
+        0.22,
+        color="#628c68",
+        label="Hand-scheduled MXU1 Q, same bytes",
+    )
+    ax.set(xticks=list(index), xticklabels=labels, ylabel="RMS error / source output RMS (%)")
+    handles, legend_labels = ax.get_legend_handles_labels()
+    fig.legend(
+        handles, legend_labels, frameon=False, loc="upper center", bbox_to_anchor=(0.5, 0.84), ncol=3, fontsize=8
+    )
+    fig.suptitle(
+        "π₀.₅ compiled +3/+11: format versus measured MXU0 and MXU1 error",
+        y=0.98,
+    )
+    fig.text(
+        0.5,
+        0.90,
+        "Q and down are separate GEMM bodies; MXU1 Q uses identical bytes; no full layer",
+        ha="center",
+        va="center",
+        fontsize=9,
+    )
+    fig.subplots_adjust(left=0.10, right=0.98, bottom=0.14, top=0.73)
+    save(fig, out / "36_pi05_compiled_global_scale_model_error")
 
 
 def staged_o_projection_row(data: dict, evidence_root: Path, checksums: dict) -> dict:
@@ -3805,6 +4088,14 @@ def write_index(out: Path) -> None:
             "34_pi05_measured_qkv_source_attention_propagation",
             "π₀.₅ measured Q/K/V and MXU1 Q output error through source attention math",
         ),
+        (
+            "35_pi05_global_projection_scale_candidates",
+            "π₀.₅ global projection scale candidates and isolated-code admission",
+        ),
+        (
+            "36_pi05_compiled_global_scale_model_error",
+            "π₀.₅ compiled +3/+11 Q/down format error versus MXU0 model error",
+        ),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -3867,6 +4158,13 @@ def write_index(out: Path) -> None:
             "- [π₀.₅ measured Q/K/V propagation](pi05_measured_qkv_source_attention_propagation.csv) — "
             "measured MXU0 Q/K/V or MXU1 Q outputs substituted into source F32 rotary, softmax, P·V, and O math; "
             "downstream programs not rerun on these values.",
+            "- [π₀.₅ global projection scale candidates](pi05_global_projection_scale_candidates.csv) and "
+            "[isolated-code admission](pi05_isolated_projection_code_domain.csv) — six uncompiled format-only "
+            "scale pairs and counts of isolated FP8 codes rejected by the selected application boundary.",
+            "- [π₀.₅ compiled +3/+11 Q/down model error](pi05_compiled_global_scale_model_error.csv) — "
+            "two captured MXU0 GEMM bodies plus one hand-scheduled same-byte MXU1 Q body, "
+            "exact generated C conversion, repeated calibrated `npu_model` output, "
+            "and independent verification; no complete layer.",
             "- [Measured patch matrix factors](measured_patch_matrix_shape_factors.csv) — synthetic matrix body only.",
             "- [Real patch matrix panels](real_patch_matrix_panels.csv) — all 12 device-body panels, one camera.",
             "- [Same-tile MXU0/MXU1 comparison](patch_mxu_same_tile.csv) — "
@@ -4011,6 +4309,8 @@ def main() -> None:
     staged_score_rows = staged_attention_rows(data, args.evidence_root, checksums)
     value_product_rows = real_value_product_rows(data, args.evidence_root, checksums)
     application_scale_rows = application_projection_scale_rows(data, args.evidence_root, checksums)
+    global_scale_rows, isolated_domain_rows = global_projection_scale_rows(data, args.evidence_root, checksums)
+    compiled_scale_rows = compiled_global_scale_rows(data, args.evidence_root, checksums)
     staged_o_row = staged_o_projection_row(data, args.evidence_root, checksums)
     measured_qkv_rows = measured_qkv_propagation_rows(data, args.evidence_root, checksums)
     product = None
@@ -4062,6 +4362,8 @@ def main() -> None:
     staged_attention_figure(staged_score_rows, out)
     real_value_product_figure(value_product_rows, out)
     application_projection_scale_figure(application_scale_rows, out)
+    global_projection_scale_figure(global_scale_rows, isolated_domain_rows, out)
+    compiled_global_scale_figure(compiled_scale_rows, out)
     staged_o_projection_figure(staged_o_row, out)
     measured_qkv_propagation_figure(measured_qkv_rows, out)
     profile_figure(data, out)
@@ -4180,6 +4482,18 @@ def main() -> None:
         writer = csv.DictWriter(f, fieldnames=list(application_scale_rows[0]))
         writer.writeheader()
         writer.writerows(application_scale_rows)
+    with (out / "pi05_global_projection_scale_candidates.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(global_scale_rows[0]))
+        writer.writeheader()
+        writer.writerows(global_scale_rows)
+    with (out / "pi05_isolated_projection_code_domain.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(isolated_domain_rows[0]))
+        writer.writeheader()
+        writer.writerows(isolated_domain_rows)
+    with (out / "pi05_compiled_global_scale_model_error.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(compiled_scale_rows[0]))
+        writer.writeheader()
+        writer.writerows(compiled_scale_rows)
     with (out / "pi05_staged_attention_output_projection.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(staged_o_row))
         writer.writeheader()
@@ -4438,6 +4752,8 @@ def main() -> None:
             "one stagewise measured Q-K score, pointwise scale, balanced softmax, eight P-V heads, "
             "and one separately measured O projection with Python staging; seven selected projection "
             "scale-zero format audits, "
+            "six format-only global projection scale candidates and isolated E4M3 admission counts, "
+            "two compiled +3/+11 MXU0 projection GEMM model measurements and same-byte MXU1 Q diagnostic, "
             "one generated real-value expert softmax device region with independently checked C packing, "
             "one format-only propagation of measured Q/K/V projection outputs through source F32 attention math, "
             "one full hand-scheduled MXU1 Q matrix diagnostic on the same physical operand bytes, "
@@ -4461,6 +4777,11 @@ def main() -> None:
         "pi_expert_real_attention_score_heads_measured": len(real_score_rows),
         "pi_expert_real_value_product_heads_measured": len(value_product_rows),
         "pi_expert_application_projection_scale_regions_audited": len(application_scale_rows),
+        "pi_expert_global_projection_scale_candidate_pairs": len(data["pi_global_scale_candidates"]["global_pairs"]),
+        "pi_expert_compiled_global_scale_projection_bodies_measured": len(compiled_scale_rows),
+        "pi_expert_isolated_e4m3_codes_outside_selected_domain": sum(
+            row["outside_selected_domain"] for row in isolated_domain_rows
+        ),
         "pi_expert_staged_o_projection_model_cycles": staged_o_row["model_cycles_first"],
         "pi_expert_staged_o_projection_source_error_rms": staged_o_row["selected_e4m3_both_operands_npu_model_rms"],
         "pi_expert_measured_qkv_mxu0_source_attention_o_error_rms": measured_qkv_rows[6]["o_output_error_rms"],
