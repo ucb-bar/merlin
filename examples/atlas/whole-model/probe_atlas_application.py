@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 from atlas_mlir_native.application import AtlasApplicationAdapter
 from atlas_mlir_native.application_precision import SCALED_CONTRACTION_POLICY
@@ -27,6 +29,7 @@ from merlin.compile.c_float_casts import FLOAT_CAST_OPERATIONS
 from merlin.compile.c_integer import INTEGER_OPERATIONS
 from merlin.compile.c_unary_math import OPERATIONS as UNARY_MATH_OPERATIONS
 from merlin.compile.semantic_application import compile_semantic_application
+from merlin.semantic_compiler.codegen import CodegenOptions, codegen_options
 from merlin.semantic_compiler.linalg_bridge import translate_linalg_text
 from merlin.semantic_compiler.search import SearchLimits
 from merlin.semantic_compiler.snapshot import open_native_snapshot
@@ -89,42 +92,62 @@ def main() -> None:
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--memory-bytes", type=int, default=1 << 30)
+    parser.add_argument("--io-memory-bytes", type=int)
+    parser.add_argument(
+        "--hypothetical-host-tanhf",
+        action="store_true",
+        help="diagnose past Gemma soft-cap tanh without claiming source equivalence or a linked math supplier",
+    )
     args = parser.parse_args()
-    if args.artifact.exists() or args.out.exists() or args.memory_bytes <= 0:
-        parser.error("fresh artifact/report paths and positive memory budget required")
+    if (
+        args.artifact.exists()
+        or args.out.exists()
+        or args.memory_bytes <= 0
+        or (args.io_memory_bytes is not None and args.io_memory_bytes <= 0)
+    ):
+        parser.error("fresh artifact/report paths and positive memory budgets required")
     raw = args.linalg.read_bytes()
     source_sha = hashlib.sha256(raw).hexdigest()
-    policy = diagnostic_policy(source_sha)
-    policy_raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
     report = {
         "schema": "merlin.atlas_full_application_probe.v1",
         "status": "not_compiled",
         "linalg_sha256": source_sha,
-        "policy_sha256": hashlib.sha256(policy_raw).hexdigest(),
         "precision_evidence": "synthetic_zero_scale_exponents_and_unbound_math_archive_no_calibration",
         "application_memory_bytes": args.memory_bytes,
+        "io_memory_bytes": args.io_memory_bytes,
+        "hypothetical_host_tanhf": args.hypothetical_host_tanhf,
         "model_execution": False,
         "numerical_qualification": False,
     }
     try:
-        source = translate_linalg_text(
-            raw.decode(), entry="forward", target_identity=TARGET_IDENTITY, lowering_policy="diagnostic"
-        ).request
-        source, folding = prepare_source(source)
-        report.update(preparation_counts(folding))
-        report["semantic_request_digest"] = source.digest()
-        adapter = AtlasApplicationAdapter(policy, original_source_sha256=source_sha)
-        manifest = compile_semantic_application(
-            source,
-            adapter=adapter,
-            snapshot=open_native_snapshot(args.snapshot),
-            target_source=args.atlas_source,
-            destination=args.artifact,
-            limits=SearchLimits(),
-            name="full_model_probe",
-            capacity=args.memory_bytes,
-            source_folding=folding,
+        tanhf = {"source_f32_tanh_unqualified": ("f32", "tanhf")} if args.hypothetical_host_tanhf else {}
+        io_context = (
+            codegen_options(CodegenOptions(io_memory_bytes=args.io_memory_bytes))
+            if args.io_memory_bytes is not None
+            else nullcontext()
         )
+        with patch.dict(UNARY_MATH_OPERATIONS, tanhf), io_context:
+            policy = diagnostic_policy(source_sha)
+            policy_raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+            report["policy_sha256"] = hashlib.sha256(policy_raw).hexdigest()
+            source = translate_linalg_text(
+                raw.decode(), entry="forward", target_identity=TARGET_IDENTITY, lowering_policy="diagnostic"
+            ).request
+            source, folding = prepare_source(source)
+            report.update(preparation_counts(folding))
+            report["semantic_request_digest"] = source.digest()
+            adapter = AtlasApplicationAdapter(policy, original_source_sha256=source_sha)
+            manifest = compile_semantic_application(
+                source,
+                adapter=adapter,
+                snapshot=open_native_snapshot(args.snapshot),
+                target_source=args.atlas_source,
+                destination=args.artifact,
+                limits=SearchLimits(),
+                name="full_model_probe",
+                capacity=args.memory_bytes,
+                source_folding=folding,
+            )
     except (OSError, ValueError, RuntimeError, ImportError, TypeError) as error:
         report.update(
             status=getattr(error, "status", "compile_error"),

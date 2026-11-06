@@ -40,6 +40,64 @@ ATLAS_OOT_BIN_DIR=../.tmp/atlas-build/bin PYTHONPATH=src:../atlas-mlir/python \
   --out ../.tmp/gemma-one-layer-decode-app.json
 ```
 
+### Counterfactual compiler reachability
+
+The [bounded diagnostic receipt](evidence/gemma-one-layer-counterfactual-emit-v1.json)
+shows what happens if the unqualified soft-cap tanh is provisionally sent to
+host `tanhf`. This is an explicit **hypothesis**, not a selected math-library
+supplier or a source-equivalent lowering. With a 64 MiB selected device I/O
+window and an 8 GiB symbolic host arena, the one-layer compiler emits all 70
+device regions and 162 host regions. The same artifact manifest was produced
+twice byte for byte. It has not been linked or run.
+
+The smaller-window failures explain these budgets. The default 256 KiB window
+cannot fit the `[1,1,2304]` pointwise broadcast (at least 290 KiB of packed
+buffers). At 512 KiB, the `[1,1,9216]` GELU wants 589,824 bytes each for its
+packed input and output. At 2 MiB, the `[1,1,256000]` vocabulary division
+wants 16,384,000 bytes for each of two inputs and its output. The 64 MiB run
+then needs a larger symbolic host arena because the exported one-layer request
+declares 5,031,376,404 input bytes, including two `[256000,2304]` FP32
+tables. Their identical shapes do not prove they share storage. None of these
+selected budgets establishes an Atlas board memory map.
+
+To reproduce in the managed task, build a fresh native snapshot for that I/O
+window, then run the probe with fresh paths:
+
+```sh
+ATLAS_OOT_BIN_DIR=../.tmp/atlas-build/bin PYTHONPATH=src:../atlas-mlir/python \
+  ../.tmp/venv/bin/python - <<'PY'
+import subprocess
+from pathlib import Path
+from atlas_mlir_native.binding import AtlasNativeBinding
+from merlin.semantic_compiler.codegen import CodegenOptions, codegen_options
+from merlin.semantic_compiler.snapshot import build_native_snapshot
+
+revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+with codegen_options(CodegenOptions(io_memory_bytes=67108864)):
+    build_native_snapshot(
+        AtlasNativeBinding.profile(),
+        destination=Path("../.tmp/gemma-one-layer-64m-snapshot-v1"),
+        crate=Path("src/merlin/semantic_compiler/egg_bridge"),
+        cargo_target_dir=Path("../.tmp/gemma-one-layer-cargo-target"),
+        source_revision=revision,
+    )
+PY
+ATLAS_OOT_BIN_DIR=../.tmp/atlas-build/bin PYTHONPATH=src:../atlas-mlir/python \
+  ../.tmp/venv/bin/python examples/atlas/whole-model/probe_atlas_application.py \
+  --linalg ../.tmp/gemma-one-layer-decode-frontend-v1.mlir \
+  --snapshot ../.tmp/gemma-one-layer-64m-snapshot-v1 \
+  --atlas-source ../atlas-mlir \
+  --artifact ../.tmp/gemma-one-layer-counterfactual-repro-new \
+  --out ../.tmp/gemma-one-layer-counterfactual-repro-new.json \
+  --memory-bytes 8589934592 --io-memory-bytes 67108864 \
+  --hypothetical-host-tanhf
+```
+
+The concrete next steps are to qualify an attention soft-cap lowering against
+source values, map and bound the I/O window on the real platform, resolve the
+large exported parameter storages, then run the emitted host and device graph
+with real values. The current receipt counts as zero source-equivalent layers.
+
 ## π₀.₅ denoise: one expert decoder layer
 
 [`probe_pi05_expert_layer.py`](probe_pi05_expert_layer.py) selects the real

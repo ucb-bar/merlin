@@ -351,3 +351,12 @@ OpenPI environment. Pass each emitted `.mlir` to
 [`probe_atlas_application.py`](probe_atlas_application.py) with the pinned
 native snapshot and Atlas source. The exact first-refusal JSON files and their
 hashes are inputs to the meeting package generator.
+
+An additional [Gemma counterfactual receipt](evidence/gemma-one-layer-counterfactual-emit-v1.json)
+extends the one-layer diagnostic beyond that refusal: provisional host `tanhf`,
+a 64 MiB device I/O window, and an 8 GiB symbolic host arena let the compiler
+emit 70 device and 162 host regions. The artifact manifest reproduced byte for
+byte. The math supplier and source equivalence are unqualified; no model values,
+QEMU, RTL, or physical platform memory were exercised. It adds **zero**
+source-equivalent measured layers. The [blocker note](LAYER_COMPILATION_BLOCKERS.md)
+records the intermediate memory refusals and the remaining gates.

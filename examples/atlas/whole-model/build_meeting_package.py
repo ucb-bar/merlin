@@ -48,6 +48,7 @@ INPUTS = {
     "pi_application": "pi05-application-v1.json",
     "gemma_one_layer_frontend": "gemma-one-layer-decode-frontend-v1.json",
     "gemma_one_layer_application": "gemma-one-layer-decode-app-v1.json",
+    "gemma_one_layer_counterfactual": "gemma-one-layer-counterfactual-emit-v1.json",
     "pi_one_layer_frontend": "pi05-one-expert-layer-frontend-v1.json",
     "pi_one_layer_application": "pi05-one-expert-layer-app-v1.json",
     "host_isa_diagnostic": "host-isa-diagnostic-v1.json",
@@ -188,6 +189,16 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
     body_statuses = Counter(op["compiler_body_evidence"]["status"] for op in data["ledger"]["operations"])
     if body_statuses != {None: 9920, "compiled_diagnostic": 1324, "unsupported_semantics": 3}:
         raise ValueError("observed FX diagnostic-body coverage changed")
+    counterfactual = data["gemma_one_layer_counterfactual"]
+    if (
+        counterfactual["status"] != "emitted_diagnostic"
+        or counterfactual["compiled_device_regions"] != 70
+        or counterfactual["selected_host_regions"] != 162
+        or counterfactual["source_layer_equivalence"]
+        or counterfactual["model_execution"]
+        or counterfactual["device_io_window_platform_mapping_qualified"]
+    ):
+        raise ValueError("Gemma counterfactual compiler receipt changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -554,8 +565,7 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
             or report["camera"] != camera
             or report["checkpoint_manifest_sha256"] != patch_prep["checkpoint_manifest_sha256"]
             or report["source_weight_sha256"] != patch_prep["source_weight_sha256"]
-            or report["matrix_operands"]["manifest_sha256"]
-            != checksums[f"patch_{side}_operand_manifest"]["sha256"]
+            or report["matrix_operands"]["manifest_sha256"] != checksums[f"patch_{side}_operand_manifest"]["sha256"]
             or body["schema"] != mxu_full["schema"]
             or body["scope"] != mxu_full["scope"]
             or body["complete"] is not True
@@ -581,8 +591,7 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
             or operands["matrix_shape"] != mxu_full_operands["matrix_shape"]
             or operands["files"]["weights-e4m3.bin"]["sha256"]
             != mxu_full_operands["files"]["weights-e4m3.bin"]["sha256"]
-            or operands["files"]["bias-f32.bin"]["sha256"]
-            != mxu_full_operands["files"]["bias-f32.bin"]["sha256"]
+            or operands["files"]["bias-f32.bin"]["sha256"] != mxu_full_operands["files"]["bias-f32.bin"]["sha256"]
             or operands["image_e8m0_code"] != mxu_full_operands["image_e8m0_code"]
             or operands["weight_e8m0_code"] != mxu_full_operands["weight_e8m0_code"]
         ):
@@ -1715,9 +1724,27 @@ def patch_mxu_full_rows(data: dict) -> list[dict]:
 def patch_camera_rows(data: dict) -> list[dict]:
     rows = []
     for camera, format_key, body_key, verify_key, operand_key in (
-        ("cam_high", "patch_matrix_real_prepare", "patch_mxu1_real_matrix", "patch_mxu1_real_matrix_verification", "patch_mxu1_real_operand_manifest"),
-        ("cam_left_wrist", "patch_left_format", "patch_left_mxu1", "patch_left_mxu1_verification", "patch_left_operand_manifest"),
-        ("cam_right_wrist", "patch_right_format", "patch_right_mxu1", "patch_right_mxu1_verification", "patch_right_operand_manifest"),
+        (
+            "cam_high",
+            "patch_matrix_real_prepare",
+            "patch_mxu1_real_matrix",
+            "patch_mxu1_real_matrix_verification",
+            "patch_mxu1_real_operand_manifest",
+        ),
+        (
+            "cam_left_wrist",
+            "patch_left_format",
+            "patch_left_mxu1",
+            "patch_left_mxu1_verification",
+            "patch_left_operand_manifest",
+        ),
+        (
+            "cam_right_wrist",
+            "patch_right_format",
+            "patch_right_mxu1",
+            "patch_right_mxu1_verification",
+            "patch_right_operand_manifest",
+        ),
     ):
         fmt, body, check, operands = (data[key] for key in (format_key, body_key, verify_key, operand_key))
         dma = check["aggregate_dma_bytes_by_operand"]
@@ -1748,24 +1775,38 @@ def patch_camera_figure(rows: list[dict], out: Path) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(12, 5.3), gridspec_kw={"width_ratios": [1.7, 1]})
     x = range(len(rows))
     width = 0.38
-    axes[0].bar([i - width / 2 for i in x], [r["ideal_fp8_rms_vs_source_f32"] for r in rows], width,
-                color="#e38c3b", label="Ideal FP8 dot")
-    axes[0].bar([i + width / 2 for i in x], [r["mxu1_rms_vs_source_f32"] for r in rows], width,
-                color="#698f62", label="Measured MXU1 body")
+    axes[0].bar(
+        [i - width / 2 for i in x],
+        [r["ideal_fp8_rms_vs_source_f32"] for r in rows],
+        width,
+        color="#e38c3b",
+        label="Ideal FP8 dot",
+    )
+    axes[0].bar(
+        [i + width / 2 for i in x],
+        [r["mxu1_rms_vs_source_f32"] for r in rows],
+        width,
+        color="#698f62",
+        label="Measured MXU1 body",
+    )
     axes[0].set_xticks(list(x), [r["camera"].replace("cam_", "") for r in rows])
     axes[0].set_ylabel("RMS output error versus source FP32")
     axes[0].legend()
     axes[0].set_title("Same checkpoint weights, three camera operands")
-    axes[1].bar([r["camera"].replace("cam_", "") for r in rows], [r["model_cycles"] for r in rows],
-                color="#3569a8")
+    axes[1].bar([r["camera"].replace("cam_", "") for r in rows], [r["model_cycles"] for r in rows], color="#3569a8")
     axes[1].set_ylabel("npu_model device cycles")
     axes[1].set_title("Same 288-tile program and DMA")
     for ax in axes:
         ax.grid(axis="y", alpha=0.2)
     fig.suptitle("π₀.₅ patch matrix body · real public camera inputs")
-    fig.text(0.5, 0.005,
-             "One dataset row, not representative calibration. RTL numerics and pinned VCS DMA curve; "
-             "device matrix body only, no full convolution or RTL run.", ha="center", fontsize=8)
+    fig.text(
+        0.5,
+        0.005,
+        "One dataset row, not representative calibration. RTL numerics and pinned VCS DMA curve; "
+        "device matrix body only, no full convolution or RTL run.",
+        ha="center",
+        fontsize=8,
+    )
     fig.tight_layout(rect=(0, 0.05, 1, 0.95))
     save(fig, out / "21_real_patch_camera_operand_variation")
 
@@ -2143,6 +2184,8 @@ def write_index(out: Path) -> None:
             "receipt, program, and fixture checks.",
             "- [Host ISA diagnostic](evidence/host-isa-diagnostic-v1.json) — QEMU host to npu_model, "
             "one first GEMM panel per model.",
+            "- [Gemma one-layer counterfactual](evidence/gemma-one-layer-counterfactual-emit-v1.json) — "
+            "70 emitted device regions with hypothetical host tanhf and symbolic memory; no model run.",
             "- [Attention sweep verification](evidence/attention-sweep-verification-v1.json) — "
             "compiled programs, model receipts, and staged fixture checks.",
             "- [π₀.₅ source mask probe](evidence/pi05-mask-sentinel-probe-v1.json) — "
