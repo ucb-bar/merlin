@@ -131,13 +131,15 @@ def program() -> tuple[str, str]:
     return b.finish()
 
 
-def tile_operands(directory: Path) -> tuple[bytes, bytes, dict]:
+def tile_operands(directory: Path, m_start: int = 0, n_start: int = 0) -> tuple[bytes, bytes, dict]:
     import numpy as np
 
     manifest_path = directory / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     if manifest["matrix_shape"] != [256, 1152, 588]:
         raise ValueError("expected the pinned π₀.₅ patch shape")
+    if m_start not in range(0, 256, 32) or n_start not in range(0, 1152, 32):
+        raise ValueError("patch output tile must be a complete 32x32 source-aligned tile")
     arrays = {}
     for name, shape in (("patches-e4m3.bin", (256, 588)), ("weights-e4m3.bin", (1152, 588))):
         payload = (directory / name).read_bytes()
@@ -145,8 +147,8 @@ def tile_operands(directory: Path) -> tuple[bytes, bytes, dict]:
             raise ValueError(f"operand hash differs: {name}")
         arrays[name] = np.frombuffer(payload, dtype=np.uint8).reshape(shape)
     tiles = []
-    for name in ("patches-e4m3.bin", "weights-e4m3.bin"):
-        panel = arrays[name][:32]
+    for name, start in (("patches-e4m3.bin", m_start), ("weights-e4m3.bin", n_start)):
+        panel = arrays[name][start : start + 32]
         # Match Merlin's ordered-K contract: the short first K tile is head
         # padded. Both units must see the same physical product sequence.
         padded = np.pad(panel, ((0, 0), (K_TILES * 32 - 588, 0)), mode="constant")
@@ -192,19 +194,19 @@ def run_checked(argv: list[str], *, input_text: str | None = None) -> str:
     return result.stdout
 
 
-def output_metrics(physical: bytes, operands: Path) -> dict:
+def output_metrics(physical: bytes, operands: Path, m_start: int = 0, n_start: int = 0) -> dict:
     import numpy as np
 
     manifest = json.loads((operands / "manifest.json").read_text())
     scale = 2.0 ** (manifest["image_e8m0_code"] + manifest["weight_e8m0_code"] - 254)
-    bias = np.frombuffer((operands / "bias-f32.bin").read_bytes(), dtype="<f4")[:32]
+    bias = np.frombuffer((operands / "bias-f32.bin").read_bytes(), dtype="<f4")[n_start : n_start + 32]
     bits = np.frombuffer(physical, dtype="<u2").reshape(2, 32, 16).transpose(1, 0, 2).reshape(32, 32)
     raw = (bits.astype("<u4") << 16).view("<f4")
     actual = raw * scale + bias[None, :]
 
     def error(reference: bytes) -> dict:
         full = np.frombuffer(reference, dtype="<f4").reshape(256, 1152)
-        delta = actual.astype(np.float64) - full[:32, :32]
+        delta = actual.astype(np.float64) - full[m_start : m_start + 32, n_start : n_start + 32]
         return {
             "rms": float(np.sqrt(np.mean(delta * delta))),
             "mean_abs": float(np.mean(np.abs(delta))),
@@ -228,6 +230,8 @@ def measure_candidate(
     input_addresses: tuple[int, int],
     output_address: int,
     output_prefix: str,
+    m_start: int = 0,
+    n_start: int = 0,
 ) -> dict:
     import npu_model
     import torch
@@ -342,7 +346,7 @@ def measure_candidate(
                 f"useful_{output_prefix}_peak_fraction": (2 * 32 * 32 * 588) / (core.cycle_count * (2 * 32 * 32)),
                 "issued_instructions": issued.total(),
                 "output_sha256": digest(output),
-                "output_metrics": output_metrics(output, args.operands),
+                "output_metrics": output_metrics(output, args.operands, m_start, n_start),
             }
             if iteration >= args.warmup:
                 results.append(sample)

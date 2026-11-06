@@ -145,6 +145,56 @@ The semantic compiler still selects MXU0 for the patch matrix body. The
 comparison does not include patch extraction, quantization, bias execution,
 host time, or the remaining vision encoder, and it was not run on RTL.
 
+The [full real MXU1 matrix probe](probe_patch_mxu1_matrix.py) extends that
+same hand-scheduled program to **all 288 output tiles** of the
+`(256,1152,588)` matrix body, with two exact repeated `npu_model` passes.
+The [independent verifier](verify_patch_mxu1_matrix.py) checks the full
+294,912-cell BF16 output, every tile hash, all per-tile and aggregate DMA,
+source and ideal-FP8 errors, and 1,440 selected output cells against the
+pinned RTL arithmetic mirror. A separate [native input audit](verify_patch_mxu1_native_inputs.py)
+uses the semantic compiler's complete MXU0 panel plan to confirm that **all
+288 MXU1 tiles consume the identical physical E4M3 bytes** as the native
+MXU0 body. The real operand files, compiled MXU0 panel artifact, both full
+MXU1 outputs, [receipt](evidence/pi05-patch-mxu1-real-matrix-v1/matrix-body.json),
+[verification](evidence/pi05-patch-mxu1-real-matrix-verification-v1.json),
+and [input-equivalence report](evidence/pi05-patch-mxu1-native-input-equivalence-v1.json)
+are retained for replay.
+
+The complete MXU1 matrix body has **0.01727 RMS** and **0.12959 maximum
+absolute error** versus the source FP32 convolution after the same offline
+scale and bias. The native MXU0 body's corresponding errors are **0.05169**
+and **1.45598**; full-output RMS falls **66.59%**, with all 12 panels
+improving. Versus ideal FP8 matrix arithmetic, MXU1 has **0.00484 RMS**
+compared with MXU0's **0.04819**. MXU1 transfers the same aggregate
+**5,603,328 activation**, **5,603,328 weight**, and **589,824 output bytes**.
+Its 288 tile launches sum to **10,085,184 model cycles**. The native MXU0
+12-panel run takes **10,088,028 model cycles**. These totals use different
+launch schedules and core lifetimes, so their 0.03% difference is not an
+isolated MXU speed comparison. The controlled one-tile pair above is the
+unit-level timing comparison. Neither route includes full convolution host
+work or an RTL cycle measurement.
+
+With the managed task's pinned `npu_model` interpreter and source, replay
+the complete MXU1 matrix body from the retained package inputs using fresh
+task-local paths:
+
+```sh
+../.tmp/npu-venv/bin/python examples/atlas/whole-model/probe_patch_mxu1_matrix.py \
+  --operands examples/atlas/whole-model/evidence/pi05-patch-mxu1-real-matrix-v1/operands \
+  --tile-bundle examples/atlas/whole-model/evidence/pi05-patch-mxu-comparison-v3 \
+  --atlas-source ../atlas-mlir --model-root ../.tmp/npu_model_source \
+  --model-git-dir ../.tmp/npu-model-objects.git \
+  --out ../.tmp/new-mxu1-real-patch-matrix
+../.tmp/npu-venv/bin/python examples/atlas/whole-model/verify_patch_mxu1_matrix.py \
+  --probe ../.tmp/new-mxu1-real-patch-matrix \
+  --operands examples/atlas/whole-model/evidence/pi05-patch-mxu1-real-matrix-v1/operands \
+  --tile-bundle examples/atlas/whole-model/evidence/pi05-patch-mxu-comparison-v3 \
+  --atlas-source ../atlas-mlir --out ../.tmp/new-mxu1-real-patch-matrix-verification.json
+```
+
+The first command runs 288 tiles twice and checks the full output. Add
+`--max-tiles 4` for a short replay that checks the first four tiles only.
+
 A first-panel [RTL fixture audit](evidence/pi05-patch-real-rtl-fixture-audit-v1.json)
 seals the exact compiled program, 95 staged 2,048-byte input chunks, and
 24,576 expected BF16 output cells from the repeated real `npu_model` run.

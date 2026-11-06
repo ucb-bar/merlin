@@ -110,6 +110,19 @@ tables, and a manifest of input and output hashes.
   one-tile diagnostic; the semantic compiler does not select MXU1 for the
   full patch body, and no RTL comparison was run. See the
   [paired analysis](PATCH_CONV_MATRIX_DIAGNOSTIC.md).
+- A hand-scheduled MXU1 diagnostic now runs the **complete real patch matrix
+  body**, 288 output tiles and 294,912 BF16 cells, for the same public image,
+  checkpoint weight, E8M0 scales, and E4M3 bytes as the native MXU0 body.
+  An independent audit verifies physical operand equality for all 288 tiles.
+  After offline scale and bias, source-FP32 RMS error is **0.01727** versus
+  **0.05169** for MXU0, a **66.59% reduction**; all 12 panels improve. MXU1's
+  ideal-FP8 error is **0.00484 RMS**. Two runs each sum to **10,085,184
+  model cycles**, with the same aggregate DMA as MXU0. MXU1 uses 288 fresh
+  tile launches while the native MXU0 run uses 12 panels on a persistent
+  core; the close cycle totals do not isolate a unit-speed difference. The
+  [complete-body analysis](PATCH_CONV_MATRIX_DIAGNOSTIC.md) gives the replay
+  and verification scope. This remains a matrix body, not a timed complete
+  convolution or a selected semantic MXU1 lowering.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently
@@ -203,6 +216,7 @@ not a calibration set or model accuracy measurement.
 | `17_measured_patch_matrix_shape_factors` | M/N/K sensitivity for complete flattened matrix bodies | Pinned `npu_model`; synthetic operands, no full convolution |
 | `18_real_patch_panel_error` | Source and ideal-FP8 error across all 12 real patch matrix panels | Pinned `npu_model`; one camera and checkpoint weight |
 | `19_real_patch_mxu_accumulation_comparison` | MXU0/MXU1 numerical error and model cycles on identical real input bytes | Pinned `npu_model`; one 32×32 output tile, no RTL run |
+| `20_real_patch_mxu_full_matrix_error` | MXU0/MXU1 RMS error across every real patch matrix panel and the complete output | Pinned `npu_model`; same bytes, distinct launch schedules, no RTL run |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains
@@ -211,6 +225,9 @@ its `INDEX.md` links to the files. The package also contains
 `measured_attention_score_sweep.csv` with the score-body variants, and
 `patch_matrix_factor_sweep.csv` with the compiled convolution matrix-body
 factors, and `patch_mac_prefix.csv` with the selected real-operand lanes. The
+[full MXU comparison table](PATCH_CONV_MATRIX_DIAGNOSTIC.md) is emitted as
+`patch_mxu_full_matrix.csv`, including launch counts, actual DMA, and
+source/format error for each body. The
 [host ISA diagnostic summary](evidence/host-isa-diagnostic-v1.json) records
 the two QEMU first-panel runs.
 
