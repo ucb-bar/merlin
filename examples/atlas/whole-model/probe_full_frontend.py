@@ -71,6 +71,12 @@ def probe(exported, *, mlir: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, choices=("gemma-prefill", "gemma-decode", "pi05"))
+    parser.add_argument(
+        "--gemma-layers",
+        type=int,
+        default=26,
+        help="Number of decoder layers in the diagnostic Gemma export (default: all 26)",
+    )
     parser.add_argument("--model2mlir", required=True, type=Path)
     parser.add_argument("--openpi-source", type=Path)
     parser.add_argument("--out", required=True, type=Path)
@@ -79,6 +85,10 @@ def main() -> None:
     if args.out.exists() or mlir.exists():
         parser.error("fresh output paths required")
     spec = json.loads(export_gemma_shapes.SPEC.read_text())
+    if not 1 <= args.gemma_layers <= spec["gemma2_2b"]["layers"]:
+        parser.error("--gemma-layers must be between 1 and the pinned full-model layer count")
+    if args.model == "pi05" and args.gemma_layers != spec["gemma2_2b"]["layers"]:
+        parser.error("--gemma-layers applies only to Gemma")
     if args.model == "pi05":
         if args.openpi_source is None:
             parser.error("pi05 requires --openpi-source")
@@ -88,8 +98,9 @@ def main() -> None:
     else:
         phase = args.model.removeprefix("gemma-")
         observed, exported = export_gemma_shapes.export(
-            args.model2mlir.resolve(), spec,
-            layers=spec["gemma2_2b"]["layers"],
+            args.model2mlir.resolve(),
+            spec,
+            layers=args.gemma_layers,
             sequence=128 if phase == "prefill" else 1,
             phase=phase,
             capacity=160,
@@ -99,6 +110,7 @@ def main() -> None:
     report = {
         "schema": "merlin.atlas_full_frontend_probe.v1",
         "model": args.model,
+        "gemma_layers": args.gemma_layers if args.model != "pi05" else None,
         "source_contract_sha256": observed["source_contract_sha256"],
         "observed_call_count": len(observed["nodes"]),
         "observed_group_count": len(observed["groups"]),

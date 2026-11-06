@@ -1,5 +1,7 @@
 # Atlas: whole-model entrypoints
 
+For the 2026-11-06 bringup review, see the [meeting brief and nine figures](MEETING_BRIEF_2026-11-06.md).
+
 See the [first shape and scale ablation results](ABLATION_RESULTS.md) and the
 [chip bringup measurement plan](BRINGUP_MEASUREMENTS.md) for the current
 evidence and the RTL/hardware experiments that remain.
