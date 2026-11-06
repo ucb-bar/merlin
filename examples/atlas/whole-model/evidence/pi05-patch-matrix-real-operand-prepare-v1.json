@@ -1,0 +1,94 @@
+{
+  "bf16_input_output_error": {
+    "max_abs": 0.00818490982055664,
+    "max_rel_floor_1e_6": 16.560659408569336,
+    "mean_abs": 0.0007366540958173573,
+    "rms": 0.0011049073655158281
+  },
+  "camera": "cam_high",
+  "camera_sha256": "c73d1cb80b707795839ffddae67fdf86eedda5fc3ff73616654c45fb84978526",
+  "checkpoint_manifest_sha256": "a04a292d9c30fca03f68b8e32cc11b920484e161ac0709f6e44171d7f42de29f",
+  "checkpoint_receipt_sha256": "9a28c80421b24498dccb2fe5b6140e5c8da34dc83012e74dd91cdc6209987ecd",
+  "compiled_atlas_kernel": false,
+  "dataset_revision": "e82d8b40b8ac66c0b40273dd80a077dfc40b732e",
+  "format_only_output_error": {
+    "max_abs": 0.11780273914337158,
+    "max_rel_floor_1e_6": 123.37496948242188,
+    "mean_abs": 0.0111111830919981,
+    "rms": 0.016504226252436638
+  },
+  "image_quantization": {
+    "e8m0_code": 119,
+    "e8m0_scale": 0.00390625,
+    "elements": 150528,
+    "error_after_unpack": {
+      "max_abs": 0.03125,
+      "max_rel_floor_1e_6": 0.7487833499908447,
+      "mean_abs": 0.010183670558035374,
+      "rms": 0.014212734997272491
+    },
+    "flushed_nonzero": 1,
+    "saturation_candidates": 0
+  },
+  "matrix_operands": {
+    "files": {
+      "bias-f32.bin": {
+        "bytes": 4608,
+        "sha256": "ea23a107dcee87a77e6def55e159cd41d05e0528a654be61dda2697a8440c29c"
+      },
+      "format-output-f32.bin": {
+        "bytes": 1179648,
+        "sha256": "00fa5ead613bbc3d931dec228676b541e3e442917ec4d1e9149e830c9eb4471a"
+      },
+      "patches-e4m3.bin": {
+        "bytes": 150528,
+        "sha256": "4dd736b766522540bcd8d395799c9614ab68c922e92ce8266eb6f9c2e3da1c4b"
+      },
+      "source-output-f32.bin": {
+        "bytes": 1179648,
+        "sha256": "281aee551e9b5f09a9dedb4ced09f250a970594a1821917a64b261c5aae28dff"
+      },
+      "weights-e4m3.bin": {
+        "bytes": 677376,
+        "sha256": "96cfecae1cc1affb09452913be655b7ac5a09260fae5f6db524420cef18bb727"
+      }
+    },
+    "manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7"
+  },
+  "model_execution": false,
+  "npu_model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "numeric_scope": "one public camera and real checkpoint patch-convolution weight; ideal f32 convolution",
+  "observation_manifest_sha256": "5ec97c8a1e322592cb90056de8eb3146546dc37b1c4098284aa696d9e8e5c61e",
+  "observation_receipt_sha256": "46b9c582a33a5773a9909be3ef068328d71288810dced8038440ff585d80dc69",
+  "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+  "preprocessed_image_shape": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "representative_calibration": false,
+  "row_index": 0,
+  "schema": "merlin.atlas_pi05_public_vision_format_probe.v1",
+  "source_output_sha256": "9da155769278be1e98e14370f3e16d642fb9291f9bd206f6ce6cc85b2f00aece",
+  "source_weight_sha256": "7a52c045f164dcc4a9817d397dce9e9de5d8ee8526efbf8a917a0aa7083b8628",
+  "source_weight_shape": [
+    1152,
+    3,
+    14,
+    14
+  ],
+  "weight_quantization": {
+    "e8m0_code": 117,
+    "e8m0_scale": 0.0009765625,
+    "elements": 677376,
+    "error_after_unpack": {
+      "max_abs": 0.015625,
+      "max_rel_floor_1e_6": 1.0,
+      "mean_abs": 0.00041849957779049873,
+      "rms": 0.0007339369622059166
+    },
+    "flushed_nonzero": 560,
+    "saturation_candidates": 0
+  }
+}

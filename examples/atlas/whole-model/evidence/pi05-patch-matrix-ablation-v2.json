@@ -1,0 +1,495 @@
+{
+  "atlas_commit": "5ed222297ccee0fc4af47e172da1a133f7c00a0c",
+  "atlas_emit_sha256": "9c609779a87d799884d2cabd05228f40d87441dc94fa39443397318fd129e1df",
+  "atlas_opt_sha256": "f82304b293192821e8492c9cae95fa10076908ac64c5a0da9df8f97f38864ba4",
+  "cases": [
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-000",
+      "axis": "baseline",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 244.967,
+      "device_window_bytes": 262144,
+      "factor": "source_shape",
+      "launch_count": 12,
+      "machine_stream_checked": true,
+      "model_calls": 3,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "source_conv_flattened_matrix",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "c38e80a3088abc6e4301561768fd89b938a49288139d4f3d02e8b16c9892110f",
+      "shape": [
+        256,
+        1152,
+        588
+      ],
+      "source_operand_and_output_bytes": 1417728,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": null,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-001",
+      "axis": "M",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 219.604,
+      "device_window_bytes": 262144,
+      "factor": "210x210 image at 14x14 nonoverlapping patches",
+      "launch_count": 12,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "622854c0fa82d43540560a1096c0e86239361def1ea08017f36a864738628f06",
+      "shape": [
+        225,
+        1152,
+        588
+      ],
+      "source_operand_and_output_bytes": 1328076,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 225,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-002",
+      "axis": "M",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 248.869,
+      "device_window_bytes": 262144,
+      "factor": "local flattened-matrix boundary; not a square image",
+      "launch_count": 12,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "7e3e705a05c848035dd3e40200cf099fac2bf75dc1555b28bd6d441eead19c91",
+      "shape": [
+        255,
+        1152,
+        588
+      ],
+      "source_operand_and_output_bytes": 1414836,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 255,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-003",
+      "axis": "M",
+      "binary_sha256": [
+        "d0e51a80d29b762053d0c1d5b0381fd5e4857f06ba8fea79e87c99eef50e45de"
+      ],
+      "calls": 0,
+      "compile_ms": 218.585,
+      "device_window_bytes": 262144,
+      "factor": "local flattened-matrix boundary; not a square image",
+      "launch_count": 16,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 247808,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "b22578106a645b6c73b963f18d72f94caa622e144c94c2fcc82f69f6ef16d1a5",
+      "shape": [
+        257,
+        1152,
+        588
+      ],
+      "source_operand_and_output_bytes": 1420620,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 257,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-004",
+      "axis": "M",
+      "binary_sha256": [
+        "d0e51a80d29b762053d0c1d5b0381fd5e4857f06ba8fea79e87c99eef50e45de"
+      ],
+      "calls": 0,
+      "compile_ms": 229.707,
+      "device_window_bytes": 262144,
+      "factor": "238x238 image at 14x14 nonoverlapping patches",
+      "launch_count": 16,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 247808,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "86ed009ccaa09f026d07950dc990f7bea84fd3c070cee23ad55f88012161fcfa",
+      "shape": [
+        289,
+        1152,
+        588
+      ],
+      "source_operand_and_output_bytes": 1513164,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 289,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-005",
+      "axis": "N",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 214.852,
+      "device_window_bytes": 262144,
+      "factor": "768 output channels",
+      "launch_count": 8,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "3921574812003e98c1f73eb23b2970dc73730bb1c6d3aca1f71a7e5827501530",
+      "shape": [
+        256,
+        768,
+        588
+      ],
+      "source_operand_and_output_bytes": 995328,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 768,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-006",
+      "axis": "N",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 221.174,
+      "device_window_bytes": 262144,
+      "factor": "local output-channel boundary",
+      "launch_count": 12,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "620cc8721a50f2e88b67c14f394c1fc014d8de11f9f9de58d412d18ec5399e69",
+      "shape": [
+        256,
+        1151,
+        588
+      ],
+      "source_operand_and_output_bytes": 1416628,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 1151,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-007",
+      "axis": "N",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 253.807,
+      "device_window_bytes": 262144,
+      "factor": "local output-channel boundary",
+      "launch_count": 14,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "937eeb1cb1d398f36adbfe587e1d314a2232cb84a039a28f4d1e2fa90d36ad37",
+      "shape": [
+        256,
+        1153,
+        588
+      ],
+      "source_operand_and_output_bytes": 1418828,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 1153,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-008",
+      "axis": "N",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 226.676,
+      "device_window_bytes": 262144,
+      "factor": "1280 output channels",
+      "launch_count": 14,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "640f4062521a41073352fd94927be7f8f3a4805ad9ebc72184c777b6c25d7a73",
+      "shape": [
+        256,
+        1280,
+        588
+      ],
+      "source_operand_and_output_bytes": 1558528,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 1280,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-009",
+      "axis": "K",
+      "binary_sha256": [
+        "2780d8af3c9bc90759b1ce07decf10ad2f21861d2fd4b8037d2bcba0cda1ca98"
+      ],
+      "calls": 0,
+      "compile_ms": 219.21,
+      "device_window_bytes": 262144,
+      "factor": "2 input channels at 14x14 patch size",
+      "launch_count": 8,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 247808,
+      "program_bytes": [
+        608
+      ],
+      "request_digest": "2d4a4185406ed64841bdba00d762bb5602b033bd2b66e4a66250d3e869f67980",
+      "shape": [
+        256,
+        1152,
+        392
+      ],
+      "source_operand_and_output_bytes": 1141760,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 392,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-010",
+      "axis": "K",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 200.826,
+      "device_window_bytes": 262144,
+      "factor": "local flattened-reduction boundary; not a channel-product shape",
+      "launch_count": 12,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "76fc38c62b71c9c55fd8a7a1d6631aae2f23fb358865d3539b068c5c0e332fd5",
+      "shape": [
+        256,
+        1152,
+        587
+      ],
+      "source_operand_and_output_bytes": 1416320,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 587,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-011",
+      "axis": "K",
+      "binary_sha256": [
+        "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f"
+      ],
+      "calls": 0,
+      "compile_ms": 209.681,
+      "device_window_bytes": 262144,
+      "factor": "local flattened-reduction boundary; not a channel-product shape",
+      "launch_count": 12,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 243712,
+      "program_bytes": [
+        604
+      ],
+      "request_digest": "b443918ff64647066515f75fd37ca241b2c15be745ede1046ebb4d47edf145ae",
+      "shape": [
+        256,
+        1152,
+        589
+      ],
+      "source_operand_and_output_bytes": 1419136,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 589,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    },
+    {
+      "anchor": "pi05_siglip_patch_conv_flattened_matrix",
+      "artifact": "cases/case-012",
+      "axis": "K",
+      "binary_sha256": [
+        "a855c0d08e0a9f72b7bcb6fa4acdf977fb5e06c70c59d7642cd965558ad4721e"
+      ],
+      "calls": 0,
+      "compile_ms": 213.137,
+      "device_window_bytes": 262144,
+      "factor": "4 input channels at 14x14 patch size",
+      "launch_count": 18,
+      "machine_stream_checked": true,
+      "model_calls": 0,
+      "model_cycles": null,
+      "numeric_status": "not_run",
+      "origin": "one_axis_diagnostic_variant",
+      "per_launch_footprint_bytes": 237568,
+      "program_bytes": [
+        600
+      ],
+      "request_digest": "a7dd53cbf5a3084350639412b27038e4a400548f5859eca89626e85f83f4cd1f",
+      "shape": [
+        256,
+        1152,
+        784
+      ],
+      "source_operand_and_output_bytes": 1693696,
+      "source_roles": [
+        "pi05/prefix:SigLIP patch embed"
+      ],
+      "status": "compiled_diagnostic",
+      "value": 784,
+      "weighted_device_launches": 0,
+      "weighted_flops": 0
+    }
+  ],
+  "flattened_matrix_shape": [
+    256,
+    1152,
+    588
+  ],
+  "schema": "merlin.pi05_patch_conv_matrix_ablation.v1",
+  "scope": "flattened E4M3 matrix body only; excludes im2col, bias, source conversion, complete conv",
+  "snapshot_manifest_sha256": "6e608b19fac7a7c249ae1bc21e30ee853c23885c38ed1173a162a70a06c1f51f",
+  "source_contract_sha256": "2988fd3b394baeebefc36b630f464543043483561e7d3c15f6daf22dffcea53d",
+  "source_conv_shape": [
+    1,
+    3,
+    224,
+    224,
+    1152,
+    14,
+    14,
+    16,
+    16
+  ]
+}

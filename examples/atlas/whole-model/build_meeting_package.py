@@ -53,6 +53,14 @@ INPUTS = {
     "host_isa_diagnostic": "host-isa-diagnostic-v1.json",
     "attention_sweep_verification": "attention-sweep-verification-v1.json",
     "pi_mask_probe": "pi05-mask-sentinel-probe-v1.json",
+    "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
+    "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
+    "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
+    "patch_matrix_synthetic_verification": "pi05-patch-matrix-complete-verification-v1.json",
+    "patch_matrix_real_first": "pi05-patch-matrix-real-first-panel-v1.json",
+    "patch_matrix_real_first_verification": "pi05-patch-matrix-real-first-panel-verification-v4.json",
+    "patch_matrix_real_prepare": "pi05-patch-matrix-real-operand-prepare-v1.json",
+    "patch_mac_prefix": "pi05-patch-rtl-mac-prefix-v2.json",
 }
 
 PHASES = ("gemma/prefill", "gemma/decode", "pi05/prefix", "pi05/denoise_step")
@@ -125,7 +133,7 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         checksums[name] = {"path": relative, "sha256": hashlib.sha256(raw).hexdigest()}
     contracts = {
         data[key]["source_contract_sha256"]
-        for key in ("demand", "matrix", "ledger", "gemm_ablation", "attention_ablation")
+        for key in ("demand", "matrix", "ledger", "gemm_ablation", "attention_ablation", "patch_matrix_ablation")
     }
     if len(contracts) != 1:
         raise ValueError(f"source contracts disagree: {sorted(contracts)}")
@@ -133,6 +141,9 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         raise ValueError("shape demand and coverage matrix have different row counts")
     if any(op["phase"] not in PHASES for op in data["ledger"]["operations"]):
         raise ValueError("ledger contains an unexpected phase")
+    body_statuses = Counter(op["compiler_body_evidence"]["status"] for op in data["ledger"]["operations"])
+    if body_statuses != {None: 9920, "compiled_diagnostic": 1324, "unsupported_semantics": 3}:
+        raise ValueError("observed FX diagnostic-body coverage changed")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -282,6 +293,66 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or mask["guard_max_equals_negative_infinity"]
     ):
         raise ValueError("π₀.₅ source mask numerical probe changed")
+    patch = data["patch_matrix_ablation"]
+    identity = data["patch_matrix_identity"]
+    if (
+        patch["flattened_matrix_shape"] != [256, 1152, 588]
+        or patch["atlas_opt_sha256"] != data["gemm_ablation"]["atlas_opt_sha256"]
+        or patch["atlas_emit_sha256"] != data["gemm_ablation"]["atlas_emit_sha256"]
+        or patch["snapshot_manifest_sha256"] != data["gemm_ablation"]["snapshot_manifest_sha256"]
+        or len(patch["cases"]) != 13
+        or any(case["status"] != "compiled_diagnostic" or not case["machine_stream_checked"] for case in patch["cases"])
+        or patch["cases"][0]["shape"] != [256, 1152, 588]
+        or patch["cases"][0]["launch_count"] != 12
+        or identity["openpi_commit"] != mask["openpi_commit"]
+        or identity["siglip_source_sha256"] != "ef2e99500f263fdd78db9d4d9a255e29d844eb92f53c25ad640f8056700ef84b"
+        or identity["patch_matrix_shape"] != [1, 256, 588]
+        or identity["input_image_bytes_f32"] != identity["unfolded_patch_bytes_f32"]
+        or identity["max_abs_error_f32"] > 1e-4
+    ):
+        raise ValueError("π₀.₅ patch matrix ablation or source identity changed")
+    patch_synthetic = data["patch_matrix_synthetic"]
+    patch_synthetic_verify = data["patch_matrix_synthetic_verification"]
+    if (
+        patch_synthetic["source_shape"] != patch["flattened_matrix_shape"]
+        or patch_synthetic["program_sha256"] not in patch["cases"][0]["binary_sha256"]
+        or patch_synthetic["memory_contract"] != data["pi_projection"]["memory_contract"]
+        or patch_synthetic["model_revision"] != data["pi_projection"]["model_revision"]
+        or patch_synthetic["launch_counts"] != [2, 6]
+        or len(patch_synthetic["samples"]) != 2
+        or not patch_synthetic["repeatability"]["passed"]
+        or not patch_synthetic["correctness"].startswith("all panels")
+        or patch_synthetic_verify["status"] != "verified"
+        or patch_synthetic_verify["samples"] != [row["device_cycles"] for row in patch_synthetic["samples"]]
+        or patch_synthetic_verify["program_sha256"] != patch_synthetic["program_sha256"]
+    ):
+        raise ValueError("π₀.₅ patch matrix synthetic profile or independent verifier changed")
+    patch_real = data["patch_matrix_real_first"]
+    patch_real_verify = data["patch_matrix_real_first_verification"]
+    patch_prep = data["patch_matrix_real_prepare"]
+    mac = data["patch_mac_prefix"]
+    if (
+        patch_real["scope"] != "one_real_camera_first_matrix_panel"
+        or patch_real["source_shape"] != patch_synthetic["source_shape"]
+        or patch_real["program_sha256"] != patch_synthetic["program_sha256"]
+        or patch_real["memory_contract"] != patch_synthetic["memory_contract"]
+        or patch_real["measured_launch_counts"] != [1, 1]
+        or len(patch_real["samples"]) != 2
+        or not patch_real["repeatability"]["passed"]
+        or patch_real_verify["receipt_sha256"] != checksums["patch_matrix_real_first"]["sha256"]
+        or patch_real_verify["program_sha256"] != patch_real["program_sha256"]
+        or patch_real_verify["measured_shape"] != [128, 192, 588]
+        or patch_real_verify["device_cycles"] != [row["device_cycles"] for row in patch_real["samples"]]
+        or patch_real_verify["rtl_fma_sampled_mac_checks"] < 6
+        or patch_prep["camera"] != "cam_high"
+        or patch_prep["openpi_commit"] != mask["openpi_commit"]
+        or patch_prep["matrix_operands"]["manifest_sha256"] != patch_real["real_operand_manifest_sha256"]
+        or mac["measured_output_sha256"] != patch_real_verify["output_sha256"]
+        or mac["operand_manifest_sha256"] != patch_real["real_operand_manifest_sha256"]
+        or mac["exact_rtl_mac_matches_at_full_k"] != mac["sampled_coordinates"]
+        or [row["k_prefix"] for row in mac["rows"]] != [32, 64, 128, 256, 384, 588]
+    ):
+        raise ValueError("π₀.₅ real patch panel, operand receipt, or RTL arithmetic probe changed")
     baseline = data["pi_projection"]["source_shape"]
     for axis, keys in MEASURED_SWEEP.items():
         dimension = "MNK".index(axis)
@@ -862,6 +933,7 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
         ("gemma/decode", "attention"): (1, 7),
         ("pi05/denoise_step", "attention"): (1, 6),
         ("pi05/prefix", "attention"): (1, 2),
+        ("pi05/prefix", "conv_patch"): (1, 0),
     }
     statuses = {}
     for demand in data["demand"]["rows"]:
@@ -879,7 +951,7 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
                 if name == "gemm"
                 else "compiled_qk_score_body_only"
                 if name == "attention"
-                else "unsupported_semantics"
+                else "flattened_matrix_body_compiled;full_conv_unsupported"
                 if name == "conv_patch"
                 else "no_same_shape_diagnostic_measurement"
             )
@@ -898,6 +970,9 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
                     "diagnostic_compiler_status": diagnostic,
                     "npu_model_measured_anchor_shapes": anchor,
                     "npu_model_measured_one_axis_variants": variants,
+                    "npu_model_measured_real_operand_panels": (
+                        1 if (phase, name) == ("pi05/prefix", "conv_patch") else 0
+                    ),
                     "full_operator_source_equivalent_npu_model_measured": False,
                     "full_layer_source_equivalent_npu_model_measured": False,
                     "rtl_same_program_measured": False,
@@ -905,7 +980,7 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
             )
     if len(rows) != 43:
         raise ValueError("family/phase coverage matrix changed")
-    for family, expected in (("gemm", 9), ("attention", len(ATTENTION_MEASURED))):
+    for family, expected in (("gemm", 9), ("attention", len(ATTENTION_MEASURED)), ("conv_patch", 1)):
         observed = sum(
             row["npu_model_measured_anchor_shapes"] + row["npu_model_measured_one_axis_variants"]
             for row in rows
@@ -914,6 +989,85 @@ def coverage_matrix_rows(data: dict) -> list[dict]:
         if observed != expected:
             raise ValueError(f"{family} diagnostic measurement count changed")
     return rows
+
+
+def patch_matrix_rows(data: dict) -> list[dict]:
+    rows = []
+    for index, case in enumerate(data["patch_matrix_ablation"]["cases"]):
+        rows.append(
+            {
+                "case": f"case-{index:03d}",
+                "axis": case["axis"],
+                "factor": case["factor"],
+                "shape_m": case["shape"][0],
+                "shape_n": case["shape"][1],
+                "shape_k": case["shape"][2],
+                "planned_launches": case["launch_count"],
+                "per_launch_footprint_bytes": case["per_launch_footprint_bytes"],
+                "program_sha256": "|".join(case["binary_sha256"]),
+                "status": case["status"],
+                "scope": "flattened matrix body; excludes patch extraction, bias, quantization and full convolution",
+            }
+        )
+    return rows
+
+
+def patch_matrix_figure(rows: list[dict], out: Path) -> None:
+    fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+    for ax, axis in zip(axes, "MNK", strict=True):
+        selected = sorted(
+            (row for row in rows if row["axis"] in (axis, "baseline")), key=lambda row: row[f"shape_{axis.lower()}"]
+        )
+        values = [row["planned_launches"] for row in selected]
+        ax.plot(range(len(selected)), values, color="#3569a8", linewidth=1.5)
+        for position, row, value in zip(range(len(selected)), selected, values, strict=True):
+            color = "#e38c3b" if row["axis"] == "baseline" else "#698f62" if "local" not in row["factor"] else "#3569a8"
+            ax.scatter(position, value, color=color, s=50, zorder=2)
+        ax.set_xticks(range(len(selected)), [str(row[f"shape_{axis.lower()}"]) for row in selected])
+        ax.set_xlim(-0.35, len(selected) - 0.65)
+        ax.set_ylim(0, max(values) * 1.25)
+        ax.set_xlabel(f"Flattened {axis} dimension")
+        ax.set_ylabel("Compiler-planned device launches")
+        ax.set_title(f"{axis} factor")
+    fig.suptitle(
+        "π₀.₅ SigLIP patch convolution → flattened matrix body · discrete selected factors\n"
+        "Orange: source shape (256,1152,588); green: valid conv size factor; blue: local matrix boundary. "
+        "Launches are a plan, not measured convolution time."
+    )
+    fig.tight_layout()
+    save(fig, out / "14_patch_conv_matrix_factor_ablation")
+
+
+def patch_mac_precision_figure(data: dict, out: Path) -> None:
+    probe = data["patch_mac_prefix"]
+    rows = probe["rows"]
+    fig, ax = plt.subplots(figsize=(9, 5.2))
+    ax.plot(
+        [row["k_prefix"] for row in rows],
+        [row["rms_error_scaled"] for row in rows],
+        color="#b54c4c",
+        marker="o",
+        label="MXU0 · RTL MAC after each K prefix",
+    )
+    alternative = probe["mxu1_anchor_accumulate_arithmetic_only"]["rms_error_scaled"]
+    ax.scatter([588], [alternative], marker="D", s=78, color="#3569a8", label="MXU1 math only · K=588")
+    ax.set_yscale("log")
+    ax.set_xticks([row["k_prefix"] for row in rows])
+    ax.set_xlabel("Reduction terms K")
+    ax.set_ylabel("Scaled RMS error versus ideal FP8 dot product")
+    ax.set_title("π₀.₅ patch: BF16 accumulation error grows with K")
+    ax.grid(axis="y", alpha=0.22)
+    ax.legend(loc="upper left")
+    fig.text(
+        0.5,
+        0.005,
+        "65 selected real-operand lanes; full-K MXU0 matches compiled output bit for bit. "
+        "MXU1 point is npu_model arithmetic only, with no compiled program or cycles.",
+        ha="center",
+        fontsize=8.5,
+    )
+    fig.tight_layout(rect=(0, 0.045, 1, 1))
+    save(fig, out / "15_patch_mac_precision_vs_k")
 
 
 def readiness_figure(data: dict, out: Path) -> None:
@@ -1128,6 +1282,15 @@ def write_csvs(
         writer = csv.DictWriter(f, fieldnames=list(coverage_rows[0]))
         writer.writeheader()
         writer.writerows(coverage_rows)
+    patch_rows = patch_matrix_rows(data)
+    with (out / "patch_matrix_factor_sweep.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(patch_rows[0]))
+        writer.writeheader()
+        writer.writerows(patch_rows)
+    with (out / "patch_mac_prefix.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(data["patch_mac_prefix"]["rows"][0]))
+        writer.writeheader()
+        writer.writerows(data["patch_mac_prefix"]["rows"])
 
 
 def write_index(out: Path) -> None:
@@ -1145,6 +1308,8 @@ def write_index(out: Path) -> None:
         ("11_attention_axis_distribution", "Attention query/key/head distribution"),
         ("12_measured_gemm_shape_sweep", "Measured synthetic GEMM M/N/K sensitivity"),
         ("13_measured_attention_score_shape_sweep", "Measured synthetic attention-score M/N/K sensitivity"),
+        ("14_patch_conv_matrix_factor_ablation", "Compiled patch-convolution matrix-body factor sensitivity"),
+        ("15_patch_mac_precision_vs_k", "Real π₀.₅ operand accumulation error versus reduction length"),
     )
     lines = [
         "# Atlas model bringup meeting package",
@@ -1170,6 +1335,8 @@ def write_index(out: Path) -> None:
             "- [Measured shape sweep](measured_shape_sweep.csv) — synthetic π₀.₅ expert gate M/N/K variants.",
             "- [Attention score probes](attention_score_probes.csv) — Q·Kᵀ bodies only, not full attention.",
             "- [Measured attention-score sweep](measured_attention_score_sweep.csv) — Q·Kᵀ body M/N/K variants.",
+            "- [Patch matrix factors](patch_matrix_factor_sweep.csv) — compiled im2col matrix body only.",
+            "- [Patch MAC K-prefix arithmetic](patch_mac_prefix.csv) — 65 real lanes; MXU1 is arithmetic only.",
             "- [Profile verification](evidence/meeting-profile-verification-v1.json) — "
             "receipt, program, and fixture checks.",
             "- [Host ISA diagnostic](evidence/host-isa-diagnostic-v1.json) — QEMU host to npu_model, "
@@ -1178,6 +1345,11 @@ def write_index(out: Path) -> None:
             "compiled programs, model receipts, and staged fixture checks.",
             "- [π₀.₅ source mask probe](evidence/pi05-mask-sentinel-probe-v1.json) — "
             "finite sentinel and fully excluded row behavior.",
+            "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
+            "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
+            "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "
+            "[real first-panel verification](evidence/pi05-patch-matrix-real-first-panel-verification-v4.json), "
+            "and [K-prefix arithmetic](evidence/pi05-patch-rtl-mac-prefix-v2.json).",
             "",
             "## First composed-layer refusals",
             "",
@@ -1275,6 +1447,8 @@ def main() -> None:
     attention_rows = measured_attention_rows(data, args.evidence_root)
     measured_attention_figure(attention_rows, out)
     coverage_rows = coverage_matrix_rows(data)
+    patch_matrix_figure(patch_matrix_rows(data), out)
+    patch_mac_precision_figure(data, out)
     readiness_figure(data, out)
     operand_edges = operand_figure(operand_csv, out)
     if operand_edges != expected_operand_edges:
@@ -1294,15 +1468,19 @@ def main() -> None:
         "matplotlib_version": matplotlib.__version__,
         "source_contract_sha256": data["ledger"]["source_contract_sha256"],
         "atlas_compiler_revision": data["gemm_ablation"]["atlas_commit"],
+        "patch_compiler_revision": data["patch_matrix_ablation"]["atlas_commit"],
         "npu_model_revision": data["gemma_projection"]["model_revision"],
         "memory_curve_sha256": data["gemma_projection"]["memory_contract"]["curve_sha256"],
         "evidence": checksums,
         "scope": (
             "source-derived decomposition, diagnostic compiler shapes, format-only scale probes, "
             "nine synthetic complete-shape npu_model projections, including seven one-axis variants; "
-            "18 measured score-body shapes and two first-panel QEMU-host/npu_model diagnostics"
+            "18 measured score-body shapes, one synthetic complete patch matrix body, one real first patch panel, "
+            "and two first-panel QEMU-host/npu_model diagnostics"
         ),
         "observed_fx_calls": len(data["ledger"]["operations"]),
+        "observed_fx_diagnostic_bodies_compiled": 1324,
+        "observed_fx_diagnostic_bodies_unsupported": 3,
         "observed_operand_edges": operand_edges,
         "layer_phase_rows": len(data["ledger"]["layers"]),
         "measured_complete_layer_rows": sum(
@@ -1310,6 +1488,10 @@ def main() -> None:
         ),
         "source_shape_rows": len(data["demand"]["rows"]),
         "coverage_family_phase_rows": len(coverage_rows),
+        "patch_matrix_factor_cases": len(data["patch_matrix_ablation"]["cases"]),
+        "patch_matrix_synthetic_model_cycles": data["patch_matrix_synthetic"]["samples"][0]["device_cycles"],
+        "patch_matrix_real_first_panel_model_cycles": data["patch_matrix_real_first"]["samples"][0]["device_cycles"],
+        "patch_real_first_panel_error_rms": data["patch_matrix_real_first_verification"]["error_vs_source_f32"]["rms"],
         "gemm_ablation_cases": len(data["gemm_ablation"]["cases"]),
         "attention_ablation_cases": len(data["attention_ablation"]["cases"]),
         "projection_shapes_measured": 9,

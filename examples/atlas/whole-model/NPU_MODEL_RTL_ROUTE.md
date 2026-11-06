@@ -71,7 +71,9 @@ timing is the final system measurement.
 The pinned public RTL source at `0079c054` is present in the managed task, but
 the fixture runner cannot execute here yet: it requires a Verilator binary,
 Scala compiler and Chisel plugin JARs, and Chipyard/ScalaTest classpath files.
-None are present in this task environment. The board-support repository also
+None are present in this task environment. Its two selected Scala submodules
+are also uninitialized here: the runner requires 131 selected Scala sources,
+while only 69 are present. The board-support repository also
 requires credentials unavailable here. Generated RTL fixtures are byte-checked
 inputs to that runner, not evidence of an RTL output or timing comparison.
 

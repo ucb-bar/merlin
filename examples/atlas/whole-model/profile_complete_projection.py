@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Measure every compiled M/N panel of one diagnostic Atlas projection.
+"""Measure compiled Atlas matrix panels with pinned npu_model memory and numerics.
 
-Inputs are deterministic, admitted FP8 witnesses. This measures device cycles
-and memory traffic, not model accuracy or host dispatch. The arithmetic oracle
-uses the witnesses' exact scalar values; it never calls npu_model numerics.
+The default uses deterministic FP8 witnesses and an independent scalar oracle.
+The optional π₀.₅ real-operand mode checks one camera's checkpoint-derived
+matrix body against source and format-only outputs; it is not a complete
+convolution, representative calibration, or host dispatch measurement.
 """
 
 from __future__ import annotations
@@ -58,6 +59,84 @@ def expected_panel(body, *, n_begin: int, m_valid: int, n_valid: int, variant: i
             lane = ((col % 32) // 16) * 512 + (row % 32) * 16 + col % 16
             expected[tile * 2048 + lane * 2 : tile * 2048 + lane * 2 + 2] = bf16(value)
     return bytes(expected)
+
+
+def real_patch_inputs(body, *, m_begin: int, n_begin: int, m_valid: int, n_valid: int, operands: dict):
+    bm, bn, k = body.extents
+    patches, weights = operands["patches"], operands["weights"]
+    a = patches[m_begin * k : (m_begin + m_valid) * k] + bytes((bm - m_valid) * k)
+    w = weights[n_begin * k : (n_begin + n_valid) * k] + bytes((bn - n_valid) * k)
+    return a, w
+
+
+def real_patch_metrics(
+    physical: bytes, m: int, n: int, operands: dict, valid_shape: tuple[int, int] | None = None
+) -> dict:
+    import numpy as np
+
+    n_tiles = (n + 31) // 32
+    raw = np.zeros((m, n), dtype=np.float32)
+    for tile_m in range((m + 31) // 32):
+        for tile_n in range(n_tiles):
+            tile_offset = (tile_m * n_tiles + tile_n) * 2048
+            half_bits = np.frombuffer(physical, dtype="<u2", count=1024, offset=tile_offset)
+            tile = (half_bits.reshape(2, 32, 16).transpose(1, 0, 2).reshape(32, 32).astype("<u4") << 16).view("<f4")
+            rows, cols = min(32, m - tile_m * 32), min(32, n - tile_n * 32)
+            raw[tile_m * 32 : tile_m * 32 + rows, tile_n * 32 : tile_n * 32 + cols] = tile[:rows, :cols]
+    valid_m, valid_n = valid_shape or (m, n)
+    raw = raw[:valid_m, :valid_n].copy()
+    scale = 2.0 ** (operands["manifest"]["image_e8m0_code"] + operands["manifest"]["weight_e8m0_code"] - 254)
+    full_m, full_n, _ = operands["manifest"]["matrix_shape"]
+    bias = np.frombuffer(operands["bias"], dtype="<f4").reshape(1, full_n)[:, :valid_n]
+    actual = raw * scale + bias
+    if not np.isfinite(actual).all():
+        raise ValueError("compiled patch output contains nonfinite values")
+
+    def errors(reference: bytes) -> dict:
+        expected = np.frombuffer(reference, dtype="<f4").reshape(full_m, full_n)[:valid_m, :valid_n]
+        delta = np.abs(actual - expected)
+        return {
+            "max_abs": float(delta.max()),
+            "mean_abs": float(delta.mean()),
+            "rms": float(np.sqrt(np.mean(delta * delta))),
+        }
+
+    return {
+        "raw_matrix_sha256": sha(raw.tobytes()),
+        "scaled_biased_output_sha256": sha(actual.tobytes()),
+        "scale_product": scale,
+        "error_vs_source_f32": errors(operands["source"]),
+        "error_vs_format_only_f32": errors(operands["format"]),
+    }
+
+
+def load_real_patch_operands(directory: Path, expected_shape: tuple[int, int, int]) -> dict:
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    if manifest["schema"] != "merlin.pi05_patch_matrix_real_operands.v1" or manifest["matrix_shape"] != list(
+        expected_shape
+    ):
+        raise ValueError("real patch operand shape or schema differs")
+    payloads = {}
+    for name, record in manifest["files"].items():
+        payload = (directory / name).read_bytes()
+        if len(payload) != record["bytes"] or sha(payload) != record["sha256"]:
+            raise ValueError(f"real patch operand bytes differ: {name}")
+        payloads[name] = payload
+    m, n, k = expected_shape
+    sizes = {"patches-e4m3.bin": m * k, "weights-e4m3.bin": n * k, "bias-f32.bin": n * 4}
+    sizes.update({"source-output-f32.bin": m * n * 4, "format-output-f32.bin": m * n * 4})
+    if any(len(payloads[name]) != size for name, size in sizes.items()):
+        raise ValueError("real patch operand byte lengths differ")
+    return {
+        "manifest": manifest,
+        "manifest_sha256": sha(manifest_path.read_bytes()),
+        "patches": payloads["patches-e4m3.bin"],
+        "weights": payloads["weights-e4m3.bin"],
+        "bias": payloads["bias-f32.bin"],
+        "source": payloads["source-output-f32.bin"],
+        "format": payloads["format-output-f32.bin"],
+    }
 
 
 def make_fixture(
@@ -241,6 +320,13 @@ def measure(args):
         raise ValueError("Core did not instantiate the curve backend")
     cold_setup_seconds = time.perf_counter() - t0
     m, n, k = full.extents
+    real_operands = load_real_patch_operands(args.real_patch_operands, (m, n, k)) if args.real_patch_operands else None
+    if real_operands is not None and (m, n, k) != (256, 1152, 588):
+        raise ValueError("real patch operand mode requires pinned π₀.₅ geometry")
+    if real_operands:
+        if args.real_patch_output_dir is None:
+            raise ValueError("real patch output directory is required for independent verification")
+        args.real_patch_output_dir.mkdir(parents=True, exist_ok=False)
     bm, bn, _ = body.extents
     output_address = execution["output_addresses"][0]
     input_addresses = execution["input_addresses"]
@@ -254,16 +340,41 @@ def measure(args):
     )
     guard = bytes((index * 13 + 71) % 256 for index in range(end - base))
     receipt = {
-        "schema": "atlas.complete_projection_profile.v1",
-        "scope": "complete_source_shape",
-        "operand_kind": "deterministic_synthetic_admitted_e4m3; not model accuracy",
+        "schema": (
+            "atlas.real_patch_matrix_body_profile.v1" if real_operands else "atlas.complete_projection_profile.v1"
+        ),
+        "scope": (
+            "one_real_camera_first_matrix_panel"
+            if args.real_patch_first_panel
+            else "one_real_camera_flattened_matrix_body"
+            if real_operands
+            else "complete_source_shape"
+        ),
+        "operand_kind": (
+            "one_public_camera_and_pinned_pi05_checkpoint_e4m3; not representative calibration"
+            if real_operands
+            else "deterministic_synthetic_admitted_e4m3; not model accuracy"
+        ),
         "numerical_policy": body.qualified_policy,
         "source_shape": [m, n, k],
         "operand_shapes": [[m, k], [n, k]],
-        "operand_scales": [1.0, 1.0],
-        "scale_contract": "raw E4M3 input bits; no dynamic scale operands",
+        "operand_scales": (
+            [
+                2.0 ** (real_operands["manifest"]["image_e8m0_code"] - 127),
+                2.0 ** (real_operands["manifest"]["weight_e8m0_code"] - 127),
+            ]
+            if real_operands
+            else [1.0, 1.0]
+        ),
+        "scale_contract": (
+            "E8M0 scales pinned in operand manifest; raw E4M3 input bits, offline output rescale and source bias"
+            if real_operands
+            else "raw E4M3 input bits; no dynamic scale operands"
+        ),
+        "real_operand_manifest_sha256": real_operands["manifest_sha256"] if real_operands else None,
         "body_shape": list(body.extents),
         "launch_counts": list(stream.launch_counts),
+        "measured_launch_counts": [1, 1] if args.real_patch_first_panel else list(stream.launch_counts),
         "launch_order": ["m", "n"],
         "persistent_core": True,
         "launch_restart": "IFU/S1/PC/dmaBaseReg only; preserve DMA backend, registers, VMEM, DRAM and CSR",
@@ -294,7 +405,7 @@ def measure(args):
     }
     try:
         for iteration in range(args.warmup + args.repetitions):
-            variant = iteration % 2
+            variant = 0 if real_operands else iteration % 2
             full_output = bytearray(full.buffer_bytes[2])
             full_expected = bytearray(full.buffer_bytes[2])
             seen_tiles = set()
@@ -309,17 +420,31 @@ def measure(args):
                 "dma_bytes_by_operand": Counter(),
             }
             t_run = time.perf_counter()
-            for mi in range(stream.launch_counts[0]):
-                for ni in range(stream.launch_counts[1]):
+            for mi in range(1 if args.real_patch_first_panel else stream.launch_counts[0]):
+                for ni in range(1 if args.real_patch_first_panel else stream.launch_counts[1]):
                     m_begin, n_begin = mi * bm, ni * bn
                     m_valid, n_valid = min(bm, m - m_begin), min(bn, n - n_begin)
-                    a, w = panel_inputs(
-                        body, m_begin=m_begin, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant
-                    )
+                    if real_operands:
+                        a, w = real_patch_inputs(
+                            body,
+                            m_begin=m_begin,
+                            n_begin=n_begin,
+                            m_valid=m_valid,
+                            n_valid=n_valid,
+                            operands=real_operands,
+                        )
+                    else:
+                        a, w = panel_inputs(
+                            body, m_begin=m_begin, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant
+                        )
                     packed = materialize_looped_mnk_inputs(
                         body, {body.source.nodes[0].id: a, body.source.nodes[1].id: w}
                     )
-                    expected = expected_panel(body, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant)
+                    expected = (
+                        bytes(body.buffer_bytes[2])
+                        if real_operands
+                        else expected_panel(body, n_begin=n_begin, m_valid=m_valid, n_valid=n_valid, variant=variant)
+                    )
                     initial = bytearray(guard)
                     for address, data in zip(input_addresses, packed, strict=True):
                         initial[address - base : address - base + len(data)] = data
@@ -365,15 +490,29 @@ def measure(args):
                         raise RuntimeError(f"launch {(mi, ni)} did not finish and drain")
                     core.stop()
                     observed = bytes(core.arch_state.read_dram(base, len(initial)).numpy().tobytes())
-                    initial[output_address - base : output_address - base + len(expected)] = expected
-                    if observed != initial:
+                    output_start = output_address - base
+                    output_end = output_start + len(expected)
+                    if real_operands:
+                        observed_guard = observed[:output_start] + observed[output_end:]
+                        initial_guard = initial[:output_start] + initial[output_end:]
+                        matched = observed_guard == initial_guard
+                    else:
+                        initial[output_start:output_end] = expected
+                        matched = observed == initial
+                    if not matched:
                         first = next(
                             index
-                            for index, (left, right) in enumerate(zip(observed, initial, strict=True))
+                            for index, (left, right) in enumerate(
+                                zip(
+                                    observed_guard if real_operands else observed,
+                                    initial_guard if real_operands else initial,
+                                    strict=True,
+                                )
+                            )
                             if left != right
                         )
                         raise ValueError(f"launch {(mi, ni)} output or guard differs at {base + first:#x}")
-                    if iteration == 0 and mi == 0 and ni == 0:
+                    if not real_operands and iteration == 0 and mi == 0 and ni == 0:
                         receipt["rtl_fixture"] = make_fixture(
                             args.out.parent / (args.out.stem + "-rtl-fixture"),
                             args.fixture_name,
@@ -399,7 +538,8 @@ def measure(args):
                             source = (local_m * body.counts[1] + local_n) * 2048
                             dest = (global_m * full.counts[1] + global_n) * 2048
                             full_output[dest : dest + 2048] = output[source : source + 2048]
-                            full_expected[dest : dest + 2048] = expected[source : source + 2048]
+                            if not real_operands:
+                                full_expected[dest : dest + 2048] = expected[source : source + 2048]
                     launch_cycles = core.cycle_count - before_cycles
                     charges = resource_bound(
                         launches,
@@ -431,17 +571,31 @@ def measure(args):
                     if args.progress_every and len(sample["launches"]) % args.progress_every == 0:
                         print(
                             f"{args.fixture_name}: execution {iteration + 1}/{args.warmup + args.repetitions}, "
-                            f"launch {len(sample['launches'])}/{math.prod(stream.launch_counts)}",
+                            f"launch {len(sample['launches'])}/"
+                            f"{1 if args.real_patch_first_panel else math.prod(stream.launch_counts)}",
                             flush=True,
                         )
-            if len(seen_tiles) != full.counts[0] * full.counts[1] or full_output != full_expected:
+            expected_tiles = (
+                body.counts[0] * body.counts[1] if args.real_patch_first_panel else full.counts[0] * full.counts[1]
+            )
+            if len(seen_tiles) != expected_tiles or (not real_operands and full_output != full_expected):
                 raise ValueError("assembled full output differs from the independent reference")
             sample["profile_wall_seconds_including_staging_and_checks"] = time.perf_counter() - t_run
-            sample["output_sha256"] = sha(bytes(full_output))
+            result_bytes = output if args.real_patch_first_panel else bytes(full_output)
+            sample["output_sha256"] = sha(result_bytes)
+            if real_operands:
+                valid = (min(bm, m), min(bn, n)) if args.real_patch_first_panel else None
+                sample["numerical_comparison"] = real_patch_metrics(
+                    result_bytes, bm if valid else m, bn if valid else n, real_operands, valid
+                )
+                if iteration >= args.warmup:
+                    output_name = f"sample-{iteration - args.warmup:02d}.bin"
+                    (args.real_patch_output_dir / output_name).write_bytes(result_bytes)
+                    sample["output_file"] = output_name
             sample["resource_charges"] = dict(sample["resource_charges"])
             sample["dma_bytes_by_operand"] = dict(sample["dma_bytes_by_operand"])
             cycles = sample["device_cycles"]
-            sample["useful_flops"] = 2 * m * n * k
+            sample["useful_flops"] = 2 * (min(bm, m) * min(bn, n) if args.real_patch_first_panel else m * n) * k
             sample["useful_flops_per_cycle"] = sample["useful_flops"] / cycles
             sample["mxu0_peak_flops_per_cycle"] = 2048
             sample["mxu0_peak_fraction"] = sample["useful_flops_per_cycle"] / 2048
@@ -460,7 +614,15 @@ def measure(args):
             "criterion": "relative spread <= 1e-5 across complete-shape samples",
             "passed": spread <= 1e-5,
         }
-        receipt["correctness"] = "all panels, complete output, inputs, and surrounding memory exact"
+        if real_operands and len({sample["output_sha256"] for sample in receipt["samples"]}) != 1:
+            raise ValueError("real patch output differs across repeated samples")
+        receipt["correctness"] = (
+            "first panel and surrounding memory guarded; real output compared to source and format-only"
+            if args.real_patch_first_panel
+            else "all panels and surrounding memory guarded; real output compared to source and format-only"
+            if real_operands
+            else "all panels, complete output, inputs, and surrounding memory exact"
+        )
         args.out.write_text(json.dumps(receipt, indent=2) + "\n")
         return receipt
     finally:
@@ -482,7 +644,14 @@ def main():
     parser.add_argument("--warmup", type=int, default=0, help="checked complete-shape runs before retained samples")
     parser.add_argument("--max-cycles-per-launch", type=int, default=1500000)
     parser.add_argument("--progress-every", type=int, default=8)
+    parser.add_argument("--real-patch-operands", type=Path, help="one pinned public camera and checkpoint operand set")
+    parser.add_argument(
+        "--real-patch-first-panel", action="store_true", help="measure one panel of real dense operands"
+    )
+    parser.add_argument("--real-patch-output-dir", type=Path, help="raw measured outputs for independent verification")
     args = parser.parse_args()
+    if args.real_patch_first_panel and not args.real_patch_operands:
+        parser.error("first-panel mode requires real patch operands")
     if args.repetitions < 2 or args.warmup < 0 or args.out.exists() or not args.out.parent.is_dir():
         parser.error("at least two repetitions and a fresh output path are required")
     result = measure(args)

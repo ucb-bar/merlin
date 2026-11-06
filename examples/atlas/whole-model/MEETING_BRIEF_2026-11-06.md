@@ -15,6 +15,11 @@ tables, and a manifest of input and output hashes.
   operand edges**, and **122 layer/phase ledger rows**. The grouped shape
   demand contains 89 family/phase rows. These are structural counts for the
   specified workload, not measured Atlas work.
+- Of those observed FX calls, **1,324/11,247 (11.8%)** have a compiled
+  **diagnostic matrix body** recorded in the ledger: 1,148 GEMMs and 88 each
+  of the score and value attention matmuls. The other 9,920 have no same-shape
+  body verdict recorded, and three patch convolutions refuse. This is not a
+  fraction of source operators, layers, or model FLOPs executed on Atlas.
 - All **29 source-derived GEMM geometries** and **10 observed Q·Kᵀ score
   geometries** compile as diagnostic matrix bodies. The 33 GEMM and 28
   attention-score one-axis ablation cases also compile. A score body omits
@@ -51,6 +56,30 @@ tables, and a manifest of input and output hashes.
   [M/N/K sweep](MEASURED_SHAPE_SWEEP.md) separates this plan change from
   source-layer performance. K=1024→1025 adds a physical reduction tile and
   raises cycles **3.05%** with the launch count still 26.
+- π₀.₅'s three SigLIP patch convolutions have source geometry
+  `(1,3,224,224) → (1,1152,16,16)` with 14×14 nonoverlapping patches.
+  Flattening gives a `(256,1152,588)` matrix body; a seeded FP32
+  `conv2d` versus `unfold → GEMM + bias` probe differs by at most
+  **2.86×10⁻⁶** in absolute output. All **13** selected matrix-body factor
+  cases compile. The source anchor plans **12 device launches**; a valid
+  238-pixel image factor plans 16. This omits patch reordering, bias,
+  quantization, and complete convolution timing.
+- The complete `(256,1152,588)` patch **matrix body** also ran with admitted
+  synthetic E4M3 operands: **10,088,028 `npu_model` cycles** over 12 launches,
+  **11,206,656 load bytes**, and **589,824 store bytes**, with exact repeated
+  samples and an independent scalar-output verifier. Its useful MXU0 peak
+  fraction is **1.679%** and its DRAM resource lower-bound fraction is
+  **79.17%**. These are not complete convolution or RTL cycles.
+- One first `(128,192,588)` panel ran with real π₀.₅ checkpoint patch weights
+  and a public camera image, using pinned E8M0 scale codes 119 and 117. Both
+  model samples take **840,669 cycles**. After offline scale and bias, the
+  output has **0.0873 RMS** and **1.456 maximum absolute error** against the
+  source FP32 convolution on that panel. The ideal FP8 matrix layout matches
+  format-only convolution to `2.4e-7`; sampled model output lanes match the
+  pinned RTL fused MAC bit for bit. On 65 selected lanes, MXU0's scaled RMS
+  error rises sharply with K, while simulated MXU1 anchor accumulation at
+  K=588 gives **0.00821 RMS**. The latter has no compiled program or timing
+  receipt; no scale or unit selection is yet qualified for the full layer.
 - **0/122 layer/phase rows** have a measured source-equivalent layer latency
   or utilization. Neither named model has an end-to-end Atlas latency or
   accuracy result. The observed π₀.₅ patch convolution is currently
@@ -134,18 +163,22 @@ not a calibration set or model accuracy measurement.
 | `11_attention_axis_distribution` | Query/key length, head depth, and KV groups | Source-derived plan |
 | `12_measured_gemm_shape_sweep` | Warm model cycles, DMA, and MXU fraction across M/N/K variants | Pinned `npu_model`; synthetic projection |
 | `13_measured_attention_score_shape_sweep` | Model cycles across measured score-body M/N/K variants | Pinned `npu_model`; synthetic Q·Kᵀ only |
+| `14_patch_conv_matrix_factor_ablation` | Launch-plan changes across patch count, output channels, and flattened reduction | Diagnostic compiler; matrix body only |
+| `15_patch_mac_precision_vs_k` | Accumulation error as real patch operand K grows; MXU1 arithmetic candidate | Pinned RTL arithmetic on selected lanes; only full-K MXU0 has compiled output |
 
 Each figure is generated as both SVG and PNG in the package's output directory;
 its `INDEX.md` links to the files. The package also contains
 `attention_score_probes.csv` for the Q·Kᵀ-only measurements and
 `measured_shape_sweep.csv` with exact per-operand DMA and provenance, and
-`measured_attention_score_sweep.csv` with the score-body variants. The
+`measured_attention_score_sweep.csv` with the score-body variants, and
+`patch_matrix_factor_sweep.csv` with the compiled convolution matrix-body
+factors, and `patch_mac_prefix.csv` with the selected real-operand lanes. The
 [host ISA diagnostic summary](evidence/host-isa-diagnostic-v1.json) records
 the two QEMU first-panel runs.
 
 ## PR status and ownership
 
-GitHub PR metadata checked 2026-11-06 00:27 Pacific time:
+GitHub PR metadata rechecked 2026-11-06 01:16 Pacific time:
 
 | PR | State and target | Role |
 | --- | --- | --- |
@@ -174,7 +207,9 @@ expected four unresolved generated targets. These commits have not been
 pushed, so published CI remains failing. The subsequent wiring gate fails on
 18 inherited findings that also occur on #61's base commit. Its ratchet
 forbids adding debt entries, so this requires separate production wiring or
-base maintenance. The local #26 head
+base maintenance. A later docs-freshness gate also reports **52 current docs**
+as stale; none of those documents, their referenced code, or the ratchet
+changed in #61, so this is inherited base debt. The local #26 head
 builds and passes all **152 CTest registrations**. No GitHub check runs were
 reported for #26; its conflict-free `blocked` merge state still needs required
 review or repository-policy resolution. We have not pushed or commented on
@@ -182,7 +217,7 @@ either PR.
 
 ## Ranked critical path after this snapshot
 
-1. Make the split PRs reviewable: evaluate the two local #61 fix commits,
+1. Make the split PRs reviewable: evaluate the four local #61 fix commits,
    resolve the inherited wiring-ratchet gate without growing its ledger, run
    the full PR checks, and obtain any required #26 review. Keep Nicolas's
    commits intact and put any accepted fixes on top.
@@ -195,8 +230,11 @@ either PR.
    isolated expert layer's `source_f32_reduce_max_unqualified` softmax refusal
    with a policy for its finite mask sentinel and fully excluded rows, then
    adding complete attention. Resolve the full model's floating `cumsum`
-   source operation separately. Add a patch-convolution route for the vision
-   prefix.
+   source operation separately. For the vision prefix, add patch extraction,
+   bias, and a numerically qualified reduction route; the first real patch
+   panel shows a substantial MXU0 accumulation error at K=588. Evaluate an
+   actual compiled MXU1 continuation or another qualified accumulation policy
+   before treating the matrix body as an accurate convolution.
 4. Bind generated layer plans to the existing QEMU host-to-`npu_model` bridge.
    Record real DMA by operand, model cycles, host time, and output errors for
    each composed layer. Do not extrapolate body cycles by launch count.

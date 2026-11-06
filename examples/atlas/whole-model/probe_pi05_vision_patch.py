@@ -37,6 +37,47 @@ def _quant_record(original: torch.Tensor, encoded: torch.Tensor, restored: torch
     }
 
 
+def _export_matrix_operands(
+    directory: Path,
+    image_fp8: torch.Tensor,
+    weight_fp8: torch.Tensor,
+    bias: torch.Tensor,
+    source_output: torch.Tensor,
+    format_output: torch.Tensor,
+    image_code: int,
+    weight_code: int,
+) -> dict:
+    """Save verified one-image operands for a separate compiled-body run."""
+    directory.mkdir(parents=True, exist_ok=False)
+    image_bits = image_fp8.view(torch.uint8).float()
+    patches = F.unfold(image_bits, kernel_size=14, stride=14).transpose(1, 2).contiguous().to(torch.uint8)
+    if tuple(patches.shape) != (1, 256, 588):
+        raise ValueError("source patch geometry changed")
+    arrays = {
+        "patches-e4m3.bin": patches.reshape(256, 588).numpy().tobytes(),
+        "weights-e4m3.bin": weight_fp8.view(torch.uint8).reshape(1152, 588).numpy().tobytes(),
+        "bias-f32.bin": bias.contiguous().numpy().tobytes(),
+        "source-output-f32.bin": source_output.permute(0, 2, 3, 1).contiguous().numpy().tobytes(),
+        "format-output-f32.bin": format_output.permute(0, 2, 3, 1).contiguous().numpy().tobytes(),
+    }
+    hashes = {}
+    for name, payload in arrays.items():
+        (directory / name).write_bytes(payload)
+        hashes[name] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+    manifest = {
+        "schema": "merlin.pi05_patch_matrix_real_operands.v1",
+        "scope": "one public camera image and pinned checkpoint; quantized body operands only",
+        "matrix_shape": [256, 1152, 588],
+        "matrix_operand_layout": "logical row-major E4M3 bits, before Atlas pair-half tiling",
+        "output_layout": "row-major patch index × output channel f32, including source bias",
+        "image_e8m0_code": image_code,
+        "weight_e8m0_code": weight_code,
+        "files": hashes,
+    }
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return {"manifest_sha256": _sha(directory / "manifest.json"), "files": hashes}
+
+
 def probe(args: argparse.Namespace) -> dict:
     observation = json.loads(OBSERVATION_MANIFEST.read_text())
     observation_receipt = json.loads(args.observation_receipt.read_text())
@@ -132,6 +173,17 @@ def probe(args: argparse.Namespace) -> dict:
         "compiled_atlas_kernel": False,
         "model_execution": False,
     }
+    if args.matrix_operands_dir is not None:
+        report["matrix_operands"] = _export_matrix_operands(
+            args.matrix_operands_dir,
+            image_fp8,
+            weight_fp8,
+            bias_tensor,
+            source_output,
+            format_output,
+            image_code,
+            weight_code,
+        )
     if args.scale_ablation:
         report["scale_ablation"] = {
             "axis": "E8M0 exponent offset, one operand at a time",
@@ -161,6 +213,7 @@ def main() -> None:
     parser.add_argument("--npu-model-source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scale-ablation", action="store_true")
+    parser.add_argument("--matrix-operands-dir", type=Path)
     args = parser.parse_args()
     if args.out.exists():
         parser.error("fresh report path required")
