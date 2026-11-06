@@ -64,6 +64,20 @@ missing route is therefore a **single recognition and lowering contract for
 the whole guarded additive-mask region**, with mask-value and all-masked-row
 admission, not a standalone maximum kernel.
 
+The pinned OpenPI PyTorch source makes this more specific. Its
+`_prepare_attention_masks_4d` uses **finite** `-2.3819763e38`, whose f32 code is
+`0xff333332`, for excluded positions; it does not use negative infinity. The
+[source-pinned Torch probe](evidence/pi05-mask-sentinel-probe-v1.json) checks
+that two fully excluded scores yield `[0.5, 0.5]`, while the graph's
+negative-infinity maximum guard remains false. The current Atlas additive-mask
+policy admits only exact `0`/`-inf` and rejects fully masked rows; its Boolean
+guarded policy selects zero for fully masked rows. Neither can be substituted
+for this source pattern without changing the mask and empty-row behavior.
+The next compiler step must preserve the finite sentinel or explicitly prove
+that the model's admitted masks never contain a fully excluded row and qualify
+the precision change on the remaining rows. The isolated layer accepts the
+mask as a dynamic f32 input, so that proof is not present at compile time.
+
 This isolated layer bypasses the full graph's floating `cumsum`/`func.call`
 frontend issue; that separate issue still blocks a complete π₀.₅ application.
 The prefix vision path also needs its own patch-convolution route.
@@ -71,6 +85,10 @@ The prefix vision path also needs its own patch-convolution route.
 Reproduce with fresh paths:
 
 ```sh
+../.tmp/pi05-venv/bin/python \
+  examples/atlas/whole-model/probe_pi05_mask_semantics.py \
+  --openpi-source ../.tmp/openpi_source \
+  --out ../.tmp/new-pi05-mask-sentinel-probe.json
 PYTHONPATH=../.tmp/openpi_source/src:../model2mlir:src \
   ../.tmp/pi05-venv/bin/python \
   examples/atlas/whole-model/probe_pi05_expert_layer.py \

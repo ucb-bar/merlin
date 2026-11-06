@@ -72,6 +72,11 @@ The [blocker analysis](LAYER_COMPILATION_BLOCKERS.md) traces π₀.₅'s refusal
 to a guarded **additive-mask softmax** pattern that the existing separate
 masked and guarded recognizers do not admit together. It identifies the
 Gemma soft-cap numerical contract that a tanh route must qualify.
+The pinned π₀.₅ PyTorch mask uses finite `-2.3819763e38`, not `-inf`.
+A [small source-pinned probe](evidence/pi05-mask-sentinel-probe-v1.json)
+shows a fully excluded row producing uniform probabilities while the
+negative-infinity guard stays false. This rules out silently substituting
+Atlas's existing zero/negative-infinity masked-softmax policy.
 
 ## Why these measurements matter
 
@@ -179,7 +184,8 @@ either PR.
    justified Atlas precision policy and representative operands.
 3. Admit a **source-equivalent π₀.₅ expert/denoise layer**, resolving the
    isolated expert layer's `source_f32_reduce_max_unqualified` softmax refusal
-   and adding complete attention. Resolve the full model's floating `cumsum`
+   with a policy for its finite mask sentinel and fully excluded rows, then
+   adding complete attention. Resolve the full model's floating `cumsum`
    source operation separately. Add a patch-convolution route for the vision
    prefix.
 4. Bind generated layer plans to the existing QEMU host-to-`npu_model` bridge.

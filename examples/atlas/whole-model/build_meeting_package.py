@@ -52,6 +52,7 @@ INPUTS = {
     "pi_one_layer_application": "pi05-one-expert-layer-app-v1.json",
     "host_isa_diagnostic": "host-isa-diagnostic-v1.json",
     "attention_sweep_verification": "attention-sweep-verification-v1.json",
+    "pi_mask_probe": "pi05-mask-sentinel-probe-v1.json",
 }
 
 PHASES = ("gemma/prefill", "gemma/decode", "pi05/prefix", "pi05/denoise_step")
@@ -272,6 +273,15 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
             or entry["numeric_mode"] != "rtl"
         ):
             raise ValueError(f"host ISA receipt does not match {key} first launch")
+    mask = data["pi_mask_probe"]
+    if (
+        mask["openpi_commit"] != "215abfb217dbac7d5f1273282331b9b1866c0479"
+        or mask["openpi_source_sha256"] != "dcd7b6f508808ce4b7170a1720a4c62c6da04edae3652d16c94a469dca924e16"
+        or mask["mask_sentinel_f32_bits"] != "0xff333332"
+        or mask["all_masked_row_softmax_f32"] != [0.5, 0.5]
+        or mask["guard_max_equals_negative_infinity"]
+    ):
+        raise ValueError("π₀.₅ source mask numerical probe changed")
     baseline = data["pi_projection"]["source_shape"]
     for axis, keys in MEASURED_SWEEP.items():
         dimension = "MNK".index(axis)
@@ -1092,6 +1102,8 @@ def write_index(out: Path) -> None:
             "one first GEMM panel per model.",
             "- [Attention sweep verification](evidence/attention-sweep-verification-v1.json) — "
             "compiled programs, model receipts, and staged fixture checks.",
+            "- [π₀.₅ source mask probe](evidence/pi05-mask-sentinel-probe-v1.json) — "
+            "finite sentinel and fully excluded row behavior.",
             "",
             "## First composed-layer refusals",
             "",
@@ -1230,6 +1242,7 @@ def main() -> None:
         "measured_attention_score_rows": len(attention_rows),
         "attention_sweep_independent_receipts": data["attention_sweep_verification"]["independent_complete_receipts"],
         "qemu_host_model_diagnostic_panels": len(data["host_isa_diagnostic"]["entries"]),
+        "pi05_mask_sentinel_f32_bits": data["pi_mask_probe"]["mask_sentinel_f32_bits"],
         "complete_receipts_independently_verified": data["profile_verification"][
             "complete_receipts_independently_verified"
         ],
