@@ -18,6 +18,16 @@ import numpy as np
 import torch
 from probe_pi05_weight_quant import NPU_SHA256, _sha
 
+APPLICATION_CONTRACTION_IDS = {
+    "q": "op80r0",
+    "k": "op93r0",
+    "v": "op106r0",
+    "o": "op237r0",
+    "gate": "op290r0",
+    "up": "op301r0",
+    "down": "op312r0",
+}
+
 
 def _load(fixture: Path, record: dict) -> bytes:
     payload = (fixture / record["filename"]).read_bytes()
@@ -119,8 +129,33 @@ def prepare(args: argparse.Namespace) -> dict:
     baseline = next(row for row in projection_record["rows"] if row["axis"] == "baseline")
     a_code = baseline["activation"]["e8m0_code"]
     w_code = baseline["weight"]["e8m0_code"]
+    selection_sha = None
+    selection_node = None
+    if args.scale_selection is not None:
+        if args.linalg is None:
+            raise ValueError("selected E8M0 scales require the source Linalg artifact")
+        selected_raw = args.scale_selection.read_bytes()
+        selected = json.loads(selected_raw)
+        selection_node = APPLICATION_CONTRACTION_IDS[args.projection]
+        if (
+            selected.get("schema") != "merlin.atlas_e8m0_application_selection.v1"
+            or selected.get("scope") != "pi05_one_expert_layer_diagnostic"
+            or selected.get("source_sha256") != _sha(args.linalg)
+            or selection_node not in selected.get("scale_codes_by_node", {})
+        ):
+            raise ValueError("selected E8M0 scales do not bind this source contraction")
+        a_code, w_code = selected["scale_codes_by_node"][selection_node]
+        if any(type(code) is not int or not 95 <= code <= 159 for code in (a_code, w_code)):
+            raise ValueError("selected E8M0 code pair is invalid")
+        selection_sha = hashlib.sha256(selected_raw).hexdigest()
     a_fp8 = RtlNumerics.to_fp8(activation.to(torch.bfloat16), a_code)
     w_fp8 = RtlNumerics.to_fp8(weight.to(torch.bfloat16), w_code)
+    if selection_sha is not None:
+        for role, packed in (("activation", a_fp8), ("weight", w_fp8)):
+            codes = packed.view(torch.uint8)
+            finite_normal = (codes == 0) | ((codes >= 8) & (codes <= 119)) | ((codes >= 136) & (codes <= 247))
+            if not bool(finite_normal.all()):
+                raise ValueError(f"selected {role} FP8 bytes exceed the compiler's finite-normal domain")
     restored_a = RtlNumerics.from_fp8(a_fp8, a_code).float()
     restored_w = RtlNumerics.from_fp8(w_fp8, w_code).float()
     source_output = torch.nn.functional.linear(activation, weight)
@@ -129,7 +164,7 @@ def prepare(args: argparse.Namespace) -> dict:
     format_output = torch.nn.functional.linear(restored_a, restored_w)
     difference = format_output - source_output
     rms = float(difference.square().mean().sqrt())
-    if abs(rms - baseline["output_error"]["rms"]) > 1e-6:
+    if selection_sha is None and abs(rms - baseline["output_error"]["rms"]) > 1e-6:
         raise ValueError("format-only projection error differs from source report")
     payloads = {
         "activation-e4m3.bin": a_fp8.view(torch.uint8).numpy().tobytes(),
@@ -159,6 +194,10 @@ def prepare(args: argparse.Namespace) -> dict:
         "atlas_execution": False,
         "source_layer_equivalence_qualified": False,
     }
+    if selection_sha is not None:
+        manifest["scale_selection_sha256"] = selection_sha
+        manifest["scale_selection_node_id"] = selection_node
+        manifest["scale_selection_qualification"] = "format_only; model_quality_unmeasured"
     if projection_fixture_sha is not None:
         manifest["projection_fixture_sha256"] = projection_fixture_sha
     (args.out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -170,6 +209,8 @@ def main() -> None:
     parser.add_argument("--source-report", required=True, type=Path)
     parser.add_argument("--projection", choices=("q", "k", "v", "o", "gate", "up", "down"), default="q")
     parser.add_argument("--projection-fixture", type=Path)
+    parser.add_argument("--scale-selection", type=Path)
+    parser.add_argument("--linalg", type=Path)
     parser.add_argument("--source-fixture", required=True, type=Path)
     parser.add_argument("--openpi-source", required=True, type=Path)
     parser.add_argument("--npu-model-source", required=True, type=Path)

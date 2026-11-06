@@ -58,8 +58,8 @@ def main() -> None:
     args.out.mkdir(parents=True)
     with args.audit.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
-    if len(rows) != 179:
-        raise ValueError("expected the retained 179-region expert-layer compile")
+    if not rows:
+        raise ValueError("empty region audit")
 
     def kind(row):
         return "softmax" if row["region_kind"] == "finite_guarded_additive_softmax" else row["region_kind"]
@@ -72,7 +72,7 @@ def main() -> None:
     dst_count = Counter(dest(row) for row in rows)
     left = Counter((source(row), kind(row)) for row in rows)
     right = Counter((kind(row), dest(row)) for row in rows)
-    assert sum(src_count.values()) == sum(kind_count.values()) == sum(dst_count.values()) == 179
+    assert sum(src_count.values()) == sum(kind_count.values()) == sum(dst_count.values()) == len(rows)
     fig, ax = plt.subplots(figsize=(12.3, 5.15))
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
