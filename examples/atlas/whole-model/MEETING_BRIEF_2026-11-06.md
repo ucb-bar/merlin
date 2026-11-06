@@ -366,5 +366,10 @@ now emits 48 device and 131 host regions. Its host mask packing accepts only
 the pinned finite sentinel and zero, and rejects fully excluded rows before
 device I/O. The artifact manifest and combined C source reproduced byte for
 byte. This is conditional compiler reachability with synthetic scale exponents;
-the dynamic mask domain has not been checked against real expert-layer values.
+the isolated layer's external mask and real score values have not been staged.
 It adds **zero** source-equivalent measured layers and no whole-model latency.
+The [pinned denoise-mask construction check](evidence/pi05-denoise-mask-domain-v1.json)
+proves that model-generated masks keep all 50 suffix columns in each row,
+independent of prefix padding. Four source-function executions confirm the
+finite mask codes and nonempty rows. The isolated layer's external mask remains
+runtime checked; real score values and full-layer outputs are still missing.

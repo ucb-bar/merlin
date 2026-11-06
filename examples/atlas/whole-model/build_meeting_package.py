@@ -55,6 +55,7 @@ INPUTS = {
     "host_isa_diagnostic": "host-isa-diagnostic-v1.json",
     "attention_sweep_verification": "attention-sweep-verification-v1.json",
     "pi_mask_probe": "pi05-mask-sentinel-probe-v1.json",
+    "pi_denoise_mask_domain": "pi05-denoise-mask-domain-v1.json",
     "patch_matrix_ablation": "pi05-patch-matrix-ablation-v2.json",
     "patch_matrix_identity": "pi05-patch-matrix-source-identity-v1.json",
     "patch_matrix_synthetic": "pi05-patch-matrix-complete-v1.json",
@@ -213,6 +214,18 @@ def read_inputs(root: Path) -> tuple[dict, dict]:
         or finite_mask["device_io_window_platform_mapping_qualified"]
     ):
         raise ValueError("pi0.5 finite-mask compiler receipt changed scope")
+    domain = data["pi_denoise_mask_domain"]
+    if (
+        domain["finite_sentinel_f32_bits"] != "0xff333332"
+        or domain["guaranteed_allowed_suffix_columns_per_row"] != 50
+        or domain["mask_shape"] != [1, 1, 50, 1018]
+        or len(domain["prefix_modes"]) != 4
+        or any(row["minimum_allowed_columns_per_suffix_row"] < 50 for row in domain["prefix_modes"])
+        or not all(domain["source_checks"].values())
+        or domain["model_execution"]
+        or domain["source_layer_equivalence"]
+    ):
+        raise ValueError("pi0.5 source denoise-mask proof changed scope")
     projection_keys = ("gemma_projection", "pi_projection", *(key for keys in MEASURED_SWEEP.values() for key in keys))
     for key in projection_keys:
         profile = data[key]
@@ -2209,6 +2222,8 @@ def write_index(out: Path) -> None:
             "compiled programs, model receipts, and staged fixture checks.",
             "- [π₀.₅ source mask probe](evidence/pi05-mask-sentinel-probe-v1.json) — "
             "finite sentinel and fully excluded row behavior.",
+            "- [π₀.₅ denoise mask construction](evidence/pi05-denoise-mask-domain-v1.json) — "
+            "all 50 suffix columns remain allowed for model-generated masks.",
             "- [Patch-conv source matrix identity](evidence/pi05-patch-matrix-source-identity-v1.json) and "
             "[compiler ablation](evidence/pi05-patch-matrix-ablation-v2.json).",
             "- [Patch matrix model profile](evidence/pi05-patch-matrix-complete-v1.json), "

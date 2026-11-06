@@ -24,8 +24,9 @@ and 4,096 store bytes. π₀.₅'s first expert-gate panel matches at 579,907
 cycles, 655,360 load bytes, and 20,480 store bytes. The matching warm direct
 launches are 27 model cycles shorter in each case, so the comparison uses the
 cold launch explicitly. QEMU elapsed wall time is a host diagnostic, not chip
-latency. These host programs contain one diagnostic GEMM panel each; the
-composed application probes still refuse before executable layer dispatch.
+latency. These host programs contain one diagnostic GEMM panel each. Later
+conditional one-layer compiler probes emit Gemma and π₀.₅ application artifacts,
+but neither complete layer has executed through this bridge.
 The summary is a task-local audit record: the raw ELF, input image, program,
 expected bytes, and full QEMU receipt remain under the managed task's `.tmp/`
 directory and are not embedded in the meeting package.
@@ -42,6 +43,11 @@ disabled, at 0.5 GHz and 32-byte accesses. The curve metadata selects
 VMEM, eight DMA channels, up to 64 in-flight beats, and a 4096-byte maximum
 transfer. The profilers set `numerics="rtl"`; the hardware config's
 unmodified arithmetic default is PyTorch numerics.
+The one-layer compiler diagnostics select a 64 MiB Atlas I/O window at
+`0x90000000` through `0x94000000`, which lies inside this model DRAM range.
+This is a symbolic allocation choice, not a qualified board mapping or a
+measurement with that entire window populated. Their 8 GiB host arenas are
+also symbolic and have not been checked against the board-support memory map.
 
 The task branch's `atlas-mlir/tools/profile_looped_model.py` at `5ed2222` checks the
 instantiated backend on every repetition and records the
@@ -78,10 +84,11 @@ requires credentials unavailable here. Generated RTL fixtures are byte-checked
 inputs to that runner, not evidence of an RTL output or timing comparison.
 
 The immediate critical path is to make the QEMU device bridge consume
-Merlin's generated per-layer execution plan and to compile source-equivalent
-Gemma/π₀.₅ layers. The current diagnostic matrix bodies do not include full
-Gemma attention or the π₀.₅ patch convolution, so a host ISA bridge alone
-cannot produce truthful all-layer latency. The resulting receipts should
+Merlin's generated per-layer execution plan, stage real parameter/input bytes,
+and qualify source-equivalent Gemma/π₀.₅ layer outputs. The current diagnostic
+matrix bodies and compiler-emitted applications do not establish full Gemma
+attention or the π₀.₅ patch convolution performance, so a host ISA bridge
+alone cannot produce truthful all-layer latency. The resulting receipts should
 record per-layer model cycles, host dispatch, actual DMA bytes by operand,
 backend and curve identity, RTL output and cycle comparison, and later integrated
 hardware timing.
