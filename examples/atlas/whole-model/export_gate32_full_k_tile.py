@@ -34,7 +34,9 @@ def main() -> None:
     parser.add_argument("--checkpoint-dir", type=Path, required=True)
     parser.add_argument("--reference-panel", type=Path, required=True)
     parser.add_argument("--reference-full-k-tile", type=Path)
+    parser.add_argument("--reference-n128", type=Path)
     parser.add_argument("--n-tiles", type=int, choices=(1, 2, 3, 4), default=1)
+    parser.add_argument("--full-layer", action="store_true")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -73,8 +75,9 @@ def main() -> None:
     if len(activations) != 1 or len(outputs) != 1 or tuple(activations[0].shape) != (1, 50, 720):
         raise ValueError("pretrained gate was not observed exactly once")
 
-    source = activations[0].reshape(50, 720)[:32].float().contiguous()
-    n_columns = 32 * args.n_tiles
+    source = activations[0].reshape(50, 720)[: 50 if args.full_layer else 32].float().contiguous()
+    n_tiles = 64 if args.full_layer else args.n_tiles
+    n_columns = 32 * n_tiles
     weight = module.weight.detach().cpu().float()[:n_columns].contiguous()
     bias = None if module.bias is None else module.bias.detach().cpu().float()[:n_columns].contiguous()
     wrapper = nn.Module()
@@ -97,46 +100,69 @@ def main() -> None:
                 raise ValueError(f"first K32 panel differs from pinned {name}")
 
     # K is padded from 720 to 736; the final 16 columns are true zero bytes.
-    def panelize(array: np.ndarray, dtype: np.dtype) -> np.ndarray:
-        padded = np.zeros((array.shape[0], 736), dtype=dtype)
-        padded[:, :720] = array
-        if array.shape[0] == 32:
-            return padded.reshape(32, 23, 32).transpose(1, 0, 2).copy()
-        return padded.reshape(args.n_tiles, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+    def panelize(array: np.ndarray, dtype: np.dtype, outer_tiles: int) -> np.ndarray:
+        padded = np.zeros((outer_tiles * 32, 736), dtype=dtype)
+        padded[: array.shape[0], :720] = array
+        result = padded.reshape(outer_tiles, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+        return result[0] if outer_tiles == 1 else result
 
     arrays = {
-        "source_activation_bf16_words": panelize(source_bf16, np.dtype("uint16")),
-        "source_weight_bf16_words": panelize(weight_bf16, np.dtype("uint16")),
-        "activation_fp8": panelize(packed_a, np.dtype("uint8")),
-        "weight_fp8": panelize(packed_w, np.dtype("uint8")),
-        "source_output_float32": outputs[0].reshape(50, 2048)[:32, :n_columns].float().numpy().copy(),
+        "source_activation_bf16_words": panelize(source_bf16, np.dtype("uint16"), 2 if args.full_layer else 1),
+        "source_weight_bf16_words": panelize(weight_bf16, np.dtype("uint16"), n_tiles),
+        "activation_fp8": panelize(packed_a, np.dtype("uint8"), 2 if args.full_layer else 1),
+        "weight_fp8": panelize(packed_w, np.dtype("uint8"), n_tiles),
+        "source_output_float32": outputs[0]
+        .reshape(50, 2048)[: 50 if args.full_layer else 32, :n_columns]
+        .float()
+        .numpy()
+        .copy(),
     }
     if bias is not None:
         arrays["bias_float32"] = bias.numpy().copy()
-    if args.n_tiles > 1:
+    if n_tiles > 1:
         if args.reference_full_k_tile is None:
             parser.error("N64 capture requires the exact N32 full-K fixture")
         with np.load(args.reference_full_k_tile, allow_pickle=False) as prior_full:
             for name, observed in (
-                ("source_activation_bf16_words", arrays["source_activation_bf16_words"]),
-                ("activation_fp8", arrays["activation_fp8"]),
+                (
+                    "source_activation_bf16_words",
+                    arrays["source_activation_bf16_words"][0]
+                    if args.full_layer
+                    else arrays["source_activation_bf16_words"],
+                ),
+                ("activation_fp8", arrays["activation_fp8"][0] if args.full_layer else arrays["activation_fp8"]),
                 ("source_weight_bf16_words", arrays["source_weight_bf16_words"][0]),
                 ("weight_fp8", arrays["weight_fp8"][0]),
             ):
                 if not np.array_equal(observed, prior_full[name]):
                     raise ValueError(f"wider-N first tile differs from pinned full-K {name}")
+    if args.full_layer:
+        if args.reference_n128 is None:
+            parser.error("full-layer capture requires the pinned N128 fixture")
+        with np.load(args.reference_n128, allow_pickle=False) as prior_n128:
+            for name, observed in (
+                ("source_activation_bf16_words", arrays["source_activation_bf16_words"][0]),
+                ("activation_fp8", arrays["activation_fp8"][0]),
+                ("source_weight_bf16_words", arrays["source_weight_bf16_words"][:4]),
+                ("weight_fp8", arrays["weight_fp8"][:4]),
+            ):
+                if not np.array_equal(observed, prior_n128[name]):
+                    raise ValueError(f"full-layer prefix differs from pinned N128 {name}")
     args.out_dir.mkdir(parents=True)
     fixture = args.out_dir / "tile.npz"
     np.savez_compressed(fixture, **arrays)
     receipt = {
-        "schema": f"smolvla.atlas_gate{n_columns}_full_k_tile.v1",
+        "schema": "smolvla.atlas_gate_full_layer.v1"
+        if args.full_layer
+        else f"smolvla.atlas_gate{n_columns}_full_k_tile.v1",
         "checkpoint": CHECKPOINT,
         "checkpoint_safetensors_sha256": file_sha(args.checkpoint_dir / "model.safetensors"),
         "checkpoint_config_sha256": file_sha(args.checkpoint_dir / "config.json"),
         "module": MODULE,
         "full_mnk": [50, 2048, 720],
-        "tile_mnk": [32, n_columns, 720],
-        "n_tiles": args.n_tiles,
+        "tile_mnk": [50 if args.full_layer else 32, n_columns, 720],
+        "n_tiles": n_tiles,
+        "padded_m": 64 if args.full_layer else 32,
         "padded_k": 736,
         "k_panels": 23,
         "activation_e8m0_code": 122,
@@ -146,6 +172,7 @@ def main() -> None:
         "reference_full_k_tile_sha256": (
             sha(args.reference_full_k_tile.read_bytes()) if args.reference_full_k_tile is not None else None
         ),
+        "reference_n128_sha256": sha(args.reference_n128.read_bytes()) if args.reference_n128 is not None else None,
         "fixture_sha256": sha(fixture.read_bytes()),
         "arrays": {
             name: {"shape": list(array.shape), "dtype": str(array.dtype), "sha256": sha(array.tobytes())}
