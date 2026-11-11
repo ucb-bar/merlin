@@ -125,7 +125,15 @@ device-produced SiLU×up tiles across halted program reloads; the host
 changes only immutable FP8 weights. All intermediate and final VMEM bytes
 match independent RTL arithmetic after every phase in two runs, with zero
 DMA. The programs total 15,879 device cycles, excluding upload and reload
-time. Full K2048 is still open.
+time. That K64 milestone preceded the complete-K tile below.
+The [complete-K2048 output tile](EXPERT_MLP_PHASED_K2048.md) has since
+passed the same protocol over 64 distinct gate/up K720 channel tiles and
+one ordered down K2048 reducer. Its 65 compiler-generated programs passed
+two pinned model runs that checked every VMEM byte after every upload and
+program. Device execution totaled 476,435 cycles excluding 3,033,088 bytes
+of immutable uploads and program reloads; MXU0/VPU duty was
+83.63%/91.08%. It produces one M32×N32 output tile, not the complete
+M50×N720 expert layer.
 
 A source-derived masked attention K32 slice also compiles via the same
 resident ABI: Q BF16 pack at E8M0-121, MXU0 QK, masked VPU softmax and
@@ -163,8 +171,9 @@ practical IMEM bound, but remains unqualified because its temporary emitter
 reused an N64 source identity and its private spill is excluded from bytewise
 target comparison.
 
-Next, extend to the full M50×N2048 three weight phases, full K2048 expert
-down chain, and complete 50-query/64-output attention with K/V and
+Next, extend the gate subgroup across the full M50×N2048 three weight
+phases, tile the connected K2048 expert output across remaining M/N groups,
+and connect the 50-query/64-output attention kernel to K/V and
 projection/RoPE producers.
 The hand-scheduled reference results are comparison oracles for each step,
 not substitutes for that compiler proof. No physical board run is part of
