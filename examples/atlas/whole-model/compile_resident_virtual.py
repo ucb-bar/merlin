@@ -37,6 +37,11 @@ def compile_resident_virtual(
             "smolvla-gate32-k32": ("emit_gate_virtual.py", "gate32_full_k720", ("--k-panels", "1")),
             "smolvla-gate32-k720": ("emit_gate_virtual.py", "gate32_full_k720", ("--k-panels", "23")),
             "smolvla-gate-m50n64-k720": ("emit_gate_m64n64_virtual.py", "gate_full_m50n2048", ()),
+            "smolvla-gate-m50n64-mixed-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_full_m50n2048",
+                ("--mixed-units",),
+            ),
             "smolvla-gate-m50n128-k720": (
                 "emit_gate_m64n64_virtual.py",
                 "gate_full_m50n2048",

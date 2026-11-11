@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from atlas_bringup_gate import digest, mxu0_target_oracle
+from independent_mxu1_ipt_oracle import mxu1_accumulate, scale_to_bf16
 
 from merlin.semantic_compiler.model import KernelRequest, SemanticNode, TensorType
 
@@ -19,12 +20,13 @@ BASE_WORD = 0x84000 // 4
 FRAME_END_WORD = 196608
 
 
-def source_request(fixture: Path, capture: dict, n_tiles: int = N_TILES) -> KernelRequest:
+def source_request(
+    fixture: Path, capture: dict, n_tiles: int = N_TILES, *, mixed_units: bool = False
+) -> KernelRequest:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
     bf16 = TensorType((32, 32), "bf16", "atlas_rtl_bf16")
     fp8 = TensorType((32, 32), "fp8_e4m3fn", "atlas_e8m0")
-    acc = TensorType((32, 32), "atlas_mxu0_acc", "atlas_ordered_bf16_fma")
     nodes: list[SemanticNode] = []
     boundaries: list[tuple[str, str]] = []
     for m in range(M_BLOCKS):
@@ -47,25 +49,32 @@ def source_request(fixture: Path, capture: dict, n_tiles: int = N_TILES) -> Kern
                 SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (activation,), fp8, attrs=(("scale_code", 122),))
             )
             for n in range(n_tiles):
+                unit = n % 2 if mixed_units else 0
+                acc = TensorType(
+                    (32, 32),
+                    f"atlas_mxu{unit}_acc",
+                    "atlas_ordered_bf16_fma" if unit == 0 else "atlas_rtl_ipt_cap448",
+                )
                 weight = f"weight_{n}_{panel}"
                 product = f"acc_{m}_{n}_{panel}"
                 prior = previous[n]
                 nodes.append(
                     SemanticNode(
                         product,
-                        "atlas_mxu0_reset" if prior is None else "atlas_mxu0_accumulate",
+                        f"atlas_mxu{unit}_reset" if prior is None else f"atlas_mxu{unit}_accumulate",
                         (packed, weight) if prior is None else (packed, weight, prior),
                         acc,
                     )
                 )
                 previous[n] = product
         for n in range(n_tiles):
+            unit = n % 2 if mixed_units else 0
             assert previous[n] is not None
             raw = f"raw_result_{m}_{n}"
             output = f"gate_output_{m}_{n}"
             nodes.extend(
                 (
-                    SemanticNode(raw, "atlas_mxu0_readout_bf16", (previous[n],), bf16),
+                    SemanticNode(raw, f"atlas_mxu{unit}_readout_bf16", (previous[n],), bf16),
                     SemanticNode(output, "atlas_vpu_scale_bf16", (raw,), bf16, attrs=(("bits", 14208),)),
                 )
             )
@@ -79,11 +88,14 @@ def source_request(fixture: Path, capture: dict, n_tiles: int = N_TILES) -> Kern
         lowering_policy="strict-native",
         source_identity=(
             f"{capture['checkpoint']}:{capture['module']}:{digest(fixture.read_bytes())}:M50N{n_tiles * 32}K720"
+            + (":mixed-mxu0-mxu1" if mixed_units else "")
         ),
     )
 
 
-def emit_virtual(request: KernelRequest, n_tiles: int = N_TILES) -> tuple[str, dict[str, int]]:
+def emit_virtual(
+    request: KernelRequest, n_tiles: int = N_TILES, *, mixed_units: bool = False
+) -> tuple[str, dict[str, int]]:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
     if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(n_tiles)):
@@ -140,6 +152,7 @@ def emit_virtual(request: KernelRequest, n_tiles: int = N_TILES) -> tuple[str, d
                 ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
             )
             for n in range(n_tiles):
+                unit = n % 2 if mixed_units else 0
                 weight = f"weight_{n}_{panel}"
                 product = f"acc_{m}_{n}_{panel}"
                 state += 1
@@ -150,34 +163,35 @@ def emit_virtual(request: KernelRequest, n_tiles: int = N_TILES) -> tuple[str, d
                 state += 1
                 lines.append(
                     f'    %s{state}, %weight_handle_{m}_{n}_{panel} = "atlas.virtual_mxu_load_weight"'
-                    f"(%s{state - 1}, %{weight}_m{m}) {{unit = 0 : i32}} "
+                    f"(%s{state - 1}, %{weight}_m{m}) {{unit = {unit} : i32}} "
                     ": (!atlas.virtual_state, !atlas.virtual_fp8) -> "
-                    "(!atlas.virtual_state, !atlas.virtual_mxu_weight<0>)"
+                    f"(!atlas.virtual_state, !atlas.virtual_mxu_weight<{unit}>)"
                 )
                 prior = f"acc_{m}_{n}_{panel - 1}"
                 node = request.node(product)
                 if panel == 0:
-                    if node.op != "atlas_mxu0_reset" or node.inputs != (packed, weight):
+                    if node.op != f"atlas_mxu{unit}_reset" or node.inputs != (packed, weight):
                         raise ValueError("semantic MXU reset changed")
                     operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}"
-                    types = "!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<0>"
+                    types = f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>"
                     opname = "atlas.virtual_mxu_reset"
                 else:
-                    if node.op != "atlas_mxu0_accumulate" or node.inputs != (packed, weight, prior):
+                    if node.op != f"atlas_mxu{unit}_accumulate" or node.inputs != (packed, weight, prior):
                         raise ValueError("semantic MXU accumulation changed")
                     operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}, %{prior}"
                     types = (
-                        "!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<0>, "
-                        "!atlas.virtual_mxu_acc<0>"
+                        f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>, "
+                        f"!atlas.virtual_mxu_acc<{unit}>"
                     )
                     opname = "atlas.virtual_mxu_accumulate"
                 state += 1
                 lines.append(
                     f'    %s{state}, %{product} = "{opname}"({operands}) : ({types}) '
-                    "-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>)"
+                    f"-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<{unit}>)"
                 )
         lines.append(f'    %scale_{m} = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> !atlas.virtual_bf16')
         for n in range(n_tiles):
+            unit = n % 2 if mixed_units else 0
             prior = f"acc_{m}_{n}_{K_PANELS - 1}"
             raw = f"raw_result_{m}_{n}"
             output = f"gate_output_{m}_{n}"
@@ -186,7 +200,7 @@ def emit_virtual(request: KernelRequest, n_tiles: int = N_TILES) -> tuple[str, d
             state += 1
             lines.append(
                 f'    %s{state}, %{raw} = "atlas.virtual_mxu_readout_bf16"(%s{state - 1}, %{prior}) '
-                ": (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) "
+                f": (!atlas.virtual_state, !atlas.virtual_mxu_acc<{unit}>) "
                 "-> (!atlas.virtual_state, !atlas.virtual_bf16)"
             )
             lines.append(
@@ -207,6 +221,7 @@ def main() -> None:
     parser.add_argument("--fixture-npz", type=Path, required=True)
     parser.add_argument("--fixture-receipt", type=Path, required=True)
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -241,13 +256,19 @@ def main() -> None:
         for right in range(left + 1, args.n_tiles)
     ):
         raise ValueError("N tiles have identical weights")
-    request = KernelRequest.from_record(source_request(args.fixture_npz, capture, args.n_tiles).record())
-    virtual, slots = emit_virtual(request, args.n_tiles)
+    request = KernelRequest.from_record(
+        source_request(args.fixture_npz, capture, args.n_tiles, mixed_units=args.mixed_units).record()
+    )
+    virtual, slots = emit_virtual(request, args.n_tiles, mixed_units=args.mixed_units)
     staged_a = a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2")
     oracle_hashes = []
     for m in range(M_BLOCKS):
         for n in range(args.n_tiles):
-            oracle = mxu0_target_oracle(a_fp8[m], w_fp8[n])
+            oracle = (
+                scale_to_bf16(mxu1_accumulate(a_fp8[m], w_fp8[n], K_PANELS))
+                if args.mixed_units and n % 2
+                else mxu0_target_oracle(a_fp8[m], w_fp8[n])
+            )
             if m == 1 and np.any(oracle[18:]):
                 raise ValueError("M50 padded output rows are not zero")
             oracle_hashes.append(digest(oracle.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()))
@@ -257,7 +278,16 @@ def main() -> None:
     (args.out_dir / "receipt.json").write_text(
         json.dumps(
             {
-                "schema": f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_source.v1",
+                "schema": (
+                    f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_mixed_virtual_source.v1"
+                    if args.mixed_units
+                    else f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_source.v1"
+                ),
+                **(
+                    {"output_units": [n % 2 for _m in range(M_BLOCKS) for n in range(args.n_tiles)]}
+                    if args.mixed_units
+                    else {}
+                ),
                 "fixture_sha256": capture["fixture_sha256"],
                 "request_digest": request.digest(),
                 "virtual_sha256": digest(virtual.encode()),

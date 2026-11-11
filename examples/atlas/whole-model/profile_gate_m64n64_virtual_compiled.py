@@ -12,12 +12,14 @@ from collections import Counter
 from pathlib import Path
 
 from atlas_bringup_gate import digest, mxu0_target_oracle
+from independent_mxu1_ipt_oracle import mxu1_accumulate, scale_to_bf16
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiled-dir", type=Path, required=True)
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
+    parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--program-json", type=Path)
     parser.add_argument("--fixture-npz", type=Path, required=True)
     parser.add_argument("--atlas-source", type=Path, required=True)
@@ -46,7 +48,11 @@ def main() -> None:
     if (
         compiled["schema"] != "merlin.atlas_resident_virtual_compile.v1"
         or not isinstance(source, dict)
-        or source.get("schema") != f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_source.v1"
+        or source.get("schema") != (
+            f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_mixed_virtual_source.v1"
+            if args.mixed_units
+            else f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_source.v1"
+        )
         or (source["logical_m"], source["padded_m"], source["n"], source["k"]) != (50, 64, args.n_tiles * 32, 720)
         or compiled["virtual_sha256"] != source["virtual_sha256"]
         or compiled["requires_dram"]
@@ -72,7 +78,15 @@ def main() -> None:
         or [digest(row) for row in staged_w] != source["weight_staging_sha256"]
     ):
         raise ValueError("source staging hashes differ")
-    oracles = [[mxu0_target_oracle(a_fp8[m], w_fp8[n]) for n in range(args.n_tiles)] for m in range(2)]
+    oracles = [
+        [
+            scale_to_bf16(mxu1_accumulate(a_fp8[m], w_fp8[n], 23))
+            if args.mixed_units and n % 2
+            else mxu0_target_oracle(a_fp8[m], w_fp8[n])
+            for n in range(args.n_tiles)
+        ]
+        for m in range(2)
+    ]
     if any(np.any(oracles[1][n][18:]) for n in range(args.n_tiles)):
         raise ValueError("M50 padded output rows are not zero")
     outputs = [
@@ -127,10 +141,10 @@ def main() -> None:
             )
             for unit in (0, 1)
         }
-        expected_matmuls = 2 * 23 * args.n_tiles
+        expected_matmuls = 2 * 23 * (args.n_tiles // 2 if args.mixed_units else args.n_tiles)
         if operation_counts[0]["atlas.mxu_matmul"] != expected_matmuls or operation_counts[1][
             "atlas.mxu_matmul"
-        ]:
+        ] != (expected_matmuls if args.mixed_units else 0):
             raise ValueError("compiled image omitted or reassigned useful matrix updates")
     config = DefaultHardwareConfig()
     config.arch_state_config = dataclasses.replace(
@@ -197,7 +211,12 @@ def main() -> None:
     cycles = samples[0]["device_cycles"]
     useful_macs = 50 * args.n_tiles * 32 * 720
     receipt = {
-        "schema": f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_compiled_model.v1",
+        "schema": (
+            f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_mixed_virtual_compiled_model.v1"
+            if args.mixed_units
+            else f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_compiled_model.v1"
+        ),
+        "output_units": [n % 2 if args.mixed_units else 0 for _m in range(2) for n in range(args.n_tiles)],
         "execution_tier": "npu_model_only",
         "board_runs": 0,
         "compiler_receipt_sha256": digest(compiled_path.read_bytes()),
