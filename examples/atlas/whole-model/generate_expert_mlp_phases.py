@@ -24,13 +24,16 @@ def slot(name: str, kind: str, words: int, word: int, purpose: str) -> str:
             f'slot_word = {word} : i32, purpose = "{purpose}", pinned = true}} : () -> {SLOT}')
 
 
-def producer(tile: int, fixture_hash: str) -> str:
+def producer(tile: int, fixture_hash: str, *, activation_word: int = A_BASE,
+             full_resident: bool = False, m_block: int = 0) -> str:
+    attrs = "atlas.resident_vmem, atlas.resident_full_vmem" if full_resident else "atlas.resident_vmem"
+    name = f"expert_product_m{m_block}_{tile:02d}" if full_resident or m_block else f"expert_product_{tile:02d}"
     lines=[f"// Source-derived expert gate/up tile {tile}; numerical SiLU x up output stays in VMEM.",
            f"// Full gate/up weight fixture sha256 {fixture_hash}","module {",
-           f"  func.func @expert_product_{tile:02d}() -> {STATE} attributes {{atlas.resident_vmem}} {{",
+           f"  func.func @{name}() -> {STATE} attributes {{{attrs}}} {{",
            f'    %s0 = "atlas.virtual_start"() : () -> {STATE}']
     for panel in range(23):
-        lines.extend((slot(f"a_slot_{panel}","bf16",512,A_BASE+512*panel,"input"),
+        lines.extend((slot(f"a_slot_{panel}","bf16",512,activation_word+512*panel,"input"),
                       slot(f"g_slot_{panel}","fp8",256,G_BASE+256*panel,"input"),
                       slot(f"u_slot_{panel}","fp8",256,U_BASE+256*panel,"input")))
     lines.extend((slot("gate_slot","bf16",512,G_OUT_BASE,"output"),
@@ -97,15 +100,18 @@ def producer(tile: int, fixture_hash: str) -> str:
     return "\n".join(lines)
 
 
-def reducer(tiles: int, fixture_hash: str) -> str:
+def reducer(tiles: int, fixture_hash: str, *, output_word: int = Y_BASE,
+            full_resident: bool = False, m_block: int = 0, n_tile: int = 0) -> str:
+    attrs = "atlas.resident_vmem, atlas.resident_full_vmem" if full_resident else "atlas.resident_vmem"
+    name = f"expert_down_m{m_block}_n{n_tile}_k{tiles*32}" if full_resident or m_block or n_tile else f"expert_down_k{tiles*32}"
     lines=[f"// Ordered down K{tiles*32} from {tiles} on-device BF16 SiLU x up tiles.",
            f"// Down weight fixture sha256 {fixture_hash}","module {",
-           f"  func.func @expert_down_k{tiles*32}() -> {STATE} attributes {{atlas.resident_vmem}} {{",
+           f"  func.func @{name}() -> {STATE} attributes {{{attrs}}} {{",
            f'    %s0 = "atlas.virtual_start"() : () -> {STATE}']
     for index in range(tiles):
         lines.extend((slot(f"a_slot_{index}","bf16",512,S_OUT_BASE+512*index,"input"),
                       slot(f"w_slot_{index}","fp8",256,A_BASE+256*index,"input")))
-    lines.extend((slot("y_slot","bf16",512,Y_BASE,"output"),
+    lines.extend((slot("y_slot","bf16",512,output_word,"output"),
                   f'    %scale = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> {BF16}'))
     state="%s0"
     acc=""
