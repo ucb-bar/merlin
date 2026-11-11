@@ -80,6 +80,26 @@ MXU0/VPU busy totals (322/197 cycles), with zero DMA. The 127-cycle reduction
 is a model result for two identical panels and explicit diagnostic waits; it
 is not a measured board throughput or a runtime-pack pipeline result.
 
+`profile_native_gate32_resident.py` replays the native 508-byte MXU1 resident
+image against the same pretrained panel. The
+[correct physical-staging receipt](evidence/smolvla-gate32-native-mxu1-physical-model-v1.json)
+uses `pack_bf16_pair_halves` on the BF16 activation before the device's DRAM
+input. It gets the exact TorchAO FP8 packed bytes and an exact independent
+MXU1-cap448 dot plus VPU scale output in two model runs. The MXU1 target
+output differs from the fixture's MXU0-ordered BF16 output by 796/2,048
+bytes, as the two numerical policies differ. It takes 10,416 modeled cycles;
+MXU0/MXU1/VPU/DMA busy cycles are 35/70/199/9,662. MXU0 appears in the
+native pack region's implementation.
+
+The [row-major diagnostic receipt](evidence/smolvla-gate32-native-mxu1-rowmajor-diagnostic-v1.json)
+replays the BF16 bytes written by the original resident intake file. It
+reproduces the staged FP8 16-byte chunk order `0,32,1,33,...,31,63` and
+wrong final output. The compiler's region arithmetic matches its staged
+bytes; the intake must publish and obey the BF16 pair-halves input ABI. The
+runner's default physical mode asserts this and the independent MXU1 output
+oracle. `--input-layout row-major --record-mismatch` only records the failing
+diagnostic. Both receipts are model-only and have zero board runs.
+
 ## Independent MXU0 size ablations
 
 `run_unit_ablations.py` generates 14 diagnostic GEMM cases: a 32×32 output
