@@ -81,3 +81,26 @@ The committed 8-panel
 Use the same profiler arguments as above with `--unit 1` to reproduce it.
 The earlier MXU0 receipt was reproduced byte for byte after adding this
 variant. This result remains model-only and runs MXU1 separately from MXU0.
+
+## Simultaneous MXU0 and MXU1 probe
+
+The separate 192-byte [mixed image](gate32_mixed_mxu0_mxu1_vmem.mlir) loads the
+same pretrained FP8 activation into two different VRF register pairs and
+pushes the same immutable weight to both matrix units. It starts an MXU0
+matmul, then an MXU1 matmul one cycle later. Each unit's BF16 output is
+scaled on the VPU and stored in its own 2 KiB VMEM range. The
+[mixed receipt](evidence/smolvla-gate32-mixed-mxu0-mxu1-model-v1.json) uses
+the pretrained ordered MXU0 oracle for the first result and an independent
+MXU1 cap448 oracle for the second.
+
+Two pinned-model repetitions matched every output, input and guard byte with
+zero DMA. Each took **914 device cycles** (906 sampled cycles and 39 sampled
+instructions). MXU0, MXU1 and VPU were busy for **161, 101 and 197 cycles**
+respectively; MXU0 and MXU1 were busy concurrently for **35 cycles**. Their
+busy fractions over the full interval were 17.6%, 11.1% and 21.6%. The VPU
+ran after the matrix pair, so this image does not show matrix/VPU overlap.
+The 6,144-byte touched VMEM window plus eight guard bytes fits the conservative
+1 MiB VMEM budget. The source SHA-256 is
+`5266db07a538fb5472d18219103de64bb65dd4bbc372eb36686742c7c2891bc6`.
+This is a model-only two-unit execution probe, not a SmolVLA layer, board
+result, or throughput-optimized schedule.
