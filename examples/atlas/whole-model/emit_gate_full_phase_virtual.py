@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from atlas_bringup_gate import digest, mxu0_target_oracle
 from emit_gate_m64n64_virtual import emit_virtual, source_request
+from independent_mxu1_ipt_oracle import mxu1_accumulate, scale_to_bf16
 
 from merlin.semantic_compiler.model import KernelRequest
 
@@ -47,8 +48,8 @@ def layout(phase: int, group: int) -> tuple[int, dict[str, int]]:
     return global_n, words
 
 
-def resident_virtual(request: KernelRequest, slot_words: dict[str, int]) -> str:
-    virtual, old_words = emit_virtual(request)
+def resident_virtual(request: KernelRequest, slot_words: dict[str, int], *, mixed_units: bool = False) -> str:
+    virtual, old_words = emit_virtual(request, mixed_units=mixed_units)
     if set(old_words) != set(slot_words):
         raise ValueError("semantic graph and full-VMEM slots differ")
     marker = "attributes {atlas.resident_vmem}"
@@ -79,6 +80,7 @@ def main() -> None:
     parser.add_argument("--fixture-receipt", type=Path, required=True)
     parser.add_argument("--phase", type=int, required=True)
     parser.add_argument("--group", type=int, required=True)
+    parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -106,20 +108,24 @@ def main() -> None:
     selected_w = arrays["weight_fp8"][global_n : global_n + N_TILES_PER_GROUP]
     if selected_w.shape != (2, K_PANELS, 32, 32) or np.array_equal(selected_w[0], selected_w[1]):
         raise ValueError("source-derived N32 weight tiles are missing or identical")
-    base = source_request(args.fixture_npz, capture)
+    base = source_request(args.fixture_npz, capture, mixed_units=args.mixed_units)
     request = KernelRequest.from_record(
         dataclasses.replace(
             base,
             source_identity=f"{base.source_identity}:phase{args.phase}:group{args.group}:N{global_n}",
         ).record()
     )
-    virtual = resident_virtual(request, words)
+    virtual = resident_virtual(request, words, mixed_units=args.mixed_units)
     a_words = arrays["source_activation_bf16_words"]
     staged_a = a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2")
     oracle_hashes = []
     for m in range(M_BLOCKS):
         for n in range(N_TILES_PER_GROUP):
-            oracle = mxu0_target_oracle(arrays["activation_fp8"][m], selected_w[n])
+            oracle = (
+                scale_to_bf16(mxu1_accumulate(arrays["activation_fp8"][m], selected_w[n], K_PANELS))
+                if args.mixed_units and n % 2
+                else mxu0_target_oracle(arrays["activation_fp8"][m], selected_w[n])
+            )
             if m == 1 and np.any(oracle[18:]):
                 raise ValueError("M50 padded output rows are not zero")
             oracle_hashes.append(digest(oracle.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()))
@@ -129,7 +135,12 @@ def main() -> None:
     (args.out_dir / "receipt.json").write_text(
         json.dumps(
             {
-                "schema": "merlin.smolvla_gate_full_phase_n64_virtual_source.v1",
+                "schema": (
+                    "merlin.smolvla_gate_full_phase_n64_mixed_virtual_source.v1"
+                    if args.mixed_units
+                    else "merlin.smolvla_gate_full_phase_n64_virtual_source.v1"
+                ),
+                **({"output_units": [0, 1, 0, 1]} if args.mixed_units else {}),
                 "fixture_sha256": capture["fixture_sha256"],
                 "request_digest": request.digest(),
                 "virtual_sha256": digest(virtual.encode()),
