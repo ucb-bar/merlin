@@ -87,11 +87,35 @@ still use the captured mask or validate this pattern before specializing it.
 TorchAO E8M0 selection is Q/K/V code121 and P code117. This is source
 evidence, not an executable full-head Atlas image.
 
-On the device, QK must accumulate two K32 products per score tile. The VPU
-must combine row maxima and denominator sums across all six key tiles before
-packing P; per-tile softmax would change the result. It must suppress the
-29 padded key lanes and apply the source mask before reduction. PV then
-accumulates six key tiles for each of the four query/output tile pairs.
-Those cross-tile reductions and masked ragged-tail semantics are the next
-missing executable boundary. K/V producer packing and the actual projection
-and RoPE path remain separate integration work. No board run is claimed.
+`attention64_masked_two_key_tiles.mlir` is the next connected executable
+slice: queries `0:32`, the **full 64-wide** QK reduction, keys `96:160`,
+true fixture mask, cross-key softmax across both 32-key tiles, and PV into
+output columns `0:32`. The program does four MXU0 matmuls, two MXU1
+matmuls, and keeps QK scores, mask application, normalization and PV on
+Atlas. Q/K/V are prepacked fixture operands for this contraction test; they
+are not runtime projection outputs. The mask has 1,072 valid and 976 invalid
+lanes, including a completely masked second key tile in early rows.
+
+The 952-byte image touches 18,432 VMEM bytes from `0x1000..0x57ff`, with
+untouched guard words at `0x0ffc` and `0x5800`. Two pinned RTL-numerics
+`npu_model` runs exactly reproduce the committed target VMEM snapshot. The
+independent 64-key FP32 softmax oracle has maximum absolute P/PV differences
+of 0.01433/0.00612; every masked FP8 P lane is zero. The image took 7,981
+modeled cycles and 2,089 retired instructions. MXU0/MXU1/VPU busy cycles
+were 578/169/1,529, or 7.24%/2.12%/19.16% of runtime. The two scalar
+probability relayouts and fixed serial delays are the present utilization
+cost. The exact receipt and target snapshot are adjacent to the source.
+
+The independent oracle normalizes **only keys 96:160**. It cannot be
+compared elementwise to the pretrained full 163-key probability or output:
+those have a different denominator and additional PV terms. This slice is
+not a full head or a full layer.
+
+The new slice proves two K32 products per QK score tile, device mask
+application, cross-key row maxima and denominator sums, and two PV key
+tiles. Extending to six key blocks requires keeping row maxima and softmax
+denominators across all six blocks, excluding 29 padded lanes in the last
+block, and processing the second 14-row query block. The last block's
+ragged tail still needs an executable test. K/V producer packing and the
+actual projection and RoPE path remain separate integration work. No board
+run is claimed.
