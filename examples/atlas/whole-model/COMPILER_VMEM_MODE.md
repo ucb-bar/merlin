@@ -38,6 +38,22 @@ Atlas virtual `atlas.resident_vmem` mode together. The flag must reject
 unsupported layouts or operations without falling back to a DRAM program.
 The build receipt must record this selection so the mode is reviewable.
 
+With Merlin installed and `atlas-opt`/`atlas-emit` from the selected build on
+`PATH`, a source-admitted workload needs only that target-mode switch:
+
+```sh
+python -m merlin.compile_cli --atlas-bringup-no-dram \
+  --workload smolvla-gate32-k720 --output /path/to/fresh-output --json
+```
+
+The auto source cases are `smolvla-gate32-k32`, `smolvla-gate32-k720`,
+`smolvla-gate-m50n64-k720`, and `smolvla-patch-conv-k768-tile` (the last
+requires the sibling pinned Model2MLIR source fixture). Other admitted
+source graphs can use `--bringup-virtual-ir` and its matching
+`--bringup-source-receipt` under the same mode flag. Compilation produces
+`program.bin`, the optimized IR, and a receipt; model replay is a separate
+qualification step.
+
 The selected compiler mode must take a source-derived Merlin semantic graph,
 emit Atlas virtual IR, and run the registered optimized `--atlas-compile`
 pipeline. Its input and output values must live in checked, preinitialized or
