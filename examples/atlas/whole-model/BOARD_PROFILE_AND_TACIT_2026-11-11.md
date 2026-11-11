@@ -23,6 +23,40 @@ runners, source receipts, and pinned model evidence are in their respective
 mask inputs; upstream projections and the last 18 queries are model-tested
 but were not part of this physical run.
 
+## Isolated unit ablations
+
+Merlin emitted semantic programs from the pinned pretrained SmolVLA K720
+gate capture; Atlas-MLIR compiled them with `--atlas-bringup-no-dram` and
+`--bringup-profile-kernel-cycles`. The MXU0 and MXU1 programs each perform
+the captured 32×32×720 gate product, ending in a raw BF16 accumulator readout.
+The VPU program applies eight alternating BF16 half/double multiplies per
+captured 32×32 tile. It is an arithmetic utilization ablation, not a full
+SmolVLA layer. The compiled VPU program contains 184 VPU binary operations
+and no MXU instruction. All three images have no Atlas DMA instruction and
+fit the 64 KiB IMEM and 1 MiB VMEM limits. Two seeded pinned RTL-numerics
+model replays matched the exact full 1 MiB VMEM image for each program.
+
+| Case | Program | Board DBG1 cycles | Board C01 instret | Exact payload / restored VMEM / restored IMEM | Model selected-unit busy / model total cycles | Physical useful throughput |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MXU0 only | 988 B | 1,825 | 246 | 49,152 / 49,160 / 988 B | 1,682 / 1,832 = 91.8% | 404.0 valid MAC/cycle = 39.5% of nominal MXU0 peak |
+| MXU1 only | 1,080 B | 2,506 | 269 | 49,152 / 49,160 / 1,080 B | 1,571 / 2,513 = 62.5% | 294.2 valid MAC/cycle; MXU1 peak fraction unverified |
+| VPU only, depth 8 | 2,968 B | 15,402 | 741 | 94,208 / 94,216 / 2,968 B | 12,272 / 15,409 = 79.6% | 12.23 BF16 scale elements/cycle; VPU peak fraction unverified |
+
+The physical runner checked every payload byte and both guard words, then
+restored and verified the complete saved VMEM and IMEM windows. All three
+logs ended with `RUN_RESULT=PASS` and `HOST_RESUME_RC=0`. Their task `.tmp/`
+logs and SHA-256 values are:
+
+| Log | SHA-256 |
+| --- | --- |
+| `unit-util-mxu0-board-2026-11-11.log` | `27efb9647c7776a70678e6ceb11205d15c8ef037ebac61f29812cac42eff70a7` |
+| `unit-util-mxu1-board-2026-11-11.log` | `c97893a8bc8a982e78fecb34f66ebf4d108268b05e2472657dc8b5beeab52b99` |
+| `unit-util-vpu-depth8-board-2026-11-11.log` | `9868700d71e9738015e4839da1e57486905275dc83afbf170d078e9080c6ba6f` |
+
+The selected-unit busy fractions are **model estimates**, not TACIT
+measurements of physical busy signals. The physical numbers report useful
+arithmetic per elapsed Atlas cycle, including all staging and stalls.
+
 ## Atlas clock calibration
 
 The selected Atlas `CSRFile` increments C00 once per Atlas clock, including
@@ -63,9 +97,9 @@ throughput remains a separate objective.
 The emitted Atlas instruction stream and compiler schedule are known, so
 one can attribute *issued work* to MXU0, MXU1, and VPU. In-program C00
 snapshots around isolated phases can measure each phase's **physical elapsed
-cycles** and expose stalls or overlap relative to that schedule. TACIT could
-add a timestamped **host CPU** instruction trace if a readable sink is
-identified. Neither the known Atlas program nor a host trace by itself
+cycles** and expose stalls or overlap relative to that schedule. TACIT has
+a live DMA sink and could add a timestamped **host CPU** instruction trace
+once a safe capture destination is established. Neither the known Atlas program nor a host trace by itself
 reports how many physical clock edges each Atlas engine's busy signal was
 asserted. Call such reconstructed unit occupancy a schedule/model estimate,
 and report physical elapsed cycles and useful MAC throughput separately.
@@ -82,16 +116,23 @@ probe logs in task `.tmp/` have SHA-256
 and
 `a3d156946d09ed2d3194eb525e49defbea828e801dc39fb43d6b86039ba9b337`.
 
-The expected TACIT DMA sink at `0x03010000` did not behave as its source
-register map specifies: the documented 64-bit byte counter at `+0x10` read
-`0xffffffffffffffff` instead of its reset value zero, and a reversible write
-of `0x200f0000` to the documented destination at `+0x08` read back zero.
-The script had checked encoder control disabled and target zero before that
-write, restored the original destination zero, and resumed the host. Its log SHA-256 is
-`2933609c488289ab5c24c51b31d85ae6f0522133b88f34723cc8dcd4453e5915`.
-No trace was enabled and no DMA destination was used. This evidence rules
-out the **documented DMA capture path at that address** on this board; it
-does not rule out an alternate TACIT sink.
+The first DMA sink probe was misinterpreted. In the pinned TACIT source,
+`0x03010000` is the 64-bit destination register, `+0x08` is the read-only
+byte counter, and `+0x10` is the maximum-size register. The zero readback
+from a write to `+0x08` and all-ones read at `+0x10` are consistent with
+that map. A corrected read-only board probe saw destination `0`, counter
+`0`, and maximum size `0xffffffffffffffff`, exactly matching the source
+reset values. Its log `.tmp/tacit-pinned-map-2026-11-11.log` has SHA-256
+`a0f3562987f6abc4df1e21b4c9bce9221e37e81192dae6b978edcd8a1acc80ed`.
+
+With encoder control still `1` (disabled) and target still `0`, a bounded
+64-bit write of `0x200f0000` to the correct destination register at
+`0x03010000` read back the test value. The script restored destination `0`,
+verified that the byte counter stayed `0`, and resumed the host. Its log
+`.tmp/tacit-pinned-destination-2026-11-11.log` has SHA-256
+`56526720e5abb054633ced8b0aac8dd122e9fb7fad33553a366b1ca462eeaa08`.
+This proves the TACIT DMA sink register block is live. No trace was enabled,
+no DMA request was sent, and no board memory was changed.
 
 The selected public Chipyard tree configures TACIT and a DMA sink in
 `EE290SimConfig`, while the `EE290SimPeripheralConfig` marked as the
@@ -107,17 +148,20 @@ an eight-bit valid/ready top-level interface, not a USB or CSR reader.
 Sophia Lake's published carrier pin map lists SoC JTAG and UART, but does
 not establish a raw-byte-to-USB route. Therefore a direct physical
 MXU0/MXU1/VPU occupancy measurement remains unproven with the current
-JTAG/USB path, despite a real TACIT encoder.
+public integration and JTAG/USB path. The live board may differ from this
+source; the sink fingerprint alone cannot reveal whether extra Atlas events
+were wired into its trace stream.
 
-The next safe hardware step is to locate the exact taped-out sink binding
-or generated pin map, then make a bounded capture through the corresponding
-reachable output. Do not enable target 1 assuming DMA or write an off-chip
-destination: the known DMA register path did not respond and the bringup
-board has no connected DRAM. Meanwhile the compiler's in-program cycle
-snapshots and isolated unit ablations can quantify physical useful
-throughput without claiming physical engine busy duty.
+The next safe hardware step is to establish an on-chip capture destination
+and the exact taped-out trace source before enabling the DMA target. The
+bringup board has no connected DRAM, so an arbitrary off-chip destination
+would be unsafe. Meanwhile the compiler's in-program cycle snapshots and
+isolated unit ablations can quantify physical useful throughput without
+claiming physical engine busy duty.
 
 Primary source references: [selected Chipyard config](https://github.com/ucb-ee194-tapeout/bringup-chipyard/blob/245f2a9d203be685176cc01e26e28029c5593202/generators/chipyard/src/main/scala/config/AtlasConfigs.scala),
+[pinned TACIT DMA sink](https://github.com/ucb-ee194-tapeout/tacit/blob/4b18ba9215f12c9cd49358233df6da1c97c7c998/src/main/scala/TraceSinkDMA.scala),
+[pinned CPU trace interface](https://github.com/ucb-ee194-tapeout/rocket-chip/blob/d4796e78d26acd169e07e55bc96a44b51a954818/src/main/scala/trace/TraceCoreInterface.scala),
 [Atlas core](https://github.com/ucb-bar/atlas-npu/blob/0079c0541111197741a231c002e3843fa6f545b2/src/main/scala/diplomatic/top/AtlasCore.scala),
 [Atlas tile](https://github.com/ucb-bar/atlas-npu/blob/0079c0541111197741a231c002e3843fa6f545b2/src/main/scala/diplomatic/top/AtlasTile.scala),
 and [Sophia Lake carrier](https://github.com/ucb-bar/Sophia-Lake).
