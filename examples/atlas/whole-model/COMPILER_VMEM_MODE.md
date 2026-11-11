@@ -86,6 +86,14 @@ first K32 down panel. It verifies gate, up, SiLU and down outputs plus all
 1,176 instructions, zero DMA, MXU0/VPU duty 81.57%/89.66%. The down result
 is only a K32 partial sum of K2048; expanding to all 64 channel tiles
 needs temporal immutable weight staging under the 1 MiB cap.
+The [phased K64 continuation](EXPERT_MLP_CONNECTED_K64.md) has now
+compiled two distinct K720 gate/up channel tiles and an ordered K64 down
+reduction as three resident programs. One pinned model core preserves
+device-produced SiLU×up tiles across halted program reloads; the host
+changes only immutable FP8 weights. All intermediate and final VMEM bytes
+match independent RTL arithmetic after every phase in two runs, with zero
+DMA. The programs total 15,879 device cycles, excluding upload and reload
+time. Full K2048 is still open.
 
 A source-derived masked attention K32 slice also compiles via the same
 resident ABI: Q BF16 pack at E8M0-121, MXU0 QK, masked VPU softmax and
@@ -113,7 +121,11 @@ words (8 KiB), separate from the 64 KiB bringup IMEM capacity. A full
 gate phase uses `0x1000..0xf9000`, so it needs a verified per-function
 placement plan that relocates PACK scratch and spills into the remaining
 VMEM without aliasing. The current mode fails closed on layouts outside its
-proved frame.
+proved frame. The [capacity probe](GATE_FULL_PHASE_COMPILER_CAPACITY.md)
+pins the exact N896 live layout and its conflict with current fixed PACK
+scratch. A larger N128 image did run exactly in the model but is deliberately
+unqualified: it exceeds the current 8 KiB generated-program budget and
+reuses an N64 source identity.
 
 Next, extend to the full M50×N2048 three weight phases, full K2048 expert
 down chain, and complete 50-query/64-output attention with K/V and
