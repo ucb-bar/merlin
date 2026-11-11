@@ -125,6 +125,7 @@ def main() -> None:
     args.out.write_text(source)
     abi = {"schema": "merlin.smolvla_expert_down_virtual_abi.v1", "mode": args.mode,
            "fixture_sha256": receipt["fixture_sha256"], "source_sha256": sha(source.encode()),
+           "virtual_sha256": sha(source.encode()),
            "panel_count": args.panels, "tile_mnk": [32,32,args.panels*32],
            "e8m0_codes": [receipt["activation_e8m0_code"], receipt["weight_e8m0_code"]],
            "vmem_capacity_bytes": 1048576,

@@ -469,5 +469,6 @@
   "output_bytes": 2048,
   "vmem_staged_bytes": 198656,
   "vmem_address_end_exclusive": 739328,
-  "compiler_status": "requires Atlas resident VMEM pinned-slot ABI"
+  "compiler_status": "requires Atlas resident VMEM pinned-slot ABI",
+  "virtual_sha256": "859f50e6ac62e3dbcba5c849e35a355730aa8817a83e6b3977cb25867caab046"
 }

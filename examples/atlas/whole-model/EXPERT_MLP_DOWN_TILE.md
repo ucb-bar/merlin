@@ -93,6 +93,25 @@ rejects `purpose = "input"`; the resident boundary pass must be present to
 recompile this virtual graph. The source-observed down activation remains a
 VMEM input; the gate/up/SiLU producer path is still not connected.
 
+The generic Merlin no-DRAM compile entry point independently produced the
+same program SHA256
+`987d1954ae97b4d4c6bfa5f5c2a767b9fa6ac19bbeb0ead437b0e5c829f1cf1c`:
+
+```sh
+PYTHONPATH=src python -m merlin.compile_cli \
+  --atlas-bringup-no-dram \
+  --workload smolvla-expert-down-k2048 \
+  --atlas-virtual-ir examples/atlas/whole-model/expert_down2048_resident_virtual.mlir \
+  --atlas-source-receipt examples/atlas/whole-model/evidence/smolvla-expert-down2048-resident-virtual-abi-v1.json \
+  --atlas-compiler-source /scratch/agustin/merlin/tasks/atlas-attention-vmem/atlas-mlir \
+  --atlas-compiler-bin /scratch/agustin/merlin/tasks/atlas-attention-vmem/.tmp/atlas-build/bin \
+  --output ../.tmp/expert-down-generic-cli --run none --json
+```
+
+The CLI receipt pins the Atlas source revision, 1 MiB VMEM and 64 KiB IMEM
+budgets, source ABI hash, zero DMA, and zero DRAM requirement. The CLI
+compiles only; the independent model receipt above qualifies execution.
+
 ## SiLU tile and remaining MLP boundary
 
 The selected RTL model provides an exhaustive BF16 `tanh` LUT. For the

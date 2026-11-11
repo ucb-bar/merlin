@@ -4,7 +4,7 @@
   "board_runs": 0,
   "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
   "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.down_proj",
-  "atlas_compiler_revision": "7985b8b6f4396222735c13f55473f03d1efbedc9",
+  "atlas_compiler_revision": "96bd6f4039557878581a5ba31b4a90936ff91e30",
   "selected_variant_inventory_sha256": "d963f4e5b0a0b2674358f1512380825cddb993ac5aa41736a619bc1f5a6ad3f5",
   "fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
   "program_sha256": "987d1954ae97b4d4c6bfa5f5c2a767b9fa6ac19bbeb0ead437b0e5c829f1cf1c",
@@ -16,7 +16,7 @@
   "vmem_staged_bytes": 198656,
   "memory_check": "every byte of the conservative 1 MiB VMEM budget, including all unstaged bytes and guards",
   "program_origin": "registered Atlas virtual compiler resident VMEM",
-  "resident_virtual_abi_sha256": "69c9c82ef8a8bb39c157dab60feb156cfbc4b3a1a515ebd31ebfc3a47ce59690",
+  "resident_virtual_abi_sha256": "20bf2e2a8a408100780af8fed36d9d966844f370745690dab66209948c1d122f",
   "requires_dram": false,
   "dma_instruction_count": 0,
   "tile_mnk": [
