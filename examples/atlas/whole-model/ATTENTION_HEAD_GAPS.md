@@ -14,7 +14,7 @@ are diagnostic outputs.
 This first compiler slice covers queries 0:32, keys 96:128, QK reduction
 0:32 and value columns 0:32. Its true source prefix mask gives 18..32
 enabled keys per row. Two pinned RTL-numerics core-model runs each took
-3,050 cycles and 1,896 retired instructions; MXU0/MXU1/VPU busy cycles
+3,050 cycles and 1,904 retired instructions; MXU0/MXU1/VPU busy cycles
 were 130/70/928, or 4.26%/2.30%/30.43%. DMA was idle. Every masked
 probability was zero. Independent target arithmetic checks matched the
 saved BF16 probability-to-FP8 pack and BF16 PV scale exactly. Against the
@@ -23,6 +23,16 @@ were 0.00834 for probabilities and 0.00784 for PV. The pinned
 `attention_k32_masked_virtual_receipt.json` and 5,120-byte target artifact
 record source, compiler, image, RTL, model and output hashes. The source
 capture is `attention_full_head0` from model2mlir commit `db31225`.
+
+Recompiling the identical virtual source on the main task's newer Atlas
+compiler produced a 404-byte image. Two independent pinned full-VMEM runs
+matched the same frozen P FP8, P BF16 and PV BF16 targets exactly in 1,241
+cycles and 100 retired instructions. MXU0/MXU1/VPU busy cycles were
+200/70/997 (16.12%/5.64%/80.34% of the complete interval). The
+[main-branch receipt](attention_k32_masked_virtual_optimized_receipt.json)
+records its compiler and image hashes separately from the original
+676-byte/3,050-cycle branch result. These are two compiled schedules for
+one partial attention slice, not two different model shapes.
 
 This compiled slice is not a full head: the second QK reduction block,
 remaining 131 keys, final 18 query rows and second 32 output columns still

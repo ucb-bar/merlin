@@ -57,6 +57,12 @@ oracle and full 1 MiB VMEM snapshot in two pinned `npu_model` runs: 475
 cycles, 40 retired instructions. This is a bounded lowering, not yet a
 general Model2MLIR source-graph converter.
 
+The same single flag now auto-emits and compiles a distinct-panel K720 gate
+tile: 2,336 bytes, 3,576 cycles, 583 instructions, zero DMA, exact two-run
+full-memory model proof. MXU0/VPU engine duty is 85.49%/87.39%, while
+useful work is 206.17 MAC/cycle. The checked gate-specific semantic mapping
+is documented in [GATE_VIRTUAL_COMPILER.md](GATE_VIRTUAL_COMPILER.md).
+
 The same resident compiler ABI now qualifies the pretrained expert down
 K2048 tile (6,404 bytes, 9,234 cycles, 1,600 instructions, MXU0/VPU busy
 91.27%/92.90%, 227.11 useful MAC/cycle) and a source-observed gate/up
@@ -64,6 +70,13 @@ SiLU32 tile (156 bytes, 531 cycles, 38 instructions, VPU busy 86.25%).
 Both are exact against independent target arithmetic and all 1 MiB VMEM
 bytes in two pinned model runs. The down input and SiLU inputs are staged
 source values; the projection/activation chain is not connected yet.
+
+A source-derived masked attention K32 slice also compiles via the same
+resident ABI: Q BF16 pack at E8M0-121, MXU0 QK, masked VPU softmax and
+P pack at117, then MXU1 PV. Its 676-byte image takes 3,050 cycles and
+1,904 instructions in two exact pinned full-memory runs, with zero DMA.
+It covers only keys96:128 and one query block; K/V are staged FP8 values.
+The six-key global softmax and full 163-key head remain separate work.
 
 The present allocator permits external slots only in bank 2
 `0x84000..0xbffff` and the generated-stream policy caps output at 2,048
@@ -73,8 +86,8 @@ placement plan that relocates PACK scratch and spills into the remaining
 VMEM without aliasing. The current mode fails closed on layouts outside its
 proved frame.
 
-After that, extend to the distinct-panel K720 gate, full M50×N2048 three
-weight phases, connected gate/up/SiLU/down, and connected 163-key masked attention.
+Next, extend to the full M50×N2048 three weight phases,
+connected gate/up/SiLU/down, and connected 163-key masked attention.
 The hand-scheduled reference results are comparison oracles for each step,
 not substitutes for that compiler proof. No physical board run is part of
 the current offline work.
