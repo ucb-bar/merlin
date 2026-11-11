@@ -53,6 +53,13 @@ def main() -> None:
         or compiled["dma_instruction_count"]
     ):
         raise ValueError("not the checked resident patch compiler result")
+    profile_contract = compiled.get("kernel_cycle_profile")
+    profiled = profile_contract is not None
+    if profiled and (
+        profile_contract.get("schema") != "atlas.dbg1_c00_delta32.v1"
+        or "profile-kernel-cycles=true" not in compiled["compiler_pass"]
+    ):
+        raise ValueError("unknown kernel cycle profile contract")
     image = (args.compiled_dir / "program.bin").read_bytes()
     if digest(image) != compiled["program_sha256"] or len(image) > 65536:
         raise ValueError("compiled patch image differs or exceeds IMEM")
@@ -163,14 +170,21 @@ def main() -> None:
         busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
         if busy["DmaExecutionUnit"]:
             raise ValueError("DMA was active")
-        samples.append({
+        sample = {
             "cycles": core.cycle_count - start,
             "cycle_csr_delta": core.arch_state.read_csrf(0xC00),
             "instruction_csr_delta": core.arch_state.read_csrf(0xC01),
             "unit_busy_cycles": busy,
             "output_sha256": digest(observed[slots["output"] * 4 : slots["output"] * 4 + 2048]),
             "full_vmem_sha256": digest(observed),
-        })
+        }
+        if profiled:
+            sample["kernel_cycle_delta32_dbg1"] = core.arch_state.read_csrf(0xC11)
+            sample["completion_dbg0"] = core.arch_state.read_csrf(0xC10)
+            if (sample["completion_dbg0"] != 1 or sample["kernel_cycle_delta32_dbg1"] < 1
+                    or sample["kernel_cycle_delta32_dbg1"] > sample["cycles"]):
+                raise ValueError("profiled patch counters are inconsistent")
+        samples.append(sample)
     if samples[0] != samples[1]:
         raise ValueError("two pinned patch runs differ")
     cycles = samples[0]["cycles"]
@@ -202,6 +216,14 @@ def main() -> None:
         "vmem_capacity_bytes": 1048576,
         "imem_capacity_bytes": 65536,
     }
+    if profiled:
+        receipt["kernel_cycle_profile"] = {
+            "schema": "atlas.dbg1_c00_delta32.v1",
+            "cycle_counter": "in-program C00 snapshot delta in DBG1/C11",
+            "instret_counter": "C01 after ECALL (model excludes JTAG overhead)",
+            "cycle_width_bits": 32,
+            "board_measured": False,
+        }
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps({"cycles": cycles, "program_sha256": compiled["program_sha256"]}))
 

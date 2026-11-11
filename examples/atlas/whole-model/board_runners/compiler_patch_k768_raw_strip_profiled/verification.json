@@ -1,0 +1,66 @@
+{
+  "schema": "merlin.compiler_patch_k768_raw_strip_profiled_bulk_board_dryrun.v1",
+  "board_executed": false,
+  "program_sha256": "72efc46ed94e0770e779d81bc3102554789f47bb4a5e044f2be1e2b2671ba1e2",
+  "runner_sha256": "9cb92025b5b6037bf553380639d4189ec8fca103adc2079a342c5e5b3292a5d9",
+  "asset_sha256": {
+    "vmem-input.bin": "af41d8208088417ef2266dcca8f4ca166d61d30f86098b2484996f8b274b3ae0",
+    "vmem-expected.bin": "4dbc3ce1bc02c6f9d0fdf33649c03928f48c76c84cd7e5bae8692c3452f19d23",
+    "imem-program.bin": "72efc46ed94e0770e779d81bc3102554789f47bb4a5e044f2be1e2b2671ba1e2"
+  },
+  "scenarios": {
+    "pass": {
+      "result": "PASS",
+      "log_sha256": "4fc152c6d9be144f523f7f8ecc50ab7868bae6db36c38b946368d18aff1dcbd6"
+    },
+    "wrong_misa": {
+      "result": "FAIL",
+      "log_sha256": "d9357d805bfddc1f025c401e34146842297f04367459cb8c53041ccb66686636"
+    },
+    "wrong_status": {
+      "result": "FAIL",
+      "log_sha256": "53c48c6a0497d2eda17cf5993a8f2cfcd3d8d1d996c63172ff47f5945513383b"
+    },
+    "counter_zero": {
+      "result": "FAIL",
+      "log_sha256": "0feb592cac8aa087a28b7a001572873dcf13b4b250693faedc2ca07d9ef689a3"
+    },
+    "cycle_zero": {
+      "result": "FAIL",
+      "log_sha256": "78805423c1ba4a92d67974aedc764c61533d4a7aca9a9599bae1ec7eed72fd5b"
+    },
+    "completion_zero": {
+      "result": "FAIL",
+      "log_sha256": "f76109f3c355b92fb0b85dd66a318cd6529d4810f15b137047e865e3b384f8ce"
+    },
+    "output_corrupt": {
+      "result": "FAIL",
+      "log_sha256": "914f27884aba7eda1223c3a08307ee5197630f5a098a0c6c6d1e845bd5cb8c4e"
+    },
+    "timeout": {
+      "result": "FAIL",
+      "log_sha256": "c2079a27e21a6781458a9a55a7b92d1ed2920066f7561a1b712957edf8892d92"
+    },
+    "stage_partial": {
+      "result": "FAIL",
+      "log_sha256": "70774662cd31292a22ec4b8c2b2ddb511d17f5e1f1476912661db1f52a8d9c08"
+    },
+    "backup_verify_failure": {
+      "result": "FAIL",
+      "log_sha256": "e88e2ff8ebaa1f1cf2576f3bb82de6b993d356eada93018689a345cd712ca941"
+    },
+    "stop_failure": {
+      "result": "FAIL",
+      "log_sha256": "4a00913cde21c829f92617f0db9d369bef1569051b325d0d175bc53dd13eda43"
+    },
+    "vm_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "8ef0e6bd5984617c9247fb1a9067bad99ad278c06cc0489348c14d11ce7e1134"
+    },
+    "im_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "1e52c9068fd67dd748afed067aa3f68aa401c2d00cfd4da53d2ceb2776317d04"
+    }
+  },
+  "real_openocd_tampered_preflight_log_sha256": "0cb5b9978c4fb269e1a3981e3909b0d93973c23e48797e4c7bf88c8291ac7fd8"
+}

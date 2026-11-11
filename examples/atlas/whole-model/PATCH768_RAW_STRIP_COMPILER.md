@@ -68,3 +68,9 @@ To reproduce the model check with a fresh compile output, use
 `profile_patch768_virtual_compiled.py --raw-strip` with the pinned fixture,
 Atlas source/build, and pinned `npu_model` source/Git directory. The profiler
 checks every raw-panel alias and the full VMEM state twice.
+
+An optional compiler cycle-profile pass produces a distinct **2,504-byte**
+image with the same numerical result and an in-program DBG1 cycle interval.
+Its two-run model and [guarded bulk board candidate](COMPILER_PATCH_K768_RAW_STRIP_PROFILED_BOARD_RUNNER.md)
+are prepared separately. The original single-flag image and its hash above
+remain unchanged.
