@@ -1,5 +1,37 @@
 # Toward a resident SmolVLA expert attention head
 
+## Registered virtual compiler milestone
+
+`attention_k32_masked_virtual.mlir` is a source-derived `func.func` with
+`atlas.resident_vmem`, pinned VMEM input/output slots, and virtual Q pack,
+MXU0 QK, masked VPU softmax, P pack, and MXU1 PV operations. It compiles
+through the registered 19-pass `--atlas-compile` pipeline. The emitted image
+is 676 bytes and has no DMA or DRAM boundary. The BF16 Q input is staged in
+the physical two-half tile layout; K and V are source-captured FP8 panels.
+All numerical intermediates stay on Atlas. Saved P BF16, P FP8 and PV BF16
+are diagnostic outputs.
+
+This first compiler slice covers queries 0:32, keys 96:128, QK reduction
+0:32 and value columns 0:32. Its true source prefix mask gives 18..32
+enabled keys per row. Two pinned RTL-numerics core-model runs each took
+3,050 cycles and 1,896 retired instructions; MXU0/MXU1/VPU busy cycles
+were 130/70/928, or 4.26%/2.30%/30.43%. DMA was idle. Every masked
+probability was zero. Independent target arithmetic checks matched the
+saved BF16 probability-to-FP8 pack and BF16 PV scale exactly. Against the
+independent quantized FP32 **partial** oracle, maximum absolute differences
+were 0.00834 for probabilities and 0.00784 for PV. The pinned
+`attention_k32_masked_virtual_receipt.json` and 5,120-byte target artifact
+record source, compiler, image, RTL, model and output hashes. The source
+capture is `attention_full_head0` from model2mlir commit `db31225`.
+
+This compiled slice is not a full head: the second QK reduction block,
+remaining 131 keys, final 18 query rows and second 32 output columns still
+need connected virtual lowering. The current resident ABI admits external
+slots only within `0x84000..0xBFFFF`; broader full-gate staging overlaps
+fixed compiler PACK and spill scratch. A per-function placement plan with
+external/scratch nonoverlap proof is needed before claiming a full-VMEM
+resident layout.
+
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands
 `[1,15,50,163] @ [1,15,163,64]`. This work selects head 0.
