@@ -77,11 +77,13 @@ The serialized scalar probability relayout still limits utilization.
 
 ## Precise remaining boundary
 
-The current pretrained fixture contains only first-32-column Q/K/PV panels
-and no attention mask. It cannot establish the 64-wide QK reduction,
-163-key normalization or masked source output. A full-head fixture must
-capture all head-0 Q/K/V operands, the actual mask and its row/column
-broadcast semantics, and the source result for the same flow step.
+The [full pretrained head-0 source fixture](../../../../model2mlir/workloads/smolvla/fixtures/attention_full_head0/receipt.json)
+now captures Q50×64, K-transpose64×163, source probabilities50×163,
+V163×64, scaled QK scores, output50×64, and the actual broadcast mask50×163.
+It contains 6,925 enabled and 1,225 disabled mask entries. The exporter
+checks that the captured QK, mask and softmax exactly reproduce the PV input.
+TorchAO E8M0 selection is Q/K/V code121 and P code117. This is source
+evidence, not an executable full-head Atlas image.
 
 On the device, QK must accumulate two K32 products per score tile. The VPU
 must combine row maxima and denominator sums across all six key tiles before
