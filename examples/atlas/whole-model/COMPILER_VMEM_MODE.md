@@ -29,6 +29,13 @@ is not a qualified replacement.
 
 ## Required resident VMEM mode
 
+The intended user entry point is one Merlin compile flag,
+`--atlas-bringup-no-dram`. It selects the pinned Sophia Lake bringup target,
+the selected RTL, a 1 MiB VMEM limit, a 64 KiB practical IMEM limit, and the
+Atlas virtual `atlas.resident_vmem` mode together. The flag must reject
+unsupported layouts or operations without falling back to a DRAM program.
+The build receipt must record this selection so the mode is reviewable.
+
 The selected compiler mode must take a source-derived Merlin semantic graph,
 emit Atlas virtual IR, and run the registered optimized `--atlas-compile`
 pipeline. Its input and output values must live in checked, preinitialized or
