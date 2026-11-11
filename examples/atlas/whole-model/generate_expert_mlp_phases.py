@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Generate resident expert gate/up producers and ordered down K32-panel reducer."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from generate_expert_connected_k32 import (
+    STATE, BF16, FP8, SLOT, A_BASE, G_BASE, U_BASE, Y_BASE,
+    G_OUT_BASE, U_OUT_BASE, S_OUT_BASE, checked, sha,
+)
+
+PANEL_A_BYTES = 2048
+PANEL_W_BYTES = 1024
+SPILL_FRAME_END_EXCLUSIVE = 196608*4
+
+
+def slot(name: str, kind: str, words: int, word: int, purpose: str) -> str:
+    return (f'    %{name} = "atlas.virtual_slot"() {{kind = "{kind}", words = {words} : i32, '
+            f'slot_word = {word} : i32, purpose = "{purpose}", pinned = true}} : () -> {SLOT}')
+
+
+def producer(tile: int, fixture_hash: str) -> str:
+    lines=[f"// Source-derived expert gate/up tile {tile}; numerical SiLU x up output stays in VMEM.",
+           f"// Full gate/up weight fixture sha256 {fixture_hash}","module {",
+           f"  func.func @expert_product_{tile:02d}() -> {STATE} attributes {{atlas.resident_vmem}} {{",
+           f'    %s0 = "atlas.virtual_start"() : () -> {STATE}']
+    for panel in range(23):
+        lines.extend((slot(f"a_slot_{panel}","bf16",512,A_BASE+512*panel,"input"),
+                      slot(f"g_slot_{panel}","fp8",256,G_BASE+256*panel,"input"),
+                      slot(f"u_slot_{panel}","fp8",256,U_BASE+256*panel,"input")))
+    lines.extend((slot("gate_slot","bf16",512,G_OUT_BASE,"output"),
+                  slot("up_slot","bf16",512,U_OUT_BASE,"output"),
+                  slot("product_slot","bf16",512,S_OUT_BASE+512*tile,"output"),
+                  f'    %scale = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> {BF16}',
+                  f'    %half = "atlas.virtual_vpu_splat"() {{bits = 16128 : i32}} : () -> {BF16}',
+                  f'    %one = "atlas.virtual_vpu_splat"() {{bits = 16256 : i32}} : () -> {BF16}'))
+    state="%s0"
+    number=0
+    def next_state() -> str:
+        nonlocal number
+        number+=1
+        return f"%s{number}"
+    def projection(name: str) -> str:
+        nonlocal state
+        acc=""
+        for panel in range(23):
+            a,w=f"%{name}_a{panel}",f"%{name}_w{panel}"
+            next_s=next_state()
+            lines.append(f'    {next_s}, {a} = "atlas.virtual_restore"({state}, %a_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {BF16})')
+            state=next_s
+            next_s=next_state()
+            lines.append(f'    {next_s}, {w} = "atlas.virtual_restore"({state}, %{name}_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})')
+            state=next_s
+            packed=f"%{name}_packed{panel}"
+            lines.append(f'    {packed} = "atlas.virtual_pack_fp8"({a}) {{scale_code = 122 : i32}} : ({BF16}) -> {FP8}')
+            weight=f"%{name}_weight{panel}"
+            next_s=next_state()
+            lines.append(f'    {next_s}, {weight} = "atlas.virtual_mxu_load_weight"({state}, {w}) {{unit = 0 : i32}} : ({STATE}, {FP8}) -> ({STATE}, !atlas.virtual_mxu_weight<0>)')
+            state=next_s
+            next_s=next_state()
+            new_acc=f"%{name}_acc{panel}"
+            if panel==0:
+                lines.append(f'    {next_s}, {new_acc} = "atlas.virtual_mxu_reset"({state}, {packed}, {weight}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<0>) -> ({STATE}, !atlas.virtual_mxu_acc<0>)')
+            else:
+                lines.append(f'    {next_s}, {new_acc} = "atlas.virtual_mxu_accumulate"({state}, {packed}, {weight}, {acc}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<0>, !atlas.virtual_mxu_acc<0>) -> ({STATE}, !atlas.virtual_mxu_acc<0>)')
+            state,acc=next_s,new_acc
+        next_s=next_state()
+        dot=f"%{name}_dot"
+        lines.append(f'    {next_s}, {dot} = "atlas.virtual_mxu_readout_bf16"({state}, {acc}) : ({STATE}, !atlas.virtual_mxu_acc<0>) -> ({STATE}, {BF16})')
+        state=next_s
+        result=f"%{name}_result"
+        lines.append(f'    {result} = "atlas.virtual_vpu_binary"({dot}, %scale) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}')
+        return result
+    gate=projection("g")
+    next_s=next_state()
+    lines.append(f'    {next_s} = "atlas.virtual_save"({state}, %gate_slot, {gate}) : ({STATE}, {SLOT}, {BF16}) -> {STATE}')
+    state=next_s
+    up=projection("u")
+    next_s=next_state()
+    lines.append(f'    {next_s} = "atlas.virtual_save"({state}, %up_slot, {up}) : ({STATE}, {SLOT}, {BF16}) -> {STATE}')
+    state=next_s
+    lines.extend((
+        f'    %gate_half = "atlas.virtual_vpu_binary"({gate}, %half) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}',
+        f'    %tanh = "atlas.virtual_vpu_unary"(%gate_half) {{kind = "tanh"}} : ({BF16}) -> {BF16}',
+        f'    %one_plus = "atlas.virtual_vpu_binary"(%one, %tanh) {{kind = "add"}} : ({BF16}, {BF16}) -> {BF16}',
+        f'    %silu = "atlas.virtual_vpu_binary"(%gate_half, %one_plus) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}',
+        f'    %product = "atlas.virtual_vpu_binary"(%silu, {up}) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}',
+    ))
+    next_s=next_state()
+    lines.append(f'    {next_s} = "atlas.virtual_save"({state}, %product_slot, %product) : ({STATE}, {SLOT}, {BF16}) -> {STATE}')
+    lines.extend((f"    return {next_s} : {STATE}","  }","}",""))
+    return "\n".join(lines)
+
+
+def reducer(tiles: int, fixture_hash: str) -> str:
+    lines=[f"// Ordered down K{tiles*32} from {tiles} on-device BF16 SiLU x up tiles.",
+           f"// Down weight fixture sha256 {fixture_hash}","module {",
+           f"  func.func @expert_down_k{tiles*32}() -> {STATE} attributes {{atlas.resident_vmem}} {{",
+           f'    %s0 = "atlas.virtual_start"() : () -> {STATE}']
+    for index in range(tiles):
+        lines.extend((slot(f"a_slot_{index}","bf16",512,S_OUT_BASE+512*index,"input"),
+                      slot(f"w_slot_{index}","fp8",256,A_BASE+256*index,"input")))
+    lines.extend((slot("y_slot","bf16",512,Y_BASE,"output"),
+                  f'    %scale = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> {BF16}'))
+    state="%s0"
+    acc=""
+    number=0
+    for index in range(tiles):
+        number+=1
+        next_s=f"%s{number}"
+        a=f"%a{index}"
+        lines.append(f'    {next_s}, {a} = "atlas.virtual_restore"({state}, %a_slot_{index}) : ({STATE}, {SLOT}) -> ({STATE}, {BF16})')
+        state=next_s
+        packed=f"%p{index}"
+        lines.append(f'    {packed} = "atlas.virtual_pack_fp8"({a}) {{scale_code = 122 : i32}} : ({BF16}) -> {FP8}')
+        number+=1
+        next_s=f"%s{number}"
+        w=f"%w{index}"
+        lines.append(f'    {next_s}, {w} = "atlas.virtual_restore"({state}, %w_slot_{index}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})')
+        state=next_s
+        number+=1
+        next_s=f"%s{number}"
+        weight=f"%m{index}"
+        lines.append(f'    {next_s}, {weight} = "atlas.virtual_mxu_load_weight"({state}, {w}) {{unit = 0 : i32}} : ({STATE}, {FP8}) -> ({STATE}, !atlas.virtual_mxu_weight<0>)')
+        state=next_s
+        number+=1
+        next_s=f"%s{number}"
+        new_acc=f"%acc{index}"
+        if index==0:
+            lines.append(f'    {next_s}, {new_acc} = "atlas.virtual_mxu_reset"({state}, {packed}, {weight}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<0>) -> ({STATE}, !atlas.virtual_mxu_acc<0>)')
+        else:
+            lines.append(f'    {next_s}, {new_acc} = "atlas.virtual_mxu_accumulate"({state}, {packed}, {weight}, {acc}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<0>, !atlas.virtual_mxu_acc<0>) -> ({STATE}, !atlas.virtual_mxu_acc<0>)')
+        state,acc=next_s,new_acc
+    number+=1
+    next_s=f"%s{number}"
+    lines.append(f'    {next_s}, %dot = "atlas.virtual_mxu_readout_bf16"({state}, {acc}) : ({STATE}, !atlas.virtual_mxu_acc<0>) -> ({STATE}, {BF16})')
+    state=next_s
+    lines.append(f'    %scaled = "atlas.virtual_vpu_binary"(%dot, %scale) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}')
+    number+=1
+    next_s=f"%s{number}"
+    lines.append(f'    {next_s} = "atlas.virtual_save"({state}, %y_slot, %scaled) : ({STATE}, {SLOT}, {BF16}) -> {STATE}')
+    lines.extend((f"    return {next_s} : {STATE}","  }","}",""))
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tiles",type=int,choices=(4,64),required=True)
+    for name in ("full-fixture","full-receipt","down-fixture","down-receipt","out-dir"):
+        parser.add_argument("--"+name,type=Path,required=True)
+    args=parser.parse_args()
+    if args.out_dir.exists():
+        parser.error("output directory must be fresh")
+    full_receipt=json.loads(args.full_receipt.read_text())
+    if (sha(args.full_fixture.read_bytes())!=full_receipt["fixture_sha256"] or
+        full_receipt["schema"]!="smolvla.expert_full_gate_up_weights.v1"):
+        raise ValueError("full gate/up fixture differs")
+    with np.load(args.full_fixture,allow_pickle=False) as z:
+        full={name:z[name].copy() for name in z.files}
+    for name,value in full.items():
+        expected=full_receipt["arrays"][name]
+        if list(value.shape)!=expected["shape"] or sha(value.tobytes())!=expected["sha256"]:
+            raise ValueError(f"full fixture array {name} differs")
+    dr,d=checked(args.down_fixture,args.down_receipt,".down_proj")
+    if (full["gate_weight_fp8"].shape!=(64,23,32,32) or
+        full["up_weight_fp8"].shape!=(64,23,32,32) or
+        d["weight_fp8"].shape!=(64,32,32) or
+        full_receipt["weight_e8m0_code"]!=116 or dr["weight_e8m0_code"]!=116):
+        raise ValueError("full source geometry or quantization differs")
+    args.out_dir.mkdir(parents=True)
+    sources={}
+    for tile in range(args.tiles):
+        text=producer(tile,full_receipt["fixture_sha256"])
+        name=f"producer_{tile:02d}.mlir"
+        (args.out_dir/name).write_text(text)
+        sources[name]=sha(text.encode())
+    text=reducer(args.tiles,dr["fixture_sha256"])
+    name=f"down_k{args.tiles*32}.mlir"
+    (args.out_dir/name).write_text(text)
+    sources[name]=sha(text.encode())
+    highest=(S_OUT_BASE+512*args.tiles)*4
+    abi={"schema":"merlin.expert_full_phased_virtual_abi.v1","checkpoint":dr["checkpoint"],
+         "output_scope":f"M32/N32 partial down K{args.tiles*32} of K2048",
+         "tiles":args.tiles,"source_fixtures":{"gate_up":full_receipt["fixture_sha256"],"down":dr["fixture_sha256"]},
+         "sources_sha256":sources,"vmem_capacity_bytes":1048576,"imem_capacity_bytes":65536,
+         "spill_frame_end_exclusive":SPILL_FRAME_END_EXCLUSIVE,"vmem_highest_touched_exclusive":highest,
+         "shared_activation_byte":A_BASE*4,"shared_activation_bytes":23*PANEL_A_BYTES,
+         "producer_gate_weight_byte":G_BASE*4,"producer_up_weight_byte":U_BASE*4,"producer_each_weight_bytes":23*PANEL_W_BYTES,
+         "product_base_byte":S_OUT_BASE*4,"product_tile_bytes":2048,
+         "down_weight_upload_byte":A_BASE*4,"down_weight_bytes":args.tiles*PANEL_W_BYTES,
+         "down_output_byte":Y_BASE*4,"requires_dram":False,"dma_bytes":0,"board_runs":0,
+         "upload_policy":"host may write only immutable FP8 weights at halted drained phase boundaries; numerical products stay in VMEM"}
+    if highest>SPILL_FRAME_END_EXCLUSIVE or highest>1048576 or A_BASE*4+args.tiles*1024>S_OUT_BASE*4:
+        raise ValueError("full phased spill frame VMEM admission failed")
+    (args.out_dir/"abi.json").write_text(json.dumps(abi,indent=2)+"\n")
+    print(json.dumps({"tiles":args.tiles,"vmem_highest_touched_exclusive":highest,"sources":len(sources)}))
+
+
+if __name__=="__main__":
+    main()

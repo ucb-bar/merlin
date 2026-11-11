@@ -1,0 +1,22 @@
+{
+  "schema": "merlin.atlas_resident_virtual_compile.v1",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "workload": "smolvla-expert-down-k128",
+  "selected_target": "Sophia Lake Atlas",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "vmem_bytes": 1048576,
+  "imem_bytes": 65536,
+  "compiler_pass": "--atlas-compile",
+  "compiler_source_revision": "f367521fbd453377510240633efd30fd20d3f2a9",
+  "compiler_tool_sha256": "68030703d2debbfad084620ed7fda6fd19091587e094195730750dade5e40547",
+  "virtual_sha256": "aeb62d90b12706419d42d104c570fc6b30b2b4dc3db2e9c44293cef8179872d5",
+  "source_receipt_sha256": null,
+  "source_receipt": null,
+  "compiled_ir_sha256": "e87da50899ce9b06a3994c23914b795c62f057cf163a21bb99713578f7a6e03a",
+  "program_sha256": "4c30b5e3e78926031e140f996e6186c502fcfc234df5b711f567a0b07219f3fc",
+  "program_bytes": 460,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "model_verified": false,
+  "board_runs": 0
+}

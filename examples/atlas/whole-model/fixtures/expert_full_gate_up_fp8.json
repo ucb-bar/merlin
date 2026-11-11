@@ -1,0 +1,56 @@
+{
+  "schema": "smolvla.expert_full_gate_up_weights.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256_metadata": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "safetensors_header_sha256": "feb6d6b9e0518e98c8250931bca7388a02a2fa3d3b885938146d86e7ba753fde",
+  "weight_keys": {
+    "gate": "model.vlm_with_expert.lm_expert.layers.0.mlp.gate_proj.weight",
+    "up": "model.vlm_with_expert.lm_expert.layers.0.mlp.up_proj.weight"
+  },
+  "byte_ranges_inclusive": {
+    "gate": [
+      16117832,
+      19066951
+    ],
+    "up": [
+      19066952,
+      22016071
+    ]
+  },
+  "source_raw_sha256": {
+    "gate": "e38b966a24247be9830a5050c7833f24fd8432090ddf4d05fe6ebf419308857a",
+    "up": "e9a67378b879a63992dc77c26861ce1a6ca8e9264c577eb54354d9cd3ee306ad"
+  },
+  "initial_fixture_sha256": {
+    "gate64": "f70bc7f6e1598e6b7f0db340756199db244d9889477c8ae79b17d47b29890441",
+    "up1": "afbcf813408e7bb42cf09cf710f883c69e3a02afe7825b479e43e22f31b55abb",
+    "up2": "04636dc45d99c188151e4119ee687133f1df8a438329aa470b7b44889908ce9f"
+  },
+  "initial_tiles_reproduced_byte_exact": true,
+  "weight_e8m0_code": 116,
+  "quantization": "model2mlir TorchAO Atlas BF16-first E4M3 pack, selected MXU0 finite-normal domain",
+  "arrays": {
+    "gate_weight_fp8": {
+      "shape": [
+        64,
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "dfd7fa0fdf5c8481f98d19072bc1ee08090da4c70a8cea56bf77891198665b5a"
+    },
+    "up_weight_fp8": {
+      "shape": [
+        64,
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "b9d3dc102e329b0f42c395fe9acce325cd6603a1182e95f804e06e60e7836ffe"
+    }
+  },
+  "fixture_sha256": "6cea272cca0bea4ac94c38a6d91c641377afd6d5ce40972f6998d394bc867af8",
+  "source_delivery": "HTTP byte ranges at pinned revision; complete 906 MB checkpoint not rehashed locally"
+}
