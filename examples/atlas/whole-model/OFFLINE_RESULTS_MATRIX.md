@@ -8,7 +8,7 @@ below is template-backed. A true VMEM-only compiler path is tracked in
 [COMPILER_VMEM_MODE.md](COMPILER_VMEM_MODE.md); none of the hand-stream rows
 should be described as compiler-generated layer execution.
 
-Updated 2026-11-11 morning. **The board is disconnected. No physical run is
+Updated 2026-11-11. **The board is disconnected. No physical run is
 authorized during the offline goal.** Every new executable candidate below
 must use VMEM only, with zero DRAM and zero DMA. The practical admission caps
 for the next board session are 64 KiB IMEM and 1 MiB VMEM. Model busy fractions
@@ -46,6 +46,7 @@ physical execution.
 | [Pretrained attention32 guarded](evidence/attention32-pretrained-guarded-vmem-model-v1.json) | Head-0 QK→VPU 32-key softmax/E8M0-117 P pack→MXU1 PV; Q/K 121/121, V 121; Q/K/V prepacked fixture inputs | 444 B / 7,168 B | Exact VMEM/intermediates ×2, zero DMA; **3,510**; MXU0 4.59%, MXU1 2.88%, VPU 22.68%; P max error 0.00437 and PV max error 0.000562 against matched 32-key FP32 policy | Not run; [guarded runner prepared](../../../../atlas-mlir/examples/handoff/attention32_board/README.md) and offline recovery tested | Device-resident Q/K/V producers and full 64×163 masked attention remain separate |
 | [Attention32 with device Q pack](evidence/attention32-runtime-q-pack-vmem-model-v1.json) | Captured BF16 Q→VPU E8M0-121 FP8 pack→MXU0 QK→VPU 32-key softmax/P pack→MXU1 PV; K/V remain prepacked fixtures | 496 B / 9,216 B | Exact Q FP8, P and PV ×2, zero DMA; **3,843**; MXU0 4.19%, MXU1 2.63%, VPU 22.43%; matched-policy FP32 P/PV max errors 0.00437/0.000562 | Not run; model-only connected-stage diagnostic | Full 64-wide/163-key operands, mask, K/V producers and cross-key softmax remain open |
 | [Masked attention 64-key slice](attention64_masked_two_key_tiles_receipt.json) | Pretrained head-0 QK uses full K64, keys96:160, actual mask and cross-key softmax over two K32 blocks, then MXU1 PV; Q/K/V prepacked | 952 B / 18,432 B | Exact target VMEM snapshot ×2, zero DMA; **7,981** cycles; MXU0 7.24%, MXU1 2.12%, VPU 19.16%; all 976 masked P lanes zero; P/PV max absolute errors0.01433/0.00612 vs independent masked 64-key FP32 policy | Not run; model-only 64-key partial head | Add device Q/K/V producers, all six key blocks and second 18-row query block; target-arithmetic oracle for softmax remains open |
+| [All 163 keys, first query block](attention_fullkeys_32q_receipt.json) | Pretrained head-0 QK for queries0:32, full K64 and all six key blocks; real mask and 29 padded lanes; BF16 Q packed on device, global softmax and first 32 PV columns | 3,484 B / 75,776 B | Exact target VMEM snapshot ×2, zero DMA; **26,976** cycles; MXU0 6.43%, MXU1 1.63%, VPU 16.78%; all masked/padded P zero; max P/PV error0.01256/0.00325 vs quantized FP32 policy | Not run; hand-generated reference only | Compile via virtual IR and registered pipeline; add remaining 18 queries, 32 value columns, K/V producers, and Q/K/V projections |
 | [Vision patch K32 partial](evidence/smolvla-patch32-mxu0-vmem-model-v1.json) | Pretrained Conv2d filters; offline gathered BF16 test panel→VPU pack, E8M0 120/116→MXU0→VPU ×2^-18 | 168 B / 6,144 B | Exact ×2, zero DMA; **1,099**; MXU0 14.65%, VPU 17.93% | [PASS](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md), 1,091 / 33, full restore | Device gather, 24-panel K768 reduction, bias, streaming unresolved |
 | [Vision patch K32 with device gather](evidence/smolvla-patch32-gather-vmem-model-v1.json) | Real 2×512 BF16 strip→512 scalar VMEM copies→VPU pack→MXU0→VPU scale | 6,320 B / 10,240 B span | Exact ×2, zero DMA; **4,685**; MXU0 3.44%, VPU 4.20% | Not run; feasibility diagnostic | Gather works on device but scalar copies dominate |
 | [Vision patch K64 accumulation](evidence/smolvla-patch64-gather-accum-vmem-model-v1.json) | Two real source K32 panels, two device gathers and packs, MXU0 accumulate before final scale | 12,552 B / 18,432 B span | Exact ×2, zero DMA; **8,899**; MXU0 3.25%, VPU 2.96% | Not run; feasibility diagnostic | Counted K768 loop, bias and faster gather remain |
@@ -53,12 +54,11 @@ physical execution.
 | [Patch K768 pipelined raw-strip gather](evidence/smolvla-patch768-pipelined-vmem-model-v1.json) | Same 32×32×768 source tile and exact output, 32-bit scanline loads pipelined at LSU response boundary | 740 B / 100,352 B span (79,872 B staged) | Exact full VMEM/guards ×2, zero DMA; **68,082** cycles; MXU0 4.56%, VPU 2.62%; **11.55 useful MAC/cycle** | Not run; model-only tile | Scalar gather has ≥36,864-cycle load-response floor; use a wider device transform for high engine duty |
 | [Expert down K2048 hand reference](EXPERT_MLP_DOWN_TILE.md) | Pretrained M32×N32×K2048 after captured source SiLU(gate)×up input; 64 distinct panels, runtime BF16 pack and MXU0 accumulation | 232 B optimized physical stream / 198,656 B staged VMEM | Exact independent RTL FMA/VPU oracle and full VMEM/guards ×2; zero DMA; **14,960** cycles after Atlas physical scheduling; MXU0 53.70%, VPU 29.11%; 140.18 useful MAC/cycle | Not run; reference only | Merlin emitted K2048 virtual graph; current registered pipeline compiles with DRAM DMA and awaits VMEM mode |
 
-The earlier attention rows are **unmasked 32-key tiles**. The new masked
-64-key slice uses the real full-width QK reduction and source mask, but its
-softmax denominator spans only keys96:160; it is not the model's 163-key
-head. The 32-key runtime-Q candidate packs Q on device; the new masked
-slice currently stages prepacked Q/K/V. Neither licenses host numerical work
-between projections and attention at runtime.
+The earlier attention rows are **unmasked 32-key tiles**. The masked 64-key
+slice normalizes only keys96:160, while the newer all-key reference normalizes
+all 163 keys for the first 32 queries. Neither is a compiled full head. Q is
+packed on device in the all-key reference; K/V are still prepacked fixtures.
+Neither licenses host numerical work between projections and attention at runtime.
 The K32 and K64 patch rows are partial sums; the K768 row is one complete
 output tile, not the full Conv2d. Repeated gate rows reuse one captured panel
 and are occupancy ablations, not distinct SmolVLA layer tiles.
