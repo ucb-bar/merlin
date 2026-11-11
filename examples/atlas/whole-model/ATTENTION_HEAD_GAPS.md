@@ -123,11 +123,48 @@ checks the P pack from BF16 with an independent finite-normal E4M3 encoder
 and the final PV BF16 power-of-two scaling independently. This still does
 not include the projection producing BF16 Q or K/V producers.
 
-The new slice proves two K32 products per QK score tile, device mask
-application, cross-key row maxima and denominator sums, and two PV key
-tiles. Extending to six key blocks requires keeping row maxima and softmax
-denominators across all six blocks, excluding 29 padded lanes in the last
-block, and processing the second query block's 18 valid and 14 padded rows. The last block's
-ragged tail still needs an executable test. K/V producer packing and the
-actual projection and RoPE path remain separate integration work. No board
-run is claimed.
+## All 163 keys for the first query block
+
+`attention_fullkeys_32q.mlir` is a hand-generated machine-stream reference
+for queries `0:32`, all 163 source keys, the full K64 reduction, and output
+columns `0:32`. It stages BF16 Q, packs it on Atlas, then performs six QK
+key tiles. Three device passes store masked logits, combine one row maximum
+over all keys, combine one row denominator over all keys, and normalize/pack
+P before six accumulated MXU1 PV tiles. The final key tile has three real
+keys and 29 padded lanes; the source mask and padding both become BF16
+negative-infinity additive masks. No host numerical intermediate, DRAM, or
+DMA is used.
+
+The 3,484-byte image touches 75,776 VMEM bytes. Two pinned RTL-numerics
+model runs plus a later exact snapshot replay produced 26,976 cycles and
+the same output/P bytes. All masked and padded P lanes are exactly zero.
+Against an independent quantized FP32 reference using the true 163-key
+mask, maximum P/PV absolute differences are 0.01256/0.00325. Against the
+unquantized pretrained source, those differences are 0.01781/0.01430.
+The modeled busy fractions are MXU0 6.43%, MXU1 1.63%, VPU 16.78%.
+The 18 issued matrix tiles represent 589,824 issued MACs, or 21.86 per
+cycle; 4,144 valid query-key pairs imply 397,824 mask-useful QK+PV MACs,
+or 14.75 per cycle. The six scalar probability relayouts and repeated
+VMEM staging dominate elapsed time. This remains a partial head because
+18 further query rows and 32 further value columns are unexecuted.
+
+The full 32-query image is **hand-generated machine IR**. `atlas-opt`
+machine and timing verifiers and `atlas-emit` checked it; this is not a
+Merlin-to-Atlas virtual-IR compilation result. The registered
+`--atlas-compile` pipeline correctly rejects this machine stream because
+it expects virtual IR with boundary inputs. Its boundary-DMA conversion,
+virtual weight reuse, and DMA-wait passes do not apply to this VMEM-only
+stream. The machine list scheduler requires an untimed input, so we stripped
+manual delays for a candidate; it passed machine/timing verification but
+did not halt in the pinned model within 100,000 cycles. That candidate is
+not a qualified optimization. The next compiler task is a virtual-IR
+representation of resident Q/K/V, masked cross-key reduction, and PV with
+an explicit VMEM-only boundary, then the registered optimized pipeline.
+
+The all-key first-query-block reference proves two K32 products per QK
+score tile, device mask application, row maxima and denominators across
+six key blocks, and six accumulated PV key tiles. The second query block
+has 18 valid and 14 padded rows; its last key tile contains valid keys and
+still needs an executable test. The second value-column block, K/V producer
+packing, actual projection and RoPE path, and compiler lowering remain
+separate integration work. No board run is claimed.
