@@ -59,7 +59,7 @@
       "end_exclusive": 942080
     },
     {
-      "name": "f32_bias_staging",
+      "name": "reserved_constants",
       "address": 942080,
       "logical_bytes": 8192,
       "allocated_bytes": 8192,

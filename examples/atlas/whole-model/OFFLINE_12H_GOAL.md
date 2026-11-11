@@ -1,5 +1,10 @@
 # Offline Atlas qualification goal: 2026-11-10 evening to 2026-11-11 07:08 PST
 
+This was a finite primitive-qualification checkpoint, not completion of the
+user's requested full-layer preparation. It was marked complete prematurely;
+the [full-layer continuation](FULL_LAYER_OFFLINE_CONTINUATION.md) records the
+remaining executable acceptance gates. The board remains disconnected.
+
 ## Operating boundary
 
 The SoC board is idle for this interval. Do not open JTAG or USB, run OpenOCD,

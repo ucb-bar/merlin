@@ -67,7 +67,7 @@ def plan(first_cases: Path, bank_n: int) -> dict:
         ("bf16_activation_padded_k", m * padded_k * 2),
         ("bf16_output_all_columns", m * n * 2),
         ("fp8_weight_one_n_bank", largest_weight),
-        ("f32_bias_staging", n * 4),
+        ("reserved_constants", n * 4),
         ("device_scratch", SCRATCH_BYTES),
     ):
         row, cursor = place(cursor, name, size)
