@@ -73,6 +73,21 @@ lanes remained zero; independent P pack and PV scale checks passed. The
 [optimized receipt](attention_fullkeys_q0_virtual_optimized_receipt.json)
 records this compiler/image separately from the 3,020-byte branch image.
 
+`build_attention_fullkeys_n64_virtual.py` reuses those six device-resident
+P tiles for **both** 32-column PV blocks. Its generated
+`attention_fullkeys_q0_n64_virtual.mlir` covers all 64 value columns for
+the first 32 queries. Registered compilation emits a 3,228-byte,
+24-matmul, zero-DMA image. Two pinned model runs each took 13,553 cycles
+and 7,750 retired instructions; MXU0/MXU1/VPU busy fractions were
+7.39%/6.26%/32.23%. The first PV half and all P bytes match the earlier
+independent hand stream exactly. The second PV half passes an independent
+BF16 target-scale check. Relative to the independent quantized FP32
+full-64-column reference, maximum absolute output difference is 0.00401.
+`attention_fullkeys_q0_n64_virtual_receipt.json` and its exact target
+artifact pin both outputs. This remains a first-query-block result: query
+rows 32:49 are unexecuted, and the resident input Q/K/V panels are staged
+fixtures rather than connected projection outputs.
+
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands
 `[1,15,50,163] @ [1,15,163,64]`. This work selects head 0.
