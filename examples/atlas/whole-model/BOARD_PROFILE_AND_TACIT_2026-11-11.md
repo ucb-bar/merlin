@@ -57,6 +57,37 @@ The selected-unit busy fractions are **model estimates**, not TACIT
 measurements of physical busy signals. The physical numbers report useful
 arithmetic per elapsed Atlas cycle, including all staging and stalls.
 
+## Paired mixed-array gate slice
+
+Two further compiler-generated programs use the same captured input bytes
+and M50×N64×K720 shape (2,304,000 valid MACs). The control assigns all
+92 useful matrix operations to MXU0. The mixed program assigns 46 to MXU0
+and 46 to MXU1, with VPU packing and scaling in both. Both programs passed
+two exact full-VMEM model replays and guarded physical board runs with exact
+149,504-byte payloads, both guards, 149,512 VMEM bytes and all program IMEM
+bytes restored and verified. The host resumed after each run. No DRAM,
+Atlas DMA, flash, or reset was used.
+
+| Same input and shape | Board DBG1 cycles | Board C01 instret | Physical valid MAC/cycle | Model MXU0 / MXU1 / VPU busy cycles | Model simultaneous MXU busy cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All matrix arithmetic on MXU0 | 11,446 | 1,449 | 201.29 | 8,970 / 1,540 / 6,382 | 594, relayout only on MXU1 |
+| Half matrix arithmetic on each MXU | 10,060 | 1,431 | 229.03 | 7,546 / 3,194 / 6,382 | 1,764 |
+
+The mixed assignment saves **1,386 physical cycles** (12.1% of control
+latency) and delivers **13.8% more valid MACs per cycle**. The model's MXU1
+busy time in the control comes from compiler FP8 relayout, not useful MXU1
+matrix arithmetic. The MXU1 arithmetic uses its IPT accumulator, so the
+two programs have different unit-specific numerical outputs; each was checked
+against its own independent target oracle. The model overlap count supports
+the scheduling explanation, but does not measure physical busy overlap.
+At the measured approximately 50 MHz Atlas clock, the in-program intervals
+are about 229 and 201 microseconds, excluding JTAG transfer.
+
+The mixed board log `.tmp/mixed-m50n64-profiled-board-2026-11-11.log` has
+SHA-256 `a1668ec4ea94561870fdc2025c437ec9210b3dd80136382f4792f3ceaffb778a`.
+The control log `.tmp/control-m50n64-profiled-board-2026-11-11.log` has
+SHA-256 `0a76d1f09894660c53252cba40668fff8dc891429610ed3444040952517fe089`.
+
 ## Atlas clock calibration
 
 The selected Atlas `CSRFile` increments C00 once per Atlas clock, including
@@ -98,8 +129,10 @@ The emitted Atlas instruction stream and compiler schedule are known, so
 one can attribute *issued work* to MXU0, MXU1, and VPU. In-program C00
 snapshots around isolated phases can measure each phase's **physical elapsed
 cycles** and expose stalls or overlap relative to that schedule. TACIT has
-a live DMA sink and could add a timestamped **host CPU** instruction trace
-once a safe capture destination is established. Neither the known Atlas program nor a host trace by itself
+a live DMA sink and could add compressed, timestamped **host CPU control-flow**
+trace once a safe capture destination is established. The guarded Atlas runs
+halt the host CPU, so that trace would add little during their compute interval.
+Neither the known Atlas program nor a host trace by itself
 reports how many physical clock edges each Atlas engine's busy signal was
 asserted. Call such reconstructed unit occupancy a schedule/model estimate,
 and report physical elapsed cycles and useful MAC throughput separately.
@@ -138,8 +171,10 @@ The selected public Chipyard tree configures TACIT and a DMA sink in
 `EE290SimConfig`, while the `EE290SimPeripheralConfig` marked as the
 tapeout design does not list TACIT. The live control block shows the actual
 board differs from that simple reading of the public config. TACIT's
-`TraceCoreInterface` records a CPU instruction stream, and the selected
-Atlas tile has no TACIT connection. It does expose MXU0/MXU1 busy signals
+`TraceCoreInterface` receives retired host CPU instructions, and the TACIT
+encoder records compressed branches, jumps, traps, and synchronization with
+time deltas. It does not record host memory access values or Atlas events.
+The selected Atlas tile has no TACIT connection. It does expose MXU0/MXU1 busy signals
 as internal `dbg` outputs, but the selected injector does not map those
 outputs into readable CSRs; the Atlas CSR file exposes only cycle,
 instruction, status, illegal-instruction, DBG0, and DBG1. VPU busy is not
@@ -152,16 +187,20 @@ public integration and JTAG/USB path. The live board may differ from this
 source; the sink fingerprint alone cannot reveal whether extra Atlas events
 were wired into its trace stream.
 
-The next safe hardware step is to establish an on-chip capture destination
-and the exact taped-out trace source before enabling the DMA target. The
-bringup board has no connected DRAM, so an arbitrary off-chip destination
-would be unsafe. Meanwhile the compiler's in-program cycle snapshots and
+The next safe hardware step for TACIT is to establish a reachable on-chip
+capture destination and the exact taped-out trace source before enabling the
+DMA target. The pinned DMA sink is an MBUS master, while Atlas VMEM is on
+SBUS; the published wiring does not prove that writes from one reach the
+other. The bringup board has no connected DRAM, and the sink asserts on denied
+or corrupt DMA responses, so an arbitrary destination would be unsafe.
+Meanwhile the compiler's in-program cycle snapshots and
 isolated unit ablations can quantify physical useful throughput without
 claiming physical engine busy duty.
 
 Primary source references: [selected Chipyard config](https://github.com/ucb-ee194-tapeout/bringup-chipyard/blob/245f2a9d203be685176cc01e26e28029c5593202/generators/chipyard/src/main/scala/config/AtlasConfigs.scala),
 [pinned TACIT DMA sink](https://github.com/ucb-ee194-tapeout/tacit/blob/4b18ba9215f12c9cd49358233df6da1c97c7c998/src/main/scala/TraceSinkDMA.scala),
 [pinned CPU trace interface](https://github.com/ucb-ee194-tapeout/rocket-chip/blob/d4796e78d26acd169e07e55bc96a44b51a954818/src/main/scala/trace/TraceCoreInterface.scala),
+[pinned TACIT encoder](https://github.com/ucb-ee194-tapeout/tacit/blob/4b18ba9215f12c9cd49358233df6da1c97c7c998/src/main/scala/TacitEncoder.scala),
 [Atlas core](https://github.com/ucb-bar/atlas-npu/blob/0079c0541111197741a231c002e3843fa6f545b2/src/main/scala/diplomatic/top/AtlasCore.scala),
 [Atlas tile](https://github.com/ucb-bar/atlas-npu/blob/0079c0541111197741a231c002e3843fa6f545b2/src/main/scala/diplomatic/top/AtlasTile.scala),
 and [Sophia Lake carrier](https://github.com/ucb-bar/Sophia-Lake).
