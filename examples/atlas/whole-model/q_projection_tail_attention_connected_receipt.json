@@ -1,0 +1,347 @@
+{
+  "schema": "merlin.smolvla_q_tail18_attention_connected.v1",
+  "execution_tier": "two_registered_compiler_images_sequential_pinned_model",
+  "board_runs": 0,
+  "source_fixture_sha256": {
+    "q": "dbcd6296ea0fc77dd7c291b3fd077d4f4c3880e15476ff095325786be0855041",
+    "attention": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33"
+  },
+  "source_capture_generator_sha256": "09793daac3d8f34b3bbe95a5e39d1c8848848c0fa90fb65ef13a0fcc24393314",
+  "virtual_source_sha256": [
+    "cec0cea025ff91bb9c526c04d27560e8d390bcc296be042369523ae42cb6b343",
+    "71979b2e57168defd282b037b16b246f4cd5bb1b09499b61bdb11167e2dd8072"
+  ],
+  "builder_sha256": [
+    "e122c5a45039e7b941ac65dd709da0591f690d478480b8e244e8493261d9a404",
+    "70e8b7b1d4ed5bcf5e701d1edae182f37b262d1f2046bbf63e71dab70ffec498"
+  ],
+  "atlas_opt_sha256": "fbec5b89bd64a8ffdddcf464ddb6ad4fe8732af872805d5ed044585ffea6c04b",
+  "atlas_emit_sha256": "b7db0cf6d6c7af108bf1e2cb2d09641c5b3b0fd584c3bb7fa85883cafa676665",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "atlas_source_revision": "a97dbed72cfbeeaf73ab36eae6b5547553ada79f",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "registered_pass_pipeline": "Pass Manager with 19 passes:\nbuiltin.module(\n  spill-atlas-mxu-state{max-spills=256},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-boundary-to-dma,\n  schedule-atlas-virtual{random-seed=-1},\n  verify-atlas-virtual-stream,\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-pack-relayout,\n  schedule-atlas-virtual{random-seed=-1},\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-to-machine{allocation-report= program-size-limit-bytes=65536 resource-planning-report=},\n  insert-atlas-dma-waits,\n  verify-atlas-machine-stream,\n  verify-atlas-generated-schedule,\n  schedule-atlas-stream{insert-delays=true provider=},\n  verify-atlas-machine-stream,\n  verify-atlas-timing{provider=},\n  verify-atlas-generated-schedule\n)",
+  "program_sha256": [
+    "97861623e57a8fa902b53071819fe748317032e6215ae527c5579b97b2e99625",
+    "263aca5182b73a34274906062b6b2c6a73761dda06599012ff2dea8dfc4a103f"
+  ],
+  "program_bytes": [
+    4744,
+    2088
+  ],
+  "operation_counts": [
+    {
+      "atlas.alu_imm": 143,
+      "atlas.csr": 1,
+      "atlas.delay": 308,
+      "atlas.mxu_matmul": 46,
+      "atlas.mxu_pop": 48,
+      "atlas.mxu_push": 92,
+      "atlas.scalar_load": 138,
+      "atlas.trap": 1,
+      "atlas.upper": 154,
+      "atlas.vli": 1,
+      "atlas.vload": 146,
+      "atlas.vpu_binary": 8,
+      "atlas.vpu_pack": 92,
+      "atlas.vstore": 8
+    },
+    {
+      "atlas.alu_imm": 59,
+      "atlas.csr": 1,
+      "atlas.delay": 161,
+      "atlas.mxu_matmul": 24,
+      "atlas.mxu_pop": 16,
+      "atlas.mxu_push": 32,
+      "atlas.scalar_load": 24,
+      "atlas.trap": 1,
+      "atlas.upper": 62,
+      "atlas.vli": 3,
+      "atlas.vload": 40,
+      "atlas.vpu_binary": 42,
+      "atlas.vpu_pack": 16,
+      "atlas.vpu_reduce": 12,
+      "atlas.vpu_unary": 7,
+      "atlas.vstore": 22
+    }
+  ],
+  "target_sha256": "50ac2c915ae895f5775a70d9536ae6e3ecafa3b7068ebe5d5737d32963b4137d",
+  "target_layout": "Qpre0/1 BF16 || Q0/1 BF16 || 6 x (P FP8 || P BF16) || PV0/1 BF16",
+  "vmem_capacity_bytes": 1048576,
+  "imem_practical_limit_bytes": 65536,
+  "requires_dram": false,
+  "host_numerical_intermediate": false,
+  "q_real_rows": 18,
+  "q_padded_rows": 14,
+  "q_position_ids": [
+    145,
+    162
+  ],
+  "q_max_abs_vs_source_fp32": 0.15518736839294434,
+  "softmax_oracle_scope": "FP8 pack exact and FP32 masked drift bound; no independent bit-exact RTL softmax oracle",
+  "full_vmem_oracle_scope": "independent Q and PV bytes; softmax BF16 P accepted from model after pack/mask/FP32 checks",
+  "resident_slots_bytes": {
+    "q0": [
+      540672,
+      2048
+    ],
+    "q1": [
+      542720,
+      2048
+    ],
+    "k0_0": [
+      544768,
+      1024
+    ],
+    "k0_1": [
+      545792,
+      1024
+    ],
+    "mask0": [
+      546816,
+      2048
+    ],
+    "p0": [
+      548864,
+      1024
+    ],
+    "p_bf16_0": [
+      549888,
+      2048
+    ],
+    "v0_0": [
+      551936,
+      1024
+    ],
+    "v1_0": [
+      552960,
+      1024
+    ],
+    "k1_0": [
+      553984,
+      1024
+    ],
+    "k1_1": [
+      555008,
+      1024
+    ],
+    "mask1": [
+      556032,
+      2048
+    ],
+    "p1": [
+      558080,
+      1024
+    ],
+    "p_bf16_1": [
+      559104,
+      2048
+    ],
+    "v0_1": [
+      561152,
+      1024
+    ],
+    "v1_1": [
+      562176,
+      1024
+    ],
+    "k2_0": [
+      563200,
+      1024
+    ],
+    "k2_1": [
+      564224,
+      1024
+    ],
+    "mask2": [
+      565248,
+      2048
+    ],
+    "p2": [
+      567296,
+      1024
+    ],
+    "p_bf16_2": [
+      568320,
+      2048
+    ],
+    "v0_2": [
+      570368,
+      1024
+    ],
+    "v1_2": [
+      571392,
+      1024
+    ],
+    "k3_0": [
+      572416,
+      1024
+    ],
+    "k3_1": [
+      573440,
+      1024
+    ],
+    "mask3": [
+      574464,
+      2048
+    ],
+    "p3": [
+      576512,
+      1024
+    ],
+    "p_bf16_3": [
+      577536,
+      2048
+    ],
+    "v0_3": [
+      579584,
+      1024
+    ],
+    "v1_3": [
+      580608,
+      1024
+    ],
+    "k4_0": [
+      581632,
+      1024
+    ],
+    "k4_1": [
+      582656,
+      1024
+    ],
+    "mask4": [
+      583680,
+      2048
+    ],
+    "p4": [
+      585728,
+      1024
+    ],
+    "p_bf16_4": [
+      586752,
+      2048
+    ],
+    "v0_4": [
+      588800,
+      1024
+    ],
+    "v1_4": [
+      589824,
+      1024
+    ],
+    "k5_0": [
+      590848,
+      1024
+    ],
+    "k5_1": [
+      591872,
+      1024
+    ],
+    "mask5": [
+      592896,
+      2048
+    ],
+    "p5": [
+      594944,
+      1024
+    ],
+    "p_bf16_5": [
+      595968,
+      2048
+    ],
+    "v0_5": [
+      598016,
+      1024
+    ],
+    "v1_5": [
+      599040,
+      1024
+    ],
+    "out0": [
+      600064,
+      2048
+    ],
+    "out1": [
+      602112,
+      2048
+    ]
+  },
+  "runs": [
+    [
+      {
+        "phase": "complete_k720_q_rope_tail18",
+        "cycles": 7652,
+        "instructions": 1185,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 436,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6706,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5388
+        },
+        "full_vmem_sha256": "a7b603754272f4cc7aa5fbcdfa48467238150da98247f7b0c2604981f38d1cbc",
+        "diagnostics": {}
+      },
+      {
+        "phase": "full163_key_attention_tail18",
+        "cycles": 6306,
+        "instructions": 521,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 146,
+          "MatrixExecutionUnitSystolic": 1274,
+          "MatrixExecutionUnitInner": 849,
+          "VectorExecutionUnit": 4836,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 2168
+        },
+        "full_vmem_sha256": "88b541d55c36c54222f5d0d7a17c38c82b14f042e7baf95379060da8c245ce54",
+        "diagnostics": {
+          "p_max_abs_vs_quantized_fp32": 0.014284566044807434,
+          "out_max_abs_vs_quantized_fp32": 0.005515754222869873,
+          "out_max_abs_vs_source_fp32": 0.02579273283481598
+        }
+      }
+    ],
+    [
+      {
+        "phase": "complete_k720_q_rope_tail18",
+        "cycles": 7652,
+        "instructions": 1185,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 436,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6706,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5388
+        },
+        "full_vmem_sha256": "a7b603754272f4cc7aa5fbcdfa48467238150da98247f7b0c2604981f38d1cbc",
+        "diagnostics": {}
+      },
+      {
+        "phase": "full163_key_attention_tail18",
+        "cycles": 6306,
+        "instructions": 521,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 146,
+          "MatrixExecutionUnitSystolic": 1274,
+          "MatrixExecutionUnitInner": 849,
+          "VectorExecutionUnit": 4836,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 2168
+        },
+        "full_vmem_sha256": "88b541d55c36c54222f5d0d7a17c38c82b14f042e7baf95379060da8c245ce54",
+        "diagnostics": {
+          "p_max_abs_vs_quantized_fp32": 0.014284566044807434,
+          "out_max_abs_vs_quantized_fp32": 0.005515754222869873,
+          "out_max_abs_vs_source_fp32": 0.02579273283481598
+        }
+      }
+    ]
+  ]
+}

@@ -50,7 +50,8 @@ def compile_resident_virtual(
         }
         if workload in {"smolvla-patch-conv-k768-tile", "smolvla-patch-conv-k768-raw-strip"}:
             emitter = (
-                "emit_patch768_raw_strip_virtual.py" if workload == "smolvla-patch-conv-k768-raw-strip"
+                "emit_patch768_raw_strip_virtual.py"
+                if workload == "smolvla-patch-conv-k768-raw-strip"
                 else "emit_patch768_virtual.py"
             )
             fixture = adapter.parents[3] / "model2mlir" / "workloads" / "smolvla" / "fixtures" / "patch768_mxu0"
@@ -60,6 +61,11 @@ def compile_resident_virtual(
             emitter = "build_q_projection_rope_prefix32_virtual.py"
             fixture = adapter
             fixture_npz = fixture / "q_projection_prefix32_fixture.npz"
+            emitter_args = []
+        elif workload == "smolvla-q-rope-tail18":
+            emitter = "build_q_projection_rope_tail18_virtual.py"
+            fixture = adapter
+            fixture_npz = fixture / "q_projection_tail18_fixture.npz"
             emitter_args = []
         elif workload == "smolvla-v-prefix32-xlu":
             emitter = "build_v_projection_prefix32_virtual.py"
@@ -84,14 +90,23 @@ def compile_resident_virtual(
             fixture = adapter / "fixtures" / fixture_name
             fixture_npz = fixture / "tile.npz"
         projection_fixture = workload in {
-            "smolvla-q-rope-prefix32", "smolvla-v-prefix32-xlu", "smolvla-k-rope-prefix32",
+            "smolvla-q-rope-prefix32",
+            "smolvla-q-rope-tail18",
+            "smolvla-v-prefix32-xlu",
+            "smolvla-k-rope-prefix32",
             "smolvla-k-rope-prefix-next32",
         }
         fixture_receipt = fixture / (
-            "q_projection_prefix32_source_receipt.json" if workload == "smolvla-q-rope-prefix32"
-            else "v_projection_prefix32_source_receipt.json" if workload == "smolvla-v-prefix32-xlu"
-            else "k_projection_prefix32_source_receipt.json" if workload == "smolvla-k-rope-prefix32"
-            else "k_projection_prefix_next32_source_receipt.json" if workload == "smolvla-k-rope-prefix-next32"
+            "q_projection_prefix32_source_receipt.json"
+            if workload == "smolvla-q-rope-prefix32"
+            else "q_projection_tail18_source_receipt.json"
+            if workload == "smolvla-q-rope-tail18"
+            else "v_projection_prefix32_source_receipt.json"
+            if workload == "smolvla-v-prefix32-xlu"
+            else "k_projection_prefix32_source_receipt.json"
+            if workload == "smolvla-k-rope-prefix32"
+            else "k_projection_prefix_next32_source_receipt.json"
+            if workload == "smolvla-k-rope-prefix-next32"
             else "receipt.json"
         )
         if not (adapter / emitter).is_file() or not fixture_npz.is_file() or not fixture_receipt.is_file():
@@ -105,19 +120,34 @@ def compile_resident_virtual(
             source_dir.mkdir()
             virtual_ir = source_dir / "virtual.mlir"
             subprocess.run(
-                [sys.executable, str(adapter / emitter), "--fixture-receipt", str(fixture_receipt),
-                 "--out", str(virtual_ir), *emitter_args],
-                check=True, capture_output=True, text=True,
+                [
+                    sys.executable,
+                    str(adapter / emitter),
+                    "--fixture-receipt",
+                    str(fixture_receipt),
+                    "--out",
+                    str(virtual_ir),
+                    *emitter_args,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
             )
             source_receipt = source_dir / "receipt.json"
-            source_receipt.write_text(json.dumps({
-                "schema": "merlin.atlas_projection_resident_source.v1",
-                "workload": workload,
-                "virtual_sha256": _sha(virtual_ir.read_bytes()),
-                "source_fixture_sha256": _sha(fixture_npz.read_bytes()),
-                "source_capture_receipt_sha256": _sha(fixture_receipt.read_bytes()),
-                "emitter_sha256": _sha((adapter / emitter).read_bytes()),
-            }, indent=2) + "\n")
+            source_receipt.write_text(
+                json.dumps(
+                    {
+                        "schema": "merlin.atlas_projection_resident_source.v1",
+                        "workload": workload,
+                        "virtual_sha256": _sha(virtual_ir.read_bytes()),
+                        "source_fixture_sha256": _sha(fixture_npz.read_bytes()),
+                        "source_capture_receipt_sha256": _sha(fixture_receipt.read_bytes()),
+                        "emitter_sha256": _sha((adapter / emitter).read_bytes()),
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
         else:
             subprocess.run(
                 [
@@ -168,8 +198,13 @@ def compile_resident_virtual(
     (output / "virtual.mlir").write_text(source)
     compiled = output / "compiled.mlir"
     process = subprocess.run(
-        [str(opt), f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}",
-         str(output / "virtual.mlir"), "-o", str(compiled)],
+        [
+            str(opt),
+            f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}",
+            str(output / "virtual.mlir"),
+            "-o",
+            str(compiled),
+        ],
         text=True,
         capture_output=True,
         check=False,

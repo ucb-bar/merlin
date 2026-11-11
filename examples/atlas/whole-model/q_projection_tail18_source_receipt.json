@@ -1,0 +1,146 @@
+{
+  "schema": "merlin.smolvla_expert_q_projection_k720_tail_source.v1",
+  "evidence": "pretrained_source_capture_not_device_execution",
+  "checkpoint": "lerobot/smolvla_base",
+  "checkpoint_revision": "c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "full_head_fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "source_module": "vlm_with_expert.lm_expert.layers.0.self_attn.q_proj",
+  "source_full_mnk": [
+    50,
+    960,
+    720
+  ],
+  "selected_mnk": [
+    18,
+    64,
+    720
+  ],
+  "padded_mnk": [
+    32,
+    64,
+    736
+  ],
+  "padded_k": 736,
+  "query_rows": [
+    32,
+    50
+  ],
+  "head0_columns": [
+    0,
+    64
+  ],
+  "position_ids": [
+    145,
+    162
+  ],
+  "rope_policy": "source apply_rope at positions 145..162; 14 zero-padded rows; staged BF16 sin/cos for Atlas",
+  "bias": false,
+  "activation_e8m0_code": 122,
+  "weight_e8m0_code": 116,
+  "q_output_e8m0_code": 121,
+  "activation_policy": {
+    "initial_e8m0_code": 121,
+    "e8m0_code": 122,
+    "source_amax": 4.828160762786865,
+    "source": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "torch.float32",
+      "sha256": "af00958f156d0ac1abdf78b9cd74df821ed3aeb38a84db2d4ced83d78bdb9e60"
+    },
+    "source_fp32_sha256": "af00958f156d0ac1abdf78b9cd74df821ed3aeb38a84db2d4ced83d78bdb9e60",
+    "all_bytes_mxu0_admitted": true,
+    "invalid_mxu0_bytes": []
+  },
+  "weight_policy": {
+    "initial_e8m0_code": 115,
+    "e8m0_code": 116,
+    "source_amax": 0.06640625,
+    "source": {
+      "shape": [
+        960,
+        720
+      ],
+      "dtype": "torch.float32",
+      "sha256": "044c6d2b089cc58f71c9a111fa749d48a5a9fc83cd6cc735fdafeabec6d28147"
+    },
+    "source_fp32_sha256": "044c6d2b089cc58f71c9a111fa749d48a5a9fc83cd6cc735fdafeabec6d28147",
+    "all_bytes_mxu0_admitted": true,
+    "invalid_mxu0_bytes": []
+  },
+  "arrays": {
+    "activation_bf16_words": {
+      "shape": [
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "cc1160547d298f0dd1af3cf6af215085c91f614f67fe50a11b48095fbb11b929"
+    },
+    "activation_fp8": {
+      "shape": [
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "0e74a35a992fa6c88d1edf741106a7ca2fdd06203c7618862206147b54e9e618"
+    },
+    "weight_fp8": {
+      "shape": [
+        23,
+        64,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "9a02c6796e23c684380ad73bf7464f1988d06407eecf73f68bb42c156d1287ba"
+    },
+    "cos_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "3ddf2a5527a802d02e23630cccf69876bd17f7fc2118669a463004b770433133"
+    },
+    "sin_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "d5b94475a2114d81632647b069287987bd374ea7d78f529174baeed39502a601"
+    },
+    "source_pre_rope_q_fp32": {
+      "shape": [
+        32,
+        64
+      ],
+      "dtype": "float32",
+      "sha256": "7e02154ababb10f18d2e8ee7c7fd9b217eb059c26a05fe613e27ec26c9fb3004"
+    },
+    "source_q_fp32": {
+      "shape": [
+        32,
+        64
+      ],
+      "dtype": "float32",
+      "sha256": "c095f4f6f34f5d7d997eb12977aa6b47fcf4f0fe5cb3de16bfc4babc0ea72933"
+    },
+    "source_q_fp8": {
+      "shape": [
+        32,
+        64
+      ],
+      "dtype": "uint8",
+      "sha256": "0c56e53d3eef022eb124cdff37cc2ad539b864cd03251ae5f8c7b80de32db79d"
+    }
+  },
+  "generator_sha256": "09793daac3d8f34b3bbe95a5e39d1c8848848c0fa90fb65ef13a0fcc24393314",
+  "fixture_sha256": "dbcd6296ea0fc77dd7c291b3fd077d4f4c3880e15476ff095325786be0855041",
+  "scope": "complete K720 plus 16 padded K lanes for final 18 expert queries/head0 N64 in a 32-row tile"
+}
