@@ -114,3 +114,8 @@ stored beside the prepared Atlas runner. Its SHA-256 is
 
 The guarded model reports 3,510 cycles and 1,032 instruction counter ticks;
 MXU0/MXU1/VPU busy for 161/101/796 cycles. No hardware run is claimed.
+
+The next offline producer boundary and full-head shape/memory accounting are
+in [ATTENTION_HEAD_GAPS.md](ATTENTION_HEAD_GAPS.md). The added program packs
+source-derived BF16 Q on Atlas before running the connected partial tile;
+it remains separate from a full masked expert-attention head.

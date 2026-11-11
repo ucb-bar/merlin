@@ -1,0 +1,93 @@
+# Toward a resident SmolVLA expert attention head
+
+The captured first flow-step expert head has QK operands
+`[1,15,50,64] @ [1,15,64,163]` and PV operands
+`[1,15,50,163] @ [1,15,163,64]`. This work selects head 0.
+The real operation has 50 queries, 163 keys, head width 64 and output width
+64. The current executable tile has 32 queries, 32 keys, K width 32 and
+output width 32. Its `1/sqrt(32)` unmasked normalization is a diagnostic
+policy, not the real head's `1/sqrt(64)` and mask.
+
+## Exact tile-count and VMEM allocation for a full head candidate
+
+With 32×32 matrix tiles, the head requires two query blocks, six key blocks,
+two QK reduction blocks and two PV output blocks. That is 24 MXU0 QK tile
+matmuls and 24 MXU1 PV tile matmuls, before any retries or producer work.
+The last query block has 14 padded rows; the last key block has 29 padded
+columns. Padding must be excluded from softmax and from the externally
+visible output.
+
+The following conservative byte layout stores padded tensors and one byte
+per mask element. It is an allocation sketch, not a lowered full-head
+program. Weight buffers are **output-major N×K** in VMEM, matching Atlas's
+weight-buffer rows.
+
+| VMEM range | Bytes | Padded shape and type |
+| --- | ---: | --- |
+| `0x01000..0x01fff` | 4,096 | Q FP8, 64×64 |
+| `0x02000..0x04fff` | 12,288 | K weight FP8, 192×64 |
+| `0x05000..0x07fff` | 12,288 | V weight FP8, 64×192 |
+| `0x08000..0x0dfff` | 24,576 | score BF16, 64×192 |
+| `0x0e000..0x10fff` | 12,288 | probability FP8, 64×192 |
+| `0x11000..0x12fff` | 8,192 | output BF16, 64×64 |
+| `0x13000..0x14fff` | 8,192 | Q producer BF16, 64×64 |
+| `0x15000..0x1afff` | 24,576 | K producer BF16, 192×64 |
+| `0x1b000..0x20fff` | 24,576 | V producer BF16, 64×192 |
+| `0x21000..0x23fff` | 12,288 | mask bytes, 64×192 |
+
+The table occupies exactly 143,360 bytes (`0x23000`) between `0x1000` and
+`0x24000`, before two optional guard words and any extra scratch. This is
+below the user's 1 MiB VMEM budget. If a BF16 additive mask is required,
+its padded buffer is 24,576 bytes instead of 12,288, for 155,648 bytes
+before scratch. Neither allocation establishes a working mask encoding.
+
+The practical program-image ceiling is 65,536 bytes. The currently
+model-qualified connected tile with one device-side Q producer is 496
+bytes; a full-head image has **no measured size yet**. A looped schedule is
+needed to avoid unrolling the 48 matrix dispatches and six-key softmax into
+an unverified image. The budget check for that image is a required next
+gate, not a claim made by this tile.
+
+## Executable boundary added here
+
+`attention32_runtime_q_pack_vmem.mlir` reads a source-derived BF16 Q tile
+from VMEM `0x2c00..0x33ff`, packs it on Atlas at E8M0 code 121, writes the
+FP8 Q tile to `0x1000..0x13ff`, and consumes that tile in the existing
+QK → VPU softmax/P pack → PV path. K and V remain prepacked fixture inputs.
+The image has no DMA or host numerical intermediate. It uses 9,216 touched
+VMEM bytes and a 496-byte image. This verifies one producer-to-contraction
+boundary; it does not implement Q/K/V projection, RoPE or the full head.
+
+`profile_attention32_pretrained_vmem.py --guarded --runtime-q` makes a
+source BF16 tile with independent FP32-to-BF16 ties-to-even rounding, then
+checks an independent finite-normal E4M3 pack oracle against the captured
+TorchAO FP8 Q bytes. Two pinned `npu_model` runs must reproduce those bytes
+and the earlier exact target output and probability tiles. The FP32 32-key
+reference remains a separate numerical diagnostic. The model receipt is in
+`evidence/attention32-runtime-q-pack-vmem-model-v1.json`.
+
+The 496-byte image took 3,843 modeled cycles and 1,045 instruction ticks.
+MXU0, MXU1 and VPU were busy for 161, 101 and 862 cycles respectively
+(4.19%, 2.63%, 22.43% of runtime). DMA remained idle. The device-generated
+Q FP8 bytes exactly matched the independent pack oracle and captured
+TorchAO bytes. The output and both probability tiles exactly matched the
+previous pinned target-model snapshot. Against the 32-key FP32 reference,
+the largest absolute differences were 0.00437 for P and 0.000562 for PV.
+The serialized scalar probability relayout still limits utilization.
+
+## Precise remaining boundary
+
+The current pretrained fixture contains only first-32-column Q/K/PV panels
+and no attention mask. It cannot establish the 64-wide QK reduction,
+163-key normalization or masked source output. A full-head fixture must
+capture all head-0 Q/K/V operands, the actual mask and its row/column
+broadcast semantics, and the source result for the same flow step.
+
+On the device, QK must accumulate two K32 products per score tile. The VPU
+must combine row maxima and denominator sums across all six key tiles before
+packing P; per-tile softmax would change the result. It must suppress the
+29 padded key lanes and apply the source mask before reduction. PV then
+accumulates six key tiles for each of the four query/output tile pairs.
+Those cross-tile reductions and masked ragged-tail semantics are the next
+missing executable boundary. K/V producer packing and the actual projection
+and RoPE path remain separate integration work. No board run is claimed.
