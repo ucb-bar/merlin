@@ -53,3 +53,31 @@ without representing distinct SmolVLA inputs or weights. The source activation
 is already FP8, so it does not exercise runtime BF16-to-FP8 packing. The
 separate one-panel board test qualifies that conversion. No simultaneous
 MXU0/MXU1 execution is claimed here.
+
+## MXU1 arithmetic variant
+
+The same program shape also runs with MXU1 selected. Its reference is
+independent: each unscaled BF16 dot product is computed by the selected
+`mxu1_cap448_lane` policy, then its BF16 exponent is reduced by 16 for exact
+VPU scaling. The resulting logical BF16 output hash is
+`f06caf344b9f3ad19b753e53646c762b6f9f1eaf68f6e70e709e01b4691b7be6`.
+The pretrained fixture's MXU0 output is not used as MXU1's golden.
+
+| Panels | Schedule | Model cycles | MXU1 busy | VPU busy | Concurrent busy |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 2 | serial | 877 | 169 (19.3%) | 197 (22.5%) | 0 |
+| 2 | interleaved | 814 | 169 (20.8%) | 197 (24.2%) | 32 |
+| 4 | serial | 1,413 | 305 (21.6%) | 329 (23.3%) | 0 |
+| 4 | interleaved | 1,287 | 305 (23.7%) | 329 (25.6%) | 64 |
+| 8 | serial | 2,485 | 577 (23.2%) | 593 (23.9%) | 0 |
+| 8 | interleaved | 2,233 | 577 (25.8%) | 593 (26.6%) | 128 |
+
+The [MXU1 receipt](evidence/smolvla-gate32-reuse-mxu1-sweep-model-v1.json)
+binds six generated images to two exact pinned-model runs each, including
+every output and protected VMEM byte, no DMA, and distinct MXU1/VPU overlap.
+The committed 8-panel
+[MXU1 source](gate32_reuse_mxu1_8_interleaved.mlir) has SHA-256
+`aed9fa360125eb814f1eb5dca5f8ad3c73a8c3db610606bce0f07ebb37676ee2`.
+Use the same profiler arguments as above with `--unit 1` to reproduce it.
+The earlier MXU0 receipt was reproduced byte for byte after adding this
+variant. This result remains model-only and runs MXU1 separately from MXU0.

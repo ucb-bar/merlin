@@ -32,6 +32,7 @@ def main() -> None:
     parser.add_argument("--matrix-wait", type=int, default=160, choices=(64, 80, 96, 112, 128, 144, 160))
     parser.add_argument("--pop-wait", type=int, default=64, choices=(16, 32, 48, 64))
     parser.add_argument("--vpu-wait", type=int, default=128, choices=(32, 48, 64, 96, 128))
+    parser.add_argument("--unit", type=int, default=0, choices=(0, 1))
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -70,6 +71,21 @@ def main() -> None:
     ):
         if array.shape != (32, 32) or sha(array.tobytes()) != fixture["arrays"][key]["sha256"]:
             raise ValueError(f"fixture array differs: {key}")
+    if args.unit == 1:
+        from atlas_mlir_native.reference import mxu1_cap448_lane
+
+        dot_words = np.array(
+            [
+                mxu1_cap448_lane(tuple(map(int, activation[row])), tuple(map(int, weight[col])))
+                for row in range(32)
+                for col in range(32)
+            ],
+            dtype="<u2",
+        ).reshape(32, 32)
+        exponents = (dot_words >> 7) & 255
+        if not np.all((exponents >= 17) & (exponents <= 254)):
+            raise ValueError("MXU1 dot outside exact BF16 scaling domain")
+        expected_words = (dot_words.astype(np.int32) - 0x800).astype("<u2")
     output = expected_words.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
     inventory = json.loads((args.atlas_source / "docs/selected-variant-inventory.json").read_text())
     identity = model_source_identity(args)
@@ -94,9 +110,13 @@ def main() -> None:
         for mode in ("serial", "interleaved"):
             name = f"{panels}-{mode}"
             source = args.out_dir / f"gate32-reuse-{name}.mlir"
-            generated = generate(panels, mode, args.store_delay, args.matrix_wait, args.pop_wait, args.vpu_wait)
+            generated = generate(
+                panels, mode, args.store_delay, args.matrix_wait, args.pop_wait, args.vpu_wait, args.unit
+            )
             if panels == 8 and mode == "interleaved":
-                committed = Path(__file__).with_name("gate32_reuse_8_interleaved.mlir")
+                committed = Path(__file__).with_name(
+                    "gate32_reuse_mxu1_8_interleaved.mlir" if args.unit == 1 else "gate32_reuse_8_interleaved.mlir"
+                )
                 if committed.read_text() != generated:
                     raise ValueError("committed 8-panel candidate differs from generator")
             source.write_text(generated)
@@ -128,7 +148,8 @@ def main() -> None:
                 core.arch_state.write_vmem(0x0FFC, 0, torch.frombuffer(initial, dtype=torch.uint8))
                 core.arch_state.halted = False
                 before = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
-                matrix = next(unit for unit in core.exus if type(unit).__name__ == "MatrixExecutionUnitSystolic")
+                matrix_name = "MatrixExecutionUnitInner" if args.unit == 1 else "MatrixExecutionUnitSystolic"
+                matrix = next(unit for unit in core.exus if type(unit).__name__ == matrix_name)
                 vector = next(unit for unit in core.exus if type(unit).__name__ == "VectorExecutionUnit")
                 overlap = 0
                 start = core.cycle_count
@@ -161,7 +182,7 @@ def main() -> None:
                         "device_cycles": core.cycle_count - start,
                         "cycle_csr_delta": core.arch_state.read_csrf(0xC10),
                         "instruction_csr_delta": core.arch_state.read_csrf(0xC11),
-                        "mxu0_vpu_concurrent_busy_cycles": overlap,
+                        f"mxu{args.unit}_vpu_concurrent_busy_cycles": overlap,
                         "unit_busy_cycles": busy,
                         "all_outputs_sha256": sha(
                             b"".join(observed[0x804 + 2048 * i : 0x804 + 2048 * (i + 1)] for i in range(panels))
@@ -183,18 +204,21 @@ def main() -> None:
         if (
             serial["unit_busy_cycles"] != interleaved["unit_busy_cycles"]
             or serial["instruction_csr_delta"] != interleaved["instruction_csr_delta"]
-            or serial["mxu0_vpu_concurrent_busy_cycles"] != 0
-            or interleaved["mxu0_vpu_concurrent_busy_cycles"] <= 0
+            or serial[f"mxu{args.unit}_vpu_concurrent_busy_cycles"] != 0
+            or interleaved[f"mxu{args.unit}_vpu_concurrent_busy_cycles"] <= 0
             or interleaved["device_cycles"] >= serial["device_cycles"]
         ):
             raise ValueError(f"{panels}-panel comparison failed to isolate safe overlap")
     result = {
-        "schema": "merlin.gate32_reuse_stream_model.v1",
+        "schema": "merlin.gate32_reuse_mxu1_stream_model.v1"
+        if args.unit == 1
+        else "merlin.gate32_reuse_stream_model.v1",
         "execution_tier": "npu_model_only",
         "board_runs": 0,
         "provenance": "hand_scheduled_machine_mlir_not_merlin_native_binding",
         "fixture_sha256": fixture["fixture_sha256"],
-        "expected_bf16_sha256": fixture["arrays"]["expected_bf16_words"]["sha256"],
+        "expected_bf16_sha256": sha(expected_words.astype("<u2").tobytes()),
+        **({"matrix_unit": "MXU1"} if args.unit == 1 else {}),
         "model_source": identity,
         "vmem_guard_bytes": 8,
         "same_prepacked_panel_reused": True,

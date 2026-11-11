@@ -42,6 +42,7 @@ def generate(
     matrix_wait: int = 160,
     pop_wait: int = 64,
     vpu_wait: int = 128,
+    unit: int = 0,
 ) -> str:
     if (
         panels not in (2, 4, 8)
@@ -50,6 +51,7 @@ def generate(
         or matrix_wait not in (64, 80, 96, 112, 128, 144, 160)
         or pop_wait not in (16, 32, 48, 64)
         or vpu_wait not in (32, 48, 64, 96, 128)
+        or unit not in (0, 1)
     ):
         raise ValueError("expected 2, 4, or 8 panels and a known schedule")
     s = Stream(store_delay)
@@ -61,16 +63,16 @@ def generate(
     s.addi(7, 0, 1280)
     s.op("vload", 'dst = 4 : i32, base = 7 : i32, offset = 0 : i32, format = "raw"')
     s.delay(64)
-    s.op("mxu_push", 'kind = "weight_fp8", unit = 0 : i32, src = 4 : i32, slot = 0 : i32')
+    s.op("mxu_push", f'kind = "weight_fp8", unit = {unit} : i32, src = 4 : i32, slot = 0 : i32')
     s.delay(64)
     s.op("vli", 'mode = "all", dst = 4 : i32, immediate = 14208 : i32')
     s.delay(128)
     s.addi(6, 0, 1536)
-    matmul_attrs = "unit = 0 : i32, src = 0 : i32, weight_slot = 0 : i32, acc_slot = 0 : i32, accumulate = false"
+    matmul_attrs = f"unit = {unit} : i32, src = 0 : i32, weight_slot = 0 : i32, acc_slot = 0 : i32, accumulate = false"
     for _ in range(panels // 2):
         s.op("mxu_matmul", matmul_attrs)
         s.delay(matrix_wait)
-        s.op("mxu_pop", 'format = "bf16", unit = 0 : i32, dst = 2 : i32, slot = 0 : i32, scale_reg = 0 : i32')
+        s.op("mxu_pop", f'format = "bf16", unit = {unit} : i32, dst = 2 : i32, slot = 0 : i32, scale_reg = 0 : i32')
         s.delay(pop_wait)
         if mode == "serial":
             s.op("vpu_binary", 'kind = "mul", dst = 6 : i32, lhs = 2 : i32, rhs = 4 : i32')
@@ -80,7 +82,7 @@ def generate(
             s.delay(1)
             s.op("vpu_binary", 'kind = "mul", dst = 6 : i32, lhs = 2 : i32, rhs = 4 : i32')
         s.delay(matrix_wait)
-        s.op("mxu_pop", 'format = "bf16", unit = 0 : i32, dst = 10 : i32, slot = 0 : i32, scale_reg = 0 : i32')
+        s.op("mxu_pop", f'format = "bf16", unit = {unit} : i32, dst = 10 : i32, slot = 0 : i32, scale_reg = 0 : i32')
         s.delay(pop_wait)
         s.op("vpu_binary", 'kind = "mul", dst = 14 : i32, lhs = 10 : i32, rhs = 4 : i32')
         s.delay(vpu_wait)
@@ -104,12 +106,13 @@ def main() -> None:
     parser.add_argument("--matrix-wait", type=int, default=160, choices=(64, 80, 96, 112, 128, 144, 160))
     parser.add_argument("--pop-wait", type=int, default=64, choices=(16, 32, 48, 64))
     parser.add_argument("--vpu-wait", type=int, default=128, choices=(32, 48, 64, 96, 128))
+    parser.add_argument("--unit", type=int, default=0, choices=(0, 1))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
         parser.error("output must be fresh")
     args.out.write_text(
-        generate(args.panels, args.mode, args.store_delay, args.matrix_wait, args.pop_wait, args.vpu_wait)
+        generate(args.panels, args.mode, args.store_delay, args.matrix_wait, args.pop_wait, args.vpu_wait, args.unit)
     )
 
 
