@@ -156,9 +156,11 @@ if {$im_touched && $im_saved && !$stop_rc} {
 }
 set resume_rc 0
 set resume_failure ""
-if {$host_may_be_halted} {
+if {$host_may_be_halted && !$stop_rc && !$vm_restore_rc && !$im_restore_rc} {
   set resume_rc [catch {resume} resume_failure]
   echo "HOST_RESUME_RC=$resume_rc $resume_failure"
+} elseif {$host_may_be_halted} {
+  echo "HOST_HELD_HALTED_FOR_RECOVERY=1"
 }
 if {$result || $stop_rc || $vm_restore_rc || $im_restore_rc || $resume_rc} {
   echo "RUN_RESULT=FAIL CASE=$case_name $failure $stop_failure $vm_restore_failure $im_restore_failure"

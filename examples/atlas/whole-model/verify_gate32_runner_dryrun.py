@@ -53,7 +53,14 @@ def main() -> None:
         if not receipt["board_ready"] or receipt["board_executed"] or receipt["requires_dram"]:
             raise ValueError(f"{case} is not an offline no-DMA candidate")
         scenarios = {}
-        for scenario in ("pass", "corrupt", "timeout"):
+        for scenario in (
+            "pass",
+            "corrupt",
+            "timeout",
+            "stop_failure",
+            "vm_restore_failure",
+            "im_restore_failure",
+        ):
             run = subprocess.run(
                 ["tclsh", str(HERE / "dry_run_gate32_runner.tcl"), scenario, str(committed / "run.openocd.tcl")],
                 check=True,
@@ -62,14 +69,17 @@ def main() -> None:
             )
             log = run.stdout
             expected_result = "RUN_RESULT=PASS" if scenario == "pass" else "RUN_RESULT=FAIL"
-            if (
-                f"DRY_RUN_PASS case={case} scenario={scenario}" not in log
-                or expected_result not in log
-                or f"VMEM_RESTORED={receipt['vmem_save_words']} WORDS" not in log
+            safe_cleanup = scenario in ("pass", "corrupt", "timeout")
+            if f"DRY_RUN_PASS case={case} scenario={scenario}" not in log or expected_result not in log:
+                raise ValueError(f"{case}/{scenario} did not meet cleanup contract")
+            if safe_cleanup and (
+                f"VMEM_RESTORED={receipt['vmem_save_words']} WORDS" not in log
                 or f"IMEM_RESTORED={receipt['imem_save_words']} WORDS" not in log
                 or "HOST_RESUME_RC=0" not in log
             ):
-                raise ValueError(f"{case}/{scenario} did not meet cleanup contract")
+                raise ValueError(f"{case}/{scenario} did not restore and resume")
+            if not safe_cleanup and ("HOST_HELD_HALTED_FOR_RECOVERY=1" not in log or "HOST_RESUME_RC=0" in log):
+                raise ValueError(f"{case}/{scenario} resumed host after unsafe cleanup")
             (prepared / f"dry-run-{scenario}.log").write_text(log)
             scenarios[scenario] = {"expected_runner_result": expected_result, "log_sha256": sha(log.encode())}
         verification["cases"][case] = {"artifact_sha256": hashes, "scenarios": scenarios}

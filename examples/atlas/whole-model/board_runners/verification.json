@@ -6,7 +6,7 @@
       "artifact_sha256": {
         "preparation.json": "8f889931341cf9aac2ec9ce36c08d7cc8f299c8b94e2480859598aa502888b81",
         "program.bin": "37356122041741dd9c2c45b76261a716c85ba4269f8ba6dc7a9eede7e2eba3c9",
-        "run.openocd.tcl": "1174bbcc44c45c4b567d803acb50b0ca20da34b80dbd5b33c7dbbd510a386360"
+        "run.openocd.tcl": "aa7ebf4b4e83465a520df91026cd696538b3c8d8ddb39bb31ff685eca0416d3d"
       },
       "scenarios": {
         "pass": {
@@ -20,6 +20,18 @@
         "timeout": {
           "expected_runner_result": "RUN_RESULT=FAIL",
           "log_sha256": "58060bedf1b01eeb183ceb23254ee42056f05f54289fb4b7e8d47c6b3d6f15c8"
+        },
+        "stop_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "a7170fab8c36a9d8e7e766feb091f288376c6c378035314759ca68f59505363c"
+        },
+        "vm_restore_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "62ece4ac099278ebe668eea1deb72775b90e5bd75c989e06aa64a4e07f8db4b7"
+        },
+        "im_restore_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "cb0a3528216bf06ec8db831e96c75f90f784441d9842b2d571615412910dd7b4"
         }
       }
     },
@@ -27,7 +39,7 @@
       "artifact_sha256": {
         "preparation.json": "0f5b6972a1652ed221b2b0634c19e8276a069cea0fb6ba106d60b2f433434e22",
         "program.bin": "6e1acd2f7f9b743bff25cf4bb5d923c546a7d782a896c7e711f5823c1efe5c42",
-        "run.openocd.tcl": "bcc44a87f7671d25382de30ec0653e618e544f225cb8aae988aea7e8ed315163"
+        "run.openocd.tcl": "2411564f96120c6d6bc87fc6e62d2a9d2d47b59a3ef886a7367c8291f7cde51a"
       },
       "scenarios": {
         "pass": {
@@ -41,6 +53,18 @@
         "timeout": {
           "expected_runner_result": "RUN_RESULT=FAIL",
           "log_sha256": "47f4fbfa8b8f35e5d21175c4d82bf89d847de809938e676a732beb03a74215e6"
+        },
+        "stop_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "f2b0343a52f4cf0033a60a83f31cda3d1b44f59d741ea56f153ad5144b466187"
+        },
+        "vm_restore_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "8eb44f5f82d120253e9425fc8bee010da6348f1a596919e58a4b39b7bb541f88"
+        },
+        "im_restore_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "878c7943c6bfc61306fe366e6516749ac251dece1bdda9c3040d577021875670"
         }
       }
     },
@@ -48,7 +72,7 @@
       "artifact_sha256": {
         "preparation.json": "7b0fcdb78ee7b7f2b66aeee196ca789745163696ff772815030ef0b177335a3a",
         "program.bin": "fed4444a213d56f8e632e9453b6d5940b34922299520c0fb974f7515c534e8a3",
-        "run.openocd.tcl": "e89ac9d07e2d4b2693d73ee4c440f3985ca73703ddc7317dbf249ba599e10def"
+        "run.openocd.tcl": "7dd0da968b100de49d6bb36f875940886072608482969e82c519057e48117f71"
       },
       "scenarios": {
         "pass": {
@@ -62,6 +86,18 @@
         "timeout": {
           "expected_runner_result": "RUN_RESULT=FAIL",
           "log_sha256": "0b6e80d37922771f936c33ea08bf51507f3c2895c02ba4e0d7d6fd712e330924"
+        },
+        "stop_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "0439ee7d8b5e91eedd0cfd4797035388120ddd1e0b473872e14b83778f402c74"
+        },
+        "vm_restore_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "01c4f84ade9a830dea099b97c3997ff8bfe82bedbf9467368e8c6bc645f777ef"
+        },
+        "im_restore_failure": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "01bdbcbf399373c6a02a099fea7e7af93e2fd0782156711140622340a3b8488f"
         }
       }
     }
