@@ -51,14 +51,14 @@ bounded N64 (or carefully chosen N128) image can execute each group so IMEM
 does not grow with all N2048 outputs. The upload mechanism and latency have
 not been verified by this compiler result.
 
-The original bank-2 resident verifier admitted only `0x84000..0xC0000` for
-pinned slots and placed fixed PACK scratch inside the proposed weight bank.
-Atlas-MLIR now offers the opt-in `atlas.resident_full_vmem` contract:
-external slots use `0x01000..0xF9000`, PACK scratch uses `0x00000..0x00800`,
-and private spills use `0xF9000..0x100000`. Ordinary virtual/DMA and bank-2
-resident programs keep their prior placement. The registered compiler has
-produced a [model-qualified N64 subgroup](GATE_FULL_PHASE_COMPILER.md) at
-these exact phase addresses with the entire N896 weight bank and persistent
-N2048 output region guarded. This resolves the address conflict for one
-subgroup; all 32 subgroup launches and temporal weight uploads still need
-their own exact model proof before claiming the full compiled gate.
+The default Atlas virtual-slot verifier admits pinned inputs and outputs only
+in bank 2, `0x84000..0xC0000`; its fixed PACK scratch overlaps the planned
+weight bank. The opt-in `atlas.resident_full_vmem` contract resolves these
+address conflicts: external slots use `0x01000..0xF9000`, PACK scratch uses
+`0x00000..0x00800`, and private spills use `0xF9000..0x100000`. Ordinary
+virtual/DMA and bank-2 resident programs retain their prior placement.
+The source-derived 32-image N64 subgroup schedule and exact per-launch
+two-run model receipt are documented in
+[GATE_FULL_PHASE_COMPILER.md](GATE_FULL_PHASE_COMPILER.md). That harness
+currently transfers the complete VMEM snapshot between fresh model cores;
+same-core retained-VMEM phase execution is being qualified separately.
