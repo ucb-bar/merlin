@@ -63,7 +63,8 @@ class Program:
         return "\n".join([*lines, "}", ""])
 
 
-def emit_gather_and_dot(program: Program, *, label: str, accumulate: bool) -> None:
+def emit_gather_and_dot(program: Program, *, label: str, accumulate: bool,
+                        gather_schedule: str) -> None:
     p = program
     p.addi(10, 26, 0)       # strip scanline 0, byte address
     p.addi(11, 10, 1024)    # strip scanline 1
@@ -73,12 +74,25 @@ def emit_gather_and_dot(program: Program, *, label: str, accumulate: bool) -> No
     p.mark(label)
     for word in range(8):
         offset = 4 * word
-        p.op("scalar_load", f'kind = "lw", dst = 16 : i32, base = 10 : i32, offset = {offset} : i32')
-        p.delay(4)
-        p.op("scalar_store", f'kind = "sw", src = 16 : i32, base = 12 : i32, offset = {offset} : i32')
-        p.op("scalar_load", f'kind = "lw", dst = 17 : i32, base = 11 : i32, offset = {offset} : i32')
-        p.delay(4)
-        p.op("scalar_store", f'kind = "sw", src = 17 : i32, base = 12 : i32, offset = {32 + offset} : i32')
+        if gather_schedule == "serial":
+            p.op("scalar_load", f'kind = "lw", dst = 16 : i32, base = 10 : i32, offset = {offset} : i32')
+            p.delay(4)
+            p.op("scalar_store", f'kind = "sw", src = 16 : i32, base = 12 : i32, offset = {offset} : i32')
+            p.op("scalar_load", f'kind = "lw", dst = 17 : i32, base = 11 : i32, offset = {offset} : i32')
+            p.delay(4)
+            p.op("scalar_store", f'kind = "sw", src = 17 : i32, base = 12 : i32, offset = {32 + offset} : i32')
+        elif gather_schedule == "pipelined":
+            # LW response writes back after three cycles. The independent
+            # scanline load issues at that boundary; each store sees a value
+            # that completed on the previous cycle.
+            p.op("scalar_load", f'kind = "lw", dst = 16 : i32, base = 10 : i32, offset = {offset} : i32')
+            p.delay(1)
+            p.op("scalar_load", f'kind = "lw", dst = 17 : i32, base = 11 : i32, offset = {offset} : i32')
+            p.op("scalar_store", f'kind = "sw", src = 16 : i32, base = 12 : i32, offset = {offset} : i32')
+            p.delay(1)
+            p.op("scalar_store", f'kind = "sw", src = 17 : i32, base = 12 : i32, offset = {32 + offset} : i32')
+        else:
+            raise ValueError(f"unknown gather schedule {gather_schedule}")
     p.addi(10, 10, 32)
     p.addi(11, 11, 32)
     p.addi(12, 12, 64)
@@ -100,7 +114,7 @@ def emit_gather_and_dot(program: Program, *, label: str, accumulate: bool) -> No
     p.addi(27, 27, 256)     # next 1024-byte immutable FP8 weight panel, word address
 
 
-def generate() -> str:
+def generate(gather_schedule: str = "serial") -> str:
     p = Program()
     p.op("csr", 'kind = "rrs", dst = 20 : i32, source = 0 : i32, address = 3072 : i32')
     p.op("csr", 'kind = "rrs", dst = 21 : i32, source = 0 : i32, address = 3073 : i32')
@@ -111,11 +125,13 @@ def generate() -> str:
     p.op("scalar_load", 'kind = "seli", dst = 3 : i32, base = 0 : i32, offset = 120 : i32')
     p.op("vli", 'mode = "all", dst = 8 : i32, immediate = 13952 : i32')  # BF16 2^-18
     p.delay(128)
-    emit_gather_and_dot(p, label="first_patch", accumulate=False)
+    emit_gather_and_dot(p, label="first_patch", accumulate=False,
+                        gather_schedule=gather_schedule)
     p.addi(18, 0, 1)
     p.addi(19, 0, 24)
     p.mark("remaining_k")
-    emit_gather_and_dot(p, label="next_patch", accumulate=True)
+    emit_gather_and_dot(p, label="next_patch", accumulate=True,
+                        gather_schedule=gather_schedule)
     p.addi(18, 18, 1)
     p.branch(18, 19, "remaining_k")
     p.op("mxu_pop", 'format = "bf16", unit = 0 : i32, dst = 6 : i32, slot = 0 : i32, scale_reg = 0 : i32')
@@ -152,6 +168,7 @@ def main() -> None:
                  "generated-mlir", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
+    parser.add_argument("--gather-schedule", choices=("serial", "pipelined"), default="serial")
     args = parser.parse_args()
     if args.generated_mlir.exists() or args.out.exists():
         parser.error("output files must be fresh")
@@ -189,7 +206,7 @@ def main() -> None:
             or arrays["full_weight_fp8"].shape != (24, 32, 32)
             or arrays["expected_biased_bf16_words"].shape != (32, 32)):
         raise ValueError("wrong full tile source geometry")
-    source = generate()
+    source = generate(args.gather_schedule)
     args.generated_mlir.write_text(source)
     subprocess.run([str(args.atlas_bin / "atlas-opt"), "--verify-atlas-machine-stream",
                     str(args.generated_mlir), "-o", os.devnull], check=True)
@@ -295,6 +312,7 @@ def main() -> None:
               "requires_dram": False, "dma_instruction_count": 0,
               "full_tile_mnk": [32, 32, 768], "source_full_conv_mnk": receipt["full_mnk"],
               "bias_policy": "BF16 source bias broadcast; VPU add after K768 MXU0 pop and E8M0 restoration",
+              "gather_schedule": args.gather_schedule,
               "numerical_oracle": "separate scalar RTL fma_bits over all 768 K updates, then RTL BF16 VPU mul/add",
               "ordinary_rne_reference_difference_words": fixture_rne_difference_words,
               "full_tile_drift_from_source": receipt["full_tile_drift_from_source"],

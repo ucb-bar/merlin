@@ -206,3 +206,54 @@ gather, VPU pack, MXU0 compute, and VPU epilogue across independent output
 tiles while preserving the same exact source and numerical checks. The
 full 1024×768 Conv2d output still requires output-row streaming because
 its BF16 materialization exceeds 1 MiB.
+
+## Faster scalar gather and the remaining layout limit
+
+`profile_patch768_vmem.py --gather-schedule pipelined` emits the committed
+`patch768_pipelined_vmem.mlir`. It retains the same raw BF16 image strip,
+TorchAO packed weight panels, VMEM addresses, counted loops, E8M0 codes,
+MXU0 accumulation, and VPU bias epilogue. Within each pair of 32-bit
+scanline words, it issues the second independent LW at the first permitted
+three-cycle boundary, stores the first word after its response, then
+stores the second after its response. This changes only the gather timing;
+there is still no host im2col, DMA, or DRAM. The original `serial` mode
+remains byte-identical to `patch768_counted_vmem.mlir`.
+
+| Complete one-output-tile model | Serial gather | Pipelined gather |
+| --- | ---: | ---: |
+| Modeled cycles | 104,946 | **68,082** |
+| Cycle reduction | — | **36,864 (35.1%)** |
+| Useful MACs/cycle | 7.49 | **11.55** |
+| MXU0 busy duty | 2.96% | **4.56%** |
+| VPU busy duty | 1.70% | **2.62%** |
+| LSU busy cycles | 64,868 | 52,580 |
+| Retired instructions | 42,024 | 42,024 |
+| IMEM / staged VMEM | 740 B / 79,872 B | **740 B / 79,872 B** |
+| DMA bytes / board runs | 0 / 0 | **0 / 0** |
+
+Two pinned RTL model runs of the pipelined stream matched the full VMEM
+window, all guards, and the same exact K768-plus-bias output hash as the
+serial stream. The receipt is
+`evidence/smolvla-patch768-pipelined-vmem-model-v1.json`.
+
+This scalar approach cannot reach high engine duty even with better
+scheduling. The raw strip contains 49,152 BF16 bytes, so a 32-bit scalar
+gather requires at least **12,288 LW instructions** per output tile.
+The selected LSU forbids a new scalar load while its predecessor's
+response is younger than three cycles. This gives a **36,864-cycle load
+response lower bound** before stores, branches, and matrix work. The tile
+has at most 3,105 useful MXU0 busy cycles (24 weight pushes, 24 K32
+matmuls, one pop) and 1,781 VPU busy cycles (24 packs, one scale literal,
+multiply, add). Even with perfect overlap, scalar gathering therefore
+caps their complete-interval duty at **8.42% MXU0** and **4.83% VPU**.
+The measured pipelined schedule remains below those ceilings because
+stores, control flow, and conservative waits take additional cycles.
+
+The selected XLU instruction transposes one 32×32 byte register; it has
+no demonstrated two-source 16-BF16-pixel interleave that directly maps
+the two raw scanlines to 32 patch rows. A wider on-device strip-to-patch
+layout transform, or an admitted VMEM segmented load with two scanline
+sources, is the smallest architectural/compiler change that can remove
+the scalar-load bound while preserving the raw image-strip input contract.
+Any such path still needs exact model qualification before utilization
+claims.
