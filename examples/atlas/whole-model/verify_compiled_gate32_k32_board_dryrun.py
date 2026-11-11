@@ -49,6 +49,7 @@ def main() -> None:
         "pass",
         "wrong_misa",
         "wrong_status",
+        "counter_zero",
         "corrupt",
         "timeout",
         "stop_failure",
@@ -63,7 +64,7 @@ def main() -> None:
         )
         log = process.stdout
         preflight = scenario in {"wrong_misa", "wrong_status"}
-        safe = scenario in {"pass", "corrupt", "timeout"}
+        safe = scenario in {"pass", "counter_zero", "corrupt", "timeout"}
         result = "PASS" if scenario == "pass" else "FAIL"
         if f"DRY_RUN_PASS case=compiler_gate32_k32 scenario={scenario}" not in log or f"RUN_RESULT={result}" not in log:
             raise ValueError(f"dry-run {scenario} did not reach expected result")

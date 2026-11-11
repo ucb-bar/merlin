@@ -1,10 +1,10 @@
 # In-memory OpenOCD stub for the registered-compiler gate K32 image.
-# Scenarios: pass, wrong_misa, wrong_status, corrupt, timeout,
+# Scenarios: pass, wrong_misa, wrong_status, counter_zero, corrupt, timeout,
 # stop_failure, vm_restore_failure, im_restore_failure. No USB or JTAG.
 if {[llength $argv] != 2} { error "expected scenario and generated runner path" }
 set scenario [lindex $argv 0]
 set runner [lindex $argv 1]
-if {$scenario ni {pass wrong_misa wrong_status corrupt timeout stop_failure vm_restore_failure im_restore_failure}} {
+if {$scenario ni {pass wrong_misa wrong_status counter_zero corrupt timeout stop_failure vm_restore_failure im_restore_failure}} {
   error "unknown dry-run scenario $scenario"
 }
 set messages {}
@@ -14,7 +14,7 @@ array set memory {}
 
 proc original_value {address} {
   if {$address == 0x00040008} { return 1 }
-  if {$address == 0x00040004 || $address == 0x00040010 ||
+  if {$address == 0x00040000 || $address == 0x00040004 || $address == 0x00040010 ||
       $address == 0x00040014 || $address == 0x00040018} { return 0 }
   return [expr {($address ^ 0x5a5a1234) & 0xffffffff}]
 }
@@ -54,7 +54,7 @@ proc mww {address value} {
   if {![expr {
     ($number >= 0x20083ffc && $number <= $vm_end) ||
     ($number >= 0x00020000 && $number <= $im_end) ||
-    $number == 0x00040004 || $number == 0x00040010 ||
+    $number == 0x00040000 || $number == 0x00040004 || $number == 0x00040010 ||
     $number == 0x00040014 || $number == 0x00040018
   }]} {
     error "unexpected write address [format 0x%08x $number]"
@@ -83,8 +83,7 @@ proc mww {address value} {
     set first_output [expr {0x20084c00}]
     set ::memory($first_output) [expr {$::memory($first_output) ^ 1}]
   }
-  set ::memory([expr {0x00040010}]) $::model_cycle_csr
-  set ::memory([expr {0x00040014}]) $::model_instret_csr
+  set ::memory([expr {0x00040004}]) [expr {$::scenario eq "counter_zero" ? 0 : $::model_instret_csr}]
   set ::memory([expr {0x00040008}]) 5
   set ::memory([expr {0x00040018}]) 0
 }
@@ -111,6 +110,9 @@ if {$scenario eq "corrupt" && ![string match "*OUT_0 mismatch*" $result_line]} {
 if {$scenario eq "timeout" && ![string match "*did not ECALL*" $result_line]} {
   error "timeout did not reach the bounded poll check"
 }
+if {$scenario eq "counter_zero" && ![string match "*invalid instruction delta 0*" $result_line]} {
+  error "zero retired-instruction count did not fail before output checks"
+}
 if {$scenario eq "wrong_misa" && ![string match "*unexpected host MISA*" $result_line]} {
   error "wrong MISA did not reach preflight identity check"
 }
@@ -126,7 +128,7 @@ foreach {failure_mode failure_text} {
     error "$failure_mode did not reach its injected failure"
   }
 }
-set safe_cleanup [expr {$scenario in {pass wrong_misa wrong_status corrupt timeout}}]
+set safe_cleanup [expr {$scenario in {pass wrong_misa wrong_status counter_zero corrupt timeout}}]
 if {$safe_cleanup} {
   if {$resumed != 1} { error "host did not resume after safe cleanup" }
   if {[get_value 0x00040018] != 0} { error "Atlas execution remained active" }

@@ -4,7 +4,7 @@
   "program_sha256": "8a63013966ab7ec9a146bf054167434a0970353289b67168e246202cf6904d8a",
   "artifact_sha256": {
     "program.bin": "8a63013966ab7ec9a146bf054167434a0970353289b67168e246202cf6904d8a",
-    "run.openocd.tcl": "6c9478a4e0aa6ffd49951048bb47c487cd1d666ce8f51d1aca5ab54dfc3a18c8"
+    "run.openocd.tcl": "739ac797899a55c48b7e511a32446c6e51ea31c60dded1970321abda9dbb89a3"
   },
   "scenarios": {
     "pass": {
@@ -18,6 +18,10 @@
     "wrong_status": {
       "result": "FAIL",
       "log_sha256": "a26d3d2dadeae50a92bd588220c0a70506e476756b42c317188fe1846a72f3ab"
+    },
+    "counter_zero": {
+      "result": "FAIL",
+      "log_sha256": "aa8111734c2b97f85ac55e27638e54e5569ca0351227eaa87c7027c0ea7c1a4d"
     },
     "corrupt": {
       "result": "FAIL",

@@ -111,11 +111,13 @@ set result [catch {
   if {!$finished} { error "$case_name did not ECALL within 60 bounded status reads" }
   checkhex STATUS_ECALL $status 00000005
   checkhex EXEC_AFTER_ECALL [readhex 0x00040018] 00000000
-  scan [readhex 0x00040010] %x delta_cycles
-  scan [readhex 0x00040014] %x delta_insts
-  if {$delta_cycles < 1 || $delta_cycles > 10000000} { error "invalid cycle delta $delta_cycles" }
+  # This compiler image does not write snapshots to DBG0/DBG1. The MMIO
+  # cycle counter runs even while halted, so a JTAG bracket is not kernel
+  # time. The retired-instruction counter was cleared before launch.
+  scan [readhex 0x00040004] %x delta_insts
+  echo "ATLAS_INSTRET_RAW=$delta_insts"
   if {$delta_insts < 1 || $delta_insts > 1000} { error "invalid instruction delta $delta_insts" }
-  echo "ATLAS_CYCLES_SAMPLED=$delta_cycles MODEL_CYCLES_SAMPLED=$model_cycle_csr"
+  echo "MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=UNAVAILABLE"
   echo "ATLAS_INSTRET_SAMPLED=$delta_insts MODEL_INSTRET_SAMPLED=$model_instret_csr"
   for {set i 0} {$i < $output_word_count} {incr i} {
     checkhex OUT_$i [readhex [expr {$output_address + 4*$i}]] [lindex $expected_words $i]
