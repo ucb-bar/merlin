@@ -12,6 +12,12 @@ Atlas-MLIR's registered `--atlas-compile` pipeline expects `func.func`
 containing `atlas.virtual_*` values. It runs MXU state spilling, virtual
 verification, boundary conversion, virtual scheduling, spilling and register
 allocation, machine lowering, machine scheduling, and timing verification.
+The selected pipeline expands to 19 passes. It includes PACK relayout and
+the lowerer's immutable-weight reuse; the optional guarded-PACK rewrite
+requires a statically proven finite producer, which externally restored BF16
+source panels do not provide. Enabling that optional rewrite on the K32 gate
+source produced byte-identical compiled IR, so it has no missed conversion
+for this case.
 The existing `virtual_input_*`/`virtual_output_bf16` boundary remains
 DRAM-based. The new `atlas.resident_vmem` function mode instead uses pinned,
 typed `atlas.virtual_slot` input/output regions with `virtual_restore` and
