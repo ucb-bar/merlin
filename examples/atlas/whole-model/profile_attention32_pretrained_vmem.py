@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Qualify source-derived Q/K/V operands through one scaled VMEM attention image.
+
+The independent host comparison is a 32-key FP32 partial-tile diagnostic. It
+is not the pretrained model's 163-key masked attention result.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+from profile_attention32_vmem import digest, model_instruction
+
+
+def fp8_to_float(codes: np.ndarray) -> np.ndarray:
+    """Decode admitted finite normal E4M3FN bytes without using npu_model."""
+    bits = codes.astype(np.uint8)
+    exponent = (bits >> 3) & 15
+    mantissa = bits & 7
+    if np.any((exponent == 0) & (mantissa != 0)) or np.any((exponent == 15) & (mantissa == 7)):
+        raise ValueError("fixture includes subnormal or NaN FP8 outside this oracle")
+    magnitude = np.ldexp(1.0 + mantissa.astype(np.float32) / 8.0, exponent.astype(np.int16) - 7)
+    return np.where(exponent == 0, 0.0, np.where(bits & 0x80, -magnitude, magnitude)).astype(np.float32)
+
+
+def bf16_to_float(words: np.ndarray) -> np.ndarray:
+    return (words.astype(np.uint32) << 16).view(np.float32)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture-npz", type=Path, required=True)
+    parser.add_argument("--fixture-receipt", type=Path, required=True)
+    parser.add_argument("--atlas-bin", type=Path, required=True)
+    parser.add_argument("--model-root", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if args.out.exists():
+        parser.error("receipt already exists")
+
+    import npu_model
+    import torch
+    from npu_model.configs import isa_definition as isa
+    from npu_model.configs.hardware.default import DefaultHardwareConfig
+    from npu_model.hardware import Core
+    from npu_model.logging import Logger, LoggerConfig
+    from npu_model.software.program import InstantiableProgram
+
+    atlas_root = Path(__file__).resolve().parents[4] / "atlas-mlir"
+    sys.path.insert(0, str(atlas_root))
+    from tools.check_program_decode import decode_binary
+
+    fixture_receipt = json.loads(args.fixture_receipt.read_text())
+    if fixture_receipt["schema"] != "smolvla.atlas_expert_attention_panels.v1":
+        raise ValueError("wrong source panel fixture")
+    if digest(args.fixture_npz.read_bytes()) != fixture_receipt["fixture_sha256"]:
+        raise ValueError("fixture file hash differs")
+    if (
+        fixture_receipt["panels"]["qk"]["lhs"]["e8m0_code"],
+        fixture_receipt["panels"]["qk"]["rhs"]["e8m0_code"],
+        fixture_receipt["panels"]["pv"]["lhs"]["e8m0_code"],
+        fixture_receipt["panels"]["pv"]["rhs"]["e8m0_code"],
+    ) != (121, 121, 117, 121):
+        raise ValueError("the image expects E8M0 codes 121/121/117/121")
+    with np.load(args.fixture_npz, allow_pickle=False) as fixture:
+        q = fixture["qk_lhs_fp8"].copy()
+        kt_logical = fixture["qk_rhs_fp8"].copy()
+        v_logical = fixture["pv_rhs_fp8"].copy()
+    for array, name, panel in (
+        (q, "qk_lhs_fp8", "qk"),
+        (kt_logical, "qk_rhs_fp8", "qk"),
+        (v_logical, "pv_rhs_fp8", "pv"),
+    ):
+        if array.shape != (32, 32) or array.dtype != np.uint8:
+            raise ValueError(f"wrong {name} shape or dtype")
+        if digest(array.tobytes()) != fixture_receipt["panels"][panel]["arrays"][name]["sha256"]:
+            raise ValueError(f"{name} hash differs")
+    # Atlas weight-buffer row j contains output column j's K weights.
+    kt_physical = np.ascontiguousarray(kt_logical.T)
+    v_physical = np.ascontiguousarray(v_logical.T)
+
+    source = Path(__file__).with_name("attention32_scaled_vmem.mlir")
+    subprocess.run(
+        [str(args.atlas_bin / "atlas-opt"), "--verify-atlas-machine-stream", str(source), "-o", os.devnull], check=True
+    )
+    emitted = subprocess.check_output([str(args.atlas_bin / "atlas-emit"), str(source)], text=True)
+    image = b"".join(struct.pack("<I", int(line, 16)) for line in emitted.splitlines())
+    program_json = json.loads(
+        subprocess.check_output([str(args.atlas_bin / "atlas-emit"), "--program-json", str(source)], text=True)
+    )
+    operations = [row["operation"] for row in program_json["instructions"]]
+    if (
+        len(image) >= 65536
+        or "atlas.dma" in operations
+        or operations[-1] != "atlas.trap"
+        or operations.count("atlas.mxu_matmul") != 2
+    ):
+        raise ValueError("image size, DMA, trap or MXU count differs")
+    inventory = json.loads((atlas_root / "docs/selected-variant-inventory.json").read_text())
+    if program_json["selected_rtl_revision"] != inventory["selected_sources"]["rtl_revision"]:
+        raise ValueError("emitter and decoder inventory select different RTL")
+    decoded = decode_binary(inventory, image)
+    instructions = [model_instruction(row, inventory, isa) for row in decoded["instructions"]]
+    model_revision = subprocess.check_output(
+        ["git", "-C", str(args.model_root), "rev-parse", "HEAD"], text=True
+    ).strip()
+    if model_revision != "74982e7c68bd28ba6505b4df37290f198102ccce":
+        raise ValueError("wrong npu_model revision")
+    if not Path(npu_model.__file__).resolve().is_relative_to(args.model_root.resolve()):
+        raise ValueError("imported npu_model is outside the pinned source")
+    if subprocess.check_output(["git", "-C", str(args.model_root), "status", "--porcelain"]):
+        raise ValueError("npu_model source is dirty")
+
+    window = 0x1C00 + 8
+    initial = bytearray((i * 17 + 43) % 256 for i in range(window))
+    initial[0:0x400] = q.tobytes()
+    initial[0x400:0x800] = kt_physical.tobytes()
+    initial[0x800:0xC00] = v_physical.tobytes()
+    initial[0xC00:0x1C00] = b"\xa5" * 4096
+
+    torch.set_num_threads(1)
+    config = DefaultHardwareConfig()
+    config.arch_state_config = dataclasses.replace(
+        config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=317
+    )
+    samples = []
+    for _ in range(2):
+        core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
+        core.load_program(InstantiableProgram(instructions))
+        core.arch_state.vmem.fill_(0xCD)
+        core.arch_state.write_vmem(0, 0, torch.frombuffer(initial, dtype=torch.uint8))
+        core.arch_state.halted = False
+        before = {type(u).__name__: u.busy_cycles for u in core.exus if hasattr(u, "busy_cycles")}
+        start = core.cycle_count
+        while not core.is_finished() and core.cycle_count - start < 100000:
+            core.tick()
+        if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
+            raise RuntimeError("program did not halt and drain")
+        core.stop()
+        observed = bytes(core.arch_state.read_vmem(0, 0, window).numpy().tobytes())
+        if observed[:0xC00] != initial[:0xC00] or observed[0x1C00:] != initial[0x1C00:]:
+            raise ValueError("preloaded operands or VMEM guards changed")
+        packed = np.frombuffer(observed[0x1400:0x1800], dtype=np.uint8).reshape(2, 32, 16)
+        p = np.concatenate((packed[0], packed[1]), axis=1)
+        relayout = np.frombuffer(observed[0x1800:0x1C00], dtype=np.uint8).reshape(32, 32)
+        if not np.array_equal(p, relayout):
+            raise ValueError("FP8 probability relayout differs from packed halves")
+        output_halves = np.frombuffer(observed[0xC00:0x1400], dtype="<u2").reshape(2, 32, 16)
+        out = bf16_to_float(np.concatenate((output_halves[0], output_halves[1]), axis=1))
+        if not np.all(np.isfinite(out)):
+            raise ValueError("nonfinite PV output")
+        q_float = fp8_to_float(q)
+        k_float = fp8_to_float(kt_logical)
+        v_float = fp8_to_float(v_logical)
+        score_ref = (q_float @ k_float) * (2.0**-12)
+        logits = score_ref * (1.4426950408889634 / np.sqrt(32.0))
+        exp = np.exp2(logits - np.max(logits, axis=1, keepdims=True))
+        p_ref = exp / np.sum(exp, axis=1, keepdims=True)
+        p_float = fp8_to_float(p) * (2.0**-10)
+        output_from_observed_p = (p_float @ v_float) * (2.0**-6)
+        output_ref = (p_ref @ v_float) * (2.0**-6)
+        score_row_sums = np.sum(p_float, axis=1)
+        comparison = {
+            "probability_max_abs_vs_fp32_32key": float(np.max(np.abs(p_float - p_ref))),
+            "pv_max_abs_vs_fp32_from_observed_p": float(np.max(np.abs(out - output_from_observed_p))),
+            "pv_max_abs_vs_fp32_32key": float(np.max(np.abs(out - output_ref))),
+            "probability_row_sum_min": float(np.min(score_row_sums)),
+            "probability_row_sum_max": float(np.max(score_row_sums)),
+            "output_min": float(np.min(out)),
+            "output_max": float(np.max(out)),
+        }
+        # These loose but useful bounds catch layout/scale mistakes while
+        # allowing BF16 rounding, selected exp2/recip, and FP8 packing.
+        if (
+            comparison["probability_max_abs_vs_fp32_32key"] >= 0.10
+            or comparison["pv_max_abs_vs_fp32_from_observed_p"] >= 0.02
+            or not 0.75 <= comparison["probability_row_sum_min"]
+            or not comparison["probability_row_sum_max"] <= 1.25
+        ):
+            raise ValueError(f"source panel model comparison outside bounds: {comparison}")
+        busy = {
+            type(u).__name__: u.busy_cycles - before[type(u).__name__] for u in core.exus if hasattr(u, "busy_cycles")
+        }
+        if any(
+            busy[name] <= 0
+            for name in ("MatrixExecutionUnitSystolic", "MatrixExecutionUnitInner", "VectorExecutionUnit")
+        ):
+            raise ValueError("MXU0, MXU1 or VPU did not become busy")
+        if busy["DmaExecutionUnit"] != 0:
+            raise ValueError("DMA ran")
+        samples.append(
+            {
+                "device_cycles": core.cycle_count - start,
+                "cycle_csr_delta": core.arch_state.read_csrf(0xC10),
+                "instruction_csr_delta": core.arch_state.read_csrf(0xC11),
+                "unit_busy_cycles": busy,
+                "comparison": comparison,
+                "output_sha256": digest(observed[0xC00:0x1400]),
+                "packed_probability_sha256": digest(observed[0x1400:0x1800]),
+                "relayout_probability_sha256": digest(observed[0x1800:0x1C00]),
+            }
+        )
+    if samples[0] != samples[1]:
+        raise ValueError("model repetitions differ")
+    receipt = {
+        "schema": "merlin.attention32_pretrained_vmem_model.v1",
+        "execution_tier": "npu_model_only",
+        "board_runs": 0,
+        "source_sha256": digest(source.read_bytes()),
+        "program_sha256": digest(image),
+        "program_bytes": len(image),
+        "atlas_revision": subprocess.check_output(
+            ["git", "-C", str(atlas_root), "rev-parse", "HEAD"], text=True
+        ).strip(),
+        "selected_rtl_revision": program_json["selected_rtl_revision"],
+        "atlas_opt_sha256": digest((args.atlas_bin / "atlas-opt").read_bytes()),
+        "atlas_emit_sha256": digest((args.atlas_bin / "atlas-emit").read_bytes()),
+        "fixture_sha256": fixture_receipt["fixture_sha256"],
+        "fixture_receipt_sha256": digest(args.fixture_receipt.read_bytes()),
+        "physical_qk_rhs_sha256": digest(kt_physical.tobytes()),
+        "physical_pv_rhs_sha256": digest(v_physical.tobytes()),
+        "model_revision": model_revision,
+        "model_tree": subprocess.check_output(
+            ["git", "-C", str(args.model_root), "rev-parse", "HEAD^{tree}"], text=True
+        ).strip(),
+        "requires_dram": False,
+        "vmem_touched_bytes": 7168,
+        "vmem_guard_bytes": 8,
+        "qk_e8m0_output_exponent": -12,
+        "pv_e8m0_output_exponent": -16,
+        "selected_policy": "unmasked 32-key, sqrt(32), BF16 VPU, E8M0-117 FP8 P",
+        "source_equivalence": "none: 32/64 reduction, 32/163 keys, no mask, and different P values",
+        "samples": samples,
+        "modeled_busy_fraction": {
+            "mxu0": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / samples[0]["device_cycles"],
+            "mxu1": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitInner"] / samples[0]["device_cycles"],
+            "vpu": samples[0]["unit_busy_cycles"]["VectorExecutionUnit"] / samples[0]["device_cycles"],
+        },
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(receipt, indent=2) + "\n")
+    print(json.dumps({"program_bytes": len(image), "cycles": samples[0]["device_cycles"], **samples[0]["comparison"]}))
+
+
+if __name__ == "__main__":
+    main()

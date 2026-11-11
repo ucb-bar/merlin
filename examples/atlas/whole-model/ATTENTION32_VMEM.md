@@ -54,6 +54,48 @@ high utilization or MXU/VPU overlap.
 
 This is a hand-scheduled Atlas machine diagnostic, not a Merlin native
 lowering or a full SmolVLA layer. It uses an unmasked 32-key softmax and the
-handoff's BF16 approximation `0x3e83` to `log2(e)/sqrt(32)`; it does not
-include RoPE, causal masking, sequence tiling, quantization scales for real
-model Q/K/V, or DRAM transfers. The pinned model result is not a board run.
+handoff's BF16 approximation `0x3e83` to `log2(e)/sqrt(32)`. The base image
+does not include RoPE, causal masking, sequence tiling, quantization scales
+for real model Q/K/V, or DRAM transfers. The pinned model result is not a
+board run.
+
+## Source-derived attention panel
+
+`attention32_scaled_vmem.mlir` uses the same connected device path with the
+selected pretrained head-0 panel from `model2mlir` fixture
+`workloads/smolvla/fixtures/attention32_mxu0_domain/`. Its Q and K FP8 inputs
+both have E8M0 code 121, so QK is scaled by `2^-12` on the VPU before the
+row maximum. The VPU packs its own probabilities with E8M0 code 117
+(`2^-10`). The V input has code 121 (`2^-6`), and the PV output is scaled by
+`2^-16` on the VPU. Both K and V fixture arrays are transposed into Atlas's
+output-major weight layout when the test preloads VMEM. QK, softmax, P pack,
+and PV remain in one device program.
+
+The real fixture's prepacked Q/K/V are **contraction qualification inputs**.
+A connected model layer must pack Q/K/V on Atlas from the BF16 projection
+outputs or reuse device-resident FP8. It must not request new host numerical
+intermediates between attention contractions.
+
+Run `profile_attention32_pretrained_vmem.py` with the pinned fixture NPZ and
+receipt, the Atlas tool build, and pinned npu_model. It checks fixture hashes,
+physical RHS transposes, emitted words, full input and guard preservation,
+packed P relayout, and two deterministic model runs. The independent host
+comparison is a 32-key FP32 reference for this partial tile; it does not
+claim exact BF16/FP8 equality. The checked receipt is
+`evidence/attention32-pretrained-vmem-model-v1.json`.
+
+The scaled image is 432 bytes and touches 7,168 VMEM bytes. The model reports
+3,507 cycles, 1,029 instruction counter ticks, MXU0/MXU1/VPU busy for
+161/101/796 cycles (4.59%/2.88%/22.70%), and zero DMA busy cycles. The
+largest absolute difference from the 32-key FP32 reference is 0.00437 for
+probabilities and 0.000562 for PV output; PV differs by at most 0.000121
+from an independent FP32 contraction using the *observed packed P*. The
+packed probability row sums range from 0.9834 to 1.0093 after FP8 decode.
+
+The source operation has a 64-wide QK reduction and 163 keys, with masking
+and a different softmax result. This fixed 32×32×32 unmasked tile is a
+representative contraction diagnostic, not a source-equivalent layer result.
+Its scalar probability relayout occupies 1,557 modeled LoadStoreUnit cycles,
+which limits MXU utilization. A vector or cross-lane relayout that preserves
+the checked physical mapping is the next safe scheduling optimization to
+qualify in the model before board use.

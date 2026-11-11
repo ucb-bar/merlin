@@ -155,7 +155,9 @@ def main() -> None:
         if observed != expected:
             bad = next(i for i, (a, b) in enumerate(zip(observed, expected)) if a != b)
             raise ValueError(
-                f"VMEM differs at {bad:#x}: observed={observed[bad]:#x}, expected={expected[bad]:#x}; output words={struct.unpack_from('<8H', observed, 0xC00)}; packed={observed[0x1400:0x1420].hex()}; relayout={observed[0x1800:0x1820].hex()}"
+                f"VMEM differs at {bad:#x}: observed={observed[bad]:#x}, expected={expected[bad]:#x}; "
+                f"output words={struct.unpack_from('<8H', observed, 0xC00)}; "
+                f"packed={observed[0x1400:0x1420].hex()}; relayout={observed[0x1800:0x1820].hex()}"
             )
         busy = {
             type(u).__name__: u.busy_cycles - before[type(u).__name__] for u in core.exus if hasattr(u, "busy_cycles")
@@ -200,7 +202,10 @@ def main() -> None:
         "requires_dram": False,
         "vmem_touched_bytes": 0x1C00,
         "vmem_guard_bytes": 8,
-        "oracle": "exact uniform 32-key softmax from equal nonzero scores within each Q row (16/32/64 across rows); column-constant V",
+        "oracle": (
+            "exact uniform 32-key softmax from equal nonzero scores within each Q row "
+            "(16/32/64 across rows); column-constant V"
+        ),
         "input_sha256": {"q": digest(q), "kt": digest(kt), "v": digest(v)},
         "expected_output_sha256": digest(expected_out),
         "expected_p_sha256": digest(expected_p),
