@@ -13,11 +13,9 @@ two distinct N32 tiles compiled through the same registered `--atlas-compile`
 pipeline. It admitted 204,800 bytes of pinned input/output slots in the
 current 245,760-byte resident frame, plus 6,144 bytes of compiler spill space.
 The compiler reported `frame_words_used=52736` of 61,440 and 122 MXU
-accumulator saves plus 122 restores. Its 17,712-byte image is below both
-the 64 KiB practical Merlin bringup cap and the selected compiler's 128 KiB
-physical IMEM capacity. The former 8 KiB generated-program restriction was
-removed. It contains zero DMA
-instructions. SHA-256:
+accumulator saves plus 122 restores. Its 17,712-byte image is below the
+selected 128 KiB physical IMEM limit and Merlin's practical 64 KiB bringup
+program cap. It contains zero DMA instructions. SHA-256:
 `6e40f2e969eed83c6d2786e84a9bc64d091afcee3572518722b37b3171d4c4cb`.
 
 Two pinned-model runs of that exact probe image matched all eight independent

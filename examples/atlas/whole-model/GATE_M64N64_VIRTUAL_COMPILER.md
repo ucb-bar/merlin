@@ -31,7 +31,8 @@ in `fixtures/gate_virtual_m64n64_k720`. They pin selected RTL
 `fc7893326acbfc85c9ffe1623ca45c47f1f0ade830691309c60fc38399533986`,
 and image SHA-256
 `2ce7f2e76b788845cd563ae026693926980b22ee9465060db7a1a6691c9aea44`.
-The image is 5,776 bytes, within 64 KiB IMEM. Pinned inputs and outputs occupy
+The image is 5,776 bytes, within Merlin's practical 64 KiB cap and the
+selected 128 KiB IMEM. Pinned inputs and outputs occupy
 149,504 bytes from VMEM `0x84000` through `0xA8800`, within the current
 bank-2 compiler resident frame. The compile receipt records zero DMA and no
 DRAM requirement.
