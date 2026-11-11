@@ -68,6 +68,18 @@ sampled instructions, MXU0/VPU busy 161/197 cycles, zero DMA. The image is
 hand-scheduled program; its result does not qualify the native compiler's
 BF16-to-FP8 fusion path.
 
+For a separate scheduling ablation, [serial](gate32_two_panel_serial.mlir)
+and [interleaved](gate32_two_panel_interleaved.mlir) hand-scheduled VMEM images
+run the same prepacked gate32 fixture twice. The
+[model overlap receipt](evidence/smolvla-gate32-two-panel-overlap-model-v1.json)
+checks both exact outputs, both input pairs and guards in two repeat runs per
+image. The serial image takes 1,528 model cycles and has zero concurrent
+MXU0/VPU busy cycles; the interleaved image takes 1,401 cycles and has 66
+concurrent busy cycles. Both retire 46 sampled instructions and have the same
+MXU0/VPU busy totals (322/197 cycles), with zero DMA. The 127-cycle reduction
+is a model result for two identical panels and explicit diagnostic waits; it
+is not a measured board throughput or a runtime-pack pipeline result.
+
 ## Independent MXU0 size ablations
 
 `run_unit_ablations.py` generates 14 diagnostic GEMM cases: a 32×32 output
