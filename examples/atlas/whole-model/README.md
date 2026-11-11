@@ -1,5 +1,11 @@
 # Atlas: whole-model entrypoints
 
+The current board-disconnected SmolVLA campaign is tracked in the
+[bounded offline goal](OFFLINE_12H_GOAL.md) and
+[results/readiness matrix](OFFLINE_RESULTS_MATRIX.md). New executable
+candidates use VMEM only, with no DRAM or DMA; model-only utilization and
+earlier board results are labeled separately.
+
 ## Pretrained SmolVLA gate32 device-scale model check
 
 `compile_gate32_device.py` compiles the pretrained, MXU0-domain 32×32×32
