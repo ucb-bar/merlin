@@ -57,8 +57,8 @@ weight bank. The opt-in `atlas.resident_full_vmem` contract resolves these
 address conflicts: external slots use `0x01000..0xF9000`, PACK scratch uses
 `0x00000..0x00800`, and private spills use `0xF9000..0x100000`. Ordinary
 virtual/DMA and bank-2 resident programs retain their prior placement.
-The source-derived 32-image N64 subgroup schedule and exact per-launch
-two-run model receipt are documented in
-[GATE_FULL_PHASE_COMPILER.md](GATE_FULL_PHASE_COMPILER.md). That harness
-currently transfers the complete VMEM snapshot between fresh model cores;
-same-core retained-VMEM phase execution is being qualified separately.
+The source-derived 32-image N64 subgroup schedule and exact model receipts
+are documented in [GATE_FULL_PHASE_COMPILER.md](GATE_FULL_PHASE_COMPILER.md).
+The first harness transfers VMEM between fresh model cores; the separate
+same-Core two-run receipt now proves resident numerical continuity across
+all 32 halted IMEM reloads with only immutable weight uploads.
