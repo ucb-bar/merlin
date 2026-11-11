@@ -51,6 +51,12 @@ CASES = (
         "8-interleaved",
     ),
     (
+        "gate_mxu0_runtime_pack_32",
+        "gate32_runtime_pack_32_overlapped.mlir",
+        "smolvla-gate32-runtime-pack-stream-model-v1.json",
+        "32",
+    ),
+    (
         "gate_mixed_pair",
         "gate32_mixed_mxu0_mxu1_vmem.mlir",
         "smolvla-gate32-mixed-mxu0-mxu1-model-v1.json",
@@ -150,7 +156,7 @@ def main() -> None:
         raise ValueError("selected RTL revision differs from qualified target")
     rows = [check_case(*spec, args.atlas_bin, rtl) for spec in CASES]
     report = {
-        "schema": "merlin.smolvla_no_dram_candidate_audit.v1",
+        "schema": "merlin.smolvla_no_dram_candidate_audit.v2",
         "status": "all_committed_candidates_admitted",
         "audit_hardware_access": False,
         "model_revision": MODEL_REVISION,

@@ -43,3 +43,24 @@ This is a **pinned npu_model result only**. No physical board was used, and
 hardware utilization remains unmeasured. The repeated identical tile isolates
 the scheduling and quantization path; it is not a full distinct-token gate
 layer or an end-to-end SmolVLA latency estimate.
+
+## Prepared SoC runner; not executed
+
+The [32-panel preparation](board_runners/mxu0_runtime_pack_32/preparation.json)
+binds the exact fixture, model receipt, source, selected RTL, and 1,696-byte
+image. The file-driven runner saves the entire **68,608-byte VMEM window plus
+two guards** (17,154 words) and 424 IMEM words before staging. It reads back
+BF16 source, FP8 weight, and image; polls finitely for ECALL; checks every
+one of the **16,384 output words**, both guards, and cycle/instruction
+counters; then stops Atlas, restores and verifies every saved VMEM/IMEM word,
+and resumes the host only after identity and recovery checks pass. A failed
+stop or restore leaves the host halted for manual recovery. This long JTAG
+save/restore sequence should follow the smaller admitted board candidates.
+
+The [offline verification](board_runners/mxu0_runtime_pack_32/verification.json)
+regenerated the committed artifacts byte for byte and passed seven in-memory
+Tcl scenarios: pass, output corruption, timeout, Atlas stop failure, VMEM
+restore failure, IMEM restore failure, and wrong host identity. No USB or
+JTAG was opened. Rerun `verify_gate32_runtime_pack_stream_runner.py` with the
+committed gate32 fixture, Atlas source, and matching `atlas-opt`/`atlas-emit`
+before the next connected-board session.
