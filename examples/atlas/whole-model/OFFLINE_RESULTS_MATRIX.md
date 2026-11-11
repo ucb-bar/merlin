@@ -1,12 +1,13 @@
 # Atlas SmolVLA offline readiness matrix
 
-**Compiler status:** the executable whole-model tiles in this matrix are
-currently hand-scheduled Atlas machine streams, used as numerical and timing
-references. `atlas-opt` verification, scheduling and emission of those streams
-does not establish Merlin→Atlas virtual lowering. The one-site TorchAO bridge
-below is template-backed. A true VMEM-only compiler path is tracked in
-[COMPILER_VMEM_MODE.md](COMPILER_VMEM_MODE.md); none of the hand-stream rows
-should be described as compiler-generated layer execution.
+**Compiler status:** the gate, attention and patch machine-stream rows are
+hand-scheduled numerical/timing references unless marked compiler-generated.
+The resident VMEM compiler now lowers selected virtual graphs through the
+registered `--atlas-compile` pipeline with zero DMA. Its first exact model
+proofs are the K32 gate, K2048 expert down tile, and one SiLU tile. Their
+source inputs are staged in VMEM; they are not yet a connected full layer.
+The one-site TorchAO bridge below remains template-backed. See
+[COMPILER_VMEM_MODE.md](COMPILER_VMEM_MODE.md) for the intended full path.
 
 Updated 2026-11-11. **The board is disconnected. No physical run is
 authorized during the offline goal.** Every new executable candidate below
@@ -52,7 +53,9 @@ physical execution.
 | [Vision patch K64 accumulation](evidence/smolvla-patch64-gather-accum-vmem-model-v1.json) | Two real source K32 panels, two device gathers and packs, MXU0 accumulate before final scale | 12,552 B / 18,432 B span | Exact ×2, zero DMA; **8,899**; MXU0 3.25%, VPU 2.96% | Not run; feasibility diagnostic | Counted K768 loop, bias and faster gather remain |
 | [Vision patch K768 complete output tile](evidence/smolvla-patch768-counted-vmem-model-v1.json) | 32 real image patches × 32 pretrained filters × 24 K32 panels; counted on-device strip gather, VPU pack, MXU0 accumulation, final VPU scale and source bias | 740 B / 100,352 B span (79,872 B staged) | Exact target RTL oracle and full VMEM/guards ×2, zero DMA; **104,946**; MXU0 2.96%, VPU 1.70%, 42,024 instret; target-vs-source FP32 mean/max absolute error 0.00602/0.04842 | Not run; model-only complete output tile | Full Conv2d needs 768 output tiles, strip/output streaming and much faster gather |
 | [Patch K768 pipelined raw-strip gather](evidence/smolvla-patch768-pipelined-vmem-model-v1.json) | Same 32×32×768 source tile and exact output, 32-bit scanline loads pipelined at LSU response boundary | 740 B / 100,352 B span (79,872 B staged) | Exact full VMEM/guards ×2, zero DMA; **68,082** cycles; MXU0 4.56%, VPU 2.62%; **11.55 useful MAC/cycle** | Not run; model-only tile | Scalar gather has ≥36,864-cycle load-response floor; use a wider device transform for high engine duty |
-| [Expert down K2048 hand reference](EXPERT_MLP_DOWN_TILE.md) | Pretrained M32×N32×K2048 after captured source SiLU(gate)×up input; 64 distinct panels, runtime BF16 pack and MXU0 accumulation | 232 B optimized physical stream / 198,656 B staged VMEM | Exact independent RTL FMA/VPU oracle and full VMEM/guards ×2; zero DMA; **14,960** cycles after Atlas physical scheduling; MXU0 53.70%, VPU 29.11%; 140.18 useful MAC/cycle | Not run; reference only | Merlin emitted K2048 virtual graph; current registered pipeline compiles with DRAM DMA and awaits VMEM mode |
+| [Expert down K2048 hand reference](EXPERT_MLP_DOWN_TILE.md) | Pretrained M32×N32×K2048 after captured source SiLU(gate)×up input; 64 distinct panels, runtime BF16 pack and MXU0 accumulation | 232 B optimized physical stream / 198,656 B staged VMEM | Exact independent RTL FMA/VPU oracle and full VMEM/guards ×2; zero DMA; **14,960** cycles after Atlas physical scheduling; MXU0 53.70%, VPU 29.11%; 140.18 useful MAC/cycle | Not run; reference only | Superseded by the qualified resident virtual compiler tile below |
+| [Expert down K2048 compiled](evidence/smolvla-expert-down2048-resident-compiler-model-v1.json) | Same pretrained source tile; Merlin resident virtual graph through registered `--atlas-compile`, 64 MXU0 matmuls, device BF16 pack and scale | 6,404 B / 198,656 B staged | Exact output and all 1 MiB VMEM bytes ×2, zero DMA; **9,234** cycles / 1,600 instret; MXU0 **91.27%**, VPU **92.90%** engine duty; **227.11 useful MAC/cycle** | Not run; compiler-generated model result | Connect source gate/up projections and SiLU; current down input is source-observed VMEM staging |
+| [Expert SiLU32 compiled](evidence/smolvla-expert-silu32-resident-compiler-model-v1.json) | Source-observed BF16 gate and up tiles; virtual BF16 tanh-LUT SiLU and multiplication through registered `--atlas-compile` | 156 B / 6,144 B staged | Exact target oracle and all 1 MiB VMEM bytes ×2, zero DMA; **531** cycles / 38 instret; VPU **86.25%** engine duty; mean/max difference from source down input 0.000240/0.005859 | Not run; compiler-generated model result | Connect projection outputs and tile the full activation |
 
 The earlier attention rows are **unmasked 32-key tiles**. The masked 64-key
 slice normalizes only keys96:160, while the newer all-key reference normalizes

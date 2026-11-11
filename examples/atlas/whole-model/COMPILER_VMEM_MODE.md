@@ -1,11 +1,10 @@
 # Merlin and Atlas-MLIR VMEM-only compiler path
 
-The source-derived gate, patch, and attention model programs in this task are
+The original gate, patch, and attention model programs in this task are
 hand-scheduled Atlas **machine** IR. Their exact outputs, quantization
-oracles, VMEM layouts, and counters are useful reference cases, but they do
-not prove that Merlin and Atlas-MLIR compiled the SmolVLA operations. The
-one-site TorchAO gate32 bridge verifies a selected Merlin request and binds
-it to a reviewed machine template; it also is not general virtual lowering.
+oracles, VMEM layouts, and counters are useful references. The one-site
+TorchAO gate32 bridge binds a selected Merlin request to a machine template.
+The new resident virtual path below is a distinct compiler result.
 
 ## Current compiler boundary
 
@@ -13,10 +12,13 @@ Atlas-MLIR's registered `--atlas-compile` pipeline expects `func.func`
 containing `atlas.virtual_*` values. It runs MXU state spilling, virtual
 verification, boundary conversion, virtual scheduling, spilling and register
 allocation, machine lowering, machine scheduling, and timing verification.
-The current virtual boundary ops are DRAM-based: the boundary conversion
-pass creates virtual DMA operations and the direct lowerer also emits DMA for
-`virtual_input_*` and `virtual_output_bf16`. The existing full-shape native
-diagnostics therefore cannot serve this board's no-DRAM execution path.
+The existing `virtual_input_*`/`virtual_output_bf16` boundary remains
+DRAM-based. The new `atlas.resident_vmem` function mode instead uses pinned,
+typed `atlas.virtual_slot` input/output regions with `virtual_restore` and
+`virtual_save`. The verifier rejects DRAM boundaries and DMA in that mode,
+requires external input provenance, prevents input writes and output reads,
+and checks slot overlap and the compiler spill frame. The compiled K32 gate
+image is 164 bytes, zero DMA, and exact in two full-VMEM pinned model runs.
 
 `--schedule-atlas-stream` can optimize an **untimed physical stream**, but
 that is only the last machine scheduling stage. On a source-derived N64 K720
@@ -46,16 +48,33 @@ window. It must reject an unproved layout before emission. Immutable FP8
 weights may be loaded between phases; no numerical intermediate may return
 to the host.
 
-The first executable acceptance case is the pinned pretrained gate32 K32
-TorchAO capture with explicit E8M0 codes and selected Atlas arithmetic. It
-must travel through Model2MLIR → Merlin's recognized graph and precision
-request → Atlas virtual IR → `--atlas-compile` → `atlas-emit`. The image must
-be ≤64 KiB, contain zero DMA operations, and exactly match an independent
-target arithmetic oracle and the full VMEM/guard snapshot in two pinned
-`npu_model` runs. Source F32 drift must remain separately reported.
+The first executable compiler case is the pinned pretrained gate32 K32
+TorchAO capture with explicit E8M0 codes and selected Atlas arithmetic. A
+checked source tensor capture and gate-specific semantic request produce
+Atlas virtual IR, which runs through `--atlas-compile` and `atlas-emit`.
+The 164-byte image has zero DMA and exactly matches an independent target
+oracle and full 1 MiB VMEM snapshot in two pinned `npu_model` runs: 475
+cycles, 40 retired instructions. This is a bounded lowering, not yet a
+general Model2MLIR source-graph converter.
+
+The same resident compiler ABI now qualifies the pretrained expert down
+K2048 tile (6,404 bytes, 9,234 cycles, 1,600 instructions, MXU0/VPU busy
+91.27%/92.90%, 227.11 useful MAC/cycle) and a source-observed gate/up
+SiLU32 tile (156 bytes, 531 cycles, 38 instructions, VPU busy 86.25%).
+Both are exact against independent target arithmetic and all 1 MiB VMEM
+bytes in two pinned model runs. The down input and SiLU inputs are staged
+source values; the projection/activation chain is not connected yet.
+
+The present allocator permits external slots only in bank 2
+`0x84000..0xbffff` and the generated-stream policy caps output at 2,048
+words (8 KiB), separate from the 64 KiB bringup IMEM capacity. A full
+gate phase uses `0x1000..0xf9000`, so it needs a verified per-function
+placement plan that relocates PACK scratch and spills into the remaining
+VMEM without aliasing. The current mode fails closed on layouts outside its
+proved frame.
 
 After that, extend to the distinct-panel K720 gate, full M50×N2048 three
-weight phases, K2048 down projection and connected 163-key masked attention.
+weight phases, connected gate/up/SiLU/down, and connected 163-key masked attention.
 The hand-scheduled reference results are comparison oracles for each step,
 not substitutes for that compiler proof. No physical board run is part of
 the current offline work.
