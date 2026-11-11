@@ -17,11 +17,9 @@ is gate-specific source-tensor lowering, not general full-model compilation.
 The user-facing bringup target/config switch remains one flag:
 
 ```sh
-PYTHONPATH=src python -m merlin.compile_cli \
+PATH="$ATLAS_BIN:$PATH" PYTHONPATH=src python -m merlin.compile_cli \
   --atlas-bringup-no-dram --workload smolvla-gate-m50n64-mixed-k720 \
-  --bringup-compiler-bin "$ATLAS_BIN" \
-  --bringup-compiler-source "$ATLAS_SOURCE" \
-  --output ../.tmp/gate-m64n64-mixed-compiled --run none --json
+  --output ../.tmp/gate-m64n64-mixed-compiled --json
 ```
 
 The [fixture](fixtures/gate_virtual_m64n64_mixed_k720) contains the semantic
