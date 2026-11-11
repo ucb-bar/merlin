@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Qualify resident pretrained Q+RoPE and V producers feeding full-key attention."""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from build_attention_fullkeys_n64_virtual import build as build_attention
+from build_q_projection_rope_prefix32_virtual import (
+    A_BASE as QA_BASE,
+)
+from build_q_projection_rope_prefix32_virtual import (
+    COS_BASE,
+    PRE0_BASE,
+    PRE1_BASE,
+    Q0_TARGET,
+    Q1_TARGET,
+    SIN_BASE,
+    W0_BASE,
+    W1_BASE,
+)
+from build_q_projection_rope_prefix32_virtual import (
+    PANELS as Q_PANELS,
+)
+from build_q_projection_rope_prefix32_virtual import (
+    build as build_q,
+)
+from build_v_projection_prefix32_virtual import (
+    A_BASE as VA_BASE,
+)
+from build_v_projection_prefix32_virtual import (
+    ATTENTION_V0_0,
+    ROW_PACKED,
+    TRANSPOSED,
+)
+from build_v_projection_prefix32_virtual import (
+    PANELS as V_PANELS,
+)
+from build_v_projection_prefix32_virtual import (
+    W_BASE as VW_BASE,
+)
+from build_v_projection_prefix32_virtual import (
+    Y_BASE as VY_BASE,
+)
+from build_v_projection_prefix32_virtual import (
+    build as build_v,
+)
+from independent_mxu1_attention_oracle import mxu1_accumulate, scale_to_bf16
+from profile_attention32_pretrained_vmem import (
+    bf16_to_e4m3_words,
+    bf16_to_float,
+    fp8_to_float,
+)
+from profile_attention32_vmem import digest, model_instruction
+from profile_attention_fullkeys_q0_n64_virtual import slots_from_source
+from profile_attention_k32_masked_virtual import logical_bf16, physical_bf16
+
+
+def bf16_round(values: np.ndarray, torch) -> np.ndarray:
+    return torch.from_numpy(np.asarray(values, dtype=np.float32)).to(torch.bfloat16).float().numpy()
+
+
+def bf16_words(values: np.ndarray, torch) -> np.ndarray:
+    return torch.from_numpy(np.asarray(values, dtype=np.float32)).to(torch.bfloat16).view(torch.uint16).numpy().copy()
+
+
+def bf16_trunc(values: np.ndarray) -> np.ndarray:
+    bits = np.asarray(values, dtype=np.float32).copy().view(np.uint32)
+    return bf16_to_float((bits >> 16).astype(np.uint16))
+
+
+def ordered_mxu0(a: np.ndarray, w: np.ndarray, exponent: int, torch) -> np.ndarray:
+    acc = np.zeros((32, 32), dtype=np.float32)
+    for panel in range(len(a)):
+        lhs = torch.from_numpy(a[panel]).view(torch.float8_e4m3fn).float().numpy()
+        rhs = torch.from_numpy(w[panel]).view(torch.float8_e4m3fn).float().numpy()
+        for k in range(32):
+            acc = bf16_round(acc + np.outer(lhs[:, k], rhs[:, k]) * np.float32(2.0**exponent), torch)
+    return bf16_words(acc, torch)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--v-fixture", type=Path, required=True)
+    parser.add_argument("--v-receipt", type=Path, required=True)
+    parser.add_argument("--q-fixture", type=Path, required=True)
+    parser.add_argument("--q-receipt", type=Path, required=True)
+    parser.add_argument("--head-fixture", type=Path, required=True)
+    parser.add_argument("--head-receipt", type=Path, required=True)
+    parser.add_argument("--atlas-bin", type=Path, required=True)
+    parser.add_argument("--model-root", type=Path, required=True)
+    parser.add_argument("--target", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+
+    import npu_model
+    import torch
+    from npu_model.configs import isa_definition as isa
+    from npu_model.configs.hardware.default import DefaultHardwareConfig
+    from npu_model.hardware import Core
+    from npu_model.logging import Logger, LoggerConfig
+    from npu_model.software.program import InstantiableProgram
+
+    directory = Path(__file__).parent
+    task = directory.parents[3]
+    atlas_root = task / "atlas-mlir"
+    sys.path.insert(0, str(atlas_root))
+    from tools.check_program_decode import decode_binary
+
+    receipts = [json.loads(path.read_text()) for path in (args.v_receipt, args.q_receipt, args.head_receipt)]
+    vr, qr, hr = receipts
+    for path, receipt in zip((args.v_fixture, args.q_fixture, args.head_fixture), receipts):
+        if digest(path.read_bytes()) != receipt["fixture_sha256"]:
+            raise ValueError(f"source fixture differs: {path}")
+    if vr["full_head_fixture_sha256"] != hr["fixture_sha256"] or qr["full_head_fixture_sha256"] != hr["fixture_sha256"]:
+        raise ValueError("Q/V source captures do not match full-head fixture")
+    with np.load(args.v_fixture, allow_pickle=False) as f:
+        va_words = f["activation_bf16_words"].copy()
+        va_fp8 = f["activation_fp8"].copy()
+        vw_fp8 = f["weight_fp8"].copy()
+        source_v = f["source_v_fp32"].copy()
+    with np.load(args.q_fixture, allow_pickle=False) as f:
+        qa_words = f["activation_bf16_words"].copy()
+        qa_fp8 = f["activation_fp8"].copy()
+        qw_fp8 = f["weight_fp8"].copy()
+        cos_words = f["cos_bf16_words"].copy()
+        sin_words = f["sin_bf16_words"].copy()
+        source_q = f["source_q_fp32"].copy()
+    with np.load(args.head_fixture, allow_pickle=False) as f:
+        kt = f["kt_fp8"].copy()
+        v = f["v_fp8"][:, :64].copy()
+        mask = f["mask"][:32].copy()
+        source_out = f["output_source_fp32"][:32, :64].copy()
+    if (
+        va_words.shape != (30, 32, 32)
+        or qa_words.shape != (23, 32, 32)
+        or qw_fp8.shape != (23, 64, 32)
+        or not np.array_equal(mask, np.arange(163)[None, :] < 114 + np.arange(32)[:, None])
+        or not np.array_equal(bf16_to_e4m3_words(va_words, 121), va_fp8)
+        or not np.array_equal(bf16_to_e4m3_words(qa_words, 122), qa_fp8)
+    ):
+        raise ValueError("source geometry, mask or activation pack differs")
+    sources = [
+        directory / name
+        for name in (
+            "v_projection_prefix32_virtual.mlir",
+            "q_projection_rope_prefix32_virtual.mlir",
+            "attention_fullkeys_q0_n64_virtual.mlir",
+        )
+    ]
+    if [source.read_text() for source in sources] != [
+        build_v(vr),
+        build_q(qr),
+        build_attention(),
+    ]:
+        raise ValueError("virtual sources differ from Merlin builders")
+    slots = slots_from_source(sources[2].read_text())
+    if slots["q0"][0] != Q0_TARGET * 4 or slots["q1"][0] != Q1_TARGET * 4 or slots["v0_0"][0] != ATTENTION_V0_0 * 4:
+        raise ValueError("Q/V producer-to-attention slot ABI differs")
+    model_revision = subprocess.check_output(
+        ["git", "-C", str(args.model_root), "rev-parse", "HEAD"],
+        text=True,
+    ).strip()
+    atlas_revision = subprocess.check_output(
+        ["git", "-C", str(atlas_root), "rev-parse", "HEAD"],
+        text=True,
+    ).strip()
+    if (
+        model_revision != "74982e7c68bd28ba6505b4df37290f198102ccce"
+        or subprocess.check_output(["git", "-C", str(args.model_root), "status", "--porcelain"])
+        or subprocess.check_output(["git", "-C", str(atlas_root), "status", "--porcelain"])
+        or not Path(npu_model.__file__).resolve().is_relative_to(args.model_root.resolve())
+    ):
+        raise ValueError("unpinned or dirty compiler/model source")
+    inventory = json.loads((atlas_root / "docs/selected-variant-inventory.json").read_text())
+    pipeline = subprocess.run(
+        [
+            str(args.atlas_bin / "atlas-opt"),
+            "--atlas-compile",
+            "--dump-pass-pipeline",
+            str(sources[1]),
+            "-o",
+            os.devnull,
+        ],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    if "Pass Manager with 19 passes" not in pipeline.stdout + pipeline.stderr:
+        raise ValueError("Q producer did not use registered compiler pipeline")
+    binaries = []
+    programs = []
+    op_counts = []
+    with TemporaryDirectory(dir=task / ".tmp") as temporary:
+        for label, source, matmuls in zip(("V", "Q", "attention"), sources, (30, 46, 24)):
+            machine = Path(temporary) / f"{label}.mlir"
+            subprocess.run(
+                [str(args.atlas_bin / "atlas-opt"), "--atlas-compile", str(source), "-o", str(machine)], check=True
+            )
+            subprocess.run(
+                [
+                    str(args.atlas_bin / "atlas-opt"),
+                    "--verify-atlas-machine-stream",
+                    "--verify-atlas-timing",
+                    str(machine),
+                    "-o",
+                    os.devnull,
+                ],
+                check=True,
+            )
+            emitted = subprocess.check_output(
+                [str(args.atlas_bin / "atlas-emit"), str(machine)],
+                text=True,
+            )
+            program = json.loads(
+                subprocess.check_output(
+                    [str(args.atlas_bin / "atlas-emit"), "--program-json", str(machine)],
+                    text=True,
+                )
+            )
+            image = b"".join(struct.pack("<I", int(line, 16)) for line in emitted.splitlines())
+            operations = [row["operation"] for row in program["instructions"]]
+            if (
+                len(image) >= 65536
+                or operations.count("atlas.mxu_matmul") != matmuls
+                or any("dma" in op for op in operations)
+                or program["selected_rtl_revision"] != inventory["selected_sources"]["rtl_revision"]
+            ):
+                raise ValueError(f"{label} program image, DMA, or selected RTL differs")
+            binaries.append(image)
+            op_counts.append({name: operations.count(name) for name in sorted(set(operations))})
+            programs.append(
+                InstantiableProgram(
+                    [model_instruction(row, inventory, isa) for row in decode_binary(inventory, image)["instructions"]]
+                )
+            )
+
+    v_words = ordered_mxu0(va_fp8, vw_fp8, -15, torch)
+    v_packed = bf16_to_e4m3_words(v_words, 121)
+    q_pre = [ordered_mxu0(qa_fp8, qw_fp8[:, half * 32 : (half + 1) * 32], -16, torch) for half in range(2)]
+    x0, x1 = (bf16_to_float(words) for words in q_pre)
+    cosine, sine = bf16_to_float(cos_words), bf16_to_float(sin_words)
+    q0 = bf16_words(bf16_trunc(bf16_round(x0 * cosine, torch) - bf16_round(x1 * sine, torch)), torch)
+    q1 = bf16_words(bf16_trunc(bf16_round(x1 * cosine, torch) + bf16_round(x0 * sine, torch)), torch)
+    q_packed = np.concatenate((bf16_to_e4m3_words(q0, 121), bf16_to_e4m3_words(q1, 121)), axis=1)
+    if (
+        np.max(np.abs(bf16_to_float(v_words) - source_v)) > 0.1
+        or np.max(np.abs(bf16_to_float(np.concatenate((q0, q1), axis=1)) - source_q)) > 0.5
+    ):
+        raise ValueError("quantized producer drift exceeds bounded FP32 diagnostic")
+    v[:32, :32] = v_packed
+    kt_pad = np.pad(kt, ((0, 0), (0, 29)))
+    v_pad = np.pad(v, ((0, 29), (0, 0)))
+    mask_pad = np.pad(mask, ((0, 0), (0, 29)))
+
+    initial = bytearray(b"\xcd" * 1048576)
+
+    def stage(name: str, data: bytes) -> None:
+        address, size = slots[name]
+        if len(data) != size:
+            raise ValueError(f"attention slot {name} has wrong size")
+        initial[address : address + size] = data
+
+    stage("q0", b"\xa5" * 2048)
+    stage("q1", b"\xa5" * 2048)
+    for tile in range(6):
+        for half in range(2):
+            stage(f"k{tile}_{half}", kt_pad[half * 32 : (half + 1) * 32, tile * 32 : (tile + 1) * 32].T.tobytes())
+        additive = np.where(mask_pad[:, tile * 32 : (tile + 1) * 32], 0, 0xFF80).astype("<u2")
+        stage(f"mask{tile}", physical_bf16(additive))
+        for output in range(2):
+            stage(
+                f"v{output}_{tile}",
+                b"\xa5" * 1024
+                if (tile, output) == (0, 0)
+                else v_pad[tile * 32 : (tile + 1) * 32, output * 32 : (output + 1) * 32].T.tobytes(),
+            )
+        stage(f"p{tile}", b"\xa5" * 1024)
+        stage(f"p_bf16_{tile}", b"\xa5" * 2048)
+    for output in range(2):
+        stage(f"out{output}", b"\xa5" * 2048)
+    for panel in range(V_PANELS):
+        a = (VA_BASE + panel * 512) * 4
+        w = (VW_BASE + panel * 256) * 4
+        initial[a : a + 2048] = physical_bf16(va_words[panel])
+        initial[w : w + 1024] = vw_fp8[panel].tobytes()
+    for address, size in ((VY_BASE, 2048), (ROW_PACKED, 1024), (TRANSPOSED, 1024)):
+        initial[address * 4 : address * 4 + size] = b"\xa5" * size
+    v_expected = initial.copy()
+    for address, data in (
+        (VY_BASE, physical_bf16(v_words)),
+        (ROW_PACKED, v_packed.tobytes()),
+        (TRANSPOSED, v_packed.T.tobytes()),
+        (ATTENTION_V0_0, v_packed.T.tobytes()),
+    ):
+        v_expected[address * 4 : address * 4 + len(data)] = data
+
+    q_stage = v_expected.copy()
+    for panel in range(Q_PANELS):
+        a = (QA_BASE + panel * 512) * 4
+        q_stage[a : a + 2048] = physical_bf16(qa_words[panel])
+        for half, base in enumerate((W0_BASE, W1_BASE)):
+            w = (base + panel * 256) * 4
+            q_stage[w : w + 1024] = qw_fp8[panel, half * 32 : (half + 1) * 32].tobytes()
+    for address, data in ((COS_BASE, physical_bf16(cos_words)), (SIN_BASE, physical_bf16(sin_words))):
+        q_stage[address * 4 : address * 4 + len(data)] = data
+    for address in (PRE0_BASE, PRE1_BASE):
+        q_stage[address * 4 : address * 4 + 2048] = b"\xa5" * 2048
+    q_expected = q_stage.copy()
+    for address, words in ((PRE0_BASE, q_pre[0]), (PRE1_BASE, q_pre[1]), (Q0_TARGET, q0), (Q1_TARGET, q1)):
+        q_expected[address * 4 : address * 4 + 2048] = physical_bf16(words)
+
+    q_float = fp8_to_float(q_packed)
+    kt_float = fp8_to_float(kt)
+    v_float = fp8_to_float(v)
+    logits = (q_float @ kt_float) * (2.0**-12 / np.sqrt(64.0))
+    logits = np.where(mask, logits, -np.inf)
+    exp = np.exp(logits - np.max(logits, axis=1, keepdims=True))
+    p_float_oracle = exp / exp.sum(axis=1, keepdims=True)
+    out_float_oracle = (p_float_oracle @ v_float) * 2.0**-6
+
+    torch.set_num_threads(1)
+    runs = []
+    frozen_target = None
+    frozen_vmem = None
+    for seed in (317, 719):
+        config = DefaultHardwareConfig()
+        config.arch_state_config = dataclasses.replace(
+            config.arch_state_config,
+            numerics="rtl",
+            randomize_init=True,
+            init_seed=seed,
+        )
+        core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
+        core.arch_state.write_vmem(0, 0, torch.frombuffer(initial, dtype=torch.uint8))
+        phases = []
+        for phase, program in enumerate(programs):
+            if phase == 1:
+                before = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
+                if before != v_expected:
+                    raise ValueError("V state changed before immutable Q upload")
+                # Only source Q inputs, weights and static positional constants are uploaded.
+                for a, b in ((QA_BASE * 4, (PRE1_BASE + 512) * 4),):
+                    core.arch_state.write_vmem(0, a, torch.frombuffer(q_stage[a:b], dtype=torch.uint8))
+                if bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes()) != q_stage:
+                    raise ValueError("Q immutable upload changed unexpected VMEM")
+            core.load_program(program)
+            core.ifu.reset()
+            core._reset_s1()
+            core.arch_state.pc = 0
+            core.arch_state.halted = False
+            core.arch_state.in_delay_slot = False
+            start = core.cycle_count
+            c0 = core.arch_state.read_csrf(0xC00)
+            i0 = core.arch_state.read_csrf(0xC01)
+            busy0 = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
+            while not core.is_finished() and core.cycle_count - start < 100000:
+                core.tick()
+            if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
+                raise RuntimeError(f"phase {phase} did not halt and drain")
+            observed = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
+            expected = (v_expected, q_expected, q_expected.copy())[phase]
+            phase_target = b""
+            diagnostics = {}
+            if phase == 2:
+                p_tiles = []
+                target_parts = []
+                for tile in range(6):
+                    p_address, _ = slots[f"p{tile}"]
+                    b_address, _ = slots[f"p_bf16_{tile}"]
+                    p_bytes = observed[p_address : p_address + 1024]
+                    b_bytes = observed[b_address : b_address + 2048]
+                    codes = np.frombuffer(p_bytes, dtype=np.uint8).reshape(32, 32)
+                    words = logical_bf16(b_bytes)
+                    if not np.array_equal(codes, bf16_to_e4m3_words(words, 117)):
+                        raise ValueError(f"P{tile} differs from independent pack oracle")
+                    expected[p_address : p_address + 1024] = p_bytes
+                    expected[b_address : b_address + 2048] = b_bytes
+                    p_tiles.append(codes)
+                    target_parts.extend((p_bytes, b_bytes))
+                p_codes = np.concatenate(p_tiles, axis=1)
+                if np.count_nonzero(p_codes[:, :163][~mask]) or np.count_nonzero(p_codes[:, 163:]):
+                    raise ValueError("masked or padded P lane is nonzero")
+                p_float = fp8_to_float(p_codes[:, :163]) * 2.0**-10
+                diagnostics["p_max_abs_vs_quantized_fp32"] = float(np.max(np.abs(p_float - p_float_oracle)))
+                output_words = []
+                for output in range(2):
+                    weights = np.stack(
+                        [v_pad[t * 32 : (t + 1) * 32, output * 32 : (output + 1) * 32].T for t in range(6)]
+                    )
+                    oracle = scale_to_bf16(mxu1_accumulate(np.stack(p_tiles), weights, panels=6))
+                    output_words.append(oracle)
+                    address, _ = slots[f"out{output}"]
+                    data = physical_bf16(oracle)
+                    expected[address : address + 2048] = data
+                    target_parts.append(data)
+                output_float = bf16_to_float(np.concatenate(output_words, axis=1))
+                diagnostics["out_max_abs_vs_quantized_fp32"] = float(np.max(np.abs(output_float - out_float_oracle)))
+                diagnostics["out_max_abs_vs_source_fp32"] = float(np.max(np.abs(output_float - source_out)))
+                if (
+                    diagnostics["p_max_abs_vs_quantized_fp32"] > 0.1
+                    or diagnostics["out_max_abs_vs_quantized_fp32"] > 0.04
+                ):
+                    raise ValueError(f"connected attention FP32 oracle drift: {diagnostics}")
+                phase_target = b"".join(target_parts)
+            if observed != expected:
+                first = next(i for i, (a, b) in enumerate(zip(observed, expected)) if a != b)
+                raise ValueError(f"phase {phase} full 1MiB VMEM mismatch at {first:#x}")
+            cycles = core.cycle_count - start
+            busy = {
+                type(unit).__name__: unit.busy_cycles - busy0[type(unit).__name__]
+                for unit in core.exus
+                if hasattr(unit, "busy_cycles")
+            }
+            inst = core.arch_state.read_csrf(0xC01) - i0
+            if core.arch_state.read_csrf(0xC00) - c0 != cycles or inst <= 0 or busy["DmaExecutionUnit"]:
+                raise ValueError("cycle/instret or zero-DMA gate failed")
+            phases.append(
+                {
+                    "phase": ("complete_k960_v", "complete_k720_q_rope", "full163_key_attention")[phase],
+                    "cycles": cycles,
+                    "instructions": inst,
+                    "busy_cycles": busy,
+                    "full_vmem_sha256": digest(observed),
+                    "diagnostics": diagnostics,
+                }
+            )
+            if phase == 2:
+                target = (
+                    physical_bf16(v_words)
+                    + v_packed.tobytes()
+                    + v_packed.T.tobytes()
+                    + physical_bf16(q_pre[0])
+                    + physical_bf16(q_pre[1])
+                    + physical_bf16(q0)
+                    + physical_bf16(q1)
+                    + phase_target
+                )
+                if frozen_target is None:
+                    frozen_target, frozen_vmem = target, observed
+                elif target != frozen_target or observed != frozen_vmem:
+                    raise ValueError("connected target or full VMEM differs across seeds")
+        core.stop()
+        runs.append(phases)
+    if runs[0] != runs[1]:
+        raise ValueError("two pinned connected runs/counters differ")
+    if args.target.exists() and args.target.read_bytes() != frozen_target:
+        raise ValueError("frozen target differs")
+    args.target.write_bytes(frozen_target)
+    report = {
+        "schema": "merlin.smolvla_qv_projection_attention_connected.v1",
+        "execution_tier": "three_registered_compiler_images_sequential_pinned_model",
+        "board_runs": 0,
+        "source_fixture_sha256": {
+            "q": qr["fixture_sha256"],
+            "v": vr["fixture_sha256"],
+            "attention": hr["fixture_sha256"],
+        },
+        "model_revision": model_revision,
+        "atlas_source_revision": atlas_revision,
+        "atlas_opt_sha256": digest((args.atlas_bin / "atlas-opt").read_bytes()),
+        "atlas_emit_sha256": digest((args.atlas_bin / "atlas-emit").read_bytes()),
+        "selected_rtl_revision": inventory["selected_sources"]["rtl_revision"],
+        "registered_pass_pipeline": (pipeline.stdout + pipeline.stderr).strip(),
+        "virtual_source_sha256": [digest(x.read_bytes()) for x in sources],
+        "program_sha256": [digest(x) for x in binaries],
+        "program_bytes": [len(x) for x in binaries],
+        "operation_counts": op_counts,
+        "target_sha256": digest(frozen_target),
+        "vmem_capacity_bytes": 1048576,
+        "imem_practical_limit_bytes": 65536,
+        "requires_dram": False,
+        "host_numerical_intermediate": False,
+        "q_rope_target_policy": "BF16 mul rounds to nearest, BF16 add/sub truncates upper FP32 bits as RTL",
+        "q_position_ids": [113, 144],
+        "q_max_abs_vs_source_fp32": float(np.max(np.abs(bf16_to_float(np.concatenate((q0, q1), axis=1)) - source_q))),
+        "v_max_abs_vs_source_fp32": float(np.max(np.abs(bf16_to_float(v_words) - source_v))),
+        "boundary": (
+            "Q first32 rows/head0 N64 and V first32 prefix keys/head0 N32 "
+            "are device-produced; K and other V tiles source-staged"
+        ),
+        "runs": runs,
+    }
+    args.out.write_text(json.dumps(report, indent=2) + "\n")
+    print(
+        json.dumps(
+            {
+                "program_bytes": report["program_bytes"],
+                "cycles": [phase["cycles"] for phase in runs[0]],
+                "target_sha256": report["target_sha256"],
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
