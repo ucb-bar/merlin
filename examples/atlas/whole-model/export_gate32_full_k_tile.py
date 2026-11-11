@@ -33,6 +33,8 @@ def main() -> None:
     parser.add_argument("--model2mlir-root", type=Path, required=True)
     parser.add_argument("--checkpoint-dir", type=Path, required=True)
     parser.add_argument("--reference-panel", type=Path, required=True)
+    parser.add_argument("--reference-full-k-tile", type=Path)
+    parser.add_argument("--n-tiles", type=int, choices=(1, 2), default=1)
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -72,15 +74,16 @@ def main() -> None:
         raise ValueError("pretrained gate was not observed exactly once")
 
     source = activations[0].reshape(50, 720)[:32].float().contiguous()
-    weight = module.weight.detach().cpu().float()[:32].contiguous()
-    bias = None if module.bias is None else module.bias.detach().cpu().float()[:32].contiguous()
+    n_columns = 32 * args.n_tiles
+    weight = module.weight.detach().cpu().float()[:n_columns].contiguous()
+    bias = None if module.bias is None else module.bias.detach().cpu().float()[:n_columns].contiguous()
     wrapper = nn.Module()
     wrapper.proj = module
     wrapper = apply_atlas_e8m0_linear(wrapper, {"proj": [122, 116]})
     if not isinstance(wrapper.proj, AtlasE8M0Linear):
         raise TypeError("TorchAO did not install the Atlas FP8 wrapper")
     packed_a = atlas_fp8pack_tensor(source, 122).contiguous().view(torch.uint8).numpy()
-    packed_w = wrapper.proj.weight_fp8[:32].contiguous().view(torch.uint8).cpu().numpy()
+    packed_w = wrapper.proj.weight_fp8[:n_columns].contiguous().view(torch.uint8).cpu().numpy()
     source_bf16 = source.to(torch.bfloat16).contiguous().view(torch.uint16).numpy()
     weight_bf16 = weight.to(torch.bfloat16).contiguous().view(torch.uint16).numpy()
 
@@ -95,36 +98,54 @@ def main() -> None:
 
     # K is padded from 720 to 736; the final 16 columns are true zero bytes.
     def panelize(array: np.ndarray, dtype: np.dtype) -> np.ndarray:
-        padded = np.zeros((32, 736), dtype=dtype)
+        padded = np.zeros((array.shape[0], 736), dtype=dtype)
         padded[:, :720] = array
-        return padded.reshape(32, 23, 32).transpose(1, 0, 2).copy()
+        if array.shape[0] == 32:
+            return padded.reshape(32, 23, 32).transpose(1, 0, 2).copy()
+        return padded.reshape(args.n_tiles, 32, 23, 32).transpose(0, 2, 1, 3).copy()
 
     arrays = {
         "source_activation_bf16_words": panelize(source_bf16, np.dtype("uint16")),
         "source_weight_bf16_words": panelize(weight_bf16, np.dtype("uint16")),
         "activation_fp8": panelize(packed_a, np.dtype("uint8")),
         "weight_fp8": panelize(packed_w, np.dtype("uint8")),
-        "source_output_float32": outputs[0].reshape(50, 2048)[:32, :32].float().numpy().copy(),
+        "source_output_float32": outputs[0].reshape(50, 2048)[:32, :n_columns].float().numpy().copy(),
     }
     if bias is not None:
         arrays["bias_float32"] = bias.numpy().copy()
+    if args.n_tiles == 2:
+        if args.reference_full_k_tile is None:
+            parser.error("N64 capture requires the exact N32 full-K fixture")
+        with np.load(args.reference_full_k_tile, allow_pickle=False) as prior_full:
+            for name, observed in (
+                ("source_activation_bf16_words", arrays["source_activation_bf16_words"]),
+                ("activation_fp8", arrays["activation_fp8"]),
+                ("source_weight_bf16_words", arrays["source_weight_bf16_words"][0]),
+                ("weight_fp8", arrays["weight_fp8"][0]),
+            ):
+                if not np.array_equal(observed, prior_full[name]):
+                    raise ValueError(f"N64 first N tile differs from pinned full-K {name}")
     args.out_dir.mkdir(parents=True)
     fixture = args.out_dir / "tile.npz"
     np.savez_compressed(fixture, **arrays)
     receipt = {
-        "schema": "smolvla.atlas_gate32_full_k_tile.v1",
+        "schema": "smolvla.atlas_gate32_full_k_tile.v1" if args.n_tiles == 1 else "smolvla.atlas_gate64_full_k_tile.v1",
         "checkpoint": CHECKPOINT,
         "checkpoint_safetensors_sha256": file_sha(args.checkpoint_dir / "model.safetensors"),
         "checkpoint_config_sha256": file_sha(args.checkpoint_dir / "config.json"),
         "module": MODULE,
         "full_mnk": [50, 2048, 720],
-        "tile_mnk": [32, 32, 720],
+        "tile_mnk": [32, n_columns, 720],
+        "n_tiles": args.n_tiles,
         "padded_k": 736,
         "k_panels": 23,
         "activation_e8m0_code": 122,
         "weight_e8m0_code": 116,
         "bias_present": bias is not None,
         "reference_panel_sha256": sha(args.reference_panel.read_bytes()),
+        "reference_full_k_tile_sha256": (
+            sha(args.reference_full_k_tile.read_bytes()) if args.reference_full_k_tile is not None else None
+        ),
         "fixture_sha256": sha(fixture.read_bytes()),
         "arrays": {
             name: {"shape": list(array.shape), "dtype": str(array.dtype), "sha256": sha(array.tobytes())}
