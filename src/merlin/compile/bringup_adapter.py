@@ -17,6 +17,7 @@ def compile_with_adapter(
     output: Path,
     compiler_bin: Path | None,
     compiler_source: Path | None,
+    profile_kernel_cycles: bool = False,
 ) -> dict[str, object]:
     root = Path(__file__).resolve().parents[3]
     adapter = root / "examples" / target / "whole-model" / "compile_resident_virtual.py"
@@ -29,6 +30,7 @@ def compile_with_adapter(
         "output": str(output),
         "compiler_bin": str(compiler_bin) if compiler_bin is not None else None,
         "compiler_source": str(compiler_source) if compiler_source is not None else None,
+        "profile_kernel_cycles": profile_kernel_cycles,
     }
     process = subprocess.run([sys.executable, str(adapter), json.dumps(request)], text=True, capture_output=True)
     if process.returncode:

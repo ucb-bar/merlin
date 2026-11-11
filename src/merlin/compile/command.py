@@ -99,6 +99,11 @@ def parser(
         help="compile through the selected target's resident virtual IR without DRAM",
     )
     ap.add_argument(
+        "--bringup-profile-kernel-cycles",
+        action="store_true",
+        help="instrument an Atlas no-DRAM image to publish its in-program cycle delta in DBG1",
+    )
+    ap.add_argument(
         "--bringup-compiler-bin",
         type=Path,
         help="directory containing the selected target compiler tools",
@@ -194,6 +199,8 @@ def validate(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
             ap.error("bringup mode needs --output and no host package, board, capture, or RTL override")
         a.target = "atlas"  # target-ok: the single requested mode selects this pinned bringup target
         return
+    if a.bringup_profile_kernel_cycles:
+        ap.error("--bringup-profile-kernel-cycles requires --atlas-bringup-no-dram")
     if any(
         value is not None
         for value in (a.bringup_compiler_bin, a.bringup_compiler_source, a.bringup_virtual_ir, a.bringup_source_receipt)

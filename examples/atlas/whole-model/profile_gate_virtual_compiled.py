@@ -47,6 +47,13 @@ def main() -> None:
         raise ValueError("not a successful registered Atlas compiler receipt")
     if compiled["requires_dram"] or compiled["dma_instruction_count"]:
         raise ValueError("compiled image uses DRAM or DMA")
+    profile_contract = compiled.get("kernel_cycle_profile")
+    if profile_contract is not None and (
+        profile_contract.get("schema") != "atlas.dbg1_c00_delta32.v1"
+        or profile_contract.get("cycle_register") != "DBG1/C11"
+        or "profile-kernel-cycles=true" not in compiled["compiler_pass"]
+    ):
+        raise ValueError("unknown or unbound compiler cycle profile")
     panels = source["k_panels"]
     image = (args.compiled_dir / "program.bin").read_bytes()
     if digest(image) != compiled["program_sha256"] or len(image) > 65536:
@@ -110,8 +117,7 @@ def main() -> None:
         busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
         if busy["DmaExecutionUnit"]:
             raise ValueError("DMA was active")
-        samples.append(
-            {
+        sample = {
                 "device_cycles": core.cycle_count - start,
                 "cycle_csr": core.arch_state.read_csrf(0xC00),
                 "instruction_csr": core.arch_state.read_csrf(0xC01),
@@ -119,7 +125,19 @@ def main() -> None:
                 "output_sha256": digest(observed[slots["gate_output"] * 4 : slots["gate_output"] * 4 + 2048]),
                 "checked_full_vmem_sha256": digest(observed),
             }
-        )
+        if profile_contract is not None:
+            sampled_cycle = core.arch_state.read_csrf(0xC11)
+            completed = core.arch_state.read_csrf(0xC10)
+            if (
+                completed != 1
+                or sampled_cycle < sample["device_cycles"] - 16
+                or sampled_cycle > sample["device_cycles"]
+                or sample["instruction_csr"] < 1
+            ):
+                raise ValueError("profiled program did not publish a bounded on-chip cycle interval")
+            sample["kernel_cycle_delta32_dbg1"] = sampled_cycle
+            sample["completion_dbg0"] = completed
+        samples.append(sample)
     if samples[0] != samples[1]:
         raise ValueError("two compiled model runs differ")
     receipt = {
@@ -145,6 +163,14 @@ def main() -> None:
         "requires_dram": False,
         "dma_bytes": 0,
     }
+    if profile_contract is not None:
+        receipt["kernel_cycle_profile"] = {
+            "schema": profile_contract["schema"],
+            "cycle_counter": "in-program C00 snapshot delta in DBG1/C11",
+            "instret_counter": "C01 after ECALL (model does not include JTAG overhead)",
+            "cycle_width_bits": 32,
+            "board_measured": False,
+        }
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps({"cycles": samples[0]["device_cycles"], "program_sha256": compiled["program_sha256"]}))
 

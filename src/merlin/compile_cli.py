@@ -1286,6 +1286,7 @@ def _workflow(a, run: str) -> dict:
             output=a.output,
             compiler_bin=a.bringup_compiler_bin,
             compiler_source=a.bringup_compiler_source,
+            profile_kernel_cycles=a.bringup_profile_kernel_cycles,
         )
     if a.model_build:
         from .compile.baremetal_model import compile_saved_model

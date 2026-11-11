@@ -27,6 +27,7 @@ def compile_resident_virtual(
     output: Path,
     compiler_bin: Path | None,
     compiler_source: Path | None,
+    profile_kernel_cycles: bool = False,
 ) -> dict[str, object]:
     """Run the registered optimized pipeline; refuse any absent no-DRAM proof."""
     if output.exists():
@@ -197,10 +198,13 @@ def compile_resident_virtual(
     output.mkdir(parents=True, exist_ok=True)
     (output / "virtual.mlir").write_text(source)
     compiled = output / "compiled.mlir"
+    compiler_pass = f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}"
+    if profile_kernel_cycles:
+        compiler_pass += " profile-kernel-cycles=true"
     process = subprocess.run(
         [
             str(opt),
-            f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}",
+            compiler_pass,
             str(output / "virtual.mlir"),
             "-o",
             str(compiled),
@@ -224,12 +228,29 @@ def compile_resident_virtual(
     image = b"".join(struct.pack("<I", int(word, 16)) for word in words)
     metadata = json.loads(subprocess.check_output([str(emit), "--program-json", str(compiled)], text=True))
     operations = {row["operation"] for row in metadata["instructions"]}
+    profile_ops = [
+        row for row in metadata["instructions"]
+        if row.get("fields", {}).get("atlas.kernel_cycle_profile") is True
+    ]
+    profile_names = [row["operation"] for row in profile_ops]
+    profile_exits = sum(row["operation"] == "atlas.trap" for row in metadata["instructions"])
+    expected_profile_names = ["atlas.csr", "atlas.csr"] + [
+        op for _ in range(profile_exits)
+        for op in ("atlas.csr", "atlas.csr", "atlas.alu_reg", "atlas.csr")
+    ]
+    machine_text = compiled.read_text()
     if (
         len(image) > IMEM_BYTES
         or any(operation.startswith("atlas.dma") for operation in operations)
         or metadata.get("selected_rtl_revision") != SELECTED_RTL
-        or "atlas.generated_from_virtual" not in compiled.read_text()
-        or "atlas.resident_vmem" not in compiled.read_text()
+        or "atlas.generated_from_virtual" not in machine_text
+        or "atlas.resident_vmem" not in machine_text
+        or (profile_kernel_cycles and (
+            'atlas.kernel_cycle_profile = "dbg1-c00-delta32-v1"' not in machine_text
+            or profile_exits < 1
+            or profile_names != expected_profile_names
+        ))
+        or (not profile_kernel_cycles and (profile_ops or "atlas.kernel_cycle_profile" in machine_text))
     ):
         raise ValueError("compiled image violates IMEM, no-DMA, pinned RTL, or virtual provenance")
     (output / "program.bin").write_bytes(image)
@@ -241,7 +262,7 @@ def compile_resident_virtual(
         "selected_rtl_revision": SELECTED_RTL,
         "vmem_bytes": VMEM_BYTES,
         "imem_bytes": IMEM_BYTES,
-        "compiler_pass": f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}",
+        "compiler_pass": compiler_pass,
         "compiler_source_revision": compiler_revision,
         "compiler_tool_sha256": _sha(opt.read_bytes()),
         "virtual_sha256": _sha(source.encode()),
@@ -255,6 +276,15 @@ def compile_resident_virtual(
         "model_verified": False,
         "board_runs": 0,
     }
+    if profile_kernel_cycles:
+        receipt["kernel_cycle_profile"] = {
+            "schema": "atlas.dbg1_c00_delta32.v1",
+            "cycle_read_after": "ECALL status 5",
+            "cycle_register": "DBG1/C11",
+            "instret_register": "MMIO C01, clear before launch",
+            "cycle_width_bits": 32,
+            "model_verified": False,
+        }
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return {
         "tool": "merlin-compile",
@@ -271,9 +301,11 @@ def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("expected one JSON compile request")
     request = json.loads(sys.argv[1])
-    expected = {"workload", "virtual_ir", "source_receipt", "output", "compiler_bin", "compiler_source"}
+    expected = {"workload", "virtual_ir", "source_receipt", "output", "compiler_bin", "compiler_source", "profile_kernel_cycles"}
     if set(request) != expected:
         raise ValueError("unexpected bringup adapter request fields")
+    if type(request["profile_kernel_cycles"]) is not bool:
+        raise ValueError("profile_kernel_cycles must be a Boolean")
     result = compile_resident_virtual(
         workload=request["workload"],
         virtual_ir=Path(request["virtual_ir"]) if request["virtual_ir"] is not None else None,
@@ -281,6 +313,7 @@ def main() -> None:
         output=Path(request["output"]),
         compiler_bin=Path(request["compiler_bin"]) if request["compiler_bin"] is not None else None,
         compiler_source=Path(request["compiler_source"]) if request["compiler_source"] is not None else None,
+        profile_kernel_cycles=request["profile_kernel_cycles"],
     )
     print(json.dumps(result))
 

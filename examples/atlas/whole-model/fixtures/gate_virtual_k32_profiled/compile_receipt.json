@@ -1,0 +1,49 @@
+{
+  "schema": "merlin.atlas_resident_virtual_compile.v1",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "workload": "smolvla-gate32-k32",
+  "selected_target": "Sophia Lake Atlas",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "vmem_bytes": 1048576,
+  "imem_bytes": 65536,
+  "compiler_pass": "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true",
+  "compiler_source_revision": "73cfeccde32e837984b8aa4346600ecf277835d9",
+  "compiler_tool_sha256": "37bacf1ed873b48cf76f9126f161649af9b7d6879e4ab450c4eb6065faabe14c",
+  "virtual_sha256": "db9781f574a040b0991072af84e3e12af801faa8793d9f8973fa59cdd69eab4c",
+  "source_receipt_sha256": "def8715583963022c5d34e215c7739127479701ec49c2eefa1d492092591a11c",
+  "source_receipt": {
+    "schema": "merlin.smolvla_gate_virtual_source.v1",
+    "fixture_sha256": "6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb",
+    "request_digest": "a929725276763f6f289fb2031f5cb5db91098889cf8173cba4cf93dda6237122",
+    "virtual_sha256": "db9781f574a040b0991072af84e3e12af801faa8793d9f8973fa59cdd69eab4c",
+    "k_panels": 1,
+    "slots_word": {
+      "activation_0": 135168,
+      "weight_0": 135680,
+      "gate_output": 135936
+    },
+    "bf16_input_staging_layout": "32x32 logical rows split into two consecutive 32x16 MREG halves",
+    "bf16_input_staging_sha256": "418ef57d27222f02e7e1f6621903e8bc0c781adf1b28b232a4e82c1b5201ec08",
+    "fp8_weight_staging_sha256": "575f7f8f2b9d8857cc5944384e5ef8942f8816a6312990f8629f90691eda3ccc",
+    "target_oracle": "mxu0_ordered_bf16_fma_then_vpu_mul_2^-16",
+    "target_oracle_words_sha256": "afca1cc6549bffc2c72f055dc0063d357d43af873a49a38dbf37fc7ad2ee2adb",
+    "target_oracle_vmem_bytes_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+    "compiler_validated": false,
+    "board_runs": 0
+  },
+  "compiled_ir_sha256": "b903acf8be2248e7c6e5ede1d878b7377d2a4f7d09faf46027ca6cb41e92450f",
+  "program_sha256": "ed63e3e00061fb15e27f9ccbf2c3fcdf61b9979dbd24db7f1b07538d466bfaf6",
+  "program_bytes": 188,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "model_verified": false,
+  "board_runs": 0,
+  "kernel_cycle_profile": {
+    "schema": "atlas.dbg1_c00_delta32.v1",
+    "cycle_read_after": "ECALL status 5",
+    "cycle_register": "DBG1/C11",
+    "instret_register": "MMIO C01, clear before launch",
+    "cycle_width_bits": 32,
+    "model_verified": false
+  }
+}

@@ -56,6 +56,16 @@ python -m merlin.compile_cli --atlas-bringup-no-dram \
   --workload smolvla-gate32-k720 --output /path/to/fresh-output --json
 ```
 
+For a cycle-measured board image, add `--bringup-profile-kernel-cycles`.
+This optional flag asks the same registered Atlas pipeline to insert an
+in-program `C00` interval and publish its 32-bit cycle delta to DBG1/C11.
+It preserves the existing unprofiled image hashes. Clear C01 before launch,
+wait for ECALL status 5, then read DBG1 and C01; C00 keeps counting while
+Atlas is stopped, so JTAG reads around launch cannot isolate kernel cycles.
+The [profiled K32 fixture](fixtures/gate_virtual_k32_profiled/README.md)
+records exact full-VMEM model evidence and the compiler receipt. It has not
+run on physical hardware yet.
+
 The auto source cases are `smolvla-gate32-k32`, `smolvla-gate32-k720`,
 `smolvla-gate-m50n64-k720`, `smolvla-gate-m50n128-k720`,
 `smolvla-gate-m50n64-mixed-k720`, `smolvla-q-rope-prefix32`,
