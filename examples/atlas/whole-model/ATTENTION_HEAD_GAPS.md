@@ -115,7 +115,7 @@ The new slice proves two K32 products per QK score tile, device mask
 application, cross-key row maxima and denominator sums, and two PV key
 tiles. Extending to six key blocks requires keeping row maxima and softmax
 denominators across all six blocks, excluding 29 padded lanes in the last
-block, and processing the second 14-row query block. The last block's
+block, and processing the second query block's 18 valid and 14 padded rows. The last block's
 ragged tail still needs an executable test. K/V producer packing and the
 actual projection and RoPE path remain separate integration work. No board
 run is claimed.
