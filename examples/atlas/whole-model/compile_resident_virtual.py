@@ -63,6 +63,11 @@ def compile_resident_virtual(
             fixture = adapter
             fixture_npz = fixture / "v_projection_prefix32_fixture.npz"
             emitter_args = ["--transpose", "xlu"]
+        elif workload == "smolvla-k-rope-prefix32":
+            emitter = "build_k_projection_rope_prefix32_virtual.py"
+            fixture = adapter
+            fixture_npz = fixture / "k_projection_prefix32_fixture.npz"
+            emitter_args = []
         else:
             case = source_cases.get(workload)
             if case is None:
@@ -70,10 +75,13 @@ def compile_resident_virtual(
             emitter, fixture_name, emitter_args = case
             fixture = adapter / "fixtures" / fixture_name
             fixture_npz = fixture / "tile.npz"
-        projection_fixture = workload in {"smolvla-q-rope-prefix32", "smolvla-v-prefix32-xlu"}
+        projection_fixture = workload in {
+            "smolvla-q-rope-prefix32", "smolvla-v-prefix32-xlu", "smolvla-k-rope-prefix32"
+        }
         fixture_receipt = fixture / (
             "q_projection_prefix32_source_receipt.json" if workload == "smolvla-q-rope-prefix32"
             else "v_projection_prefix32_source_receipt.json" if workload == "smolvla-v-prefix32-xlu"
+            else "k_projection_prefix32_source_receipt.json" if workload == "smolvla-k-rope-prefix32"
             else "receipt.json"
         )
         if not (adapter / emitter).is_file() or not fixture_npz.is_file() or not fixture_receipt.is_file():
