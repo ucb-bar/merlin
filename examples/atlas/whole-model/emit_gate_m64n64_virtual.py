@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Emit one resident virtual gate for both M32 blocks and two N32 tiles."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+from atlas_bringup_gate import digest, mxu0_target_oracle
+
+from merlin.semantic_compiler.model import KernelRequest, SemanticNode, TensorType
+
+M_BLOCKS = 2
+N_TILES = 2
+K_PANELS = 23
+BASE_WORD = 0x84000 // 4
+FRAME_END_WORD = 196608
+
+
+def source_request(fixture: Path, capture: dict) -> KernelRequest:
+    bf16 = TensorType((32, 32), "bf16", "atlas_rtl_bf16")
+    fp8 = TensorType((32, 32), "fp8_e4m3fn", "atlas_e8m0")
+    acc = TensorType((32, 32), "atlas_mxu0_acc", "atlas_ordered_bf16_fma")
+    nodes: list[SemanticNode] = []
+    boundaries: list[tuple[str, str]] = []
+    for m in range(M_BLOCKS):
+        for panel in range(K_PANELS):
+            name = f"activation_{m}_{panel}"
+            nodes.append(SemanticNode(name, "input", (), bf16, effect="input"))
+            boundaries.append((name, "vmem_bf16_tile"))
+    for n in range(N_TILES):
+        for panel in range(K_PANELS):
+            name = f"weight_{n}_{panel}"
+            nodes.append(SemanticNode(name, "input", (), fp8, effect="input"))
+            boundaries.append((name, "vmem_fp8_tile"))
+    outputs: list[str] = []
+    for m in range(M_BLOCKS):
+        previous: list[str | None] = [None] * N_TILES
+        for panel in range(K_PANELS):
+            activation = f"activation_{m}_{panel}"
+            packed = f"packed_{m}_{panel}"
+            nodes.append(
+                SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (activation,), fp8, attrs=(("scale_code", 122),))
+            )
+            for n in range(N_TILES):
+                weight = f"weight_{n}_{panel}"
+                product = f"acc_{m}_{n}_{panel}"
+                prior = previous[n]
+                nodes.append(
+                    SemanticNode(
+                        product,
+                        "atlas_mxu0_reset" if prior is None else "atlas_mxu0_accumulate",
+                        (packed, weight) if prior is None else (packed, weight, prior),
+                        acc,
+                    )
+                )
+                previous[n] = product
+        for n in range(N_TILES):
+            assert previous[n] is not None
+            raw = f"raw_result_{m}_{n}"
+            output = f"gate_output_{m}_{n}"
+            nodes.extend(
+                (
+                    SemanticNode(raw, "atlas_mxu0_readout_bf16", (previous[n],), bf16),
+                    SemanticNode(output, "atlas_vpu_scale_bf16", (raw,), bf16, attrs=(("bits", 14208),)),
+                )
+            )
+            outputs.append(output)
+    return KernelRequest(
+        nodes=tuple(nodes),
+        outputs=tuple(outputs),
+        output_storages=("vmem_bf16_tile",) * len(outputs),
+        input_storages=tuple(boundaries),
+        target_identity="atlas-npu-0079c0541111197741a231c002e3843fa6f545b2",
+        lowering_policy="strict-native",
+        source_identity=f"{capture['checkpoint']}:{capture['module']}:{digest(fixture.read_bytes())}:M50N64K720",
+    )
+
+
+def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
+    if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(N_TILES)):
+        raise ValueError("request does not expose four M/N output tiles")
+    lines = [
+        "// Pretrained M50 gate, M64 padded, N64, K720; both M blocks and distinct N tiles.",
+        "module {",
+        "  func.func @smolvla_gate_m64n64() -> !atlas.virtual_state attributes {atlas.resident_vmem} {",
+        '    %s0 = "atlas.virtual_start"() : () -> !atlas.virtual_state',
+    ]
+    slots: dict[str, int] = {}
+    word = BASE_WORD
+
+    def slot(name: str, kind: str, words: int, purpose: str) -> None:
+        nonlocal word
+        if purpose == "input" and (
+            request.node(name).op != "input" or (name, f"vmem_{kind}_tile") not in request.input_storages
+        ):
+            raise ValueError("semantic input boundary changed")
+        slots[name] = word
+        lines.append(
+            f'    %{name}_slot = "atlas.virtual_slot"() '
+            f'{{kind = "{kind}", words = {words} : i32, slot_word = {word} : i32, '
+            f'purpose = "{purpose}", pinned = true}} : () -> !atlas.virtual_spill'
+        )
+        word += words
+
+    for m in range(M_BLOCKS):
+        for panel in range(K_PANELS):
+            slot(f"activation_{m}_{panel}", "bf16", 512, "input")
+    for n in range(N_TILES):
+        for panel in range(K_PANELS):
+            slot(f"weight_{n}_{panel}", "fp8", 256, "input")
+    for m in range(M_BLOCKS):
+        for n in range(N_TILES):
+            slot(f"gate_output_{m}_{n}", "bf16", 512, "output")
+    if word > FRAME_END_WORD:
+        raise ValueError("M64/N64 gate exceeds resident bank2 compiler frame")
+
+    state = 0
+    for m in range(M_BLOCKS):
+        for panel in range(K_PANELS):
+            activation = f"activation_{m}_{panel}"
+            packed = f"packed_{m}_{panel}"
+            if request.node(packed).inputs != (activation,) or dict(request.node(packed).attrs) != {"scale_code": 122}:
+                raise ValueError("semantic activation pack changed")
+            state += 1
+            lines.append(
+                f'    %s{state}, %{activation} = "atlas.virtual_restore"(%s{state - 1}, %{activation}_slot) '
+                ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
+            )
+            lines.append(
+                f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}) {{scale_code = 122 : i32}} '
+                ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
+            )
+            for n in range(N_TILES):
+                weight = f"weight_{n}_{panel}"
+                product = f"acc_{m}_{n}_{panel}"
+                state += 1
+                lines.append(
+                    f'    %s{state}, %{weight}_m{m} = "atlas.virtual_restore"(%s{state - 1}, %{weight}_slot) '
+                    ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_fp8)"
+                )
+                state += 1
+                lines.append(
+                    f'    %s{state}, %weight_handle_{m}_{n}_{panel} = "atlas.virtual_mxu_load_weight"'
+                    f"(%s{state - 1}, %{weight}_m{m}) {{unit = 0 : i32}} "
+                    ": (!atlas.virtual_state, !atlas.virtual_fp8) -> "
+                    "(!atlas.virtual_state, !atlas.virtual_mxu_weight<0>)"
+                )
+                prior = f"acc_{m}_{n}_{panel - 1}"
+                node = request.node(product)
+                if panel == 0:
+                    if node.op != "atlas_mxu0_reset" or node.inputs != (packed, weight):
+                        raise ValueError("semantic MXU reset changed")
+                    operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}"
+                    types = "!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<0>"
+                    opname = "atlas.virtual_mxu_reset"
+                else:
+                    if node.op != "atlas_mxu0_accumulate" or node.inputs != (packed, weight, prior):
+                        raise ValueError("semantic MXU accumulation changed")
+                    operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}, %{prior}"
+                    types = (
+                        "!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<0>, "
+                        "!atlas.virtual_mxu_acc<0>"
+                    )
+                    opname = "atlas.virtual_mxu_accumulate"
+                state += 1
+                lines.append(
+                    f'    %s{state}, %{product} = "{opname}"({operands}) : ({types}) '
+                    "-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>)"
+                )
+        lines.append(f'    %scale_{m} = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> !atlas.virtual_bf16')
+        for n in range(N_TILES):
+            prior = f"acc_{m}_{n}_{K_PANELS - 1}"
+            raw = f"raw_result_{m}_{n}"
+            output = f"gate_output_{m}_{n}"
+            if request.node(raw).inputs != (prior,) or request.node(output).inputs != (raw,):
+                raise ValueError("semantic readout or output scale changed")
+            state += 1
+            lines.append(
+                f'    %s{state}, %{raw} = "atlas.virtual_mxu_readout_bf16"(%s{state - 1}, %{prior}) '
+                ": (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
+            )
+            lines.append(
+                f'    %{output} = "atlas.virtual_vpu_binary"(%{raw}, %scale_{m}) {{kind = "mul"}} '
+                ": (!atlas.virtual_bf16, !atlas.virtual_bf16) -> !atlas.virtual_bf16"
+            )
+            state += 1
+            lines.append(
+                f'    %s{state} = "atlas.virtual_save"(%s{state - 1}, %{output}_slot, %{output}) '
+                ": (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_bf16) -> !atlas.virtual_state"
+            )
+    lines.extend((f"    return %s{state} : !atlas.virtual_state", "  }", "}"))
+    return "\n".join(lines) + "\n", slots
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture-npz", type=Path, required=True)
+    parser.add_argument("--fixture-receipt", type=Path, required=True)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    args = parser.parse_args()
+    if args.out_dir.exists():
+        parser.error("output directory must be fresh")
+    capture = json.loads(args.fixture_receipt.read_text())
+    if (
+        capture["schema"] != "smolvla.atlas_gate_full_layer.v1"
+        or capture["tile_mnk"] != [50, 2048, 720]
+        or capture["bias_present"]
+        or digest(args.fixture_npz.read_bytes()) != capture["fixture_sha256"]
+    ):
+        raise ValueError("not the pinned full pretrained gate fixture")
+    with np.load(args.fixture_npz, allow_pickle=False) as fixture:
+        arrays = {}
+        for name, recorded in capture["arrays"].items():
+            value = fixture[name]
+            if list(value.shape) != recorded["shape"] or str(value.dtype) != recorded["dtype"]:
+                raise ValueError(f"source array shape or dtype changed: {name}")
+            if digest(value.tobytes()) != recorded["sha256"]:
+                raise ValueError(f"source array bytes changed: {name}")
+            arrays[name] = value.copy()
+    a_words = arrays["source_activation_bf16_words"]
+    a_fp8 = arrays["activation_fp8"]
+    w_fp8 = arrays["weight_fp8"][:N_TILES]
+    if a_words.shape != (2, 23, 32, 32) or w_fp8.shape != (2, 23, 32, 32):
+        raise ValueError("wrong M64/N64 panelization")
+    if np.any(a_words[1, :, 18:]) or np.any(a_fp8[1, :, 18:]):
+        raise ValueError("M50 padded rows are not zero")
+    if np.array_equal(w_fp8[0], w_fp8[1]):
+        raise ValueError("N tiles have identical weights")
+    request = KernelRequest.from_record(source_request(args.fixture_npz, capture).record())
+    virtual, slots = emit_virtual(request)
+    staged_a = a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2")
+    oracle_hashes = []
+    for m in range(M_BLOCKS):
+        for n in range(N_TILES):
+            oracle = mxu0_target_oracle(a_fp8[m], w_fp8[n])
+            if m == 1 and np.any(oracle[18:]):
+                raise ValueError("M50 padded output rows are not zero")
+            oracle_hashes.append(digest(oracle.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()))
+    args.out_dir.mkdir(parents=True)
+    (args.out_dir / "request.json").write_text(json.dumps(request.record(), indent=2) + "\n")
+    (args.out_dir / "virtual.mlir").write_text(virtual)
+    (args.out_dir / "receipt.json").write_text(
+        json.dumps(
+            {
+                "schema": "merlin.smolvla_gate_m64n64_virtual_source.v1",
+                "fixture_sha256": capture["fixture_sha256"],
+                "request_digest": request.digest(),
+                "virtual_sha256": digest(virtual.encode()),
+                "logical_m": 50,
+                "padded_m": 64,
+                "n": 64,
+                "k": 720,
+                "slots_word": slots,
+                "input_staging_sha256": digest(staged_a.tobytes()),
+                "weight_staging_sha256": [digest(w_fp8[n].tobytes()) for n in range(N_TILES)],
+                "target_oracle_vmem_bytes_sha256": oracle_hashes,
+                "resident_staging_bytes": (max(slots.values()) + 512 - BASE_WORD) * 4,
+                "compiler_validated": False,
+                "board_runs": 0,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    print(json.dumps({"request_digest": request.digest(), "virtual_sha256": digest(virtual.encode())}))
+
+
+if __name__ == "__main__":
+    main()

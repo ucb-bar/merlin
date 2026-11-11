@@ -32,25 +32,31 @@ def compile_resident_virtual(
     if output.exists():
         raise ValueError("output directory must be fresh")
     if virtual_ir is None:
-        panels = {"smolvla-gate32-k32": 1, "smolvla-gate32-k720": 23}.get(workload)
-        if panels is None:
+        source_cases = {
+            "smolvla-gate32-k32": ("emit_gate_virtual.py", "gate32_full_k720", 1),
+            "smolvla-gate32-k720": ("emit_gate_virtual.py", "gate32_full_k720", 23),
+            "smolvla-gate-m50n64-k720": ("emit_gate_m64n64_virtual.py", "gate_full_m50n2048", None),
+        }
+        case = source_cases.get(workload)
+        if case is None:
             raise ValueError("no admitted source emitter for workload; supply --bringup-virtual-ir")
+        emitter, fixture_name, panels = case
         adapter = Path(__file__).resolve().parent
-        fixture = adapter / "fixtures/gate32_full_k720"
-        if not (adapter / "emit_gate_virtual.py").is_file():
+        fixture = adapter / "fixtures" / fixture_name
+        if not (adapter / emitter).is_file():
             raise FileNotFoundError("gate source emitter is unavailable in this Merlin checkout")
         output.mkdir(parents=True)
         source_dir = output / "source"
+        emitter_args = ["--k-panels", str(panels)] if panels is not None else []
         subprocess.run(
             [
                 sys.executable,
-                str(adapter / "emit_gate_virtual.py"),
+                str(adapter / emitter),
                 "--fixture-npz",
                 str(fixture / "tile.npz"),
                 "--fixture-receipt",
                 str(fixture / "receipt.json"),
-                "--k-panels",
-                str(panels),
+                *emitter_args,
                 "--out-dir",
                 str(source_dir),
             ],
