@@ -176,8 +176,14 @@ now runs before the same full-key attention program on one model core. It
 produces and transposes the first 32 prefix V rows/head-0 columns into the
 attention VMEM input without a host numerical intermediate; both programs
 passed independent target oracles and full-VMEM checks twice. Its scalar
-FP8 transpose makes producer MXU0 duty only 14.75%. The other V panels and
-Q/K/RoPE producers remain to be connected.
+FP8 transpose makes producer MXU0 duty only 14.75%. A later registered XLU
+transpose reduced the V producer from 27,353 to 4,684 cycles with exact
+output bytes, and the first Q/K projection and RoPE panels now feed the
+same resident attention kernel; see
+[connected K/Q/V attention](kqv_projection_attention_connected.md).
+The second prefix K panel is also connected
+[here](kqv_projection_attention_k1_connected.md). Other K/V panels and the
+second query block still require source-coherent connection.
 
 The original resident allocator keeps external slots in bank 2
 `0x84000..0xbffff`. The opt-in Atlas virtual function attribute
@@ -200,15 +206,19 @@ at phase changes, and matches all outputs and VMEM guards after every
 launch. It qualifies device-resident numerical continuity in the model.
 The 1,507,328 bytes of immutable phase weight uploads and program reloads
 are excluded from compute cycles.
-A 17,712-byte N128 image also ran exactly in the model and fits the 64 KiB
-practical IMEM bound, but remains unqualified because its temporary emitter
-reused an N64 source identity and its private spill is excluded from bytewise
-target comparison.
+A separate [mixed-MXU full gate](GATE_FULL_THREE_PHASE_MIXED_COMPILER.md)
+ran the same 32 subgroup/three-phase sequence on one model core twice, with
+unit-specific exact oracles and no host numerical intermediate. It reduced
+compute-only time to 320,960 cycles, or 229.71 valid MACs/cycle, while
+MXU0/MXU1/VPU engine busy was 75.23/31.84/63.63%. Physical upload and
+IMEM reload time remain unmeasured. A source-correct 17,712-byte N128
+capacity slice also compiled and matched its target outputs and all VMEM
+outside the declared 6,144-byte private spill frame twice; spilling makes
+it slower than the bounded N64 schedule.
 
-Next, qualify a downstream full-gate layout handoff, tile the connected
-K2048 expert output across remaining M/N groups,
-and connect the 50-query/64-output attention kernel to K/V and
-projection/RoPE producers.
+Next, qualify a downstream full-gate layout handoff, finish the coherent
+M50×N720 expert output replay, and connect the remaining attention K/V
+panels and second query block.
 The hand-scheduled reference results are comparison oracles for each step,
 not substitutes for that compiler proof. No physical board run is part of
 the current offline work.
