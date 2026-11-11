@@ -21,6 +21,8 @@ two MXU0 products→VPU add compile. Mixed MXU0+MXU1→VPU and multi-tile VPU
 requests are refused. The former needs mixed-unit DAG lowering; the latter
 needs a pointwise loop or multiple bounded tile launches. These results
 identify lowering work; they are not performance or numerical measurements.
+The [mixed-unit gap](MIXED_MXU_ABLATION_GAP.md) records the exact binding and
+verification changes needed before a safe MXU0+MXU1→VPU overlap experiment.
 
 Generated programs use DRAM/DMA. The board field is therefore explicitly
 `requires_vmem_resident_lowering`, even if image and buffer sizes fit; this
