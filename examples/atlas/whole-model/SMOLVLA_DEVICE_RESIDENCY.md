@@ -52,3 +52,11 @@ range was restored. The [board result](../../../../atlas-mlir/examples/handoff/b
 records 1,091 sampled cycles and 33 instructions. This qualifies one tile;
 connected projections and layers still need device-resident tiling and
 numerical checks.
+
+The separate [two-panel interleaved image](gate32_two_panel_interleaved.mlir)
+also passed one guarded SoC run with two exact BF16 outputs, 1,393 sampled
+cycles, 46 instructions, and complete 2,050-word VMEM restoration. The pinned
+model measured 66 cycles of concurrent MXU0/VPU work and 127 fewer cycles
+than its serial schedule. The [board record](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md)
+reports the interleaved run; its serial comparison was model-only. This test
+uses prepacked FP8 inputs to isolate scheduling from runtime quantization.
