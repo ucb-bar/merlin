@@ -130,3 +130,10 @@ also does not yet feed the down projection's complete-K input. Connecting
 the gate/up projection outputs, the SiLU tile, and all 64 down-input panels
 within the 1 MiB memory budget remains necessary before this is a full
 expert MLP.
+
+The complete layer-0 gate and up FP8 weight matrices each contain
+2048 × 720 = 1,474,560 bytes; together they require 2,949,120 bytes before
+activations or down weights. They cannot be resident simultaneously in the
+conservative 1 MiB VMEM. A full MLP will need temporal weight staging or a
+qualified streaming input path while keeping intermediate activations on
+Atlas. This tile evidence does not assume that path exists.
