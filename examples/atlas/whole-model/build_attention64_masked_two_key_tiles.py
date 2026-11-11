@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate a bounded 32-query, 64-reduction, 64-key Atlas attention stream."""
 
+import argparse
 from pathlib import Path
 
 
@@ -78,9 +79,11 @@ class Stream:
         self.op("alu_imm", kind='"addi"', dst="0 : i32", src="0 : i32", immediate="0 : i32")
         self.delay(4)
 
-    def render(self):
+    def render(self, runtime_q=False):
         lines = [
-            "// Prepacked Q/K/V fixture input; device QK->mask->cross-key softmax->PV.",
+            "// BF16 Q producer, prepacked K/V; device QK->mask->cross-key softmax->PV."
+            if runtime_q
+            else "// Prepacked Q/K/V fixture input; device QK->mask->cross-key softmax->PV.",
             "// Q rows 0:32, full K=64, keys 96:160, output columns 0:32.",
             "// This 64-key partial head is not the full 163-key source attention.",
             "module {",
@@ -97,10 +100,21 @@ class Stream:
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime-q", action="store_true")
+    args = parser.parse_args()
     s = Stream()
     s.op("start")
     for dst, addr in ((20, 3072), (21, 3073)):
         s.op("csr", kind='"rrs"', dst=f"{dst} : i32", source="0 : i32", address=f"{addr} : i32")
+    if args.runtime_q:
+        s.op("scalar_load", kind='"seli"', dst="3 : i32", base="0 : i32", offset="121 : i32")
+        for part in range(2):
+            s.vload(0x5800 + part * 0x800, 40)
+            s.vload(0x5C00 + part * 0x800, 41)
+            s.op("vpu_pack", direction='"bf16_to_fp8"', dst="42 : i32", src="40 : i32", scale_reg="3 : i32")
+            s.delay(127)
+            s.vstore(0x1000 + part * 0x400, 42)
     # Each vector pair holds one 32x32 FP8 matrix or BF16 matrix.
     s.vload(0x1000, 0)  # Q[:, :32]
     s.vload(0x1400, 2)  # Q[:, 32:]
@@ -163,7 +177,10 @@ def main():
     s.op("csr", kind='"rrw"', dst="0 : i32", source="24 : i32", address="3088 : i32")
     s.op("csr", kind='"rrw"', dst="0 : i32", source="25 : i32", address="3089 : i32")
     s.op("trap", kind='"ecall"')
-    Path(__file__).with_name("attention64_masked_two_key_tiles.mlir").write_text(s.render())
+    filename = (
+        "attention64_masked_two_key_tiles_runtime_q.mlir" if args.runtime_q else "attention64_masked_two_key_tiles.mlir"
+    )
+    Path(__file__).with_name(filename).write_text(s.render(args.runtime_q))
 
 
 if __name__ == "__main__":

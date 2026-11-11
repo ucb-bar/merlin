@@ -111,6 +111,18 @@ compared elementwise to the pretrained full 163-key probability or output:
 those have a different denominator and additional PV terms. This slice is
 not a full head or a full layer.
 
+`attention64_masked_two_key_tiles_runtime_q.mlir` adds a resident BF16 Q
+producer for the same slice. It packs both 32×32 Q halves at E8M0 code 121
+before QK, and the generated FP8 bytes match the captured TorchAO bytes
+and an independent BF16-to-E4M3 oracle exactly. Its connected P and PV
+bytes exactly match the prepacked-Q image. The image is 1,068 bytes and
+uses 22,528 VMEM bytes, including 4,096 bytes of source Q BF16. Two pinned
+model runs took 8,648 cycles and 2,118 retired instructions; MXU0/MXU1/VPU
+were busy 578/169/1,661 cycles (6.68%/1.95%/19.21%). The profiler also
+checks the P pack from BF16 with an independent finite-normal E4M3 encoder
+and the final PV BF16 power-of-two scaling independently. This still does
+not include the projection producing BF16 Q or K/V producers.
+
 The new slice proves two K32 products per QK score tile, device mask
 application, cross-key row maxima and denominator sums, and two PV key
 tiles. Extending to six key blocks requires keeping row maxima and softmax
