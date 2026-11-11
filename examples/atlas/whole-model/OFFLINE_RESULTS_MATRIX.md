@@ -25,6 +25,8 @@ after the same checks pass.
 | [Mixed MXU0+MXU1 gate pair](evidence/smolvla-gate32-mixed-mxu0-mxu1-model-v1.json) | Same prepacked panel sent to both units; two independent outputs | 192 B / 6,144 B | Exact ×2, zero DMA; **914**; MXU0 17.61%, MXU1 11.05%, VPU 21.55%, **35 simultaneous MXU0+MXU1 cycles** | Not run; [guarded runner ready](GATE32_BOARD_RUNNERS.md) | One bounded mixed-unit case only |
 | [Pretrained attention32 guarded](evidence/attention32-pretrained-guarded-vmem-model-v1.json) | Head-0 QK→VPU 32-key softmax/E8M0-117 P pack→MXU1 PV; Q/K 121/121, V 121; Q/K/V prepacked fixture inputs | 444 B / 7,168 B | Exact VMEM/intermediates ×2, zero DMA; **3,510**; MXU0 4.59%, MXU1 2.88%, VPU 22.68%; P max error 0.00437 and PV max error 0.000562 against matched 32-key FP32 policy | Not run; [guarded runner prepared](../../../../atlas-mlir/examples/handoff/attention32_board/README.md) and offline recovery tested | Device-resident Q/K/V producers and full 64×163 masked attention remain separate |
 | [Vision patch K32 partial](evidence/smolvla-patch32-mxu0-vmem-model-v1.json) | Pretrained Conv2d filters; offline gathered BF16 test panel→VPU pack, E8M0 120/116→MXU0→VPU ×2^-18 | 168 B / 6,144 B | Exact ×2, zero DMA; **1,099**; MXU0 14.65%, VPU 17.93% | [PASS](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md), 1,091 / 33, full restore | Device gather, 24-panel K768 reduction, bias, streaming unresolved |
+| [Vision patch K32 with device gather](evidence/smolvla-patch32-gather-vmem-model-v1.json) | Real 2×512 BF16 strip→512 scalar VMEM copies→VPU pack→MXU0→VPU scale | 6,320 B / 10,240 B span | Exact ×2, zero DMA; **4,685**; MXU0 3.44%, VPU 4.20% | Not run; feasibility diagnostic | Gather works on device but scalar copies dominate |
+| [Vision patch K64 accumulation](evidence/smolvla-patch64-gather-accum-vmem-model-v1.json) | Two real source K32 panels, two device gathers and packs, MXU0 accumulate before final scale | 12,552 B / 18,432 B span | Exact ×2, zero DMA; **8,899**; MXU0 3.25%, VPU 2.96% | Not run; feasibility diagnostic | Counted K768 loop, bias and faster gather remain |
 
 The attention row is a representative **unmasked 32-key tile**, not the
 source model's 64-wide reduction, 163-key masked attention. Its prepacked
@@ -52,8 +54,10 @@ ablations, not distinct SmolVLA layer tiles.
 - [Vision patch shape](PATCH32.md): the BF16 image is 1,572,864 B, above the
   VMEM cap. A 3×16×512 BF16 strip is 49,152 B and flattened FP8 weights are
   589,824 B; a candidate strip/weight/output allocation is below 1 MiB
-  before buffers and alignment, but gather, K768 accumulation, bias and
-  streaming need a verified VMEM-only schedule.
+  before buffers and alignment. K32 gather and K64 accumulation now work in
+  a VMEM-only model program. A counted K768 loop, final bias, output
+  streaming and a faster gather still need qualification. Naively unrolling
+  24 copies of the scalar gather body would exceed 64 KiB IMEM.
 - [QEMU host bridge](HOST_ISS_VMEM_GAP.md): one checked read-only probe found
   that the available bridge pins a different `npu_model`, exposes IMEM/CSR
   but no VMEM MMIO, and requires DRAM/DMA staging. Its checkout also lacks
