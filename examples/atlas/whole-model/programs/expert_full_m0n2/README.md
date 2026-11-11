@@ -23,6 +23,9 @@ numerics. The committed N1 source, one-flag Merlin compile receipt, machine
 IR, and binary are a reviewable representative of the registered compiler
 path. The full model receipt is
 `../../evidence/smolvla-expert-full-m0n2-model-v1.json`.
+`phase-manifest.json` records all 66 ordered immutable upload ranges and
+hashes. Its `--compile-all` check recompiled every image with Merlin's single
+`--atlas-bringup-no-dram` flag and matched every model-receipt program SHA.
 
 The full M50 layout reserves product tiles at bytes 642,048–773,120, output
 tiles at 786,432–880,640, and the second M block's raw BF16 input at
