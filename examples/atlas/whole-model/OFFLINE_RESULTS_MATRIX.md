@@ -1,5 +1,13 @@
 # Atlas SmolVLA offline readiness matrix
 
+**Compiler status:** the executable whole-model tiles in this matrix are
+currently hand-scheduled Atlas machine streams, used as numerical and timing
+references. `atlas-opt` verification, scheduling and emission of those streams
+does not establish Merlin→Atlas virtual lowering. The one-site TorchAO bridge
+below is template-backed. A true VMEM-only compiler path is tracked in
+[COMPILER_VMEM_MODE.md](COMPILER_VMEM_MODE.md); none of the hand-stream rows
+should be described as compiler-generated layer execution.
+
 Updated 2026-11-11 morning. **The board is disconnected. No physical run is
 authorized during the offline goal.** Every new executable candidate below
 must use VMEM only, with zero DRAM and zero DMA. The practical admission caps
