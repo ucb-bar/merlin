@@ -99,3 +99,18 @@ Its scalar probability relayout occupies 1,557 modeled LoadStoreUnit cycles,
 which limits MXU utilization. A vector or cross-lane relayout that preserves
 the checked physical mapping is the next safe scheduling optimization to
 qualify in the model before board use.
+
+## Guarded address variant for later board review
+
+`attention32_scaled_guarded_vmem.mlir` moves the same input, intermediate,
+and output tiles up by `0x1000` bytes so the first Q byte is at VMEM
+`0x1000`. It leaves a guard word at `0x0ffc` and another at `0x2c00`.
+The source and emitted image therefore have new hashes; the 444-byte image
+was re-qualified with two exact pinned-model runs. The full 7,176-byte
+model snapshot can be frozen with `profile_attention32_pretrained_vmem.py
+--guarded --snapshot-out <fresh-path> --out <fresh-receipt>` and is also
+stored beside the prepared Atlas runner. Its SHA-256 is
+`756dd68f0d1dfa4ae084c950c826d40f1394bafe4522a7b13df7ce8504469b5a`.
+
+The guarded model reports 3,510 cycles and 1,032 instruction counter ticks;
+MXU0/MXU1/VPU busy for 161/101/796 cycles. No hardware run is claimed.

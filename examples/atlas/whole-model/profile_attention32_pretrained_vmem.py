@@ -41,10 +41,14 @@ def main() -> None:
     parser.add_argument("--fixture-receipt", type=Path, required=True)
     parser.add_argument("--atlas-bin", type=Path, required=True)
     parser.add_argument("--model-root", type=Path, required=True)
+    parser.add_argument("--guarded", action="store_true", help="use VMEM 0x1000 with guards at 0x0ffc and 0x2c00")
+    parser.add_argument("--snapshot-out", type=Path, help="freeze exact model VMEM bytes after both runs pass")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
         parser.error("receipt already exists")
+    if args.snapshot_out and args.snapshot_out.exists():
+        parser.error("snapshot already exists")
 
     import npu_model
     import torch
@@ -87,7 +91,9 @@ def main() -> None:
     kt_physical = np.ascontiguousarray(kt_logical.T)
     v_physical = np.ascontiguousarray(v_logical.T)
 
-    source = Path(__file__).with_name("attention32_scaled_vmem.mlir")
+    source = Path(__file__).with_name(
+        "attention32_scaled_guarded_vmem.mlir" if args.guarded else "attention32_scaled_vmem.mlir"
+    )
     subprocess.run(
         [str(args.atlas_bin / "atlas-opt"), "--verify-atlas-machine-stream", str(source), "-o", os.devnull], check=True
     )
@@ -120,11 +126,13 @@ def main() -> None:
         raise ValueError("npu_model source is dirty")
 
     window = 0x1C00 + 8
+    base = 0x0FFC if args.guarded else 0
+    shift = 4 if args.guarded else 0
     initial = bytearray((i * 17 + 43) % 256 for i in range(window))
-    initial[0:0x400] = q.tobytes()
-    initial[0x400:0x800] = kt_physical.tobytes()
-    initial[0x800:0xC00] = v_physical.tobytes()
-    initial[0xC00:0x1C00] = b"\xa5" * 4096
+    initial[shift : shift + 0x400] = q.tobytes()
+    initial[shift + 0x400 : shift + 0x800] = kt_physical.tobytes()
+    initial[shift + 0x800 : shift + 0xC00] = v_physical.tobytes()
+    initial[shift + 0xC00 : shift + 0x1C00] = b"\xa5" * 4096
 
     torch.set_num_threads(1)
     config = DefaultHardwareConfig()
@@ -132,11 +140,12 @@ def main() -> None:
         config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=317
     )
     samples = []
+    frozen_snapshot = None
     for _ in range(2):
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
         core.load_program(InstantiableProgram(instructions))
         core.arch_state.vmem.fill_(0xCD)
-        core.arch_state.write_vmem(0, 0, torch.frombuffer(initial, dtype=torch.uint8))
+        core.arch_state.write_vmem(base, 0, torch.frombuffer(initial, dtype=torch.uint8))
         core.arch_state.halted = False
         before = {type(u).__name__: u.busy_cycles for u in core.exus if hasattr(u, "busy_cycles")}
         start = core.cycle_count
@@ -145,15 +154,19 @@ def main() -> None:
         if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
             raise RuntimeError("program did not halt and drain")
         core.stop()
-        observed = bytes(core.arch_state.read_vmem(0, 0, window).numpy().tobytes())
-        if observed[:0xC00] != initial[:0xC00] or observed[0x1C00:] != initial[0x1C00:]:
+        observed = bytes(core.arch_state.read_vmem(base, 0, window).numpy().tobytes())
+        if (
+            observed[: shift + 0xC00] != initial[: shift + 0xC00]
+            or observed[shift + 0x1C00 :] != initial[shift + 0x1C00 :]
+        ):
             raise ValueError("preloaded operands or VMEM guards changed")
-        packed = np.frombuffer(observed[0x1400:0x1800], dtype=np.uint8).reshape(2, 32, 16)
+        data = observed[shift : shift + 0x1C00]
+        packed = np.frombuffer(data[0x1400:0x1800], dtype=np.uint8).reshape(2, 32, 16)
         p = np.concatenate((packed[0], packed[1]), axis=1)
-        relayout = np.frombuffer(observed[0x1800:0x1C00], dtype=np.uint8).reshape(32, 32)
+        relayout = np.frombuffer(data[0x1800:0x1C00], dtype=np.uint8).reshape(32, 32)
         if not np.array_equal(p, relayout):
             raise ValueError("FP8 probability relayout differs from packed halves")
-        output_halves = np.frombuffer(observed[0xC00:0x1400], dtype="<u2").reshape(2, 32, 16)
+        output_halves = np.frombuffer(data[0xC00:0x1400], dtype="<u2").reshape(2, 32, 16)
         out = bf16_to_float(np.concatenate((output_halves[0], output_halves[1]), axis=1))
         if not np.all(np.isfinite(out)):
             raise ValueError("nonfinite PV output")
@@ -203,11 +216,15 @@ def main() -> None:
                 "instruction_csr_delta": core.arch_state.read_csrf(0xC11),
                 "unit_busy_cycles": busy,
                 "comparison": comparison,
-                "output_sha256": digest(observed[0xC00:0x1400]),
-                "packed_probability_sha256": digest(observed[0x1400:0x1800]),
-                "relayout_probability_sha256": digest(observed[0x1800:0x1C00]),
+                "output_sha256": digest(data[0xC00:0x1400]),
+                "packed_probability_sha256": digest(data[0x1400:0x1800]),
+                "relayout_probability_sha256": digest(data[0x1800:0x1C00]),
             }
         )
+        if frozen_snapshot is None:
+            frozen_snapshot = observed
+        elif observed != frozen_snapshot:
+            raise ValueError("model VMEM snapshot differs between runs")
     if samples[0] != samples[1]:
         raise ValueError("model repetitions differ")
     receipt = {
@@ -234,6 +251,10 @@ def main() -> None:
         "requires_dram": False,
         "vmem_touched_bytes": 7168,
         "vmem_guard_bytes": 8,
+        "vmem_snapshot_base": base,
+        "initial_vmem_sha256": digest(initial),
+        "model_snapshot_sha256": digest(frozen_snapshot),
+        "model_snapshot_bytes": len(frozen_snapshot),
         "qk_e8m0_output_exponent": -12,
         "pv_e8m0_output_exponent": -16,
         "selected_policy": "unmasked 32-key, sqrt(32), BF16 VPU, E8M0-117 FP8 P",
@@ -247,6 +268,9 @@ def main() -> None:
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
+    if args.snapshot_out:
+        args.snapshot_out.parent.mkdir(parents=True, exist_ok=True)
+        args.snapshot_out.write_bytes(frozen_snapshot)
     print(json.dumps({"program_bytes": len(image), "cycles": samples[0]["device_cycles"], **samples[0]["comparison"]}))
 
 
