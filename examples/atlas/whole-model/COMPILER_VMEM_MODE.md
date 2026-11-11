@@ -63,6 +63,14 @@ full-memory model proof. MXU0/VPU engine duty is 85.49%/87.39%, while
 useful work is 206.17 MAC/cycle. The checked gate-specific semantic mapping
 is documented in [GATE_VIRTUAL_COMPILER.md](GATE_VIRTUAL_COMPILER.md).
 
+The flag also auto-emits the pinned pretrained patch Conv2d K768 output
+tile when the sibling Model2MLIR source fixture is present. Its Merlin
+semantic request lowers 24 source panels, MXU0 accumulation, VPU scaling,
+and bias through the registered pipeline. The 2,480-byte image passed two
+exact full-VMEM model runs in 3,714 cycles, with MXU0/VPU duty
+85.57%/91.25%. The BF16 im2col panels are captured inputs; device image
+gathering is still open. See [PATCH768_VIRTUAL_COMPILER.md](PATCH768_VIRTUAL_COMPILER.md).
+
 The same resident compiler ABI now qualifies the pretrained expert down
 K2048 tile (6,404 bytes, 9,234 cycles, 1,600 instructions, MXU0/VPU busy
 91.27%/92.90%, 227.11 useful MAC/cycle) and a source-observed gate/up
@@ -88,13 +96,16 @@ The newer first-query-block compiler program connects full K64 QK across
 all 163 masked keys, one global softmax and first32 PV output columns.
 The main compiler branch emits 1,892 bytes and exactly matches the frozen
 20,480-byte P/PV target across two pinned full-memory model runs: 5,377
-cycles, 472 instructions, zero DMA, VPU duty 88.71%. The remaining 18
-query rows, second 32 PV columns, K/V producers and projection/RoPE path
-were then separate work. A second compiled image reuses the six on-device
+cycles, 472 instructions, zero DMA, VPU duty 88.71%. A second compiled
+image reuses the six on-device
 P tiles across **both** 32-column PV halves: 2,088 bytes, 6,306 cycles,
 521 instructions, zero DMA, and exact 22,528-byte target/full-memory x2.
-The remaining 18 queries, K/V producers and projection/RoPE path remain
-open.
+The same resident image has since passed a second invocation for
+the 18 valid tail rows (14 finite dummy rows are discarded). The two
+model-qualified invocations assemble exact P `[50,163]` and BF16 output
+`[50,64]` for pretrained head 0 in 12,612 modeled compute cycles on the
+main compiler branch. Q/K/V are still staged captured inputs; projection
+and RoPE producers, the other heads, and enclosing layer remain open.
 
 The present allocator permits external slots only in bank 2
 `0x84000..0xbffff` and the generated-stream policy caps output at 2,048

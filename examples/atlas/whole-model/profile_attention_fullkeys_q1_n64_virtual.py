@@ -52,6 +52,8 @@ def main() -> None:
     parser.add_argument("--fixture-receipt", required=True, type=Path)
     parser.add_argument("--atlas-bin", required=True, type=Path)
     parser.add_argument("--model-root", required=True, type=Path)
+    parser.add_argument("--model-git-dir", type=Path,
+                        help="Git directory when the pinned model source is stored separately")
     parser.add_argument("--target", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
@@ -138,11 +140,11 @@ def main() -> None:
         model_instruction(row, inventory, isa)
         for row in decode_binary(inventory, image)["instructions"]
     ]
-    model_revision = subprocess.check_output(
-        ["git", "-C", str(args.model_root), "rev-parse", "HEAD"], text=True,
-    ).strip()
+    model_git = (["git", "--git-dir", str(args.model_git_dir), "--work-tree", str(args.model_root)]
+                 if args.model_git_dir is not None else ["git", "-C", str(args.model_root)])
+    model_revision = subprocess.check_output([*model_git, "rev-parse", "HEAD"], text=True).strip()
     if (model_revision != "74982e7c68bd28ba6505b4df37290f198102ccce"
-            or subprocess.check_output(["git", "-C", str(args.model_root), "status", "--porcelain"])
+            or subprocess.check_output([*model_git, "status", "--porcelain"])
             or not Path(npu_model.__file__).resolve().is_relative_to(args.model_root.resolve())):
         raise ValueError("unpinned or dirty model source")
 

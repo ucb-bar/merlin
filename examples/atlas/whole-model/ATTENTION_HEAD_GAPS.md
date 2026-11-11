@@ -121,6 +121,15 @@ arithmetic across two resident invocations. Q/K/V panels are staged
 source fixtures; connecting the projection producer, scheduling all 15
 heads, and running on silicon remain separate work.
 
+On the main task's merged compiler, the same virtual image and independent
+head target replayed exactly for both query invocations at 6,306 cycles
+each, or 12,612 modeled compute cycles for all 50 queries. The second
+invocation retains 14 finite dummy rows whose outputs are discarded; all
+50 valid rows have the source mask. The
+[optimized aggregate receipt](attention_head0_virtual_optimized_receipt.json)
+binds the two replayed program and target hashes and the same 50×163 P and
+50×64 BF16 output artifact. Immutable Q/K/V staging time is excluded.
+
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands
 `[1,15,50,163] @ [1,15,163,64]`. This work selects head 0.

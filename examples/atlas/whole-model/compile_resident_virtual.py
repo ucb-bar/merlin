@@ -32,28 +32,35 @@ def compile_resident_virtual(
     if output.exists():
         raise ValueError("output directory must be fresh")
     if virtual_ir is None:
+        adapter = Path(__file__).resolve().parent
         source_cases = {
             "smolvla-gate32-k32": ("emit_gate_virtual.py", "gate32_full_k720", 1),
             "smolvla-gate32-k720": ("emit_gate_virtual.py", "gate32_full_k720", 23),
             "smolvla-gate-m50n64-k720": ("emit_gate_m64n64_virtual.py", "gate_full_m50n2048", None),
         }
-        case = source_cases.get(workload)
-        if case is None:
-            raise ValueError("no admitted source emitter for workload; supply --bringup-virtual-ir")
-        emitter, fixture_name, panels = case
-        adapter = Path(__file__).resolve().parent
-        fixture = adapter / "fixtures" / fixture_name
-        if not (adapter / emitter).is_file():
-            raise FileNotFoundError("gate source emitter is unavailable in this Merlin checkout")
+        if workload == "smolvla-patch-conv-k768-tile":
+            emitter = "emit_patch768_virtual.py"
+            fixture = adapter.parents[3] / "model2mlir" / "workloads" / "smolvla" / "fixtures" / "patch768_mxu0"
+            fixture_npz = fixture / "panel.npz"
+            emitter_args = []
+        else:
+            case = source_cases.get(workload)
+            if case is None:
+                raise ValueError("no admitted source emitter for workload; supply --bringup-virtual-ir")
+            emitter, fixture_name, panels = case
+            fixture = adapter / "fixtures" / fixture_name
+            fixture_npz = fixture / "tile.npz"
+            emitter_args = ["--k-panels", str(panels)] if panels is not None else []
+        if not (adapter / emitter).is_file() or not fixture_npz.is_file() or not (fixture / "receipt.json").is_file():
+            raise FileNotFoundError("admitted source emitter or pinned fixture is unavailable")
         output.mkdir(parents=True)
         source_dir = output / "source"
-        emitter_args = ["--k-panels", str(panels)] if panels is not None else []
         subprocess.run(
             [
                 sys.executable,
                 str(adapter / emitter),
                 "--fixture-npz",
-                str(fixture / "tile.npz"),
+                str(fixture_npz),
                 "--fixture-receipt",
                 str(fixture / "receipt.json"),
                 *emitter_args,

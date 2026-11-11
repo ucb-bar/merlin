@@ -1,0 +1,58 @@
+{
+  "schema": "merlin.smolvla_patch768_resident_compiled_model.v1",
+  "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "7677f5bacdf57ce2f1afa37b58bd3dde571ccc06e97082d5cbea73579bfaf9bd",
+  "program_sha256": "4d6506aebc5a160364598660659a042b70878dc5c732018fe42996aef82e0b9d",
+  "request_digest": "766cdc8bb15e466bbc0bc97dea3fdb4b9f46757b990b44c93c00658b159542a6",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "samples": [
+    {
+      "cycles": 3714,
+      "cycle_csr_delta": 3714,
+      "instruction_csr_delta": 619,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 221,
+        "MatrixExecutionUnitSystolic": 3178,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 3389,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 2660
+      },
+      "output_sha256": "fef6f37a20760f1452da342c617c755f3c160e8bf92d7bf11e01a81ad31dfa26",
+      "full_vmem_sha256": "a54ded16adfd98e78e073ed13a7323bd5cee80c43fa0827a1e5a4ed612c2a204"
+    },
+    {
+      "cycles": 3714,
+      "cycle_csr_delta": 3714,
+      "instruction_csr_delta": 619,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 221,
+        "MatrixExecutionUnitSystolic": 3178,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 3389,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 2660
+      },
+      "output_sha256": "fef6f37a20760f1452da342c617c755f3c160e8bf92d7bf11e01a81ad31dfa26",
+      "full_vmem_sha256": "a54ded16adfd98e78e073ed13a7323bd5cee80c43fa0827a1e5a4ed612c2a204"
+    }
+  ],
+  "useful_mac_count": 786432,
+  "useful_mac_per_cycle": 211.7479806138934,
+  "ordinary_rne_reference_difference_words": 291,
+  "target_oracle": "separate scalar MXU0 fma_bits, then RTL BF16 VPU mul/add",
+  "mxu0_engine_busy_fraction": 0.8556812062466344,
+  "vpu_engine_busy_fraction": 0.9124932687129779,
+  "im2col_input": "source-captured BF16 panels; device gather not yet lowered",
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536
+}

@@ -20,6 +20,8 @@ def main() -> None:
     parser.add_argument("--fixture-receipt", required=True, type=Path)
     parser.add_argument("--target", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--optimized-receipts", action="store_true",
+                        help="assemble the main compiler's independently replayed query receipts")
     args = parser.parse_args()
     directory = Path(__file__).parent
     source_receipt = json.loads(args.fixture_receipt.read_text())
@@ -30,15 +32,26 @@ def main() -> None:
     input_receipts = []
     for block, rows in ((0, 32), (1, 18)):
         prefix = f"attention_fullkeys_q{block}_n64_virtual"
-        receipt_path = directory / f"{prefix}_receipt.json"
+        suffix = "_optimized_receipt.json" if args.optimized_receipts else "_receipt.json"
+        receipt_path = directory / f"{prefix}{suffix}"
         target_path = directory / f"{prefix}_target.bin"
         receipt = json.loads(receipt_path.read_text())
         data = target_path.read_bytes()
         if (digest(data) != receipt["target_sha256"] or len(data) != 22528
                 or receipt["board_runs"] != 0 or receipt["requires_dram"]):
             raise ValueError(f"wrong model target for query block {block}")
-        if not all(sample["independent_mxu1_pv_both_tiles_exact"]
-                   for sample in receipt["samples"]):
+        proof = receipt
+        if args.optimized_receipts and not all(
+            sample.get("independent_mxu1_pv_both_tiles_exact", False)
+            for sample in receipt["samples"]
+        ):
+            original = json.loads((directory / f"{prefix}_receipt.json").read_text())
+            if (original["target_sha256"] != receipt["target_sha256"]
+                    or original["source_sha256"] != receipt["source_sha256"]):
+                raise ValueError("optimized query target lacks matching independent arithmetic proof")
+            proof = original
+        if not all(sample.get("independent_mxu1_pv_both_tiles_exact", False)
+                   for sample in proof["samples"]):
             raise ValueError(f"missing independent MXU1 proof for block {block}")
         p_tiles = [
             np.frombuffer(data[tile * 3072:tile * 3072 + 1024],
