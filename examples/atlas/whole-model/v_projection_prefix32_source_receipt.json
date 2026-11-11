@@ -1,0 +1,111 @@
+{
+  "schema": "merlin.smolvla_prefix_v_projection_k960_source.v1",
+  "evidence": "pretrained_source_capture_not_device_execution",
+  "checkpoint": "lerobot/smolvla_base",
+  "checkpoint_revision": "c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "full_head_fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "source_module": "vlm_with_expert.vlm.model.text_model.layers.0.self_attn.v_proj",
+  "source_full_mnk": [
+    113,
+    320,
+    960
+  ],
+  "selected_mnk": [
+    32,
+    32,
+    960
+  ],
+  "v_key_rows": [
+    0,
+    32
+  ],
+  "v_head0_columns": [
+    0,
+    32
+  ],
+  "bias": false,
+  "activation_e8m0_code": 121,
+  "weight_e8m0_code": 118,
+  "v_output_e8m0_code": 121,
+  "activation_policy": {
+    "initial_e8m0_code": 121,
+    "e8m0_code": 121,
+    "source_amax": 3.8548808097839355,
+    "source": {
+      "shape": [
+        113,
+        960
+      ],
+      "dtype": "torch.float32",
+      "sha256": "1fd7eb60ea7886d73528cbd1a7e69cb5bc4be683bab76a1840749b814cb19635"
+    },
+    "source_fp32_sha256": "1fd7eb60ea7886d73528cbd1a7e69cb5bc4be683bab76a1840749b814cb19635",
+    "all_bytes_mxu0_admitted": true,
+    "invalid_mxu0_bytes": []
+  },
+  "weight_policy": {
+    "initial_e8m0_code": 117,
+    "e8m0_code": 118,
+    "source_amax": 0.43359375,
+    "source": {
+      "shape": [
+        320,
+        960
+      ],
+      "dtype": "torch.float32",
+      "sha256": "41bea5b36167f3f9e40ceee4d15655afba54a390db7bd30bafbad440b48535c2"
+    },
+    "source_fp32_sha256": "41bea5b36167f3f9e40ceee4d15655afba54a390db7bd30bafbad440b48535c2",
+    "all_bytes_mxu0_admitted": true,
+    "invalid_mxu0_bytes": []
+  },
+  "arrays": {
+    "activation_bf16_words": {
+      "shape": [
+        30,
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "2300cb505a68aad73e1ece7196f979b15c551745d15b7c537ea32eb8d44d9f72"
+    },
+    "activation_fp8": {
+      "shape": [
+        30,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "6720c56e345efdc34794535f3b9eb5546ecd3c10ba8c0d755d6f7a72a29cf796"
+    },
+    "weight_fp8": {
+      "shape": [
+        30,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "d864e465bd4a72e2d0365f8dde144db38c6f90ad28557280a748106b6129b60b"
+    },
+    "source_v_fp32": {
+      "shape": [
+        32,
+        32
+      ],
+      "dtype": "float32",
+      "sha256": "f952c89f0e5a4f36b02cfd46602b772c025fcd07dcc7264888cb625dbc1a3262"
+    },
+    "source_v_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "e1cce5c3563a91ffc43bb021106fc0787df060203e3afc0bcb76d44cef4ea36d"
+    }
+  },
+  "generator_sha256": "2dbe3191caf2e2e1eb2bed71393cbcf58f87e53cfe089a532011c29e0c026582",
+  "fixture_sha256": "f35827f0dff9c79a98d3aa338bc0f8f0b5091b7c863438d41a75f219a8833bd8",
+  "scope": "complete K960 for first 32 prefix keys and first 32 head-0 V columns"
+}
