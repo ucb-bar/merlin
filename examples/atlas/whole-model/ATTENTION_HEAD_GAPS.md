@@ -64,13 +64,23 @@ are `attention_fullkeys_q0_virtual_target.bin` and
 `attention_fullkeys_q0_virtual_receipt.json`. This is a compiled first
 query/output block, not a complete 50-query, 64-output-column head.
 
+The main task's newer Atlas compiler emitted 1,892 bytes from the identical
+virtual source. Its two pinned full-memory runs matched the same frozen
+20,480-byte P/PV target and hand reference exactly in 5,377 cycles and
+472 retired instructions. MXU0/MXU1/VPU were busy 1,274/432/4,770 cycles
+(23.69%/8.03%/88.71% of the complete interval). All masked and padded P
+lanes remained zero; independent P pack and PV scale checks passed. The
+[optimized receipt](attention_fullkeys_q0_virtual_optimized_receipt.json)
+records this compiler/image separately from the 3,020-byte branch image.
+
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands
 `[1,15,50,163] @ [1,15,163,64]`. This work selects head 0.
 The real operation has 50 queries, 163 keys, head width 64 and output width
-64. The current executable tile has 32 queries, 32 keys, K width 32 and
-output width 32. Its `1/sqrt(32)` unmasked normalization is a diagnostic
-policy, not the real head's `1/sqrt(64)` and mask.
+64. The earliest executable diagnostic had 32 queries, 32 keys, K width 32
+and output width 32. Its `1/sqrt(32)` unmasked normalization was a diagnostic
+policy. The newer first-query-block compiler result above uses the real
+`1/sqrt(64)` scale, source mask and all 163 keys.
 
 ## Exact tile-count and VMEM allocation for a full head candidate
 

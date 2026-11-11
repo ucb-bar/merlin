@@ -68,15 +68,29 @@ K2048 tile (6,404 bytes, 9,234 cycles, 1,600 instructions, MXU0/VPU busy
 91.27%/92.90%, 227.11 useful MAC/cycle) and a source-observed gate/up
 SiLU32 tile (156 bytes, 531 cycles, 38 instructions, VPU busy 86.25%).
 Both are exact against independent target arithmetic and all 1 MiB VMEM
-bytes in two pinned model runs. The down input and SiLU inputs are staged
-source values; the projection/activation chain is not connected yet.
+bytes in two pinned model runs. In these separate tile tests, the down
+input and SiLU inputs are staged source values.
+
+A later connected expert K32 image runs full K720 gate and up N32
+projections, computes SiLU(gate)×up on Atlas, and uses that result for the
+first K32 down panel. It verifies gate, up, SiLU and down outputs plus all
+1 MiB VMEM bytes in two pinned model runs: 4,708-byte image, 7,633 cycles,
+1,176 instructions, zero DMA, MXU0/VPU duty 81.57%/89.66%. The down result
+is only a K32 partial sum of K2048; expanding to all 64 channel tiles
+needs temporal immutable weight staging under the 1 MiB cap.
 
 A source-derived masked attention K32 slice also compiles via the same
 resident ABI: Q BF16 pack at E8M0-121, MXU0 QK, masked VPU softmax and
 P pack at117, then MXU1 PV. Its 676-byte image takes 3,050 cycles and
 1,904 instructions in two exact pinned full-memory runs, with zero DMA.
 It covers only keys96:128 and one query block; K/V are staged FP8 values.
-The six-key global softmax and full 163-key head remain separate work.
+The newer first-query-block compiler program connects full K64 QK across
+all 163 masked keys, one global softmax and first32 PV output columns.
+The main compiler branch emits 1,892 bytes and exactly matches the frozen
+20,480-byte P/PV target across two pinned full-memory model runs: 5,377
+cycles, 472 instructions, zero DMA, VPU duty 88.71%. The remaining 18
+query rows, second 32 PV columns, K/V producers and projection/RoPE path
+remain open.
 
 The present allocator permits external slots only in bank 2
 `0x84000..0xbffff` and the generated-stream policy caps output at 2,048
@@ -86,8 +100,9 @@ placement plan that relocates PACK scratch and spills into the remaining
 VMEM without aliasing. The current mode fails closed on layouts outside its
 proved frame.
 
-Next, extend to the full M50×N2048 three weight phases,
-connected gate/up/SiLU/down, and connected 163-key masked attention.
+Next, extend to the full M50×N2048 three weight phases, full K2048 expert
+down chain, and complete 50-query/64-output attention with K/V and
+projection/RoPE producers.
 The hand-scheduled reference results are comparison oracles for each step,
 not substitutes for that compiler proof. No physical board run is part of
 the current offline work.
