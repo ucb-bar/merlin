@@ -234,8 +234,15 @@ images have no qualified physical transport latency. The ordered manifest
 regenerates the virtual source and can invoke the one-flag Merlin compiler
 for every image; a bounded 66-image compile-all check matched image hashes.
 
+The [all-K head-0 attention chain](KQV_ALL_K_CONNECTED.md) now connects
+source-derived projection and RoPE for all 163 K rows in nine registered
+images on one model core. Its first32 query rows and first32 V keys are
+device-produced; other V keys remain staged. K/Q/V target arithmetic and
+PV have independent exact oracles. Softmax BF16 probabilities have FP32
+drift and FP8 pack checks but no independent bit-exact RTL oracle.
+
 Next, qualify a downstream full-gate layout handoff, full174-image one-flag
-compile parity, and connect the remaining attention K/V panels and second
+compile parity, and connect the remaining attention V panels and second
 query block.
 The hand-scheduled reference results are comparison oracles for each step,
 not substitutes for that compiler proof. No physical board run is part of
