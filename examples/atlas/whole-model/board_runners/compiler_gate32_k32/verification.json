@@ -4,7 +4,7 @@
   "program_sha256": "8a63013966ab7ec9a146bf054167434a0970353289b67168e246202cf6904d8a",
   "artifact_sha256": {
     "program.bin": "8a63013966ab7ec9a146bf054167434a0970353289b67168e246202cf6904d8a",
-    "run.openocd.tcl": "739ac797899a55c48b7e511a32446c6e51ea31c60dded1970321abda9dbb89a3"
+    "run.openocd.tcl": "57523e0c94a65220a133ac6f969b2734a733139afa64d4bdeac9fa98b7c3e629"
   },
   "scenarios": {
     "pass": {

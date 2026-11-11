@@ -23,6 +23,7 @@ TASK_TMP = HERE.parents[3] / ".tmp"
 FIXTURE_SHA = "6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb"
 VIRTUAL_SHA = "db9781f574a040b0991072af84e3e12af801faa8793d9f8973fa59cdd69eab4c"
 IMAGE_SHA = "8a63013966ab7ec9a146bf054167434a0970353289b67168e246202cf6904d8a"
+PROFILE_IMAGE_SHA = "ed63e3e00061fb15e27f9ccbf2c3fcdf61b9979dbd24db7f1b07538d466bfaf6"
 MODEL_REVISION = "74982e7c68bd28ba6505b4df37290f198102ccce"
 RTL_REVISION = "0079c0541111197741a231c002e3843fa6f545b2"
 VMEM_BASE = 0x20000000
@@ -87,6 +88,10 @@ def check_source(fixture_path: Path, receipt_path: Path, source_dir: Path) -> tu
 
 
 def build(args: argparse.Namespace) -> dict:
+    profile = bool(getattr(args, "profile_kernel_cycles", False))
+    expected_sha = PROFILE_IMAGE_SHA if profile else IMAGE_SHA
+    expected_bytes = 188 if profile else 164
+    expected_dir = HERE / "fixtures" / "gate_virtual_k32_profiled" if profile else args.source_dir
     out = args.out.resolve()
     if not out.is_relative_to(TASK_TMP.resolve()) or out.exists():
         raise ValueError("output must be a fresh directory in this task's .tmp")
@@ -96,21 +101,21 @@ def build(args: argparse.Namespace) -> dict:
     first = min(source["slots_word"].values()) * 4 - 4
     last = (source["slots_word"]["gate_output"] + 512) * 4 + 4
     save_words = (last - first) // 4
-    if first != 0x83FFC or last != 0x85404 or save_words != 1282 or last > 1048576 or 164 > 65536:
+    if first != 0x83FFC or last != 0x85404 or save_words != 1282 or last > 1048576 or expected_bytes > 65536:
         raise ValueError("compiler-gate physical VMEM/IMEM admission changed")
 
-    original_compiled = json.loads((args.source_dir / "compile_receipt.json").read_text())
-    model_path = args.source_dir / "model_receipt.json"
+    original_compiled = json.loads((expected_dir / "compile_receipt.json").read_text())
+    model_path = expected_dir / "model_receipt.json"
     model = json.loads(model_path.read_text())
     if (
-        original_compiled["program_sha256"] != IMAGE_SHA
+        original_compiled["program_sha256"] != expected_sha
         or original_compiled["virtual_sha256"] != VIRTUAL_SHA
         or original_compiled["selected_rtl_revision"] != RTL_REVISION
         or original_compiled["dma_instruction_count"] != 0
         or original_compiled["requires_dram"]
         or model["schema"] != "merlin.smolvla_gate_virtual_compiled_model.v1"
-        or model["program_sha256"] != IMAGE_SHA
-        or model["compiler_receipt_sha256"] != sha((args.source_dir / "compile_receipt.json").read_bytes())
+        or model["program_sha256"] != expected_sha
+        or model["compiler_receipt_sha256"] != sha((expected_dir / "compile_receipt.json").read_bytes())
         or model["model_source"]["revision"] != MODEL_REVISION
         or not model["exact_target_oracle"]
         or model["checked_vmem_start"] != 0
@@ -121,6 +126,8 @@ def build(args: argparse.Namespace) -> dict:
         or len(model["samples"]) != 2
         or model["samples"][0] != model["samples"][1]
         or model["samples"][0]["output_sha256"] != sha(output)
+        or (profile and (model["samples"][0].get("kernel_cycle_delta32_dbg1", 0) < 1
+                         or model["samples"][0].get("completion_dbg0") != 1))
     ):
         raise ValueError("pinned compiler/model evidence differs")
 
@@ -128,12 +135,12 @@ def build(args: argparse.Namespace) -> dict:
     compile_out = out / "compile"
     env = dict(os.environ)
     env["PYTHONPATH"] = str(HERE.parents[2] / "src")
-    subprocess.run(
-        [
+    compile_command = [
             sys.executable,
             "-m",
             "merlin.compile_cli",
             "--atlas-bringup-no-dram",
+            *(["--bringup-profile-kernel-cycles"] if profile else []),
             "--workload",
             "smolvla-gate32-k32",
             "--bringup-compiler-bin",
@@ -143,7 +150,9 @@ def build(args: argparse.Namespace) -> dict:
             "--output",
             str(compile_out),
             "--json",
-        ],
+        ]
+    subprocess.run(
+        compile_command,
         cwd=HERE.parents[2],
         env=env,
         check=True,
@@ -159,11 +168,11 @@ def build(args: argparse.Namespace) -> dict:
         )
     )
     if (
-        image != (args.source_dir / "program.bin").read_bytes()
-        or sha(image) != IMAGE_SHA
-        or len(image) != 164
-        or compiled["compiler_pass"] != "--atlas-compile=program-size-limit-bytes=65536"
-        or compiled["program_sha256"] != IMAGE_SHA
+        image != (expected_dir / "program.bin").read_bytes()
+        or sha(image) != expected_sha
+        or len(image) != expected_bytes
+        or compiled["compiler_pass"] != ("--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true" if profile else "--atlas-compile=program-size-limit-bytes=65536")
+        or compiled["program_sha256"] != expected_sha
         or compiled["selected_rtl_revision"] != RTL_REVISION
         or compiled["vmem_bytes"] != 1048576
         or compiled["imem_bytes"] != 65536
@@ -175,14 +184,27 @@ def build(args: argparse.Namespace) -> dict:
         or metadata["instructions"][-1]["operation"] != "atlas.trap"
         or "atlas.virtual_dma_contract = []" not in machine
         or "atlas.resident_vmem" not in machine
+        or (profile and 'atlas.kernel_cycle_profile = "dbg1-c00-delta32-v1"' not in machine)
     ):
         raise ValueError("fresh one-flag compiler image violated pinned no-DRAM contract")
 
     image_words = words(image)
     sample = model["samples"][0]
     template = (HERE / "compiled_gate32_k32_runner.openocd.tcl.in").read_text()
+    cycle_report = (
+        "  echo \"MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=DBG1_SNAPSHOT\""
+        if profile else
+        "  echo \"MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=UNAVAILABLE\""
+    )
+    profile_assertions = (
+        "  checkhex DBG0_COMPLETION [readhex 0x00040010] 00000001\n"
+        "  scan [readhex 0x00040014] %x kernel_cycles\n"
+        "  if {$kernel_cycles < 1 || $kernel_cycles > 10000000} { error \"invalid kernel cycle delta $kernel_cycles\" }\n"
+        "  echo \"ATLAS_KERNEL_CYCLES_SAMPLED=$kernel_cycles MODEL_KERNEL_CYCLES=$model_cycle_csr\""
+        if profile else ""
+    )
     replacements = {
-        "@@CASE_NAME@@": "compiler_gate32_k32",
+        "@@CASE_NAME@@": "compiler_gate32_k32_profiled" if profile else "compiler_gate32_k32",
         "@@ACTIVATION_WORDS@@": " ".join(words(activation)),
         "@@WEIGHT_WORDS@@": " ".join(words(weight)),
         "@@EXPECTED_WORDS@@": " ".join(words(output)),
@@ -190,10 +212,12 @@ def build(args: argparse.Namespace) -> dict:
         "@@SAVE_WORD_COUNT@@": str(save_words),
         "@@OUTPUT_WORD_COUNT@@": "512",
         "@@FIXTURE_SHA256@@": FIXTURE_SHA,
-        "@@IMAGE_SHA256@@": IMAGE_SHA,
+        "@@IMAGE_SHA256@@": expected_sha,
         "@@MODEL_RECEIPT_SHA256@@": sha(model_path.read_bytes()),
-        "@@MODEL_CYCLE_CSR@@": str(sample["cycle_csr"]),
+        "@@MODEL_CYCLE_CSR@@": str(sample["kernel_cycle_delta32_dbg1"] if profile else sample["cycle_csr"]),
         "@@MODEL_INSTRET_CSR@@": str(sample["instruction_csr"]),
+        "@@CYCLE_REPORT@@": cycle_report,
+        "@@PROFILE_ASSERTIONS@@": profile_assertions,
     }
     for token, value in replacements.items():
         if template.count(token) != 1:
@@ -209,7 +233,7 @@ def build(args: argparse.Namespace) -> dict:
         "virtual_sha256": VIRTUAL_SHA,
         "model_receipt_sha256": sha(model_path.read_bytes()),
         "fresh_compile_receipt_sha256": sha((compile_out / "receipt.json").read_bytes()),
-        "program_sha256": IMAGE_SHA,
+        "program_sha256": expected_sha,
         "program_bytes": len(image),
         "output_sha256": sha(output),
         "vmem_guard_start_cpu_address": f"0x{VMEM_BASE + first:08x}",
@@ -226,6 +250,12 @@ def build(args: argparse.Namespace) -> dict:
         "board_ready": True,
         "board_executed": False,
     }
+    if profile:
+        prepared["kernel_cycle_profile"] = {
+            "schema": "atlas.dbg1_c00_delta32.v1",
+            "model_delta32": sample["kernel_cycle_delta32_dbg1"],
+            "board_counter_register": "DBG1/C11",
+        }
     (out / "preparation.json").write_text(json.dumps(prepared, indent=2) + "\n")
     (out / "program.bin").write_bytes(image)
     (out / "run.openocd.tcl").write_text(template)
@@ -240,6 +270,7 @@ def main() -> None:
     parser.add_argument("--atlas-source", type=Path, required=True)
     parser.add_argument("--atlas-bin", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--profile-kernel-cycles", action="store_true")
     args = parser.parse_args()
     print(json.dumps(build(args)))
 

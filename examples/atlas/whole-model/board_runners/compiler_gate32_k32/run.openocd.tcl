@@ -119,6 +119,7 @@ set result [catch {
   if {$delta_insts < 1 || $delta_insts > 1000} { error "invalid instruction delta $delta_insts" }
   echo "MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=UNAVAILABLE"
   echo "ATLAS_INSTRET_SAMPLED=$delta_insts MODEL_INSTRET_SAMPLED=$model_instret_csr"
+
   for {set i 0} {$i < $output_word_count} {incr i} {
     checkhex OUT_$i [readhex [expr {$output_address + 4*$i}]] [lindex $expected_words $i]
   }

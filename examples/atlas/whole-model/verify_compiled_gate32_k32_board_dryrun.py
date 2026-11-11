@@ -24,12 +24,14 @@ def main() -> None:
     parser.add_argument("--atlas-source", type=Path, required=True)
     parser.add_argument("--atlas-bin", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--profile-kernel-cycles", action="store_true")
     args = parser.parse_args()
     out = args.out_dir.resolve()
     if not out.is_relative_to(TASK_TMP.resolve()) or out.exists():
         parser.error("output must be a fresh directory in this task's .tmp")
     prepared = build(argparse.Namespace(**vars(args), out=out))
-    committed = HERE / "board_runners" / "compiler_gate32_k32"
+    case_name = "compiler_gate32_k32_profiled" if args.profile_kernel_cycles else "compiler_gate32_k32"
+    committed = HERE / "board_runners" / case_name
     hashes = {}
     for name in ("program.bin", "run.openocd.tcl"):
         raw = (out / name).read_bytes()
@@ -45,7 +47,7 @@ def main() -> None:
     if not prepared["board_ready"] or prepared["board_executed"] or prepared["requires_dram"]:
         raise ValueError("prepared candidate is not a no-DRAM offline board runner")
     scenarios = {}
-    for scenario in (
+    requested_scenarios = [
         "pass",
         "wrong_misa",
         "wrong_status",
@@ -55,7 +57,10 @@ def main() -> None:
         "stop_failure",
         "vm_restore_failure",
         "im_restore_failure",
-    ):
+    ]
+    if args.profile_kernel_cycles:
+        requested_scenarios.insert(4, "cycle_zero")
+    for scenario in requested_scenarios:
         process = subprocess.run(
             ["tclsh", str(HERE / "dry_run_compiled_gate32_k32_runner.tcl"), scenario, str(out / "run.openocd.tcl")],
             check=True,
@@ -64,13 +69,13 @@ def main() -> None:
         )
         log = process.stdout
         preflight = scenario in {"wrong_misa", "wrong_status"}
-        safe = scenario in {"pass", "counter_zero", "corrupt", "timeout"}
+        safe = scenario in {"pass", "counter_zero", "cycle_zero", "corrupt", "timeout"}
         result = "PASS" if scenario == "pass" else "FAIL"
-        if f"DRY_RUN_PASS case=compiler_gate32_k32 scenario={scenario}" not in log or f"RUN_RESULT={result}" not in log:
+        if f"DRY_RUN_PASS case={case_name} scenario={scenario}" not in log or f"RUN_RESULT={result}" not in log:
             raise ValueError(f"dry-run {scenario} did not reach expected result")
         if safe and (
             "VMEM_RESTORED=1282 WORDS" not in log
-            or "IMEM_RESTORED=41 WORDS" not in log
+            or f"IMEM_RESTORED={prepared['imem_save_words']} WORDS" not in log
             or "HOST_RESUME_RC=0" not in log
         ):
             raise ValueError(f"dry-run {scenario} did not restore and resume")
