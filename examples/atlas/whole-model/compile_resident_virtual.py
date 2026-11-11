@@ -104,7 +104,8 @@ def compile_resident_virtual(
     (output / "virtual.mlir").write_text(source)
     compiled = output / "compiled.mlir"
     process = subprocess.run(
-        [str(opt), "--atlas-compile", str(output / "virtual.mlir"), "-o", str(compiled)],
+        [str(opt), f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}",
+         str(output / "virtual.mlir"), "-o", str(compiled)],
         text=True,
         capture_output=True,
         check=False,
@@ -141,7 +142,7 @@ def compile_resident_virtual(
         "selected_rtl_revision": SELECTED_RTL,
         "vmem_bytes": VMEM_BYTES,
         "imem_bytes": IMEM_BYTES,
-        "compiler_pass": "--atlas-compile",
+        "compiler_pass": f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}",
         "compiler_source_revision": compiler_revision,
         "compiler_tool_sha256": _sha(opt.read_bytes()),
         "virtual_sha256": _sha(source.encode()),

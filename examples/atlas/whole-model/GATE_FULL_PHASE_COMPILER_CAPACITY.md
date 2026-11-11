@@ -13,9 +13,10 @@ two distinct N32 tiles compiled through the same registered `--atlas-compile`
 pipeline. It admitted 204,800 bytes of pinned input/output slots in the
 current 245,760-byte resident frame, plus 6,144 bytes of compiler spill space.
 The compiler reported `frame_words_used=52736` of 61,440 and 122 MXU
-accumulator saves plus 122 restores. Its 17,712-byte image is below the
-64 KiB physical IMEM limit but exceeds the existing 8 KiB bringup program
-budget; this probe does not relax that budget. It contains zero DMA
+accumulator saves plus 122 restores. Its 17,712-byte image is below both
+the 64 KiB practical Merlin bringup cap and the selected compiler's 128 KiB
+physical IMEM capacity. The former 8 KiB generated-program restriction was
+removed. It contains zero DMA
 instructions. SHA-256:
 `6e40f2e969eed83c6d2786e84a9bc64d091afcee3572518722b37b3171d4c4cb`.
 
@@ -26,7 +27,8 @@ The spill range is after all pinned slots. Each run took 41,743 cycles and
 4,427 instructions, or 110.39 valid MACs/cycle for 50 × 128 × 720 valid MACs.
 MXU0 and VPU were busy 21,968/6,776 cycles (52.63%/16.23%). This is a
 capacity and correctness probe, **not a released N128 workload**: its
-temporary emitter reused the N64 source-identity label. The result also
+temporary emitter reused the N64 source-identity label, and its bytewise
+target comparison excludes the declared private spill range. The result also
 shows that simply widening the virtual graph causes heavy spilling and worse
 useful throughput. A qualified N128 release needs an N128 semantic identity,
 per-tile fixture receipt, and stable scratch contract. Its bounded evidence is

@@ -6,7 +6,7 @@
   "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
   "vmem_bytes": 1048576,
   "imem_bytes": 65536,
-  "compiler_pass": "--atlas-compile",
+  "compiler_pass": "--atlas-compile=program-size-limit-bytes=65536",
   "compiler_source_revision": "55fe49e72ec100a9c15ba6d03f8b88b7d253eb23",
   "compiler_tool_sha256": "9c3cca4237588271f1f7c184d7f4a93b8013d10a4c96d09d240c9b23f51c7047",
   "virtual_sha256": "793d1f4399008f6d03587e0b97439d1b51ba7707e84d16a3bc9b9bcaeb1d8fd1",
@@ -76,7 +76,7 @@
     "source_im2col_stage": "captured BF16 panels; device gather not yet lowered",
     "board_runs": 0
   },
-  "compiled_ir_sha256": "5c747f202bf268b462198a8c0600e4cb5720ff38b7e29639b9c62034481b8f75",
+  "compiled_ir_sha256": "c27ba74e96f87c201148aae06badc2fa2d3bbe04d1865bd9bc04b1535d2ca4b4",
   "program_sha256": "4d6506aebc5a160364598660659a042b70878dc5c732018fe42996aef82e0b9d",
   "program_bytes": 2480,
   "requires_dram": false,

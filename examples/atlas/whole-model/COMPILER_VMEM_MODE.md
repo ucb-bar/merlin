@@ -36,7 +36,11 @@ The intended user entry point is one Merlin compile flag,
 the selected RTL, a 1 MiB VMEM limit, a 64 KiB practical IMEM limit, and the
 Atlas virtual `atlas.resident_vmem` mode together. The flag must reject
 unsupported layouts or operations without falling back to a DRAM program.
-The build receipt must record this selection so the mode is reviewable.
+The adapter passes `program-size-limit-bytes=65536` into the registered
+compiler pipeline and checks the emitted binary as well. The selected Atlas
+source configuration has 128 KiB physical IMEM, but the current bringup
+admission uses the smaller 64 KiB bound from the hardware discussion. The
+build receipt records this selection so the mode is reviewable.
 
 With Merlin installed and `atlas-opt`/`atlas-emit` from the selected build on
 `PATH`, a source-admitted workload needs only that target-mode switch:
@@ -132,16 +136,16 @@ main compiler branch. Q/K/V are still staged captured inputs; projection
 and RoPE producers, the other heads, and enclosing layer remain open.
 
 The present allocator permits external slots only in bank 2
-`0x84000..0xbffff` and the generated-stream policy caps output at 2,048
-words (8 KiB), separate from the 64 KiB bringup IMEM capacity. A full
+`0x84000..0xbffff`. A full
 gate phase uses `0x1000..0xf9000`, so it needs a verified per-function
 placement plan that relocates PACK scratch and spills into the remaining
 VMEM without aliasing. The current mode fails closed on layouts outside its
 proved frame. The [capacity probe](GATE_FULL_PHASE_COMPILER_CAPACITY.md)
 pins the exact N896 live layout and its conflict with current fixed PACK
-scratch. A larger N128 image did run exactly in the model but is deliberately
-unqualified: it exceeds the current 8 KiB generated-program budget and
-reuses an N64 source identity.
+scratch. A 17,712-byte N128 image did run exactly in the model and fits the
+64 KiB practical IMEM bound, but is deliberately unqualified because its
+temporary emitter reused an N64 source identity and its private spill is
+excluded from bytewise target comparison.
 
 Next, extend to the full M50×N2048 three weight phases, full K2048 expert
 down chain, and complete 50-query/64-output attention with K/V and

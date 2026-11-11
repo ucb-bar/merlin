@@ -2,7 +2,7 @@
   "schema": "merlin.smolvla_patch768_resident_compiled_model.v1",
   "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
   "board_runs": 0,
-  "compiler_receipt_sha256": "7677f5bacdf57ce2f1afa37b58bd3dde571ccc06e97082d5cbea73579bfaf9bd",
+  "compiler_receipt_sha256": "87fbccc2eb1a7c2a39284acd43b75a172ed44aa5f7daac7c7fe1e6e4ca4ee82f",
   "program_sha256": "4d6506aebc5a160364598660659a042b70878dc5c732018fe42996aef82e0b9d",
   "request_digest": "766cdc8bb15e466bbc0bc97dea3fdb4b9f46757b990b44c93c00658b159542a6",
   "model_source": {
