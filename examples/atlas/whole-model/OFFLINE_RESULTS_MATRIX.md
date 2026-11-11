@@ -11,10 +11,14 @@ qualified yet.
 The one-site TorchAO bridge below remains template-backed. See
 [COMPILER_VMEM_MODE.md](COMPILER_VMEM_MODE.md) for the intended full path.
 
-Updated 2026-11-11. **The board is disconnected. No physical run is
-authorized during the offline goal.** Every new executable candidate below
-must use VMEM only, with zero DRAM and zero DMA. The practical admission caps
-for the next board session are 64 KiB IMEM and 1 MiB VMEM. Model busy fractions
+Updated 2026-11-11. The initial offline goal prohibited physical runs while
+the board was disconnected. The user later reconnected the SoC USB port and
+authorized guarded board tests. The distinct profiled K720 gate, K768 Conv,
+and first attention slice have now passed physically; see
+[board profiling and TACIT results](BOARD_PROFILE_AND_TACIT_2026-11-11.md).
+The older unprofiled rows below retain their original candidate scope.
+Every new executable candidate must use VMEM only, with zero DRAM and zero
+DMA. The practical admission caps are 64 KiB IMEM and 1 MiB VMEM. Model busy fractions
 use each unit's busy cycles divided by the **entire device interval**; the
 board has cycle and instruction counters but no per-unit busy CSR. Model
 `busy_cycles` is engine duty: it includes any in-flight MXU push, compute,

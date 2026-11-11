@@ -63,4 +63,11 @@ ssh laptop '/mnt/c/Windows/System32/wsl.exe -d Ubuntu -u root --exec openocd -f 
 ```
 
 The bulk transport probe already passed physically in the primary task. A
-physical run of this attention image remains pending.
+physical run of this attention image passed on 2026-11-11: DBG1 reported
+**6,305** in-program cycles, C01 **527** retired instructions, all **63,488**
+expected VMEM bytes and two guards matched, **63,496 VMEM / 2,112 IMEM**
+backup bytes were restored and verified, and the host resumed
+(`HOST_RESUME_RC=0`). The primary task log is
+`.tmp/attention-q0-n64-profiled-board-2026-11-11.log`, SHA-256
+`b8ece8ae2d28353a2a8e87de064489a80f67df8a0fa6ec17f6d296d51bc5200b`.
+See [board profiling and TACIT results](../../BOARD_PROFILE_AND_TACIT_2026-11-11.md).

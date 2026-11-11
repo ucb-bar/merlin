@@ -52,5 +52,16 @@ ssh laptop '/mnt/c/Windows/System32/wsl.exe -d Ubuntu -u root --exec openocd -f 
 ```
 
 The DBG1 interval excludes JTAG upload/restore and final DBG1 write/ECALL.
-It can support physical useful-MAC throughput; the MXU0/VPU busy fractions
-remain model estimates because Sophia Lake exposes no per-unit busy counters.
+It supports physical useful-MAC throughput; the MXU0/VPU busy fractions
+remain model estimates because the current JTAG/USB path has not exposed
+per-unit busy counters.
+
+## Physical result, 2026-11-11
+
+The profiled K768 image passed on Sophia Lake: DBG1 reported **3,713**
+in-program cycles, C01 **625** retired instructions, all **77,824** expected
+VMEM bytes and two guards matched, all **77,832 VMEM / 2,504 IMEM** backup
+bytes were restored and verified, and the host resumed (`HOST_RESUME_RC=0`).
+The task log is `.tmp/compiler-patch-k768-profiled-board-2026-11-11.log`,
+SHA-256 `b8adb525ba26e8d23388b3957f67e8e01aa80c69113678073b91757a9071d56c`.
+See [board profiling and TACIT results](BOARD_PROFILE_AND_TACIT_2026-11-11.md).

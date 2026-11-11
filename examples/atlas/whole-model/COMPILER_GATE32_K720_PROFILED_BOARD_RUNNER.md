@@ -69,3 +69,14 @@ ssh laptop '/mnt/c/Windows/System32/wsl.exe -d Ubuntu -u root --exec openocd -f 
 Require `RUN_RESULT=PASS`, `PROFILE_COMPLETION_DBG0`, `ATLAS_KERNEL_CYCLES`,
 `ATLAS_INSTRET_RAW=589`, both restore lines, and `HOST_RESUME_RC=0` in the
 log. OpenOCD's process exit code alone is insufficient.
+
+## Physical result, 2026-11-11
+
+The distinct profiled image passed on Sophia Lake: DBG1 reported **3,575**
+in-program cycles, C01 **589** retired instructions, all **72,704** expected
+VMEM bytes and two guards matched, all **72,712 VMEM / 2,360 IMEM** backup
+bytes were restored and verified, and the host resumed (`HOST_RESUME_RC=0`).
+The task log is `.tmp/compiler-gate32-k720-profiled-board-2026-11-11.log`,
+SHA-256 `ab224741a196d88bfe62f7f7dfe57751adcabbb4e2234eea49f1c59871962093`.
+See [board profiling and TACIT results](BOARD_PROFILE_AND_TACIT_2026-11-11.md)
+for the distinction between measured useful throughput and modeled busy duty.
