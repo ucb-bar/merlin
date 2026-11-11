@@ -33,3 +33,12 @@ Atlas-only numerical execution: other wrapper arithmetic and the physical
 program must be inspected separately. A layer claim additionally
 requires an exact source-bound weight and input receipt, target arithmetic
 comparison, and measured cycles/instructions with MXU0/MXU1/VPU activity.
+
+A post-merge application compile of one selected 2×3×4 contraction confirmed
+that codes 121/117 reach the generated C boundary after the scale-propagation
+fix. Its `native_export.precision_conversion` is true: the wrapper packs F32
+operands on the host, even though the region is marked `accelerator`. The audit
+correctly rejects that artifact with one known host precision conversion.
+Consequently this application route cannot yet substantiate the requested
+Atlas-only layer execution. The native gate32 MXU0→VPU program is the path
+under qualification for an actual device-resident tile.
