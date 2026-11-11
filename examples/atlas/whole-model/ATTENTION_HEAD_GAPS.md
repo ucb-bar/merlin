@@ -129,6 +129,13 @@ invocation retains 14 finite dummy rows whose outputs are discarded; all
 [optimized aggregate receipt](attention_head0_virtual_optimized_receipt.json)
 binds the two replayed program and target hashes and the same 50×163 P and
 50×64 BF16 output artifact. Immutable Q/K/V staging time is excluded.
+The [connected V projection proof](v_projection_attention_connected.md)
+replaces the first 32 prefix V rows/head-0 columns with a complete K960
+pretrained VLM projection, FP8 pack, and transpose computed on Atlas before
+the first attention invocation. The same model core carries that V tile in
+VMEM; both programs match independent target arithmetic and full-memory
+checks twice, with no host numerical intermediate. Other V tiles and the
+Q/K/RoPE producers remain source staged.
 
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands

@@ -154,6 +154,13 @@ model-qualified invocations assemble exact P `[50,163]` and BF16 output
 `[50,64]` for pretrained head 0 in 12,612 modeled compute cycles on the
 main compiler branch. Q/K/V are still staged captured inputs; projection
 and RoPE producers, the other heads, and enclosing layer remain open.
+One [complete K960 V projection tile](v_projection_attention_connected.md)
+now runs before the same full-key attention program on one model core. It
+produces and transposes the first 32 prefix V rows/head-0 columns into the
+attention VMEM input without a host numerical intermediate; both programs
+passed independent target oracles and full-VMEM checks twice. Its scalar
+FP8 transpose makes producer MXU0 duty only 14.75%. The other V panels and
+Q/K/RoPE producers remain to be connected.
 
 The original resident allocator keeps external slots in bank 2
 `0x84000..0xbffff`. The opt-in Atlas virtual function attribute
