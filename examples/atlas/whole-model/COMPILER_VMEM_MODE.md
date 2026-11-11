@@ -224,9 +224,19 @@ capacity slice also compiled and matched its target outputs and all VMEM
 outside the declared 6,144-byte private spill frame twice; spilling makes
 it slower than the bounded N64 schedule.
 
-Next, qualify a downstream full-gate layout handoff, finish the coherent
-M50×N720 expert output replay, and connect the remaining attention K/V
-panels and second query block.
+The [full coherent expert M50×N720 layer](programs/expert_full_m50n720/README.md)
+now passed two same-Core offline model runs across 174 registered compiler
+images. All 36,000 natural down outputs and every 1 MiB VMEM state after
+each upload/program matched independent ordered RTL arithmetic. Compute-only
+time was 1,351,658 cycles; MXU0/VPU engine busy was 86.36/92.34%.
+Its 8,996,864 bytes of immutable weight uploads and 871,016 bytes of IMEM
+images have no qualified physical transport latency. The ordered manifest
+regenerates the virtual source and can invoke the one-flag Merlin compiler
+for every image; a bounded 66-image compile-all check matched image hashes.
+
+Next, qualify a downstream full-gate layout handoff, full174-image one-flag
+compile parity, and connect the remaining attention K/V panels and second
+query block.
 The hand-scheduled reference results are comparison oracles for each step,
 not substitutes for that compiler proof. No physical board run is part of
 the current offline work.
