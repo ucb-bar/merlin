@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a hand-scheduled, VMEM-only gate32 MXU0 -> VPU image in npu_model.
+"""Verify hand-scheduled, VMEM-only gate32 MXU -> VPU images in npu_model.
 
 This checks the exact pretrained BF16 output, full touched VMEM window,
 no DMA, bounded image and modeled cycle/instruction counters. No JTAG use.
@@ -30,11 +30,14 @@ def main() -> None:
     parser.add_argument("--model-root", type=Path, required=True)
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
-    parser.add_argument("--runtime-pack", action="store_true", help="pack BF16 activation on Atlas before MXU0")
+    parser.add_argument("--runtime-pack", action="store_true", help="pack BF16 activation on Atlas before the MXU")
+    parser.add_argument("--mxu1", action="store_true", help="use the independent MXU1 oracle with runtime pack")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
         parser.error("output receipt must be fresh")
+    if args.mxu1 and not args.runtime_pack:
+        parser.error("MXU1 diagnostic requires runtime pack")
 
     import numpy as np
     import torch
@@ -66,14 +69,37 @@ def main() -> None:
         array = arrays[key]
         if array.shape != (32, 32) or sha(array.tobytes()) != receipt["arrays"][key]["sha256"]:
             raise ValueError(f"{key} differs from fixture receipt")
-    expected = arrays["expected_bf16_words"].reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
+    expected_words = arrays["expected_bf16_words"]
+    if args.mxu1:
+        from atlas_mlir_native.reference import mxu1_cap448_lane
+
+        dot_words = np.array(
+            [
+                mxu1_cap448_lane(
+                    tuple(map(int, arrays["activation_fp8"][row])),
+                    tuple(map(int, arrays["weight_fp8"][col])),
+                )
+                for row in range(32)
+                for col in range(32)
+            ],
+            dtype="<u2",
+        ).reshape(32, 32)
+        exponents = (dot_words >> 7) & 255
+        if not np.all((exponents >= 17) & (exponents <= 254)):
+            raise ValueError("MXU1 result outside exact BF16 power-of-two scale domain")
+        expected_words = (dot_words.astype(np.int32) - 0x800).astype("<u2")
+    expected = expected_words.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
     if args.runtime_pack and (
         arrays["source_activation_bf16_words"].shape != (32, 32)
         or arrays["source_activation_bf16_words"].dtype != np.dtype("uint16")
     ):
         raise ValueError("runtime activation source must be 32x32 BF16 words")
     source = Path(__file__).with_name(
-        "gate32_runtime_pack_vmem.mlir" if args.runtime_pack else "gate32_scaled_vmem.mlir"
+        "gate32_runtime_pack_mxu1_vmem.mlir"
+        if args.mxu1
+        else "gate32_runtime_pack_vmem.mlir"
+        if args.runtime_pack
+        else "gate32_scaled_vmem.mlir"
     )
     subprocess.run(
         [str(args.atlas_bin / "atlas-opt"), "--verify-atlas-machine-stream", str(source), "-o", os.devnull], check=True
@@ -164,7 +190,9 @@ def main() -> None:
         raise ValueError("model repetitions differ")
     result = {
         "schema": (
-            "merlin.gate32_runtime_pack_vmem_model.v1"
+            "merlin.gate32_runtime_pack_mxu1_vmem_model.v1"
+            if args.mxu1
+            else "merlin.gate32_runtime_pack_vmem_model.v1"
             if args.runtime_pack
             else "merlin.gate32_vmem_hand_scheduled_model.v1"
         ),
@@ -175,7 +203,8 @@ def main() -> None:
         "program_sha256": sha(image),
         "program_bytes": len(image),
         "fixture_sha256": receipt["fixture_sha256"],
-        "expected_bf16_sha256": receipt["arrays"]["expected_bf16_words"]["sha256"],
+        "expected_bf16_sha256": sha(expected_words.astype("<u2").tobytes()),
+        **({"matrix_unit": "MXU1"} if args.mxu1 else {}),
         **(
             {
                 "expected_packed_activation_sha256": receipt["arrays"]["activation_fp8"]["sha256"],
@@ -189,7 +218,9 @@ def main() -> None:
         "vmem_guard_bytes": 8,
         "requires_dram": False,
         "correctness": (
-            "exact on-device activation FP8 codes, pretrained BF16 output, inputs and guards; no DMA"
+            "exact on-device activation FP8 codes, independent MXU1 BF16 output, inputs and guards; no DMA"
+            if args.mxu1
+            else "exact on-device activation FP8 codes, pretrained BF16 output, inputs and guards; no DMA"
             if args.runtime_pack
             else "exact pretrained BF16 output, inputs and guards; no DMA"
         ),
