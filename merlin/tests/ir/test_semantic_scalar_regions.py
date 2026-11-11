@@ -134,11 +134,16 @@ def test_exact_preparation_absorbs_scalar_f32_broadcast_without_dense_payloads()
     from merlin.semantic_compiler.source_preparation import prepare_source, verify_source_preparation
 
     shape = (3, 700001)
-    source = program(("f32", "f32", "f32"), "f32", """%literal = arith.constant -0.0 : f32
-      %value = arith.addf %x0, %literal : f32""", shape)
+    source = program(
+        ("f32", "f32", "f32"),
+        "f32",
+        """%literal = arith.constant -0.0 : f32
+      %value = arith.addf %x0, %literal : f32""",
+        shape,
+    )
     result = translate(source)
     prepared, receipt = prepare_source(result.request)
-    binding, = prepared.constants
+    (binding,) = prepared.constants
     assert binding.data_hex == "00000080"
     assert prepared.node(binding.node_id).type.shape == ()
     assert not any(node.op == "gather" for node in prepared.nodes)
@@ -151,15 +156,22 @@ def test_exact_preparation_absorbs_scalar_f32_broadcast_without_dense_payloads()
 def test_absorbed_scalar_f32_broadcast_preserves_signed_zero_and_infinities():
     from merlin.semantic_compiler.affine_views import fuse_affine_views, verify_affine_views
 
-    source = program(("f32", "f32", "f32"), "f32", """%literal = arith.constant -0.0 : f32
-      %value = arith.addf %x0, %literal : f32""", (3, 7))
+    source = program(
+        ("f32", "f32", "f32"),
+        "f32",
+        """%literal = arith.constant -0.0 : f32
+      %value = arith.addf %x0, %literal : f32""",
+        (3, 7),
+    )
     result = translate(source)
     fused, receipt = fuse_affine_views(result.request)
     assert verify_affine_views(fused, receipt).digest() == result.request.digest()
-    bits = (0, 0x80000000, 1, 0x80000001, 0x3f800000, 0x7f800000, 0xff800000) * 3
+    bits = (0, 0x80000000, 1, 0x80000001, 0x3F800000, 0x7F800000, 0xFF800000) * 3
     inputs = {key: TensorValue(fused.node(key).type, bits) for key in ("arg0", "arg1", "arg2")}
     assert evaluate_graph(fused, inputs, constants=result.constants) == evaluate_graph(
-        result.request, inputs, constants=result.constants,
+        result.request,
+        inputs,
+        constants=result.constants,
     )
 
 
@@ -168,9 +180,14 @@ def test_scalar_literal_storage_retains_a_resource_limit():
     from merlin.semantic_compiler.scalar_region import translate_scalar_region
     from merlin.semantic_compiler.target_binding import NativeCompilationError
 
-    source = program(("i1",), "i1", """%one = arith.constant true
+    source = program(
+        ("i1",),
+        "i1",
+        """%one = arith.constant true
       %zero = arith.constant false
-      %value = arith.select %x0, %one, %zero : i1""", (3, 5))
+      %value = arith.select %x0, %one, %zero : i1""",
+        (3, 5),
+    )
     op = next(op for op in parse_mlir_text(source).walk() if op.name == "linalg.generic")
     assert len(translate_scalar_region(op, ("arg0",), prefix="test", max_elements=2).constants) == 2
     with pytest.raises(NativeCompilationError, match="materialized element budget"):
@@ -180,18 +197,23 @@ def test_scalar_literal_storage_retains_a_resource_limit():
 
 
 @pytest.mark.parametrize("shape", [(7,), (2, 3, 5), (1, 7, 3)])
-@pytest.mark.parametrize("dtype,literal,encoding,payload,bits", [
-    ("f32", "-0.0 : f32", "f32-le-raw", "00000080", 0x80000000),
-    ("f64", "-0.0 : f64", "f64-le-raw", "0000000000000080", 1 << 63),
-    ("bf16", "-0.0 : bf16", "bf16-le-raw", "0080", 0x8000),
-    ("i64", "-7 : i64", "i64-le", "f9ffffffffffffff", -7),
-    ("i1", "true", "i1-raw", "01", 1),
-])
-def test_literal_broadcast_preserves_exact_encoding_and_tail_coordinates(shape, dtype, literal, encoding, payload, bits):
+@pytest.mark.parametrize(
+    "dtype,literal,encoding,payload,bits",
+    [
+        ("f32", "-0.0 : f32", "f32-le-raw", "00000080", 0x80000000),
+        ("f64", "-0.0 : f64", "f64-le-raw", "0000000000000080", 1 << 63),
+        ("bf16", "-0.0 : bf16", "bf16-le-raw", "0080", 0x8000),
+        ("i64", "-7 : i64", "i64-le", "f9ffffffffffffff", -7),
+        ("i1", "true", "i1-raw", "01", 1),
+    ],
+)
+def test_literal_broadcast_preserves_exact_encoding_and_tail_coordinates(
+    shape, dtype, literal, encoding, payload, bits
+):
     from math import prod
 
     result = translate(program(("i1", dtype, dtype), dtype, f"%value = arith.constant {literal}", shape))
-    binding, = result.request.constants
+    (binding,) = result.request.constants
     assert binding.encoding == encoding and binding.data_hex == payload
     assert result.constants[binding.node_id].elements == (bits,)
     assert execute(result, (1,) * prod(shape), (0,) * prod(shape), (0,) * prod(shape)) == (bits,) * prod(shape)
@@ -200,9 +222,7 @@ def test_literal_broadcast_preserves_exact_encoding_and_tail_coordinates(shape, 
 @pytest.mark.parametrize("dtype,literal", [("f32", "0x7FC00001"), ("f64", "0x7FF8000000000001"), ("bf16", "0x7FC0")])
 def test_scalar_literal_nan_payload_remains_unqualified(dtype, literal):
     with pytest.raises(ValueError, match="NaN payload"):
-        translate(program(("i1", dtype, dtype), dtype,
-                          f"%value = arith.constant {literal} : {dtype}",
-                          (3, 5)))
+        translate(program(("i1", dtype, dtype), dtype, f"%value = arith.constant {literal} : {dtype}", (3, 5)))
 
 
 def execute(translated, *arrays):
@@ -235,6 +255,42 @@ def test_ordered_clamp_preserves_nan_payloads_and_equal_signed_zero():
     )
     assert [n.op for n in translated.request.nodes[1:]] == ["constant", "gather", "mask", "select"]
     assert type(translated.request).from_record(translated.request.record()).digest() == translated.request.digest()
+
+
+def test_torchao_two_sided_clamp_keeps_both_ordered_comparisons():
+    body = """%lower = arith.constant -448.0 : f32
+      %below = arith.cmpf olt, %x0, %lower : f32
+      %at_least_lower = arith.select %below, %lower, %x0 : f32
+      %upper = arith.constant 448.0 : f32
+      %above = arith.cmpf ogt, %at_least_lower, %upper : f32
+      %value = arith.select %above, %upper, %at_least_lower : f32"""
+    source = f"""module {{
+      func.func @forward(%arg0: tensor<8xf32>) -> tensor<8xf32> {{
+        %empty = tensor.empty() : tensor<8xf32>
+        %result = "linalg.generic"(%arg0, %empty) <{{indexing_maps = [
+          affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>],
+          iterator_types = [#linalg.iterator_type<parallel>],
+          operandSegmentSizes = array<i32: 1, 1>}}> ({{
+          ^bb0(%x0: f32, %unused: f32):
+            {body}
+            "linalg.yield"(%value) : (f32) -> ()
+        }}) {{prov.aten = "aten.clamp.default"}} :
+          (tensor<8xf32>, tensor<8xf32>) -> tensor<8xf32>
+        func.return %result : tensor<8xf32>
+      }}
+    }}"""
+    translated = translate(source)
+    values = np.array([-1000, -448, -1, -0.0, 0, 1, 448, 1000], dtype=np.float32)
+    expected = np.clip(values, -448, 448).view(np.uint32)
+    assert execute(translated, values.view(np.uint32)) == tuple(map(int, expected))
+    assert [node.op for node in translated.request.nodes if node.op in {"mask", "select"}] == [
+        "mask",
+        "select",
+        "mask",
+        "select",
+    ]
+    with pytest.raises(ValueError, match="admitted semantic decomposition"):
+        translate(source.replace('{prov.aten = "aten.clamp.default"}', "{}"))
 
 
 @pytest.mark.parametrize("operation", ("add", "sub", "mul", "div"))

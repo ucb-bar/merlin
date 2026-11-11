@@ -40,12 +40,12 @@ from .linalg_recognition import (
     _scalar_i64,
     _scalar_integer,
     _source_f32_batched_matmul,
-    _verify_source_floating_matmul,
-    _verify_bf16_zero_fill,
     _static_f32_square_maps,
     _static_index_copy_map,
     _transpose_maps,
     _type,
+    _verify_bf16_zero_fill,
+    _verify_source_floating_matmul,
 )
 from .model import ConstantBinding, IndexMap, KernelRequest, SemanticNode, TensorType, pointwise_identity_maps
 from .reference import TensorValue
@@ -276,7 +276,8 @@ def translate_linalg_text(
                 and set(element_types) <= {"i1", "bf16"}
                 and len(op.regions) == 1
                 and len(op.regions[0].blocks) == 1
-                and tuple(item.name for item in op.regions[0].block.ops) in {
+                and tuple(item.name for item in op.regions[0].block.ops)
+                in {
                     ("arith.select", "linalg.yield"),
                     ("arith.constant", "arith.select", "linalg.yield"),
                 }
@@ -1292,11 +1293,20 @@ def translate_linalg_text(
                                         # Preserve the existing closed f32 forms.
                                         # This additional family is the ordered
                                         # literal clamp, not arbitrary scalar SSA.
-                                        if tuple(item.name for item in op.regions[0].block.ops) != (
+                                        scalar_names = tuple(item.name for item in op.regions[0].block.ops)
+                                        one_sided = ("arith.constant", "arith.cmpf", "arith.select", "linalg.yield")
+                                        torchao_two_sided = (
+                                            "arith.constant",
+                                            "arith.cmpf",
+                                            "arith.select",
                                             "arith.constant",
                                             "arith.cmpf",
                                             "arith.select",
                                             "linalg.yield",
+                                        )
+                                        if scalar_names != one_sided and not (
+                                            scalar_names == torchao_two_sided
+                                            and op.attributes.get("prov.aten") == StringAttr("aten.clamp.default")
                                         ):
                                             raise LinalgBridgeError("not an ordered literal comparison/select")
                                         append_scalar_region(op, ordinal)
