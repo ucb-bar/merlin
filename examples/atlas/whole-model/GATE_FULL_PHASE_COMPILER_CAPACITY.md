@@ -32,7 +32,7 @@ useful throughput. A qualified N128 release needs an N128 semantic identity,
 per-tile fixture receipt, and stable scratch contract. Its bounded evidence is
 in [`gate_m64n128_admission_probe.json`](fixtures/gate_m64n128_admission_probe.json).
 
-## Exact N896 phase admission blocker
+## N896 phase layout and resolved compiler address blocker
 
 One immutable N896 weight bank and all outputs can fit in physical VMEM:
 
@@ -51,22 +51,14 @@ bounded N64 (or carefully chosen N128) image can execute each group so IMEM
 does not grow with all N2048 outputs. The upload mechanism and latency have
 not been verified by this compiler result.
 
-The current Atlas virtual-slot verifier admits pinned input/output addresses
-only in the bank-2 spill frame: words `135168..196608`, bytes
-`0x84000..0xC0000`, just 245,760 bytes. A single N896 phase needs 1,015,808
-bytes of live input, weight and persistent output addresses before private
-scratch. Thus a full phase cannot pass the current verifier even though its
-physical layout fits 1 MiB. Separately, the fixed PACK scratch addresses
-`packWord=32768` and `packRelayoutWord=33024` map to `0x20000` and `0x20400`,
-inside the proposed immutable weight bank. These are concrete address
-conflicts, not a source-shape problem.
-
-The smallest compiler-side change is a **resident-only full-VMEM address
-contract**: admit pinned external slots across `0..1 MiB`, reserve disjoint
-private spill and PACK scratch spans (for example from the 28,672-byte tail
-when the chosen group fits), and verify every emitted load/store span against
-that contract. Keep the existing bank-2 policy for ordinary virtual/DMA
-programs. The compiler must also accept noncontiguous pinned output tiles
-across repeated group images and preserve the output region during every
-weight-phase launch. That change needs its own exact full-memory model proof;
-the present result does not establish the full compiled gate.
+The original bank-2 resident verifier admitted only `0x84000..0xC0000` for
+pinned slots and placed fixed PACK scratch inside the proposed weight bank.
+Atlas-MLIR now offers the opt-in `atlas.resident_full_vmem` contract:
+external slots use `0x01000..0xF9000`, PACK scratch uses `0x00000..0x00800`,
+and private spills use `0xF9000..0x100000`. Ordinary virtual/DMA and bank-2
+resident programs keep their prior placement. The registered compiler has
+produced a [model-qualified N64 subgroup](GATE_FULL_PHASE_COMPILER.md) at
+these exact phase addresses with the entire N896 weight bank and persistent
+N2048 output region guarded. This resolves the address conflict for one
+subgroup; all 32 subgroup launches and temporal weight uploads still need
+their own exact model proof before claiming the full compiled gate.

@@ -147,17 +147,21 @@ model-qualified invocations assemble exact P `[50,163]` and BF16 output
 main compiler branch. Q/K/V are still staged captured inputs; projection
 and RoPE producers, the other heads, and enclosing layer remain open.
 
-The present allocator permits external slots only in bank 2
-`0x84000..0xbffff`. A full
-gate phase uses `0x1000..0xf9000`, so it needs a verified per-function
-placement plan that relocates PACK scratch and spills into the remaining
-VMEM without aliasing. The current mode fails closed on layouts outside its
-proved frame. The [capacity probe](GATE_FULL_PHASE_COMPILER_CAPACITY.md)
-pins the exact N896 live layout and its conflict with current fixed PACK
-scratch. A 17,712-byte N128 image did run exactly in the model and fits the
-64 KiB practical IMEM bound, but is deliberately unqualified because its
-temporary emitter reused an N64 source identity and its private spill is
-excluded from bytewise target comparison.
+The original resident allocator keeps external slots in bank 2
+`0x84000..0xbffff`. The opt-in Atlas virtual function attribute
+`atlas.resident_full_vmem` now admits pinned external slots across
+`0x01000..0xf9000`, reserves `0x00000..0x00800` for PACK scratch, and puts
+compiler spills in `0xf9000..0x100000`. The Merlin bringup flag remains the
+single target/config switch; a source emitter selects the full-VMEM address
+contract when its checked layout needs it. One source-derived N64 gate
+subgroup has compiled and passed two pinned full-memory model runs with the
+entire N896 weight bank and persistent N2048 output region staged/guarded.
+The [capacity plan](GATE_FULL_PHASE_COMPILER_CAPACITY.md) and
+[subgroup proof](GATE_FULL_PHASE_COMPILER.md) record the exact bounds.
+A 17,712-byte N128 image also ran exactly in the model and fits the 64 KiB
+practical IMEM bound, but remains unqualified because its temporary emitter
+reused an N64 source identity and its private spill is excluded from bytewise
+target comparison.
 
 Next, extend to the full M50×N2048 three weight phases, full K2048 expert
 down chain, and complete 50-query/64-output attention with K/V and

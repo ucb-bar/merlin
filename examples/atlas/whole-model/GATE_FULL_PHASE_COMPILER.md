@@ -40,6 +40,14 @@ cycles and 1,440 instructions, with zero DMA. Valid M50×N64×K720 work was
 8,970/6,382 (78.57%/55.91%). Mean/max absolute error against source FP32
 gate output was 0.02151715/0.21241784.
 
+The main merged compiler worktree independently recompiled this same
+virtual/source pair with Merlin's enforced 65,536-byte pipeline budget.
+It reproduced the exact 5,764-byte program SHA-256, then matched the
+independent target and full guarded VMEM twice at 11,416 cycles. Its
+[compile](fixtures/gate_full_phase_p0g0_n64/main_branch_compile_receipt.json)
+and [model](fixtures/gate_full_phase_p0g0_n64/main_branch_model_receipt.json)
+receipts bind the current compiler binary/source and budgeted pass option.
+
 Reproduce from the managed Merlin task. The bringup flag is the only
 target/config mode switch; the phase/group arguments choose source slices.
 Use fresh output directories:
