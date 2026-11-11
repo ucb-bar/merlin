@@ -289,6 +289,7 @@ def main() -> None:
     parser.add_argument("--max-cases", type=int, default=0)
     parser.add_argument("--model-root", type=Path, help="enable numerical npu_model profiling")
     parser.add_argument("--model-git-dir", type=Path)
+    parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--repetitions", type=int, default=2)
     parser.add_argument("--include-secondary", action="store_true", help="compile MXU1 and VPU-only diagnostic cases")
     args = parser.parse_args()
@@ -344,6 +345,8 @@ def main() -> None:
                 str(args.model_root.resolve()),
                 "--model-git-dir",
                 str(args.model_git_dir.resolve()),
+                "--model-revision",
+                args.model_revision,
                 "--repetitions",
                 str(args.repetitions),
             ]

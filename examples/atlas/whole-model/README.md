@@ -28,6 +28,11 @@ Generated programs use DRAM/DMA. The board field is therefore explicitly
 `requires_vmem_resident_lowering`, even if image and buffer sizes fit; this
 driver never touches JTAG. MXU1 continuation and simultaneous unit overlap
 require separately qualified execution and model traces.
+
+The first executed 32×32×32 MXU0 case has a compact
+[cycle-model receipt](evidence/atlas-mxu0-ablation-32-model-v1.json). Its two
+samples are numerically exact but fail the selected cycle repeatability gate;
+the receipt preserves both samples and labels the synthetic operands.
 Do not use this sweep's compile status as numerical or board evidence.
 
 For the 2026-11-06 bringup review, see the [meeting brief and figure set](MEETING_BRIEF_2026-11-06.md).
