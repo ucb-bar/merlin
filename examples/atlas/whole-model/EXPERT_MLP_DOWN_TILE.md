@@ -101,10 +101,10 @@ same program SHA256
 PYTHONPATH=src python -m merlin.compile_cli \
   --atlas-bringup-no-dram \
   --workload smolvla-expert-down-k2048 \
-  --atlas-virtual-ir examples/atlas/whole-model/expert_down2048_resident_virtual.mlir \
-  --atlas-source-receipt examples/atlas/whole-model/evidence/smolvla-expert-down2048-resident-virtual-abi-v1.json \
-  --atlas-compiler-source /scratch/agustin/merlin/tasks/atlas-attention-vmem/atlas-mlir \
-  --atlas-compiler-bin /scratch/agustin/merlin/tasks/atlas-attention-vmem/.tmp/atlas-build/bin \
+  --bringup-virtual-ir examples/atlas/whole-model/expert_down2048_resident_virtual.mlir \
+  --bringup-source-receipt examples/atlas/whole-model/evidence/smolvla-expert-down2048-resident-virtual-abi-v1.json \
+  --bringup-compiler-source /scratch/agustin/merlin/tasks/atlas-attention-vmem/atlas-mlir \
+  --bringup-compiler-bin /scratch/agustin/merlin/tasks/atlas-attention-vmem/.tmp/atlas-build/bin \
   --output ../.tmp/expert-down-generic-cli --run none --json
 ```
 
