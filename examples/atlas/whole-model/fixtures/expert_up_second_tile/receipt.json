@@ -1,0 +1,41 @@
+{
+  "schema": "smolvla.expert_up_second_tile.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "safetensors_header_sha256": "feb6d6b9e0518e98c8250931bca7388a02a2fa3d3b885938146d86e7ba753fde",
+  "weight_key": "model.vlm_with_expert.lm_expert.layers.0.mlp.up_proj.weight",
+  "module": "vlm_with_expert.lm_expert.layers.0.mlp.up_proj",
+  "data_offsets": [
+    18993888,
+    21943008
+  ],
+  "range_start": 19113032,
+  "range_end_inclusive": 19159111,
+  "source_rows_sha256": "325d592496d9c45eea4ca1583235d301a49c63a4b7f10e0ede16a43ae8e2c5a5",
+  "first_rows_sha256": "22db348072a69c222ae62d43c17772a9f0cb284ca58d4d624bf27b090027b008",
+  "first_tile_fixture_sha256": "afbcf813408e7bb42cf09cf710f883c69e3a02afe7825b479e43e22f31b55abb",
+  "first_tile_torchao_exact_match": true,
+  "weight_e8m0_code": 116,
+  "quantization": "model2mlir TorchAO Atlas E4M3 BF16-first pack, selected finite MXU0 domain",
+  "arrays": {
+    "weight_fp8": {
+      "shape": [
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "7ce0e3816e3587514a7e7cbeb6dd73d4298fe9ffaf5f900dbecc20af82dab228"
+    },
+    "source_weight_bf16_words": {
+      "shape": [
+        32,
+        720
+      ],
+      "dtype": "uint16",
+      "sha256": "325d592496d9c45eea4ca1583235d301a49c63a4b7f10e0ede16a43ae8e2c5a5"
+    }
+  },
+  "fixture_sha256": "04636dc45d99c188151e4119ee687133f1df8a438329aa470b7b44889908ce9f",
+  "source_delivery": "HTTP byte ranges of pinned safetensors; complete checkpoint hash is repository metadata and was not rehashed locally"
+}
