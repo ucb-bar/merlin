@@ -88,6 +88,16 @@ artifact pin both outputs. This remains a first-query-block result: query
 rows 32:49 are unexecuted, and the resident input Q/K/V panels are staged
 fixtures rather than connected projection outputs.
 
+The main task's newer compiler lowered the identical full-value-width
+virtual source to 2,088 bytes. Two pinned full-memory runs matched the same
+22,528-byte target exactly in 6,306 cycles and 521 retired instructions,
+with zero DMA. MXU0/MXU1/VPU busy cycles were 1,274/849/4,836
+(20.20%/13.46%/76.69% of the interval). The
+[optimized N64 receipt](attention_fullkeys_q0_n64_virtual_optimized_receipt.json)
+pins this schedule separately from the earlier 3,228-byte/13,553-cycle
+branch result. Both P and PV halves are device-produced; the remaining
+18 query rows and projection-derived Q/K/V remain open.
+
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands
 `[1,15,50,163] @ [1,15,163,64]`. This work selects head 0.

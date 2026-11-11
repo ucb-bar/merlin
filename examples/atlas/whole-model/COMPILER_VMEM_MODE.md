@@ -90,7 +90,11 @@ The main compiler branch emits 1,892 bytes and exactly matches the frozen
 20,480-byte P/PV target across two pinned full-memory model runs: 5,377
 cycles, 472 instructions, zero DMA, VPU duty 88.71%. The remaining 18
 query rows, second 32 PV columns, K/V producers and projection/RoPE path
-remain open.
+were then separate work. A second compiled image reuses the six on-device
+P tiles across **both** 32-column PV halves: 2,088 bytes, 6,306 cycles,
+521 instructions, zero DMA, and exact 22,528-byte target/full-memory x2.
+The remaining 18 queries, K/V producers and projection/RoPE path remain
+open.
 
 The present allocator permits external slots only in bank 2
 `0x84000..0xbffff` and the generated-stream policy caps output at 2,048
