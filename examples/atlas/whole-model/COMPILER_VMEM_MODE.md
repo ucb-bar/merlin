@@ -60,8 +60,9 @@ The auto source cases are `smolvla-gate32-k32`, `smolvla-gate32-k720`,
 `smolvla-gate-m50n64-k720`, `smolvla-gate-m50n128-k720`,
 `smolvla-gate-m50n64-mixed-k720`, `smolvla-q-rope-prefix32`,
 `smolvla-k-rope-prefix32`, `smolvla-k-rope-prefix-next32`,
-`smolvla-v-prefix32-xlu`, and `smolvla-patch-conv-k768-tile` (the last
-requires the sibling pinned Model2MLIR source fixture). The Q case checks
+`smolvla-v-prefix32-xlu`, `smolvla-patch-conv-k768-tile`, and
+`smolvla-patch-conv-k768-raw-strip` (the two Conv cases require the sibling
+pinned Model2MLIR source fixture). The Q case checks
 its pinned pretrained fixture against the source capture receipt before
 generating the complete K720 Q
 projection and RoPE program. A fresh one-flag compile reproduced the
@@ -119,6 +120,13 @@ mostly scalar gather; this particular source strip already has physical
 panel byte order and does not qualify general im2col. See
 [PATCH768_VIRTUAL_COMPILER.md](PATCH768_VIRTUAL_COMPILER.md) for the K768
 contraction result.
+
+The source-checked [raw-strip patch Conv variant](PATCH768_RAW_STRIP_COMPILER.md)
+uses 24 byte-identical aliases of a staged BF16 `3×16×512` source strip for
+the first 32 adjacent patches. Its one-flag 2,480-byte image has zero DMA,
+reproduces the panel-staged output exactly, and passed two full-VMEM model
+runs at 3,714 cycles. The initial FP32→BF16 cast and three-channel strip
+compaction are host input staging; arbitrary im2col remains unqualified.
 
 The same resident compiler ABI now qualifies the pretrained expert down
 K2048 tile (6,404 bytes, 9,234 cycles, 1,600 instructions, MXU0/VPU busy
