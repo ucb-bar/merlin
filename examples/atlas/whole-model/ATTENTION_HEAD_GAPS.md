@@ -42,6 +42,28 @@ fixed compiler PACK and spill scratch. A per-function placement plan with
 external/scratch nonoverlap proof is needed before claiming a full-VMEM
 resident layout.
 
+`build_attention_fullkeys_virtual.py` generates
+`attention_fullkeys_q0_virtual.mlir` from the full-head shape and resident
+tile ABI. It connects two Q BF16→FP8 producers, all 12 K weight panels,
+six true-mask score tiles, one global row maximum and row sum across all
+163 valid keys, six P packs, six V panels and MXU1 PV accumulation. Its
+first 32 queries use the complete 64-wide QK reduction and the true
+163-key source mask; the final 29 lanes are padded and masked. It still
+returns only the first 32 of 64 value columns.
+
+Registered `--atlas-compile` emits a 3,020-byte, 18-matmul, zero-DMA
+image. Two pinned model runs reproduced the complete 1 MiB VMEM image,
+12,874 cycles and 7,698 retired instructions. MXU0/MXU1/VPU were busy
+1,001/432/4,302 cycles (7.78%/3.36%/33.42%). P and PV bytes exactly
+match the separately hand-generated, model-qualified first-query-block
+reference, and independent target checks match P BF16→FP8 packing and PV
+BF16 scaling. Every masked or padded P lane is zero. Maximum absolute
+differences from the independent quantized FP32 full-key reference are
+0.01256 for P and 0.00325 for PV. The 20,480-byte exact target and receipt
+are `attention_fullkeys_q0_virtual_target.bin` and
+`attention_fullkeys_q0_virtual_receipt.json`. This is a compiled first
+query/output block, not a complete 50-query, 64-output-column head.
+
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands
 `[1,15,50,163] @ [1,15,163,64]`. This work selects head 0.
