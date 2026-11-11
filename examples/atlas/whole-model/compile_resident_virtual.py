@@ -34,9 +34,14 @@ def compile_resident_virtual(
     if virtual_ir is None:
         adapter = Path(__file__).resolve().parent
         source_cases = {
-            "smolvla-gate32-k32": ("emit_gate_virtual.py", "gate32_full_k720", 1),
-            "smolvla-gate32-k720": ("emit_gate_virtual.py", "gate32_full_k720", 23),
-            "smolvla-gate-m50n64-k720": ("emit_gate_m64n64_virtual.py", "gate_full_m50n2048", None),
+            "smolvla-gate32-k32": ("emit_gate_virtual.py", "gate32_full_k720", ("--k-panels", "1")),
+            "smolvla-gate32-k720": ("emit_gate_virtual.py", "gate32_full_k720", ("--k-panels", "23")),
+            "smolvla-gate-m50n64-k720": ("emit_gate_m64n64_virtual.py", "gate_full_m50n2048", ()),
+            "smolvla-gate-m50n128-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_full_m50n2048",
+                ("--n-tiles", "4"),
+            ),
         }
         if workload == "smolvla-patch-conv-k768-tile":
             emitter = "emit_patch768_virtual.py"
@@ -57,10 +62,9 @@ def compile_resident_virtual(
             case = source_cases.get(workload)
             if case is None:
                 raise ValueError("no admitted source emitter for workload; supply --bringup-virtual-ir")
-            emitter, fixture_name, panels = case
+            emitter, fixture_name, emitter_args = case
             fixture = adapter / "fixtures" / fixture_name
             fixture_npz = fixture / "tile.npz"
-            emitter_args = ["--k-panels", str(panels)] if panels is not None else []
         projection_fixture = workload in {"smolvla-q-rope-prefix32", "smolvla-v-prefix32-xlu"}
         fixture_receipt = fixture / (
             "q_projection_prefix32_source_receipt.json" if workload == "smolvla-q-rope-prefix32"

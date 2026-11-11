@@ -6,31 +6,29 @@ M32 blocks, all 50 valid rows, two distinct N32 outputs, and all 23 K32
 panels. Its one-flag compile and exact full-VMEM two-run evidence are in
 `GATE_M64N64_VIRTUAL_COMPILER.md`. The full gate is M50 × N2048 × K720.
 
-## Bounded N128 admission probe
+## Qualified N128 resident slice
 
-A temporary, **probe-only** copy of the M64/N64 emitter with four rather than
-two distinct N32 tiles compiled through the same registered `--atlas-compile`
-pipeline. It admitted 204,800 bytes of pinned input/output slots in the
-current 245,760-byte resident frame, plus 6,144 bytes of compiler spill space.
-The compiler reported `frame_words_used=52736` of 61,440 and 122 MXU
-accumulator saves plus 122 restores. Its 17,712-byte image is below the
-selected 128 KiB physical IMEM limit and Merlin's practical 64 KiB bringup
-program cap. It contains zero DMA instructions. SHA-256:
+The checked source emitter now admits four distinct pretrained N32 tiles and
+records an explicit `M50N128K720` source identity. The one-flag invocation is
+`--atlas-bringup-no-dram --workload smolvla-gate-m50n128-k720`. Its
+[fixture](fixtures/gate_virtual_m64n128_k720) binds the source request,
+virtual IR, compiler image and two-run model receipt. The registered
+`--atlas-compile` pipeline admitted 204,800 bytes of pinned slots in the
+245,760-byte resident frame, with private spill range
+`[0xB6000, 0xB7800)` (6,144 bytes) after all pinned slots. The 17,712-byte
+image is below the selected 128 KiB physical IMEM limit and Merlin's
+practical 64 KiB bringup cap. It contains zero DMA instructions. SHA-256:
 `6e40f2e969eed83c6d2786e84a9bc64d091afcee3572518722b37b3171d4c4cb`.
 
-Two pinned-model runs of that exact probe image matched all eight independent
-MXU0 target outputs and every VMEM byte outside its compiler-declared private
-spill range `[0xB6000, 0xB7800)`; both runs had identical full-VMEM hashes.
-The spill range is after all pinned slots. Each run took 41,743 cycles and
-4,427 instructions, or 110.39 valid MACs/cycle for 50 × 128 × 720 valid MACs.
-MXU0 and VPU were busy 21,968/6,776 cycles (52.63%/16.23%). This is a
-capacity and correctness probe, **not a released N128 workload**: its
-temporary emitter reused the N64 source-identity label, and its bytewise
-target comparison excludes the declared private spill range. The result also
-shows that simply widening the virtual graph causes heavy spilling and worse
-useful throughput. A qualified N128 release needs an N128 semantic identity,
-per-tile fixture receipt, and stable scratch contract. Its bounded evidence is
-in [`gate_m64n128_admission_probe.json`](fixtures/gate_m64n128_admission_probe.json).
+Two pinned-model runs matched all eight independent MXU0 target outputs and
+all 1,042,432 VMEM bytes outside the declared private spill range. Both runs
+had identical full-VMEM hashes, took 41,743 cycles and retired 4,427
+instructions: 110.39 valid MACs/cycle for 50 × 128 × 720 valid MACs. MXU0 and
+VPU were busy 21,968/6,776 cycles (52.63%/16.23%). This qualifies source
+identity, image capacity, exact arithmetic and scratch placement for N128,
+but its spilling makes it slower than the N64 subgroup schedule. The earlier
+[`admission probe`](fixtures/gate_m64n128_admission_probe.json) reused the N64
+source label and remains separate historical evidence.
 
 ## N896 phase layout and resolved compiler address blocker
 

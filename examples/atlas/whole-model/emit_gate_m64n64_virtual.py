@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit one resident virtual gate for both M32 blocks and two N32 tiles."""
+"""Emit one resident virtual gate for both M32 blocks and N64/N128 slices."""
 
 from __future__ import annotations
 
@@ -19,7 +19,9 @@ BASE_WORD = 0x84000 // 4
 FRAME_END_WORD = 196608
 
 
-def source_request(fixture: Path, capture: dict) -> KernelRequest:
+def source_request(fixture: Path, capture: dict, n_tiles: int = N_TILES) -> KernelRequest:
+    if n_tiles not in (2, 4):
+        raise ValueError("only bounded N64/N128 slices are admitted")
     bf16 = TensorType((32, 32), "bf16", "atlas_rtl_bf16")
     fp8 = TensorType((32, 32), "fp8_e4m3fn", "atlas_e8m0")
     acc = TensorType((32, 32), "atlas_mxu0_acc", "atlas_ordered_bf16_fma")
@@ -30,21 +32,21 @@ def source_request(fixture: Path, capture: dict) -> KernelRequest:
             name = f"activation_{m}_{panel}"
             nodes.append(SemanticNode(name, "input", (), bf16, effect="input"))
             boundaries.append((name, "vmem_bf16_tile"))
-    for n in range(N_TILES):
+    for n in range(n_tiles):
         for panel in range(K_PANELS):
             name = f"weight_{n}_{panel}"
             nodes.append(SemanticNode(name, "input", (), fp8, effect="input"))
             boundaries.append((name, "vmem_fp8_tile"))
     outputs: list[str] = []
     for m in range(M_BLOCKS):
-        previous: list[str | None] = [None] * N_TILES
+        previous: list[str | None] = [None] * n_tiles
         for panel in range(K_PANELS):
             activation = f"activation_{m}_{panel}"
             packed = f"packed_{m}_{panel}"
             nodes.append(
                 SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (activation,), fp8, attrs=(("scale_code", 122),))
             )
-            for n in range(N_TILES):
+            for n in range(n_tiles):
                 weight = f"weight_{n}_{panel}"
                 product = f"acc_{m}_{n}_{panel}"
                 prior = previous[n]
@@ -57,7 +59,7 @@ def source_request(fixture: Path, capture: dict) -> KernelRequest:
                     )
                 )
                 previous[n] = product
-        for n in range(N_TILES):
+        for n in range(n_tiles):
             assert previous[n] is not None
             raw = f"raw_result_{m}_{n}"
             output = f"gate_output_{m}_{n}"
@@ -75,17 +77,21 @@ def source_request(fixture: Path, capture: dict) -> KernelRequest:
         input_storages=tuple(boundaries),
         target_identity="atlas-npu-0079c0541111197741a231c002e3843fa6f545b2",
         lowering_policy="strict-native",
-        source_identity=f"{capture['checkpoint']}:{capture['module']}:{digest(fixture.read_bytes())}:M50N64K720",
+        source_identity=(
+            f"{capture['checkpoint']}:{capture['module']}:{digest(fixture.read_bytes())}:M50N{n_tiles * 32}K720"
+        ),
     )
 
 
-def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
-    if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(N_TILES)):
-        raise ValueError("request does not expose four M/N output tiles")
+def emit_virtual(request: KernelRequest, n_tiles: int = N_TILES) -> tuple[str, dict[str, int]]:
+    if n_tiles not in (2, 4):
+        raise ValueError("only bounded N64/N128 slices are admitted")
+    if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(n_tiles)):
+        raise ValueError("request does not expose every M/N output tile")
     lines = [
-        "// Pretrained M50 gate, M64 padded, N64, K720; both M blocks and distinct N tiles.",
+        f"// Pretrained M50 gate, M64 padded, N{n_tiles * 32}, K720; both M blocks and distinct N tiles.",
         "module {",
-        "  func.func @smolvla_gate_m64n64() -> !atlas.virtual_state attributes {atlas.resident_vmem} {",
+        f"  func.func @smolvla_gate_m64n{n_tiles * 32}() -> !atlas.virtual_state attributes {{atlas.resident_vmem}} {{",
         '    %s0 = "atlas.virtual_start"() : () -> !atlas.virtual_state',
     ]
     slots: dict[str, int] = {}
@@ -108,14 +114,14 @@ def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
     for m in range(M_BLOCKS):
         for panel in range(K_PANELS):
             slot(f"activation_{m}_{panel}", "bf16", 512, "input")
-    for n in range(N_TILES):
+    for n in range(n_tiles):
         for panel in range(K_PANELS):
             slot(f"weight_{n}_{panel}", "fp8", 256, "input")
     for m in range(M_BLOCKS):
-        for n in range(N_TILES):
+        for n in range(n_tiles):
             slot(f"gate_output_{m}_{n}", "bf16", 512, "output")
     if word > FRAME_END_WORD:
-        raise ValueError("M64/N64 gate exceeds resident bank2 compiler frame")
+        raise ValueError("M64 gate slice exceeds resident bank2 compiler frame")
 
     state = 0
     for m in range(M_BLOCKS):
@@ -133,7 +139,7 @@ def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
                 f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}) {{scale_code = 122 : i32}} '
                 ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
             )
-            for n in range(N_TILES):
+            for n in range(n_tiles):
                 weight = f"weight_{n}_{panel}"
                 product = f"acc_{m}_{n}_{panel}"
                 state += 1
@@ -171,7 +177,7 @@ def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
                     "-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>)"
                 )
         lines.append(f'    %scale_{m} = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> !atlas.virtual_bf16')
-        for n in range(N_TILES):
+        for n in range(n_tiles):
             prior = f"acc_{m}_{n}_{K_PANELS - 1}"
             raw = f"raw_result_{m}_{n}"
             output = f"gate_output_{m}_{n}"
@@ -180,7 +186,8 @@ def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
             state += 1
             lines.append(
                 f'    %s{state}, %{raw} = "atlas.virtual_mxu_readout_bf16"(%s{state - 1}, %{prior}) '
-                ": (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
+                ": (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) "
+                "-> (!atlas.virtual_state, !atlas.virtual_bf16)"
             )
             lines.append(
                 f'    %{output} = "atlas.virtual_vpu_binary"(%{raw}, %scale_{m}) {{kind = "mul"}} '
@@ -199,6 +206,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture-npz", type=Path, required=True)
     parser.add_argument("--fixture-receipt", type=Path, required=True)
+    parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -222,19 +230,23 @@ def main() -> None:
             arrays[name] = value.copy()
     a_words = arrays["source_activation_bf16_words"]
     a_fp8 = arrays["activation_fp8"]
-    w_fp8 = arrays["weight_fp8"][:N_TILES]
-    if a_words.shape != (2, 23, 32, 32) or w_fp8.shape != (2, 23, 32, 32):
-        raise ValueError("wrong M64/N64 panelization")
+    w_fp8 = arrays["weight_fp8"][: args.n_tiles]
+    if a_words.shape != (2, 23, 32, 32) or w_fp8.shape != (args.n_tiles, 23, 32, 32):
+        raise ValueError("wrong M64/N panelization")
     if np.any(a_words[1, :, 18:]) or np.any(a_fp8[1, :, 18:]):
         raise ValueError("M50 padded rows are not zero")
-    if np.array_equal(w_fp8[0], w_fp8[1]):
+    if any(
+        np.array_equal(w_fp8[left], w_fp8[right])
+        for left in range(args.n_tiles)
+        for right in range(left + 1, args.n_tiles)
+    ):
         raise ValueError("N tiles have identical weights")
-    request = KernelRequest.from_record(source_request(args.fixture_npz, capture).record())
-    virtual, slots = emit_virtual(request)
+    request = KernelRequest.from_record(source_request(args.fixture_npz, capture, args.n_tiles).record())
+    virtual, slots = emit_virtual(request, args.n_tiles)
     staged_a = a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2")
     oracle_hashes = []
     for m in range(M_BLOCKS):
-        for n in range(N_TILES):
+        for n in range(args.n_tiles):
             oracle = mxu0_target_oracle(a_fp8[m], w_fp8[n])
             if m == 1 and np.any(oracle[18:]):
                 raise ValueError("M50 padded output rows are not zero")
@@ -245,17 +257,17 @@ def main() -> None:
     (args.out_dir / "receipt.json").write_text(
         json.dumps(
             {
-                "schema": "merlin.smolvla_gate_m64n64_virtual_source.v1",
+                "schema": f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_source.v1",
                 "fixture_sha256": capture["fixture_sha256"],
                 "request_digest": request.digest(),
                 "virtual_sha256": digest(virtual.encode()),
                 "logical_m": 50,
                 "padded_m": 64,
-                "n": 64,
+                "n": args.n_tiles * 32,
                 "k": 720,
                 "slots_word": slots,
                 "input_staging_sha256": digest(staged_a.tobytes()),
-                "weight_staging_sha256": [digest(w_fp8[n].tobytes()) for n in range(N_TILES)],
+                "weight_staging_sha256": [digest(w_fp8[n].tobytes()) for n in range(args.n_tiles)],
                 "target_oracle_vmem_bytes_sha256": oracle_hashes,
                 "resident_staging_bytes": (max(slots.values()) + 512 - BASE_WORD) * 4,
                 "compiler_validated": False,
