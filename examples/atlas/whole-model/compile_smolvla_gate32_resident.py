@@ -25,6 +25,7 @@ from atlas_mlir_native.binding import (
     _mxu0_maps,
 )
 from atlas_mlir_native.pack_lane import pack_bf16_lane
+from atlas_mlir_native.layout import pack_bf16_pair_halves, unpack_bf16_pair_halves
 from atlas_mlir_native.resident_graph import is_staged_mixed
 from compile_smolvla_gate32_torchao import checked_panel, digest
 
@@ -48,6 +49,16 @@ def bf16_power_of_two(exponent: int) -> bytes:
     if bits & 0xFFFF:
         raise ValueError("resident gate scale is not exactly representable in BF16")
     return (bits >> 16).to_bytes(2, "little")
+
+
+def physical_activation_input(words: np.ndarray) -> tuple[bytes, bytes]:
+    if words.shape != (32, 32) or words.dtype != np.uint16:
+        raise ValueError("resident activation must be a 32x32 BF16 word tile")
+    logical = words.astype("<u2", copy=False).tobytes()
+    physical = pack_bf16_pair_halves(logical)
+    if unpack_bf16_pair_halves(physical) != logical:
+        raise ValueError("resident BF16 input layout failed to round trip")
+    return logical, physical
 
 
 def resident_request(weight: bytes, activation_code: int, weight_code: int) -> KernelRequest:
@@ -117,7 +128,7 @@ def compile_resident(
         raise ValueError("Atlas did not admit a single resident mixed tile graph")
     abi = AtlasNativeBinding.plan_boundary_abi(request)
     output.mkdir(parents=True)
-    input_raw = arrays["source_activation_bf16_words"].astype("<u2", copy=False).tobytes()
+    input_logical, input_raw = physical_activation_input(arrays["source_activation_bf16_words"])
     (output / "activation-bf16.bin").write_bytes(input_raw)
     prior_bin = os.environ.get("ATLAS_OOT_BIN_DIR")
     os.environ["ATLAS_OOT_BIN_DIR"] = str(atlas_bin.resolve(strict=True))
@@ -144,6 +155,9 @@ def compile_resident(
         target_identity=TARGET_IDENTITY,
     )
     plan = json.loads((output / "program" / "execution_plan.json").read_text())
+    input_entry = next((row for row in plan["inputs"] if row["node"] == "x"), None)
+    if input_entry is None or input_entry["bytes"] != len(input_raw):
+        raise ValueError("resident image does not expose one complete BF16 input tile")
     physical = json.loads((output / "program" / "physical-program.json").read_text())
     counts = Counter(row["operation"] for row in physical["instructions"])
     cuts = [row["nodes"] for row in plan["regions"]]
@@ -188,6 +202,9 @@ def compile_resident(
         "constant_scale_sha256": constants["scale"]["sha256"],
         "activation_input_sha256": digest(input_raw),
         "activation_input_bytes": len(input_raw),
+        "activation_input_layout": "bf16_pair_halves",
+        "activation_input_address": input_entry["address"],
+        "activation_logical_sha256": digest(input_logical),
         "unit": "MXU1",
         "vpu_pack_in_image": counts["atlas.vpu_pack"],
         "vpu_scale_in_image": counts["atlas.vpu_binary"],

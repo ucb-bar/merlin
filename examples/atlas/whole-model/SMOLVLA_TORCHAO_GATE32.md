@@ -14,6 +14,15 @@ MXU result occupy temporary device DRAM buffers **inside one launch**. The
 compiler receipt checks that these values have no host-mediated intermediate
 transfer. The immutable weight and exact BF16 scale are constant inputs.
 
+The emitted `activation-bf16.bin` is the **physical** 2,048-byte Atlas input
+tile: all 32 rows of columns 0–15, followed by all 32 rows of columns 16–31.
+Load those bytes at `activation_input_address` in `intake.json`. The source
+fixture's `source_activation_bf16_words` is logical row-major and must not be
+written directly to that address. `intake.json` records both logical and
+physical SHA-256 digests and declares `activation_input_layout` as
+`bf16_pair_halves`. Feeding row-major BF16 into this ABI permutes the packed
+FP8 activation and invalidates MXU1 output.
+
 The resident graph's three primitive boundaries currently report
 `caller_premise_unchecked` for their numerical domains. Its output scaling
 uses selected BF16 multiplication; exact equivalence to `qlinear` exponent
