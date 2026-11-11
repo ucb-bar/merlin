@@ -43,6 +43,11 @@ def compile_resident_virtual(
             fixture = adapter.parents[3] / "model2mlir" / "workloads" / "smolvla" / "fixtures" / "patch768_mxu0"
             fixture_npz = fixture / "panel.npz"
             emitter_args = []
+        elif workload == "smolvla-q-rope-prefix32":
+            emitter = "build_q_projection_rope_prefix32_virtual.py"
+            fixture = adapter
+            fixture_npz = fixture / "q_projection_prefix32_fixture.npz"
+            emitter_args = []
         else:
             case = source_cases.get(workload)
             if case is None:
@@ -51,28 +56,53 @@ def compile_resident_virtual(
             fixture = adapter / "fixtures" / fixture_name
             fixture_npz = fixture / "tile.npz"
             emitter_args = ["--k-panels", str(panels)] if panels is not None else []
-        if not (adapter / emitter).is_file() or not fixture_npz.is_file() or not (fixture / "receipt.json").is_file():
+        fixture_receipt = (
+            fixture / "q_projection_prefix32_source_receipt.json"
+            if workload == "smolvla-q-rope-prefix32"
+            else fixture / "receipt.json"
+        )
+        if not (adapter / emitter).is_file() or not fixture_npz.is_file() or not fixture_receipt.is_file():
             raise FileNotFoundError("admitted source emitter or pinned fixture is unavailable")
+        if workload == "smolvla-q-rope-prefix32":
+            if json.loads(fixture_receipt.read_text()).get("fixture_sha256") != _sha(fixture_npz.read_bytes()):
+                raise ValueError("Q source fixture differs from its pinned capture receipt")
         output.mkdir(parents=True)
         source_dir = output / "source"
-        subprocess.run(
-            [
-                sys.executable,
-                str(adapter / emitter),
-                "--fixture-npz",
-                str(fixture_npz),
-                "--fixture-receipt",
-                str(fixture / "receipt.json"),
-                *emitter_args,
-                "--out-dir",
-                str(source_dir),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        virtual_ir = source_dir / "virtual.mlir"
-        source_receipt = source_dir / "receipt.json"
+        if workload == "smolvla-q-rope-prefix32":
+            source_dir.mkdir()
+            virtual_ir = source_dir / "virtual.mlir"
+            subprocess.run(
+                [sys.executable, str(adapter / emitter), "--fixture-receipt", str(fixture_receipt),
+                 "--out", str(virtual_ir)],
+                check=True, capture_output=True, text=True,
+            )
+            source_receipt = source_dir / "receipt.json"
+            source_receipt.write_text(json.dumps({
+                "schema": "merlin.atlas_q_rope_resident_source.v1",
+                "virtual_sha256": _sha(virtual_ir.read_bytes()),
+                "source_fixture_sha256": _sha(fixture_npz.read_bytes()),
+                "source_capture_receipt_sha256": _sha(fixture_receipt.read_bytes()),
+                "emitter_sha256": _sha((adapter / emitter).read_bytes()),
+            }, indent=2) + "\n")
+        else:
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(adapter / emitter),
+                    "--fixture-npz",
+                    str(fixture_npz),
+                    "--fixture-receipt",
+                    str(fixture_receipt),
+                    *emitter_args,
+                    "--out-dir",
+                    str(source_dir),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            virtual_ir = source_dir / "virtual.mlir"
+            source_receipt = source_dir / "receipt.json"
     if compiler_bin is None:
         opt_path = shutil.which("atlas-opt")
         emit_path = shutil.which("atlas-emit")

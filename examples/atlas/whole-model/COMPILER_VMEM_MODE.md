@@ -57,8 +57,13 @@ python -m merlin.compile_cli --atlas-bringup-no-dram \
 ```
 
 The auto source cases are `smolvla-gate32-k32`, `smolvla-gate32-k720`,
-`smolvla-gate-m50n64-k720`, and `smolvla-patch-conv-k768-tile` (the last
-requires the sibling pinned Model2MLIR source fixture). Other admitted
+`smolvla-gate-m50n64-k720`, `smolvla-q-rope-prefix32`, and
+`smolvla-patch-conv-k768-tile` (the last requires the sibling pinned
+Model2MLIR source fixture). The Q case checks its pinned pretrained fixture
+against the source capture receipt before generating the complete K720 Q
+projection and RoPE program. A fresh one-flag compile reproduced the
+4,744-byte model-qualified Q image SHA-256 `97861623e57a8fa902b53071819fe748317032e6215ae527c5579b97b2e99625`
+with zero DMA and the 64 KiB pipeline limit. Other admitted
 source graphs can use `--bringup-virtual-ir` and its matching
 `--bringup-source-receipt` under the same mode flag. Compilation produces
 `program.bin`, the optimized IR, and a receipt; model replay is a separate
