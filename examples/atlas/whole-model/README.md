@@ -1,5 +1,45 @@
 # Atlas: whole-model entrypoints
 
+## Pretrained SmolVLA gate32 device-scale model check
+
+`compile_gate32_device.py` compiles the pretrained, MXU0-domain 32×32×32
+gate projection panel as one MXU0 matmul followed by a VPU BF16 multiply by
+the declared `2^-16` scale. Inputs are the exact TorchAO FP8 bytes from
+`gate32_mxu0_domain/panel.npz`; `profile_unit_tiles.py --device-scaled`
+compares the physical device output to the fixture's BF16 words and verifies
+all inputs, the constant, and guard bytes. The host stages and checks bytes;
+all numerical work between input and output executes in the Atlas program.
+
+The [gate32 model receipt](evidence/smolvla-gate32-device-model-v1.json)
+records two exact, repeatable `npu_model` runs: 4,929 cycles and 51 retired
+instructions per run; MXU0 busy 98 cycles, MXU1 busy 0, VPU busy 66, DMA busy
+4,567. The image is 208 bytes (SHA-256
+`ef84b9442379d27c63e22e9d606710fdd2ae46e32515ebb0d00d53c40f6bc661`).
+Its 4,096-byte input DMA and 2,048-byte output DMA dominate the complete
+modeled interval. This is model evidence, with zero board runs.
+
+The compiler recipe requires a source-matched Merlin native snapshot and the
+selected Atlas source and `ATLAS_OOT_BIN_DIR`. For example, from a prepared
+task with `PYTHONPATH` including the matching Merlin `src`, Atlas root, and
+Atlas `python` paths:
+
+```sh
+python examples/atlas/whole-model/compile_gate32_device.py \
+  --fixture-npz /path/to/gate32_mxu0_domain/panel.npz \
+  --fixture-receipt /path/to/gate32_mxu0_domain/receipt.json \
+  --atlas-source /path/to/atlas-mlir --snapshot /path/to/snapshot \
+  --out "$TMPDIR/gate32-device"
+```
+
+The image is **not board-ready**: its source and output are declared
+`external`, and the selected native binding requires DRAM input/output
+storage (`binding.py`, `AtlasNativeBinding.compile`). Its generated stream
+loads and stores through DMA. The image fits the 64 KiB practical code cap,
+and its three input buffers plus output total only 6,144 payload bytes, but
+those size checks do not establish a VMEM-only execution path. A qualified
+VMEM resident boundary and a model rerun of that changed image are needed
+before any board use. No speculative binary patch or JTAG action was done.
+
 ## Independent MXU0 size ablations
 
 `run_unit_ablations.py` generates 14 diagnostic GEMM cases: a 32×32 output
@@ -23,6 +63,10 @@ needs a pointwise loop or multiple bounded tile launches. These results
 identify lowering work; they are not performance or numerical measurements.
 The [mixed-unit gap](MIXED_MXU_ABLATION_GAP.md) records the exact binding and
 verification changes needed before a safe MXU0+MXU1→VPU overlap experiment.
+The [eight executed secondary model cases](evidence/atlas-unit-ablations-model-v1.json)
+record exact synthetic output/guard checks, repeatable cycle and instruction
+CSR deltas, per-unit busy cycles, and DMA byte counts. They are model-only
+measurements of compiled target code.
 
 Generated programs use DRAM/DMA. The board field is therefore explicitly
 `requires_vmem_resident_lowering`, even if image and buffer sizes fit; this
