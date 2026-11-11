@@ -1226,7 +1226,11 @@ def main(argv: list[str] | None = None) -> int:
     from .common.compile_trace import StopAfterStage
     from .compile import command, debug
 
-    ap = command.parser(_RVV_DTYPES, _RUNS, "k1", ("k1", "zephyr", "spike", "verilator"))
+    args = sys.argv[1:] if argv is None else argv
+    ap = command.parser(
+        _RVV_DTYPES, _RUNS, "k1", ("k1", "zephyr", "spike", "verilator"),
+        discover_oot_targets="--atlas-bringup-no-dram" not in args,
+    )
     a = ap.parse_args(argv)
     if a.list_passes:
         return command.list_passes(a)

@@ -16,7 +16,8 @@ from pathlib import Path
 
 
 def parser(
-    rvv_dtypes: Sequence[str], runs: Sequence[str], rvv_run: str, sustained: Sequence[str]
+    rvv_dtypes: Sequence[str], runs: Sequence[str], rvv_run: str, sustained: Sequence[str],
+    *, discover_oot_targets: bool = True,
 ) -> argparse.ArgumentParser:
     """Every ``merlin-compile`` argument. The vocabularies are the dispatcher's (``compile_cli``): the whole-model
     lane's datatypes, where a result can run, the whole-model lane's default, and the sustained-mode runs."""
@@ -34,17 +35,20 @@ def parser(
     # --target choices = rvv (whole-model) + every registered OOT target, auto-discovered via the
     # target registry (in-tree references + MERLIN_TARGET_PATH). Registering a dialect package makes
     # `--target=<name>` work with no code change here.
-    try:
-        from ..targetgen.target_registry import all_targets
-
-        _oot_targets = sorted(all_targets())
-    except Exception as exc:  # noqa: BLE001 — an unreadable registry offers no OOT target, and says so
-        print(
-            f"[merlin-compile] target registry unreadable ({type(exc).__name__}: {exc}); only "
-            f"--target rvv is available",
-            file=sys.stderr,
-        )
+    if not discover_oot_targets:
         _oot_targets = []
+    else:
+        try:
+            from ..targetgen.target_registry import all_targets
+
+            _oot_targets = sorted(all_targets())
+        except Exception as exc:  # noqa: BLE001 — an unreadable registry offers no OOT target, and says so
+            print(
+                f"[merlin-compile] target registry unreadable ({type(exc).__name__}: {exc}); only "
+                f"--target rvv is available",
+                file=sys.stderr,
+            )
+            _oot_targets = []
     ap.add_argument(
         "--target",
         choices=["rvv", *_oot_targets],
