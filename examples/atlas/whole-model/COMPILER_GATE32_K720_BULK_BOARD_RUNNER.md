@@ -1,6 +1,6 @@
-# Compiler K720 bulk board candidate
+# Compiler K720 bulk board result
 
-This is an **offline-prepared, unexecuted** Sophia Lake SoC test for the
+This Sophia Lake SoC test **passed on 2026-11-11** for the
 source-derived pretrained SmolVLA gate M32×N32×K720 tile. Merlin's
 `--atlas-bringup-no-dram` mode and the registered optimized Atlas pipeline
 emit a 2,336-byte image, SHA-256
@@ -53,8 +53,22 @@ fresh one-flag compile, compared it byte for byte with the committed asset,
 passed **11** K720 runner fault scenarios and **6** bulk-probe scenarios,
 and confirmed that real OpenOCD rejects a tampered program image before
 opening JTAG. The [verification receipt](board_runners/compiler_gate32_k720_bulk/verification.json)
-contains the scenario log hashes. These tests do not establish bulk transfer
-success or timing on the physical SoC.
+contains the scenario log hashes. The offline checks alone did not establish
+bulk transport behavior on the physical SoC.
+
+The 32-byte bulk probe printed `RUN_RESULT=PASS`, verified its backup and
+bulk transport, restored the eight saved words without fallback, and resumed
+the host. The subsequent K720 run printed `RUN_RESULT=PASS`: **583 hardware
+retired instructions** matching the pinned model, all **72,704 expected VMEM
+payload bytes** and two guards matched, all **72,712 VMEM and 2,336 IMEM
+backup bytes** were restored and verified, and the host resumed. The logs
+are in the task's `.tmp/atlas-bulk-transport-probe-2026-11-11.log` (SHA-256
+`0065d29751ae6d2c25d53080cea2f7599ceec12bb09514d2729c323c7ea9daca`)
+and `.tmp/compiler-gate32-k720-bulk-board-2026-11-11.log` (SHA-256
+`644902f36b7131b4d00d2fdef1b375b10117aa34cbc90fb4a2f61e0fccca80e6`).
+OpenOCD printed working-area warnings but completed each verification and
+restore. The unprofiled image has no in-program kernel-cycle measurement;
+the 3,576 cycles above remain a model figure.
 
 With the FT2232H attached to laptop WSL and no other OpenOCD process active,
 stage the exact four K720 files and the probe from garden:
