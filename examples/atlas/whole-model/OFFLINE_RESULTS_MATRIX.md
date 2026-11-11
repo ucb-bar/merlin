@@ -48,7 +48,11 @@ ablations, not distinct SmolVLA layer tiles.
   is 1,474,560 B,
   exceeding the conservative 1 MiB VMEM cap. Its tentative 241,664 B
   per-launch I/O footprint does not solve the full-weight residency problem.
-  Require a checked VMEM banking/reuse schedule; no DRAM fallback is admitted.
+  A [three-phase N896 VMEM capacity plan](evidence/smolvla-gate-vmem-bank896-plan-v1.json)
+  fits complete BF16 input/output, one weight bank, F32 bias staging and
+  32 KiB scratch with 65,532 B headroom. This does not implement immutable
+  weight transport or full-K720 source-equivalent execution; no DRAM fallback
+  is admitted.
 - [Expert attention shapes](SMOLVLA_ATTENTION_SHAPES.md): QK per head
   50×163×64 and PV 50×64×163 plus six-tile 163-column BF16 softmax compile
   separately using a diagnostic 256 KiB external device window. Those

@@ -16,6 +16,19 @@ The one 32×32×32 tile that passed on the board is a separate hand-scheduled
 VMEM program. Complete-projection weight staging, numerical accuracy,
 latency, and MXU/VPU utilization remain unmeasured.
 
+A newer [VMEM banking capacity plan](evidence/smolvla-gate-vmem-bank896-plan-v1.json)
+checks the exact captured M50×N2048×K720 geometry with K padded to 736.
+Holding the complete BF16 input and output, one immutable FP8 weight bank of
+**896 output columns**, F32 bias staging, and 32 KiB of device scratch uses
+VMEM through byte `983,043`, leaving **65,532 bytes** under the conservative
+1 MiB cap. Three immutable-weight phases cover columns 0–895, 896–1791,
+and 1792–2047. A 1,024-column bank with the same scratch budget is refused
+at 1,077,252 bytes. This is a **capacity plan only**: the weight transport
+between phases, complete K720 device accumulation, all M/N tiles, and bias
+have not run. Outputs would stay in VMEM; no numerical intermediate is
+budgeted for a host round trip. `plan_smolvla_gate_vmem_only.py` reproduces
+the plan and the capacity refusal from the pinned `first_cases.json`.
+
 `compile_smolvla_gate_shape.py` reproduces the compile from a current
 first-case JSON, source-matched native snapshot, Atlas source/build, and a
 fresh task-local output directory. It checks the recorded Linear input and
