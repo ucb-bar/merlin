@@ -1,5 +1,24 @@
 # Atlas: whole-model entrypoints
 
+## Independent MXU0 size ablations
+
+`run_unit_ablations.py` generates 14 diagnostic GEMM cases: a 32×32 output
+with K=32/64/128/256, plus independent M and N sweeps at 16/31/33/64/65.
+It compiles each case through the Merlin native binding and writes
+`ablation.json` with program size, live input/output footprint, and conservative
+IMEM/VMEM admission checks. Supply `--max-cases 1` for the first tile. With a
+pinned `npu_model` source and Git directory, `--model-root` and
+`--model-git-dir` additionally invoke `profile_complete_projection.py` on
+single-image cases; that profiler checks an independent Atlas arithmetic oracle
+and records MXU0/MXU1/VPU busy-cycle deltas. A failed profile is retained in a
+case log and makes the driver fail.
+
+Generated programs use DRAM/DMA. The board field is therefore explicitly
+`requires_vmem_resident_lowering`, even if image and buffer sizes fit; this
+driver never touches JTAG. MXU1 continuation, VPU-only chains, and simultaneous
+unit overlap require their own separately qualified generators and receipts.
+Do not use this sweep's compile status as numerical or board evidence.
+
 For the 2026-11-06 bringup review, see the [meeting brief and figure set](MEETING_BRIEF_2026-11-06.md).
 The [split PR merge audit](PR_MERGE_READINESS_2026-11-06.md) records the
 published heads, local commits, checked gates, and remaining merge blockers.

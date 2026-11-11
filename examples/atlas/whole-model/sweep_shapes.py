@@ -122,7 +122,14 @@ def _compile_case(case: dict, index: int, *, snapshot, atlas_source: Path, out: 
         binaries = [manifest["binary_sha256"]]
         window = manifest["io_memory_bytes"]
         footprint = (
-            streaming["footprint_bytes"] if streaming else sum(plan["input_buffer_bytes"]) + plan["output_bytes"]
+            streaming["footprint_bytes"]
+            if streaming
+            else sum(
+                plan["input_buffer_bytes"]
+                if "input_buffer_bytes" in plan
+                else [plan["input_bytes"], plan.get("weight_bytes", 0)]
+            )
+            + plan["output_bytes"]
         )
         launch_counts = streaming["launch_counts"] if streaming else [1]
     return {
@@ -177,7 +184,15 @@ def render(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run(demand: dict, *, atlas_source: Path, atlas_bin: Path, out: Path, max_shapes: int) -> dict:
+def run(
+    demand: dict,
+    *,
+    atlas_source: Path,
+    atlas_bin: Path,
+    out: Path,
+    max_shapes: int,
+    explicit_cases: list[dict] | None = None,
+) -> dict:
     from atlas_mlir_native.binding import AtlasNativeBinding
 
     from merlin.capture.receipt_paths import encode
@@ -206,7 +221,7 @@ def run(demand: dict, *, atlas_source: Path, atlas_bin: Path, out: Path, max_sha
     cases_dir = root / "cases"
     cases_dir.mkdir()
     results = []
-    for index, case in enumerate(shape_cases(demand, max_shapes)):
+    for index, case in enumerate(explicit_cases if explicit_cases is not None else shape_cases(demand, max_shapes)):
         results.append(_compile_case(case, index, snapshot=snapshot, atlas_source=atlas_source, out=cases_dir))
     for result in results:
         if "artifact" in result:
