@@ -51,6 +51,22 @@ from quantized FP32 by 0.00470. The source FP32 output drift is at most
 
 The executable boundary is still **partial**: K and most V panels are
 source-staged, query rows 32..49 run in a separate invocation, and only the
-first V panel is produced on device. The 1,024-byte scalar transpose in the
-V producer costs substantial cycles. An existing virtual XLU transpose is
-a candidate for a separately qualified improvement. No board was used.
+first V panel is produced on device. No board was used.
+
+## Qualified XLU transpose
+
+`build_v_projection_prefix32_virtual.py --transpose xlu` replaces the V
+producer's 1,024 indexed byte loads/stores with one
+`atlas.virtual_xlu_transpose`. The registered compiler emits one selected
+`VTRPOSE.XLU` instruction. The separate
+[XLU receipt](qv_projection_attention_xlu_connected_receipt.json) records
+two seeded runs of the same three-program chain. They match the **same
+34,816-byte target hash** and exact full-VMEM states as the scalar version
+after every phase, including FP8 input/transpose bytes and both PV tiles.
+
+The V image shrinks from 3,320 to 3,156 bytes. V cycles fall from 27,353
+to 4,684 (5.84× faster), while total Q+V+attention cycles fall from 41,311
+to 18,642 (2.22× faster). V phase MXU0/VPU are busy 3,999/4,254 of 4,684
+cycles (85.38%/90.82%); XLU is busy 66 cycles. This removes the scalar
+transpose bottleneck for the qualified panel. The first attention V slot
+still receives the exact same bytes in VMEM.

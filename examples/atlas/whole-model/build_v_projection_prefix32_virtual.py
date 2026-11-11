@@ -18,7 +18,9 @@ TRANSPOSED = ROW_PACKED + 256
 ATTENTION_V0_0 = 137984
 
 
-def build(receipt: dict) -> str:
+def build(receipt: dict, transpose: str = "scalar") -> str:
+    if transpose not in {"scalar", "xlu"}:
+        raise ValueError("unsupported V transpose lowering")
     if (
         receipt["schema"] != "merlin.smolvla_prefix_v_projection_k960_source.v1"
         or receipt["selected_mnk"] != [32, 32, 960]
@@ -56,6 +58,16 @@ def build(receipt: dict) -> str:
     p.save("y", y, "bf16")
     packed_v = p.pack("v_rowmajor", y, 121)
     p.save("row_packed", packed_v, "fp8")
+    if transpose == "xlu":
+        transposed = p.pure(
+            "v_transposed",
+            "virtual_xlu_transpose",
+            [(packed_v, "!atlas.virtual_fp8")],
+            result_type="!atlas.virtual_fp8",
+        )
+        p.save("transposed", transposed, "fp8")
+        p.save("v_target", transposed, "fp8")
+        return p.finish()
     zero = p.scale("zero", 0)
     zero_fp8 = p.pack("zero_fp8", zero, 121)
     p.save("transposed", zero_fp8, "fp8")
@@ -105,8 +117,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture-receipt", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--transpose", choices=("scalar", "xlu"), default="scalar")
     args = parser.parse_args()
-    args.out.write_text(build(json.loads(args.fixture_receipt.read_text())))
+    args.out.write_text(build(json.loads(args.fixture_receipt.read_text()), args.transpose))
 
 
 if __name__ == "__main__":

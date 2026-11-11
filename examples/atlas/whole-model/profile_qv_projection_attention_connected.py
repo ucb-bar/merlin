@@ -98,6 +98,7 @@ def main() -> None:
     parser.add_argument("--head-receipt", type=Path, required=True)
     parser.add_argument("--atlas-bin", type=Path, required=True)
     parser.add_argument("--model-root", type=Path, required=True)
+    parser.add_argument("--v-transpose", choices=("scalar", "xlu"), default="scalar")
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -149,16 +150,19 @@ def main() -> None:
         or not np.array_equal(bf16_to_e4m3_words(qa_words, 122), qa_fp8)
     ):
         raise ValueError("source geometry, mask or activation pack differs")
+    v_name = (
+        "v_projection_prefix32_xlu_virtual.mlir" if args.v_transpose == "xlu" else "v_projection_prefix32_virtual.mlir"
+    )
     sources = [
         directory / name
         for name in (
-            "v_projection_prefix32_virtual.mlir",
+            v_name,
             "q_projection_rope_prefix32_virtual.mlir",
             "attention_fullkeys_q0_n64_virtual.mlir",
         )
     ]
     if [source.read_text() for source in sources] != [
-        build_v(vr),
+        build_v(vr, args.v_transpose),
         build_q(qr),
         build_attention(),
     ]:
@@ -479,6 +483,7 @@ def main() -> None:
         "vmem_capacity_bytes": 1048576,
         "imem_practical_limit_bytes": 65536,
         "requires_dram": False,
+        "v_transpose_lowering": args.v_transpose,
         "host_numerical_intermediate": False,
         "q_rope_target_policy": "BF16 mul rounds to nearest, BF16 add/sub truncates upper FP32 bits as RTL",
         "q_position_ids": [113, 144],
