@@ -29,6 +29,13 @@ therefore performs 1,048,576 useful 32×32×32 MACs. Its independent MXU
 instruction count is 65 (one weight push, 32 matmuls, 32 pops), and its VPU
 instruction count is 65 (one VLI, 32 packs, 32 scales). The emitter also
 reports 64 output VSTOREs and zero DMA operations.
+The useful arithmetic rate is **219.8 MACs/cycle**, or **21.5%** of a nominal
+1,024-MAC/cycle 32×32 array peak. This is a different metric from 70.05%
+engine duty: weight push, accumulator pop, and systolic fill/drain occupy
+the engine without delivering one full peak cycle of new MACs. Reusing each
+packed activation across more output-channel tiles is the next path to
+higher useful-MAC throughput; this repeated K32 gate probe does not measure
+that larger schedule.
 
 The [receipt](evidence/smolvla-gate32-runtime-pack-stream-model-v1.json) records
 the emitted operation counts, image and source hashes, pinned model revision,
