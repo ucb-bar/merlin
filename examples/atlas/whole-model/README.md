@@ -40,6 +40,19 @@ those size checks do not establish a VMEM-only execution path. A qualified
 VMEM resident boundary and a model rerun of that changed image are needed
 before any board use. No speculative binary patch or JTAG action was done.
 
+A separate [hand-scheduled VMEM source](gate32_scaled_vmem.mlir) adapts the
+already qualified on-chip GEMM/VPU instruction forms for this same gate32
+panel. `profile_gate32_vmem.py` verifies and emits it with the selected Atlas
+tools, then runs the pinned model twice against the independent pretrained
+BF16 fixture. The [VMEM model receipt](evidence/smolvla-gate32-vmem-model-v1.json)
+reports a 124-byte image (SHA-256
+`9b78eca90eb5cce65bcde529eca3e43b0981c332c3bde478ea41cea4c7eda53d`),
+zero DMA, a 4 KiB input/output window, exact output and guard checks, and
+repeatable 832 modeled cycles. Its sampled in-program counters are 824 cycles
+and 22 instructions; modeled MXU0/VPU busy cycles are 161/131. This source is
+explicitly **hand-scheduled**, not a Merlin native binding publication. It has
+zero board runs and remains separate from the DRAM-backed compiler evidence.
+
 ## Independent MXU0 size ablations
 
 `run_unit_ablations.py` generates 14 diagnostic GEMM cases: a 32×32 output
