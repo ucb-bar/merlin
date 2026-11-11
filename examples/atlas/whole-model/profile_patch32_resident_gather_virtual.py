@@ -260,7 +260,6 @@ def main() -> None:
         "model_revision": model_revision,
         "vmem_capacity_bytes": 1048576,
         "imem_capacity_bytes": 65536,
-        "compiler_word_policy_limit": 2048,
         "resident_slots_bytes": slots,
         "pack_scratch_allowed_bytes": [0x20000, 0x20800],
         "requires_dram": False,

@@ -17,7 +17,6 @@
   "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
   "vmem_capacity_bytes": 1048576,
   "imem_capacity_bytes": 65536,
-  "compiler_word_policy_limit": 2048,
   "resident_slots_bytes": {
     "strip": [
       540672,

@@ -33,8 +33,8 @@ The resident slots are at VMEM byte addresses `0x84000` (raw input, 2,048 B),
 `0x84800` (BF16 scratch, 2,048 B), `0x85000` (FP8 weight, 1,024 B), `0x85400`
 (FP8 pack, 1,024 B), and `0x85800` (BF16 output, 2,048 B). They are disjoint,
 inside the current bank-2 resident frame, and far below the 1 MiB VMEM
-limit. The image is below the 64 KiB IMEM capacity and the compiler's current
-8 KiB generated-program policy. The current fixed resident frame is a
+limit. The image is below the 64 KiB practical bringup IMEM cap; the selected
+Atlas compiler has 128 KiB physical IMEM. The current fixed resident frame is a
 compiler limitation for larger layers, independent of physical capacity.
 
 To regenerate the virtual source and rerun the model proof, use the fixture

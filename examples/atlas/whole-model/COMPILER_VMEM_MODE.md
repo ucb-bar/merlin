@@ -89,7 +89,13 @@ semantic request lowers 24 source panels, MXU0 accumulation, VPU scaling,
 and bias through the registered pipeline. The 2,480-byte image passed two
 exact full-VMEM model runs in 3,714 cycles, with MXU0/VPU duty
 85.57%/91.25%. The BF16 im2col panels are captured inputs; device image
-gathering is still open. See [PATCH768_VIRTUAL_COMPILER.md](PATCH768_VIRTUAL_COMPILER.md).
+gathering is still open. Separately, a [compiler-generated K32 raw-input
+path](patch32_resident_gather.md) copies one pinned source strip on device
+before pack and MXU0. It matches full VMEM twice but takes 10,414 cycles,
+mostly scalar gather; this particular source strip already has physical
+panel byte order and does not qualify general im2col. See
+[PATCH768_VIRTUAL_COMPILER.md](PATCH768_VIRTUAL_COMPILER.md) for the K768
+contraction result.
 
 The same resident compiler ABI now qualifies the pretrained expert down
 K2048 tile (6,404 bytes, 9,234 cycles, 1,600 instructions, MXU0/VPU busy
