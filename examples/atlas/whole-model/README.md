@@ -15,10 +15,12 @@ case log and makes the driver fail.
 
 `--include-secondary` additionally tries an MXU1 tile, MXU0/MXU1 plus VPU
 consumer graphs, and VPU-only add/mul/ReLU at 1/4/16/64 tiles. Compiler
-refusals are retained as explicit cases. On the current compiler, MXU1 32×32×32,
-MXU0→VPU ReLU, and two MXU0 products→VPU add compile; a mixed MXU0/MXU1→VPU
-graph and most standalone VPU chains are refused. These results identify
-lowering work; they are not performance measurements or numerical qualification.
+refusals are retained as explicit cases. On the current compiler, all three
+standalone 32×32 VPU operations, MXU0→VPU add/mul/ReLU, MXU1 32×32×32, and
+two MXU0 products→VPU add compile. Mixed MXU0+MXU1→VPU and multi-tile VPU
+requests are refused. The former needs mixed-unit DAG lowering; the latter
+needs a pointwise loop or multiple bounded tile launches. These results
+identify lowering work; they are not performance or numerical measurements.
 
 Generated programs use DRAM/DMA. The board field is therefore explicitly
 `requires_vmem_resident_lowering`, even if image and buffer sizes fit; this

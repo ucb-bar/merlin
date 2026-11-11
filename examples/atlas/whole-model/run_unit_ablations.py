@@ -166,7 +166,7 @@ def secondary_requests():
                 "input",
                 (),
                 fp8 if key != "b" else TensorType((32, 32), "bf16", "raw-bit-pattern"),
-                (("input_domain", MXU0_INPUT_DOMAIN),) if key != "b" else (),
+                (("input_domain", MXU0_INPUT_DOMAIN),) if key != "b" else (attributes[0],),
                 "input",
             )
             for key in inputs
@@ -207,9 +207,10 @@ def secondary_requests():
         ):
             unary = name == "relu"
             inputs = ("a",) if unary else ("a", "b")
-            nodes = [SemanticNode("a", "input", (), bf16, effect="input")]
+            input_attrs = () if unary else (attributes[0],)
+            nodes = [SemanticNode("a", "input", (), bf16, input_attrs, "input")]
             if not unary:
-                nodes.append(SemanticNode("b", "input", (), bf16, effect="input"))
+                nodes.append(SemanticNode("b", "input", (), bf16, input_attrs, "input"))
             nodes.append(
                 SemanticNode(
                     "y", operation, inputs, bf16, attrs=attributes, index_maps=pointwise_identity_maps(2, len(inputs))
