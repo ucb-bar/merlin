@@ -1,0 +1,43 @@
+{
+  "schema": "merlin.compiler_gate32_k32_board_dryrun.v1",
+  "board_executed": false,
+  "program_sha256": "8a63013966ab7ec9a146bf054167434a0970353289b67168e246202cf6904d8a",
+  "artifact_sha256": {
+    "program.bin": "8a63013966ab7ec9a146bf054167434a0970353289b67168e246202cf6904d8a",
+    "run.openocd.tcl": "6c9478a4e0aa6ffd49951048bb47c487cd1d666ce8f51d1aca5ab54dfc3a18c8"
+  },
+  "scenarios": {
+    "pass": {
+      "result": "PASS",
+      "log_sha256": "88d40569fb8267bd763a6ba9b7219acbabf1a6c792b6df56bae00362a3105378"
+    },
+    "wrong_misa": {
+      "result": "FAIL",
+      "log_sha256": "459ab7a75feb896fc3aafcfc4cf92cb44cc2acb2b17fb74e66d6757794d5a0d8"
+    },
+    "wrong_status": {
+      "result": "FAIL",
+      "log_sha256": "a26d3d2dadeae50a92bd588220c0a70506e476756b42c317188fe1846a72f3ab"
+    },
+    "corrupt": {
+      "result": "FAIL",
+      "log_sha256": "8ac2ec79d6392e6715b2ece31df26d2494f82d247d28fd1ec17cff904a721fa6"
+    },
+    "timeout": {
+      "result": "FAIL",
+      "log_sha256": "c1bb8ece6dbb3426d88a05b0b9c57e3ebb1c2d20d0b49ccd573b04bf697ccd20"
+    },
+    "stop_failure": {
+      "result": "FAIL",
+      "log_sha256": "3ee7a72633349034b8e59758a3cee88945e78520c29ca606fefcb690465c0870"
+    },
+    "vm_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "781f0f812ec1dc0eee828c3978c4b457d19d8e923a87c126f08fb0290330aa66"
+    },
+    "im_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "07a0348115005ecf4e8cffa49d87cd15f54597a03f92a2f9a00b1b5cd3c1b0c4"
+    }
+  }
+}
