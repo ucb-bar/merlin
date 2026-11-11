@@ -1,0 +1,87 @@
+{
+  "schema": "merlin.smolvla_expert_down2048_vmem_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.down_proj",
+  "fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
+  "program_sha256": "2eb0c4cb155b8e953c2d79b35abbe5d8dcfba4cbf45b1a9f13247468d37f8b76",
+  "source_sha256": "a748b9fe4edf8926fd25ce113c9c54494bf43edab22b6afaf74165671efdea9c",
+  "program_bytes": 240,
+  "imem_capacity_bytes": 65536,
+  "vmem_address_end_exclusive": 210944,
+  "vmem_capacity_bytes": 1048576,
+  "vmem_staged_bytes": 198656,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "tile_mnk": [
+    32,
+    32,
+    2048
+  ],
+  "restoration_exponent": -16,
+  "numerical_oracle": "independent selected RTL fma_bits 2048 ordered updates plus RTL VPU BF16 mul",
+  "activation_origin": "offline source-observed down input staged in VMEM; device-resident upstream path unconnected",
+  "silu_gate_up_candidate": {
+    "status": "selected RTL LUT numerical policy only; no connected Atlas execution",
+    "formula": "mul(mul(gate_BF16,0.5),add(1,tanh(mul(gate_BF16,0.5)))) then mul(up_BF16)",
+    "selected_rtl_tanh_table": "npu_model/configs/data/tanh.bin.gz; exhaustive BF16 table",
+    "difference_from_source_down_bf16": {
+      "mean_absolute": 0.0002579325227998197,
+      "max_absolute": 0.015625,
+      "different_bf16_words": 34924
+    }
+  },
+  "rtl_tile_drift_from_source": {
+    "mean_absolute": 0.006817408371716738,
+    "max_absolute": 0.04389217495918274,
+    "source_max_absolute": 0.5786139369010925
+  },
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "samples": [
+    {
+      "cycles": 36313,
+      "cycle_csr_delta": 36305,
+      "instruction_csr_delta": 1167,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 398,
+        "MatrixExecutionUnitSystolic": 8225,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 4355,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 6790
+      },
+      "mxu0_busy_duty": 0.22650290529562417,
+      "vpu_busy_duty": 0.11992950183130009,
+      "useful_macs": 2097152,
+      "useful_macs_per_cycle": 57.752099798970065,
+      "output_sha256": "9a958a8f5d0f7a19c97a467a292bec440029b738bb17ad2750da315a04a08f46",
+      "dma_bytes": 0
+    },
+    {
+      "cycles": 36313,
+      "cycle_csr_delta": 36305,
+      "instruction_csr_delta": 1167,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 398,
+        "MatrixExecutionUnitSystolic": 8225,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 4355,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 6790
+      },
+      "mxu0_busy_duty": 0.22650290529562417,
+      "vpu_busy_duty": 0.11992950183130009,
+      "useful_macs": 2097152,
+      "useful_macs_per_cycle": 57.752099798970065,
+      "output_sha256": "9a958a8f5d0f7a19c97a467a292bec440029b738bb17ad2750da315a04a08f46",
+      "dma_bytes": 0
+    }
+  ]
+}
