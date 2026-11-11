@@ -47,7 +47,10 @@ schedule as the baseline and at most one shortened-wait candidate per panel
 count. Report MXU and VPU busy fractions against the **same full program
 interval**, including setup and stores, with exact two-run output checks.
 An isolated peak window is additional data, never the primary utilization
-denominator. The target is at least 70% for one MXU **and** the VPU. If the
+denominator. Here `busy_cycles` means an engine has an in-flight operation;
+MXU pushes and pops count alongside matmul, so also report actual matmul
+commands and useful work. These model fractions are not board-side per-unit
+measurements. The target is at least 70% for one MXU **and** the VPU. If the
 bounded set cannot reach it, report the best measured pair and the limiting
 unit or dependency; do not extend the search without a new explicit plan.
 
