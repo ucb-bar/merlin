@@ -1,0 +1,69 @@
+{
+  "schema": "merlin.gate32_reversible_board_dryrun.v1",
+  "board_executed": false,
+  "cases": {
+    "mxu0_8": {
+      "artifact_sha256": {
+        "preparation.json": "8f889931341cf9aac2ec9ce36c08d7cc8f299c8b94e2480859598aa502888b81",
+        "program.bin": "37356122041741dd9c2c45b76261a716c85ba4269f8ba6dc7a9eede7e2eba3c9",
+        "run.openocd.tcl": "1174bbcc44c45c4b567d803acb50b0ca20da34b80dbd5b33c7dbbd510a386360"
+      },
+      "scenarios": {
+        "pass": {
+          "expected_runner_result": "RUN_RESULT=PASS",
+          "log_sha256": "388e2fbedeec7755104703fb2f15455086328dd04acbdee64c3c84f4f7762405"
+        },
+        "corrupt": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "5f50760be17b6d4e20deefa9751539caf52316fab0126d37e38ae94ebfb16475"
+        },
+        "timeout": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "58060bedf1b01eeb183ceb23254ee42056f05f54289fb4b7e8d47c6b3d6f15c8"
+        }
+      }
+    },
+    "mxu1_8": {
+      "artifact_sha256": {
+        "preparation.json": "0f5b6972a1652ed221b2b0634c19e8276a069cea0fb6ba106d60b2f433434e22",
+        "program.bin": "6e1acd2f7f9b743bff25cf4bb5d923c546a7d782a896c7e711f5823c1efe5c42",
+        "run.openocd.tcl": "bcc44a87f7671d25382de30ec0653e618e544f225cb8aae988aea7e8ed315163"
+      },
+      "scenarios": {
+        "pass": {
+          "expected_runner_result": "RUN_RESULT=PASS",
+          "log_sha256": "69eef5f533bca331fb59dd5d3a13bf3b818e8b95043e8da6db5b257d430225e5"
+        },
+        "corrupt": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "de9a297f54bc46f925f0d30b45e30bd1a21bcf32594670e463aba37c95a60024"
+        },
+        "timeout": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "47f4fbfa8b8f35e5d21175c4d82bf89d847de809938e676a732beb03a74215e6"
+        }
+      }
+    },
+    "mixed_pair": {
+      "artifact_sha256": {
+        "preparation.json": "7b0fcdb78ee7b7f2b66aeee196ca789745163696ff772815030ef0b177335a3a",
+        "program.bin": "fed4444a213d56f8e632e9453b6d5940b34922299520c0fb974f7515c534e8a3",
+        "run.openocd.tcl": "e89ac9d07e2d4b2693d73ee4c440f3985ca73703ddc7317dbf249ba599e10def"
+      },
+      "scenarios": {
+        "pass": {
+          "expected_runner_result": "RUN_RESULT=PASS",
+          "log_sha256": "e2064b91f611f6bb7570ba09d312343046720d97f2b08fdd00640c7b831256b1"
+        },
+        "corrupt": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "ba8b31e2ef4309313c5a4a77404d1a6d5cfd961b55b2547d537aa50f4fb9645f"
+        },
+        "timeout": {
+          "expected_runner_result": "RUN_RESULT=FAIL",
+          "log_sha256": "0b6e80d37922771f936c33ea08bf51507f3c2895c02ba4e0d7d6fd712e330924"
+        }
+      }
+    }
+  }
+}

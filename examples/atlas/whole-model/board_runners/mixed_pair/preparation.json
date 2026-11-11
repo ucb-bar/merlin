@@ -1,0 +1,22 @@
+{
+  "schema": "merlin.gate32_reversible_board_preparation.v1",
+  "case": "mixed_pair",
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "fixture_receipt_sha256": "f5429916ff747cc4f4d2214cef0e03a3d471671e8222e7f7a96ada516bd8cb24",
+  "model_receipt_sha256": "ca0162dd0bb1d494437a7075935883e9e725e54c37708b87305798210dc54767",
+  "source_sha256": "5266db07a538fb5472d18219103de64bb65dd4bbc372eb36686742c7c2891bc6",
+  "image_sha256": "fed4444a213d56f8e632e9453b6d5940b34922299520c0fb974f7515c534e8a3",
+  "image_bytes": 192,
+  "output_sha256": "aa6d9d5d154a40c81a2d517a1101a2e955dcaa399f2e103c683b09ca748456f1",
+  "output_words": 1024,
+  "vmem_window_bytes": 6144,
+  "vmem_guard_bytes": 8,
+  "vmem_save_words": 1538,
+  "imem_save_words": 48,
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "model_cycle_csr_delta": 906,
+  "model_instret_csr_delta": 39,
+  "requires_dram": false,
+  "board_ready": true,
+  "board_executed": false
+}
