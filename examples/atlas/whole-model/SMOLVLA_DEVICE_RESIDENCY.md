@@ -42,3 +42,13 @@ correctly rejects that artifact with one known host precision conversion.
 Consequently this application route cannot yet substantiate the requested
 Atlas-only layer execution. The native gate32 MXU0→VPU program is the path
 under qualification for an actual device-resident tile.
+
+The [runtime-pack VMEM image](gate32_runtime_pack_vmem.mlir) now has one
+guarded SoC board pass using a captured BF16 activation, TorchAO-packed
+immutable FP8 weight, VPU activation pack, MXU0, and VPU output scaling in
+one program. Its 168-byte image used no DMA; all 256 packed activation words
+and 512 BF16 output words matched, and the entire 1,538-word protected VMEM
+range was restored. The [board result](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md)
+records 1,091 sampled cycles and 33 instructions. This qualifies one tile;
+connected projections and layers still need device-resident tiling and
+numerical checks.
