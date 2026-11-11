@@ -23,6 +23,22 @@ runners, source receipts, and pinned model evidence are in their respective
 mask inputs; upstream projections and the last 18 queries are model-tested
 but were not part of this physical run.
 
+## Atlas clock calibration
+
+The selected Atlas `CSRFile` increments C00 once per Atlas clock, including
+while Atlas execution is stopped. A read-only JTAG probe halted the host,
+read C00 at three successive wall-clock intervals, and resumed the host.
+It measured 103,333,085 cycles / 2,072 ms = **49.871 MHz**,
+103,059,385 / 2,058 ms = **50.077 MHz**, and
+103,582,883 / 2,074 ms = **49.944 MHz**. This establishes an approximately
+**50 MHz Atlas clock** under the current board setup; it does not establish
+that the host CPU or any independently clocked peripheral runs at the same
+frequency. The task log `.tmp/atlas-clock-probe-2026-11-11.log` has SHA-256
+`4372b0595f1622d6964f2d7d4b80556282290f0932fad9e32123b759524e4c09`.
+No board memory or trace setting was changed. At 50 MHz, the physical
+in-program intervals above are approximately **71.5 µs** (gate),
+**74.3 µs** (Conv), and **126.1 µs** (attention), excluding JTAG transfer.
+
 ## Interpreting utilization
 
 The board measured kernel time and instruction count, **not per-unit busy
@@ -43,6 +59,16 @@ physical board occupancy. Thus the present compiler cases meet the requested
 70–80% target for modeled busy duty, while their measured useful MAC
 throughput is about 20% of single-array nominal peak. Optimizing useful
 throughput remains a separate objective.
+
+The emitted Atlas instruction stream and compiler schedule are known, so
+one can attribute *issued work* to MXU0, MXU1, and VPU. In-program C00
+snapshots around isolated phases can measure each phase's **physical elapsed
+cycles** and expose stalls or overlap relative to that schedule. TACIT could
+add a timestamped **host CPU** instruction trace if a readable sink is
+identified. Neither the known Atlas program nor a host trace by itself
+reports how many physical clock edges each Atlas engine's busy signal was
+asserted. Call such reconstructed unit occupancy a schedule/model estimate,
+and report physical elapsed cycles and useful MAC throughput separately.
 
 ## TACIT evidence
 
