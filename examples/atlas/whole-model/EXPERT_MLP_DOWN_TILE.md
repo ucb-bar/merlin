@@ -82,8 +82,9 @@ The companion `expert_down2048_resident_virtual.mlir` uses the
 135168..167935, FP8 weight slots at word 167936..184319, and the BF16 output
 slot at word 184320..184831. Its ABI receipt records every source-derived
 physical input hash. All 49,664 staged words fit the fixed 61,440-word spill
-frame and end at byte `0xB4800`, under 1 MiB. Atlas-MLIR's resident VMEM
-boundary prototype accepts this graph with the registered `--atlas-compile`
+frame and end at byte `0xB4800`, under 1 MiB. Atlas-MLIR resident VMEM
+boundary revision `7985b8b6f4396222735c13f55473f03d1efbedc9` accepts
+this graph with the registered `--atlas-compile`
 pipeline. `expert_down2048_resident_compiled.mlir` and its 6,404-byte binary
 are the resulting artifacts. The receipt
 `evidence/smolvla-expert-down2048-resident-compiler-model-v1.json` records

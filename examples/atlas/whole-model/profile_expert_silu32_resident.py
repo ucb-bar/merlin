@@ -75,6 +75,9 @@ def main() -> None:
     if counts["atlas.vpu_unary"] != 1 or counts["atlas.vpu_binary"] != 4:
         raise ValueError("SiLU formula instruction count differs")
     inventory=json.loads((args.atlas_source/"docs/selected-variant-inventory.json").read_text())
+    atlas_revision=subprocess.check_output(["git","-C",str(args.atlas_source),"rev-parse","HEAD"],text=True).strip()
+    if subprocess.check_output(["git","-C",str(args.atlas_source),"status","--porcelain"],text=True).strip():
+        raise ValueError("Atlas compiler source must be a clean pinned revision")
     instructions=[model_instruction(row,inventory,isa) for row in decode_binary(inventory,image)["instructions"]]
     identity=model_source_identity(args)
 
@@ -120,6 +123,8 @@ def main() -> None:
         raise ValueError("SiLU repetitions differ")
     result={"schema":"merlin.smolvla_expert_silu32_resident_model.v1","execution_tier":"npu_model_only",
             "checkpoint":receipt["checkpoint"],"fixture_sha256":receipt["fixture_sha256"],
+            "atlas_compiler_revision":atlas_revision,
+            "selected_variant_inventory_sha256":sha((args.atlas_source/"docs/selected-variant-inventory.json").read_bytes()),
             "program_origin":"Atlas registered virtual compiler, pinned resident VMEM input/output slots",
             "source_sha256":sha(source.encode()),"program_sha256":sha(image),"program_bytes":len(image),
             "imem_capacity_bytes":65536,"vmem_capacity_bytes":1048576,"vmem_staged_bytes":6144,

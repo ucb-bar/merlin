@@ -4,6 +4,8 @@
   "board_runs": 0,
   "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
   "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.down_proj",
+  "atlas_compiler_revision": "7985b8b6f4396222735c13f55473f03d1efbedc9",
+  "selected_variant_inventory_sha256": "d963f4e5b0a0b2674358f1512380825cddb993ac5aa41736a619bc1f5a6ad3f5",
   "fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
   "program_sha256": "987d1954ae97b4d4c6bfa5f5c2a767b9fa6ac19bbeb0ead437b0e5c829f1cf1c",
   "source_sha256": "55a2cee59b2156e978a2c200ada38f1d513c15d48f627f7bf9270785782ab9c8",

@@ -3,6 +3,8 @@
   "execution_tier": "npu_model_only",
   "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
   "fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
+  "atlas_compiler_revision": "7985b8b6f4396222735c13f55473f03d1efbedc9",
+  "selected_variant_inventory_sha256": "d963f4e5b0a0b2674358f1512380825cddb993ac5aa41736a619bc1f5a6ad3f5",
   "program_origin": "Atlas registered virtual compiler, pinned resident VMEM input/output slots",
   "source_sha256": "c2d0363889f7c27363d06d2086795455a34fbf95d9f6034e40eb0bb054e3c4bd",
   "program_sha256": "af0ecaa436b2755ff9b27ff5992aee2e4482109a41705ed0a7be35282b29c26a",

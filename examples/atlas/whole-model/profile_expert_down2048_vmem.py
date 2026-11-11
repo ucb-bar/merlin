@@ -147,6 +147,9 @@ def main() -> None:
     if any(row["operation"].startswith("atlas.dma") for row in program["instructions"]):
         raise ValueError("down tile contains DMA")
     inventory = json.loads((args.atlas_source / "docs/selected-variant-inventory.json").read_text())
+    atlas_revision = subprocess.check_output(["git", "-C", str(args.atlas_source), "rev-parse", "HEAD"], text=True).strip()
+    if subprocess.check_output(["git", "-C", str(args.atlas_source), "status", "--porcelain"], text=True).strip():
+        raise ValueError("Atlas compiler source must be a clean pinned revision")
     instructions = [model_instruction(row, inventory, isa) for row in decode_binary(inventory, image)["instructions"]]
     identity = model_source_identity(args)
 
@@ -260,6 +263,8 @@ def main() -> None:
         raise ValueError("model repetitions differ")
     result = {"schema": "merlin.smolvla_expert_down2048_vmem_model.v1", "execution_tier": "npu_model_only",
               "board_runs": 0, "checkpoint": receipt["checkpoint"], "source_module": receipt["module"],
+              "atlas_compiler_revision": atlas_revision,
+              "selected_variant_inventory_sha256": sha((args.atlas_source / "docs/selected-variant-inventory.json").read_bytes()),
               "fixture_sha256": receipt["fixture_sha256"], "program_sha256": sha(image), "source_sha256": sha(source.encode()),
               "program_bytes": len(image), "imem_capacity_bytes": 65536, "vmem_address_end_exclusive": end-4,
               "vmem_capacity_bytes": 1048576, "vmem_staged_bytes": 131072+65536+2048,
