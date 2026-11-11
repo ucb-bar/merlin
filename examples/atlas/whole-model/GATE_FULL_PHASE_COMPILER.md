@@ -85,7 +85,10 @@ retained on-chip data. At phase changes it copies only immutable, already
 quantized FP8 weight bytes into the same VMEM bank: 659,456, 659,456 and
 188,416 bytes, respectively. No activation or output tensor is numerically
 processed by the host between launches. The harness reads VMEM after each
-launch solely for verification.
+launch solely for verification and to initialize the next model core. That
+bytewise VMEM transfer is a model-harness convenience; it is not a qualified
+same-core resident phase transition or a permitted physical runtime data
+path. A same-core halted IMEM-reload replay is being qualified separately.
 
 All **128 M32×N32 output tiles** (50 valid rows × 2,048 channels) matched
 independent ordered BF16-FMA MXU0 target oracles in both runs. After every
@@ -122,5 +125,6 @@ PYTHONPATH="$NPU_MODEL_ROOT:$ATLAS_SOURCE:$ATLAS_SOURCE/python:src" \
 ```
 
 The output is a VMEM tile-major layout. This result establishes complete
-gate computation and phase persistence in the pinned model; it does not yet
-establish a general layer-layout handoff to the next compiled operator.
+gate computation and expected per-launch VMEM state in the pinned model; it
+does not yet establish same-core resident continuity or a general layer-layout
+handoff to the next compiled operator.

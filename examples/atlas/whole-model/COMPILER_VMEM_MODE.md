@@ -173,13 +173,20 @@ subgroup has compiled and passed two pinned full-memory model runs with the
 entire N896 weight bank and persistent N2048 output region staged/guarded.
 The [capacity plan](GATE_FULL_PHASE_COMPILER_CAPACITY.md) and
 [subgroup proof](GATE_FULL_PHASE_COMPILER.md) record the exact bounds.
+All 32 distinct subgroup images have since compiled and matched the full
+M50×N2048 gate target and expected VMEM state after every launch in two
+model runs: 365,312 compute cycles, 78.57% MXU0 duty, and 201.82 valid
+MACs/cycle. That first multi-launch harness rehydrates VMEM into a fresh
+model core for each image, so same-core continuity without a host VMEM copy
+is still being qualified. The 1,507,328 bytes of immutable phase weight
+uploads and program reloads are excluded from compute cycles.
 A 17,712-byte N128 image also ran exactly in the model and fits the 64 KiB
 practical IMEM bound, but remains unqualified because its temporary emitter
 reused an N64 source identity and its private spill is excluded from bytewise
 target comparison.
 
-Next, extend the gate subgroup across the full M50×N2048 three weight
-phases, tile the connected K2048 expert output across remaining M/N groups,
+Next, qualify same-core full-gate phase continuity and a downstream layout
+handoff, tile the connected K2048 expert output across remaining M/N groups,
 and connect the 50-query/64-output attention kernel to K/V and
 projection/RoPE producers.
 The hand-scheduled reference results are comparison oracles for each step,
