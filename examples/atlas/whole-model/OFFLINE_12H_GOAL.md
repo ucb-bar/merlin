@@ -99,7 +99,9 @@ Atlas, save its complete touched VMEM window and guards, stage and read back
 all operands and IMEM words, start exactly once, poll finitely for ECALL,
 compare every expected output/intermediate and cycle/instret bracket, stop
 Atlas on both pass and failure, restore and read back every saved VMEM word,
-and resume the host. Mark `board_ready=true` only after all offline checks.
+and resume the host only after a confirmed stop and complete restoration.
+If stop or restoration fails, leave the host halted and report the recovery
+state explicitly. Mark `board_ready=true` only after all offline checks.
 Do not execute these runners during this goal.
 
 ## Deliverables and stopping rule
