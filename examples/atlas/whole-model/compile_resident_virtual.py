@@ -48,8 +48,11 @@ def compile_resident_virtual(
                 ("--n-tiles", "4"),
             ),
         }
-        if workload == "smolvla-patch-conv-k768-tile":
-            emitter = "emit_patch768_virtual.py"
+        if workload in {"smolvla-patch-conv-k768-tile", "smolvla-patch-conv-k768-raw-strip"}:
+            emitter = (
+                "emit_patch768_raw_strip_virtual.py" if workload == "smolvla-patch-conv-k768-raw-strip"
+                else "emit_patch768_virtual.py"
+            )
             fixture = adapter.parents[3] / "model2mlir" / "workloads" / "smolvla" / "fixtures" / "patch768_mxu0"
             fixture_npz = fixture / "panel.npz"
             emitter_args = []

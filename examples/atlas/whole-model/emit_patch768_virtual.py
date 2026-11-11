@@ -104,7 +104,7 @@ def semantic_request(capture: dict, fixture_sha: str) -> KernelRequest:
     )
 
 
-def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
+def emit_virtual(request: KernelRequest, *, raw_strip_alias: bool = False) -> tuple[str, dict[str, int]]:
     lines = [
         "// Pretrained Conv2d weights and source-captured im2col panels; registered virtual compiler input.",
         "module {",
@@ -113,17 +113,37 @@ def emit_virtual(request: KernelRequest) -> tuple[str, dict[str, int]]:
     ]
     slots: dict[str, int] = {}
     word = 135168
-    for panel in range(24):
-        for name, kind, words in ((f"activation_{panel}", "bf16", 512), (f"weight_{panel}", "fp8", 256)):
-            if request.node(name).op != "input":
-                raise ValueError("semantic panel boundary changed")
-            slots[name] = word
-            lines.append(
-                f'    %{name}_slot = "atlas.virtual_slot"() '
-                f'{{kind = "{kind}", words = {words} : i32, slot_word = {word} : i32, '
-                'purpose = "input", pinned = true} : () -> !atlas.virtual_spill'
-            )
-            word += words
+    if raw_strip_alias:
+        slot_order = (
+            [(f"activation_{panel}", "bf16", 512) for panel in range(24)]
+            + [(f"weight_{panel}", "fp8", 256) for panel in range(24)]
+        )
+    else:
+        slot_order = [
+            (name, kind, words)
+            for panel in range(24)
+            for name, kind, words in
+            ((f"activation_{panel}", "bf16", 512), (f"weight_{panel}", "fp8", 256))
+        ]
+    for name, kind, words in slot_order:
+        node = request.node(name)
+        if raw_strip_alias and name.startswith("activation_"):
+            panel = int(name.removeprefix("activation_"))
+            if node.op != "atlas_patch_raw_strip_panel_alias" or node.inputs != ("raw_strip",) or dict(node.attrs) != {
+                "channel": panel // 8, "row_pair": panel % 8, "source_byte_offset": panel * 2048
+            }:
+                raise ValueError("semantic raw-strip alias changed")
+        elif node.op != "input":
+            raise ValueError("semantic panel boundary changed")
+        slots[name] = word
+        lines.append(
+            f'    %{name}_slot = "atlas.virtual_slot"() '
+            f'{{kind = "{kind}", words = {words} : i32, slot_word = {word} : i32, '
+            'purpose = "input", pinned = true} : () -> !atlas.virtual_spill'
+        )
+        word += words
+    if raw_strip_alias and any(slots[f"activation_{panel}"] != 135168 + panel * 512 for panel in range(24)):
+        raise ValueError("raw-strip panel slots are not contiguous source bytes")
     for name, purpose in (("bias", "input"), ("output", "output")):
         slots[name] = word
         lines.append(

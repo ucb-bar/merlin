@@ -20,6 +20,7 @@ def main() -> None:
     parser.add_argument("--model-root", type=Path, required=True)
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
+    parser.add_argument("--raw-strip", action="store_true", help="stage the checked source image strip directly")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
@@ -43,7 +44,10 @@ def main() -> None:
     if (
         compiled.get("schema") != "merlin.atlas_resident_virtual_compile.v1"
         or not isinstance(source, dict)
-        or source.get("schema") != "merlin.smolvla_patch768_virtual_source.v1"
+        or source.get("schema") != (
+            "merlin.smolvla_patch768_raw_strip_source.v1" if args.raw_strip
+            else "merlin.smolvla_patch768_virtual_source.v1"
+        )
         or compiled["virtual_sha256"] != source["virtual_sha256"]
         or compiled["requires_dram"]
         or compiled["dma_instruction_count"]
@@ -56,6 +60,7 @@ def main() -> None:
         raise ValueError("pretrained patch source fixture hash differs")
     with np.load(args.fixture_npz, allow_pickle=False) as fixture:
         activation_bf16 = fixture["full_activation_bf16_words"].copy()
+        raw_strip = fixture["full_image_strip_bf16_words"].copy()
         activation_fp8 = fixture["full_activation_fp8"].copy()
         weight_fp8 = fixture["full_weight_fp8"].copy()
         bias = fixture["bias_broadcast_bf16_words"].copy()
@@ -79,12 +84,22 @@ def main() -> None:
     restored = RtlNumerics.mul(acc_bf16, factor.expand_as(acc_bf16))
     bias_bf16 = torch.from_numpy(bias.view(np.int16).copy()).view(torch.bfloat16)
     target_words = RtlNumerics.add(restored, bias_bf16).view(torch.int16).numpy().view(np.uint16).copy()
-    staged_a = activation_bf16.reshape(24, 32, 2, 16).transpose(0, 2, 1, 3).astype("<u2").tobytes()
+    physical_panels = activation_bf16.reshape(24, 32, 2, 16).transpose(0, 2, 1, 3).astype("<u2").tobytes()
+    if args.raw_strip:
+        if raw_strip.shape != (3, 16, 512) or raw_strip.astype("<u2").tobytes() != physical_panels:
+            raise ValueError("raw source strip is not all 24 physical activation panels")
+        staged_a = raw_strip.astype("<u2").tobytes()
+        if source["panel_alias_count"] != 24 or source["raw_strip_bytes"] != len(staged_a):
+            raise ValueError("raw strip alias count or byte length differs")
+        if [digest(staged_a[i * 2048:(i + 1) * 2048]) for i in range(24)] != source["panel_alias_bytes_sha256"]:
+            raise ValueError("source raw-strip panel alias hashes differ")
+    else:
+        staged_a = physical_panels
     staged_w = weight_fp8.tobytes()
     staged_bias = physical_bf16(bias)
     expected_output = physical_bf16(target_words)
     if (
-        digest(staged_a) != source["activation_staging_sha256"]
+        digest(staged_a) != source["raw_strip_staging_sha256" if args.raw_strip else "activation_staging_sha256"]
         or digest(staged_w) != source["weight_staging_sha256"]
         or digest(staged_bias) != source["bias_staging_sha256"]
         or digest(physical_bf16(format_only_raw)) != source["format_only_raw_sha256"]
@@ -95,10 +110,17 @@ def main() -> None:
     first = min(slots.values()) * 4 - 4
     last = (slots["output"] + 512) * 4 + 4
     initial = bytearray((index * 13 + 71) % 256 for index in range(last - first))
+    if args.raw_strip:
+        raw_at = slots["activation_0"] * 4 - first
+        if any(slots[f"activation_{panel}"] * 4 != slots["activation_0"] * 4 + panel * 2048
+               for panel in range(24)):
+            raise ValueError("raw strip panel slots are not contiguous")
+        initial[raw_at:raw_at + len(staged_a)] = staged_a
     for panel in range(24):
-        a_at = slots[f"activation_{panel}"] * 4 - first
         w_at = slots[f"weight_{panel}"] * 4 - first
-        initial[a_at : a_at + 2048] = staged_a[panel * 2048 : (panel + 1) * 2048]
+        if not args.raw_strip:
+            a_at = slots[f"activation_{panel}"] * 4 - first
+            initial[a_at : a_at + 2048] = staged_a[panel * 2048 : (panel + 1) * 2048]
         initial[w_at : w_at + 1024] = staged_w[panel * 1024 : (panel + 1) * 1024]
     bias_at = slots["bias"] * 4 - first
     out_at = slots["output"] * 4 - first
@@ -113,12 +135,12 @@ def main() -> None:
         raise ValueError("selected RTL differs from pinned model inventory")
     instructions = [model_instruction(row, inventory, isa) for row in decode_binary(inventory, image)["instructions"]]
     config = DefaultHardwareConfig()
-    config.arch_state_config = dataclasses.replace(
-        config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=317
-    )
     torch.set_num_threads(1)
     samples = []
-    for _ in range(2):
+    for seed in (317, 719):
+        config.arch_state_config = dataclasses.replace(
+            config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed
+        )
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
         core.load_program(InstantiableProgram(instructions))
         core.arch_state.vmem.fill_(0xCD)
@@ -153,13 +175,17 @@ def main() -> None:
         raise ValueError("two pinned patch runs differ")
     cycles = samples[0]["cycles"]
     receipt = {
-        "schema": "merlin.smolvla_patch768_resident_compiled_model.v1",
+        "schema": (
+            "merlin.smolvla_patch768_raw_strip_compiled_model.v1" if args.raw_strip
+            else "merlin.smolvla_patch768_resident_compiled_model.v1"
+        ),
         "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
         "board_runs": 0,
         "compiler_receipt_sha256": digest((args.compiled_dir / "receipt.json").read_bytes()),
         "program_sha256": compiled["program_sha256"],
         "request_digest": source["request_digest"],
         "model_source": model_source_identity(args),
+        "model_init_seeds": [317, 719],
         "samples": samples,
         "useful_mac_count": 32 * 32 * 768,
         "useful_mac_per_cycle": 32 * 32 * 768 / cycles,
@@ -167,7 +193,10 @@ def main() -> None:
         "target_oracle": "separate scalar MXU0 fma_bits, then RTL BF16 VPU mul/add",
         "mxu0_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / cycles,
         "vpu_engine_busy_fraction": samples[0]["unit_busy_cycles"]["VectorExecutionUnit"] / cycles,
-        "im2col_input": "source-captured BF16 panels; device gather not yet lowered",
+        "im2col_input": (
+            "24 source-proven zero-copy BF16 raw-strip aliases; initial host strip selection/BF16 cast"
+            if args.raw_strip else "source-captured BF16 panels; device gather not yet lowered"
+        ),
         "requires_dram": False,
         "dma_bytes": 0,
         "vmem_capacity_bytes": 1048576,
