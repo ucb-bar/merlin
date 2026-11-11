@@ -26,8 +26,14 @@ FP8 activation and invalidates MXU1 output.
 The resident graph's three primitive boundaries currently report
 `caller_premise_unchecked` for their numerical domains. Its output scaling
 uses selected BF16 multiplication; exact equivalence to `qlinear` exponent
-restoration and TorchAO F32 linear is unproven. This is a compilation and
-residency result, not a numerical pass.
+restoration and TorchAO F32 linear is unproven. A separate [pinned RTL-model
+replay](evidence/smolvla-gate32-native-mxu1-physical-model-v1.json) of this
+508-byte image and the physical BF16 input checked two runs: the intermediate
+packed bytes exactly match TorchAO's FP8 activation, and the final bytes match
+an independent MXU1-cap448 plus BF16-scale oracle. Each run took 10,416 model
+cycles. The result differs from the fixture's MXU0 oracle by 796 of 2,048
+physical output bytes because it uses MXU1's selected accumulation policy.
+This is a model result for one panel; no board execution is claimed.
 
 ## Two-launch typed application, retained as a diagnostic
 
