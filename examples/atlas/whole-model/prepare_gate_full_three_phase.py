@@ -25,6 +25,7 @@ def main() -> None:
     parser.add_argument("--compiler-source", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--mixed-units", action="store_true")
     args = parser.parse_args()
     if args.out_dir.exists():
         parser.error("output directory must be fresh")
@@ -56,6 +57,7 @@ def main() -> None:
                 str(phase),
                 "--group",
                 str(group),
+                *(["--mixed-units"] if args.mixed_units else []),
                 "--out-dir",
                 str(source_dir),
             ],
@@ -73,7 +75,7 @@ def main() -> None:
                 "merlin.compile_cli",
                 "--atlas-bringup-no-dram",
                 "--workload",
-                "smolvla-gate-full-phase-n64",
+                "smolvla-gate-full-phase-n64-mixed" if args.mixed_units else "smolvla-gate-full-phase-n64",
                 "--bringup-virtual-ir",
                 str(source_dir / "virtual.mlir"),
                 "--bringup-source-receipt",
@@ -108,6 +110,13 @@ def main() -> None:
             or digest(image) != compiled["program_sha256"]
             or compiled["virtual_sha256"] != source["virtual_sha256"]
             or not source["resident_full_vmem"]
+            or source["schema"]
+            != (
+                "merlin.smolvla_gate_full_phase_n64_mixed_virtual_source.v1"
+                if args.mixed_units
+                else "merlin.smolvla_gate_full_phase_n64_virtual_source.v1"
+            )
+            or source.get("output_units") != ([0, 1, 0, 1] if args.mixed_units else None)
         ):
             raise ValueError(f"{stem} violates pinned bringup compilation contract")
         return {
@@ -121,6 +130,14 @@ def main() -> None:
             "program_sha256": compiled["program_sha256"],
             "program_bytes": len(image),
             "output_oracle_hashes": source["target_oracle_vmem_bytes_sha256"],
+            **(
+                {
+                    "source_receipt_sha256": digest((source_dir / "receipt.json").read_bytes()),
+                    "source_request_sha256": digest((source_dir / "request.json").read_bytes()),
+                }
+                if args.mixed_units
+                else {}
+            ),
         }
 
     cases = [(phase, group) for phase, tiles in enumerate(PHASE_N_TILES) for group in range(tiles // 2)]
@@ -145,7 +162,12 @@ def main() -> None:
         raise ValueError("phase groups do not cover every N32 tile exactly once")
     first = json.loads((output / entries[0]["compiled_dir"] / "receipt.json").read_text())
     manifest = {
-        "schema": "merlin.smolvla_gate_full_three_phase_compile.v1",
+        "schema": (
+            "merlin.smolvla_gate_full_three_phase_mixed_compile.v1"
+            if args.mixed_units
+            else "merlin.smolvla_gate_full_three_phase_compile.v1"
+        ),
+        **({"output_units_per_group": [0, 1, 0, 1]} if args.mixed_units else {}),
         "source_fixture_sha256": digest(fixture.read_bytes()),
         "compiler_source_revision": first["compiler_source_revision"],
         "compiler_tool_sha256": first["compiler_tool_sha256"],

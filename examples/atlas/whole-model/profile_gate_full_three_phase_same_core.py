@@ -12,7 +12,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from atlas_bringup_gate import digest, mxu0_target_oracle
-from emit_gate_full_phase_virtual import PHASE_N_TILES
+from emit_gate_full_phase_virtual import PHASE_N_TILES, layout
+from independent_mxu1_ipt_oracle import mxu1_accumulate, scale_to_bf16
 
 
 def main() -> None:
@@ -24,6 +25,7 @@ def main() -> None:
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--mixed-units", action="store_true")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("model receipt output must be fresh")
@@ -39,7 +41,12 @@ def main() -> None:
     manifest_path = args.compiled_root / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     if (
-        manifest["schema"] != "merlin.smolvla_gate_full_three_phase_compile.v1"
+        manifest["schema"]
+        != (
+            "merlin.smolvla_gate_full_three_phase_mixed_compile.v1"
+            if args.mixed_units
+            else "merlin.smolvla_gate_full_three_phase_compile.v1"
+        )
         or manifest["total_images"] != 32
         or manifest["phase_n_tiles"] != list(PHASE_N_TILES)
         or manifest["requires_dram"]
@@ -63,7 +70,11 @@ def main() -> None:
     oracle_float = np.empty((64, 2048), dtype=np.float32)
     for m in range(2):
         for n in range(64):
-            oracle = mxu0_target_oracle(a_fp8[m], w_fp8[n])
+            oracle = (
+                scale_to_bf16(mxu1_accumulate(a_fp8[m], w_fp8[n], 23))
+                if args.mixed_units and n % 2
+                else mxu0_target_oracle(a_fp8[m], w_fp8[n])
+            )
             if m == 1 and np.any(oracle[18:]):
                 raise ValueError("padded M rows are not zero")
             oracle_bytes[m, n] = oracle.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
@@ -93,20 +104,37 @@ def main() -> None:
             or len(image) > 65536
             or compiled["compiler_source_revision"] != manifest["compiler_source_revision"]
             or compiled["compiler_tool_sha256"] != manifest["compiler_tool_sha256"]
+            or (args.mixed_units and compiled["source_receipt_sha256"] != entry["source_receipt_sha256"])
             or compiled["selected_rtl_revision"] != manifest["selected_rtl_revision"]
             or compiled["requires_dram"]
             or compiled["dma_instruction_count"]
             or not source["resident_full_vmem"]
+            or source["schema"]
+            != (
+                "merlin.smolvla_gate_full_phase_n64_mixed_virtual_source.v1"
+                if args.mixed_units
+                else "merlin.smolvla_gate_full_phase_n64_virtual_source.v1"
+            )
+            or source.get("output_units") != ([0, 1, 0, 1] if args.mixed_units else None)
             or source["global_n_tile_start"] != n0
+            or source["slot_words"] != layout(entry["phase"], entry["group"])[1]
             or source["activation_staging_sha256"] != digest(staged_a)
             or source["weight_staging_sha256"] != [digest(w_fp8[n].tobytes()) for n in (n0, n0 + 1)]
             or source["target_oracle_vmem_bytes_sha256"]
             != [digest(oracle_bytes[m, n]) for m in range(2) for n in (n0, n0 + 1)]
         ):
             raise ValueError(f"phase {entry['phase']} group {entry['group']} source or image differs")
-        instructions[entry["phase"], entry["group"]] = [
-            model_instruction(row, inventory, isa) for row in decode_binary(inventory, image)["instructions"]
-        ]
+        decoded = decode_binary(inventory, image)["instructions"]
+        matmuls = {
+            unit: sum(
+                row["operation"] == "atlas.mxu_matmul" and row["fields"]["unit"] == unit
+                for row in decoded
+            )
+            for unit in (0, 1)
+        }
+        if matmuls != ({0: 46, 1: 46} if args.mixed_units else {0: 92, 1: 0}):
+            raise ValueError(f"phase {entry['phase']} group {entry['group']} matrix update count differs")
+        instructions[entry["phase"], entry["group"]] = [model_instruction(row, inventory, isa) for row in decoded]
 
     config = DefaultHardwareConfig()
     config.arch_state_config = dataclasses.replace(
@@ -214,7 +242,12 @@ def main() -> None:
     busy = samples[0]["unit_busy_cycles_sum"]
     valid_macs = 50 * 2048 * 720
     receipt = {
-        "schema": "merlin.smolvla_gate_full_three_phase_same_core_model.v1",
+        "schema": (
+            "merlin.smolvla_gate_full_three_phase_mixed_same_core_model.v1"
+            if args.mixed_units
+            else "merlin.smolvla_gate_full_three_phase_same_core_model.v1"
+        ),
+        **({"output_units_per_group": [0, 1, 0, 1]} if args.mixed_units else {}),
         "execution_tier": "npu_model_only",
         "board_runs": 0,
         "one_core_per_complete_run": True,
@@ -224,6 +257,18 @@ def main() -> None:
         "compile_manifest_sha256": digest(manifest_path.read_bytes()),
         "selected_rtl_revision": manifest["selected_rtl_revision"],
         "total_images": 32,
+        **(
+            {
+                "logical_output_elements": 50 * 2048,
+                "padded_output_elements": 64 * 2048,
+                "target_oracle_output_tiles": 2 * 64,
+                "engine_busy_includes_weight_push_pop": True,
+                "physical_imem_reload_cycles_measured": False,
+                "compute_cycles_excluding_upload_and_imem_reload": cycles,
+            }
+            if args.mixed_units
+            else {}
+        ),
         "phase_n_tiles": list(PHASE_N_TILES),
         "phase_weight_upload_bytes": manifest["phase_weight_upload_bytes"],
         "total_immutable_weight_upload_bytes": sum(manifest["phase_weight_upload_bytes"]),
