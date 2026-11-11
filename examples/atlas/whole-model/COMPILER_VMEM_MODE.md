@@ -57,7 +57,8 @@ python -m merlin.compile_cli --atlas-bringup-no-dram \
 ```
 
 The auto source cases are `smolvla-gate32-k32`, `smolvla-gate32-k720`,
-`smolvla-gate-m50n64-k720`, `smolvla-q-rope-prefix32`, and
+`smolvla-gate-m50n64-k720`, `smolvla-gate-m50n128-k720`,
+`smolvla-gate-m50n64-mixed-k720`, `smolvla-q-rope-prefix32`,
 `smolvla-v-prefix32-xlu`, and `smolvla-patch-conv-k768-tile` (the last requires the sibling pinned
 Model2MLIR source fixture). The Q case checks its pinned pretrained fixture
 against the source capture receipt before generating the complete K720 Q
