@@ -14,6 +14,8 @@ the two-panel rows repeat that same tile to isolate scheduling.
 | VMEM two-panel serial, prepacked | 1,528 | 322 (21.07%) | 0 | 197 (12.89%) | 0 | 0 | not run |
 | VMEM two-panel interleaved, prepacked | 1,401 | 322 (22.98%) | 0 | 197 (14.06%) | 0 | 66 (4.71%) | **1,393 / 46, pass** |
 | VMEM eight-panel interleaved reuse, prepacked | 2,233 | 1,057 (47.34%) | 0 | 593 (26.56%) | 0 | 264 (11.82%) | not run |
+| VMEM eight-panel MXU1 interleaved reuse, prepacked | 2,233 | 0 | 577 (25.84%) | 593 (26.56%) | 0 | not applicable | not run |
+| VMEM mixed MXU0+MXU1 gate pair, prepacked | 914 | 161 (17.61%) | 101 (11.05%) | 197 (21.55%) | 0 | unmeasured | not run |
 | Native resident VPU pack→MXU1→VPU scale, DRAM | 10,416 | 35 (0.34%) | 70 (0.67%) | 199 (1.91%) | 9,662 (92.76%) | unmeasured | not run |
 
 The interleaved schedule reduces modeled cycles by **127/1,528 = 8.3%**
@@ -28,29 +30,41 @@ isolate scheduling; it does not represent eight distinct SmolVLA tiles or
 exercise runtime BF16 activation packing. Its serial counterpart takes
 2,485 modeled cycles, so interleaving saves 252 cycles (10.1%). This is
 [model-only evidence](evidence/smolvla-gate32-reuse-sweep-model-v1.json).
+The MXU1 eight-panel variant uses its independent cap448 BF16 oracle and has
+128 modeled MXU1/VPU concurrent busy cycles; it is
+[model-only evidence](evidence/smolvla-gate32-reuse-mxu1-sweep-model-v1.json).
+The mixed two-output gate pair measures 35 concurrent MXU0/MXU1 busy cycles
+in its 914-cycle model interval, but both units' complete-interval busy
+fractions remain low. Its [exact model receipt](evidence/smolvla-gate32-mixed-mxu0-mxu1-model-v1.json)
+does not establish high throughput or a board result.
 
 The current utilization is modest even without DMA. Conservative explicit
-delays, one or two small panels, and limited reuse account for much of each
-interval. The DRAM-backed native rows are dominated by DMA in this model.
-Next optimization experiments should vary safe schedule spacing and increase
-panel reuse while checking exact outputs and unit overlap. Mixed MXU0+MXU1
-composition remains a separate compiler gap. A synthetic VMEM-only attention
+delays and stores still occupy much of each interval; prepacked reuse gives
+the VPU only an output scale per panel. The DRAM-backed native rows are
+dominated by DMA in this model. The next bounded sweep adds runtime BF16
+packing on each panel and targets at least 70% busy for one MXU and the VPU
+over the same full interval. Mixed MXU0+MXU1 semantic compiler composition
+remains a separate gap even though the hand-scheduled mixed probe passes.
+A synthetic VMEM-only attention
 tile now runs MXU0→VPU softmax/pack→MXU1 in the pinned model with exact output
 and zero DMA, but its 3,243-cycle interval has only 161/101/534 busy cycles
 for MXU0/MXU1/VPU (4.96%/3.11%/16.47%). Scalar probability relayout dominates;
 this attention tile has not run on the board. See
 [the attention receipt](evidence/attention32-vmem-model-v1.json).
 
-The source-derived 32-key attention diagnostic stays in one VMEM-only image
-and reports 3,507 model cycles with MXU0/MXU1/VPU busy for 161/101/796 cycles
-(4.59%/2.88%/22.70%). It uses prepacked Q/K/V as test inputs and has no
-board result or full-layer equivalence claim. See
-[its receipt](evidence/attention32-pretrained-vmem-model-v1.json).
+The source-derived 32-key attention diagnostic stays in one VMEM-only image.
+Its board-guarded version reports 3,510 model cycles with MXU0/MXU1/VPU busy
+for 161/101/796 cycles (4.59%/2.88%/22.68%). It uses prepacked Q/K/V as
+test inputs and has no board result or full-layer equivalence claim. Its
+[guarded receipt](evidence/attention32-pretrained-guarded-vmem-model-v1.json)
+is paired with an offline-tested reversible runner.
 
 Receipts: [MXU0→VPU native](evidence/smolvla-gate32-device-model-v1.json),
 [VMEM runtime pack](evidence/smolvla-gate32-runtime-pack-vmem-model-v1.json),
 [VMEM runtime pack MXU1](evidence/smolvla-gate32-runtime-pack-mxu1-vmem-model-v1.json),
 [two-panel comparison](evidence/smolvla-gate32-two-panel-overlap-model-v1.json),
 [eight-panel reuse sweep](evidence/smolvla-gate32-reuse-sweep-model-v1.json),
+[MXU1 reuse sweep](evidence/smolvla-gate32-reuse-mxu1-sweep-model-v1.json),
+[mixed-unit probe](evidence/smolvla-gate32-mixed-mxu0-mxu1-model-v1.json),
 [native MXU1](evidence/smolvla-gate32-native-mxu1-physical-model-v1.json),
 and [SoC board results](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md).

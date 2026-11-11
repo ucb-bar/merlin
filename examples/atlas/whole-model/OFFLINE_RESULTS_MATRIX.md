@@ -29,20 +29,31 @@ ablations, not distinct SmolVLA layer tiles.
 ## Full-shape admission and no-DRAM blockers
 
 - [Full expert gate shape](SMOLVLA_GATE_SHAPE.md): M50×N2048×K720 compiles a
-  ten-launch diagnostic image, but its FP8 weight alone is 1,474,560 B,
+  ten-launch diagnostic image against an external device window, but that
+  image is **not admitted for the no-DRAM board plan**. Its FP8 weight alone
+  is 1,474,560 B,
   exceeding the conservative 1 MiB VMEM cap. Its tentative 241,664 B
   per-launch I/O footprint does not solve the full-weight residency problem.
   Require a checked VMEM banking/reuse schedule; no DRAM fallback is admitted.
 - [Expert attention shapes](SMOLVLA_ATTENTION_SHAPES.md): QK per head
   50×163×64 and PV 50×64×163 plus six-tile 163-column BF16 softmax compile
-  separately. They are not one connected, source-equivalent masked attention
-  image. Verify Q/K/V producer residency, mask, score/probability layout,
-  key tiling, and numerical drift before calling a full layer executable.
+  separately using a diagnostic 256 KiB external device window. Those
+  compiled artifacts are **not admitted for this no-DRAM board plan**. They
+  are not one connected, source-equivalent masked attention image. Verify
+  Q/K/V producer residency, mask, score/probability layout, key tiling, and
+  numerical drift in a VMEM-only image before calling a full layer executable.
 - [Vision patch shape](PATCH32.md): the BF16 image is 1,572,864 B, above the
   VMEM cap. A 3×16×512 BF16 strip is 49,152 B and flattened FP8 weights are
   589,824 B; a candidate strip/weight/output allocation is below 1 MiB
   before buffers and alignment, but gather, K768 accumulation, bias and
   streaming need a verified VMEM-only schedule.
+- [QEMU host bridge](HOST_ISS_VMEM_GAP.md): one checked read-only probe found
+  that the available bridge pins a different `npu_model`, exposes IMEM/CSR
+  but no VMEM MMIO, and requires DRAM/DMA staging. Its checkout also lacks
+  required dependencies and `qemu-system-riscv64` is absent from `PATH`.
+  The VMEM-only gate cannot be admitted through this bridge as-is. We will
+  not substitute a DRAM-backed run; the direct pinned `npu_model` replays
+  above remain the executable device evidence.
 
 ## Next connected-board run order (for operator review tomorrow)
 
