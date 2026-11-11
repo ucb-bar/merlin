@@ -13,10 +13,17 @@ single-image cases; that profiler checks an independent Atlas arithmetic oracle
 and records MXU0/MXU1/VPU busy-cycle deltas. A failed profile is retained in a
 case log and makes the driver fail.
 
+`--include-secondary` additionally tries an MXU1 tile, MXU0/MXU1 plus VPU
+consumer graphs, and VPU-only add/mul/ReLU at 1/4/16/64 tiles. Compiler
+refusals are retained as explicit cases. On the current compiler, MXU1 32×32×32,
+MXU0→VPU ReLU, and two MXU0 products→VPU add compile; a mixed MXU0/MXU1→VPU
+graph and most standalone VPU chains are refused. These results identify
+lowering work; they are not performance measurements or numerical qualification.
+
 Generated programs use DRAM/DMA. The board field is therefore explicitly
 `requires_vmem_resident_lowering`, even if image and buffer sizes fit; this
-driver never touches JTAG. MXU1 continuation, VPU-only chains, and simultaneous
-unit overlap require their own separately qualified generators and receipts.
+driver never touches JTAG. MXU1 continuation and simultaneous unit overlap
+require separately qualified execution and model traces.
 Do not use this sweep's compile status as numerical or board evidence.
 
 For the 2026-11-06 bringup review, see the [meeting brief and figure set](MEETING_BRIEF_2026-11-06.md).

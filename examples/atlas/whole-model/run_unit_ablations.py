@@ -70,6 +70,216 @@ def admission(compiled: dict) -> dict:
     }
 
 
+def secondary_requests():
+    """Independent MXU1 and VPU requests; output remains diagnostic."""
+    from atlas_mlir_native.binding import (
+        BF16_ADD_ATTRS,
+        BF16_MUL_ATTRS,
+        BF16_RELU_ATTRS,
+        MXU0_INPUT_DOMAIN,
+        MXU0_POLICY,
+        MXU1_INPUT_DOMAIN,
+        MXU1_POLICY,
+        TARGET_IDENTITY,
+        _mxu0_maps,
+    )
+
+    from merlin.semantic_compiler.model import (
+        KernelRequest,
+        SemanticNode,
+        TensorType,
+        pointwise_identity_maps,
+    )
+
+    fp8 = TensorType((32, 32), "fp8_e4m3", "raw-bit-pattern")
+    bf16_mxu1 = TensorType((32, 32), "bf16", MXU1_POLICY)
+    attrs = (("input_domain", MXU1_INPUT_DOMAIN),)
+    yield (
+        "mxu1_32x32x32",
+        KernelRequest(
+            (
+                SemanticNode("a", "input", (), fp8, attrs, "input"),
+                SemanticNode("w", "input", (), fp8, attrs, "input"),
+                SemanticNode("y", "matmul", ("a", "w"), bf16_mxu1, index_maps=_mxu0_maps()),
+            ),
+            ("y",),
+            ("external",),
+            (("a", "external"), ("w", "external")),
+            TARGET_IDENTITY,
+            lowering_policy="diagnostic",
+        ),
+    )
+    for second_unit in (0, 1):
+        inputs = ("a", "wa", "b", "wb")
+        domains = (
+            MXU0_INPUT_DOMAIN,
+            MXU0_INPUT_DOMAIN,
+            MXU0_INPUT_DOMAIN if second_unit == 0 else MXU1_INPUT_DOMAIN,
+            MXU0_INPUT_DOMAIN if second_unit == 0 else MXU1_INPUT_DOMAIN,
+        )
+        nodes = [
+            SemanticNode(key, "input", (), fp8, (("input_domain", domain),), "input")
+            for key, domain in zip(inputs, domains)
+        ]
+        nodes.extend(
+            (
+                SemanticNode(
+                    "first", "matmul", ("a", "wa"), TensorType((32, 32), "bf16", MXU0_POLICY), index_maps=_mxu0_maps()
+                ),
+                SemanticNode(
+                    "second",
+                    "matmul",
+                    ("b", "wb"),
+                    TensorType((32, 32), "bf16", MXU0_POLICY if second_unit == 0 else MXU1_POLICY),
+                    index_maps=_mxu0_maps(),
+                ),
+                SemanticNode(
+                    "sum",
+                    "add_bf16",
+                    ("first", "second"),
+                    TensorType((32, 32), "bf16", "raw-bit-pattern"),
+                    attrs=BF16_ADD_ATTRS,
+                    index_maps=pointwise_identity_maps(2, 2),
+                ),
+            )
+        )
+        yield (
+            f"mxu0_mxu{second_unit}_vpu_add",
+            KernelRequest(
+                tuple(nodes),
+                ("sum",),
+                ("external",),
+                tuple((key, "external") for key in inputs),
+                TARGET_IDENTITY,
+                lowering_policy="diagnostic",
+            ),
+        )
+    for name, operation, attributes in (
+        ("add", "add_bf16", BF16_ADD_ATTRS),
+        ("mul", "mul_bf16", BF16_MUL_ATTRS),
+        ("relu", "relu", BF16_RELU_ATTRS),
+    ):
+        inputs = ("a", "w") if name == "relu" else ("a", "w", "b")
+        nodes = [
+            SemanticNode(
+                key,
+                "input",
+                (),
+                fp8 if key != "b" else TensorType((32, 32), "bf16", "raw-bit-pattern"),
+                (("input_domain", MXU0_INPUT_DOMAIN),) if key != "b" else (),
+                "input",
+            )
+            for key in inputs
+        ]
+        nodes.append(
+            SemanticNode(
+                "product", "matmul", ("a", "w"), TensorType((32, 32), "bf16", MXU0_POLICY), index_maps=_mxu0_maps()
+            )
+        )
+        nodes.append(
+            SemanticNode(
+                "result",
+                operation,
+                ("product",) if name == "relu" else ("product", "b"),
+                TensorType((32, 32), "bf16", "raw-bit-pattern"),
+                attrs=attributes,
+                index_maps=pointwise_identity_maps(2, 1 if name == "relu" else 2),
+            )
+        )
+        yield (
+            f"mxu0_vpu_{name}",
+            KernelRequest(
+                tuple(nodes),
+                ("result",),
+                ("external",),
+                tuple((key, "external") for key in inputs),
+                TARGET_IDENTITY,
+                lowering_policy="diagnostic",
+            ),
+        )
+    for tiles in (1, 4, 16, 64):
+        shape = (32 * tiles, 32)
+        bf16 = TensorType(shape, "bf16", "raw-bit-pattern")
+        for name, operation, attributes in (
+            ("add", "add_bf16", BF16_ADD_ATTRS),
+            ("mul", "mul_bf16", BF16_MUL_ATTRS),
+            ("relu", "relu", BF16_RELU_ATTRS),
+        ):
+            unary = name == "relu"
+            inputs = ("a",) if unary else ("a", "b")
+            nodes = [SemanticNode("a", "input", (), bf16, effect="input")]
+            if not unary:
+                nodes.append(SemanticNode("b", "input", (), bf16, effect="input"))
+            nodes.append(
+                SemanticNode(
+                    "y", operation, inputs, bf16, attrs=attributes, index_maps=pointwise_identity_maps(2, len(inputs))
+                )
+            )
+            request = KernelRequest(
+                tuple(nodes),
+                ("y",),
+                ("external",),
+                tuple((key, "external") for key in inputs),
+                TARGET_IDENTITY,
+                lowering_policy="diagnostic",
+            )
+            yield f"vpu_{name}_{tiles}tile", request
+
+
+def compile_secondary(snapshot, source: Path, output: Path) -> list[dict]:
+    from atlas_mlir_native.binding import AtlasNativeBinding
+
+    from merlin.semantic_compiler.search import SearchLimits
+    from merlin.semantic_compiler.target_binding import NativeCompilationError, verify_native_publication
+
+    output.mkdir()
+    results = []
+    for name, request in secondary_requests():
+        destination = output / name
+        try:
+            abi = AtlasNativeBinding.plan_boundary_abi(request)
+            manifest = AtlasNativeBinding.compile(
+                snapshot,
+                request,
+                fixed_inputs=abi["fixed_inputs"],
+                fixed_outputs=tuple(abi["fixed_outputs"]),
+                target_source=source,
+                destination=destination,
+                limits=SearchLimits(),
+            )
+            verify_native_publication(
+                destination,
+                manifest,
+                engine="merlin_native",
+                request_digest=request.digest(),
+                target_identity=request.target_identity,
+            )
+            image = destination / "program.bin"
+            result = {
+                "case": name,
+                "status": "compiled_diagnostic",
+                "request_digest": request.digest(),
+                "artifact": destination.name,
+                "artifact_kind": manifest["artifact_kind"],
+                "program_bytes": image.stat().st_size if image.is_file() else None,
+                "board_status": "requires_vmem_resident_lowering",
+                "model_uses_dram_dma": True,
+                "numerical_status": "not_run",
+                "board_runs": 0,
+            }
+        except NativeCompilationError as error:
+            result = {
+                "case": name,
+                "status": error.status,
+                "reason": error.reason,
+                "request_digest": request.digest(),
+                "numerical_status": "not_run",
+                "board_runs": 0,
+            }
+        results.append(result)
+    return results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--atlas-source", type=Path, required=True)
@@ -79,6 +289,7 @@ def main() -> None:
     parser.add_argument("--model-root", type=Path, help="enable numerical npu_model profiling")
     parser.add_argument("--model-git-dir", type=Path)
     parser.add_argument("--repetitions", type=int, default=2)
+    parser.add_argument("--include-secondary", action="store_true", help="compile MXU1 and VPU-only diagnostic cases")
     args = parser.parse_args()
     if args.max_cases < 0 or args.repetitions < 1:
         parser.error("max-cases must be nonnegative; repetitions must be positive")
@@ -97,6 +308,15 @@ def main() -> None:
         max_shapes=0,
         explicit_cases=selected,
     )
+    secondary = []
+    if args.include_secondary:
+        from merlin.semantic_compiler.snapshot import open_native_snapshot
+
+        secondary = compile_secondary(
+            open_native_snapshot(root / "compile" / "snapshot"),
+            args.atlas_source.resolve(),
+            root / "secondary",
+        )
     by_shape = {tuple(row["shape"]): row for row in compiled["cases"]}
     records = []
     for index, case in enumerate(selected):
@@ -142,6 +362,7 @@ def main() -> None:
         "board_runs": 0,
         "model_per_unit_busy_source": "profile_complete_projection.py",
         "cases": records,
+        "secondary_cases": secondary,
     }
     (root / "ablation.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(
