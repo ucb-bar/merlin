@@ -15,6 +15,7 @@ import json
 import os
 import struct
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from profile_patch768_vmem import Program
@@ -91,6 +92,8 @@ def main() -> None:
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--machine-source", type=Path,
                         help="already scheduled machine stream to model-check instead of the conservative generator")
+    parser.add_argument("--resident-virtual-abi", type=Path,
+                        help="stage the compiled pinned-slot virtual program's BF16/FP8 source inputs")
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     args = parser.parse_args()
     if args.generated_mlir.exists() or args.out.exists():
@@ -138,6 +141,7 @@ def main() -> None:
     words = subprocess.check_output([str(args.atlas_bin / "atlas-emit"), str(args.generated_mlir)], text=True).splitlines()
     image = b"".join(struct.pack("<I", int(word, 16)) for word in words)
     program = json.loads(subprocess.check_output([str(args.atlas_bin / "atlas-emit"), "--program-json", str(args.generated_mlir)], text=True))
+    operation_counts = Counter(row["operation"] for row in program["instructions"])
     if len(image) > 65536 or len(image) != 4 * len(program["instructions"]):
         raise ValueError("IMEM size or instruction count failed")
     if any(row["operation"].startswith("atlas.dma") for row in program["instructions"]):
@@ -171,13 +175,38 @@ def main() -> None:
     source_down_bf16 = torch.from_numpy(a_bf16.transpose(1, 0, 2).reshape(32, 2048).view(np.int16).copy()).view(torch.bfloat16)
     silu_delta = (connected_candidate.float() - source_down_bf16.float()).abs()
 
-    base, end = 0x0FFC, 0x33804
+    abi = json.loads(args.resident_virtual_abi.read_text()) if args.resident_virtual_abi else None
+    if abi:
+        if (abi["schema"] != "merlin.smolvla_expert_down_virtual_abi.v1" or abi["mode"] != "resident"
+                or abi["panel_count"] != 64 or abi["fixture_sha256"] != receipt["fixture_sha256"]
+                or abi["vmem_staged_bytes"] != 198656):
+            raise ValueError("wrong complete-K resident virtual ABI")
+        base, end = 0x83FFC, abi["vmem_address_end_exclusive"] + 4
+        output_byte = abi["output_byte"]
+    else:
+        base, end = 0x0FFC, 0x33804
+        output_byte = 0x33000
     initial = bytearray((i * 13 + 71) % 256 for i in range(end - base))
-    initial[0x1000-base:0x21000-base] = a_bf16.astype("<u2").tobytes()
-    initial[0x22000-base:0x32000-base] = w_fp8.tobytes()
-    initial[0x33000-base:0x33800-base] = b"\xa5" * 2048
+    if abi:
+        for panel, placement in enumerate(abi["input_panels"]):
+            if panel != placement["panel"]:
+                raise ValueError("resident ABI panel order differs")
+            activation_physical = pack_bf16_pair_halves(a_bf16[panel].astype("<u2").tobytes())
+            weight_raw = w_fp8[panel].tobytes()
+            if (sha(activation_physical) != placement["activation_physical_sha256"]
+                    or sha(weight_raw) != placement["weight_sha256"]):
+                raise ValueError("resident source panel hash differs")
+            a_byte, w_byte = placement["activation_byte"], placement["weight_byte"]
+            initial[a_byte-base:a_byte-base+2048] = activation_physical
+            initial[w_byte-base:w_byte-base+1024] = weight_raw
+    else:
+        initial[0x1000-base:0x21000-base] = a_bf16.astype("<u2").tobytes()
+        initial[0x22000-base:0x32000-base] = w_fp8.tobytes()
+    initial[output_byte-base:output_byte-base+2048] = b"\xa5" * 2048
     reference = bytearray(initial)
-    reference[0x33000-base:0x33800-base] = physical_output
+    reference[output_byte-base:output_byte-base+2048] = physical_output
+    expected_full_vmem = bytearray(b"\xcd" * 1048576)
+    expected_full_vmem[base:end] = reference
     config = DefaultHardwareConfig()
     config.arch_state_config = dataclasses.replace(config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=317)
     torch.set_num_threads(1)
@@ -189,32 +218,43 @@ def main() -> None:
         core.arch_state.write_vmem(base, 0, torch.frombuffer(initial, dtype=torch.uint8))
         core.arch_state.halted = False
         before = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
+        csr_cycle_start = core.arch_state.read_csrf(0xC00)
+        csr_instruction_start = core.arch_state.read_csrf(0xC01)
         start = core.cycle_count
         while not core.is_finished() and core.cycle_count - start < 300000:
             core.tick()
         if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
             raise RuntimeError("down tile did not halt and drain")
+        csr_cycle_delta = (core.arch_state.read_csrf(0xC00) - csr_cycle_start) & 0xFFFFFFFF
+        csr_instruction_delta = (core.arch_state.read_csrf(0xC01) - csr_instruction_start) & 0xFFFFFFFF
         core.stop()
-        observed = bytes(core.arch_state.read_vmem(base, 0, len(initial)).numpy().tobytes())
-        if observed != reference:
-            first = next(i for i, (got, want) in enumerate(zip(observed, reference, strict=True)) if got != want)
-            raise ValueError(f"down tile differs at {base+first:#x}: got {observed[first:first+16].hex()} wanted {reference[first:first+16].hex()}")
-        if bytes(core.arch_state.read_mrf_u8(2).numpy().tobytes()) != a_fp8[-1].tobytes():
+        observed_full_vmem = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
+        if observed_full_vmem != expected_full_vmem:
+            first = next(i for i, (got, want) in enumerate(zip(observed_full_vmem, expected_full_vmem, strict=True)) if got != want)
+            raise ValueError(f"down tile differs at VMEM {first:#x}: got {observed_full_vmem[first:first+16].hex()} wanted {expected_full_vmem[first:first+16].hex()}")
+        if not abi and bytes(core.arch_state.read_mrf_u8(2).numpy().tobytes()) != a_fp8[-1].tobytes():
             raise ValueError("last on-device BF16-to-FP8 pack differs from TorchAO")
         mxu = next(unit for unit in core.exus if type(unit).__name__ == "MatrixExecutionUnitSystolic")
         vpu = next(unit for unit in core.exus if type(unit).__name__ == "VectorExecutionUnit")
-        if mxu.total_instructions != 129 or vpu.total_instructions != 66:
+        if not abi and (mxu.total_instructions != 129 or vpu.total_instructions != 66):
             raise ValueError(f"MXU/VPU command counts differ: {mxu.total_instructions}, {vpu.total_instructions}")
         busy = {type(unit).__name__: unit.busy_cycles - before[type(unit).__name__] for unit in core.exus if hasattr(unit, "busy_cycles")}
         dma = next(unit for unit in core.exus if isinstance(unit, DmaExecutionUnit))
         if busy["DmaExecutionUnit"] or dma.busy_cycles:
             raise ValueError("DMA was active")
         cycles = core.cycle_count - start
-        samples.append({"cycles": cycles, "cycle_csr_delta": core.arch_state.read_csrf(0xC10),
-                        "instruction_csr_delta": core.arch_state.read_csrf(0xC11), "unit_busy_cycles": busy,
+        if not 0 <= cycles - csr_cycle_delta <= 2 or csr_instruction_delta <= 0:
+            raise ValueError(f"model cycle/instruction CSRs do not match complete interval: cycles={cycles}, cycle_csr={csr_cycle_delta}, instruction_csr={csr_instruction_delta}")
+        samples.append({"cycles": cycles, "cycle_csr_delta": csr_cycle_delta,
+                        "instruction_csr_delta": csr_instruction_delta,
+                        "cycle_counter_tail_gap": cycles - csr_cycle_delta,
+                        "published_cycle_csr_delta": core.arch_state.read_csrf(0xC10) if not abi else None,
+                        "published_instruction_csr_delta": core.arch_state.read_csrf(0xC11) if not abi else None,
+                        "unit_busy_cycles": busy,
                         "mxu0_busy_duty": busy["MatrixExecutionUnitSystolic"] / cycles,
                         "vpu_busy_duty": busy["VectorExecutionUnit"] / cycles,
                         "useful_macs": 32*32*2048, "useful_macs_per_cycle": 32*32*2048/cycles,
+                        "useful_macs_per_mxu0_busy_cycle": 32*32*2048/busy["MatrixExecutionUnitSystolic"],
                         "output_sha256": sha(physical_output), "dma_bytes": 0})
     if samples[0] != samples[1]:
         raise ValueError("model repetitions differ")
@@ -223,7 +263,12 @@ def main() -> None:
               "fixture_sha256": receipt["fixture_sha256"], "program_sha256": sha(image), "source_sha256": sha(source.encode()),
               "program_bytes": len(image), "imem_capacity_bytes": 65536, "vmem_address_end_exclusive": end-4,
               "vmem_capacity_bytes": 1048576, "vmem_staged_bytes": 131072+65536+2048,
+              "memory_check": "every byte of the conservative 1 MiB VMEM budget, including all unstaged bytes and guards",
+              "program_origin": ("registered Atlas virtual compiler resident VMEM" if abi else "hand machine source"),
+              "resident_virtual_abi_sha256": sha(args.resident_virtual_abi.read_bytes()) if abi else None,
               "requires_dram": False, "dma_instruction_count": 0, "tile_mnk": [32,32,2048],
+              "operation_counts": dict(sorted(operation_counts.items())),
+              "engine_busy_note": "MXU0 busy includes FP8 pack relayout and weight/accumulator commands; only mxu_matmul contributes useful MACs",
               "restoration_exponent": exponent,
               "numerical_oracle": "independent selected RTL fma_bits 2048 ordered updates plus RTL VPU BF16 mul",
               "activation_origin": "offline source-observed down input staged in VMEM; device-resident upstream path unconnected",

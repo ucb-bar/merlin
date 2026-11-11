@@ -12,6 +12,8 @@
   "vmem_address_end_exclusive": 210944,
   "vmem_capacity_bytes": 1048576,
   "vmem_staged_bytes": 198656,
+  "program_origin": "hand machine source",
+  "resident_virtual_abi_sha256": null,
   "requires_dram": false,
   "dma_instruction_count": 0,
   "tile_mnk": [
@@ -19,6 +21,25 @@
     32,
     2048
   ],
+  "operation_counts": {
+    "atlas.alu_imm": 14,
+    "atlas.alu_reg": 2,
+    "atlas.branch": 1,
+    "atlas.csr": 6,
+    "atlas.delay": 16,
+    "atlas.mxu_matmul": 2,
+    "atlas.mxu_pop": 1,
+    "atlas.mxu_push": 2,
+    "atlas.scalar_load": 1,
+    "atlas.trap": 1,
+    "atlas.upper": 2,
+    "atlas.vli": 1,
+    "atlas.vload": 6,
+    "atlas.vpu_binary": 1,
+    "atlas.vpu_pack": 2,
+    "atlas.vstore": 2
+  },
+  "engine_busy_note": "MXU0 busy includes FP8 pack relayout and weight/accumulator commands; only mxu_matmul contributes useful MACs",
   "restoration_exponent": -16,
   "numerical_oracle": "independent selected RTL fma_bits 2048 ordered updates plus RTL VPU BF16 mul",
   "activation_origin": "offline source-observed down input staged in VMEM; device-resident upstream path unconnected",
@@ -45,8 +66,11 @@
   "samples": [
     {
       "cycles": 36313,
-      "cycle_csr_delta": 36305,
-      "instruction_csr_delta": 1167,
+      "cycle_csr_delta": 36311,
+      "instruction_csr_delta": 1173,
+      "cycle_counter_tail_gap": 2,
+      "published_cycle_csr_delta": 36305,
+      "published_instruction_csr_delta": 1167,
       "unit_busy_cycles": {
         "ScalarExecutionUnit": 398,
         "MatrixExecutionUnitSystolic": 8225,
@@ -60,13 +84,17 @@
       "vpu_busy_duty": 0.11992950183130009,
       "useful_macs": 2097152,
       "useful_macs_per_cycle": 57.752099798970065,
+      "useful_macs_per_mxu0_busy_cycle": 254.97288753799393,
       "output_sha256": "9a958a8f5d0f7a19c97a467a292bec440029b738bb17ad2750da315a04a08f46",
       "dma_bytes": 0
     },
     {
       "cycles": 36313,
-      "cycle_csr_delta": 36305,
-      "instruction_csr_delta": 1167,
+      "cycle_csr_delta": 36311,
+      "instruction_csr_delta": 1173,
+      "cycle_counter_tail_gap": 2,
+      "published_cycle_csr_delta": 36305,
+      "published_instruction_csr_delta": 1167,
       "unit_busy_cycles": {
         "ScalarExecutionUnit": 398,
         "MatrixExecutionUnitSystolic": 8225,
@@ -80,6 +108,7 @@
       "vpu_busy_duty": 0.11992950183130009,
       "useful_macs": 2097152,
       "useful_macs_per_cycle": 57.752099798970065,
+      "useful_macs_per_mxu0_busy_cycle": 254.97288753799393,
       "output_sha256": "9a958a8f5d0f7a19c97a467a292bec440029b738bb17ad2750da315a04a08f46",
       "dma_bytes": 0
     }

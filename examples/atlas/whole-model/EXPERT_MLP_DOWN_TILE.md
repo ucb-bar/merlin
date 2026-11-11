@@ -25,13 +25,24 @@ instructions and zero DMA busy cycles.
 |---|---:|---:|---:|---:|---:|
 | Conservative timed source | 240 B | 36,313 | 57.75 | 22.65% | 11.99% |
 | Atlas-MLIR stream scheduled | 232 B | 14,960 | 140.18 | 53.70% | 29.11% |
+| Registered virtual compiler, resident VMEM | 6,404 B | 9,234 | 227.11 | 91.27% | 92.90% |
 
-The scheduled result is exact against the same oracle on two independently
-initialized full-memory model runs. The 1 MiB VMEM admission uses 131,072 B
+Both scheduled results are exact against the same oracle on two independently
+initialized model runs. The resident virtual result additionally compares
+every byte of the conservative 1 MiB VMEM budget, including unstaged regions
+and guards. The 1 MiB VMEM admission uses 131,072 B
 of BF16 activation, 65,536 B of FP8 weight, and 2,048 B of output; staged
 bytes total 198,656 B, highest touched output byte `0x337ff`. The model
 receipt includes cycle and instruction CSR deltas, engine busy counts, output
 hash, source float32 drift, selected RTL source identity, and both runs.
+The registered virtual compiler result directly reads 9,234 cycles and
+1,600 retired instructions from the selected model's C00/C01 counters.
+Its 91.27% MXU0 busy fraction includes FP8 pack relayout and weight/readout
+commands: only its 64 `mxu_matmul` instructions do useful matrix MACs. The
+same complete interval yields 227.11 useful MAC/cycle, or 248.83 useful MACs
+per MXU0 busy cycle. Its VPU busy fraction includes activation packing and
+final scaling. These are engine busy measurements, not a claim of 91% useful
+matrix arithmetic occupancy.
 
 ## Compiler pass audit
 
@@ -66,24 +77,36 @@ VMEM-only model evidence. The K64 milestone compiles into 400 bytes with five
 DMAs. The DRAM-bound virtual probe is a compiler coverage result, not an
 execution result.
 
-The companion `expert_down2048_resident_virtual.mlir` uses the proposed
+The companion `expert_down2048_resident_virtual.mlir` uses the
 `atlas.resident_vmem` pinned-slot ABI: BF16 activation slots at word
 135168..167935, FP8 weight slots at word 167936..184319, and the BF16 output
 slot at word 184320..184831. Its ABI receipt records every source-derived
 physical input hash. All 49,664 staged words fit the fixed 61,440-word spill
-frame and end at byte `0xB4800`, under 1 MiB. The current compiler rejects
-`purpose = "input"` at `virtual_slot`; this is an explicit pending boundary,
-not a successful VMEM compiler claim. The separate Atlas-MLIR VMEM boundary
-prototype must establish external input provenance and output save semantics
-before this graph can be compiled and checked against the ordered oracle.
+frame and end at byte `0xB4800`, under 1 MiB. Atlas-MLIR's resident VMEM
+boundary prototype accepts this graph with the registered `--atlas-compile`
+pipeline. `expert_down2048_resident_compiled.mlir` and its 6,404-byte binary
+are the resulting artifacts. The receipt
+`evidence/smolvla-expert-down2048-resident-compiler-model-v1.json` records
+the exact model result and source hashes. The older Atlas-MLIR revision
+rejects `purpose = "input"`; the resident boundary pass must be present to
+recompile this virtual graph. The source-observed down activation remains a
+VMEM input; the gate/up/SiLU producer path is still not connected.
 
-## SiLU boundary
+## SiLU tile and remaining MLP boundary
 
 The selected RTL model provides an exhaustive BF16 `tanh` LUT. For the
-captured gate range [-3.9083, 2.4846], the candidate VPU sequence
-`0.5*x*(1+tanh(x/2)) * up` evaluated with RTL BF16 operations has mean
-absolute difference 0.000258 and maximum difference 0.015625 from the
-source down input rounded to BF16. This is a numerical policy probe, not
-connected on-device execution. Up-projection output tiles covering all 2048
-down-input channels, a device SiLU/multiply schedule, and their resident
-handoff remain necessary before this can be called a full expert MLP.
+captured gate range [-3.9083, 2.4846], a resident virtual VPU program
+computes `0.5*x*(1+tanh(x/2)) * up` on one source-derived 32×32 gate/up tile.
+It compiles with the registered pipeline to 156 B, contains zero DMA, and
+passes two byte-exact full-1MiB VMEM model runs against an independent
+RTL BF16 LUT/mul/add oracle. C00/C01 report 531 cycles and 38 retired
+instructions. VPU busy duty is 86.25%. The output differs from the source
+BF16 down input by mean 0.000240, maximum 0.005859, across this tile.
+`expert_silu32_resident_virtual.mlir`, its compiled IR/binary, and
+`evidence/smolvla-expert-silu32-resident-compiler-model-v1.json` provide the
+replayable evidence. Gate/up outputs are still staged from the source model;
+their projections do not yet feed this VPU tile on Atlas. The SiLU output
+also does not yet feed the down projection's complete-K input. Connecting
+the gate/up projection outputs, the SiLU tile, and all 64 down-input panels
+within the 1 MiB memory budget remains necessary before this is a full
+expert MLP.
