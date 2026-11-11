@@ -24,6 +24,7 @@ from profile_attention32_pretrained_vmem import (
 )
 from profile_attention32_vmem import digest, model_instruction
 from profile_attention_k32_masked_virtual import logical_bf16, physical_bf16
+from independent_mxu1_attention_oracle import mxu1_accumulate, scale_to_bf16
 
 
 def slots_from_source(source: str) -> dict[str, tuple[int, int]]:
@@ -242,6 +243,19 @@ def main() -> None:
             target_parts.append(out_bytes)
             out_tiles.append(logical_bf16(out_bytes))
         out_words = np.concatenate(out_tiles, axis=1)
+        for output in range(2):
+            weights = np.stack([
+                v_pad[tile * 32:(tile + 1) * 32,
+                      output * 32:(output + 1) * 32].T
+                for tile in range(6)
+            ])
+            expected = scale_to_bf16(
+                mxu1_accumulate(np.stack(p_tiles), weights, panels=6)
+            )
+            if not np.array_equal(out_tiles[output], expected):
+                raise ValueError(
+                    f"PV{output} differs from independent integer MXU1 target oracle"
+                )
         hand_out_offset = 0x12000 - 0x0FFC
         hand_out_words = logical_bf16(
             hand_reference[hand_out_offset:hand_out_offset + 2048]
@@ -305,6 +319,7 @@ def main() -> None:
             "full_vmem_sha256": digest(observed),
             "independent_p_pack_exact": True,
             "independent_pv_scale_exact": True,
+            "independent_mxu1_pv_both_tiles_exact": True,
             "independent_hand_stream_p_pv_first_tile_exact": True,
         }
         samples.append(sample)
@@ -327,6 +342,8 @@ def main() -> None:
         "source_sha256": digest(source.read_bytes()),
         "generator_sha256": digest(Path(__file__).with_name(
             "build_attention_fullkeys_n64_virtual.py").read_bytes()),
+        "independent_mxu1_oracle_sha256": digest(Path(__file__).with_name(
+            "independent_mxu1_attention_oracle.py").read_bytes()),
         "atlas_opt_sha256": digest((args.atlas_bin / "atlas-opt").read_bytes()),
         "atlas_emit_sha256": digest((args.atlas_bin / "atlas-emit").read_bytes()),
         "program_sha256": digest(image),

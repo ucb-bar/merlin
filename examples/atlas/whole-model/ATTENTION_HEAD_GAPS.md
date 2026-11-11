@@ -95,8 +95,31 @@ with zero DMA. MXU0/MXU1/VPU busy cycles were 1,274/849/4,836
 (20.20%/13.46%/76.69% of the interval). The
 [optimized N64 receipt](attention_fullkeys_q0_n64_virtual_optimized_receipt.json)
 pins this schedule separately from the earlier 3,228-byte/13,553-cycle
-branch result. Both P and PV halves are device-produced; the remaining
-18 query rows and projection-derived Q/K/V remain open.
+branch result. Both P and PV halves are device-produced. The remaining
+18 query rows are qualified by the second invocation below; connecting
+projection-derived Q/K/V remains open.
+
+The same compiled N64 image also processes source query rows 32:49 as a
+second 32-row invocation. The final 14 lanes have zero Q and a finite
+dummy softmax over the 163 real keys; their outputs are discarded. The
+18 real rows use their exact source prefix masks, and all masked/padded
+probabilities are zero. Two pinned model runs for the second invocation
+match complete 1 MiB VMEM and a frozen exact target. An independent
+integer MXU1 anchored-dot oracle checks both PV output tiles byte for
+byte in each invocation, alongside independent P FP8 pack checks.
+
+`assemble_attention_head0_virtual.py` combines only the final P and PV
+outputs from the two separately model-qualified invocations. The result
+has pretrained head-0 shapes P `[50,163]` and BF16 output `[50,64]`.
+Both calls together take 27,106 modeled cycles on this task's compiler
+branch. Against an independent quantized FP32 full-head oracle, maximum
+absolute differences are 0.01256 for P and 0.00621 for output; against
+the unquantized source they are 0.02452 and 0.01805. The aggregate target
+and receipt are `attention_head0_virtual_target.bin` and
+`attention_head0_virtual_receipt.json`. These prove full head-0 kernel
+arithmetic across two resident invocations. Q/K/V panels are staged
+source fixtures; connecting the projection producer, scheduling all 15
+heads, and running on silicon remain separate work.
 
 The captured first flow-step expert head has QK operands
 `[1,15,50,64] @ [1,15,64,163]` and PV operands
