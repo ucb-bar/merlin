@@ -82,6 +82,8 @@ now captures Q50×64, K-transpose64×163, source probabilities50×163,
 V163×64, scaled QK scores, output50×64, and the actual broadcast mask50×163.
 It contains 6,925 enabled and 1,225 disabled mask entries. The exporter
 checks that the captured QK, mask and softmax exactly reproduce the PV input.
+For this step, query row `q` enables keys `0..(113+q)`; device execution must
+still use the captured mask or validate this pattern before specializing it.
 TorchAO E8M0 selection is Q/K/V code121 and P code117. This is source
 evidence, not an executable full-head Atlas image.
 

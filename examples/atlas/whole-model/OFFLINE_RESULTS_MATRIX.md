@@ -25,7 +25,9 @@ physical execution.
 | [Gate32 MXU0 runtime pack](evidence/smolvla-gate32-runtime-pack-vmem-model-v1.json) | Pretrained expert gate K32; BF16 activation→VPU E4M3, E8M0 **122/116**, immutable TorchAO weight, VPU ×2^-16 | 168 B / 6,144 B | Exact ×2, zero DMA; **1,099**; MXU0 **14.65%**, VPU **17.93%** | [PASS](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md), 1,091 cycles / 33 instret, full restore | Existing qualified baseline |
 | [Gate32 MXU1 runtime pack](evidence/smolvla-gate32-runtime-pack-mxu1-vmem-model-v1.json) | Same fixture; independent MXU1 cap448 BF16 oracle | 168 B / 6,144 B | Exact ×2, zero DMA; **1,099**; MXU1 **9.19%**, VPU **17.93%** | [PASS](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md), 1,091 / 33, full restore | Existing qualified baseline |
 | [Full-K720 pretrained gate output tile](evidence/smolvla-gate32-full-k720-model-v1.json) | M32×N32×K720, 23 distinct source panels (last K16 padded); BF16→VPU FP8 per panel, MXU0 overwrite then 22 accumulates, final VPU scale; source has no bias | 1,484 B / 72,712 B | Exact independent ordered target oracle and full VMEM/guards ×2, zero DMA; **7,396**; MXU0 40.25%, VPU 22.30%; 737,280 useful MACs, 99.7 MAC/cycle | Not run; model-only complete K output tile | Full M50×N2048 needs 128 output tiles, VMEM weight phases, and a faster overlapped schedule |
-| [Two distinct full-K720 gate output tiles](evidence/smolvla-gate64-full-k720-model-v1.json) | M32×N64×K720; 23 source activation packs reused across two independent pretrained weight and accumulator tiles | 1,808 B / 98,312 B | Exact independent target oracle and full VMEM/guards ×2, zero DMA; **4,845** cycles; MXU0 **78.74%**, VPU 35.40%, 1,017 overlap cycles; 1,474,560 useful MACs, **304.35 MAC/cycle** | Not run; model-only N64 output tile | Repeat across all M/N output tiles with bounded weight banking; improve useful MAC throughput separately from busy duty |
+| [Two distinct full-K720 gate output tiles](evidence/smolvla-gate64-full-k720-model-v1.json) | M32×N64×K720; 23 source activation packs reused across two independent pretrained weight and accumulator tiles | 1,808 B / 98,312 B | Exact independent target oracle and full VMEM/guards ×2, zero DMA; **4,845** cycles; MXU0 **78.74%**, VPU 35.40%, 1,017 overlap cycles; 1,474,560 useful MACs, **304.35 MAC/cycle** (29.72% of nominal 1,024 MAC/cycle) | Not run; model-only N64 output tile | Repeat across all M/N output tiles with bounded weight banking; improve useful MAC throughput separately from busy duty |
+| [Four distinct K720 gate tiles, packed input cache](evidence/smolvla-gate128-full-k720-cached-model-v1.json) | M32×N128×K720; four pretrained N32 weights, two MXU0 accumulator slots reused after caching each on-device FP8 activation panel | 3,580 B / 173,064 B | Exact four-tile target oracle, FP8 cache, VMEM/guards ×2, zero DMA; **10,485** cycles; MXU0 69.30%, VPU 17.62%; **281.27 useful MAC/cycle** | Not run; model-only ablation | Slower per useful MAC than N64 due to VMEM cache port exclusion; test mixed MXU0/MXU1 without cache spill |
+| [Four distinct K720 gate tiles, mixed MXUs](evidence/smolvla-gate128-full-k720-mixed-model-v1.json) | M32×N128×K720; 23 runtime BF16→FP8 packs shared across four pretrained N32 tiles, MXU0 and MXU1 separate accumulators | 2,824 B / 149,512 B | Exact independent MXU0 and integer MXU1 target oracles and full VMEM/guards ×2, zero DMA; **7,049** cycles; MXU0 56.08%, MXU1 34.54%, VPU 26.20%; **418.37 useful MAC/cycle** (20.43% of nominal dual-array peak), 2,047 simultaneous MXU cycles | Not run; model-only four-tile output | Best measured aggregate useful throughput; full M50×N2048 phases and row tail remain unexecuted |
 | [Two-panel interleaved MXU0](evidence/smolvla-gate32-two-panel-overlap-model-v1.json) | Same prepacked pretrained panel twice; VPU output scale, no runtime pack | 220 B / 8,192 B | Exact ×2, zero DMA; **1,401**; MXU0 **22.98%**, VPU **14.06%**, 66 overlap cycles | [PASS](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md), 1,393 / 46, full restore | Existing scheduling baseline |
 | [Eight-panel MXU0 reuse](evidence/smolvla-gate32-reuse-sweep-model-v1.json) | Same prepacked pretrained panel repeated; VPU scale | 464 B / 18,432 B | Exact ×2, zero DMA; **2,233**; MXU0 **47.34%**, VPU **26.56%**, 264 overlap cycles | Not run; [guarded runner ready](GATE32_BOARD_RUNNERS.md) | Runtime-pack utilization sweep supersedes this as main optimization |
 | [Eight-panel MXU1 reuse](evidence/smolvla-gate32-reuse-mxu1-sweep-model-v1.json) | Same panel; independent MXU1 oracle | 464 B / 18,432 B | Exact ×2, zero DMA; **2,233**; MXU1 **25.84%**, VPU **26.56%**, 128 overlap cycles | Not run; [guarded runner ready](GATE32_BOARD_RUNNERS.md) | Await next physical session |
@@ -63,6 +65,11 @@ and are occupancy ablations, not distinct SmolVLA layer tiles.
   output tile](evidence/smolvla-gate32-full-k720-model-v1.json) now executes
   exactly in the pinned model; its serial schedule has low utilization. No
   DRAM fallback is admitted.
+- [Expert MLP capacity](EXPERT_MLP_VMEM_CAPACITY.md): pinned gate/up/down
+  weights are 2048×720, 2048×720, and 720×2048, with no bias. A three-phase
+  fused gate/up capacity layout and three-phase down layout fit M64-padded
+  intermediates under 1 MiB with 59,388 and 143,356 bytes headroom. Neither
+  SiLU nor full-layer transport/execution is demonstrated by this estimate.
 - [Expert attention shapes](SMOLVLA_ATTENTION_SHAPES.md): QK per head
   50×163×64 and PV 50×64×163 plus six-tile 163-column BF16 softmax compile
   separately using a diagnostic 256 KiB external device window. Those
@@ -84,6 +91,13 @@ and are occupancy ablations, not distinct SmolVLA layer tiles.
   The VMEM-only gate cannot be admitted through this bridge as-is. We will
   not substitute a DRAM-backed run; the direct pinned `npu_model` replays
   above remain the executable device evidence.
+
+The [one-site TorchAO→Merlin selected-precision bridge](TORCHAO_GATE32_SELECTED_VMEM.md)
+checks exact FP8 bytes, then explicitly selects ordered BF16 MXU1 arithmetic
+for a pretrained gate32 tile. Its 168-byte VMEM-only image exactly matches
+the target oracle in two pinned model runs. It is a hand-scheduled template,
+not a general graph converter; the captured F32 reference differs by mean
+absolute 0.00010454 across 1,024 outputs.
 
 ## Next connected-board run order (for operator review tomorrow)
 
