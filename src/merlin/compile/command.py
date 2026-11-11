@@ -89,6 +89,20 @@ def parser(
     )
     ap.add_argument("--package", default=None, help="override the codegen/OOT package dir")
     ap.add_argument(
+        "--atlas-bringup-no-dram",  # target-ok: explicit user-facing switch for the selected bringup target
+        dest="bringup_no_dram",
+        action="store_true",
+        help="compile through the selected target's resident virtual IR without DRAM",
+    )
+    ap.add_argument(
+        "--bringup-compiler-bin",
+        type=Path,
+        help="directory containing the selected target compiler tools",
+    )
+    ap.add_argument("--bringup-compiler-source", type=Path, help="clean target compiler source checkout")
+    ap.add_argument("--bringup-virtual-ir", type=Path, help="resident virtual input for bringup compilation")
+    ap.add_argument("--bringup-source-receipt", type=Path, help="optional source receipt binding the virtual IR")
+    ap.add_argument(
         "--board",
         help="board name for RVV execution or an explicitly selected bare-metal --model-build",
     )
@@ -163,6 +177,24 @@ def list_passes(a: argparse.Namespace) -> int:
 
 def validate(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Refuse the argument combinations no workflow accepts (``ap.error`` exits)."""
+    if a.bringup_no_dram:
+        if a.target != "rvv":
+            ap.error("the bringup mode selects its target; omit --target")
+        if not a.workload:
+            ap.error("bringup mode requires --workload")
+        if a.bringup_source_receipt is not None and a.bringup_virtual_ir is None:
+            ap.error("--bringup-source-receipt requires --bringup-virtual-ir")
+        if a.run not in (None, "none") or a.model_build or a.model_preflight:
+            ap.error("bringup mode is compile-only; use --run none")
+        if not a.output or a.package or a.capture_bundle or a.board or a.rtl_facts:
+            ap.error("bringup mode needs --output and no host package, board, capture, or RTL override")
+        a.target = "atlas"  # target-ok: the single requested mode selects this pinned bringup target
+        return
+    if any(
+        value is not None
+        for value in (a.bringup_compiler_bin, a.bringup_compiler_source, a.bringup_virtual_ir, a.bringup_source_receipt)
+    ):
+        ap.error("bringup inputs require the explicit bringup mode switch")
     if a.model_build and a.model_preflight:
         ap.error("--model-build and --model-preflight are separate workflows")
     if a.corpus_descriptor is not None and (a.target == "rvv" or a.model_preflight or a.model_build):

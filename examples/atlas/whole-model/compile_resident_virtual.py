@@ -1,0 +1,176 @@
+"""Compile a checked resident Atlas virtual program without DRAM fallback."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+SELECTED_RTL = "0079c0541111197741a231c002e3843fa6f545b2"
+VMEM_BYTES = 1048576
+IMEM_BYTES = 65536
+
+
+def _sha(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def compile_resident_virtual(
+    *,
+    workload: str,
+    virtual_ir: Path | None,
+    source_receipt: Path | None,
+    output: Path,
+    compiler_bin: Path | None,
+    compiler_source: Path | None,
+) -> dict[str, object]:
+    """Run the registered optimized pipeline; refuse any absent no-DRAM proof."""
+    if output.exists():
+        raise ValueError("output directory must be fresh")
+    if virtual_ir is None:
+        panels = {"smolvla-gate32-k32": 1, "smolvla-gate32-k720": 23}.get(workload)
+        if panels is None:
+            raise ValueError("no admitted source emitter for workload; supply --bringup-virtual-ir")
+        adapter = Path(__file__).resolve().parent
+        fixture = adapter / "fixtures/gate32_full_k720"
+        if not (adapter / "emit_gate_virtual.py").is_file():
+            raise FileNotFoundError("gate source emitter is unavailable in this Merlin checkout")
+        output.mkdir(parents=True)
+        source_dir = output / "source"
+        subprocess.run(
+            [
+                sys.executable,
+                str(adapter / "emit_gate_virtual.py"),
+                "--fixture-npz",
+                str(fixture / "tile.npz"),
+                "--fixture-receipt",
+                str(fixture / "receipt.json"),
+                "--k-panels",
+                str(panels),
+                "--out-dir",
+                str(source_dir),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        virtual_ir = source_dir / "virtual.mlir"
+        source_receipt = source_dir / "receipt.json"
+    if compiler_bin is None:
+        opt_path = shutil.which("atlas-opt")
+        emit_path = shutil.which("atlas-emit")
+        if not opt_path or not emit_path or Path(opt_path).resolve().parent != Path(emit_path).resolve().parent:
+            raise FileNotFoundError("Atlas compiler tools must share a directory; pass --bringup-compiler-bin")
+        compiler_bin = Path(opt_path).resolve().parent
+    opt = compiler_bin / "atlas-opt"
+    emit = compiler_bin / "atlas-emit"
+    if not opt.is_file() or not emit.is_file():
+        raise FileNotFoundError("--bringup-compiler-bin needs atlas-opt and atlas-emit")
+    compiler_revision = None
+    if compiler_source is not None:
+        compiler_revision = subprocess.check_output(
+            ["git", "-C", str(compiler_source), "rev-parse", "HEAD"], text=True
+        ).strip()
+        if subprocess.check_output(["git", "-C", str(compiler_source), "status", "--porcelain"], text=True).strip():
+            raise ValueError("Atlas-MLIR source checkout has uncommitted changes")
+    source = virtual_ir.read_text()
+    if "atlas.resident_vmem" not in source or "atlas.virtual_start" not in source:
+        raise ValueError("bringup input must be resident Atlas virtual IR")
+    if any(name in source for name in ("atlas.virtual_dma", "atlas.virtual_input_", "atlas.virtual_output_")):
+        raise ValueError("bringup input uses a DRAM boundary or virtual DMA")
+    source_meta = None
+    if source_receipt is not None:
+        source_meta = json.loads(source_receipt.read_text())
+        if source_meta.get("virtual_sha256") != _sha(source.encode()):
+            raise ValueError("source receipt does not bind the supplied virtual IR")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "virtual.mlir").write_text(source)
+    compiled = output / "compiled.mlir"
+    process = subprocess.run(
+        [str(opt), "--atlas-compile", str(output / "virtual.mlir"), "-o", str(compiled)],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    (output / "atlas-opt.stdout.txt").write_text(process.stdout)
+    (output / "atlas-opt.stderr.txt").write_text(process.stderr)
+    if process.returncode:
+        return {
+            "tool": "merlin-compile",
+            "target": "atlas",
+            "workload": workload,
+            "status": "compile_error",
+            "reason": f"registered --atlas-compile failed (exit {process.returncode}); see atlas-opt.stderr.txt",
+            "output": str(output),
+        }
+    words = subprocess.check_output([str(emit), str(compiled)], text=True).splitlines()
+    image = b"".join(struct.pack("<I", int(word, 16)) for word in words)
+    metadata = json.loads(subprocess.check_output([str(emit), "--program-json", str(compiled)], text=True))
+    operations = {row["operation"] for row in metadata["instructions"]}
+    if (
+        len(image) > IMEM_BYTES
+        or any(operation.startswith("atlas.dma") for operation in operations)
+        or metadata.get("selected_rtl_revision") != SELECTED_RTL
+        or "atlas.generated_from_virtual" not in compiled.read_text()
+        or "atlas.resident_vmem" not in compiled.read_text()
+    ):
+        raise ValueError("compiled image violates IMEM, no-DMA, pinned RTL, or virtual provenance")
+    (output / "program.bin").write_bytes(image)
+    receipt = {
+        "schema": "merlin.atlas_resident_virtual_compile.v1",
+        "mode_flag": "--atlas-bringup-no-dram",
+        "workload": workload,
+        "selected_target": "Sophia Lake Atlas",
+        "selected_rtl_revision": SELECTED_RTL,
+        "vmem_bytes": VMEM_BYTES,
+        "imem_bytes": IMEM_BYTES,
+        "compiler_pass": "--atlas-compile",
+        "compiler_source_revision": compiler_revision,
+        "compiler_tool_sha256": _sha(opt.read_bytes()),
+        "virtual_sha256": _sha(source.encode()),
+        "source_receipt_sha256": _sha(source_receipt.read_bytes()) if source_receipt is not None else None,
+        "source_receipt": source_meta,
+        "compiled_ir_sha256": _sha(compiled.read_bytes()),
+        "program_sha256": _sha(image),
+        "program_bytes": len(image),
+        "requires_dram": False,
+        "dma_instruction_count": 0,
+        "model_verified": False,
+        "board_runs": 0,
+    }
+    (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    return {
+        "tool": "merlin-compile",
+        "target": "atlas",
+        "workload": workload,
+        "status": "compiled",
+        "output": str(output),
+        "binary": str(output / "program.bin"),
+        "program_sha256": receipt["program_sha256"],
+    }
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit("expected one JSON compile request")
+    request = json.loads(sys.argv[1])
+    expected = {"workload", "virtual_ir", "source_receipt", "output", "compiler_bin", "compiler_source"}
+    if set(request) != expected:
+        raise ValueError("unexpected bringup adapter request fields")
+    result = compile_resident_virtual(
+        workload=request["workload"],
+        virtual_ir=Path(request["virtual_ir"]) if request["virtual_ir"] is not None else None,
+        source_receipt=Path(request["source_receipt"]) if request["source_receipt"] is not None else None,
+        output=Path(request["output"]),
+        compiler_bin=Path(request["compiler_bin"]) if request["compiler_bin"] is not None else None,
+        compiler_source=Path(request["compiler_source"]) if request["compiler_source"] is not None else None,
+    )
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
