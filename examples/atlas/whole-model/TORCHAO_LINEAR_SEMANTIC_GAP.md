@@ -75,5 +75,6 @@ analytic reference, not a measured model output.
 4. Keep intermediate tensors in Atlas VMEM and prove a full dataflow path from
    pack through MXU to the device-resident consumer. Use no DRAM or DMA.
 
-Until these steps are implemented and checked, the one-Linear capture is
-useful as a reproducible compiler-gap fixture, not a runnable Atlas image.
+The [one-site selected-precision gate32 bridge](TORCHAO_GATE32_SELECTED_VMEM.md)
+implements those steps for one pinned source panel using a reviewed VMEM
+machine template. General TorchAO Linalg lowering remains open.

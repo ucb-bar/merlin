@@ -32,6 +32,7 @@ def main() -> None:
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--runtime-pack", action="store_true", help="pack BF16 activation on Atlas before the MXU")
     parser.add_argument("--mxu1", action="store_true", help="use the independent MXU1 oracle with runtime pack")
+    parser.add_argument("--machine-mlir", type=Path, help="specific checked VMEM program to verify")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
@@ -94,7 +95,7 @@ def main() -> None:
         or arrays["source_activation_bf16_words"].dtype != np.dtype("uint16")
     ):
         raise ValueError("runtime activation source must be 32x32 BF16 words")
-    source = Path(__file__).with_name(
+    source = args.machine_mlir or Path(__file__).with_name(
         "gate32_runtime_pack_mxu1_vmem.mlir"
         if args.mxu1
         else "gate32_runtime_pack_vmem.mlir"
