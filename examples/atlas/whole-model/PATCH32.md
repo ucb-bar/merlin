@@ -78,7 +78,66 @@ adding `--runtime-pack` and pointing `--fixture-npz` and
 image with `atlas-opt`, decodes it with the selected RTL inventory, and
 replays it twice in a clean pinned `npu_model` source tree.
 
-The remaining integration is device-resident strip→patch gather, 24-panel
-accumulation with numerical qualification, final VPU bias, output streaming,
-and then measured MXU/VPU overlap and utilization. No host↔device numerical
-intermediate should be introduced at those boundaries.
+At this first K32 checkpoint, device-resident strip→patch gather,
+24-panel accumulation, final VPU bias, output streaming, and measured
+MXU/VPU overlap remained open. The bounded follow-up below qualifies the
+first two gathers and K64 accumulation. No host↔device numerical
+intermediate should be introduced at these boundaries.
+
+## Bounded device-resident gather and K64 continuation
+
+The follow-up uses the same pretrained source and a second fixture at
+`model2mlir/workloads/smolvla/fixtures/patch64_mxu0/`. The extra panel is
+the **actual K32:64** slice: channel 0, kernel rows 2 and 3. Its two
+BF16 scanlines and packed weights have independent E4M3 checks and source
+hashes. The exporter still constructs a host im2col panel for **offline
+qualification only**; the model program starts from the raw scanlines and
+performs the gather in Atlas VMEM.
+
+`profile_patch32_vmem.py --runtime-pack --with-gather` generates a machine
+stream under the task-local `--generated-mlir` path. It copies the first
+2×512 strip at `0x3000..0x37ff` to the first BF16 panel at
+`0x1000..0x17ff`. For each horizontal patch it moves eight 32-bit words
+from each scanline, interleaving the two 32-byte chunks. The selected ISA's
+scalar LW/SW access VMEM; the 512 copies are exact and contain no DMA.
+The program then performs the prior VPU pack, MXU0 K32 dot, and VPU scale.
+The entire VMEM window, including untouched gaps and four-byte end guards,
+matched the independent reference in two pinned RTL-numerics model runs.
+
+`--with-second-panel` repeats the device gather for K32:64 at
+`0x5000..0x57ff` → `0x4000..0x47ff`, packs that BF16 panel on VPU,
+loads the second real weight panel, and executes `mxu_matmul` with
+`accumulate=true` into the **same MXU0 accumulator slot**. It pops and
+scales only after both K32 panels. Both gathered panels, both packed
+activation panels, weights, output, gaps, and guards matched exactly in
+two model runs. The final output matches an independent 64-update ordered
+BF16 reference. The source panel construction remains offline test input;
+the emitted program includes both gathers.
+
+| Mode | VMEM allocated | VMEM address span | IMEM | Modeled cycles | Retired instructions | MXU0 busy | VPU busy | DMA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| K32 with one strip gather | 8,192 B | `0x1000..0x37ff` (10,240 B including gap) | 6,320 B | 4,685 | 1,571 | 161 | 197 | 0 |
+| K64 with two strip gathers and accumulation | 14,336 B | `0x1000..0x57ff` (18,432 B including gaps) | 12,552 B | 8,899 | 3,129 | 289 | 263 | 0 |
+
+Both images fit the 1 MiB assumed VMEM and practical 64 KiB IMEM caps.
+For K64, the MXU0 and VPU were busy for only 3.2% and 3.0% of modeled
+cycles; LSU was busy for 5,472 cycles. Scalar gather and conservative
+delays dominate this *serial* qualification schedule. These measurements
+do not establish good utilization or pipeline overlap. Receipts are
+`evidence/smolvla-patch32-gather-vmem-model-v1.json` and
+`evidence/smolvla-patch64-gather-accum-vmem-model-v1.json`.
+
+The full K768 reduction needs 24 panels per output tile. A candidate
+single-filter-group allocation is 49,152 B for a 3×16×512 BF16 strip,
+24,576 B for 32×768 E4M3 weights, 2,048 B gathered BF16 panel,
+1,024 B packed panel, 2,048 B output, and 64 B BF16 bias: **78,912 B**
+before alignment and any extra buffers. It is a planning bound, not an
+admitted full-convolution program. Naively unrolling 24 copies of the
+~6 KiB gather body would exceed 64 KiB IMEM. The smallest next
+implementation is a counted VMEM gather loop with a channel/row pointer,
+reuse of the two panel buffers, and `accumulate=true` for panels 1–23.
+After the final pop and E8M0 restoration, a VPU bias add must be qualified
+against the pretrained source. A vectorized or layout-aware gather is
+needed for substantial MXU/VPU utilization; the scalar-copy schedule
+cannot meet that goal as measured here. Output rows must be streamed,
+since the full BF16 Conv2d output is 1,572,864 B.
