@@ -13,7 +13,10 @@ Work in managed task `smolvla-atlas-layers`. Commit each coherent result on
 the task branches; do not push or merge to main. Place generated files and
 logs in the task `.tmp/`. Keep all board-ready candidates at VMEM offset
 `0x1000` or higher, within a conservative 1 MiB VMEM budget and 64 KiB IMEM
-budget. Treat DRAM as unavailable for the next physical run. Verify selected
+budget. Treat DRAM as unavailable in **every generated executable candidate**,
+including host-ISS diagnostics; require zero DMA bytes. A shape that needs
+DRAM without an implemented VMEM-only banking or streaming schedule is a
+bounded refusal, not a runnable candidate. Verify selected
 Atlas RTL and tool hashes, pinned TorchAO fixture hashes, and pinned
 `npu_model` source revision `74982e7c68bd28ba6505b4df37290f198102ccce`.
 
@@ -23,6 +26,7 @@ Atlas RTL and tool hashes, pinned TorchAO fixture hashes, and pinned
 | --- | --- | --- |
 | Gate32, MXU0 and MXU1 | BF16 activation packed on VPU, immutable pretrained TorchAO weight, independent unit-specific BF16 oracle, VPU scale, zero DMA, two exact model runs | Both model and guarded SoC board pass |
 | Gate32 reuse, 2/4/8 panels | Serial and interleaved schedules for each size on MXU0 and MXU1; exact outputs, protected VMEM, busy fractions and overlap | MXU0 and MXU1 model sweeps pass; board not requested during this interval |
+| High-utilization runtime-pack sweep | Prioritize one MXU and VPU together: BF16 activation pack→MXU→VPU scale on every tile, zero DMA; test only 8/16/32 panels, then 64 only if 32 is close to 70% and within both memory limits. Stop when both MXU and VPU reach at least 70% busy over the same complete interval, or record the measured bottleneck after this finite set. | Pending; existing prepacked eight-panel result is 47.3% MXU0 / 26.6% VPU |
 | Mixed MXU0+MXU1 | At most one fixed same-panel mixed-unit probe with independent oracles and measured simultaneous busy cycles | One bounded model probe under qualification |
 | Attention32 | Synthetic and pretrained 32-key QK→VPU softmax/FP8 pack→PV in one no-DMA image; two model runs, input/intermediate/output checks and independent 32-key FP32 error bounds; board candidate shifted above `0x1000` and requalified | Unshifted model passes; shift and bounded runner pending |
 | Vision patch32 | One source-derived K32 Conv2d partial panel, VPU activation pack, MXU0 and VPU scale, exact output; one bounded feasibility probe for device strip gather and complete K768+bias scheduling | Partial tile model and board pass; full operation pending |
@@ -37,13 +41,23 @@ test input**. Device gather, the other 23 reduction panels, accumulation,
 post-reduction bias, and output streaming are separate requirements. Do not
 label either partial diagnostic a full layer.
 
+For the high-utilization sweep, keep one pretrained weight tile immutable and
+pack BF16 activations on Atlas for each repeated panel. Use the known-safe
+schedule as the baseline and at most one shortened-wait candidate per panel
+count. Report MXU and VPU busy fractions against the **same full program
+interval**, including setup and stores, with exact two-run output checks.
+An isolated peak window is additional data, never the primary utilization
+denominator. The target is at least 70% for one MXU **and** the VPU. If the
+bounded set cannot reach it, report the best measured pair and the limiting
+unit or dependency; do not extend the search without a new explicit plan.
+
 ## Pass gates for every executable candidate
 
 1. Verify source, fixture, model revision, selected RTL, emitted image, and
    input/output hashes. Admit only finite-normal Atlas E4M3 bytes under the
    selected unit policy, with the recorded E8M0 codes and exponent restoration.
-2. Compile and independently decode the exact image. Require no unexpected
-   DMA, a terminal ECALL, IMEM at most 64 KiB, and protected VMEM plus guards
+2. Compile and independently decode the exact image. Require **zero DMA**,
+   a terminal ECALL, IMEM at most 64 KiB, and protected VMEM plus guards
    at most 1 MiB. Reject address overlap and VMEM below `0x1000` for a
    physical-board candidate.
 3. Run the pinned `npu_model` twice with RTL numerics, randomized initial
@@ -65,17 +79,22 @@ label either partial diagnostic a full layer.
 ## Host ISA and next-day board preparation
 
 Use the existing QEMU→`npu_model` bridge if its host ELF and MMIO delegate
-support the VMEM/IMEM/CSR contract of one admitted image. Run **one** minimal
+support the VMEM/IMEM/CSR contract of one admitted image **without DRAM**. Run **one** minimal
 QEMU host dispatch with exact input and output bytes and a receipt that
 separates host ISA execution from `npu_model` cycles. If the bridge or QEMU
 binary is absent or only supports DRAM-backed programs, make **one** minimal
 checked probe and record the missing path or precise incompatible operation.
-Plain Spike or QEMU CPU execution cannot stand in for Atlas device execution;
+Do not substitute the bridge's DRAM path. Plain Spike or QEMU CPU execution
+cannot stand in for Atlas device execution;
 Spike is useful only with an equivalent Atlas MMIO delegate. Do not install
 or build a new emulator stack without a specific, bounded need.
 
-Prepare, syntax-check, and hash bounded OpenOCD runners for each **new**
-model-admitted board candidate. Each runner must check target identity, stop
+Prepare, syntax-check, and hash bounded OpenOCD runners for the shifted
+pretrained attention tile, the MXU0 and MXU1 eight-panel interleaved streams,
+and the one mixed-unit tile if it passes model admission. The 2/4-panel and
+serial variants are offline ablations, so they need no separate board runner.
+The gate single-panel and patch partial runners are already qualified on the
+board. Each new runner must check target identity, stop
 Atlas, save its complete touched VMEM window and guards, stage and read back
 all operands and IMEM words, start exactly once, poll finitely for ECALL,
 compare every expected output/intermediate and cycle/instret bracket, stop
@@ -98,5 +117,7 @@ restoration and host-resume status without touching it.
 Finish when every fixed row has either all applicable pass gates and a
 prepared runner, or one reproducible refusal with an exact next action;
 the QEMU branch has one pass or one checked incompatibility; the matrix and
-run order are committed; and all worktrees are clean. The 07:08 PST cutoff
+run order are committed; the finite high-utilization sweep has met 70%/70%
+or documented its best exact result and limiting dependency; and all
+worktrees are clean. The 07:08 PST cutoff
 also ends the effort: report completed rows and concrete blockers, then stop.
