@@ -34,7 +34,7 @@ def main() -> None:
     parser.add_argument("--checkpoint-dir", type=Path, required=True)
     parser.add_argument("--reference-panel", type=Path, required=True)
     parser.add_argument("--reference-full-k-tile", type=Path)
-    parser.add_argument("--n-tiles", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--n-tiles", type=int, choices=(1, 2, 3, 4), default=1)
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -113,7 +113,7 @@ def main() -> None:
     }
     if bias is not None:
         arrays["bias_float32"] = bias.numpy().copy()
-    if args.n_tiles == 2:
+    if args.n_tiles > 1:
         if args.reference_full_k_tile is None:
             parser.error("N64 capture requires the exact N32 full-K fixture")
         with np.load(args.reference_full_k_tile, allow_pickle=False) as prior_full:
@@ -124,12 +124,12 @@ def main() -> None:
                 ("weight_fp8", arrays["weight_fp8"][0]),
             ):
                 if not np.array_equal(observed, prior_full[name]):
-                    raise ValueError(f"N64 first N tile differs from pinned full-K {name}")
+                    raise ValueError(f"wider-N first tile differs from pinned full-K {name}")
     args.out_dir.mkdir(parents=True)
     fixture = args.out_dir / "tile.npz"
     np.savez_compressed(fixture, **arrays)
     receipt = {
-        "schema": "smolvla.atlas_gate32_full_k_tile.v1" if args.n_tiles == 1 else "smolvla.atlas_gate64_full_k_tile.v1",
+        "schema": f"smolvla.atlas_gate{n_columns}_full_k_tile.v1",
         "checkpoint": CHECKPOINT,
         "checkpoint_safetensors_sha256": file_sha(args.checkpoint_dir / "model.safetensors"),
         "checkpoint_config_sha256": file_sha(args.checkpoint_dir / "config.json"),
