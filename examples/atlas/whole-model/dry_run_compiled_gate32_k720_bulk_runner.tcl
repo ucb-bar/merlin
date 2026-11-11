@@ -2,14 +2,14 @@
 if {[llength $argv] != 2} { error "expected scenario and generated runner path" }
 set scenario [lindex $argv 0]
 set runner [lindex $argv 1]
-if {$scenario ni {pass wrong_misa wrong_status counter_zero output_corrupt timeout stage_partial backup_verify_failure stop_failure vm_restore_failure im_restore_failure}} {
+if {$scenario ni {pass wrong_misa wrong_status counter_zero profile_zero profile_missing_completion output_corrupt timeout stage_partial backup_verify_failure stop_failure vm_restore_failure im_restore_failure}} {
   error "unknown scenario $scenario"
 }
 set ::env(ATLAS_RUN_SCRATCH_DIR) [file normalize [file join [file dirname $runner] dryrun-scratch]]
 set ::vm_start 0x20083ffc
 set ::vm_bytes 72712
 set ::im_start 0x00020000
-set ::im_bytes 2336
+set ::im_bytes [file size [file join [file dirname $runner] imem-program.bin]]
 set ::vm_original [string repeat [binary format H* "34125a9e"] [expr {$::vm_bytes / 4}]]
 set ::im_original [string repeat [binary format H* "dbac7643"] [expr {$::im_bytes / 4}]]
 set ::vm_data $::vm_original
@@ -108,6 +108,10 @@ proc mww {address value} {
     write_target [expr {$::vmem_input_address + $::vmem_payload_bytes - 1}] $byte
   }
   set ::mmio(262148) [expr {$::scenario eq "counter_zero" ? 0 : $::model_instret}]
+  if {$::profile_cycles} {
+    set ::mmio(262160) [expr {$::scenario eq "profile_missing_completion" ? 0 : 1}]
+    set ::mmio(262164) [expr {$::scenario eq "profile_zero" ? 0 : 3575}]
+  }
   set ::mmio(262152) 5
   set ::mmio(262168) 0
 }
@@ -161,6 +165,8 @@ foreach {scenario_name error_text} {
   wrong_misa "unexpected host MISA"
   wrong_status "unexpected prior Atlas halt status"
   counter_zero "retired instruction count 0"
+  profile_zero "invalid in-program cycle delta 0"
+  profile_missing_completion "PROFILE_COMPLETION_DBG0 mismatch"
   output_corrupt "verification mismatch"
   timeout "did not ECALL"
   stage_partial "partial VMEM staging failure"
