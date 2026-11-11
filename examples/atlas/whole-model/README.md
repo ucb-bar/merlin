@@ -53,6 +53,21 @@ and 22 instructions; modeled MXU0/VPU busy cycles are 161/131. This source is
 explicitly **hand-scheduled**, not a Merlin native binding publication. It has
 zero board runs and remains separate from the DRAM-backed compiler evidence.
 
+The [runtime-pack VMEM source](gate32_runtime_pack_vmem.mlir) starts from the
+fixture's BF16 activation words in ordinary row-major order at VMEM
+`0x1000..0x17ff`. The VPU packs them with E8M0 code 122, writes the packed
+FP8 bytes at `0x2400..0x27ff` for checking, feeds MXU0 together with the
+immutable TorchAO FP8 weight at `0x1800..0x1bff`, then applies the same
+`2^-16` BF16 scale on the VPU. The BF16 result occupies
+`0x1c00..0x23ff` in pair-halves layout. The
+[runtime-pack model receipt](evidence/smolvla-gate32-runtime-pack-vmem-model-v1.json)
+records two byte-exact runs against both the TorchAO FP8 activation and the
+pretrained output oracle: 1,099 modeled cycles, 1,091 sampled cycles, 33
+sampled instructions, MXU0/VPU busy 161/197 cycles, zero DMA. The image is
+168 bytes, uses 6,144 VMEM bytes, and has zero board runs. It is a separate
+hand-scheduled program; its result does not qualify the native compiler's
+BF16-to-FP8 fusion path.
+
 ## Independent MXU0 size ablations
 
 `run_unit_ablations.py` generates 14 diagnostic GEMM cases: a 32×32 output

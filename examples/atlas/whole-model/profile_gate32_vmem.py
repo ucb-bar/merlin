@@ -30,6 +30,7 @@ def main() -> None:
     parser.add_argument("--model-root", type=Path, required=True)
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
+    parser.add_argument("--runtime-pack", action="store_true", help="pack BF16 activation on Atlas before MXU0")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.out.exists():
@@ -59,11 +60,21 @@ def main() -> None:
         raise ValueError("fixture NPZ hash differs")
     with np.load(args.fixture_npz, allow_pickle=False) as panel:
         arrays = {key: panel[key].copy() for key in ("activation_fp8", "weight_fp8", "expected_bf16_words")}
-    for key, array in arrays.items():
+        if args.runtime_pack:
+            arrays["source_activation_bf16_words"] = panel["source_activation_bf16_words"].copy()
+    for key in ("activation_fp8", "weight_fp8", "expected_bf16_words"):
+        array = arrays[key]
         if array.shape != (32, 32) or sha(array.tobytes()) != receipt["arrays"][key]["sha256"]:
             raise ValueError(f"{key} differs from fixture receipt")
     expected = arrays["expected_bf16_words"].reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
-    source = Path(__file__).with_name("gate32_scaled_vmem.mlir")
+    if args.runtime_pack and (
+        arrays["source_activation_bf16_words"].shape != (32, 32)
+        or arrays["source_activation_bf16_words"].dtype != np.dtype("uint16")
+    ):
+        raise ValueError("runtime activation source must be 32x32 BF16 words")
+    source = Path(__file__).with_name(
+        "gate32_runtime_pack_vmem.mlir" if args.runtime_pack else "gate32_scaled_vmem.mlir"
+    )
     subprocess.run(
         [str(args.atlas_bin / "atlas-opt"), "--verify-atlas-machine-stream", str(source), "-o", os.devnull], check=True
     )
@@ -89,12 +100,24 @@ def main() -> None:
         config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=317
     )
     torch.set_num_threads(1)
-    initial = bytearray((index * 13 + 71) % 256 for index in range(0x1008))
-    initial[4:0x404] = arrays["activation_fp8"].tobytes()
-    initial[0x404:0x804] = arrays["weight_fp8"].tobytes()
-    initial[0x804:0x1004] = b"\xa5" * 2048
+    window = 0x1808 if args.runtime_pack else 0x1008
+    weight_offset = 0x804 if args.runtime_pack else 0x404
+    output_offset = 0xC04 if args.runtime_pack else 0x804
+    packed_offset = 0x1404 if args.runtime_pack else None
+    initial = bytearray((index * 13 + 71) % 256 for index in range(window))
+    activation = (
+        arrays["source_activation_bf16_words"].astype("<u2").tobytes()
+        if args.runtime_pack
+        else arrays["activation_fp8"].tobytes()
+    )
+    initial[4 : 4 + len(activation)] = activation
+    initial[weight_offset : weight_offset + 1024] = arrays["weight_fp8"].tobytes()
+    initial[output_offset : output_offset + 2048] = b"\xa5" * 2048
     reference = bytearray(initial)
-    reference[0x804:0x1004] = expected
+    reference[output_offset : output_offset + 2048] = expected
+    if packed_offset is not None:
+        initial[packed_offset : packed_offset + 1024] = b"\xa5" * 1024
+        reference[packed_offset : packed_offset + 1024] = arrays["activation_fp8"].tobytes()
     samples = []
     for _ in range(2):
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
@@ -128,14 +151,23 @@ def main() -> None:
                 "unit_busy_cycles": busy,
                 "cycle_csr_delta": core.arch_state.read_csrf(0xC10),
                 "instruction_csr_delta": core.arch_state.read_csrf(0xC11),
-                "output_sha256": sha(observed[0x804:0x1004]),
+                "output_sha256": sha(observed[output_offset : output_offset + 2048]),
+                **(
+                    {"packed_activation_sha256": sha(observed[packed_offset : packed_offset + 1024])}
+                    if packed_offset is not None
+                    else {}
+                ),
                 "dma_bytes": 0,
             }
         )
     if samples[0] != samples[1]:
         raise ValueError("model repetitions differ")
     result = {
-        "schema": "merlin.gate32_vmem_hand_scheduled_model.v1",
+        "schema": (
+            "merlin.gate32_runtime_pack_vmem_model.v1"
+            if args.runtime_pack
+            else "merlin.gate32_vmem_hand_scheduled_model.v1"
+        ),
         "execution_tier": "npu_model_only",
         "board_runs": 0,
         "provenance": "hand_scheduled_machine_mlir_not_merlin_native_binding",
@@ -144,11 +176,23 @@ def main() -> None:
         "program_bytes": len(image),
         "fixture_sha256": receipt["fixture_sha256"],
         "expected_bf16_sha256": receipt["arrays"]["expected_bf16_words"]["sha256"],
+        **(
+            {
+                "expected_packed_activation_sha256": receipt["arrays"]["activation_fp8"]["sha256"],
+                "source_activation_bf16_sha256": sha(activation),
+            }
+            if args.runtime_pack
+            else {}
+        ),
         "model_source": identity,
-        "vmem_window_bytes": 4096,
+        "vmem_window_bytes": 6144 if args.runtime_pack else 4096,
         "vmem_guard_bytes": 8,
         "requires_dram": False,
-        "correctness": "exact pretrained BF16 output, inputs and guards; no DMA",
+        "correctness": (
+            "exact on-device activation FP8 codes, pretrained BF16 output, inputs and guards; no DMA"
+            if args.runtime_pack
+            else "exact pretrained BF16 output, inputs and guards; no DMA"
+        ),
         "samples": samples,
     }
     args.out.write_text(json.dumps(result, indent=2) + "\n")
