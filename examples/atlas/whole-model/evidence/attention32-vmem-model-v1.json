@@ -1,0 +1,66 @@
+{
+  "schema": "merlin.attention32_vmem_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "source_sha256": "51f69b4d70ceabc17a15e3254db46b884221919b8a850858ddd65c73f467aaff",
+  "program_sha256": "2f7908919f3c040768562bd78a8ad952ed5e8b5b09c9885ef8b3678cc2281d88",
+  "program_bytes": 400,
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "model_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62",
+  "atlas_revision": "8ee175c8614b517f80048886685a3e4029b98520",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "atlas_opt_sha256": "afd8fec8f4e8acd69f8a0c9fd09b5e34dab7b7ec928831884ea6470332935255",
+  "atlas_emit_sha256": "ab8a89de616e55005fa2a17954b7df9fa091be0ca2b0b31cc050b1ef9c7bfc71",
+  "requires_dram": false,
+  "vmem_touched_bytes": 7168,
+  "vmem_guard_bytes": 8,
+  "oracle": "exact uniform 32-key softmax from equal nonzero scores within each Q row (16/32/64 across rows); column-constant V",
+  "input_sha256": {
+    "q": "581a2a63b8a90b0998fc3996c2eadf356feeff9f88f6b6f9466663aba6e96681",
+    "kt": "2b46ba5dfc4e244bbf93e5a88c0dc175f7816cd9dcc32ce093662ca704c5ee83",
+    "v": "ebcef14a6146074d8fed82bbdc4b5a2b031bd1394ff46708dfa69fc274556240"
+  },
+  "expected_output_sha256": "80bc401fffafca30cac63c414a26369031fff6e50109218235c421e2e0c530fe",
+  "expected_p_sha256": "57ba70f7ac3b68d5bc59bb537aac0d4346c90a6daba6b46ac28f62b4fc9f48b4",
+  "samples": [
+    {
+      "device_cycles": 3243,
+      "cycle_csr_delta": 3235,
+      "instruction_csr_delta": 1021,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 216,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 534,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 1557
+      },
+      "output_sha256": "80bc401fffafca30cac63c414a26369031fff6e50109218235c421e2e0c530fe",
+      "packed_probability_sha256": "57ba70f7ac3b68d5bc59bb537aac0d4346c90a6daba6b46ac28f62b4fc9f48b4",
+      "relayout_probability_sha256": "57ba70f7ac3b68d5bc59bb537aac0d4346c90a6daba6b46ac28f62b4fc9f48b4"
+    },
+    {
+      "device_cycles": 3243,
+      "cycle_csr_delta": 3235,
+      "instruction_csr_delta": 1021,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 216,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 534,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 1557
+      },
+      "output_sha256": "80bc401fffafca30cac63c414a26369031fff6e50109218235c421e2e0c530fe",
+      "packed_probability_sha256": "57ba70f7ac3b68d5bc59bb537aac0d4346c90a6daba6b46ac28f62b4fc9f48b4",
+      "relayout_probability_sha256": "57ba70f7ac3b68d5bc59bb537aac0d4346c90a6daba6b46ac28f62b4fc9f48b4"
+    }
+  ],
+  "modeled_busy_fraction": {
+    "mxu0": 0.04964539007092199,
+    "mxu1": 0.03114400246685168,
+    "vpu": 0.16466234967622573
+  }
+}
