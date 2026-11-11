@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Compile one authenticated TorchAO SmolVLA gate tile through Atlas source ops.
+"""Audit a two-launch TorchAO gate tile with a host-mediated intermediate.
 
-The immutable weight is packed once by TorchAO.  Runtime activation packing,
-MXU1 contraction, and exponent restoration are selected device regions.  This
-is a panel diagnostic, not a lowering of the complete TorchAO FX graph.
+For a connected device-resident tile, use compile_smolvla_gate32_resident.py.
 """
 
 from __future__ import annotations
@@ -12,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+from math import prod
 from pathlib import Path
 
 import numpy as np
@@ -120,7 +119,7 @@ def compile_panel(
     ).request
     selected = adapter.plan(request).selected
     if len(selected) != 2 or any(row.placement != "accelerator" for row in selected):
-        raise ValueError("gate panel did not select two device-resident regions")
+        raise ValueError("gate panel did not select two accelerator regions")
     if [dict(row.metadata).get("kind") for row in selected] != ["activation_quantize_device", "already_quantized"]:
         raise ValueError("gate panel selected a different numerical route")
     output.mkdir(parents=True)
@@ -164,9 +163,19 @@ def compile_panel(
     image_bytes = [
         (output / "application" / row["path"] / "program.bin").stat().st_size for row in manifest["segments"]
     ]
+    intermediate = set(regions[0]["outputs"]) & set(regions[1]["inputs"])
+    if intermediate != {"op0r0", "op0r1"}:
+        raise ValueError("the application intermediate differs from the packed activation and exponent")
+    logical_bytes = sum(
+        prod(request.node(key).type.shape) * {"i8": 1, "i32": 4}[request.node(key).type.dtype] for key in intermediate
+    )
+    producer_c = (output / "application/c-package/regions/region_000/region_000.c").read_text()
+    consumer_c = (output / "application/c-package/regions/region_001/region_001.c").read_text()
+    if "region->io.read" not in producer_c or "region->io.write" not in consumer_c:
+        raise ValueError("host-mediated code readback or re-stage contract changed")
     result = {
         "schema": "merlin.smolvla_torchao_gate32_intake.v1",
-        "status": "compiled_diagnostic",
+        "status": "compiled_diagnostic_with_host_staging",
         "checkpoint": receipt["checkpoint"],
         "source_module": receipt["source_module"],
         "fixture_sha256": digest(fixture.read_bytes()),
@@ -181,8 +190,11 @@ def compile_panel(
         "device_launches": sum(row["description"]["launches_per_invocation"] for row in regions),
         "program_bytes": image_bytes,
         "host_numerical_regions": 0,
-        "host_numeric_intermediate_transfers": 0,
-        "device_intermediate": [regions[0]["outputs"], regions[1]["inputs"]],
+        "device_resident_intermediate": False,
+        "host_mediated_intermediate_values": sorted(intermediate),
+        "host_mediated_intermediate_logical_bytes_each_way": logical_bytes,
+        "host_mediated_intermediate_logical_roundtrip_bytes": 2 * logical_bytes,
+        "host_mediated_transfer_note": "C reads back the packed codes and exponent, then writes them for qlinear; physical I/O includes padding",
         "mxu": "MXU1",
         "requires_dram": True,
         "board_status": "blocked_until_device_memory_path_is_qualified",
