@@ -49,8 +49,15 @@ the packed activation and the independent ordered BF16 partial-sum output
 exactly. Each run took **1,099 modeled cycles**, with 33 retired
 instructions, 161 MXU0 busy cycles, 197 VPU busy cycles, and zero DMA busy
 cycles. This is a correctness tile, not an optimized utilization result.
-There were **zero board runs**. The complete receipt is
+The complete model receipt is
 `evidence/smolvla-patch32-mxu0-vmem-model-v1.json`.
+
+One guarded SoC JTAG run of the same 168-byte image passed: all 512 BF16
+output words and 256 packed activation words matched, with 1,091 sampled
+cycles and 33 instructions. It restored and rechecked all 1,538 protected
+VMEM words and resumed the host. The [board record](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md)
+binds image and fixture hashes to the task-local OpenOCD log. This board
+result still covers only one pre-gathered K32 partial panel.
 
 The full BF16 input image is 1,572,864 B, already larger than assumed
 1 MiB VMEM. A future full Conv2d must stream image strips and output rows.

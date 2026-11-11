@@ -64,7 +64,7 @@ immutable TorchAO FP8 weight at `0x1800..0x1bff`, then applies the same
 records two byte-exact runs against both the TorchAO FP8 activation and the
 pretrained output oracle: 1,099 modeled cycles, 1,091 sampled cycles, 33
 sampled instructions, MXU0/VPU busy 161/197 cycles, zero DMA. The image is
-168 bytes, uses 6,144 VMEM bytes, and has zero board runs. It is a separate
+168 bytes, uses 6,144 VMEM bytes, and [passed once on the SoC board](../../../../atlas-mlir/examples/handoff/board_suite/GEMM32_FILE_DRIVEN.md). It is a separate
 hand-scheduled program; its result does not qualify the native compiler's
 BF16-to-FP8 fusion path.
 
@@ -77,8 +77,22 @@ image. The serial image takes 1,528 model cycles and has zero concurrent
 MXU0/VPU busy cycles; the interleaved image takes 1,401 cycles and has 66
 concurrent busy cycles. Both retire 46 sampled instructions and have the same
 MXU0/VPU busy totals (322/197 cycles), with zero DMA. The 127-cycle reduction
-is a model result for two identical panels and explicit diagnostic waits; it
-is not a measured board throughput or a runtime-pack pipeline result.
+is a model result for two identical panels and explicit diagnostic waits. The
+interleaved image passed on the SoC board at 1,393 sampled cycles; the serial
+image was not board-run. This is not a runtime-pack pipeline result.
+
+The corresponding VMEM-only [MXU1 runtime-pack image](gate32_runtime_pack_mxu1_vmem.mlir)
+passed on the board at 1,091 sampled cycles and 33 instructions, using an
+independent MXU1-cap448 BF16 oracle. Both gate tile runs restored the full
+protected VMEM window and resumed the host. They are separate MXU0 and MXU1
+runs, with no combined-unit utilization measurement. See the
+[utilization ledger](SMOLVLA_UTILIZATION_LEDGER.md).
+
+For a higher-occupancy model ablation, the [gate tile reuse sweep](GATE32_REUSE_SWEEP.md)
+repeats one prepacked pretrained panel two, four or eight times with exact
+outputs and zero DMA. The eight-panel interleaved image reaches 47.3% MXU0
+and 26.6% VPU busy time, with 264 modeled concurrent busy cycles. This is
+model-only schedule evidence, not eight distinct model tiles or a board run.
 
 `profile_native_gate32_resident.py` replays the native 508-byte MXU1 resident
 image against the same pretrained panel. The
@@ -99,6 +113,20 @@ bytes; the intake must publish and obey the BF16 pair-halves input ABI. The
 runner's default physical mode asserts this and the independent MXU1 output
 oracle. `--input-layout row-major --record-mismatch` only records the failing
 diagnostic. Both receipts are model-only and have zero board runs.
+
+## SmolVLA attention and vision patch diagnostics
+
+The [attention VMEM diagnostic](ATTENTION32_VMEM.md) runs a 32-key QK→VPU
+softmax/FP8 pack→PV chain in one zero-DMA program using MXU0, VPU, and MXU1.
+Its pretrained head-0 panel passed two pinned model runs, but the Q/K/V inputs
+are prepacked fixtures, the original reduction and sequence are larger, and
+it has no board or full-layer equivalence result yet.
+
+The [vision patch diagnostic](PATCH32.md) uses pretrained Conv2d weights and
+a seeded image fixture for one K32 partial matrix panel. VPU activation pack,
+MXU0 and VPU output scale passed both model and guarded SoC board checks.
+Patch gathering was performed offline for the fixture; device gathering,
+remaining reduction panels and post-reduction bias are pending.
 
 ## Independent MXU0 size ablations
 
