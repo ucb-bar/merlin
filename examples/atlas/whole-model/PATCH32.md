@@ -141,3 +141,68 @@ against the pretrained source. A vectorized or layout-aware gather is
 needed for substantial MXU/VPU utilization; the scalar-copy schedule
 cannot meet that goal as measured here. Output rows must be streamed,
 since the full BF16 Conv2d output is 1,572,864 B.
+
+## Complete K768 output tile, counted loops
+
+The next offline checkpoint **implements one complete 32-patch × 32-filter
+output tile**, covering all 768 reduction elements and applying the first
+32 pretrained bias values. This is one of the 768 output tiles needed for
+the full Conv2d. The fixture in
+`model2mlir/workloads/smolvla/fixtures/patch768_mxu0/` captures the raw
+3×16×512 BF16 image strip, all 24 K32 activation panels, TorchAO packed
+E4M3 weights in panel order, source BF16 bias, and the corresponding source
+Conv2d output. It asserts that each panel reconstructs exactly from the
+raw two-scanline segment. The panel arrays are offline checks; the runtime
+model starts from the raw strip.
+
+`profile_patch768_vmem.py` generates the committed
+`patch768_counted_vmem.mlir`. A counted 32-patch loop performs 512 scalar
+VMEM LW/SW copies for each K32 panel, and a second counted loop repeats
+the gather, VPU E4M3 pack, weight VLOAD/push, and MXU0 accumulation for
+the remaining 23 panels. The first MXU0 matmul clears the accumulator;
+each later one uses `accumulate=true` in the same slot. After K768, the
+program pops once, restores the 120/116 E8M0 scale with VPU BF16 multiply,
+loads a BF16 broadcast of the source bias, adds it on VPU, and writes the
+output to VMEM. No host↔Atlas numerical intermediate or DRAM/DMA is in
+the generated program.
+
+| Resource | Exact one-output-tile model admission |
+| --- | ---: |
+| BF16 raw image strip, `0x3000..0xefff` | 49,152 B |
+| TorchAO FP8 weight panels, `0x10000..0x15fff` | 24,576 B |
+| BF16 broadcast bias, `0x18000..0x187ff` | 2,048 B |
+| Reused BF16 gathered panel, `0x1000..0x17ff` | 2,048 B |
+| BF16 output, `0x1c00..0x23ff` | 2,048 B |
+| **Staged VMEM bytes** | **79,872 B** |
+| VMEM highest exclusive address | `0x18800` = 100,352 B, below assumed 1 MiB |
+| **IMEM image** | **740 B**, below 64 KiB |
+| DMA instructions / bytes | **0 / 0** |
+
+Two runs under pinned `npu_model` RTL numerics matched the full VMEM
+window, including untouched gaps and guards, and a separate scalar RTL
+custom-FMA-plus-VPU oracle byte for byte. Both took **104,946 modeled
+cycles**, retired **42,024 instructions**, and performed **786,432 useful
+MACs** or **7.49 useful MACs/cycle**. MXU0 was busy for **3,105 cycles
+(2.96%)**, VPU for **1,781 cycles (1.70%)**, and LSU for 64,868 cycles.
+The program spends most time on scalar patch gathering and conservative
+serialization. These duty measurements are complete-interval model
+measurements and fall far short of a utilization target; they should not
+be presented as throughput results for a full layer.
+
+The exact RTL arithmetic result differs in 291 of 1,024 BF16 words from
+an ordinary round-to-nearest BF16 reference, because the selected MXU0
+uses a custom shift-right-jam FMA and the VPU BF16 add truncates. Relative
+to the source float32 Conv2d output for this seeded image and tile, the
+exact modeled output has mean absolute error **0.00602**, maximum
+absolute error **0.04842**, with source maximum magnitude **0.75326**.
+This is a one-input observation, not model-level accuracy qualification.
+The complete evidence is
+`evidence/smolvla-patch768-counted-vmem-model-v1.json`; **no board run**
+was performed.
+
+The next performance step is to replace the scalar gather with a wider
+layout transform or a more favorable device input layout, then overlap
+gather, VPU pack, MXU0 compute, and VPU epilogue across independent output
+tiles while preserving the same exact source and numerical checks. The
+full 1024×768 Conv2d output still requires output-row streaming because
+its BF16 materialization exceeds 1 MiB.
