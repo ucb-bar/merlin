@@ -59,7 +59,7 @@ python -m merlin.compile_cli --atlas-bringup-no-dram \
 The auto source cases are `smolvla-gate32-k32`, `smolvla-gate32-k720`,
 `smolvla-gate-m50n64-k720`, `smolvla-gate-m50n128-k720`,
 `smolvla-gate-m50n64-mixed-k720`, `smolvla-q-rope-prefix32`,
-`smolvla-k-rope-prefix32`,
+`smolvla-k-rope-prefix32`, `smolvla-k-rope-prefix-next32`,
 `smolvla-v-prefix32-xlu`, and `smolvla-patch-conv-k768-tile` (the last
 requires the sibling pinned Model2MLIR source fixture). The Q case checks
 its pinned pretrained fixture against the source capture receipt before
@@ -73,6 +73,8 @@ a fresh one-flag compile reproduced its 3,156-byte image SHA-256
 The K case similarly checks its pinned K960 source fixture and emits the
 RoPE producer; a fresh one-flag compile reproduced its 6,148-byte image
 SHA-256 `41d184437781d056e1684620e4b6f1a0783c4f82fcf592e6a791562813770de4`.
+The second prefix K block uses the same mode and reproduced its 6,148-byte
+qualified image SHA-256 `afd11e842fe4e37b6a22bc43a9a500d242a95a710dec272ef950201e5b971159`.
 Other admitted
 source graphs can use `--bringup-virtual-ir` and its matching
 `--bringup-source-receipt` under the same mode flag. Compilation produces
