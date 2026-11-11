@@ -1,0 +1,88 @@
+# Atlas SmolVLA cross-system measurement contract
+
+Use this contract to combine **compiler-generated** phase measurements from
+the Sophia Lake board, FireSim U250, and `npu_model`. The aggregator is
+[`aggregate_measurements.py`](aggregate_measurements.py). The source capture,
+quantization, binary, input, and output hashes identify comparable work.
+
+The workload manifest declares every stage, invocation, and phase in one
+50-action SmolVLA chunk. Its stage list must come from the pinned complete
+model graph, including vision and text prefix, all ten flow steps, cache
+banking, and action decode. A diagnostic with one attention head or one MLP
+cannot be used as the complete workload manifest.
+
+```json
+{
+  "schema": "atlas.smolvla.workload.v1",
+  "model_revision": "lerobot/smolvla_base@<pinned-commit>",
+  "quantization_id": "<hash-or-version-of-supported-Atlas-quantization>",
+  "stages": [
+    {"id": "expert.0.mlp", "invocations": 10, "phases": ["gate.0", "down.0"]}
+  ]
+}
+```
+
+The example phase list is illustrative. The actual 174-image MLP needs all
+174 phase IDs in their execution order. `invocations` counts actual source
+calls, not an assumed repetition of one measurement. A complete-chunk total
+is produced only when every declared `(stage, invocation, phase)` has an
+independently validated receipt in the same backend, memory scenario, and
+configuration. Missing slots remain explicit and the total stays `null`.
+
+Each receipt uses `atlas.smolvla.measurement.v1` and includes:
+
+- `stage_id`, zero-based `invocation`, `phase_id`, `backend`,
+  `memory_scenario`, and `configuration_id`;
+- matching `model_revision` and `quantization_id`, plus lowercase SHA-256
+  `program_sha256`, `input_sha256`, and `output_sha256`;
+- `output_validated: true`, `target_cycles`, `instret`,
+  `vmem_high_water_bytes`, `imem_bytes`, `dram_bytes`, and `dma_bytes`;
+- optional `transfers` categories `activation_in`, `weights_in`, `imem_in`,
+  `output_out`, `control`, and `restore`, each with `bytes` and `seconds`;
+- for FireSim or model profiling, optional `occupancy.bins` of eight
+  nonnegative target-cycle counts;
+- optional `work.mxu0` and `work.mxu1` with `useful_macs` and the elaborated
+  `peak_macs_per_cycle`, and `work.vpu` with `valid_lane_ops` and
+  `peak_lane_ops_per_cycle`. An unknown peak stays absent rather than being
+  guessed.
+
+The histogram index is
+`(MXU0 computeBusy ? 1 : 0) + (MXU1 computeBusy ? 2 : 0) +
+(VPU busy ? 4 : 0)`. All bins must be measured over the same Atlas execution
+window and sum exactly to `target_cycles`. The busy fractions describe engine
+duty, including stalls. Report **useful MACs per target cycle** and valid VPU
+lane work separately, with peaks taken from the elaborated unit geometry.
+The aggregator computes productive utilization as work divided by
+`peak_per_cycle × target_cycles` and rejects work that exceeds a declared
+peak. A complete-scenario fraction uses the same denominator over every
+observed phase, including phases where a unit is idle.
+Read counters only after the timed window. A FireSim TracerV sample trigger
+alone does not gate AutoCounter accumulation; the event or counter must be
+gated by the execution window.
+
+The four allowed memory scenarios are `board_no_dram`, `firesim_ddr3`,
+`npu_model_no_dram`, and `npu_model_ddr3`. A `firesim_ddr3` receipt requires
+a connected, timed DDR3 model on the actual memory path; selecting a DDR3
+platform class while traffic goes to untimed SerialRAM does not qualify. The
+physical board receipt must remain within the safe 1 MiB VMEM and 64 KiB IMEM
+limits and must use zero target DRAM and DMA bytes. `measured_atlas_hz` may
+convert physical board cycles to kernel seconds. FireSim's 50/25/15 MHz FPGA
+clocks affect simulation throughput and must not be used as Atlas clock rates.
+
+For physical board time, transfers are measured by category. `restore` is
+experimental recovery overhead and is excluded from inference time. JTAG or
+UART transfer measurements are not a proxy for future DRAM latency. The
+aggregator reports observed subset totals for each backend and configuration,
+but never silently combines board no-DRAM with FireSim DDR3 cycles. It reports
+cross-system cycle deltas only when the binary, input, and output hashes match;
+memory-scenario equality is shown separately.
+
+Run the validator with one workload manifest and one or more receipt files:
+
+```sh
+python examples/atlas/whole-model/aggregate_measurements.py \
+  --workload /absolute/path/workload.json \
+  --receipt /absolute/path/phase0.json \
+  --receipt /absolute/path/phase1.json \
+  --out /absolute/path/summary.json
+```

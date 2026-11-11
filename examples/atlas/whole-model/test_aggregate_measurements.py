@@ -1,0 +1,101 @@
+"""Metric integrity tests for cross-system SmolVLA aggregation."""
+
+from __future__ import annotations
+
+import unittest
+
+from aggregate_measurements import summarize
+
+HASH_A = "a" * 64
+HASH_B = "b" * 64
+HASH_C = "c" * 64
+WORKLOAD = {
+    "schema": "atlas.smolvla.workload.v1",
+    "model_revision": "pinned-smolvla",
+    "quantization_id": "atlas-e4m3-e8m0",
+    "stages": [{"id": "expert.0.mlp", "invocations": 2, "phases": ["gate", "down"]}],
+}
+
+
+def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, object]:
+    result: dict[str, object] = {
+        "schema": "atlas.smolvla.measurement.v1",
+        "model_revision": "pinned-smolvla",
+        "quantization_id": "atlas-e4m3-e8m0",
+        "stage_id": "expert.0.mlp",
+        "invocation": invocation,
+        "phase_id": phase,
+        "backend": "board",
+        "memory_scenario": "board_no_dram",
+        "configuration_id": "sophia-lake-001",
+        "program_sha256": HASH_A if phase == "gate" else HASH_B,
+        "input_sha256": HASH_C,
+        "output_sha256": HASH_C,
+        "output_validated": True,
+        "target_cycles": 100,
+        "instret": 10,
+        "vmem_high_water_bytes": 1024,
+        "imem_bytes": 512,
+        "dram_bytes": 0,
+        "dma_bytes": 0,
+        "measured_atlas_hz": 50_000_000,
+        "work": {"mxu0": {"useful_macs": 50, "peak_macs_per_cycle": 2}},
+        "transfers": {
+            "weights_in": {"bytes": 200, "seconds": 0.02},
+            "restore": {"bytes": 1024, "seconds": 0.1},
+        },
+    }
+    result.update(changes)
+    return result
+
+
+class AggregateMeasurementsTest(unittest.TestCase):
+    def test_complete_board_chunk_excludes_restore_from_inference(self) -> None:
+        receipts = [receipt(phase, invocation) for invocation in range(2) for phase in ("gate", "down")]
+        scenario = summarize(WORKLOAD, receipts)["scenarios"]["board:board_no_dram:sophia-lake-001"]
+        self.assertEqual(scenario["full_chunk_target_cycles"], 400)
+        self.assertAlmostEqual(scenario["full_chunk_inference_seconds"], 0.080008)
+        self.assertEqual(scenario["transfers"]["restore"]["seconds"], 0.4)
+        self.assertEqual(scenario["productive_utilization"]["mxu0"]["fraction"], 0.25)
+
+    def test_missing_phase_never_claims_full_chunk(self) -> None:
+        scenario = summarize(WORKLOAD, [receipt("gate")])["scenarios"]["board:board_no_dram:sophia-lake-001"]
+        self.assertEqual(len(scenario["missing"]), 3)
+        self.assertIsNone(scenario["full_chunk_target_cycles"])
+        self.assertIsNone(scenario["full_chunk_inference_seconds"])
+
+    def test_firesim_frequencies_are_separate_and_histogram_is_checked(self) -> None:
+        base = receipt(
+            "gate", backend="firesim", memory_scenario="firesim_ddr3", occupancy={"bins": [20, 20, 20, 20, 10, 5, 3, 2]}
+        )
+        one = dict(base, configuration_id="u250-50mhz")
+        two = dict(base, configuration_id="u250-25mhz")
+        summary = summarize(WORKLOAD, [one, two])
+        self.assertEqual(len(summary["scenarios"]), 2)
+        self.assertEqual(summary["comparisons"][0]["target_cycle_delta"], 0)
+        self.assertTrue(summary["comparisons"][0]["same_binary_input_output"])
+        self.assertEqual(summary["scenarios"]["firesim:firesim_ddr3:u250-50mhz"]["engine_duty"]["mxu0"], 0.47)
+        with self.assertRaisesRegex(ValueError, "sum to target_cycles"):
+            summarize(WORKLOAD, [dict(one, occupancy={"bins": [0] * 8})])
+        with self.assertRaisesRegex(ValueError, "exceeds declared peak"):
+            summarize(WORKLOAD, [dict(one, work={"mxu0": {"useful_macs": 201, "peak_macs_per_cycle": 2}})])
+
+    def test_rejects_board_dram_and_mismatched_artifact_comparison(self) -> None:
+        with self.assertRaisesRegex(ValueError, "used DRAM or DMA"):
+            summarize(WORKLOAD, [receipt("gate", dram_bytes=1)])
+        one = receipt("gate")
+        two = receipt(
+            "gate",
+            backend="npu_model",
+            memory_scenario="npu_model_no_dram",
+            configuration_id="model-v1",
+            input_sha256=HASH_B,
+        )
+        comparison = summarize(WORKLOAD, [one, two])["comparisons"][0]
+        self.assertFalse(comparison["same_binary_input_output"])
+        self.assertTrue(comparison["same_memory_scenario"])
+        self.assertIsNone(comparison["target_cycle_delta"])
+
+
+if __name__ == "__main__":
+    unittest.main()

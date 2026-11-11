@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Validate Atlas phase receipts and summarize full-workload coverage.
+
+This intentionally refuses to infer a full SmolVLA latency from a measured
+subset. A stage is complete only when every declared invocation and phase has
+an output-validated receipt for the same backend and memory scenario.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+WORKLOAD_SCHEMA = "atlas.smolvla.workload.v1"
+RECEIPT_SCHEMA = "atlas.smolvla.measurement.v1"
+SUMMARY_SCHEMA = "atlas.smolvla.coverage.v1"
+MEMORY_SCENARIOS = {
+    "board_no_dram",
+    "firesim_ddr3",
+    "npu_model_no_dram",
+    "npu_model_ddr3",
+}
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+TRANSFER_KINDS = (
+    "activation_in",
+    "weights_in",
+    "imem_in",
+    "output_out",
+    "control",
+    "restore",
+)
+WORK_UNITS = {
+    "mxu0": ("useful_macs", "peak_macs_per_cycle"),
+    "mxu1": ("useful_macs", "peak_macs_per_cycle"),
+    "vpu": ("valid_lane_ops", "peak_lane_ops_per_cycle"),
+}
+
+
+def _memory_class(scenario: str) -> str:
+    return "no_dram" if scenario.endswith("_no_dram") else "ddr3"
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def _nonnegative_int(value: Any, name: str) -> int:
+    _require(type(value) is int and value >= 0, f"{name} must be a nonnegative integer")
+    return value
+
+
+def _sha(value: Any, name: str) -> str:
+    _require(isinstance(value, str) and SHA256.fullmatch(value) is not None, f"{name} must be lowercase SHA-256")
+    return value
+
+
+def validate_workload(workload: dict[str, Any]) -> dict[str, Any]:
+    _require(workload.get("schema") == WORKLOAD_SCHEMA, "unknown workload schema")
+    _require(isinstance(workload.get("model_revision"), str) and workload["model_revision"], "model_revision required")
+    _require(
+        isinstance(workload.get("quantization_id"), str) and workload["quantization_id"], "quantization_id required"
+    )
+    stages = workload.get("stages")
+    _require(isinstance(stages, list) and stages, "stages must be nonempty")
+    seen: set[str] = set()
+    for stage in stages:
+        _require(isinstance(stage, dict), "stage must be an object")
+        stage_id = stage.get("id")
+        _require(
+            isinstance(stage_id, str) and stage_id and stage_id not in seen, "stage id must be unique and nonempty"
+        )
+        seen.add(stage_id)
+        _require(
+            type(stage.get("invocations")) is int and stage["invocations"] > 0,
+            f"{stage_id}: invocations must be positive",
+        )
+        phases = stage.get("phases")
+        _require(
+            isinstance(phases, list) and phases and all(isinstance(p, str) and p for p in phases),
+            f"{stage_id}: phases required",
+        )
+        _require(len(set(phases)) == len(phases), f"{stage_id}: duplicate phase")
+    return workload
+
+
+def _validate_transfers(receipt: dict[str, Any]) -> dict[str, dict[str, int | float]]:
+    transfers = receipt.get("transfers", {})
+    _require(isinstance(transfers, dict), "transfers must be an object")
+    _require(not (set(transfers) - set(TRANSFER_KINDS)), "unknown transfer category")
+    normalized: dict[str, dict[str, int | float]] = {}
+    for kind in TRANSFER_KINDS:
+        item = transfers.get(kind, {"bytes": 0, "seconds": 0.0})
+        _require(isinstance(item, dict), f"{kind} must be an object")
+        byte_count = _nonnegative_int(item.get("bytes"), f"{kind}.bytes")
+        seconds = item.get("seconds")
+        _require(type(seconds) in (float, int) and seconds >= 0, f"{kind}.seconds must be nonnegative")
+        normalized[kind] = {"bytes": byte_count, "seconds": float(seconds)}
+    return normalized
+
+
+def _validate_histogram(receipt: dict[str, Any]) -> dict[str, Any] | None:
+    occupancy = receipt.get("occupancy")
+    if occupancy is None:
+        return None
+    _require(isinstance(occupancy, dict), "occupancy must be an object")
+    bins = occupancy.get("bins")
+    _require(isinstance(bins, list) and len(bins) == 8, "occupancy.bins must have eight entries")
+    bins = [_nonnegative_int(value, f"occupancy.bins[{index}]") for index, value in enumerate(bins)]
+    _require(sum(bins) == receipt["target_cycles"], "occupancy bins must sum to target_cycles")
+    derived = {
+        "mxu0_compute_busy_cycles": sum(value for index, value in enumerate(bins) if index & 1),
+        "mxu1_compute_busy_cycles": sum(value for index, value in enumerate(bins) if index & 2),
+        "vpu_busy_cycles": sum(value for index, value in enumerate(bins) if index & 4),
+        "mxu0_mxu1_overlap_cycles": bins[3] + bins[7],
+        "mxu0_vpu_overlap_cycles": bins[5] + bins[7],
+        "mxu1_vpu_overlap_cycles": bins[6] + bins[7],
+        "triple_overlap_cycles": bins[7],
+        "all_idle_cycles": bins[0],
+    }
+    for key, expected in derived.items():
+        if key in occupancy:
+            _require(occupancy[key] == expected, f"occupancy.{key} disagrees with bins")
+    return {"bins": bins, **derived}
+
+
+def _validate_work(receipt: dict[str, Any]) -> dict[str, Any]:
+    work = receipt.get("work", {})
+    _require(isinstance(work, dict), "work must be an object")
+    _require(not (set(work) - set(WORK_UNITS)), "unknown work unit")
+    normalized: dict[str, Any] = {}
+    for unit, (count_key, peak_key) in WORK_UNITS.items():
+        item = work.get(unit, {count_key: 0})
+        _require(isinstance(item, dict), f"work.{unit} must be an object")
+        _require(not (set(item) - {count_key, peak_key}), f"unknown work.{unit} field")
+        count = _nonnegative_int(item.get(count_key), f"work.{unit}.{count_key}")
+        peak = item.get(peak_key)
+        if peak is not None:
+            _require(type(peak) is int and peak > 0, f"work.{unit}.{peak_key} must be positive")
+            _require(count <= peak * receipt["target_cycles"], f"work.{unit} exceeds declared peak")
+        normalized[unit] = {
+            count_key: count,
+            peak_key: peak,
+            "productive_utilization": count / (peak * receipt["target_cycles"]) if peak else None,
+        }
+    return normalized
+
+
+def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[str, Any]:
+    _require(receipt.get("schema") == RECEIPT_SCHEMA, "unknown receipt schema")
+    _require(receipt.get("model_revision") == workload["model_revision"], "model revision mismatch")
+    _require(receipt.get("quantization_id") == workload["quantization_id"], "quantization mismatch")
+    stages = {stage["id"]: stage for stage in workload["stages"]}
+    stage_id = receipt.get("stage_id")
+    _require(stage_id in stages, f"unknown stage: {stage_id}")
+    stage = stages[stage_id]
+    invocation = _nonnegative_int(receipt.get("invocation"), "invocation")
+    _require(invocation < stage["invocations"], "invocation out of range")
+    _require(receipt.get("phase_id") in stage["phases"], "unknown phase")
+    _require(receipt.get("backend") in ("board", "firesim", "npu_model"), "unknown backend")
+    _require(receipt.get("memory_scenario") in MEMORY_SCENARIOS, "unknown memory scenario")
+    _require(receipt["memory_scenario"].startswith(receipt["backend"]), "backend and memory scenario disagree")
+    _require(
+        isinstance(receipt.get("configuration_id"), str) and receipt["configuration_id"], "configuration_id required"
+    )
+    _require(receipt.get("output_validated") is True, "output must pass independent validation")
+    for key in ("program_sha256", "input_sha256", "output_sha256"):
+        _sha(receipt.get(key), key)
+    for key in ("target_cycles", "instret", "vmem_high_water_bytes", "imem_bytes", "dram_bytes", "dma_bytes"):
+        _nonnegative_int(receipt.get(key), key)
+    _require(receipt["target_cycles"] > 0, "target_cycles must be positive")
+    if receipt["memory_scenario"] == "board_no_dram":
+        _require(receipt["vmem_high_water_bytes"] <= 1 << 20, "board VMEM admission exceeded")
+        _require(receipt["imem_bytes"] <= 1 << 16, "board IMEM admission exceeded")
+        _require(receipt["dram_bytes"] == receipt["dma_bytes"] == 0, "board receipt used DRAM or DMA")
+    if receipt["backend"] == "board":
+        _require(receipt.get("occupancy") is None, "board has no physical per-unit occupancy counters")
+    receipt["transfers"] = _validate_transfers(receipt)
+    receipt["occupancy"] = _validate_histogram(receipt)
+    receipt["work"] = _validate_work(receipt)
+    return receipt
+
+
+def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    validate_workload(workload)
+    groups: dict[tuple[str, str, str], dict[tuple[str, int, str], dict[str, Any]]] = defaultdict(dict)
+    for original in receipts:
+        receipt = validate_receipt(dict(original), workload)
+        group = (receipt["backend"], receipt["memory_scenario"], receipt["configuration_id"])
+        slot = (receipt["stage_id"], receipt["invocation"], receipt["phase_id"])
+        _require(slot not in groups[group], f"duplicate receipt for {group} {slot}")
+        groups[group][slot] = receipt
+
+    expected = [
+        (stage["id"], invocation, phase)
+        for stage in workload["stages"]
+        for invocation in range(stage["invocations"])
+        for phase in stage["phases"]
+    ]
+    result: dict[str, Any] = {
+        "schema": SUMMARY_SCHEMA,
+        "model_revision": workload["model_revision"],
+        "quantization_id": workload["quantization_id"],
+        "expected_phase_invocations": len(expected),
+        "scenarios": {},
+    }
+    for (backend, memory_scenario, configuration_id), slots in sorted(groups.items()):
+        missing = [dict(stage_id=s, invocation=i, phase_id=p) for s, i, p in expected if (s, i, p) not in slots]
+        transfer_totals = {
+            kind: {
+                "bytes": sum(receipt["transfers"][kind]["bytes"] for receipt in slots.values()),
+                "seconds": sum(receipt["transfers"][kind]["seconds"] for receipt in slots.values()),
+            }
+            for kind in TRANSFER_KINDS
+        }
+        total_cycles = sum(receipt["target_cycles"] for receipt in slots.values())
+        scenario: dict[str, Any] = {
+            "backend": backend,
+            "memory_scenario": memory_scenario,
+            "configuration_id": configuration_id,
+            "measured_phase_invocations": len(slots),
+            "missing": missing,
+            "observed_subset_target_cycles": total_cycles,
+            "observed_subset_instret": sum(receipt["instret"] for receipt in slots.values()),
+            "transfers": transfer_totals,
+            "full_chunk_target_cycles": total_cycles if not missing else None,
+        }
+        if all(receipt["occupancy"] is not None for receipt in slots.values()):
+            bins = [sum(receipt["occupancy"]["bins"][index] for receipt in slots.values()) for index in range(8)]
+            scenario["occupancy_bins"] = bins
+            scenario["engine_duty"] = {
+                "mxu0": sum(value for index, value in enumerate(bins) if index & 1) / total_cycles,
+                "mxu1": sum(value for index, value in enumerate(bins) if index & 2) / total_cycles,
+                "vpu": sum(value for index, value in enumerate(bins) if index & 4) / total_cycles,
+                "mxu0_vpu_overlap": (bins[5] + bins[7]) / total_cycles,
+                "mxu1_vpu_overlap": (bins[6] + bins[7]) / total_cycles,
+                "triple_overlap": bins[7] / total_cycles,
+            }
+        else:
+            scenario["occupancy_bins"] = None
+            scenario["engine_duty"] = None
+        scenario["productive_utilization"] = {}
+        for unit, (count_key, peak_key) in WORK_UNITS.items():
+            counts = sum(receipt["work"][unit][count_key] for receipt in slots.values())
+            peaks = {receipt["work"][unit][peak_key] for receipt in slots.values()}
+            peak = next(iter(peaks)) if len(peaks) == 1 else None
+            scenario["productive_utilization"][unit] = {
+                count_key: counts,
+                peak_key: peak,
+                "fraction": counts / (peak * total_cycles) if peak else None,
+            }
+        if backend == "board":
+            kernel_seconds = sum(
+                receipt["target_cycles"] / receipt["measured_atlas_hz"]
+                for receipt in slots.values()
+                if type(receipt.get("measured_atlas_hz")) in (int, float) and receipt["measured_atlas_hz"] > 0
+            )
+            scenario["observed_subset_kernel_seconds"] = (
+                kernel_seconds
+                if all(
+                    type(receipt.get("measured_atlas_hz")) in (int, float) and receipt["measured_atlas_hz"] > 0
+                    for receipt in slots.values()
+                )
+                else None
+            )
+            infer_transfer_seconds = sum(
+                transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS if kind != "restore"
+            )
+            scenario["observed_subset_inference_seconds"] = (
+                kernel_seconds + infer_transfer_seconds
+                if scenario["observed_subset_kernel_seconds"] is not None
+                else None
+            )
+            scenario["full_chunk_inference_seconds"] = (
+                scenario["observed_subset_inference_seconds"] if not missing else None
+            )
+        result["scenarios"][f"{backend}:{memory_scenario}:{configuration_id}"] = scenario
+    comparisons: list[dict[str, Any]] = []
+    group_items = sorted(groups.items())
+    for left_index, (left_key, left_slots) in enumerate(group_items):
+        for right_key, right_slots in group_items[left_index + 1 :]:
+            for slot in sorted(left_slots.keys() & right_slots.keys()):
+                left = left_slots[slot]
+                right = right_slots[slot]
+                same_artifact = all(
+                    left[key] == right[key] for key in ("program_sha256", "input_sha256", "output_sha256")
+                )
+                comparisons.append(
+                    {
+                        "stage_id": slot[0],
+                        "invocation": slot[1],
+                        "phase_id": slot[2],
+                        "left": ":".join(left_key),
+                        "right": ":".join(right_key),
+                        "same_binary_input_output": same_artifact,
+                        "same_memory_scenario": _memory_class(left_key[1]) == _memory_class(right_key[1]),
+                        "target_cycle_delta": right["target_cycles"] - left["target_cycles"] if same_artifact else None,
+                    }
+                )
+    result["comparisons"] = comparisons
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workload", required=True, type=Path)
+    parser.add_argument("--receipt", required=True, type=Path, action="append")
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    workload = json.loads(args.workload.read_text())
+    receipts = [json.loads(path.read_text()) for path in args.receipt]
+    summary = summarize(workload, receipts)
+    serialized = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+    if args.out is None:
+        print(serialized, end="")
+    else:
+        args.out.write_text(serialized)
+
+
+if __name__ == "__main__":
+    main()
