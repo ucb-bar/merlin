@@ -767,6 +767,7 @@ def _native_compile_report_with_options(args: argparse.Namespace) -> dict:
                 ("tuning_profile", options.tuning_profile is not None),
                 ("program_size_limit_bytes", options.program_size_limit_bytes is not None),
                 ("io_memory_bytes", options.io_memory_bytes is not None),
+                ("profile_kernel_cycles", options.profile_kernel_cycles),
             )
             if active
         }

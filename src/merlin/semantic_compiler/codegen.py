@@ -18,6 +18,10 @@ class CodegenOptions:
     program_size_limit_bytes: int | None = None
     tuning_profile: dict | None = None
     io_memory_bytes: int | None = None
+    # Instrument every emitted image with the registered Atlas in-program
+    # kernel cycle profile. Profiled images are distinct artifacts: their
+    # binaries, materialization keys and application identity all differ.
+    profile_kernel_cycles: bool = False
 
     def __post_init__(self):
         if self.reduction_unroll not in ("auto", *(str(i) for i in FACTORS)):
@@ -29,6 +33,8 @@ class CodegenOptions:
             check_profile(self.tuning_profile)
         if self.io_memory_bytes is not None and (type(self.io_memory_bytes) is not int or self.io_memory_bytes <= 0):
             raise ValueError("device I/O memory window must have a positive byte size")
+        if type(self.profile_kernel_cycles) is not bool:
+            raise ValueError("kernel cycle profiling must be an explicit Boolean")
 
 
 def check_profile(profile):
@@ -97,6 +103,7 @@ def options_from_args(args):
         getattr(args, "program_size_limit_bytes", None),
         json.loads(Path(path).read_text()) if path else None,
         getattr(args, "io_memory_bytes", None),
+        bool(getattr(args, "profile_kernel_cycles", False)),
     )
 
 

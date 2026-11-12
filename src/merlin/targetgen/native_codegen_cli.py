@@ -21,6 +21,15 @@ def add_io_memory_argument(parser):
     )
 
 
+def add_profile_argument(parser):
+    """Profiled images are separately identified; replay must name the same choice."""
+    parser.add_argument(
+        "--profile-kernel-cycles",
+        action="store_true",
+        help="instrument every emitted image with the target's in-program kernel cycle profile",
+    )
+
+
 def add_native_codegen_commands(sub, handlers):
     """Keep parser construction separate from lazy compiler dependencies."""
     from merlin.semantic_compiler.constant_math_backend import build_command
@@ -154,6 +163,7 @@ def add_native_codegen_commands(sub, handlers):
     native_compile.add_argument("--tuning-profile", help="measured profile for this exact compilation")
     native_compile.add_argument("--program-size-limit-bytes", type=int, help="optional smaller device code budget")
     add_io_memory_argument(native_compile)
+    add_profile_argument(native_compile)
     native_compile.add_argument("--target-source", required=True, help="selected target source checkout")
     native_compile.add_argument("--mode", choices=("strict-native", "hybrid", "diagnostic"), required=True)
     native_compile.add_argument("--out", required=True, help="fresh compilation output directory")
@@ -279,4 +289,5 @@ def add_native_codegen_commands(sub, handlers):
     native_verify.add_argument("--artifact", required=True, help="published native compilation directory")
     native_verify.add_argument("--out", required=True, help="verification status JSON outside the artifact")
     add_io_memory_argument(native_verify)
+    add_profile_argument(native_verify)
     native_verify.set_defaults(func=handlers["native_verify"])

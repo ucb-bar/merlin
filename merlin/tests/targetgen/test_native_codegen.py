@@ -142,3 +142,34 @@ def test_malformed_profiles_cannot_select_a_variant(changed):
         value["variants"].pop()
     with pytest.raises(ValueError):
         CodegenOptions(tuning_profile=value)
+
+
+def test_kernel_cycle_profile_option_parses_on_compile_and_verify():
+    from merlin.targetgen.cli import build_parser
+
+    parser = build_parser()
+    common = [
+        "--engine",
+        "merlin_native",
+        "--out",
+        "output",
+        "--support",
+        "synthetic",
+        "--snapshot",
+        "snapshot",
+        "--request",
+        "request",
+        "--mode",
+        "diagnostic",
+    ]
+    for command, extra in (
+        ("native-compile", ["--target-source", "target", "--abi", "auto"]),
+        ("native-verify", ["--artifact", "artifact"]),
+    ):
+        plain = parser.parse_args([command, *common, *extra])
+        profiled = parser.parse_args([command, *common, *extra, "--profile-kernel-cycles"])
+        assert options_from_args(plain).profile_kernel_cycles is False
+        assert options_from_args(profiled).profile_kernel_cycles is True
+    assert current_codegen_options().profile_kernel_cycles is False
+    with pytest.raises(ValueError, match="Boolean"):
+        CodegenOptions(profile_kernel_cycles="yes")

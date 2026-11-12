@@ -94,3 +94,26 @@ int main(void) {
     with pytest.raises(ValueError, match="differs from replayed"):
         verify_semantic_application(source, adapter=adapter, snapshot=snapshot,
             target_source=tmp_path, artifact=destination, allow_host_only=True)
+
+
+def test_profiled_application_is_separately_identified_and_replay_must_match(tmp_path):
+    from merlin.semantic_compiler.codegen import CodegenOptions, codegen_options
+
+    source, adapter = fixture()
+    snapshot_root = tmp_path / "snapshot"
+    snapshot_root.mkdir()
+    (snapshot_root / "manifest.json").write_text("{}\n")
+    snapshot = SimpleNamespace(root=snapshot_root)
+    common = dict(adapter=adapter, snapshot=snapshot, target_source=tmp_path, allow_host_only=True)
+    plain = compile_semantic_application(source, destination=tmp_path / "plain", limits=None, name="model",
+                                         capacity=4096, **common)
+    assert "kernel_cycle_profile" not in plain
+    with codegen_options(CodegenOptions(profile_kernel_cycles=True)):
+        profiled = compile_semantic_application(source, destination=tmp_path / "profiled", limits=None,
+                                                name="model", capacity=4096, **common)
+        assert verify_semantic_application(source, artifact=tmp_path / "profiled", **common)["status"] == "checked"
+        with pytest.raises(ValueError, match="kernel cycle profiling differs"):
+            verify_semantic_application(source, artifact=tmp_path / "plain", **common)
+    assert profiled["kernel_cycle_profile"] == "dbg1-c00-delta32-v1"
+    with pytest.raises(ValueError, match="kernel cycle profiling differs"):
+        verify_semantic_application(source, artifact=tmp_path / "profiled", **common)

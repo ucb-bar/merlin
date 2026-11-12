@@ -34,6 +34,10 @@ from .c_sources import c_source_pair
 from .dispatch_c import DispatchCall, emit_program_c, prepare_dispatch_loop_from_plan
 from .semantic_regions import outline_semantic_regions
 
+# Registered Atlas DBG1/C00 delta instrumentation; a profiled application is a
+# separately identified artifact from its functional counterpart.
+KERNEL_CYCLE_PROFILE = "dbg1-c00-delta32-v1"
+
 
 @dataclass(frozen=True)
 class CompiledCRegion:
@@ -497,6 +501,8 @@ def _compile_semantic_application(
     }
     if emit_region_loop:
         manifest["dispatch_loop"] = True
+    if current_codegen_options().profile_kernel_cycles:
+        manifest["kernel_cycle_profile"] = KERNEL_CYCLE_PROFILE
     (destination / "manifest.json").write_bytes(_json(manifest))
     compilation_stats = {key: value for key, value in _stats.items() if key != "elapsed_seconds"}
     verification_stats = {}
@@ -566,6 +572,9 @@ def _verify_semantic_application(
         raise ValueError("application verification needs its source constant-folding receipt")
     if manifest.get("native_snapshot_sha256") != _sha((snapshot.root / "manifest.json").read_bytes()):
         raise ValueError("application snapshot differs from its compiler identity")
+    expected_profile = KERNEL_CYCLE_PROFILE if current_codegen_options().profile_kernel_cycles else None
+    if manifest.get("kernel_cycle_profile") != expected_profile:
+        raise ValueError("application kernel cycle profiling differs from the selected codegen options")
     members = {
         path.relative_to(artifact).as_posix()
         for path in artifact.rglob("*")
