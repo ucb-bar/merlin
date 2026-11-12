@@ -110,6 +110,27 @@ qualified; keep static source traffic and observed physical traffic distinct.
 
 ## Attainable-bound analysis
 
+An activation-sharing group is an analytical reuse group of output-channel
+contractions that use the same input A. It is not a batch, a set of heads,
+or a hardware mode. For this fixture, gate and up share the exact packed
+activation representation and scale policy. Each output contraction
+produces one 32-column block for the same 32 source rows over all 720 K values.
+Conceptually, for common A[32,720] and distinct Wj[720,32]:
+
+    G0 = A * W_gate0, U0 = A * W_up0                   q=2
+    G0, U0, G1, U1 = A * [W_gate0,W_up0,W_gate1,W_up1] q=4
+
+The second line means two gate blocks plus two up blocks, using distinct
+weights and producing distinct output channels (the bracket concatenates
+weight blocks). q=4 covers 64 gate and 64 up channels; q=8 covers 128 of
+each. An ideal group loads the common A panel
+once instead of once per output pair, while each distinct weight panel
+still has to be loaded. Over all 23 K panels, current q=2 needs 23 A+46 W
+loads per producer. q=4 would need 23 A+92 W per group, versus 46 A+92 W
+for two independent current producers. It saves activation loads, not
+required matrix arithmetic. The compiler must prove sharing legality,
+numerical representation, liveness, bank accesses and dependencies.
+
 The ideal arithmetic-only floor is 96,468,992/1024 = 94,208 cycles.
 Consequently 70% useful MAC requires at most 134,582 whole cycles and 80%
 requires at most 117,760 cycles, while retaining the same useful work.
@@ -238,3 +259,72 @@ MXU0+VPU overlap 37.70%, and useful MAC utilization 19.71%. Receipt is in the
 Chipyard task `docs/atlas-firesim-u250-evidence/u250-physical-full-gate-32/receipt.json`,
 commit `33a2a0a0`. This supports the retained-state loader/counter protocol;
 it does not substitute for the connected MLP physical test.
+
+## Comparing the model with the FireSim system
+
+The nominal Atlas compute resources have the same denominator in both
+backends. We are not targeting different MXU arithmetic peaks. What differs
+is the system included in the execution/timing model and measurement window.
+
+| Aspect | Current npu_model experiments | Physical FireSim U250 experiments |
+| --- | --- | --- |
+| Atlas execution | Software timing and pinned RTL numerical model | FireSim-transformed RTL executing on FPGA |
+| Resident cycles | Useful prediction, subject to model agreement | Measured target cycles; several exact cross-backend matches |
+| Memory path | Configured direct-AXI model; ideal link 2 B/cycle | Atlas DMA through target SerialTL/AXI/FASED DDR3 path |
+| Host orchestration | Python harness in current kernel tests | Rocket target program performs staging, launches and checks |
+| Unit events | Model all-op/compute-only definitions | RTL activity bins; definitions must be matched |
+| Wall time | Python/runtime cost | FPGA emulation, bridge and host costs; not silicon latency |
+
+Report two scopes on both backends wherever support is qualified:
+
+1. **Resident kernel parity:** identical binary, source data, VMEM layout,
+   oracle and target interval. Report per-unit useful throughput, target
+   cycles, activity definitions, padding and overlap. Exclude uploads only
+   with an explicit resident-kernel label, and report those costs separately.
+2. **Streamed system workload:** same source work and declared warm/cold
+   boundary, weights/activation traffic and compiler memory plan; include
+   required Atlas DMA, target host scheduling and launch gaps. Compare
+   component cycles as well as end-to-end latency. Current isolated model
+   runs do not qualify Rocket/system timing; model-only components cannot
+   be filled with assumed zero time.
+
+Equal resident cycles do not validate memory-system timing. The exact K64
+DMA diagnostic takes 6280 direct-AXI model cycles versus 16036 physical U250
+target cycles. Conversely, the resident N128 baseline/lookahead and complete
+full-gate runs match model target cycles. There is no single conversion
+factor between the backends. Calibrate compute, DMA transaction sizes and
+latencies, bandwidth and overlap separately with source-equivalent programs.
+
+The conditional 40% vision-contraction roofline at the model's ideal 2 B/cycle
+and minimal logical traffic is not a FireSim or silicon bound. The current
+optimized model actually achieves 3.08% due to its transfer schedule and
+overhead; the corresponding full-size physical DRAM run remains pending.
+Exact physical DMA transaction observation awaits the 25-event bitstream.
+
+## Run-status checkpoint: November 11, 2026, 22:56 Pacific
+
+| Workload/test | Physical U250 | npu_model / compiler |
+| --- | --- | --- |
+| K32 resident control | Exact output/counters passed | Qualified |
+| True-chain N128 baseline/lookahead | Both passed: 20116/18948 target cycles | Exact two-seed model states/cycles |
+| Full gate, all 32 source groups | Passed: 365280 target cycles; 19.71% MAC | Exact two-seed same-Core proof |
+| Tiny K64 Atlas DMA/DDR3 diagnostic | Exact output passed: 16036 cycles; no exact DMA A/D ROI counters yet | 6280 cycles on current direct-AXI model |
+| Connected 66-phase MLP 45.61% | Packet/ELFs prepared; guarded prefix queue job 4057 submitted | Fresh two-seed all 66 packet replay passed at 206572 cycles |
+| Dedicated MXU1/VPU isolates | Pending | Source-value numeric/model diagnostics qualified |
+| Full-size DRAM vision contraction | Pending | Optimized 19167997-cycle two-seed exact contraction; bias/runtime quantizer excluded |
+| Full attention/layer and full SmolVLA action chunk | Not qualified | Partial attention diagnostics; full-flow artifact still under compilation/verification |
+
+The separate Sophia Lake silicon board's last retained receipts qualify the
+resident N128 pair at 20116/18948 cycles with restore evidence. Its present
+connection/power state has not been freshly checked in this status update.
+Do not attribute U250 occupancy counters to that silicon board.
+
+The25-event DMA-observer U250 build has reached global placement; no new
+bitstream yet. The current 15-event bitstream remains qualified for compute
+activity. Full-flow materialization has generated 1773 accelerator-region
+directories but has not yet published a complete qualified application.
+Its selected plan still contains 65 host layouts and 18 predicates, plus the
+application executor's region-buffer boundaries; therefore no complete
+Atlas-resident full-model execution is claimed. Hardware kernel receipts
+also retain the unresolved post-UART HTIF exit timeout separately from
+validated Atlas ROI results.
