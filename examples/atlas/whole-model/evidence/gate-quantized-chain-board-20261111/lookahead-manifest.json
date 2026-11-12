@@ -1,0 +1,46 @@
+{
+  "schema": "merlin.atlas_connected_board_episode.v1",
+  "workload": "smolvla_gate_lookahead",
+  "gate_variant": "lookahead",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "profile_flag": "--bringup-profile-kernel-cycles",
+  "vmem_bytes": 1048576,
+  "imem_limit_bytes": 65536,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "phase_count": 1,
+  "model_receipt_sha256": "de8d2ce38eae213162f6ebdc6db6a4fc20e5d66cb2c8c4194ed9e472e20715a4",
+  "paired_manifest_bytes": 2079,
+  "paired_manifest_sha256": "32dd2969049f2e71e6561757ef450934a96c74180c0a4773a96a337d7bebf43e",
+  "sparse_manifest_bytes": 1971,
+  "sparse_manifest_sha256": "dea9e6d4245c120399ae5aef4084df52949f37cb1e0666b71d4f60bb333b01c5",
+  "phases": [
+    {
+      "index": 0,
+      "name": "gate_n128",
+      "program_file": "program-000.bin",
+      "program_bytes": 11792,
+      "program_sha256": "e633b05924eba61f16077bca02e4ad6e1310243654d9c92b293c674d03978f52",
+      "compiler_receipt_file": "compile-receipt-000.json",
+      "compiler_receipt_bytes": 8128,
+      "compiler_receipt_sha256": "dd02f5fa30899c2a6cf7699c7f2f78a2f3a1ef17ac6337004cfc014c3e0b1d41",
+      "expected_file": "expected-000.bin",
+      "expected_sha256": "0d777092091488eb5b309babb3c05a8855d431275f28cb2ed7a37c05fb987e27",
+      "staged_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+      "model_profile_cycles": 18948,
+      "model_cycles": 18955,
+      "model_instret": 2947,
+      "uploads": [
+        {
+          "kind": "initial_state",
+          "category": "initial_state",
+          "byte": 0,
+          "bytes": 1048576,
+          "file": "upload-000-000.bin",
+          "sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef"
+        }
+      ]
+    }
+  ]
+}

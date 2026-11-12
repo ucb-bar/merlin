@@ -17,6 +17,7 @@
       "memory_scenario": "board_no_dram",
       "missing": [],
       "observed_subset_accounted_debug_seconds": null,
+      "observed_subset_debug_transfer_seconds": 473.144,
       "observed_subset_inference_seconds": null,
       "observed_subset_instret": 23550,
       "observed_subset_kernel_seconds": null,
@@ -28,21 +29,21 @@
           "peak_basis": null,
           "peak_evidence_sha256": null,
           "peak_macs_per_cycle": null,
-          "useful_macs": 0
+          "useful_macs": null
         },
         "mxu1": {
           "fraction": null,
           "peak_basis": null,
           "peak_evidence_sha256": null,
           "peak_macs_per_cycle": null,
-          "useful_macs": 0
+          "useful_macs": null
         },
         "vpu": {
           "fraction": null,
           "peak_basis": null,
           "peak_evidence_sha256": null,
           "peak_lane_ops_per_cycle": null,
-          "valid_lane_ops": 0
+          "valid_lane_ops": null
         }
       },
       "transfers": {
