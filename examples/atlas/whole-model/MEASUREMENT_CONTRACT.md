@@ -37,7 +37,8 @@ source-equivalent entire stage run. A JSON `--phase-map` can replace those
 with a proven, ordered compiler phase schedule. A standalone head or MLP
 diagnostic is never a substitute for `flow_denoise.complete`. The derived
 manifest retains the source contract hash, input kind, and `paper_ready`
-status; a synthetic source session remains marked diagnostic.
+status. The summary repeats these fields, so a synthetic source session
+remains marked diagnostic even if every declared phase eventually runs.
 
 Each receipt uses `atlas.smolvla.measurement.v1` and includes:
 

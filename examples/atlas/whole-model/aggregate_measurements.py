@@ -235,6 +235,9 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
         "schema": SUMMARY_SCHEMA,
         "model_revision": workload["model_revision"],
         "quantization_id": workload["quantization_id"],
+        "source_contract_sha256": workload.get("source_contract_sha256"),
+        "source_paper_ready": workload.get("source_paper_ready") is True,
+        "source_input_kind": workload.get("source_input_kind", "unknown"),
         "expected_phase_invocations": len(expected),
         "scenarios": {},
     }

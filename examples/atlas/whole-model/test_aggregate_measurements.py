@@ -90,6 +90,9 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertEqual([stage["invocations"] for stage in workload["stages"]], [1, 10, 1])
         self.assertEqual(workload["source_contract_sha256"], HASH_B)
         self.assertFalse(workload["source_paper_ready"])
+        empty_coverage = summarize(workload, [])
+        self.assertEqual(empty_coverage["expected_phase_invocations"], 12)
+        self.assertFalse(empty_coverage["source_paper_ready"])
         with self.assertRaisesRegex(ValueError, "compiled"):
             derive(
                 {
