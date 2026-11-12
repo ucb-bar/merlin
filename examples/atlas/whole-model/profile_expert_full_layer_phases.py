@@ -392,7 +392,7 @@ def main() -> None:
                 for unit in core.exus
                 if hasattr(unit, "busy_cycles")
             }
-            if cycles != cdelta or idelta <= 0 or busy["DmaExecutionUnit"]:
+            if cycles - cdelta != (2 if profiled else 0) or idelta <= 0 or busy["DmaExecutionUnit"]:
                 raise ValueError("counter or DMA failure")
             kernel_cycles = core.arch_state.read_csrf(0xC11) if profiled else None
             if profiled and (
@@ -405,6 +405,7 @@ def main() -> None:
                 {
                     "phase": names[i],
                     "cycles": cycles,
+                    "cycle_csr_delta32": cdelta,
                     "instret": idelta,
                     "kernel_cycle_delta32_dbg1": kernel_cycles,
                     "immutable_upload_bytes": sum(len(x) for _, x in uploads),
