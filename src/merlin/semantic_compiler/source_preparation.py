@@ -11,11 +11,12 @@ _EMBEDDING_SCHEMA = "merlin.source_preparation.v4"
 _PRUNED_SCHEMA = "merlin.source_preparation.v5"
 _SCHEDULE_SCHEMA = "merlin.source_preparation.v6"
 _LAYOUT_SCHEMA = "merlin.source_preparation.v7"
+_REPRESENTATION_SCHEMA = "merlin.source_preparation.v8"
 
 
 def prepare_source(
     source, *, constant_math_policy=None, include_tensor_constants=True, removable_inputs=(), input_schedules=(),
-    layout_rules=None,
+    layout_rules=None, representation_rules=None,
 ):
     """Prepare the source, lift finite input schedules, then drop unread caller-named inputs.
 
@@ -40,6 +41,20 @@ def prepare_source(
                 "after_digest": source.digest(),
                 "prepared": record,
                 "layouts": layouts,
+                "limits": record.get("limits", []),
+            }
+    if representation_rules is not None:
+        from .representation_folding import fold_representations
+
+        before = source
+        source, folded = fold_representations(source, representation_rules)
+        if folded["original_nodes"]:
+            record = {
+                "schema": _REPRESENTATION_SCHEMA,
+                "before_digest": before.digest(),
+                "after_digest": source.digest(),
+                "prepared": record,
+                "representations": folded,
                 "limits": record.get("limits", []),
             }
     if input_schedules:
@@ -179,8 +194,23 @@ def _prepare_numerical_source(source, *, constant_math_policy=None, include_tens
     }
 
 
-def verify_source_preparation(source, record, layout_rules=None):
+def verify_source_preparation(source, record, layout_rules=None, representation_rules=None):
     """Reconstruct the source and replay stage order, limits and numerical policy."""
+    if isinstance(record, dict) and record.get("schema") == _REPRESENTATION_SCHEMA:
+        from .representation_folding import verify_representation_folding
+
+        if (
+            set(record) != {"schema", "before_digest", "after_digest", "prepared", "representations", "limits"}
+            or record["after_digest"] != source.digest()
+            or not isinstance(record["prepared"], dict)
+            or record["prepared"].get("schema") in {_REPRESENTATION_SCHEMA, _SCHEDULE_SCHEMA, _PRUNED_SCHEMA}
+            or record["limits"] != record["prepared"].get("limits", [])
+        ):
+            raise ValueError("source preparation representation receipt has invalid fields or identity")
+        prepared = verify_representation_folding(source, record["representations"], representation_rules)
+        if prepared.digest() != record["before_digest"]:
+            raise ValueError("source preparation representation input changed")
+        return verify_source_preparation(prepared, record["prepared"], layout_rules)
     if isinstance(record, dict) and record.get("schema") == _LAYOUT_SCHEMA:
         from .layout_propagation import verify_layout_propagation
 
@@ -212,7 +242,7 @@ def verify_source_preparation(source, record, layout_rules=None):
         prepared = verify_unused_input_pruning(source, record["pruned_inputs"])
         if prepared.digest() != record["before_digest"]:
             raise ValueError("source preparation pruning input changed")
-        return verify_source_preparation(prepared, record["prepared"], layout_rules)
+        return verify_source_preparation(prepared, record["prepared"], layout_rules, representation_rules)
     if isinstance(record, dict) and record.get("schema") == _SCHEDULE_SCHEMA:
         from .input_schedule import verify_input_schedule_lifting
 
@@ -237,7 +267,7 @@ def verify_source_preparation(source, record, layout_rules=None):
             prepared = verify_input_schedule_lifting(prepared, receipt, prepare)
         if prepared.digest() != record["before_digest"]:
             raise ValueError("source preparation schedule input changed")
-        return verify_source_preparation(prepared, record["prepared"], layout_rules)
+        return verify_source_preparation(prepared, record["prepared"], layout_rules, representation_rules)
     if isinstance(record, dict) and record.get("schema") == _EMBEDDING_SCHEMA:
         from .constant_embedding import verify_constant_embeddings
 
@@ -310,12 +340,18 @@ def verify_source_preparation(source, record, layout_rules=None):
 
 def preparation_filename(record):
     composite = record.get("schema") in {
-        SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA, _EMBEDDING_SCHEMA, _PRUNED_SCHEMA, _SCHEDULE_SCHEMA, _LAYOUT_SCHEMA
+        SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA, _EMBEDDING_SCHEMA, _PRUNED_SCHEMA, _SCHEDULE_SCHEMA, _LAYOUT_SCHEMA,
+        _REPRESENTATION_SCHEMA,
     }
     return "source-preparation.json" if composite else "source-constant-folding.json"
 
 
 def preparation_counts(record):
+    if record.get("schema") == _REPRESENTATION_SCHEMA:
+        return {
+            **preparation_counts(record["prepared"]),
+            "source_representation_folding_nodes": len(record["representations"]["original_nodes"]),
+        }
     if record.get("schema") == _LAYOUT_SCHEMA:
         return {
             **preparation_counts(record["prepared"]),
