@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from profile_application_work import audit, contraction_work
+from profile_application_work import audit, contraction_work, parameter_footprint
 
 
 def node(name: str, shape: list[int], op: str = "input", inputs: list[str] | None = None) -> dict:
@@ -23,6 +23,23 @@ def node(name: str, shape: list[int], op: str = "input", inputs: list[str] | Non
 
 
 class ApplicationWorkTest(unittest.TestCase):
+    def test_parameter_aliases_do_not_inflate_live_payload(self) -> None:
+        parameters = {
+            "payload_bytes": 24,
+            "ports": [
+                {"node_id": "a", "offset": 0, "nbytes": 8},
+                {"node_id": "b", "offset": 0, "nbytes": 8},
+                {"node_id": "unused", "offset": 8, "nbytes": 16},
+            ],
+        }
+        result = parameter_footprint(parameters, {"a", "b"})
+        self.assertEqual(result["reachable_logical_port_bytes"], 16)
+        self.assertEqual(result["reachable_unique_payload_bytes"], 8)
+        self.assertEqual(result["published_payload_bytes"], 24)
+        parameters["ports"][-1]["nbytes"] = 17
+        with self.assertRaisesRegex(ValueError, "span exceeds payload"):
+            parameter_footprint(parameters, {"a"})
+
     def test_linear_batch_and_attention_rhs_orientation(self) -> None:
         lhs = node("a", [2, 15, 50, 64])
         rhs = node("b", [1, 15, 163, 64])

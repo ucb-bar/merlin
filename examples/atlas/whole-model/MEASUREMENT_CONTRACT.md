@@ -165,3 +165,33 @@ python examples/atlas/whole-model/aggregate_measurements.py \
 For a multi-image board episode, pass the collector's JSON array with
 `--receipts-file /absolute/path/receipts.json`; this can be combined with
 individual `--receipt` files from the model or FireSim.
+
+## FireSim system optimization objective
+
+The primary system benchmark boundary is warm inference:
+`inputs_and_weights_ready_in_dram_to_outputs_ready_in_dram`. FESVR may
+initialize target DRAM before the timed interval. Required per-invocation
+Atlas DMA, program loads, Rocket dispatch, intermediate staging and output
+publication belong inside the interval. One-time setup/bind and experimental
+validation belong outside it. Cold host-to-host loading is a different
+benchmark and must not be silently inferred from this one.
+
+A receipt may provide `system_window` with absolute `start_cycle` and
+`end_cycle`, `session_id`, `clock_id`, `clock_hz`, `clock_basis`, `boundary`
+and `evidence_sha256`. The booleans `includes_required_transfers`,
+`includes_required_host_execution`, `includes_validation` and
+`inference_qualified` make its coverage explicit. Qualification requires
+all runtime costs within the declared boundary and excludes validation.
+For FireSim, `clock_basis` is `simulated_target`; FPGA host frequency and
+Python wall time are not the target clock. Optional `atlas_clock_hz` permits
+conversion from the system interval to nominal MXU capacity; without it,
+MAC/s can be reported but system MAC utilization stays unknown.
+
+`system_timing` combines only one session, boundary and clock, verifies
+nonoverlapping windows in source invocation order, and includes gaps between
+the first start and final end. Complete inference latency/utilization stays
+null if coverage or timing qualification is missing. With an explicit clock
+ratio, a qualified system interval cannot be shorter than its Atlas kernel
+interval. Report this system latency and useful throughput alongside kernel
+ROI results when comparing compiler optimizations; do not rank a resident
+speedup as a full-system win before the streamed benchmark is measured.

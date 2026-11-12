@@ -67,6 +67,90 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
 
 
 class AggregateMeasurementsTest(unittest.TestCase):
+    def _system_records(self) -> list[dict[str, object]]:
+        records = []
+        for index, (invocation, phase) in enumerate((i, p) for i in range(2) for p in ("gate", "down")):
+            window = {
+                "boundary": "inputs_and_weights_ready_in_dram_to_outputs_ready_in_dram",
+                "clock_id": "target_core_cycle",
+                "session_id": "one-inference",
+                "clock_hz": 1000,
+                "atlas_clock_hz": 1000,
+                "clock_basis": "measured_silicon",
+                "start_cycle": index * 200,
+                "end_cycle": index * 200 + 100,
+                "inference_qualified": True,
+                "includes_required_transfers": True,
+                "includes_required_host_execution": True,
+                "includes_validation": False,
+                "evidence_sha256": HASH_A,
+            }
+            records.append(
+                receipt(
+                    phase,
+                    invocation,
+                    measured_atlas_hz=1000,
+                    system_window=window,
+                    vpu_operation_classes={
+                        "bf16_mul": {
+                            "useful_operations": 16,
+                            "counting_basis": "bf16_multiply_elements",
+                            "peak_operations_per_cycle": 16,
+                            "peak_basis": "structural_nominal",
+                        }
+                    },
+                )
+            )
+        return records
+
+    def test_system_timing_counts_launch_gaps_instead_of_only_kernel_sum(self) -> None:
+        records = self._system_records()
+        scenario = summarize(WORKLOAD, records)["scenarios"][BOARD_SCENARIO]
+        system = scenario["system_timing"]
+        self.assertEqual(scenario["observed_subset_target_cycles"], 400)
+        self.assertEqual(system["observed_span_cycles"], 700)
+        self.assertEqual(system["interphase_gap_cycles"], 300)
+        self.assertEqual(system["complete_workload_seconds"], 0.7)
+        self.assertAlmostEqual(system["mac_utilization"]["mxu0"], 200 / (2 * 700))
+        self.assertAlmostEqual(system["vpu_operation_classes"]["bf16_mul"]["utilization"], 64 / (16 * 700))
+        self.assertIsNone(system["full_chunk_seconds"])
+        self.assertIsNone(system["mac_utilization"]["both"])
+
+    def test_system_validation_and_unmeasured_transfer_costs_cannot_qualify(self) -> None:
+        records = self._system_records()
+        records[0]["system_window"].update(includes_validation=True)
+        with self.assertRaisesRegex(ValueError, "include runtime costs and exclude validation"):
+            summarize(WORKLOAD, records)
+        records[0]["system_window"].update(inference_qualified=False)
+        system = summarize(WORKLOAD, records)["scenarios"][BOARD_SCENARIO]["system_timing"]
+        self.assertIsNone(system["complete_workload_seconds"])
+        self.assertIsNone(system["mac_utilization"]["mxu0"])
+
+    def test_system_windows_need_one_session_and_source_order(self) -> None:
+        records = self._system_records()
+        records[-1]["system_window"]["session_id"] = "different-inference"
+        system = summarize(WORKLOAD, records)["scenarios"][BOARD_SCENARIO]["system_timing"]
+        self.assertFalse(system["inference_qualified"])
+        self.assertIsNone(system["complete_workload_seconds"])
+        records[-1]["system_window"].update(session_id="one-inference", start_cycle=399)
+        with self.assertRaisesRegex(ValueError, "overlap or disagree"):
+            summarize(WORKLOAD, records)
+
+    def test_short_system_window_cannot_hide_atlas_work(self) -> None:
+        records = self._system_records()
+        records[0]["system_window"]["end_cycle"] = 99
+        with self.assertRaisesRegex(ValueError, "shorter than its Atlas interval"):
+            summarize(WORKLOAD, records)
+
+    def test_system_utilization_uses_explicit_atlas_clock_ratio(self) -> None:
+        records = self._system_records()
+        for record in records:
+            record["measured_atlas_hz"] = 2000
+            record["system_window"]["atlas_clock_hz"] = 2000
+        system = summarize(WORKLOAD, records)["scenarios"][BOARD_SCENARIO]["system_timing"]
+        self.assertEqual(system["complete_workload_seconds"], 0.7)
+        self.assertAlmostEqual(system["mac_utilization"]["mxu0"], 200 / (2 * 2000 * 0.7))
+
     def test_vpu_classes_use_total_cycles_and_preserve_distinct_operations(self) -> None:
         multiply = {
             "useful_operations": 800,

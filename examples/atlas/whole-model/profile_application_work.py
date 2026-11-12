@@ -77,6 +77,39 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def parameter_footprint(parameters: dict[str, Any], active: set[str]) -> dict[str, int] | None:
+    """Distinguish the actual published payload from live port spans, including aliases."""
+    if not parameters:
+        return None
+    payload = parameters["payload_bytes"]
+    _require(type(payload) is int and payload >= 0, "invalid parameter payload size")
+    ports = parameters["ports"]
+    spans = []
+    logical_bytes = 0
+    live_ports = 0
+    for port in ports:
+        offset, size = port["offset"], port["nbytes"]
+        _require(type(offset) is int and type(size) is int and min(offset, size) >= 0, "invalid parameter span")
+        _require(offset + size <= payload, "parameter span exceeds payload")
+        if port["node_id"] in active:
+            live_ports += 1
+            logical_bytes += size
+            spans.append((offset, offset + size))
+    covered = 0
+    end = 0
+    for start, stop in sorted(spans):
+        covered += max(0, stop - max(start, end))
+        end = max(end, stop)
+    return {
+        "published_payload_bytes": payload,
+        "published_ports": len(ports),
+        "reachable_ports": live_ports,
+        "reachable_logical_port_bytes": logical_bytes,
+        "reachable_unique_payload_bytes": covered,
+        "payload_bytes_not_reached_by_source_outputs": payload - covered,
+    }
+
+
 def audit(application: Path, *, stage: str, invocation: int) -> dict[str, Any]:
     _require(stage in ("prefix_encode", "flow_denoise", "action_decode"), "unknown source stage")
     _require(type(invocation) is int and invocation >= 0, "invalid invocation")
@@ -189,6 +222,9 @@ def audit(application: Path, *, stage: str, invocation: int) -> dict[str, Any]:
         "artifact_sha256": {name: _sha(data) for name, data in raw.items()},
         "source_nodes": len(records),
         "reachable_source_nodes": len(active),
+        "parameters": parameter_footprint(
+            manifest.get("application_interface", {}).get("model_parameters", {}), active
+        ),
         "selected_region_placement": dict(Counter(region["placement"] for region in plan["selected"])),
         "contraction_count": len(contractions),
         "dense_source_macs": sum(work["dense_source_macs"] for work in contractions),

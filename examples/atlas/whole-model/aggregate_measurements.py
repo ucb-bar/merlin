@@ -285,6 +285,131 @@ def _summarize_vpu_classes(receipts: list[dict[str, Any]], total_cycles: int) ->
     return result
 
 
+def _validate_system_window(receipt: dict[str, Any]) -> dict[str, Any] | None:
+    window = receipt.get("system_window")
+    if window is None:
+        return None
+    _require(isinstance(window, dict), "system_window must be an object")
+    for name in ("boundary", "clock_id", "session_id"):
+        _require(isinstance(window.get(name), str) and window[name], f"system_window.{name} required")
+    for name in ("start_cycle", "end_cycle"):
+        _nonnegative_int(window.get(name), f"system_window.{name}")
+    _require(window["end_cycle"] > window["start_cycle"], "system window must have positive elapsed cycles")
+    for name in ("clock_hz", "atlas_clock_hz"):
+        value = window.get(name)
+        _require(
+            (name == "atlas_clock_hz" and value is None)
+            or (type(value) in (int, float) and math.isfinite(value) and value > 0),
+            f"system_window.{name} must be a positive frequency",
+        )
+    expected_basis = {"firesim": "simulated_target", "board": "measured_silicon", "npu_model": "modeled_target"}
+    _require(window.get("clock_basis") == expected_basis[receipt["backend"]], "system window clock basis mismatch")
+    for name in (
+        "inference_qualified",
+        "includes_required_transfers",
+        "includes_required_host_execution",
+        "includes_validation",
+    ):
+        _require(type(window.get(name)) is bool, f"system_window.{name} must be boolean")
+    if window["inference_qualified"]:
+        _require(
+            window["includes_required_transfers"]
+            and window["includes_required_host_execution"]
+            and not window["includes_validation"],
+            "inference system window must include runtime costs and exclude validation",
+        )
+        if window.get("atlas_clock_hz"):
+            _require(
+                receipt["target_cycles"] / window["atlas_clock_hz"]
+                <= (window["end_cycle"] - window["start_cycle"]) / window["clock_hz"],
+                "qualified system window cannot be shorter than its Atlas interval",
+            )
+    atlas_clock_key = {
+        "board": "measured_atlas_hz",
+        "firesim": "simulated_target_clock_hz",
+        "npu_model": "modeled_target_clock_hz",
+    }[receipt["backend"]]
+    if window.get("atlas_clock_hz") is not None and receipt.get(atlas_clock_key) is not None:
+        _require(window["atlas_clock_hz"] == receipt[atlas_clock_key], "system/receipt Atlas frequencies disagree")
+    _sha(window.get("evidence_sha256"), "system_window.evidence_sha256")
+    return dict(window)
+
+
+def _summarize_system_timing(
+    receipts: list[dict[str, Any]], *, complete: bool, scope: str, work: dict[str, Any], vpu: dict[str, Any]
+) -> dict[str, Any]:
+    windows = [receipt["system_window"] for receipt in receipts if receipt["system_window"] is not None]
+    result: dict[str, Any] = {
+        "measured_phase_invocations": len(windows),
+        "missing_phase_invocations": len(receipts) - len(windows),
+        "inference_qualified": False,
+        "complete_workload_seconds": None,
+        "full_chunk_seconds": None,
+        "macs_per_second": {"mxu0": None, "mxu1": None},
+        "mac_utilization": {"mxu0": None, "mxu1": None, "both": None},
+        "vpu_operation_classes": {},
+    }
+    if not windows or len(windows) != len(receipts):
+        return result
+    identity = {
+        tuple(
+            window.get(key)
+            for key in ("boundary", "session_id", "clock_id", "clock_hz", "clock_basis", "atlas_clock_hz")
+        )
+        for window in windows
+    }
+    if len(identity) != 1:
+        result["reason"] = "different system sessions, boundaries or clocks cannot form one interval"
+        return result
+    _require(
+        all(a["end_cycle"] <= b["start_cycle"] for a, b in zip(windows, windows[1:])),
+        "system windows overlap or disagree with source execution order",
+    )
+    elapsed = windows[-1]["end_cycle"] - windows[0]["start_cycle"]
+    seconds = elapsed / windows[0]["clock_hz"]
+    qualified = complete and all(window["inference_qualified"] for window in windows)
+    result.update(
+        {
+            "boundary": windows[0]["boundary"],
+            "session_id": windows[0]["session_id"],
+            "clock_id": windows[0]["clock_id"],
+            "clock_hz": windows[0]["clock_hz"],
+            "clock_basis": windows[0]["clock_basis"],
+            "atlas_clock_hz": windows[0].get("atlas_clock_hz"),
+            "observed_span_cycles": elapsed,
+            "observed_span_seconds": seconds,
+            "interphase_gap_cycles": elapsed - sum(window["end_cycle"] - window["start_cycle"] for window in windows),
+            "inference_qualified": qualified,
+            "complete_workload_seconds": seconds if qualified else None,
+            "full_chunk_seconds": seconds if qualified and scope == "action_chunk" else None,
+        }
+    )
+    if not qualified:
+        return result
+    atlas_hz = windows[0].get("atlas_clock_hz")
+    for unit in ("mxu0", "mxu1"):
+        item = work[unit]
+        count, peak = item["useful_macs"], item["peak_macs_per_cycle"]
+        if count is not None:
+            result["macs_per_second"][unit] = count / seconds
+            if atlas_hz and peak:
+                result["mac_utilization"][unit] = count / (peak * atlas_hz * seconds)
+    if atlas_hz and all(result["mac_utilization"][unit] is not None for unit in ("mxu0", "mxu1")):
+        if work["mxu0"]["peak_basis"] == work["mxu1"]["peak_basis"]:
+            result["mac_utilization"]["both"] = sum(work[unit]["useful_macs"] for unit in ("mxu0", "mxu1")) / (
+                sum(work[unit]["peak_macs_per_cycle"] for unit in ("mxu0", "mxu1")) * atlas_hz * seconds
+            )
+    for name, item in vpu.items():
+        count, peak = item["useful_operations"], item["peak_operations_per_cycle"]
+        result["vpu_operation_classes"][name] = {
+            "counting_basis": item["counting_basis"],
+            "operations_per_second": count / seconds if count is not None else None,
+            "utilization": count / (peak * atlas_hz * seconds) if count is not None and peak and atlas_hz else None,
+            "peak_basis": item["peak_basis"],
+        }
+    return result
+
+
 def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[str, Any]:
     _require(receipt.get("schema") == RECEIPT_SCHEMA, "unknown receipt schema")
     _require(receipt.get("model_revision") == workload["model_revision"], "model revision mismatch")
@@ -328,6 +453,7 @@ def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[
     receipt["occupancy"] = _validate_histogram(receipt)
     receipt["work"] = _validate_work(receipt)
     receipt["vpu_operation_classes"] = _validate_vpu_classes(receipt)
+    receipt["system_window"] = _validate_system_window(receipt)
     return receipt
 
 
@@ -436,6 +562,14 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
             else None,
             "aggregate_peak_basis": mxu0["peak_basis"] if counted and matching_basis else None,
         }
+        ordered_receipts = [slots[slot] for slot in expected if slot in slots]
+        scenario["system_timing"] = _summarize_system_timing(
+            ordered_receipts,
+            complete=not missing,
+            scope=result["workload_scope"],
+            work=scenario["productive_utilization"],
+            vpu=scenario["vpu_operation_classes"],
+        )
         if backend == "board":
             scenario["observed_subset_debug_transfer_seconds"] = sum(
                 transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS
