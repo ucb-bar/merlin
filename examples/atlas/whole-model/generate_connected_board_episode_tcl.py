@@ -54,6 +54,7 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
     expert_model = model.get("schema") == "merlin.expert_full_layer_bounded_model.v1"
     gate_model = model.get("schema") == "merlin.smolvla_gate_m64n128_mixed_virtual_compiled_model.v1"
     mlp_model = model.get("schema") == "merlin.smolvla_quantized_chain_mlp_connected_tile_model.v1"
+    layer_model = model.get("schema") == "merlin.atlas_layer_phase_sequence_model.v1"
     if expert_model:
         runs = model.get("runs")
         if (
@@ -111,7 +112,22 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
             or sparse.get("board_runs") != 0
         ):
             raise ValueError("paired state or sparse compiler inputs differ from gate model")
-    elif mlp_model:
+    elif mlp_model or layer_model:
+        abi_schema, compiled_schema, state_schema, window = (
+            (
+                "merlin.atlas_layer_phase_sequence.v1",
+                "merlin.atlas_layer_phase_sequence_compiled.v1",
+                "merlin.atlas_layer_phase_sequence_full_vmem_states.v1",
+                "atlas.dbg1_c00_delta32.v1_per_phase",
+            )
+            if layer_model
+            else (
+                "merlin.smolvla_quantized_chain_mlp_connected_tile.v1",
+                "merlin.smolvla_quantized_chain_mlp_compiled_tile.v1",
+                "merlin.smolvla_quantized_chain_mlp_full_vmem_states.v1",
+                "atlas.dbg1_c00_delta32.v1_per_phase",
+            )
+        )
         abi = json.loads(asset(package, "source_abi.json", manifest["source_abi_bytes"], manifest["source_abi_sha256"]))
         compiled_manifest = json.loads(
             asset(
@@ -127,7 +143,7 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
         runs = model.get("runs", [])
         if (
             model.get("model_source", {}).get("revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
-            or model.get("measurement_window_id") != "atlas.dbg1_c00_delta32.v1_per_phase"
+            or model.get("measurement_window_id") != window
             or model.get("random_init_seeds") != [317, 719]
             or len(runs) != 2
             or runs[0] != runs[1]
@@ -138,9 +154,10 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
             or model.get("quantization_id") != manifest.get("quantization_id")
             or model.get("source_abi_sha256") != manifest["source_abi_sha256"]
             or model.get("compiled_manifest_sha256") != manifest["compiled_manifest_sha256"]
-            or abi.get("schema") != "merlin.smolvla_quantized_chain_mlp_connected_tile.v1"
-            or compiled_manifest.get("schema") != "merlin.smolvla_quantized_chain_mlp_compiled_tile.v1"
-            or state_manifest.get("schema") != "merlin.smolvla_quantized_chain_mlp_full_vmem_states.v1"
+            or abi.get("schema") != abi_schema
+            or compiled_manifest.get("schema") != compiled_schema
+            or state_manifest.get("schema") != state_schema
+            or (layer_model and model.get("layer_type") != abi.get("layer_type"))
             or state_manifest.get("seed") != 317
             or state_manifest.get("vmem_bytes_per_image") != VMEM_BYTES
             or state_manifest.get("source_abi_sha256") != manifest["source_abi_sha256"]
@@ -248,7 +265,7 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
                 != output_region["sha256"]
             ):
                 raise ValueError(f"phase {index} differs from gate model, paired state, or compiler receipt")
-        if mlp_model:
+        if mlp_model or layer_model:
             modeled = model["runs"][0][index]
             image = compiled_manifest["images"][phase["name"]]
             state = state_manifest["phase_states"][index]
@@ -285,6 +302,12 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
                 or phase["model_instret"] != modeled["instret"]
                 or modeled["immutable_upload_bytes"]
                 != sum(upload["bytes"] for upload in phase["uploads"] if upload["kind"] != "initial_state")
+                or (
+                    layer_model
+                    and index > 0
+                    and [(u["byte"], u["bytes"], u["sha256"], u["category"]) for u in modeled["uploads"]]
+                    != [(u["byte"], u["bytes"], u["sha256"], u["category"]) for u in phase["uploads"]]
+                )
                 or compiled.get("program_sha256") != phase["program_sha256"]
                 or compiled.get("program_bytes") != phase["program_bytes"]
                 or compiled.get("source_receipt_sha256") != phase["source_receipt_sha256"]
@@ -310,7 +333,7 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
             if (
                 upload["kind"] != ("initial_state" if index == 0 else "immutable_phase_input")
                 or upload.get("category", "initial_state" if index == 0 else "unclassified_input")
-                not in ({"initial_state"} if index == 0 else {"weights_in", "unclassified_input"})
+                not in ({"initial_state"} if index == 0 else {"weights_in", "activation_in", "unclassified_input"})
                 or type(upload["byte"]) is not int
                 or type(upload["bytes"]) is not int
                 or upload["bytes"] <= 0
