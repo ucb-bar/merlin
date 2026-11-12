@@ -77,6 +77,45 @@ from the same flow step. It needs one compiler-scheduled ROI with at least
 for cross-tile MXU/VPU scheduling requires a demonstrated bottleneck and
 separate review; none was added in this task.
 
+## Connected npu_model continuations
+
+A fresh 15-image first-32-query head-0 attention replay on the current Atlas
+compiler tip checks both distinct model seeds and every full 1 MiB VMEM
+state. It connects source-derived Q, all 163 K/V keys, masked softmax and PV
+on Atlas, totaling 141,972 model cycles with zero DMA. Its source projections
+come from the earlier per-site TorchAO capture, not the complete 302-Linear
+quantized chain. The BF16 softmax probability bytes are checked by mask,
+pack, zero-tail and FP32 drift, but lack a bit-exact independent oracle.
+Receipt SHA256 is
+`29ef2544c0b1bcde44d02837a1fae54fc28e0a36298f1b762dfbc53f4d8fe9cf`
+at `../../../../../.tmp/all_v_connected_receipt.json`.
+
+The mixed prefix/expert V3 producer was also compiled through Merlin's one
+flag with the full registered pipeline and the new resident-slot and weight
+prefetch options. Its binary changed from SHA256 `fe066514…` to
+`59ca8aaf…`, still 11,140 bytes. Substituting that exact binary into the
+connected chain passed both full-state seeds and kept the final target hash
+and 16,688 V3 cycles unchanged. The substitution receipt SHA256 is
+`7f580f17cf6c1ea1301a8ee9d156af8456a77fa1c6acf219df4c480edbfa138f`
+at `../../../../../.tmp/attention-all-v-oneflag-v3/all_v_connected_receipt.json`.
+V3's 17 prefix plus 15 expert source rows perform 1,735,680 useful MXU0
+MACs versus 3,473,408 padded issued products, or 10.16% productive nominal
+peak over that image. Its broad model MXU0/VPU busy duties are much higher;
+neither measures simultaneous useful work.
+
+The separate, already qualified 66-image first-flow expert MLP uses the
+complete 302-Linear TorchAO-chain source fixture and one-flag compiler path.
+Its first M32/N32 complete-K2048 down output is exact against the independent
+ordered arithmetic oracle after every phase for both seeds. The latest
+compiler-owned resident-slot/weight-prefetch result takes 206,572 summed
+DBG1 cycles excluding immutable host uploads, with 96,468,992 source-useful
+MXU0 MACs: 45.61% of nominal structural peak. The 66-phase partition and
+resident activation prepack remain generator assisted; intra-phase slot
+scheduling and next-weight prefetch are compiler owned. Its model receipt
+SHA256 is `bbbaaf85c749a15eda232607e19de70fc8704e0f25f611d4a16832e175bb44c3`
+at the compiler task's `.tmp/chain-mlp-prefetch-pass-model.json`. This is
+one connected output tile, not a whole expert layer.
+
 ## Evidence and handoff
 
 - Audited sparse isolate FireSim handoff:

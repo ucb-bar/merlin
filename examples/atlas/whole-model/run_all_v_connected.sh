@@ -11,6 +11,10 @@ ATLAS_SOURCE=${ATLAS_SOURCE:-$PRIMARY_TASK/atlas-mlir}
 HEAD_CAPTURE=${HEAD_CAPTURE:-$HERE/fixtures/attention_all_v/full_head}
 OUT_DIR=${OUT_DIR:-$TASK_ROOT/.tmp}
 mkdir -p "$OUT_DIR"
+V3_ARGS=()
+if [[ -n "${V3_ONE_FLAG_DIR:-}" ]]; then
+  V3_ARGS=(--v3-one-flag-dir "$V3_ONE_FLAG_DIR")
+fi
 
 PYTHONPATH="$MODEL_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" "$HERE/profile_kqv_all_v_connected.py" \
   --v-fixture "$HERE/v_projection_prefix32_fixture.npz" \
@@ -33,5 +37,6 @@ PYTHONPATH="$MODEL_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" "$HERE/profile
   --atlas-source "$ATLAS_SOURCE" \
   --model-root "$MODEL_ROOT" \
   --v-transpose xlu \
+  "${V3_ARGS[@]}" \
   --target "$OUT_DIR/all_v_connected_target.bin" \
   --out "$OUT_DIR/all_v_connected_receipt.json"

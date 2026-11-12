@@ -165,6 +165,9 @@ def main() -> None:
     parser.add_argument("--atlas-source", type=Path, required=True)
     parser.add_argument("--model-root", type=Path, required=True)
     parser.add_argument("--v-transpose", choices=("scalar", "xlu"), default="scalar")
+    parser.add_argument(
+        "--v3-one-flag-dir", type=Path, help="replay Merlin's full-pass V3 binary in the connected chain"
+    )
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -359,16 +362,34 @@ def main() -> None:
             (30, 46, 60, 60, 60, 106, 46, 46, 60, 60, 60, 106, 46, 46, 24),
         ):
             machine = Path(temporary) / f"{label}.mlir"
-            subprocess.run(
-                [
-                    str(args.atlas_bin / "atlas-opt"),
-                    "--atlas-compile=program-size-limit-bytes=65536",
-                    str(source),
-                    "-o",
-                    str(machine),
-                ],
-                check=True,
-            )
+            if label == "V3" and args.v3_one_flag_dir is not None:
+                one_flag_receipt = json.loads((args.v3_one_flag_dir / "receipt.json").read_text())
+                if (
+                    one_flag_receipt["mode_flag"] != "--atlas-bringup-no-dram"
+                    or one_flag_receipt["virtual_sha256"] != digest(source.read_bytes())
+                    or one_flag_receipt["source_receipt_sha256"]
+                    != digest(source.with_suffix(".source_receipt.json").read_bytes())
+                    or one_flag_receipt["compiler_source_revision"] != atlas_revision
+                    or one_flag_receipt["compiler_tool_sha256"] != digest((args.atlas_bin / "atlas-opt").read_bytes())
+                    or one_flag_receipt["selected_rtl_revision"] != inventory["selected_sources"]["rtl_revision"]
+                    or one_flag_receipt["dma_instruction_count"] != 0
+                    or one_flag_receipt["requires_dram"]
+                    or "precise-resident-slots=true" not in one_flag_receipt["compiler_pass"]
+                    or "prefetch-resident-weights=true" not in one_flag_receipt["compiler_pass"]
+                ):
+                    raise ValueError("V3 override is not the admitted one-flag full-pass program")
+                machine = args.v3_one_flag_dir / "compiled.mlir"
+            else:
+                subprocess.run(
+                    [
+                        str(args.atlas_bin / "atlas-opt"),
+                        "--atlas-compile=program-size-limit-bytes=65536",
+                        str(source),
+                        "-o",
+                        str(machine),
+                    ],
+                    check=True,
+                )
             subprocess.run(
                 [
                     str(args.atlas_bin / "atlas-opt"),
@@ -391,6 +412,11 @@ def main() -> None:
                 )
             )
             image = b"".join(struct.pack("<I", int(line, 16)) for line in emitted.splitlines())
+            if label == "V3" and args.v3_one_flag_dir is not None:
+                if image != (args.v3_one_flag_dir / "program.bin").read_bytes() or digest(image) != one_flag_receipt[
+                    "program_sha256"
+                ]:
+                    raise ValueError("V3 one-flag image differs from independently emitted machine IR")
             operations = [row["operation"] for row in program["instructions"]]
             if (
                 len(image) >= 65536
@@ -456,7 +482,6 @@ def main() -> None:
         valid = min(32, 163 - block * 32)
         for half in range(2):
             kt[half * 32 : (half + 1) * 32, block * 32 : block * 32 + valid] = oracle[f"k{half}_target"][:valid].T
-    kt_pad = np.pad(kt, ((0, 0), (0, 29)))
     v_pad = v_full
     mask_pad = np.pad(mask, ((0, 0), (0, 29)))
 
@@ -877,6 +902,9 @@ def main() -> None:
         "selected_rtl_revision": inventory["selected_sources"]["rtl_revision"],
         "registered_pass_pipeline": (pipeline.stdout + pipeline.stderr).strip(),
         "compiler_pass": "--atlas-compile=program-size-limit-bytes=65536",
+        "v3_one_flag_receipt_sha256": digest((args.v3_one_flag_dir / "receipt.json").read_bytes())
+        if args.v3_one_flag_dir is not None
+        else None,
         "virtual_source_sha256": [digest(x.read_bytes()) for x in sources],
         "program_sha256": [digest(x) for x in binaries],
         "program_bytes": [len(x) for x in binaries],
