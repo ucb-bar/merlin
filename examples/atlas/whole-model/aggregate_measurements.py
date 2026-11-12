@@ -27,6 +27,7 @@ MEMORY_SCENARIOS = {
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 TRANSFER_KINDS = (
     "initial_state",
+    "unclassified_input",
     "activation_in",
     "weights_in",
     "imem_in",
@@ -34,7 +35,9 @@ TRANSFER_KINDS = (
     "control",
     "restore",
 )
-INFERENCE_TRANSFER_KINDS = tuple(kind for kind in TRANSFER_KINDS if kind not in ("initial_state", "restore"))
+INFERENCE_TRANSFER_KINDS = tuple(
+    kind for kind in TRANSFER_KINDS if kind not in ("initial_state", "unclassified_input", "restore")
+)
 WORK_UNITS = {
     "mxu0": ("useful_macs", "peak_macs_per_cycle"),
     "mxu1": ("useful_macs", "peak_macs_per_cycle"),
@@ -107,6 +110,11 @@ def _validate_transfers(receipt: dict[str, Any]) -> dict[str, dict[str, int | fl
         seconds = item.get("seconds")
         _require(type(seconds) in (float, int) and seconds >= 0, f"{kind}.seconds must be nonnegative")
         normalized[kind] = {"bytes": byte_count, "seconds": float(seconds)}
+    if receipt["backend"] == "board" and receipt["inference_transfer_qualified"]:
+        _require(
+            normalized["unclassified_input"]["bytes"] == 0,
+            "qualified board inference cannot contain unclassified input",
+        )
     return normalized
 
 
@@ -283,7 +291,7 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 )
                 else None
             )
-            scenario["observed_subset_debug_episode_seconds"] = (
+            scenario["observed_subset_accounted_debug_seconds"] = (
                 kernel_seconds + sum(transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS)
                 if scenario["observed_subset_kernel_seconds"] is not None
                 else None

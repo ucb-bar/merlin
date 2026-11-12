@@ -80,11 +80,27 @@ class AggregateMeasurementsTest(unittest.TestCase):
         unqualified = receipt(
             "gate",
             inference_transfer_qualified=False,
-            transfers={"initial_state": {"bytes": 1 << 20, "seconds": 1.0}},
+            transfers={
+                "initial_state": {"bytes": 1 << 20, "seconds": 1.0},
+                "unclassified_input": {"bytes": 10, "seconds": 0.5},
+            },
         )
         scenario = summarize(WORKLOAD, [unqualified])["scenarios"]["board:board_no_dram:sophia-lake-001"]
         self.assertIsNone(scenario["observed_subset_inference_seconds"])
-        self.assertAlmostEqual(scenario["observed_subset_debug_episode_seconds"], 1.000002)
+        self.assertAlmostEqual(scenario["observed_subset_accounted_debug_seconds"], 1.500002)
+        with self.assertRaisesRegex(ValueError, "unclassified input"):
+            summarize(
+                WORKLOAD,
+                [
+                    receipt(
+                        "gate",
+                        transfers={
+                            **receipt("gate")["transfers"],
+                            "unclassified_input": {"bytes": 10, "seconds": 0.5},
+                        },
+                    )
+                ],
+            )
 
     def test_firesim_frequencies_are_separate_and_histogram_is_checked(self) -> None:
         base = receipt(
