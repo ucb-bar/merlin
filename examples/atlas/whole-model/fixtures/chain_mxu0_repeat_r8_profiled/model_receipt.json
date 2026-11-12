@@ -1,0 +1,62 @@
+{
+  "schema": "merlin.smolvla_chain_mxu0_repeat_model.v1",
+  "scope": "synthetic_repeated_source_panel_diagnostic_not_model_operator",
+  "execution_tier": "npu_model_only",
+  "measurement_window_id": "atlas.dbg1_c00_delta32.v1",
+  "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
+  "source_receipt_sha256": "e82170e557bd8d9459df3de4f738f9563b0bd3fd743bf6612e770f49f59f11d4",
+  "compiler_receipt_sha256": "3f03951456798f057079fe2312c011a111c26d6bb10ff69b85fea6da2946a4d5",
+  "program_sha256": "f57bf73c59c32973ce669363a875dfa963fc85f7f381781b34818ad879f7d8a5",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "repeats": 8,
+  "samples": [
+    {
+      "seed": 317,
+      "device_cycles": 834,
+      "kernel_cycle_delta32_dbg1": 827,
+      "instruction_csr": 72,
+      "prelaunch_full_vmem_sha256": "a043321b7dd9747ee14334c17ccf9cbec743b5ce0ed466bf7c3a16a0f2bc8385",
+      "checked_full_vmem_sha256": "fcb5997993456c87c596d245f593a3e487c65168572690ed2f8f01f578e49dbb",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 21,
+        "MatrixExecutionUnitSystolic": 609,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 0,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 245
+      }
+    },
+    {
+      "seed": 719,
+      "device_cycles": 834,
+      "kernel_cycle_delta32_dbg1": 827,
+      "instruction_csr": 72,
+      "prelaunch_full_vmem_sha256": "a043321b7dd9747ee14334c17ccf9cbec743b5ce0ed466bf7c3a16a0f2bc8385",
+      "checked_full_vmem_sha256": "fcb5997993456c87c596d245f593a3e487c65168572690ed2f8f01f578e49dbb",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 21,
+        "MatrixExecutionUnitSystolic": 609,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 0,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 245
+      }
+    }
+  ],
+  "synthetic_operator_valid_macs": 409600,
+  "source_model_useful_macs": null,
+  "peak_basis": "structural_nominal",
+  "nominal_mxu0_mac_per_cycle": 1024,
+  "synthetic_valid_mac_per_target_cycle": 495.2841596130593,
+  "synthetic_nominal_mxu0_peak_fraction": 0.4836759371221282,
+  "board_runs": 0,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "checked_full_vmem_bytes": 1048576
+}

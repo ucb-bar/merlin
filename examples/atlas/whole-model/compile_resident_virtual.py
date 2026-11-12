@@ -115,6 +115,12 @@ def compile_resident_virtual(
                 ("--n-tiles", "4", "--n-group-tiles", "2"),
             ),
         }
+        for repeat in (1, 2, 4, 8, 16, 32, 64):
+            source_cases[f"smolvla-chain-mxu0-repeat-r{repeat}-s2"] = (
+                "emit_chain_mxu0_repeat_virtual.py",
+                "gate_quantized_chain_n128",
+                ("--repeats", str(repeat)),
+            )
         if workload in {"smolvla-patch-conv-k768-tile", "smolvla-patch-conv-k768-raw-strip"}:
             emitter = (
                 "emit_patch768_raw_strip_virtual.py"
