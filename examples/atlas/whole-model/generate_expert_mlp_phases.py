@@ -48,7 +48,20 @@ def producer(
     activation_fp8_word: int | None = None,
     interleave_gate_up: bool = False,
     prefetch_up_weight: bool = False,
+    panels: int = 23,
+    gate_weight_word: int = G_BASE,
+    up_weight_word: int = U_BASE,
+    gate_output_word: int = G_OUT_BASE,
+    up_output_word: int = U_OUT_BASE,
+    product_word: int = S_OUT_BASE,
+    up_output_scale_bits: int | None = None,
+    label: str = "expert",
 ) -> str:
+    """Emit one gate/up/SiLUxup producer; defaults reproduce the expert K720 layout.
+
+    ``up_output_scale_bits`` defaults to ``output_scale_bits`` (one shared BF16
+    output scale); a differing value adds a separate up-projection splat.
+    """
     if activation_fp8_word is not None and not full_resident:
         raise ValueError("cross-phase FP8 activation cache requires full resident VMEM")
     if interleave_gate_up and activation_fp8_word is None:
@@ -56,15 +69,17 @@ def producer(
     if prefetch_up_weight and not interleave_gate_up:
         raise ValueError("up-weight prefetch requires gate/up interleave")
     attrs = "atlas.resident_vmem, atlas.resident_full_vmem" if full_resident else "atlas.resident_vmem"
-    name = f"expert_product_m{m_block}_{tile:02d}" if full_resident or m_block else f"expert_product_{tile:02d}"
+    name = f"{label}_product_m{m_block}_{tile:02d}" if full_resident or m_block else f"{label}_product_{tile:02d}"
+    up_scale_bits = output_scale_bits if up_output_scale_bits is None else up_output_scale_bits
+    scale_of = {"g": "%scale", "u": "%scale" if up_scale_bits == output_scale_bits else "%up_scale"}
     lines = [
-        f"// Source-derived expert gate/up tile {tile}; numerical SiLU x up output stays in VMEM.",
+        f"// Source-derived {label} gate/up tile {tile}; numerical SiLU x up output stays in VMEM.",
         f"// Full gate/up weight fixture sha256 {fixture_hash}",
         "module {",
         f"  func.func @{name}() -> {STATE} attributes {{{attrs}}} {{",
         f'    %s0 = "atlas.virtual_start"() : () -> {STATE}',
     ]
-    for panel in range(23):
+    for panel in range(panels):
         a_kind, a_words, a_word = (
             ("fp8", 256, activation_fp8_word + 256 * panel)
             if activation_fp8_word is not None
@@ -73,20 +88,22 @@ def producer(
         lines.extend(
             (
                 slot(f"a_slot_{panel}", a_kind, a_words, a_word, "input"),
-                slot(f"g_slot_{panel}", "fp8", 256, G_BASE + 256 * panel, "input"),
-                slot(f"u_slot_{panel}", "fp8", 256, U_BASE + 256 * panel, "input"),
+                slot(f"g_slot_{panel}", "fp8", 256, gate_weight_word + 256 * panel, "input"),
+                slot(f"u_slot_{panel}", "fp8", 256, up_weight_word + 256 * panel, "input"),
             )
         )
     lines.extend(
         (
-            slot("gate_slot", "bf16", 512, G_OUT_BASE, "output"),
-            slot("up_slot", "bf16", 512, U_OUT_BASE, "output"),
-            slot("product_slot", "bf16", 512, S_OUT_BASE + 512 * tile, "output"),
+            slot("gate_slot", "bf16", 512, gate_output_word, "output"),
+            slot("up_slot", "bf16", 512, up_output_word, "output"),
+            slot("product_slot", "bf16", 512, product_word + 512 * tile, "output"),
             f'    %scale = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> {BF16}',
             f'    %half = "atlas.virtual_vpu_splat"() {{bits = 16128 : i32}} : () -> {BF16}',
             f'    %one = "atlas.virtual_vpu_splat"() {{bits = 16256 : i32}} : () -> {BF16}',
         )
     )
+    if scale_of["u"] != "%scale":
+        lines.append(f'    %up_scale = "atlas.virtual_vpu_splat"() {{bits = {up_scale_bits} : i32}} : () -> {BF16}')
     state = "%s0"
     number = 0
 
@@ -98,7 +115,7 @@ def producer(
     def projection(name: str) -> str:
         nonlocal state
         acc = ""
-        for panel in range(23):
+        for panel in range(panels):
             a, w = f"%{name}_a{panel}", f"%{name}_w{panel}"
             next_s = next_state()
             input_kind = FP8 if activation_fp8_word is not None else BF16
@@ -143,13 +160,13 @@ def producer(
         state = next_s
         result = f"%{name}_result"
         lines.append(
-            f'    {result} = "atlas.virtual_vpu_binary"({dot}, %scale) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}'
+            f'    {result} = "atlas.virtual_vpu_binary"({dot}, {scale_of[name]}) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}'
         )
         return result
 
     if interleave_gate_up:
         accs = {"g": "", "u": ""}
-        for panel in range(23):
+        for panel in range(panels):
             a = f"%shared_a{panel}"
             next_s = next_state()
             lines.append(
@@ -208,7 +225,7 @@ def producer(
             state = next_s
             result = f"%{name}_result"
             lines.append(
-                f'    {result} = "atlas.virtual_vpu_binary"({dot}, %scale) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}'
+                f'    {result} = "atlas.virtual_vpu_binary"({dot}, {scale_of[name]}) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}'
             )
             results[name] = result
         gate, up = results["g"], results["u"]
@@ -256,12 +273,16 @@ def reducer(
     n_tile: int = 0,
     activation_code: int = 122,
     output_scale_bits: int = 14208,
+    product_word: int = S_OUT_BASE,
+    weight_word: int = A_BASE,
+    label: str = "expert",
 ) -> str:
+    """Emit one ordered down K reducer; defaults reproduce the expert K2048 layout."""
     attrs = "atlas.resident_vmem, atlas.resident_full_vmem" if full_resident else "atlas.resident_vmem"
     name = (
-        f"expert_down_m{m_block}_n{n_tile}_k{tiles * 32}"
+        f"{label}_down_m{m_block}_n{n_tile}_k{tiles * 32}"
         if full_resident or m_block or n_tile
-        else f"expert_down_k{tiles * 32}"
+        else f"{label}_down_k{tiles * 32}"
     )
     lines = [
         f"// Ordered down K{tiles * 32} from {tiles} on-device BF16 SiLU x up tiles.",
@@ -273,8 +294,8 @@ def reducer(
     for index in range(tiles):
         lines.extend(
             (
-                slot(f"a_slot_{index}", "bf16", 512, S_OUT_BASE + 512 * index, "input"),
-                slot(f"w_slot_{index}", "fp8", 256, A_BASE + 256 * index, "input"),
+                slot(f"a_slot_{index}", "bf16", 512, product_word + 512 * index, "input"),
+                slot(f"w_slot_{index}", "fp8", 256, weight_word + 256 * index, "input"),
             )
         )
     lines.extend(

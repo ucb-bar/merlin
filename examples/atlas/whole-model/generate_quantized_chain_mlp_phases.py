@@ -22,16 +22,21 @@ def prepack_virtual(
     m_block: int = 0,
     input_word: int = A_BASE,
     cache_word: int = ACTIVATION_FP8_CACHE_BYTE // 4,
+    panels: int = 23,
+    scale_code: int = 121,
+    producers: int = 64,
+    label: str = "expert",
 ) -> str:
+    """Emit one resident BF16->FP8 activation prepack; defaults reproduce the expert K720 block."""
     lines = [
-        "// One on-device BF16 to FP8 conversion shared by all 64 expert producers.",
+        f"// One on-device BF16 to FP8 conversion shared by all {producers} {label} producers.",
         f"// True-chain MLP fixture SHA256 {fixture_sha}",
         "module {",
-        f"  func.func @expert_m{m_block}_activation_prepack() -> !atlas.virtual_state attributes "
+        f"  func.func @{label}_m{m_block}_activation_prepack() -> !atlas.virtual_state attributes "
         "{atlas.resident_vmem, atlas.resident_full_vmem} {",
         '    %s0 = "atlas.virtual_start"() : () -> !atlas.virtual_state',
     ]
-    for panel in range(23):
+    for panel in range(panels):
         lines.append(
             f'    %a_slot_{panel} = "atlas.virtual_slot"() '
             f'{{kind = "bf16", words = 512 : i32, slot_word = {input_word + 512 * panel} : i32, '
@@ -43,14 +48,14 @@ def prepack_virtual(
             'purpose = "output", pinned = true} : () -> !atlas.virtual_spill'
         )
     state = 0
-    for panel in range(23):
+    for panel in range(panels):
         state += 1
         lines.append(
             f'    %s{state}, %a{panel} = "atlas.virtual_restore"(%s{state - 1}, %a_slot_{panel}) '
             ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
         )
         lines.append(
-            f'    %p{panel} = "atlas.virtual_pack_fp8"(%a{panel}) {{scale_code = 121 : i32}} '
+            f'    %p{panel} = "atlas.virtual_pack_fp8"(%a{panel}) {{scale_code = {scale_code} : i32}} '
             ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
         )
         state += 1
