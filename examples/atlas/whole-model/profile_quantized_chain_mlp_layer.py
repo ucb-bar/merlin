@@ -29,7 +29,17 @@ from generate_quantized_chain_mlp_layer_phases import (
     SCHEMA,
     phase_names,
 )
-from layer_phase_replay import MODEL_SCHEMA, PhaseSpec, Upload, load_programs, replay, summarize, write_state_manifest
+from layer_phase_replay import (
+    MODEL_SCHEMA,
+    PhaseSpec,
+    Upload,
+    default_workers,
+    load_programs,
+    replay,
+    replay_parallel,
+    summarize,
+    write_state_manifest,
+)
 from profile_expert_connected_k32 import bf16_from_words, model_weighted_dot
 
 ROWS = 50
@@ -51,6 +61,9 @@ def main() -> None:
     for name in ("model-git-dir", "oracle-lib", "out", "export-state-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
+    parser.add_argument(
+        "--workers", type=int, default=-1, help="parallel per-phase replay workers; 0 = sequential, -1 = load-bounded"
+    )
     args = parser.parse_args()
     if args.out.exists() or args.export_state_dir.exists():
         parser.error("model receipt and state export must be fresh")
@@ -232,7 +245,10 @@ def main() -> None:
                 )
             )
     args.export_state_dir.mkdir(parents=True)
-    runs, exported = replay(
+    replay_function = replay if args.workers == 0 else replay_parallel
+    extra = {} if args.workers == 0 else {"workers": args.workers if args.workers > 0 else default_workers()}
+    runs, exported = replay_function(
+        **extra,
         names=names,
         programs=programs,
         images=images,
