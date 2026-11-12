@@ -156,15 +156,33 @@ def _validate_work(receipt: dict[str, Any]) -> dict[str, Any]:
     for unit, (count_key, peak_key) in WORK_UNITS.items():
         item = work.get(unit, {count_key: 0})
         _require(isinstance(item, dict), f"work.{unit} must be an object")
-        _require(not (set(item) - {count_key, peak_key}), f"unknown work.{unit} field")
+        _require(
+            not (set(item) - {count_key, peak_key, "peak_basis", "peak_evidence_sha256"}),
+            f"unknown work.{unit} field",
+        )
         count = _nonnegative_int(item.get(count_key), f"work.{unit}.{count_key}")
         peak = item.get(peak_key)
+        basis = item.get("peak_basis")
+        if item.get("peak_evidence_sha256") is not None:
+            _sha(item["peak_evidence_sha256"], f"work.{unit}.peak_evidence_sha256")
         if peak is not None:
             _require(type(peak) is int and peak > 0, f"work.{unit}.{peak_key} must be positive")
+            _require(
+                basis in ("structural_nominal", "measured_calibrated"),
+                f"work.{unit}.peak_basis required for declared peak",
+            )
+            if basis == "measured_calibrated":
+                _sha(item.get("peak_evidence_sha256"), f"work.{unit}.peak_evidence_sha256")
             _require(count <= peak * receipt["target_cycles"], f"work.{unit} exceeds declared peak")
+        else:
+            _require(
+                basis is None and item.get("peak_evidence_sha256") is None, f"work.{unit} peak metadata needs a peak"
+            )
         normalized[unit] = {
             count_key: count,
             peak_key: peak,
+            "peak_basis": basis,
+            "peak_evidence_sha256": item.get("peak_evidence_sha256"),
             "productive_utilization": count / (peak * receipt["target_cycles"]) if peak else None,
         }
     return normalized
@@ -288,10 +306,14 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
         for unit, (count_key, peak_key) in WORK_UNITS.items():
             counts = sum(receipt["work"][unit][count_key] for receipt in slots.values())
             peaks = {receipt["work"][unit][peak_key] for receipt in slots.values()}
-            peak = next(iter(peaks)) if len(peaks) == 1 else None
+            bases = {receipt["work"][unit]["peak_basis"] for receipt in slots.values()}
+            evidence = {receipt["work"][unit]["peak_evidence_sha256"] for receipt in slots.values()}
+            peak = next(iter(peaks)) if len(peaks) == 1 and len(bases) == 1 and len(evidence) == 1 else None
             scenario["productive_utilization"][unit] = {
                 count_key: counts,
                 peak_key: peak,
+                "peak_basis": next(iter(bases)) if peak else None,
+                "peak_evidence_sha256": next(iter(evidence)) if peak else None,
                 "fraction": counts / (peak * total_cycles) if peak else None,
             }
         if backend == "board":

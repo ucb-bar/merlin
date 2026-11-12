@@ -51,7 +51,7 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
         "dma_bytes": 0,
         "measured_atlas_hz": 50_000_000,
         "inference_transfer_qualified": True,
-        "work": {"mxu0": {"useful_macs": 50, "peak_macs_per_cycle": 2}},
+        "work": {"mxu0": {"useful_macs": 50, "peak_macs_per_cycle": 2, "peak_basis": "structural_nominal"}},
         "transfers": {
             "activation_in": {"bytes": 0, "seconds": 0.0},
             "weights_in": {"bytes": 200, "seconds": 0.02},
@@ -116,6 +116,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertAlmostEqual(scenario["full_chunk_inference_seconds"], 0.080008)
         self.assertEqual(scenario["transfers"]["restore"]["seconds"], 0.4)
         self.assertEqual(scenario["productive_utilization"]["mxu0"]["fraction"], 0.25)
+        self.assertEqual(scenario["productive_utilization"]["mxu0"]["peak_basis"], "structural_nominal")
 
     def test_missing_phase_never_claims_full_chunk(self) -> None:
         scenario = summarize(WORKLOAD, [receipt("gate")])["scenarios"][BOARD_SCENARIO]
@@ -192,7 +193,19 @@ class AggregateMeasurementsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sum to target_cycles"):
             summarize(WORKLOAD, [dict(one, occupancy={"bins": [0] * 8})])
         with self.assertRaisesRegex(ValueError, "exceeds declared peak"):
-            summarize(WORKLOAD, [dict(one, work={"mxu0": {"useful_macs": 201, "peak_macs_per_cycle": 2}})])
+            summarize(
+                WORKLOAD,
+                [
+                    dict(
+                        one,
+                        work={
+                            "mxu0": {"useful_macs": 201, "peak_macs_per_cycle": 2, "peak_basis": "structural_nominal"}
+                        },
+                    )
+                ],
+            )
+        with self.assertRaisesRegex(ValueError, "peak_basis"):
+            summarize(WORKLOAD, [dict(one, work={"mxu0": {"useful_macs": 50, "peak_macs_per_cycle": 2}})])
 
     def test_rejects_board_dram_and_mismatched_artifact_comparison(self) -> None:
         with self.assertRaisesRegex(ValueError, "used DRAM or DMA"):

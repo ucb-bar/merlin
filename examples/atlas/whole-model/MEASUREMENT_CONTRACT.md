@@ -56,10 +56,12 @@ Each receipt uses `atlas.smolvla.measurement.v1` and includes:
   `restore`, each with `bytes` and `seconds`;
 - for FireSim or model profiling, optional `occupancy.bins` of eight
   nonnegative target-cycle counts;
-- optional `work.mxu0` and `work.mxu1` with `useful_macs` and the elaborated
+- optional `work.mxu0` and `work.mxu1` with `useful_macs` and
   `peak_macs_per_cycle`, and `work.vpu` with `valid_lane_ops` and
-  `peak_lane_ops_per_cycle`. An unknown peak stays absent rather than being
-  guessed.
+  `peak_lane_ops_per_cycle`. Every declared peak must also say
+  `peak_basis: "structural_nominal"` or `"measured_calibrated"`; the latter
+  requires `peak_evidence_sha256`. An unknown peak stays absent rather than
+  being guessed.
 
 The histogram index is
 `(MXU0 computeBusy ? 1 : 0) + (MXU1 computeBusy ? 2 : 0) +
@@ -69,7 +71,9 @@ duty, including stalls. Report **useful MACs per target cycle** and valid VPU
 lane work separately, with peaks taken from the elaborated unit geometry.
 The aggregator computes productive utilization as work divided by
 `peak_per_cycle × target_cycles` and rejects work that exceeds a declared
-peak. A complete-scenario fraction uses the same denominator over every
+peak. It reports the basis alongside the fraction, so a structural MXU rate
+is never presented as a calibrated sustained rate. A complete-scenario
+fraction uses the same denominator over every
 observed phase, including phases where a unit is idle.
 Read counters only after the timed window. A FireSim TracerV sample trigger
 alone does not gate AutoCounter accumulation; the event or counter must be
