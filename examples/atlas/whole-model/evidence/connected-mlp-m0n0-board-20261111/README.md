@@ -1,4 +1,4 @@
-# Connected true-chain expert MLP board diagnostic
+# Physical connected true-chain expert MLP board diagnostic
 
 The compiler-generated 65-phase tile connects gate and up projections,
 SiLU multiplication, and the first 32-column down projection for the first
@@ -6,6 +6,25 @@ flow-step expert layer. The source activation and FP8 weights come from the
 fully TorchAO-quantized chain. This tile is one diagnostic output tile, not
 the complete expert layer or SmolVLA action chunk. Each image uses the Atlas
 no-DRAM compiler mode, fits below 64 KiB IMEM, and contains no DMA.
+
+The complete guarded **65-phase physical episode passed**. Every phase's
+full 1 MiB VMEM output and DBG1/C01 counters matched the exact two-seed
+npu-model receipt. Total board DBG1 was **476,370 cycles** and C01 was
+**75,268 instructions**. The final full-VMEM SHA256 was
+`54cde95ba182bac72d68acb52337d942297a6cfcc23cc213f348c6dd19a456ee`;
+the logical down output tile SHA256 was
+`9f1054517ff6874203ee6d34bb42fcf6984b9d32e77aa755457bb2653ce53fc1`.
+The [65 physical receipts](full65-receipts.json) and
+[aggregate](full65-aggregate.json) cover all 65 diagnostic phases. The
+aggregate leaves `full_chunk_target_cycles` null because this is one output
+tile, not a full action chunk.
+
+The full episode backed up and restored the original 1 MiB VMEM and 6,196
+overwritten IMEM bytes with matching SHA256, then resumed the host. The
+[full restore evidence](full65-restore-evidence.json) records these hashes,
+JTAG/host identity, timings, and the raw log SHA256. The raw OpenOCD log
+`connected-mlp-full65-physical.log` remains in this managed task's `.tmp`
+folder. OpenOCD was idle after the run.
 
 Two guarded physical prefixes have passed. Prefix 1 ran `producer_m0_k00`
 with program SHA256
@@ -22,9 +41,9 @@ instructions**. The second program SHA256 is
 its full 1 MiB output SHA256 is
 `eacec24c5ab5dc7a8a3fcddf449141471c732c1eb8770d256c4968cfa4cc3441`.
 
-[Prefix receipts](prefix02-receipts.json) and the
-[diagnostic aggregate](prefix02-aggregate.json) cover 2 of 65 ordered
-phases. The aggregate leaves `full_chunk_target_cycles` null. Both episodes
+[Prefix receipts](prefix02-receipts.json) and their
+[aggregate](prefix02-aggregate.json) preserve the earlier 2-of-65 gate.
+Both prefix episodes
 backed up, restored, and SHA-verified the original 1 MiB VMEM and overwritten
 IMEM, then resumed the host; the exact evidence is in
 [prefix-restore-evidence.json](prefix-restore-evidence.json). Raw OpenOCD logs
@@ -38,7 +57,9 @@ all 65 phases. Compiler and model fixtures are in the compiler workstream's
 Merlin commit `a4a357ad3`, with scope correction `6524d0c14`; the guarded
 package code is Merlin `5e80173cb` on this board branch.
 
-JTAG transfer times are debug transport measurements.
+The full65 receipts account for 1,929.352 seconds of JTAG/debug transfer and
+control time, plus 70.441 seconds to back up VMEM/IMEM. These are debug
+transport measurements.
 `inference_transfer_qualified` is false, and no physical MXU/VPU busy
 counter is available from this route. No physical per-unit utilization is
 claimed.

@@ -1,0 +1,3967 @@
+[
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k00",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "fc7e440dc68622bb65351448dba552c40075f2ec4749992fbcbc79343a899edb",
+    "input_sha256": "5b557944c8123ef92c6ef6231adbbc314467844d03e4f551e1380545e92998a5",
+    "output_sha256": "b47c5ab48e5e5a5a1e115e6e4751382b1f5f976824916c4528f88c2c98dca279",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 1048576,
+        "seconds": 49.307
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.46
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 20.426
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.283
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 0
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k01",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "7b2d1e684a0c4a3d5a672533a92928e0a3508863903876fe68309a7a4aa5828f",
+    "input_sha256": "8dac6e22a13c37941b7e207aeea0d96ba7d4fe58a984a670d0398a59f8b0d3a7",
+    "output_sha256": "eacec24c5ab5dc7a8a3fcddf449141471c732c1eb8770d256c4968cfa4cc3441",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.651
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.345
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 19.334
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.181
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 1
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k02",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "f36dcbd99c5fdc54e515e217836844b558937d42f648ff0d72f2b0e87697f634",
+    "input_sha256": "f9acdcbaba53cc53c4d22d948d6b45f4340b155da587c228236b0497cec60a5a",
+    "output_sha256": "1b161bebe3106332b8f1ebacd1e51185ad414a404522b033fbd4e99c5915893a",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.104
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.406
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 18.681
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.228
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 2
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k03",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "e0a43eb01c7e7b68c6ca7d993993dcf1897fb1f7271de9d01320635d706daee9",
+    "input_sha256": "86acbb6dfefc1458dcbcd6d8b746ea59052c6eb471f438cc373ce2bda5c93069",
+    "output_sha256": "0d4f00fb198994b8a5fbceac8a32fca6b9c3f57e4365e6c913f0b2b3df03e81b",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.231
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.493
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 18.776
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.292
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 3
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k04",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "4f4a8653bffc72d1cf8eb5f8c38406cbb6e13e0c9ce08d784e8fa8afb922b2f3",
+    "input_sha256": "7f65be71ce82041a17e84a64c45f27921f1e5dd724c97ff1d1c95999ba4ece33",
+    "output_sha256": "688afd2c6055e14b8d598fc02ba5878da8339f7d559506234d6abe2cafb9e1af",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.815
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.317
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 20.241
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.183
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 4
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k05",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "c7fe2d42e2c9d36aeaff75b1315172aeb528f90faa75c3f665cc1566efdc3a17",
+    "input_sha256": "a749a1afa5269531fd7d6d2897184b5a2cdc1bd6bb267e22a9aa237c0822d48e",
+    "output_sha256": "c63b0cb97067d055d8b98e825bcb4d0e318fa3751d0877be5c387d43f186455a",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.495
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.486
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 25.533
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.281
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 5
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k06",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "ee4804a7612f2c27e65d598e6e64493907b6a76682f4a9ef41a2641abfe25b68",
+    "input_sha256": "994e806323bf02a352b05539c0c00a2f2c0ff118f8d28efa5d2c01c672a7867a",
+    "output_sha256": "e6ac70d64a7c7f1970131bcf2f49535001ed4260106f5b5ba15626e035151516",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.29
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.376
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.054
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.293
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 6
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k07",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "3f42baed645c1678070f4fa258875cca01006d1e5f75ac983901d0e36dc31b79",
+    "input_sha256": "c47ba191cc535b2d158cbb9a4d9742c1b3759af8aa50f6378e8ddfc66be8cb8f",
+    "output_sha256": "6368c5b876da689469cd364d5849a9ebe398d163e777641e5e0c0bd9d29bd72b",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.273
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.432
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.877
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.305
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 7
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k08",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "52aa7095b81f50c201db4e63fb2c5dbb2fe5cb15d17e26c75e1999e704c59cd0",
+    "input_sha256": "c3f8fbbf2d5d6060ecea1de511013034b85ab83da97d24968a1323fc91667342",
+    "output_sha256": "593a228ac64aa4a007460ce1f9491deda0a72c0e58ed3cef3ce8ea5c76781bff",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.236
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.417
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 23.894
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.252
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 8
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k09",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "e1ff45dc0e3ba682f6fabed26dac0ab5fa624a0ce3e0c8e540d11b52038de4fb",
+    "input_sha256": "fe1a371f1146aab9d2fc14bc6dd67ed59ab397f7f491ebda6a7e61abc244d6b1",
+    "output_sha256": "a90aba2b58732b301196b4a6de9a7170f466958333a81ac61dac1caeadaf6b3f",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.385
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.492
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.888
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.363
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 9
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k10",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "dbc1cfba3f2dfe01876c6b0e944653fad5d951abc44a1012503716e0171da9df",
+    "input_sha256": "c4bc1073e85c7c1849c4c35da372aafd3592306a816c59fd449ed48a220e0fd4",
+    "output_sha256": "301213aefbdd2f027a9eb21da4b8a1833c5e220d20a83480559f2f20276ad0bd",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.324
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.423
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.633
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.251
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 10
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k11",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "eb597fc9d1a5b5b0bccbfac3a0b7d544bbe9fd7964074400f8940cf993668510",
+    "input_sha256": "2f3187e667a4c150fb06f436af9b300b6bb7a313d7d15b14a8a711f810dfb226",
+    "output_sha256": "12a0aa4767e94e1cdd5671c437bffe60de800275dc74e27bb02cea9120b2c2da",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.337
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.471
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 25.98
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.298
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 11
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k12",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "361e47e02ae5f8f55ca2d87d2ba6b773e44da69842fc55d6b9498281dead9687",
+    "input_sha256": "13079445cb970a2280a8f426d9f14c46574eba181cade187008fc4f2f3ffc65f",
+    "output_sha256": "b36d22aa77e667cef12b0a92034718c91c5761893ccbfccfaaddb67633c3de6c",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.414
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.497
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 30.131
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.302
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 12
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k13",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "1a87e3c79ded6ce0cc49179b1b392772906fbbd33a20668930cdfa2554faf414",
+    "input_sha256": "ef0a583557967c403541c68eb5d3ae26445cf25aa7cc1b4631d882b2059e1cc1",
+    "output_sha256": "f37b750033e02d1ef89e1a8973f7770ca4b5ac487e10c7f3eab651d0942562a3",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.63
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.551
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 26.331
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.326
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 13
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k14",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "3ae1d68e3a8b651b2fd4ef62c0987de7bca679dd241eef3d88fb8b85d0b0da55",
+    "input_sha256": "ce782df8c9f1a8cd159ca6c460ff9e12c3ba5067660f0edd52511266c44945d3",
+    "output_sha256": "4426f15ead36ffdb3f37f3b44abef87152f2162777f971f8f83a3681c7f27d85",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.056
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.279
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 21.023
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.211
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 14
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k15",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "d1f47af30f548d5d802f73995b7fc3c80e95934f4b7ce652d2cc5f81b08e63c2",
+    "input_sha256": "f2fc81d4632caae1f7b770121602555d4152b128a7fa478f9552261ecef5fece",
+    "output_sha256": "dc3a159d7557aeece32ed6366124c92935a5cf67ce7e2f2c0bcb5b6b8b8e2715",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 3.11
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.646
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.632
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.323
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 15
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k16",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "24822d1ba6a1093b66e08a20a297d5fc5fd3cd93e1e60e2b9913c7da99dd9f9e",
+    "input_sha256": "ce83ae964fc11e8e087bfa76f402cd74ce4bb275c9048450e6b78de892a6da30",
+    "output_sha256": "148fd4e51018ee1ac92b860ced065a3b5ea1449f50bd67843f92c59f0e5b99e5",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.424
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.437
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 19.475
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.228
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 16
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k17",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "71865d62a5537854dcc943af19c8f64037027bd342d7a79369183c7e52fcabed",
+    "input_sha256": "fb61aa564d6a2b11111f08912e4bbf238c04d075d974759c0d9ea83c2e42b7e3",
+    "output_sha256": "9a32f31146956620c0b4f54ad6307f68c7192d4a7a0ea0dfc7827a0fc0952aaf",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.909
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.376
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 18.241
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.199
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 17
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k18",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "9dadbff846a52baaeca1497f211afe49d19bc858e28e0d533307d6077894b8dd",
+    "input_sha256": "c96f3a77eade36ac83b09c9526e602a95c3972a12dcbf82b138fd17b642106b0",
+    "output_sha256": "09831c075d9e91bd09aad664d1ded7be33faf011a799b6edfce1286d7122ed0e",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.789
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.322
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 18.824
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.191
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 18
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k19",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "e15b796e478dbe048646ab18cecd1ad8312ac65335cb13d6202b5d81323e3145",
+    "input_sha256": "8b944bfb505b15ad2b97eff52ad588a1b917e4c57adee29f835aebf23163767c",
+    "output_sha256": "a68e56f803c5277de5315e8cf666c12922ce7a09eaa8dea965b6252dcb3644af",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.668
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.289
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 19.632
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.168
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 19
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k20",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "693c71894c69da9a863ce42f5672ffa1778a6513a92acb8712f7cb3c68ac8836",
+    "input_sha256": "a3a882a57e46b703cc359573b6bc4fd9db37c93f49517553f32794ab9dbdf6f9",
+    "output_sha256": "13a03cc9674c8a886ae9837b51ac883d5dbc21b14d8ff489a8a38fd12bddbdbf",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.938
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.34
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 19.624
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.225
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 20
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k21",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "7160a53a8b6b09a0f7526abdcc25f6305b74193fe4a7bb6dad66075c150c4292",
+    "input_sha256": "bdba001d6e4226531d550cb8531b28a7da8624ffff404fc4d3d8e96a09666221",
+    "output_sha256": "94f80abf286a72fecc3056b786ecd84125a096b80ff92775ef96fbc42f89bbd4",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.765
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.336
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 20.903
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.19
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 21
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k22",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "a53ed2fecd5c7bf7bec8889264557bb98164134c71bc365df8be00ef796dd7de",
+    "input_sha256": "d6700cf32222c635856a88080747c4a8133a67d9008fde0d6ac5c3cfe4cc92e9",
+    "output_sha256": "06611422f9f32f45ade064bd26be43e9b6f8b0e19045838918e269154d4e68ae",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.161
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.256
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 18.92
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.194
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 22
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k23",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "7708254451b1af1a8b41f901d1c624e1834fb7a6f8081c3697c757e0ccd836bd",
+    "input_sha256": "0fec052a2c874fa48c44a338ddc16a62711e6ea7dcceee5f4b2fdba85be5ed9b",
+    "output_sha256": "91b24b123e279134a3a705522a59a7551b434e0dc55f08a483233fb69ac6c3fa",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.826
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.449
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 22.619
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.221
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 23
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k24",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "afc8c28598873a4c0060f70876dff22417514759a9c9b2dc538eda0247757cea",
+    "input_sha256": "83b206f95b61f91851789a55dc16b9fffc683d26198b0e35626c0e891b32e153",
+    "output_sha256": "07f467fd1f5e4f1650566d5a7498051d749645b0e424e502aa6221fc6a39f3cb",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.909
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.407
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 19.735
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.24
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 24
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k25",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "752d43f28a4f38b07f556d157a89c6455b607b07285b2480915ff03833a025c9",
+    "input_sha256": "0fa1679a1476aee6fa8fba66095d81266684ae53a8b05e5bcf0e5e2b709f8746",
+    "output_sha256": "d79effbe22d132c33543b3f6883cf7132b3af8cfea137a85d9c9cecb97075110",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.448
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.285
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 16.736
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.146
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 25
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k26",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "e3c7d95e66ccffaae3847f7e4e25a2b880f1fee8a9390fa15ea91f8932142036",
+    "input_sha256": "d1988f463f1c0282340fe177c7939c0eaa03fac51b1896c207c01cadc8c3cb6d",
+    "output_sha256": "d19338c75eae6865b50eb120cf811fb9dffb18789813c2ed02b1ca085eb5ed91",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.641
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.361
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 20.329
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.199
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 26
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k27",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "ad3c78096adaf5e6e99bed905f02660f27591b16768bf6cac5a16a0331ed67aa",
+    "input_sha256": "b62e474626839d86dc4ec5bf7b80cf74fe6f59aebd110d1faf27f7739d4fedc7",
+    "output_sha256": "4d37f30621e0ba94629c5fe73501a2dd98f9a7609ccfa780b9f7a71858160f35",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 4.624
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.785
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 30.201
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.442
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 27
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k28",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "400d605dc47d3b15b373423c9bdaf0c92c97c1900178b0203e435eada83b049b",
+    "input_sha256": "8d8738359bd668b3784100660df432debdbea377fbe4e23d3f7a73f45a760af1",
+    "output_sha256": "d00d98a0b32b42a36e423e0f199ecb481845207af65784eb6e743b9592caaa87",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.1
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.352
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 18.56
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.198
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 28
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k29",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "e7db1c3745905b70641daf090b340bf412dde02e9ba28735ec5e4d559d7ea394",
+    "input_sha256": "15da8fe7a61c9b29b45a13c7e6243a04467d9538ee5c0887131ccc8c9e819357",
+    "output_sha256": "dfab12e46865967cf7e3d9e4b501f514e9cd172c99c2b7b8cb5ff07c0473768c",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.711
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.321
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 17.853
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.176
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 29
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k30",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "6f41728df1644179f1ed1d4f8c26b7c75c38d7aba683a6ee6cfd9c4a2e49cdf8",
+    "input_sha256": "737eb2cfbbffa8057f849c7c7f652bc77516c70fe00c86e10059e87d71e386f2",
+    "output_sha256": "39a008244719dc9f1dbdc5d8076b914f9dc22d056cdbaff6a1320ace6878dac0",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.613
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.271
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 26.017
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.175
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 30
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k31",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "22375927655143a219d31af9d677e41bbe3a2d966e28b6f8bddaa6ff49fd2bc7",
+    "input_sha256": "934bdc16420566c35d0f1d620b6557638657d5c8952078501cfea7137aeba9f4",
+    "output_sha256": "e1fe9fdce5d2caf06994d21bee49cc016cb85264db1e96bb28f7da72bc975f41",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.29
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.618
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.291
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.344
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 31
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k32",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "85afbe4a7e8237660b627aa15d9685e85489f7f7df7cd831c0cd0bb80f1b10ba",
+    "input_sha256": "e1ecdbfce4831041081e6a9f8ab0310530e7a5a892744b80ed3a60b75ce7ba98",
+    "output_sha256": "da80349bee4de26f967014b799eb6b9a36f766379f4ec8d4d9cc3ea1c6ab066c",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.513
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.493
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 29.084
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.268
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 32
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k33",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "99fd4b88b65dc433cf6e4b5b3d4552d37e0c266704e6a27e99da81f4d578e088",
+    "input_sha256": "8f3eddc2bc6da2dd972796d45f9945c443c2ac0f1a661d6f217bceb5cf606c72",
+    "output_sha256": "2cf14dc778858de5719c68e5965b3137d343a3e47d96c4bf81e99e96aed3e589",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.67
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.454
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.774
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.269
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 33
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k34",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "ac738c9b2860e5f6ec1236144070c6c738779307ec30935de108b7ac9368d5f2",
+    "input_sha256": "c2eeff133bd11c31d301741dff84973b8fd58676acf1215b593ea38fafb6afb4",
+    "output_sha256": "421c73f868cdca8794c7d35a57089c7a125dc069e5a7a544a178bbe754d3e0ed",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 3.328
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.586
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 33.565
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.393
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 34
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k35",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "23e4c8141dea66289c96350dd6bbea181559f64845072fe5a4e34e22c4cae0a0",
+    "input_sha256": "1829169d9c8558441f5eca6fd0aee79f71d4d8f2554f78182aa6b0528cb03c4f",
+    "output_sha256": "ef70ccaa433a5a5201dc9930cade3c974fe3823ed1288818b3c02e0840d5c9c7",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 3.072
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.555
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 35.12
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.453
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 35
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k36",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "771a1c1bc10c1931d5c2a1a5dd0642fed2728e0f762224cd88345bed18d1415e",
+    "input_sha256": "a8cf297ce78e869954045c0f781684ed44927b18a14fe0be6f46518fb690cad1",
+    "output_sha256": "97ec2f3e28130f248c40b6ecd0f57bd1ab7a933734e81ae61f9bc118983f1f1c",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 3.033
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.617
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 30.48
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.42
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 36
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k37",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "cc9b131ed0881a32a557686c86c87bbd8cab20fd429f1ccaba718939f1534340",
+    "input_sha256": "914a2e97a80c4431b77077795f65dff9d1f7008570b1444a4a467dba6b32ca6f",
+    "output_sha256": "354ff59af9b2302e0f7a5e71088c91e06bdeb96f0df16d73b91366f2ca5ef609",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 3.041
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.646
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 32.578
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.476
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 37
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k38",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "8f87cc33025c4435242c719d4cc17a89f4e9e4716658a54bbdf4db051d868385",
+    "input_sha256": "10cc651556248d836206d149ce052afb57e786275b47511584f765d37a6282b0",
+    "output_sha256": "14b6ceaf4d12d11327d895fea36d8154ef609e76deb13c5c88c053440b510e5b",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 3.319
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.481
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 31.845
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.379
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 38
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k39",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "b89f1e2767a573a8d6c358d05d2658a89347277dacdf795313314df4b2bfdd56",
+    "input_sha256": "92baf6acb8b085a7234ce31d498d7ee56dc962be2a5c90005774c3f07c988269",
+    "output_sha256": "104c001a2e39a41d02776c48e757e01921e07af448c6d65c2f696e158db20bbe",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.692
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.631
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 31.179
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.402
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 39
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k40",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "06125515034efd12ec2618f92fe76529497077cd7407ba2755f3cceb061645e4",
+    "input_sha256": "086e145a583bb0e248d97b69e9463a2c076adec3134efdeecac2ea08c3399482",
+    "output_sha256": "a36d181866229dfbc8ff66a85228886947baf00f653c4cdb76f679a96e46e56a",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 5.034
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.858
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 43.993
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.88
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 40
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k41",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "357fc93743fb2fc9e212a2090fe1237291037b251298b22259be030259c0e800",
+    "input_sha256": "8e2b10fe5be9a9ae952bae46041ffe419b6d1b016886504aab28d52f689c679b",
+    "output_sha256": "14c8073d96391f7c747fa552d32ee28dce34329064aff461d2e4935a31f76d96",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 4.04
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.62
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 29.216
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.518
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 41
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k42",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "d731fd8e8cd38807960d896e256467d817bdaabcc0327cd67ed61817b4204978",
+    "input_sha256": "e35b6fdf2e3ed394332d80dd650adddc91f8870ec08be58dcfdbc3b308456d90",
+    "output_sha256": "d32f52848c0a4a6e7b0ec2d2b8dfc70a8a29e6bceff71039cf2ff7eb0d4674b4",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.492
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.473
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 26.696
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.309
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 42
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k43",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "ba56b90ce2daebc857e77477f75af01f63e9d0ebdfb92566ea4b746e3325d9b5",
+    "input_sha256": "a5e7912ee0c1bc251117fc04715851755df096222056e4d046d0d23316b4a239",
+    "output_sha256": "7ac47b58b662aca494219ee39129c664317e4d0cd3685cb6dc29c8743b27995f",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.198
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.44
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 19.86
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.265
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 43
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k44",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "11a9e4d5a2ff1bb0a43ebf9633baf9f5a7510fa4f35e9a7f233feb736b6c5f69",
+    "input_sha256": "52857bce01cabe4187c6e7e4c7a237af40739648c306c4f0f31ec3de094a2c87",
+    "output_sha256": "53ffafe6f9eafd6316b532a6b1a1535f95b4339d846c7829ae6c8e9bbd7074e6",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.174
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.414
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 20.495
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.221
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 44
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k45",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "a8f9310ff02437b5d8fe802fa638a3785b0498d0c03a920c9916f09d220467da",
+    "input_sha256": "30c38725686079e3c8857426c654fc83a506ce6754618d780018b0a36d2fd0a1",
+    "output_sha256": "5c1efbe7b4a2fc34f1f1412e68b4f21c60107740e3e804a27d976ec694bd9952",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.115
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.399
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 22.033
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.259
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 45
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k46",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "33811eb392e81fac9654baf0cd7253b4e420de3d1696d473e6b9aa095d11f6d0",
+    "input_sha256": "8dc76741660f5a34f5cdea8015719387723753793032ba75d3cd6bd25af0a4f1",
+    "output_sha256": "db8d02d738457e85873a974eda077ca6c9fb3237c0c15671b4173063de2c98c6",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.349
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.382
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.266
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.307
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 46
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k47",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "b11fbb67c132554303ae61a6625b0e35c9c897fa9009a3f85826215ec61268d7",
+    "input_sha256": "86861fb2e49e4d26a78003f72cd035feb8583693c78e6461f19fbf2cf1cbe0ac",
+    "output_sha256": "70f6acd714b29acc9b3e5a2612c96ed549ef08b53c32cef24a30274625a66b3e",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.493
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.42
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 21.323
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.27
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 47
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k48",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "7d7c9cab0959d1d19664c40814d3c31dda4922e23d9307043a71ddda8f3be82e",
+    "input_sha256": "1a88c8f5a0b371d681b75641f6f5b13286fe787553ba943bdad11900836a0a73",
+    "output_sha256": "8821e1d11698e4fee1b231edfa05811d53ebf64c97e5305d6f62f2e523b18a9f",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.929
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.374
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 22.819
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.21
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 48
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k49",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "82efcdcd7602436ffd30dbd863397ffcb09589e653506169caba56567f1c3d09",
+    "input_sha256": "42d4db76ddd83afb6dd8fa35fb816bc1caa5474418bfe4a6dfa551cbb2c74593",
+    "output_sha256": "2e3d02bea055b34fdb15397706e8bb3a69a937386646465d8198ee58bbea076b",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.895
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.375
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 19.776
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.238
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 49
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k50",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "4daecb7309f7a0743b1c480cdcf6a89452dc584548d9f78959eb71907c5a3de0",
+    "input_sha256": "03fa6f06a3cc7e59b13b6b8f0cdc73c4af8455a2386176e02b0763d499386b15",
+    "output_sha256": "cb4588117e930e6674a1aee80daf2d7fcae070ce7a658308a24810172c14b01b",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.627
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.283
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 18.279
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.159
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 50
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k51",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "8bbf2853d508a38037b3ca84631066188024c5d2a52f499ccec7eabb88c28568",
+    "input_sha256": "5ae5d2df0caf47ea7e80e914b12610e653c19ee9bf2b572e07014e07631a49f6",
+    "output_sha256": "0518bf606e20f35f143a3d3dd1e464b011ff621e43c82313f65f0f20447ec1a4",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.656
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.317
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 20.642
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.215
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 51
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k52",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "e61e47cfcff5e7d938274b7d7ef19a4e992fe2be9219f95be19982e37715c6fc",
+    "input_sha256": "04dbdd999e1cfac7f048fdd861aaa28d19ca606144da1b30510ba17fda14ab18",
+    "output_sha256": "c15314a45bc5e5717c985c53073293a230ef166960e3e0081218cc3a79989b02",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.094
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.391
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 21.714
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.226
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 52
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k53",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "34c0c0f75e0aa2e8b65850a16c95bf2edb50232e0aa84784f0b2c1d1ccbe85d9",
+    "input_sha256": "e23ae2cdb43a7e08348e64bbf2a2d4cfc9284de8f70cb31e38caf1e7127c9bcf",
+    "output_sha256": "c9503cd99553ce880b22fade1be206d0a92588203af664c8f25dd4ff04d6012b",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.16
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.399
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 20.35
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.287
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 53
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k54",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "904f05887f1b850ca6a7bc42a9f393695ed8c2ebe7114276b306c1bff94b9f61",
+    "input_sha256": "d04032228a90ab43704a0aec3d614504a8cd80269407fc5e77211fa5e699a1f8",
+    "output_sha256": "a1deb2b8e6ead6f848a2cd179349c8ae029eda617c42bf97c23c1e038659e347",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 1.844
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.291
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.746
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.2
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 54
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k55",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "be3f762a6caa4f0b84eb3fa621246b9edb2a90844c1e773ba8351fa8046442ff",
+    "input_sha256": "bc935b1787f8c575b6821ae6a22157c2b4f67189210229ac2a1c6d5ce16dc928",
+    "output_sha256": "f54cfdac2ddf1de39bd86cd41ec925c711642e149636b24a946830b652c68fa1",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.873
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.562
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 29.893
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.467
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 55
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k56",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "bc170da0678c52c42de1e535639e6ae8c047c9d74ffa0d9cb79b0bcb6777c2c0",
+    "input_sha256": "a2ea7cbba057bc0dd203dbd43f18af900a3e53c917e7ab0cc6d1249cc13063d4",
+    "output_sha256": "f9027dcb93af4a9fdea17fb2c0ac309e0062dd685718ddf48b1e51d74bd948b4",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.862
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.709
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 25.289
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.391
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 56
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k57",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "b79b173af1f58fc65d4b37cf1bef912d4b87b14534ec9345065dc2fefb4f79bf",
+    "input_sha256": "f7ecc7fc853675f4dd6eb045bf04b0aaec579f67d0448859a352cd010de79c7c",
+    "output_sha256": "e7177ba6f752dc0541ad7e3f8753140fadaf05dee73848e0f30bb4e2cbfd2521",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.204
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.544
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 24.105
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.271
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 57
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k58",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "4a63f328ae6d8c9efa0bd964d05fafc0bd607a7510a704e1d111d5990206e3a2",
+    "input_sha256": "54e796eb9be9ec3ca70455db45ea0c81d976b06087ec5077d708f7aa1a9a148b",
+    "output_sha256": "29719f8e8c2a2fd8fbee9e840e47de8894fa6e0cae8f461ccfc41aa22156dfce",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.433
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.511
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 26.675
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.369
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 58
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k59",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "c10b5cbd4d7b0297b62d178d110b4d3b4d55465a65b1472578c2f7ae54c2da90",
+    "input_sha256": "e73cda51c6dfd80ae3e6b907788082ce153868a339d1c968eac895c171931b36",
+    "output_sha256": "ccaf34e0dff37a647cce31930c8921618a11acbdcfd870981dc5a8e2e0292480",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.652
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.532
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 29.472
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.394
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 59
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k60",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "1434c8689c666051ff71a15d7b4d8e49b8fc07814a5d10342912ed09a5a6d08e",
+    "input_sha256": "ee630a2a9ca52013c995802e988f732bab603bc3f2bc6b072a3e8c9909799117",
+    "output_sha256": "20fa07e8063311b2f77ded1292bc9197f1212ce28fa6e2343b05bd35f8662fb3",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.756
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.74
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 26.856
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.385
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 60
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k61",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "27c0d02985228d1204c7e26aab15d7f68ce4518ba8fd4b26c921a8425758f92d",
+    "input_sha256": "64598d8f9590c22f1f07cf4cb8073d6fa73725b513b1d077ddb8633ee2c1a578",
+    "output_sha256": "c5b0c75a3537e9d684d12e1cfdfdd7ec28e2e7bb3788de6feed1aa4d0ebd121e",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.599
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.452
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 29.371
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.26
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 61
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k62",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "80830f848be946ea57ce822a2798c3c75c716b7ef9ba1a2dcac4b2b0cec3a808",
+    "input_sha256": "fd2ada393682cfd8fab3e56dd984cf4749e2a9c48b0929a23153ec1ea3a72f57",
+    "output_sha256": "91d27ba77e93e3fa6095e78b2c4670c74aeaafbd0efa18c604f1d1ba50aa436a",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1151,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4608,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 3.31
+      },
+      "imem_in": {
+        "bytes": 4608,
+        "seconds": 0.472
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 29.71
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.548
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 62
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "producer_m0_k63",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "70ac01fd2fa81149dd7b9d3f5434595cec5cb8dc431ea5a629fe172de7efc24a",
+    "input_sha256": "c1484112231d55e82a15ed300df63b4d97249f7aded10c8d2abda59085719c81",
+    "output_sha256": "994d3f0b439bb520683eba98763ff5e3c87dc9008c459987949278b1ab976d90",
+    "output_validated": true,
+    "target_cycles": 7301,
+    "instret": 1152,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 4612,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 47104,
+        "seconds": 2.517
+      },
+      "imem_in": {
+        "bytes": 4612,
+        "seconds": 0.491
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 29.561
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.353
+      },
+      "restore": {
+        "bytes": 0,
+        "seconds": 0.0
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 63
+  },
+  {
+    "schema": "atlas.smolvla.measurement.v1",
+    "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain",
+    "invocation": 0,
+    "phase_id": "down_m0_n00_k2048",
+    "backend": "board",
+    "memory_scenario": "board_no_dram",
+    "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+    "memory_path_id": "sophialake_soc_jtag_vmem",
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "program_sha256": "5dc66d3521643c7ba04af763f3fcf4ff6cf60d6b7f6a15db8752cf7cf94359c5",
+    "input_sha256": "4a623f43ba81c3849cc479e952208402442335ddccd0422a7b8867cd486d54ee",
+    "output_sha256": "54cde95ba182bac72d68acb52337d942297a6cfcc23cc213f348c6dd19a456ee",
+    "output_validated": true,
+    "target_cycles": 9106,
+    "instret": 1548,
+    "vmem_high_water_bytes": 1048576,
+    "imem_bytes": 6196,
+    "dram_bytes": 0,
+    "dma_bytes": 0,
+    "inference_transfer_qualified": false,
+    "transfers": {
+      "initial_state": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "unclassified_input": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "activation_in": {
+        "bytes": 0,
+        "seconds": 0.0
+      },
+      "weights_in": {
+        "bytes": 65536,
+        "seconds": 3.954
+      },
+      "imem_in": {
+        "bytes": 6196,
+        "seconds": 1.13
+      },
+      "output_out": {
+        "bytes": 1048576,
+        "seconds": 50.261
+      },
+      "control": {
+        "bytes": 0,
+        "seconds": 0.544
+      },
+      "restore": {
+        "bytes": 1054772,
+        "seconds": 63.678
+      }
+    },
+    "board_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+    "episode_manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+    "episode_phase_index": 64
+  }
+]
