@@ -5,6 +5,10 @@ from .constant_math_backend import MathHelper, validate_policy
 from .constant_math_precision import prepare_constant_math, verify_constant_math
 
 _LEGACY_SCHEMA = "merlin.source_preparation.v1"
+# Exact folding inside an opted-in constant-math preparation folds up to this
+# many elements per round, so large exact constant masks and their broadcasts
+# do not consume the alternating math rounds one 65536-element slice at a time.
+EXACT_ROUND_ELEMENTS = 1 << 22
 SCHEMA = "merlin.source_preparation.v2"
 _VIEWS_SCHEMA = "merlin.source_preparation.v3"
 _EMBEDDING_SCHEMA = "merlin.source_preparation.v4"
@@ -162,6 +166,7 @@ def _prepare_numerical_source(source, *, constant_math_policy=None, include_tens
     for _ in range(policy["max_rounds"]):
         source, receipt = fold_source_constants(
             source,
+            element_budget=EXACT_ROUND_ELEMENTS,
             eliminate_dead=True,
             include_tensor_ops=include_tensor_constants,
         )
@@ -173,7 +178,8 @@ def _prepare_numerical_source(source, *, constant_math_policy=None, include_tens
         if limited or not receipt["folds"]:
             break
     deferred = receipt["deferred"]
-    source, receipt = fold_source_constants(source, eliminate_dead=True, include_tensor_ops=include_tensor_constants)
+    source, receipt = fold_source_constants(source, element_budget=EXACT_ROUND_ELEMENTS, eliminate_dead=True,
+                                            include_tensor_ops=include_tensor_constants)
     stages.append({"kind": "exact_constants", "receipt": receipt})
     # After the final exact fold, a formerly runtime dependency may have become
     # constant. It needs another round; absence of that budget is inconclusive.
