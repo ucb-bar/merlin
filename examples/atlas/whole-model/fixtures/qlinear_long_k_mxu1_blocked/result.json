@@ -1,0 +1,104 @@
+{
+  "compiler": "Atlas-MLIR 589dedb (blocked-a-vmem with 24-tile K chunks); ordered baseline via ATLAS_QLOOP_REUSE=ordered includes the 89cd2e2 scalar exponent-page hoist (v6 programs predate it)",
+  "reference": "independent full per-lane mxu1_cap448_lane chain + restore_bf16 over all outputs; 0 mismatches every run",
+  "schema": "atlas.qlinear_long_k_blocked_result.v1",
+  "scope": "deterministic random finite-normal E4M3 codes (run_qloop_model.py --data 7, exponents -5/-6) at v6 first-flow o_proj and down_proj shapes; MXU1 counted qlinear; npu_model RTL numerics, 1 MiB VMEM, modeled DRAM uncalibrated vs FASED; NOT source values",
+  "shapes": {
+    "down": {
+      "generated_atlas_dma": {
+        "blocked": {
+          "activation_1k_loads": 128,
+          "exponent_2k_loads": 2,
+          "output_2k_stores": 46,
+          "transfer_bytes": 1736704,
+          "transfer_commands": 1648,
+          "weight_1k_loads": 1472
+        },
+        "ordered_hoisted_bytes": 6127616
+      },
+      "mnk": [
+        50,
+        720,
+        2048
+      ],
+      "runs": {
+        "down-model317": {
+          "cycles": 1357593,
+          "dma_instructions": 1650,
+          "output_dense_sha256": "95b1fd0bfe55bcd200cdc069134c7187ddc1c8f2db17e9dd3f4896044ac3e458",
+          "program_sha256": "98a5693439c97482c373dcc132de7e2cd6a5801b78ffac7caec7bb8e73ddb8dd",
+          "seed": 317,
+          "sha256": "75dcb91f5743fcaebf468a107a618985adca4333fd3ae1d65af70b58264d234c",
+          "useful_mac_fraction_nominal": 0.05303504069334476
+        },
+        "down-model719": {
+          "cycles": 1357593,
+          "dma_instructions": 1650,
+          "output_dense_sha256": "95b1fd0bfe55bcd200cdc069134c7187ddc1c8f2db17e9dd3f4896044ac3e458",
+          "program_sha256": "98a5693439c97482c373dcc132de7e2cd6a5801b78ffac7caec7bb8e73ddb8dd",
+          "seed": 719,
+          "sha256": "151a5374002896507173164e8767678a8f46cdc386938b28099ae2e21e24bd1b",
+          "useful_mac_fraction_nominal": 0.05303504069334476
+        },
+        "down-ordered-model317": {
+          "cycles": 4647285,
+          "dma_instructions": 5938,
+          "output_dense_sha256": "95b1fd0bfe55bcd200cdc069134c7187ddc1c8f2db17e9dd3f4896044ac3e458",
+          "program_sha256": "dfdb64542db58d5fd62d0fc02f16b3b6a3b624f1007cad179fd6b54db980bd1d",
+          "seed": 317,
+          "sha256": "562c2ace80d5f37fcae15cd6fd8d2925815643ef0d68f50934996ee12996f654",
+          "useful_mac_fraction_nominal": 0.015492916832085831
+        }
+      },
+      "speedup_ordered_over_blocked": 3.423179848452371
+    },
+    "oproj": {
+      "generated_atlas_dma": {
+        "blocked": {
+          "activation_1k_loads": 60,
+          "exponent_2k_loads": 2,
+          "output_2k_stores": 60,
+          "transfer_bytes": 1110016,
+          "transfer_commands": 1022,
+          "weight_1k_loads": 900
+        },
+        "ordered_hoisted_bytes": 3813376
+      },
+      "mnk": [
+        50,
+        960,
+        960
+      ],
+      "runs": {
+        "oproj-model317": {
+          "cycles": 903046,
+          "dma_instructions": 1024,
+          "output_dense_sha256": "e861af6c64431a666d1c678ae91889d3441652087f8cf718139c1d1e99523c09",
+          "program_sha256": "6d63d19f5a3301e1a7997d0ac122ab8b836c4e56070eac50405f270d2e85ae12",
+          "seed": 317,
+          "sha256": "b7bf9eaf0eab18fae46bfcb374fc7b0eaca544c661e6ac3a73ab893075d5cf1b",
+          "useful_mac_fraction_nominal": 0.04983134856917588
+        },
+        "oproj-model719": {
+          "cycles": 903046,
+          "dma_instructions": 1024,
+          "output_dense_sha256": "e861af6c64431a666d1c678ae91889d3441652087f8cf718139c1d1e99523c09",
+          "program_sha256": "6d63d19f5a3301e1a7997d0ac122ab8b836c4e56070eac50405f270d2e85ae12",
+          "seed": 719,
+          "sha256": "ca433167eb2253454f07a5625de1198224682f703005af724034bc10c98fd78a",
+          "useful_mac_fraction_nominal": 0.04983134856917588
+        },
+        "oproj-ordered-model317": {
+          "cycles": 2925793,
+          "dma_instructions": 3664,
+          "output_dense_sha256": "e861af6c64431a666d1c678ae91889d3441652087f8cf718139c1d1e99523c09",
+          "program_sha256": "a1c08e033e644a124e05b666edec8b07f492e3d21e2f6bcfe23bc3d357b798b2",
+          "seed": 317,
+          "sha256": "7610f58e896f8861637998620a49bd3a9162b972309461d144af99005b4dca4d",
+          "useful_mac_fraction_nominal": 0.015380445574926183
+        }
+      },
+      "speedup_ordered_over_blocked": 3.239915796094551
+    }
+  }
+}
