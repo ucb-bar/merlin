@@ -44,6 +44,13 @@ def main() -> None:
     model = json.loads(model_raw)
     names = abi.get("phase_names", [])
     runs = model.get("runs", [])
+    resident_prepack = abi.get("resident_activation_prepack", False)
+    expected_names = (
+        (["prepack_m0_activation"] if resident_prepack else [])
+        + [f"producer_m0_k{k:02d}" for k in range(64)]
+        + ["down_m0_n00_k2048"]
+    )
+    phase_count = len(expected_names)
     if (
         abi.get("schema") != "merlin.smolvla_quantized_chain_mlp_connected_tile.v1"
         or compiled.get("schema") != "merlin.smolvla_quantized_chain_mlp_compiled_tile.v1"
@@ -54,10 +61,11 @@ def main() -> None:
         or model.get("random_init_seeds") != [317, 719]
         or len(runs) != 2
         or runs[0] != runs[1]
-        or len(names) != 65
-        or len(runs[0]) != 65
+        or names != expected_names
+        or phase_count not in (65, 66)
+        or len(runs[0]) != phase_count
         or compiled.get("phase_names") != names
-        or len(state.get("phase_states", [])) != 65
+        or len(state.get("phase_states", [])) != phase_count
         or model.get("board_runs") != 0
         or model.get("requires_dram") is not False
         or model.get("dma_instruction_count") != 0
@@ -132,9 +140,12 @@ def main() -> None:
             raise ValueError(f"phase {index} compiler or source receipt differs")
 
         uploads = []
+        stage = index - int(resident_prepack)
         if index == 0:
             spans = [(0, VMEM_BYTES, "initial_state", "initial_state")]
-        elif index < 64:
+        elif stage == 0:
+            spans = []
+        elif 0 < stage < 64:
             spans = [
                 (
                     abi["gate_weight_upload_base_byte"],
@@ -143,7 +154,7 @@ def main() -> None:
                     "weights_in",
                 )
             ]
-        else:
+        elif stage == 64:
             spans = [
                 (
                     abi["down_weight_upload_base_byte"],
@@ -152,6 +163,8 @@ def main() -> None:
                     "weights_in",
                 )
             ]
+        else:
+            raise ValueError(f"unexpected phase {index} upload stage")
         staged = bytearray(prior) if prior is not None else bytearray(VMEM_BYTES)
         for upload_index, (start, size, kind, category) in enumerate(spans):
             if start % 4 or size % 4 or start + size > VMEM_BYTES:
@@ -212,7 +225,11 @@ def main() -> None:
 
     manifest = {
         "schema": "merlin.atlas_connected_board_episode.v1",
-        "workload": "smolvla_quantized_chain_mlp_m0n0",
+        "workload": (
+            "smolvla_quantized_chain_mlp_m0n0_resident_interleaved"
+            if resident_prepack
+            else "smolvla_quantized_chain_mlp_m0n0"
+        ),
         "quantization_id": model["quantization_id"],
         "mode_flag": "--atlas-bringup-no-dram",
         "profile_flag": "--bringup-profile-kernel-cycles",
