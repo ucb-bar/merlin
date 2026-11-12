@@ -1,0 +1,176 @@
+{
+ "rows": [
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    2048,
+    720
+   ],
+   "launches": 32,
+   "v7_cycles": 5271379,
+   "pass_cycles": 1373142,
+   "speedup": 3.84
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    720,
+    2048
+   ],
+   "launches": 16,
+   "v7_cycles": 4796980,
+   "pass_cycles": 1315512,
+   "speedup": 3.65
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    960,
+    720
+   ],
+   "launches": 16,
+   "v7_cycles": 2473934,
+   "pass_cycles": 669544,
+   "speedup": 3.69
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    720,
+    960
+   ],
+   "launches": 16,
+   "v7_cycles": 2394955,
+   "pass_cycles": 664189,
+   "speedup": 3.61
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    113,
+    320,
+    320
+   ],
+   "launches": 16,
+   "v7_cycles": 858604,
+   "pass_cycles": 182333,
+   "speedup": 4.71
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    320,
+    720
+   ],
+   "launches": 16,
+   "v7_cycles": 828454,
+   "pass_cycles": 255664,
+   "speedup": 3.24
+  },
+  {
+   "op": "atlas.qk_matmul",
+   "shape": [
+    50,
+    163,
+    64
+   ],
+   "launches": 8,
+   "v7_cycles": 1630220,
+   "pass_cycles": 501708,
+   "speedup": 3.25
+  },
+  {
+   "op": "atlas.qk_matmul",
+   "shape": [
+    50,
+    113,
+    64
+   ],
+   "launches": 8,
+   "v7_cycles": 1089080,
+   "pass_cycles": 354918,
+   "speedup": 3.07
+  },
+  {
+   "op": "atlas.pv_matmul",
+   "shape": [
+    50,
+    64,
+    163
+   ],
+   "launches": 8,
+   "v7_cycles": 947060,
+   "pass_cycles": 399063,
+   "speedup": 2.37
+  },
+  {
+   "op": "atlas.pv_matmul",
+   "shape": [
+    50,
+    64,
+    113
+   ],
+   "launches": 8,
+   "v7_cycles": 747410,
+   "pass_cycles": 303573,
+   "speedup": 2.46
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    720,
+    1440
+   ],
+   "launches": 1,
+   "v7_cycles": 3457787,
+   "pass_cycles": 948531,
+   "speedup": 3.65
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    720,
+    720
+   ],
+   "launches": 1,
+   "v7_cycles": 1898018,
+   "pass_cycles": 524686,
+   "speedup": 3.62
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    720,
+    32
+   ],
+   "launches": 1,
+   "v7_cycles": 343813,
+   "pass_cycles": 106322,
+   "speedup": 3.23
+  },
+  {
+   "op": "atlas.qlinear",
+   "shape": [
+    50,
+    32,
+    720
+   ],
+   "launches": 1,
+   "v7_cycles": 87455,
+   "pass_cycles": 70129,
+   "speedup": 1.25
+  }
+ ],
+ "v7_mxu_total": 391428193,
+ "pass_mxu_total": 107460180,
+ "flow_total_v7": 1888435306,
+ "flow_total_with_mxu_passes": 1604467293
+}

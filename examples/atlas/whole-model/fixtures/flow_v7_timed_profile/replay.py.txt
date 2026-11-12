@@ -1,0 +1,55 @@
+"""Timed npu_model replay of one captured first-launch image with the profiled binary of the same segment.
+usage: replay.py <capture-dir> <unprofiled-digest> <profiled-app> <unprofiled-app> <out.json> [seed]"""
+import dataclasses, hashlib, json, sys, time, zlib
+from pathlib import Path
+import numpy as np, torch
+from npu_model.configs import isa_definition as isa
+from npu_model.configs.hardware.default import DefaultHardwareConfig
+from npu_model.logging import LoggerConfig
+from npu_model.simulation import Simulation
+from npu_model.software.program import InstantiableProgram
+ROOT = Path('/scratch/agustin/merlin/tasks/smolvla-compiler-utilization-20261111/atlas-mlir')
+sys.path[:0] = [str(ROOT), str(ROOT / 'python')]
+from tools.check_program_decode import decode_binary
+from tools.model_instructions import model_instruction
+torch.set_num_threads(1)
+cap, digest, prof_app, unprof_app, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]), Path(sys.argv[5])
+seed = int(sys.argv[6]) if len(sys.argv) > 6 else 317
+index_file = cap / 'index.json'
+index = json.loads(index_file.read_text()) if index_file.is_file() else None
+rec = index['captured'][digest] if index else None
+manifest_u = json.loads((unprof_app / 'manifest.json').read_text()); manifest_p = json.loads((prof_app / 'manifest.json').read_text())
+paths = [s['path'] for s in manifest_u['segments'] if s['binary_sha256'] == digest]
+prof = {s['path']: s for s in manifest_p['segments']}
+pbin = (prof_app / paths[0] / 'program.bin').read_bytes()
+initial = zlib.decompress((cap / f'{digest}.dram.z').read_bytes())
+before_sha = hashlib.sha256(initial).hexdigest()
+if rec: assert before_sha == rec['before_sha256']
+dram_base = rec['dram_base'] if rec else 0x90000000
+dma_bytes = {'load': 0, 'store': 0}
+for cls, key in ((isa.DMA_LOAD, 'load'), (isa.DMA_STORE, 'store')):
+    original = cls.exec
+    def wrapped(self, state, original=original, key=key):
+        dma_bytes[key] += state.read_xrf(self.rs2); return original(self, state)
+    cls.exec = wrapped
+inv = json.loads((ROOT / 'docs/selected-variant-inventory.json').read_text())
+prog = InstantiableProgram([model_instruction(r, inv, isa) for r in decode_binary(inv, pbin)['instructions']])
+prog.dram_base = dram_base; prog.memory_regions = [(0, torch.from_numpy(np.frombuffer(initial, np.uint8).copy()))]
+cfg = DefaultHardwareConfig(); cfg.arch_state_config = dataclasses.replace(cfg.arch_state_config, numerics='rtl', randomize_init=True, init_seed=seed)
+t0 = time.monotonic()
+sim = Simulation(cfg, LoggerConfig(filename='/dev/null'), prog, verbose=False); st = sim.core.arch_state
+try:
+    st.vmem.fill_(0xCD); sim.run(max_cycles=200_000_000); s = sim.get_stats()
+    after = bytes(st.read_dram(dram_base, len(initial)).tolist())
+    halted = bool(st.halted)
+finally:
+    st.close()
+after_sha = hashlib.sha256(after).hexdigest()
+exact = (halted and s.runtime_errors == 0 and after_sha == rec['after']['active_memory_after_sha256']) if rec else None
+r = dict(schema='atlas.flow_program_timed_replay.v1', unprofiled_sha256=digest, profiled_sha256=hashlib.sha256(pbin).hexdigest(),
+         segment_paths=paths, launches_in_flow=index['counts'][digest] if index else None, seed=seed,
+         before_sha256=before_sha, after_sha256=after_sha, cycles=int(s.cycles), retired=int(s.total_instructions),
+         functional_instructions=rec['after']['instructions'] if rec else None, halted=halted, runtime_errors=str(s.runtime_errors), exact_vs_functional=exact,
+         dma_bytes=dma_bytes, exu={k: dataclasses.asdict(v) for k, v in s.exu_stats.items()}, wall_s=round(time.monotonic() - t0, 1))
+out.write_text(json.dumps(r, indent=1) + '\n')
+print(digest[:12], r['cycles'], r['launches_in_flow'], exact, r['wall_s'])

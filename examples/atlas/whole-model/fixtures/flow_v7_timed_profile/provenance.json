@@ -1,0 +1,12 @@
+{
+  "schema": "atlas.flow_v7_timed_profile_provenance.v1",
+  "application": "/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/.tmp/flow-v7/compiled (root; read-only), manifest sha256 99a72cad332ff1588355db4cba1c961851bf41fdd6af5577cd2962a907471b4d",
+  "inputs": "compiler task worker-flow-attention-bias-split-bf16-v2/inputs.npz keys in1,in2 (sha256 a690a2fc...), same as root execute-1",
+  "method": "functional npu_model run of the whole flow step with a capture hook (first-launch active DRAM image per distinct program, launch counts, functional after-memory SHA); each distinct program then replayed once on the timed npu_model (RTL numerics, default VMEM, seed 317) and its after-memory SHA compared with the functional run; cycles x launch count. Kernel-only: excludes host staging, program loads and dispatch.",
+  "distinct_programs": 118,
+  "launches": 3466,
+  "all_exact_vs_functional": true,
+  "total_kernel_cycles": 1888435306,
+  "functional_instructions": 591921236,
+  "caveat": "timed costs assume data-independent timing per program (true for counted loops; restoration guard arms are data dependent only on out-of-domain inputs); npu_model DRAM is uncalibrated vs FASED DDR3"
+}
