@@ -21,6 +21,7 @@ def main() -> None:
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
     parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--n-group-tiles", type=int, choices=(2, 4))
+    parser.add_argument("--prepacked-activation", action="store_true")
     parser.add_argument("--program-json", type=Path)
     parser.add_argument("--fixture-npz", type=Path, required=True)
     parser.add_argument("--atlas-source", type=Path, required=True)
@@ -57,6 +58,7 @@ def main() -> None:
         )
         or (source["logical_m"], source["padded_m"], source["n"], source["k"]) != (50, 64, args.n_tiles * 32, 720)
         or source.get("n_group_tiles", args.n_tiles) != (args.n_group_tiles or args.n_tiles)
+        or source.get("prepacked_activation", False) != args.prepacked_activation
         or compiled["virtual_sha256"] != source["virtual_sha256"]
         or compiled["requires_dram"]
         or compiled["dma_instruction_count"]
@@ -74,7 +76,12 @@ def main() -> None:
         raise ValueError("wrong M64/N source geometry")
     if np.any(a_words[1, :, 18:]) or np.any(a_fp8[1, :, 18:]):
         raise ValueError("M50 padded input rows differ")
-    staged_a = a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2").tobytes()
+    staged_a = (
+        a_fp8.astype("u1").tobytes()
+        if args.prepacked_activation
+        else a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2").tobytes()
+    )
+    activation_tile_bytes = 1024 if args.prepacked_activation else 2048
     staged_w = [w_fp8[n].tobytes() for n in range(args.n_tiles)]
     if (
         digest(staged_a) != source["input_staging_sha256"]
@@ -118,8 +125,8 @@ def main() -> None:
     for m in range(2):
         for panel in range(23):
             at = slots[f"activation_{m}_{panel}"] * 4 - first
-            source_at = (m * 23 + panel) * 2048
-            initial[at : at + 2048] = staged_a[source_at : source_at + 2048]
+            source_at = (m * 23 + panel) * activation_tile_bytes
+            initial[at : at + activation_tile_bytes] = staged_a[source_at : source_at + activation_tile_bytes]
     for n in range(args.n_tiles):
         for panel in range(23):
             at = slots[f"weight_{n}_{panel}"] * 4 - first
@@ -165,6 +172,7 @@ def main() -> None:
         core.load_program(InstantiableProgram(instructions))
         core.arch_state.vmem.fill_(0xCD)
         core.arch_state.write_vmem(first, 0, torch.frombuffer(initial, dtype=torch.uint8))
+        prelaunch_full_vmem_sha256 = digest(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
         core.arch_state.halted = False
         start = core.cycle_count
         engines = {type(unit).__name__: unit for unit in core.exus if hasattr(unit, "busy_cycles")}
@@ -207,6 +215,7 @@ def main() -> None:
                 "device_cycles": cycles,
                 "cycle_csr": core.arch_state.read_csrf(0xC00),
                 "instruction_csr": core.arch_state.read_csrf(0xC01),
+                "prelaunch_full_vmem_sha256": prelaunch_full_vmem_sha256,
                 "unit_busy_cycles": busy,
                 "mxu0_mxu1_vpu_busy_histogram": busy_histogram,
                 "output_sha256": [
@@ -263,10 +272,16 @@ def main() -> None:
         "valid_mxu_peak_fraction_by_unit": {
             unit: count / (32 * 32 * cycles) for unit, count in useful_macs_by_unit.items()
         },
-        "source_unique_vpu_pack_elements": 50 * 720,
-        "issued_valid_vpu_pack_elements": 50 * 720 * (args.n_tiles // n_group_tiles),
+        "nominal_mxu_peak_macs_per_cycle_by_unit": {"0": 1024, "1": 1024},
+        "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
+        "source_unique_vpu_pack_elements": 0 if args.prepacked_activation else 50 * 720,
+        "issued_valid_vpu_pack_elements": 0
+        if args.prepacked_activation
+        else 50 * 720 * (args.n_tiles // n_group_tiles),
+        "prepacked_activation_diagnostic": args.prepacked_activation,
         "valid_vpu_scale_elements": 50 * args.n_tiles * 32,
         "memory_model": "bringup_no_dram_vmem_only",
+        "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
         "mxu0_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / cycles,
         "mxu1_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitInner"] / cycles,
         "vpu_engine_busy_fraction": samples[0]["unit_busy_cycles"]["VectorExecutionUnit"] / cycles,

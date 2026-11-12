@@ -84,6 +84,7 @@ def main() -> None:
         core.load_program(InstantiableProgram(instructions))
         core.arch_state.vmem.fill_(0xCD)
         core.arch_state.write_vmem(first, 0, torch.frombuffer(bytearray(initial), dtype=torch.uint8))
+        prelaunch_full_vmem_sha256 = digest(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
         core.arch_state.halted = False
         start = core.cycle_count
         while not core.is_finished() and core.cycle_count - start < 100000:
@@ -121,6 +122,7 @@ def main() -> None:
                 "device_cycles": cycles,
                 "kernel_cycle_delta32_dbg1": kernel_cycles,
                 "instruction_csr": instret,
+                "prelaunch_full_vmem_sha256": prelaunch_full_vmem_sha256,
                 "unit_busy_cycles": busy,
                 "checked_full_vmem_sha256": digest(observed),
                 "checked_window_sha256": digest(observed[first:last]),
@@ -131,6 +133,8 @@ def main() -> None:
     receipt = {
         "schema": "merlin.smolvla_unit_util_compiled_model.v1",
         "execution_tier": "npu_model_only",
+        "measurement_window_id": "atlas.dbg1_c00_delta32.v1",
+        "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
         "board_runs": 0,
         "mode": source["mode"],
         "source_receipt_sha256": digest(source_path.read_bytes()),

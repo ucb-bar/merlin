@@ -30,6 +30,7 @@
       "device_cycles": 20117,
       "cycle_csr": 20117,
       "instruction_csr": 2849,
+      "prelaunch_full_vmem_sha256": "8c1d1890b3a2c6f62ddb5351ca13adc98a84e9151137e1ecf526925dd152949f",
       "unit_busy_cycles": {
         "ScalarExecutionUnit": 1021,
         "MatrixExecutionUnitSystolic": 15092,
@@ -70,6 +71,7 @@
       "device_cycles": 20117,
       "cycle_csr": 20117,
       "instruction_csr": 2849,
+      "prelaunch_full_vmem_sha256": "8c1d1890b3a2c6f62ddb5351ca13adc98a84e9151137e1ecf526925dd152949f",
       "unit_busy_cycles": {
         "ScalarExecutionUnit": 1021,
         "MatrixExecutionUnitSystolic": 15092,
@@ -123,10 +125,17 @@
     "0": 0.11184570263955858,
     "1": 0.11184570263955858
   },
+  "nominal_mxu_peak_macs_per_cycle_by_unit": {
+    "0": 1024,
+    "1": 1024
+  },
+  "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
   "source_unique_vpu_pack_elements": 36000,
   "issued_valid_vpu_pack_elements": 72000,
+  "prepacked_activation_diagnostic": false,
   "valid_vpu_scale_elements": 6400,
   "memory_model": "bringup_no_dram_vmem_only",
+  "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
   "mxu0_engine_busy_fraction": 0.7502112641049858,
   "mxu1_engine_busy_fraction": 0.3175423770940001,
   "vpu_engine_busy_fraction": 0.6344882437739225,
