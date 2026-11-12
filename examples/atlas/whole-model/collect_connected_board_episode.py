@@ -43,6 +43,8 @@ def number(row: dict[str, str], key: str) -> int:
 
 
 def transfer(byte_count: int, milliseconds: int) -> dict[str, int | float]:
+    if byte_count > 0 and milliseconds <= 0:
+        raise ValueError("positive-byte physical transfer lacks measurable wall time")
     return {"bytes": byte_count, "seconds": milliseconds / 1000.0}
 
 
@@ -102,6 +104,7 @@ def main() -> None:
         or number(im_restored, "IMEM_RESTORED_BYTES") != number(backed, "IMEM_BYTES")
         or vm_restored.get("SHA256") != backed.get("VMEM_SHA256")
         or im_restored.get("SHA256") != backed.get("IMEM_SHA256")
+        or number(backed, "WALL_MS") <= 0
     ):
         raise ValueError("backup or restoration byte counts differ")
     receipts = []

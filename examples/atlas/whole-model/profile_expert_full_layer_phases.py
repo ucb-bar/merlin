@@ -392,7 +392,11 @@ def main() -> None:
                 for unit in core.exus
                 if hasattr(unit, "busy_cycles")
             }
-            if cycles != cdelta or idelta <= 0 or busy["DmaExecutionUnit"]:
+            # A profiled image reads C00 in its entry/exit sequence. In the
+            # pinned model the external C00 bracket omits the two ticks spent
+            # retiring those reads, while Core.cycle_count includes them.
+            expected_counter_offset = 2 if profiled else 0
+            if cycles - cdelta != expected_counter_offset or idelta <= 0 or busy["DmaExecutionUnit"]:
                 raise ValueError("counter or DMA failure")
             kernel_cycles = core.arch_state.read_csrf(0xC11) if profiled else None
             if profiled and (
