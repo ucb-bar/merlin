@@ -1,0 +1,233 @@
+{
+  "schema": "merlin.smolvla_gate_m64n128_mixed_virtual_compiled_model.v1",
+  "output_units": [
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1
+  ],
+  "execution_tier": "npu_model_only",
+  "measurement_window_id": "atlas.dbg1_c00_delta32.v1",
+  "device_cycles_window_id": "npu_model.program_start_to_drained_ecall.v1",
+  "busy_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
+  "compute_only_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
+  "compute_only_event_definition": "per cycle any live npu_model MXU _Operation.kind == compute before or after Core.tick; excludes standalone weight/activation pushes and pops; provisional RTL computeBusy analogue",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "fd6d500b2dcbc0df38564efca850415b04e3a9402e1ad6a795bb2c2722fd37df",
+  "program_sha256": "c4df9e3d247660c141726ae31398a0fbcdfeaaed1ae079f059b1f87c8598c5af",
+  "request_digest": "c59cfcabfec672f82588bfeec7acc807c45673c1518f2225ef2ca9383a73ef05",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_fixture_schema": "smolvla.atlas_quantized_chain_gate_fixture.v1",
+  "quantized_chain_activation": true,
+  "prefix_cache_sha256": "7c72e5714aa05933793c03d2d1393906ac79fed172c9fec0d8017afe8c852fbf",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "random_init_seeds": [
+    317,
+    719
+  ],
+  "samples": [
+    {
+      "device_cycles": 20123,
+      "kernel_cycle_delta32_dbg1": 20116,
+      "cycle_csr": 20121,
+      "instruction_csr": 2855,
+      "prelaunch_full_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 1027,
+        "MatrixExecutionUnitSystolic": 15092,
+        "MatrixExecutionUnitInner": 6388,
+        "VectorExecutionUnit": 12764,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 13437
+      },
+      "mxu0_mxu1_vpu_busy_histogram": {
+        "000": 723,
+        "001": 1448,
+        "010": 124,
+        "011": 2736,
+        "100": 5976,
+        "101": 5588,
+        "110": 536,
+        "111": 2992
+      },
+      "mxu0_mxu1_compute_only_vpu_busy_histogram": {
+        "000": 4163,
+        "001": 6868,
+        "010": 0,
+        "011": 352,
+        "100": 3056,
+        "101": 2816,
+        "110": 140,
+        "111": 2728
+      },
+      "mxu_compute_only_busy_cycles": {
+        "0": 8740,
+        "1": 3220
+      },
+      "output_sha256": [
+        "df4b9a26cc09483c23ca62e7580a7faaa337418d2641f94a8561b9f7fde3e922",
+        "9bfd065fc3e01aedb698abda0873a560f8854a0cae3dfa291f6fea4634d1e2b2",
+        "5f32ab3f436b8830465162c43bea8950787b35f5ed19db542ef6ed5db64c84c1",
+        "fc1e3f65fbd7ba78d3b54a0e07b7764546644d238b99ea9d5842d08109293806",
+        "bdd56e3c295cd8204efc6af39ed5f64d3c2fae6a811fcc14b85c8035ec114eca",
+        "7149309d7550182be69efb392dc3301fbe7c88624f44ca71c437619504cd9705",
+        "2a08046da0a37ea1c8ffdf3ddaa180217fbf7a2b13223cb2af02d6fc47b6c76a",
+        "074c44a8d6f3314ee7e549e5ea9965c754b84fdbb0a08e4be44c19c62a25a3af"
+      ],
+      "full_vmem_sha256": "0d777092091488eb5b309babb3c05a8855d431275f28cb2ed7a37c05fb987e27",
+      "pack_scratch_sha256": "0ca3bfdeda1ef5036bfa5dad078a9f15724e79cf296bd4388cf786bfaf4195d0",
+      "private_spill_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "resident_pack_cache_sha256": null,
+      "mxu0_mxu1_concurrent_busy_cycles": 3528,
+      "mxu0_vpu_concurrent_busy_cycles": 8580,
+      "mxu1_vpu_concurrent_busy_cycles": 5728
+    },
+    {
+      "device_cycles": 20123,
+      "kernel_cycle_delta32_dbg1": 20116,
+      "cycle_csr": 20121,
+      "instruction_csr": 2855,
+      "prelaunch_full_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 1027,
+        "MatrixExecutionUnitSystolic": 15092,
+        "MatrixExecutionUnitInner": 6388,
+        "VectorExecutionUnit": 12764,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 13437
+      },
+      "mxu0_mxu1_vpu_busy_histogram": {
+        "000": 723,
+        "001": 1448,
+        "010": 124,
+        "011": 2736,
+        "100": 5976,
+        "101": 5588,
+        "110": 536,
+        "111": 2992
+      },
+      "mxu0_mxu1_compute_only_vpu_busy_histogram": {
+        "000": 4163,
+        "001": 6868,
+        "010": 0,
+        "011": 352,
+        "100": 3056,
+        "101": 2816,
+        "110": 140,
+        "111": 2728
+      },
+      "mxu_compute_only_busy_cycles": {
+        "0": 8740,
+        "1": 3220
+      },
+      "output_sha256": [
+        "df4b9a26cc09483c23ca62e7580a7faaa337418d2641f94a8561b9f7fde3e922",
+        "9bfd065fc3e01aedb698abda0873a560f8854a0cae3dfa291f6fea4634d1e2b2",
+        "5f32ab3f436b8830465162c43bea8950787b35f5ed19db542ef6ed5db64c84c1",
+        "fc1e3f65fbd7ba78d3b54a0e07b7764546644d238b99ea9d5842d08109293806",
+        "bdd56e3c295cd8204efc6af39ed5f64d3c2fae6a811fcc14b85c8035ec114eca",
+        "7149309d7550182be69efb392dc3301fbe7c88624f44ca71c437619504cd9705",
+        "2a08046da0a37ea1c8ffdf3ddaa180217fbf7a2b13223cb2af02d6fc47b6c76a",
+        "074c44a8d6f3314ee7e549e5ea9965c754b84fdbb0a08e4be44c19c62a25a3af"
+      ],
+      "full_vmem_sha256": "0d777092091488eb5b309babb3c05a8855d431275f28cb2ed7a37c05fb987e27",
+      "pack_scratch_sha256": "0ca3bfdeda1ef5036bfa5dad078a9f15724e79cf296bd4388cf786bfaf4195d0",
+      "private_spill_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "resident_pack_cache_sha256": null,
+      "mxu0_mxu1_concurrent_busy_cycles": 3528,
+      "mxu0_vpu_concurrent_busy_cycles": 8580,
+      "mxu1_vpu_concurrent_busy_cycles": 5728
+    }
+  ],
+  "target_cycles": 20116,
+  "exact_target_oracle": true,
+  "valid_m_rows": [
+    32,
+    18
+  ],
+  "padded_m_rows": 14,
+  "valid_useful_mac_count": 4608000,
+  "valid_useful_mac_per_cycle": 228.99170103861255,
+  "valid_useful_mac_per_target_cycle": 229.07138596142374,
+  "valid_useful_macs_by_unit": {
+    "0": 2304000,
+    "1": 2304000
+  },
+  "valid_mxu_peak_fraction_by_unit": {
+    "0": 0.11181235402276003,
+    "1": 0.11181235402276003
+  },
+  "valid_mxu_peak_fraction_by_unit_target_window": {
+    "0": 0.11185126267647644,
+    "1": 0.11185126267647644
+  },
+  "nominal_mxu_peak_macs_per_cycle_by_unit": {
+    "0": 1024,
+    "1": 1024
+  },
+  "peak_basis": "structural_nominal",
+  "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
+  "source_unique_vpu_pack_elements": 36000,
+  "issued_valid_vpu_pack_elements": 72000,
+  "prepacked_activation_diagnostic": false,
+  "resident_pack_cache": false,
+  "pack_lookahead": false,
+  "valid_vpu_scale_elements": 6400,
+  "memory_model": "bringup_no_dram_vmem_only",
+  "full_vmem_state_export": {
+    "directory": "/scratch/agustin/merlin/tasks/smolvla-compiler-utilization-20261111/.tmp/gate-chain-baseline-full-state",
+    "seed": 317,
+    "prelaunch_file": "prelaunch.vmem.bin",
+    "postlaunch_file": "postlaunch.vmem.bin",
+    "bytes_per_image": 1048576
+  },
+  "initial_vmem_policy": "cd_fill_plus_all_external_slots",
+  "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
+  "mxu0_engine_busy_fraction": 0.7499875764051086,
+  "mxu1_engine_busy_fraction": 0.31744769666550715,
+  "vpu_engine_busy_fraction": 0.6342990607762262,
+  "reference_fp32_scope": "quantized_chain_gate_output",
+  "reference_fp32_mean_absolute_error": 0.008039828389883041,
+  "reference_fp32_max_absolute_error": 0.14664793014526367,
+  "source_fp32_mean_absolute_error": null,
+  "source_fp32_max_absolute_error": null,
+  "quantized_chain_fp32_mean_absolute_error": 0.008039828389883041,
+  "quantized_chain_fp32_max_absolute_error": 0.14664793014526367,
+  "torchao_fp32_mean_absolute_error": null,
+  "torchao_fp32_max_absolute_error": null,
+  "checked_vmem_start": 0,
+  "checked_vmem_end": 1048576,
+  "private_spill_range": [
+    745472,
+    745472
+  ],
+  "private_pack_scratch_range": [
+    131072,
+    133120
+  ],
+  "checked_vmem_bytes": 1046528,
+  "compiled_mxu_operation_counts": {
+    "0": {
+      "atlas.mxu_push": 184,
+      "atlas.mxu_pop": 96,
+      "atlas.mxu_matmul": 92
+    },
+    "1": {
+      "atlas.mxu_push": 92,
+      "atlas.mxu_matmul": 92,
+      "atlas.mxu_pop": 4
+    }
+  },
+  "requires_dram": false,
+  "dma_bytes": 0
+}

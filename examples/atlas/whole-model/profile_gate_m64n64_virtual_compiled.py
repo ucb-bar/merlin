@@ -32,12 +32,15 @@ def main() -> None:
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--export-loader-dir", type=Path)
+    parser.add_argument("--export-full-state-dir", type=Path, help="export seed-317 full pre/post VMEM images")
     parser.add_argument("--sparse-zero-init", action="store_true", help="zero all VMEM, stage only inputs and CD output sentinel")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("receipt output must be fresh")
     if args.export_loader_dir is not None and args.export_loader_dir.exists():
         parser.error("loader export directory must be fresh")
+    if args.export_full_state_dir is not None and args.export_full_state_dir.exists():
+        parser.error("full-state export directory must be fresh")
 
     import numpy as np
     import torch
@@ -228,24 +231,42 @@ def main() -> None:
         core.load_program(InstantiableProgram(instructions))
         core.arch_state.vmem.fill_(0 if args.sparse_zero_init else 0xCD)
         core.arch_state.write_vmem(first, 0, torch.frombuffer(initial, dtype=torch.uint8))
-        prelaunch_full_vmem_sha256 = digest(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
+        prelaunch_full_vmem = core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes()
+        prelaunch_full_vmem_sha256 = digest(prelaunch_full_vmem)
+        if seed == 317 and args.export_full_state_dir is not None:
+            args.export_full_state_dir.mkdir(parents=True)
+            (args.export_full_state_dir / "prelaunch.vmem.bin").write_bytes(prelaunch_full_vmem)
         core.arch_state.halted = False
         start = core.cycle_count
         engines = {type(unit).__name__: unit for unit in core.exus if hasattr(unit, "busy_cycles")}
         # Index bits are MXU0, MXU1, VPU.  Count the same target cycles as
         # the device interval, including cycles when all three are idle.
         busy_histogram = {f"{mask:03b}": 0 for mask in range(8)}
+        compute_only_histogram = {f"{mask:03b}": 0 for mask in range(8)}
         while not core.is_finished() and core.cycle_count - start < 300000:
             before = {name: unit.busy_cycles for name, unit in engines.items()}
+            compute_before = {
+                name: any(op.kind == "compute" for op in engines[name]._ops)
+                for name in ("MatrixExecutionUnitSystolic", "MatrixExecutionUnitInner")
+            }
             core.tick()
             m0 = engines["MatrixExecutionUnitSystolic"].busy_cycles > before["MatrixExecutionUnitSystolic"]
             m1 = engines["MatrixExecutionUnitInner"].busy_cycles > before["MatrixExecutionUnitInner"]
             vpu = engines["VectorExecutionUnit"].busy_cycles > before["VectorExecutionUnit"]
             busy_histogram[f"{int(m0)}{int(m1)}{int(vpu)}"] += 1
+            compute_after = {
+                name: any(op.kind == "compute" for op in engines[name]._ops)
+                for name in compute_before
+            }
+            c0 = compute_before["MatrixExecutionUnitSystolic"] or compute_after["MatrixExecutionUnitSystolic"]
+            c1 = compute_before["MatrixExecutionUnitInner"] or compute_after["MatrixExecutionUnitInner"]
+            compute_only_histogram[f"{int(c0)}{int(c1)}{int(vpu)}"] += 1
         if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
             raise RuntimeError("compiled M64/N gate slice failed to halt and drain")
         core.stop()
         observed = core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes()
+        if seed == 317 and args.export_full_state_dir is not None:
+            (args.export_full_state_dir / "postlaunch.vmem.bin").write_bytes(observed)
         for begin, end in (
             (0, pack_scratch_begin),
             (pack_scratch_end, external_end),
@@ -265,6 +286,8 @@ def main() -> None:
             raise ValueError("DBG1 kernel-cycle profile failed")
         if sum(busy_histogram.values()) != cycles:
             raise ValueError("busy histogram does not cover the target-cycle interval")
+        if sum(compute_only_histogram.values()) != cycles:
+            raise ValueError("compute-only histogram does not cover the full model interval")
         for bit, name in enumerate(("MatrixExecutionUnitSystolic", "MatrixExecutionUnitInner", "VectorExecutionUnit")):
             if sum(count for state, count in busy_histogram.items() if state[bit] == "1") != busy[name]:
                 raise ValueError(f"busy histogram differs from {name} counter")
@@ -280,6 +303,11 @@ def main() -> None:
                 "prelaunch_full_vmem_sha256": prelaunch_full_vmem_sha256,
                 "unit_busy_cycles": busy,
                 "mxu0_mxu1_vpu_busy_histogram": busy_histogram,
+                "mxu0_mxu1_compute_only_vpu_busy_histogram": compute_only_histogram,
+                "mxu_compute_only_busy_cycles": {
+                    "0": sum(count for state, count in compute_only_histogram.items() if state[0] == "1"),
+                    "1": sum(count for state, count in compute_only_histogram.items() if state[1] == "1"),
+                },
                 "output_sha256": [
                     digest(observed[slots[f"gate_output_{m}_{n}"] * 4 : slots[f"gate_output_{m}_{n}"] * 4 + 2048])
                     for m in range(2)
@@ -326,6 +354,8 @@ def main() -> None:
         else "npu_model.program_start_to_drained_ecall.v1",
         "device_cycles_window_id": "npu_model.program_start_to_drained_ecall.v1",
         "busy_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
+        "compute_only_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
+        "compute_only_event_definition": "per cycle any live npu_model MXU _Operation.kind == compute before or after Core.tick; excludes standalone weight/activation pushes and pops; provisional RTL computeBusy analogue",
         "board_runs": 0,
         "compiler_receipt_sha256": digest(compiled_path.read_bytes()),
         "program_sha256": compiled["program_sha256"],
@@ -363,6 +393,13 @@ def main() -> None:
         "pack_lookahead": args.pack_lookahead,
         "valid_vpu_scale_elements": 50 * args.n_tiles * 32,
         "memory_model": "bringup_no_dram_vmem_only",
+        "full_vmem_state_export": {
+            "directory": str(args.export_full_state_dir.resolve()),
+            "seed": 317,
+            "prelaunch_file": "prelaunch.vmem.bin",
+            "postlaunch_file": "postlaunch.vmem.bin",
+            "bytes_per_image": 1048576,
+        } if args.export_full_state_dir is not None else None,
         "initial_vmem_policy": "zero_plus_sparse_inputs_cd_output" if args.sparse_zero_init else "cd_fill_plus_all_external_slots",
         "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
         "mxu0_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / cycles,

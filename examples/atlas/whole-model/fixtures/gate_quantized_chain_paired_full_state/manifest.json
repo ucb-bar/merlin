@@ -1,0 +1,47 @@
+{
+  "schema": "merlin.quantized_chain_gate_paired_full_vmem.v1",
+  "initial_fill_byte": 205,
+  "bytes_per_image": 1048576,
+  "prelaunch_file": "prelaunch.vmem.bin",
+  "prelaunch_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+  "postlaunch_file": "postlaunch.vmem.bin",
+  "postlaunch_sha256": "0d777092091488eb5b309babb3c05a8855d431275f28cb2ed7a37c05fb987e27",
+  "models": {
+    "baseline": {
+      "program_sha256": "c4df9e3d247660c141726ae31398a0fbcdfeaaed1ae079f059b1f87c8598c5af",
+      "model_receipt_file": "baseline_model_receipt.json",
+      "model_receipt_sha256": "68cb67468cce8e2d4285cd724d9d5f859bd9c93b8f64ff8ca1a71ff595707800",
+      "target_cycles_dbg1": 20116,
+      "model_compute_only_busy_cycles": {
+        "0": 8740,
+        "1": 3220
+      },
+      "model_all_operation_busy_cycles": {
+        "0": 15092,
+        "1": 6388
+      },
+      "prelaunch_full_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+      "postlaunch_full_vmem_sha256": "0d777092091488eb5b309babb3c05a8855d431275f28cb2ed7a37c05fb987e27"
+    },
+    "lookahead": {
+      "program_sha256": "e633b05924eba61f16077bca02e4ad6e1310243654d9c92b293c674d03978f52",
+      "model_receipt_file": "lookahead_model_receipt.json",
+      "model_receipt_sha256": "de8d2ce38eae213162f6ebdc6db6a4fc20e5d66cb2c8c4194ed9e472e20715a4",
+      "target_cycles_dbg1": 18948,
+      "model_compute_only_busy_cycles": {
+        "0": 8740,
+        "1": 3220
+      },
+      "model_all_operation_busy_cycles": {
+        "0": 14100,
+        "1": 6344
+      },
+      "prelaunch_full_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+      "postlaunch_full_vmem_sha256": "0d777092091488eb5b309babb3c05a8855d431275f28cb2ed7a37c05fb987e27"
+    }
+  },
+  "measurement_window_id": "atlas.dbg1_c00_delta32.v1",
+  "compute_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
+  "model_compute_event": "any live MXU compute operation before or after Core.tick; provisional RTL computeBusy analogue",
+  "board_runs": 0
+}
