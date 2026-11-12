@@ -1,0 +1,50 @@
+{
+ "pipelined-317": {
+  "program_sha256": "8360e6a06d5c5bd16802b08a69a86143f7a9c23b7b2415eacf0b06c53b8fd4ae",
+  "cycles": 94048,
+  "dma": {
+   "instructions": 66,
+   "busy_cycles": 94032,
+   "utilization": 0.9998298741068391
+  },
+  "exact": true,
+  "bytes_moved": 133120,
+  "model_bytes_per_cycle": 1.4154474310990133
+ },
+ "pipelined-719": {
+  "program_sha256": "8360e6a06d5c5bd16802b08a69a86143f7a9c23b7b2415eacf0b06c53b8fd4ae",
+  "cycles": 94048,
+  "dma": {
+   "instructions": 66,
+   "busy_cycles": 94032,
+   "utilization": 0.9998298741068391
+  },
+  "exact": true,
+  "bytes_moved": 133120,
+  "model_bytes_per_cycle": 1.4154474310990133
+ },
+ "serialized-317": {
+  "program_sha256": "9d62ba74c49cf214c386f5bc80da60270e049c489a6e0e254a558833f5dcde5c",
+  "cycles": 100058,
+  "dma": {
+   "instructions": 66,
+   "busy_cycles": 95531,
+   "utilization": 0.9547562413799996
+  },
+  "exact": true,
+  "bytes_moved": 133120,
+  "model_bytes_per_cycle": 1.3304283515560975
+ },
+ "serialized-719": {
+  "program_sha256": "9d62ba74c49cf214c386f5bc80da60270e049c489a6e0e254a558833f5dcde5c",
+  "cycles": 100058,
+  "dma": {
+   "instructions": 66,
+   "busy_cycles": 95531,
+   "utilization": 0.9547562413799996
+  },
+  "exact": true,
+  "bytes_moved": 133120,
+  "model_bytes_per_cycle": 1.3304283515560975
+ }
+}

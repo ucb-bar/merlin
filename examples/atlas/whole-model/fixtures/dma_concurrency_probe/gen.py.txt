@@ -1,0 +1,21 @@
+"""DMA concurrency probe: copy TILES x 2 KiB DRAM->VMEM->DRAM; pipelined (one block) vs serialized (block per tile)."""
+import sys
+S, T = '!atlas.virtual_state', '!atlas.virtual_bf16'
+IN, OUT, STATUS, TILES = 0x90000000, 0x90010000, 0x90020000, 32
+def program(serial):
+    L = ['module {', f'  func.func @dma_probe() -> {S} attributes {{atlas.input_dram_base = {IN} : i64, atlas.output_dram_base = {OUT} : i64, atlas.output_dram_bytes = {STATUS + 2048 - OUT} : i64}} {{',
+         f'    %start = "atlas.virtual_start"() : () -> {S}', '    %bytes = arith.constant 2048 : i32']
+    state = 'start'
+    for t in range(TILES):
+        if serial and t:
+            L += [f'    cf.br ^t{t}(%{state} : {S})', f'  ^t{t}(%b{t}: {S}):']; state = f'b{t}'
+        a, o = IN + t * 2048, OUT + t * 2048
+        L += [f'    %ia{t} = arith.constant {a - (1 << 32)} : i32', f'    %oa{t} = arith.constant {o - (1 << 32)} : i32',
+              f'    %l{t}, %v{t} = "atlas.virtual_dma_load_bf16"(%{state}, %ia{t}, %bytes) : ({S}, i32, i32) -> ({S}, {T})',
+              f'    %s{t} = "atlas.virtual_dma_store_bf16"(%l{t}, %v{t}, %oa{t}, %bytes) : ({S}, {T}, i32, i32) -> {S}']
+        state = f's{t}'
+    L += [f'    %zero = "atlas.virtual_vpu_splat"() {{bits = 0 : i32}} : () -> {T}', f'    %sa = arith.constant {STATUS - (1 << 32)} : i32',
+          f'    %done = "atlas.virtual_dma_store_bf16"(%{state}, %zero, %sa, %bytes) : ({S}, {T}, i32, i32) -> {S}', f'    return %done : {S}', '  }', '}']
+    return '\n'.join(L) + '\n'
+for name, serial in (('pipelined', False), ('serialized', True)):
+    open(f'{sys.argv[1]}/{name}.mlir', 'w').write(program(serial))
