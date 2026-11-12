@@ -44,7 +44,8 @@ Each receipt uses `atlas.smolvla.measurement.v1` and includes:
 - `stage_id`, zero-based `invocation`, `phase_id`, `backend`,
   `memory_scenario`, and `configuration_id` (which identifies the board and
   transfer method, FireSim bitstream and DDR3 parameters, or model revision),
-  plus `window_id` naming the exact cycle-counter boundaries;
+  `memory_path_id` naming the actual target-to-memory route, and `window_id`
+  naming the exact cycle-counter boundaries;
 - matching `model_revision` and `quantization_id`, plus lowercase SHA-256
   `program_sha256`, `input_sha256`, and `output_sha256`;
 - `output_validated: true`, `target_cycles`, `instret`,
@@ -102,10 +103,14 @@ the intended runtime path; all five categories must then be present and
 accounted debug seconds but leaves inference seconds `null`.
 
 JTAG or UART transfer measurements are not a proxy for future DRAM latency.
+The existing model DDR3 curve was calibrated on a direct AXI path; it does
+not automatically describe ChipTop0 SerialTL through the bringup host and
+FASED DDR3. Give those paths different `memory_path_id` values until their
+timing equivalence is demonstrated.
 The aggregator reports observed subset totals for each backend and
 configuration, but never silently combines board no-DRAM with FireSim DDR3
 cycles. It reports cross-system cycle deltas only when the binary, input,
-output, memory class, and execution window match.
+output, memory class, memory path, and execution window match.
 
 Run the validator with one workload manifest and one or more receipt files:
 

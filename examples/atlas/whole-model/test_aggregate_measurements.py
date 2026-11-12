@@ -35,6 +35,7 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
         "backend": "board",
         "memory_scenario": "board_no_dram",
         "configuration_id": "sophia-lake-001",
+        "memory_path_id": "atlas-no-dram-vmem-only",
         "window_id": "atlas.dbg1_c00_delta32.v1",
         "program_sha256": HASH_A if phase == "gate" else HASH_B,
         "input_sha256": HASH_C,
@@ -148,6 +149,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
             "gate",
             backend="firesim",
             memory_scenario="firesim_ddr3",
+            memory_path_id="tethered-serialtl-fased-ddr3",
             occupancy={"bins": [20, 20, 20, 20, 10, 5, 3, 2]},
             memory_path_proof=DDR3_PROOF,
         )
@@ -184,11 +186,13 @@ class AggregateMeasurementsTest(unittest.TestCase):
             backend="firesim",
             memory_scenario="firesim_ddr3",
             configuration_id="u250-ddr3",
+            memory_path_id="tethered-serialtl-fased-ddr3",
             memory_path_proof=DDR3_PROOF,
         )
         comparison = summarize(WORKLOAD, [one, ddr3])["comparisons"][0]
         self.assertTrue(comparison["same_binary_input_output"])
         self.assertFalse(comparison["same_memory_scenario"])
+        self.assertFalse(comparison["same_memory_path"])
         self.assertIsNone(comparison["target_cycle_delta"])
 
         different_window = receipt(
@@ -204,6 +208,18 @@ class AggregateMeasurementsTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "memory_path_proof required"):
             summarize(WORKLOAD, [dict(ddr3, memory_path_proof=None)])
+
+        curve = receipt(
+            "gate",
+            backend="npu_model",
+            memory_scenario="npu_model_ddr3",
+            configuration_id="vcs-direct-axi-curve",
+            memory_path_id="ee290sim-direct-axi-ddr3",
+        )
+        comparison = summarize(WORKLOAD, [ddr3, curve])["comparisons"][0]
+        self.assertTrue(comparison["same_memory_scenario"])
+        self.assertFalse(comparison["same_memory_path"])
+        self.assertIsNone(comparison["target_cycle_delta"])
 
 
 if __name__ == "__main__":
