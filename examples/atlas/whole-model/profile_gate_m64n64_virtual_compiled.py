@@ -32,6 +32,7 @@ def main() -> None:
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--export-loader-dir", type=Path)
+    parser.add_argument("--sparse-zero-init", action="store_true", help="zero all VMEM, stage only inputs and CD output sentinel")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("receipt output must be fresh")
@@ -169,7 +170,9 @@ def main() -> None:
     # PACK relayout in the bank-2 resident mode.  Larger N slices can leave
     # their final scratch values there; neither tile is an external boundary.
     pack_scratch_begin, pack_scratch_end = 0x20000, 0x20800
-    initial = bytearray((index * 13 + 71) % 256 for index in range(last - first))
+    initial = bytearray(last - first) if args.sparse_zero_init else bytearray(
+        (index * 13 + 71) % 256 for index in range(last - first)
+    )
     for m in range(2):
         for panel in range(23):
             at = slots[f"activation_{m}_{panel}"] * 4 - first
@@ -183,9 +186,9 @@ def main() -> None:
     for m in range(2):
         for n in range(args.n_tiles):
             at = slots[f"gate_output_{m}_{n}"] * 4 - first
-            initial[at : at + 2048] = b"\xa5" * 2048
+            initial[at : at + 2048] = (b"\xcd" if args.sparse_zero_init else b"\xa5") * 2048
             expected[at : at + 2048] = outputs[m * args.n_tiles + n]
-    full_expected = bytearray(b"\xcd" * 1048576)
+    full_expected = bytearray((b"\x00" if args.sparse_zero_init else b"\xcd") * 1048576)
     full_expected[first:last] = expected
     cache_begin = slots["packed_cache_0"] * 4 if args.resident_pack_cache else None
     cache_end = (slots["packed_cache_22"] + 256) * 4 if args.resident_pack_cache else None
@@ -223,7 +226,7 @@ def main() -> None:
         config.arch_state_config = dataclasses.replace(config.arch_state_config, init_seed=seed)
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
         core.load_program(InstantiableProgram(instructions))
-        core.arch_state.vmem.fill_(0xCD)
+        core.arch_state.vmem.fill_(0 if args.sparse_zero_init else 0xCD)
         core.arch_state.write_vmem(first, 0, torch.frombuffer(initial, dtype=torch.uint8))
         prelaunch_full_vmem_sha256 = digest(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
         core.arch_state.halted = False
@@ -360,6 +363,7 @@ def main() -> None:
         "pack_lookahead": args.pack_lookahead,
         "valid_vpu_scale_elements": 50 * args.n_tiles * 32,
         "memory_model": "bringup_no_dram_vmem_only",
+        "initial_vmem_policy": "zero_plus_sparse_inputs_cd_output" if args.sparse_zero_init else "cd_fill_plus_all_external_slots",
         "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
         "mxu0_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / cycles,
         "mxu1_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitInner"] / cycles,

@@ -96,6 +96,15 @@ the committed model receipt SHA. The model prelaunch full-VMEM SHA assumes a
 `0xcd` fill of all 1 MiB; a sparse physical loader checks declared outputs
 without claiming that full-state hash.
 
+The matching sparse-loader memory initialization was separately replayed
+with all VMEM initially zero, only the declared activation/weight regions
+written, and the output region prefilled `0xcd`. Two model seeds passed exact
+protected full-VMEM checks, yielded the same eight output hashes, and retained
+DBG1=20,116. Its receipt is
+`fixtures/gate_quantized_chain_n128_sparse_loader/sparse_zero_model_receipt.json`;
+the sparse-zero prelaunch full-VMEM SHA256 is
+`5995a9eebd25db514081f0ec5e69bff303a5425248dce7c1e2ba1e3a9b27840e`.
+
 The improved two-tile-group lookahead compiler schedule is documented in
 `GATE_CHAIN_PACK_SCHEDULING_ATTRIBUTION.md`. It retains the exact same staged
 input and output hashes while reducing pinned-model DBG1 cycles to 18,948
