@@ -28,6 +28,11 @@ def add_profile_argument(parser):
         action="store_true",
         help="instrument every emitted image with the target's in-program kernel cycle profile",
     )
+    parser.add_argument(
+        "--kernel-cycle-markers",
+        choices=("dbg1-c00-delta32-v1", "c00-pair-v1"),
+        help="profiled marker form; c00-pair-v1 reads C00 at entry and exit and writes no CSR",
+    )
 
 
 def add_native_codegen_commands(sub, handlers):

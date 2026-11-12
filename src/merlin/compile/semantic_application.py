@@ -504,7 +504,7 @@ def _compile_semantic_application(
     if emit_region_loop:
         manifest["dispatch_loop"] = True
     if current_codegen_options().profile_kernel_cycles:
-        manifest["kernel_cycle_profile"] = KERNEL_CYCLE_PROFILE
+        manifest["kernel_cycle_profile"] = current_codegen_options().kernel_cycle_markers
     (destination / "manifest.json").write_bytes(_json(manifest))
     compilation_stats = {key: value for key, value in _stats.items() if key != "elapsed_seconds"}
     verification_stats = {}
@@ -576,7 +576,8 @@ def _verify_semantic_application(
         raise ValueError("application verification needs its source constant-folding receipt")
     if manifest.get("native_snapshot_sha256") != _sha((snapshot.root / "manifest.json").read_bytes()):
         raise ValueError("application snapshot differs from its compiler identity")
-    expected_profile = KERNEL_CYCLE_PROFILE if current_codegen_options().profile_kernel_cycles else None
+    options = current_codegen_options()
+    expected_profile = options.kernel_cycle_markers if options.profile_kernel_cycles else None
     if manifest.get("kernel_cycle_profile") != expected_profile:
         raise ValueError("application kernel cycle profiling differs from the selected codegen options")
     members = {

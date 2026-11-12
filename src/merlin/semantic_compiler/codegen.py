@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 
 FACTORS = (1, 2, 4, 8)
+KERNEL_CYCLE_MARKERS = ("dbg1-c00-delta32-v1", "c00-pair-v1")
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,9 @@ class CodegenOptions:
     # kernel cycle profile. Profiled images are distinct artifacts: their
     # binaries, materialization keys and application identity all differ.
     profile_kernel_cycles: bool = False
+    # Marker form of a profiled image: the DBG1 cycle delta, or a C00 read at
+    # entry and before exit with no CSR writes (external ROI counters).
+    kernel_cycle_markers: str = "dbg1-c00-delta32-v1"
 
     def __post_init__(self):
         if self.reduction_unroll not in ("auto", *(str(i) for i in FACTORS)):
@@ -35,6 +39,8 @@ class CodegenOptions:
             raise ValueError("device I/O memory window must have a positive byte size")
         if type(self.profile_kernel_cycles) is not bool:
             raise ValueError("kernel cycle profiling must be an explicit Boolean")
+        if self.kernel_cycle_markers not in KERNEL_CYCLE_MARKERS:
+            raise ValueError("kernel cycle markers must be dbg1-c00-delta32-v1 or c00-pair-v1")
 
 
 def check_profile(profile):
@@ -104,6 +110,7 @@ def options_from_args(args):
         json.loads(Path(path).read_text()) if path else None,
         getattr(args, "io_memory_bytes", None),
         bool(getattr(args, "profile_kernel_cycles", False)),
+        getattr(args, "kernel_cycle_markers", None) or "dbg1-c00-delta32-v1",
     )
 
 

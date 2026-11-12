@@ -115,5 +115,11 @@ def test_profiled_application_is_separately_identified_and_replay_must_match(tmp
         with pytest.raises(ValueError, match="kernel cycle profiling differs"):
             verify_semantic_application(source, artifact=tmp_path / "plain", **common)
     assert profiled["kernel_cycle_profile"] == "dbg1-c00-delta32-v1"
+    with codegen_options(CodegenOptions(profile_kernel_cycles=True, kernel_cycle_markers="c00-pair-v1")):
+        c00 = compile_semantic_application(source, destination=tmp_path / "c00", limits=None,
+                                           name="model", capacity=4096, **common)
+        with pytest.raises(ValueError, match="kernel cycle profiling differs"):
+            verify_semantic_application(source, artifact=tmp_path / "profiled", **common)
+    assert c00["kernel_cycle_profile"] == "c00-pair-v1"
     with pytest.raises(ValueError, match="kernel cycle profiling differs"):
         verify_semantic_application(source, artifact=tmp_path / "profiled", **common)

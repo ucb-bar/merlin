@@ -173,3 +173,36 @@ def test_kernel_cycle_profile_option_parses_on_compile_and_verify():
     assert current_codegen_options().profile_kernel_cycles is False
     with pytest.raises(ValueError, match="Boolean"):
         CodegenOptions(profile_kernel_cycles="yes")
+
+
+def test_c00_marker_form_parses_and_validates():
+    from merlin.targetgen.cli import build_parser
+
+    args = build_parser().parse_args(
+        [
+            "native-compile",
+            "--engine",
+            "merlin_native",
+            "--out",
+            "o",
+            "--support",
+            "s",
+            "--snapshot",
+            "n",
+            "--request",
+            "r",
+            "--mode",
+            "diagnostic",
+            "--target-source",
+            "t",
+            "--abi",
+            "auto",
+            "--profile-kernel-cycles",
+            "--kernel-cycle-markers",
+            "c00-pair-v1",
+        ]
+    )
+    options = options_from_args(args)
+    assert options.profile_kernel_cycles and options.kernel_cycle_markers == "c00-pair-v1"
+    with pytest.raises(ValueError, match="markers"):
+        CodegenOptions(kernel_cycle_markers="dbg0")
