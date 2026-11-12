@@ -183,6 +183,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
         )
         scenario = summarize(WORKLOAD, [unqualified])["scenarios"][BOARD_SCENARIO]
         self.assertIsNone(scenario["observed_subset_inference_seconds"])
+        self.assertAlmostEqual(scenario["observed_subset_debug_transfer_seconds"], 1.5)
         self.assertAlmostEqual(scenario["observed_subset_accounted_debug_seconds"], 1.500002)
         with self.assertRaisesRegex(ValueError, "unclassified input"):
             summarize(

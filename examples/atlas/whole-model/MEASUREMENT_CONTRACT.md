@@ -117,7 +117,8 @@ logical activation, weight, IMEM, output, and control transfer times represent
 the intended runtime path; all five categories must then be present and
 `unclassified_input.bytes` must be zero. Any category with bytes transferred
 must have positive measured wall time. Otherwise the aggregator reports
-accounted debug seconds but leaves inference seconds `null`.
+measured debug transfer seconds separately, even without a measured Atlas
+clock, and leaves inference seconds `null`.
 
 JTAG or UART transfer measurements are not a proxy for future DRAM latency.
 The existing model DDR3 curve was calibrated on a direct AXI path; it does

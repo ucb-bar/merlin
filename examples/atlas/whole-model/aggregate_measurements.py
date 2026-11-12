@@ -341,6 +341,9 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 "fraction": counts / (peak * total_cycles) if peak and counts is not None else None,
             }
         if backend == "board":
+            scenario["observed_subset_debug_transfer_seconds"] = sum(
+                transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS
+            )
             kernel_seconds = sum(
                 receipt["target_cycles"] / receipt["measured_atlas_hz"]
                 for receipt in slots.values()
@@ -355,7 +358,7 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 else None
             )
             scenario["observed_subset_accounted_debug_seconds"] = (
-                kernel_seconds + sum(transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS)
+                kernel_seconds + scenario["observed_subset_debug_transfer_seconds"]
                 if scenario["observed_subset_kernel_seconds"] is not None
                 else None
             )
