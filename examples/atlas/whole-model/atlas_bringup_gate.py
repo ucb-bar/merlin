@@ -188,8 +188,8 @@ def emit_virtual(request: KernelRequest, *, base_word: int) -> tuple[str, dict[s
     return "\n".join(lines) + "\n", slots
 
 
-def mxu0_target_oracle(activation_fp8: np.ndarray, weight_fp8: np.ndarray) -> np.ndarray:
-    """Ordered per-MAC BF16-FMA MXU0 output, including the VPU 2^-16 scale."""
+def mxu0_target_oracle(activation_fp8: np.ndarray, weight_fp8: np.ndarray, scale_power: int = -16) -> np.ndarray:
+    """Ordered per-MAC BF16-FMA MXU0 output, including the VPU power-of-two scale."""
 
     def decode(codes: np.ndarray) -> np.ndarray:
         exponent = (codes >> 3) & 15
@@ -213,7 +213,7 @@ def mxu0_target_oracle(activation_fp8: np.ndarray, weight_fp8: np.ndarray) -> np
         w = decode(w_codes)
         for inner in range(32):
             result = (bf16_round(result + np.outer(a[:, inner], w[:, inner])).astype(np.uint32) << 16).view(np.float32)
-    return bf16_round(result * np.float32(2.0**-16))
+    return bf16_round(result * np.float32(2.0**scale_power))
 
 
 def prepare_virtual(

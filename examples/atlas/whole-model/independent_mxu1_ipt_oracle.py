@@ -79,8 +79,8 @@ def mxu1_accumulate(activation: np.ndarray, weight: np.ndarray, panels: int) -> 
     return result
 
 
-def scale_to_bf16(accumulator_words: np.ndarray) -> np.ndarray:
-    """Independent nearest-even BF16 multiply by 2^-16, as the output VPU does."""
-    values = (accumulator_words.astype(np.uint32) << 16).view(np.float32) * np.float32(2.0**-16)
+def scale_to_bf16(accumulator_words: np.ndarray, scale_power: int = -16) -> np.ndarray:
+    """Independent nearest-even BF16 multiply by the output VPU power-of-two scale."""
+    values = (accumulator_words.astype(np.uint32) << 16).view(np.float32) * np.float32(2.0**scale_power)
     bits = values.view(np.uint32)
     return ((bits + np.uint32(0x7FFF) + ((bits >> 16) & 1)) >> 16).astype(np.uint16)

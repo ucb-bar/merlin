@@ -20,6 +20,18 @@ BASE_WORD = 0x84000 // 4
 FRAME_END_WORD = 196608
 
 
+def _output_scale(capture: dict) -> tuple[int, int]:
+    activation_code = capture["activation_e8m0_code"]
+    weight_code = capture["weight_e8m0_code"]
+    if type(activation_code) is not int or type(weight_code) is not int:
+        raise ValueError("source E8M0 scale codes must be integers")
+    power = activation_code + weight_code - 254
+    exponent = 127 + power
+    if not 1 <= exponent <= 254:
+        raise ValueError("source output power-of-two scale is outside finite BF16")
+    return power, exponent << 7
+
+
 def source_request(
     fixture: Path,
     capture: dict,
@@ -34,8 +46,9 @@ def source_request(
         raise ValueError("only bounded N64/N128 slices are admitted")
     if n_group_tiles is None:
         n_group_tiles = n_tiles
-    if n_group_tiles not in (2, 4) or n_tiles % n_group_tiles:
-        raise ValueError("N groups must contain two or four complete tiles")
+    if n_group_tiles not in (1, 2, 4) or n_tiles % n_group_tiles:
+        raise ValueError("N groups must contain one, two or four complete tiles")
+    _power, output_scale_bits = _output_scale(capture)
     bf16 = TensorType((32, 32), "bf16", "atlas_rtl_bf16")
     fp8 = TensorType((32, 32), "fp8_e4m3fn", "atlas_e8m0")
     nodes: list[SemanticNode] = []
@@ -63,7 +76,13 @@ def source_request(
                 )
                 if not prepacked_activation:
                     nodes.append(
-                        SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (activation,), fp8, attrs=(("scale_code", 122),))
+                        SemanticNode(
+                            packed,
+                            "atlas_bf16_to_fp8_e8m0",
+                            (activation,),
+                            fp8,
+                            attrs=(("scale_code", capture["activation_e8m0_code"]),),
+                        )
                     )
                 for n in range(group_start, group_start + n_group_tiles):
                     unit = n % 2 if mixed_units else 0
@@ -92,7 +111,9 @@ def source_request(
                 nodes.extend(
                     (
                         SemanticNode(raw, f"atlas_mxu{unit}_readout_bf16", (previous[n],), bf16),
-                        SemanticNode(output, "atlas_vpu_scale_bf16", (raw,), bf16, attrs=(("bits", 14208),)),
+                        SemanticNode(
+                            output, "atlas_vpu_scale_bf16", (raw,), bf16, attrs=(("bits", output_scale_bits),)
+                        ),
                     )
                 )
                 outputs.append(output)
@@ -104,7 +125,8 @@ def source_request(
         target_identity="atlas-npu-0079c0541111197741a231c002e3843fa6f545b2",
         lowering_policy="strict-native",
         source_identity=(
-            f"{capture['checkpoint']}:{capture['module']}:{digest(fixture.read_bytes())}:M50N{n_tiles * 32}K720"
+            f"{capture['checkpoint']}:{capture.get('module', capture.get('source_module'))}:"
+            f"{digest(fixture.read_bytes())}:M50N{n_tiles * 32}K720"
             + (":mixed-mxu0-mxu1" if mixed_units else "")
             + (f":n-group{n_group_tiles}" if n_group_tiles < n_tiles else "")
             + (":prepacked-fp8-diagnostic" if prepacked_activation else "")
@@ -126,10 +148,12 @@ def emit_virtual(
         raise ValueError("only bounded N64/N128 slices are admitted")
     if n_group_tiles is None:
         n_group_tiles = n_tiles
-    if n_group_tiles not in (2, 4) or n_tiles % n_group_tiles:
-        raise ValueError("N groups must contain two or four complete tiles")
+    if n_group_tiles not in (1, 2, 4) or n_tiles % n_group_tiles:
+        raise ValueError("N groups must contain one, two or four complete tiles")
     if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(n_tiles)):
         raise ValueError("request does not expose every M/N output tile")
+    output_scale_bits = dict(request.node("gate_output_0_0").attrs)["bits"]
+    activation_scale_code = dict(request.node("packed_0_0").attrs)["scale_code"] if not prepacked_activation else None
     lines = [
         f"// Pretrained M50 gate, M64 padded, N{n_tiles * 32}, K720; both M blocks and distinct N tiles.",
         "module {",
@@ -181,7 +205,7 @@ def emit_virtual(
                     packed_node = activation if prepacked_activation else f"packed_{m}_{panel}{suffix}"
                     if not prepacked_activation and (
                         request.node(packed_node).inputs != (activation,)
-                        or dict(request.node(packed_node).attrs) != {"scale_code": 122}
+                        or dict(request.node(packed_node).attrs) != {"scale_code": activation_scale_code}
                     ):
                         raise ValueError("semantic activation pack changed")
                     state += 1
@@ -196,7 +220,7 @@ def emit_virtual(
                     else:
                         lines.append(
                             f'    %{packed_node} = "atlas.virtual_pack_fp8"(%{restored}) '
-                            "{scale_code = 122 : i32} : (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
+                            f"{{scale_code = {activation_scale_code} : i32}} : (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
                         )
                         packed_values[m] = packed_node
                 for n in range(group_start, group_start + n_group_tiles):
@@ -250,14 +274,18 @@ def emit_virtual(
             for m in range(M_BLOCKS):
                 scale = f"scale_{m}{suffix}"
                 lines.append(
-                    f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> !atlas.virtual_bf16'
+                    f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> !atlas.virtual_bf16'
                 )
                 for n in range(group_start, group_start + n_group_tiles):
                     unit = n % 2 if mixed_units else 0
                     prior = f"acc_{m}_{n}_{K_PANELS - 1}"
                     raw = f"raw_result_{m}_{n}"
                     output = f"gate_output_{m}_{n}"
-                    if request.node(raw).inputs != (prior,) or request.node(output).inputs != (raw,):
+                    if (
+                        request.node(raw).inputs != (prior,)
+                        or request.node(output).inputs != (raw,)
+                        or dict(request.node(output).attrs) != {"bits": output_scale_bits}
+                    ):
                         raise ValueError("semantic readout or output scale changed")
                     state += 1
                     lines.append(
@@ -284,7 +312,7 @@ def emit_virtual(
                 packed = activation if prepacked_activation else f"packed_{m}_{panel}{suffix}"
                 if not prepacked_activation and (
                     request.node(packed).inputs != (activation,)
-                    or dict(request.node(packed).attrs) != {"scale_code": 122}
+                    or dict(request.node(packed).attrs) != {"scale_code": activation_scale_code}
                 ):
                     raise ValueError("semantic activation pack changed")
                 state += 1
@@ -296,7 +324,8 @@ def emit_virtual(
                 packed_value = f"{activation}{suffix}" if prepacked_activation else packed
                 if not prepacked_activation:
                     lines.append(
-                        f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}{suffix}) {{scale_code = 122 : i32}} '
+                        f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}{suffix}) '
+                        f"{{scale_code = {activation_scale_code} : i32}} "
                         ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
                     )
                 for n in range(group_start, group_start + n_group_tiles):
@@ -339,14 +368,18 @@ def emit_virtual(
                     )
             scale = f"scale_{m}{suffix}"
             lines.append(
-                f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> !atlas.virtual_bf16'
+                f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> !atlas.virtual_bf16'
             )
             for n in range(group_start, group_start + n_group_tiles):
                 unit = n % 2 if mixed_units else 0
                 prior = f"acc_{m}_{n}_{K_PANELS - 1}"
                 raw = f"raw_result_{m}_{n}"
                 output = f"gate_output_{m}_{n}"
-                if request.node(raw).inputs != (prior,) or request.node(output).inputs != (raw,):
+                if (
+                    request.node(raw).inputs != (prior,)
+                    or request.node(output).inputs != (raw,)
+                    or dict(request.node(output).attrs) != {"bits": output_scale_bits}
+                ):
                     raise ValueError("semantic readout or output scale changed")
                 state += 1
                 lines.append(
@@ -377,17 +410,34 @@ def main() -> None:
     parser.add_argument(
         "--weight-reuse-across-m", action="store_true", help="reuse one source weight tile across both M blocks"
     )
-    parser.add_argument("--n-group-tiles", type=int, choices=(2, 4), help="Finish each N group before the next one")
+    parser.add_argument("--n-group-tiles", type=int, choices=(1, 2, 4), help="Finish each N group before the next one")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
         parser.error("output directory must be fresh")
     capture = json.loads(args.fixture_receipt.read_text())
+    session_fixture = capture.get("schema") == "smolvla.atlas_full_session_gate_fixture.v1"
     if (
-        capture["schema"] != "smolvla.atlas_gate_full_layer.v1"
-        or capture["tile_mnk"] != [50, 2048, 720]
-        or capture["bias_present"]
-        or digest(args.fixture_npz.read_bytes()) != capture["fixture_sha256"]
+        digest(args.fixture_npz.read_bytes()) != capture.get("fixture_sha256")
+        or (
+            session_fixture
+            and (
+                args.n_tiles != 4
+                or capture.get("quantization_id") != "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6"
+                or capture.get("source_module") != "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj"
+                or capture.get("fixture_mnk") != [50, 128, 720]
+                or capture.get("full_mnk") != [50, 2048, 720]
+                or (capture.get("activation_e8m0_code"), capture.get("weight_e8m0_code")) != (121, 115)
+            )
+        )
+        or (
+            not session_fixture
+            and (
+                capture.get("schema") != "smolvla.atlas_gate_full_layer.v1"
+                or capture.get("tile_mnk") != [50, 2048, 720]
+                or capture.get("bias_present")
+            )
+        )
     ):
         raise ValueError("not the pinned full pretrained gate fixture")
     with np.load(args.fixture_npz, allow_pickle=False) as fixture:
@@ -399,9 +449,20 @@ def main() -> None:
             if digest(value.tobytes()) != recorded["sha256"]:
                 raise ValueError(f"source array bytes changed: {name}")
             arrays[name] = value.copy()
-    a_words = arrays["source_activation_bf16_words"]
-    a_fp8 = arrays["activation_fp8"]
-    w_fp8 = arrays["weight_fp8"][: args.n_tiles]
+    if session_fixture:
+        a_words = np.zeros((64, 736), dtype=np.uint16)
+        a_words[:50, :720] = arrays["source_activation_bf16_words"]
+        a_words = a_words.reshape(2, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+        a_fp8 = np.zeros((64, 736), dtype=np.uint8)
+        a_fp8[:50, :720] = arrays["activation_fp8"]
+        a_fp8 = a_fp8.reshape(2, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+        w_fp8 = np.zeros((128, 736), dtype=np.uint8)
+        w_fp8[:, :720] = arrays["weight_fp8"]
+        w_fp8 = w_fp8.reshape(4, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+    else:
+        a_words = arrays["source_activation_bf16_words"]
+        a_fp8 = arrays["activation_fp8"]
+        w_fp8 = arrays["weight_fp8"][: args.n_tiles]
     if a_words.shape != (2, 23, 32, 32) or w_fp8.shape != (args.n_tiles, 23, 32, 32):
         raise ValueError("wrong M64/N panelization")
     if np.any(a_words[1, :, 18:]) or np.any(a_fp8[1, :, 18:]):
@@ -437,13 +498,14 @@ def main() -> None:
         if args.prepacked_activation
         else a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2")
     )
+    output_scale_power, _output_scale_bits = _output_scale(capture)
     oracle_hashes = []
     for m in range(M_BLOCKS):
         for n in range(args.n_tiles):
             oracle = (
-                scale_to_bf16(mxu1_accumulate(a_fp8[m], w_fp8[n], K_PANELS))
+                scale_to_bf16(mxu1_accumulate(a_fp8[m], w_fp8[n], K_PANELS), output_scale_power)
                 if args.mixed_units and n % 2
-                else mxu0_target_oracle(a_fp8[m], w_fp8[n])
+                else mxu0_target_oracle(a_fp8[m], w_fp8[n], output_scale_power)
             )
             if m == 1 and np.any(oracle[18:]):
                 raise ValueError("M50 padded output rows are not zero")
@@ -465,6 +527,18 @@ def main() -> None:
                     else {}
                 ),
                 "fixture_sha256": capture["fixture_sha256"],
+                **(
+                    {
+                        "source_fixture_schema": capture["schema"],
+                        "source_capture_receipt_sha256": digest(args.fixture_receipt.read_bytes()),
+                        "quantization_id": capture["quantization_id"],
+                        "activation_e8m0_code": capture["activation_e8m0_code"],
+                        "weight_e8m0_code": capture["weight_e8m0_code"],
+                        "output_scale_power": output_scale_power,
+                    }
+                    if session_fixture
+                    else {}
+                ),
                 "request_digest": request.digest(),
                 "virtual_sha256": digest(virtual.encode()),
                 "logical_m": 50,

@@ -58,6 +58,11 @@ def compile_resident_virtual(
                 "gate_full_m50n2048",
                 ("--n-tiles", "4", "--mixed-units", "--n-group-tiles", "2"),
             ),
+            "smolvla-session-gate-m50n128-mixed-group2-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_full_session_n128",
+                ("--n-tiles", "4", "--mixed-units", "--n-group-tiles", "2"),
+            ),
             "smolvla-gate-m50n128-mixed-group2-prepacked-k720": (
                 "emit_gate_m64n64_virtual.py",
                 "gate_full_m50n2048",
@@ -80,6 +85,11 @@ def compile_resident_virtual(
                     "--weight-reuse-across-m",
                     "--prepacked-activation",
                 ),
+            ),
+            "smolvla-gate-m50n128-mixed-group1-weight-reuse-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_full_m50n2048",
+                ("--n-tiles", "4", "--mixed-units", "--n-group-tiles", "1", "--weight-reuse-across-m"),
             ),
             "smolvla-gate-m50n128-group2-k720": (
                 "emit_gate_m64n64_virtual.py",

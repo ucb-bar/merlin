@@ -20,7 +20,7 @@ def main() -> None:
     parser.add_argument("--compiled-dir", type=Path, required=True)
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
     parser.add_argument("--mixed-units", action="store_true")
-    parser.add_argument("--n-group-tiles", type=int, choices=(2, 4))
+    parser.add_argument("--n-group-tiles", type=int, choices=(1, 2, 4))
     parser.add_argument("--prepacked-activation", action="store_true")
     parser.add_argument("--program-json", type=Path)
     parser.add_argument("--fixture-npz", type=Path, required=True)
@@ -67,11 +67,42 @@ def main() -> None:
     image = (args.compiled_dir / "program.bin").read_bytes()
     if digest(image) != compiled["program_sha256"] or len(image) > 65536:
         raise ValueError("binary hash or IMEM capacity differs")
+    profiled = compiled.get("kernel_cycle_profile") is not None
+    if profiled and compiled["kernel_cycle_profile"].get("schema") != "atlas.dbg1_c00_delta32.v1":
+        raise ValueError("unsupported kernel-cycle profile window")
+    session_fixture = source.get("source_fixture_schema") == "smolvla.atlas_full_session_gate_fixture.v1"
+    if digest(args.fixture_npz.read_bytes()) != source["fixture_sha256"]:
+        raise ValueError("pinned source fixture bytes differ")
+    if session_fixture:
+        capture_path = args.fixture_npz.with_name("receipt.json")
+        capture = json.loads(capture_path.read_text())
+        if (
+            digest(capture_path.read_bytes()) != source["source_capture_receipt_sha256"]
+            or capture["quantization_id"] != source["quantization_id"]
+            or capture["fixture_sha256"] != source["fixture_sha256"]
+            or (source["activation_e8m0_code"], source["weight_e8m0_code"]) != (121, 115)
+            or source["output_scale_power"] != -18
+        ):
+            raise ValueError("full-session quantization binding differs")
     with np.load(args.fixture_npz, allow_pickle=False) as fixture:
-        a_words = fixture["source_activation_bf16_words"].copy()
-        a_fp8 = fixture["activation_fp8"].copy()
-        w_fp8 = fixture["weight_fp8"][: args.n_tiles].copy()
-        source_fp32 = fixture["source_output_float32"][:, : args.n_tiles * 32].copy()
+        if session_fixture:
+            a_words = np.zeros((64, 736), dtype=np.uint16)
+            a_words[:50, :720] = fixture["source_activation_bf16_words"]
+            a_words = a_words.reshape(2, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+            a_fp8 = np.zeros((64, 736), dtype=np.uint8)
+            a_fp8[:50, :720] = fixture["activation_fp8"]
+            a_fp8 = a_fp8.reshape(2, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+            w_fp8 = np.zeros((128, 736), dtype=np.uint8)
+            w_fp8[:, :720] = fixture["weight_fp8"]
+            w_fp8 = w_fp8.reshape(4, 32, 23, 32).transpose(0, 2, 1, 3).copy()
+            source_fp32 = fixture["source_output_fp32"].copy()
+            torchao_fp32 = fixture["torchao_output_fp32"].copy()
+        else:
+            a_words = fixture["source_activation_bf16_words"].copy()
+            a_fp8 = fixture["activation_fp8"].copy()
+            w_fp8 = fixture["weight_fp8"][: args.n_tiles].copy()
+            source_fp32 = fixture["source_output_float32"][:, : args.n_tiles * 32].copy()
+            torchao_fp32 = None
     if a_words.shape != (2, 23, 32, 32) or w_fp8.shape != (args.n_tiles, 23, 32, 32):
         raise ValueError("wrong M64/N source geometry")
     if np.any(a_words[1, :, 18:]) or np.any(a_fp8[1, :, 18:]):
@@ -90,9 +121,9 @@ def main() -> None:
         raise ValueError("source staging hashes differ")
     oracles = [
         [
-            scale_to_bf16(mxu1_accumulate(a_fp8[m], w_fp8[n], 23))
+            scale_to_bf16(mxu1_accumulate(a_fp8[m], w_fp8[n], 23), source.get("output_scale_power", -16))
             if args.mixed_units and n % 2
-            else mxu0_target_oracle(a_fp8[m], w_fp8[n])
+            else mxu0_target_oracle(a_fp8[m], w_fp8[n], source.get("output_scale_power", -16))
             for n in range(args.n_tiles)
         ]
         for m in range(2)
@@ -202,6 +233,9 @@ def main() -> None:
         if busy["DmaExecutionUnit"]:
             raise ValueError("DMA was active")
         cycles = core.cycle_count - start
+        kernel_cycles = core.arch_state.read_csrf(0xC11) if profiled else None
+        if profiled and (core.arch_state.read_csrf(0xC10) != 1 or not cycles - 16 <= kernel_cycles <= cycles):
+            raise ValueError("DBG1 kernel-cycle profile failed")
         if sum(busy_histogram.values()) != cycles:
             raise ValueError("busy histogram does not cover the target-cycle interval")
         for bit, name in enumerate(("MatrixExecutionUnitSystolic", "MatrixExecutionUnitInner", "VectorExecutionUnit")):
@@ -213,6 +247,7 @@ def main() -> None:
         samples.append(
             {
                 "device_cycles": cycles,
+                "kernel_cycle_delta32_dbg1": kernel_cycles,
                 "cycle_csr": core.arch_state.read_csrf(0xC00),
                 "instruction_csr": core.arch_state.read_csrf(0xC01),
                 "prelaunch_full_vmem_sha256": prelaunch_full_vmem_sha256,
@@ -240,7 +275,9 @@ def main() -> None:
                 np.float32
             )
     delta = np.abs(oracle_float[:50] - source_fp32)
+    torchao_delta = np.abs(oracle_float[:50] - torchao_fp32) if torchao_fp32 is not None else None
     cycles = samples[0]["device_cycles"]
+    target_cycles = samples[0]["kernel_cycle_delta32_dbg1"] if profiled else cycles
     useful_macs = 50 * args.n_tiles * 32 * 720
     useful_macs_by_unit = {
         str(unit): 50 * sum((n % 2 if args.mixed_units else 0) == unit for n in range(args.n_tiles)) * 32 * 720
@@ -255,22 +292,33 @@ def main() -> None:
         ),
         "output_units": [n % 2 if args.mixed_units else 0 for _m in range(2) for n in range(args.n_tiles)],
         "execution_tier": "npu_model_only",
-        "measurement_window_id": "npu_model.program_start_to_drained_ecall.v1",
+        "measurement_window_id": "atlas.dbg1_c00_delta32.v1"
+        if profiled
+        else "npu_model.program_start_to_drained_ecall.v1",
+        "device_cycles_window_id": "npu_model.program_start_to_drained_ecall.v1",
+        "busy_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
         "board_runs": 0,
         "compiler_receipt_sha256": digest(compiled_path.read_bytes()),
         "program_sha256": compiled["program_sha256"],
         "request_digest": source["request_digest"],
+        "quantization_id": source.get("quantization_id"),
+        "source_fixture_schema": source.get("source_fixture_schema"),
         "model_source": model_source_identity(args),
         "random_init_seeds": [317, 719],
         "samples": samples,
+        "target_cycles": target_cycles,
         "exact_target_oracle": True,
         "valid_m_rows": [32, 18],
         "padded_m_rows": 14,
         "valid_useful_mac_count": useful_macs,
         "valid_useful_mac_per_cycle": useful_macs / cycles,
+        "valid_useful_mac_per_target_cycle": useful_macs / target_cycles,
         "valid_useful_macs_by_unit": useful_macs_by_unit,
         "valid_mxu_peak_fraction_by_unit": {
             unit: count / (32 * 32 * cycles) for unit, count in useful_macs_by_unit.items()
+        },
+        "valid_mxu_peak_fraction_by_unit_target_window": {
+            unit: count / (32 * 32 * target_cycles) for unit, count in useful_macs_by_unit.items()
         },
         "nominal_mxu_peak_macs_per_cycle_by_unit": {"0": 1024, "1": 1024},
         "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
@@ -287,6 +335,8 @@ def main() -> None:
         "vpu_engine_busy_fraction": samples[0]["unit_busy_cycles"]["VectorExecutionUnit"] / cycles,
         "source_fp32_mean_absolute_error": float(delta.mean()),
         "source_fp32_max_absolute_error": float(delta.max()),
+        "torchao_fp32_mean_absolute_error": float(torchao_delta.mean()) if torchao_delta is not None else None,
+        "torchao_fp32_max_absolute_error": float(torchao_delta.max()) if torchao_delta is not None else None,
         "checked_vmem_start": 0,
         "checked_vmem_end": 1048576,
         "private_spill_range": [external_end, spill_end],
