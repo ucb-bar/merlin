@@ -28,6 +28,7 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
         "backend": "board",
         "memory_scenario": "board_no_dram",
         "configuration_id": "sophia-lake-001",
+        "window_id": "atlas.dbg1_c00_delta32.v1",
         "program_sha256": HASH_A if phase == "gate" else HASH_B,
         "input_sha256": HASH_C,
         "output_sha256": HASH_C,
@@ -94,6 +95,28 @@ class AggregateMeasurementsTest(unittest.TestCase):
         comparison = summarize(WORKLOAD, [one, two])["comparisons"][0]
         self.assertFalse(comparison["same_binary_input_output"])
         self.assertTrue(comparison["same_memory_scenario"])
+        self.assertIsNone(comparison["target_cycle_delta"])
+
+        ddr3 = receipt(
+            "gate",
+            backend="firesim",
+            memory_scenario="firesim_ddr3",
+            configuration_id="u250-ddr3",
+        )
+        comparison = summarize(WORKLOAD, [one, ddr3])["comparisons"][0]
+        self.assertTrue(comparison["same_binary_input_output"])
+        self.assertFalse(comparison["same_memory_scenario"])
+        self.assertIsNone(comparison["target_cycle_delta"])
+
+        different_window = receipt(
+            "gate",
+            backend="npu_model",
+            memory_scenario="npu_model_no_dram",
+            configuration_id="model-v2",
+            window_id="atlas.exec_run.v1",
+        )
+        comparison = summarize(WORKLOAD, [one, different_window])["comparisons"][0]
+        self.assertFalse(comparison["same_window"])
         self.assertIsNone(comparison["target_cycle_delta"])
 
 

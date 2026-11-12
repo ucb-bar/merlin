@@ -167,6 +167,7 @@ def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[
     _require(
         isinstance(receipt.get("configuration_id"), str) and receipt["configuration_id"], "configuration_id required"
     )
+    _require(isinstance(receipt.get("window_id"), str) and receipt["window_id"], "window_id required")
     _require(receipt.get("output_validated") is True, "output must pass independent validation")
     for key in ("program_sha256", "input_sha256", "output_sha256"):
         _sha(receipt.get(key), key)
@@ -289,6 +290,8 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 same_artifact = all(
                     left[key] == right[key] for key in ("program_sha256", "input_sha256", "output_sha256")
                 )
+                same_memory = _memory_class(left_key[1]) == _memory_class(right_key[1])
+                same_window = left["window_id"] == right["window_id"]
                 comparisons.append(
                     {
                         "stage_id": slot[0],
@@ -297,8 +300,11 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                         "left": ":".join(left_key),
                         "right": ":".join(right_key),
                         "same_binary_input_output": same_artifact,
-                        "same_memory_scenario": _memory_class(left_key[1]) == _memory_class(right_key[1]),
-                        "target_cycle_delta": right["target_cycles"] - left["target_cycles"] if same_artifact else None,
+                        "same_memory_scenario": same_memory,
+                        "same_window": same_window,
+                        "target_cycle_delta": right["target_cycles"] - left["target_cycles"]
+                        if same_artifact and same_memory and same_window
+                        else None,
                     }
                 )
     result["comparisons"] = comparisons

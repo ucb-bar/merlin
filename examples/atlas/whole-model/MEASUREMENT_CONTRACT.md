@@ -32,7 +32,9 @@ configuration. Missing slots remain explicit and the total stays `null`.
 Each receipt uses `atlas.smolvla.measurement.v1` and includes:
 
 - `stage_id`, zero-based `invocation`, `phase_id`, `backend`,
-  `memory_scenario`, and `configuration_id`;
+  `memory_scenario`, and `configuration_id` (which identifies the board and
+  transfer method, FireSim bitstream and DDR3 parameters, or model revision),
+  plus `window_id` naming the exact cycle-counter boundaries;
 - matching `model_revision` and `quantization_id`, plus lowercase SHA-256
   `program_sha256`, `input_sha256`, and `output_sha256`;
 - `output_validated: true`, `target_cycles`, `instret`,
@@ -59,6 +61,11 @@ observed phase, including phases where a unit is idle.
 Read counters only after the timed window. A FireSim TracerV sample trigger
 alone does not gate AutoCounter accumulation; the event or counter must be
 gated by the execution window.
+The current physical profiler uses `atlas.dbg1_c00_delta32.v1`: the two
+in-program C00 snapshots bracket kernel work and exclude the profile
+epilogue and ECALL. An `execRun`-wide FireSim count must use a different
+`window_id`; the aggregator will not calculate a cross-system cycle delta
+between unequal windows.
 
 The four allowed memory scenarios are `board_no_dram`, `firesim_ddr3`,
 `npu_model_no_dram`, and `npu_model_ddr3`. A `firesim_ddr3` receipt requires
