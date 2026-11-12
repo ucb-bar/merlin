@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -207,6 +208,83 @@ def _validate_work(receipt: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _validate_vpu_classes(receipt: dict[str, Any]) -> dict[str, Any]:
+    classes = receipt.get("vpu_operation_classes", {})
+    _require(isinstance(classes, dict), "vpu_operation_classes must be an object")
+    normalized = {}
+    for name, item in classes.items():
+        _require(isinstance(name, str) and name and isinstance(item, dict), "invalid VPU operation class")
+        allowed = {
+            "useful_operations",
+            "issued_operations",
+            "counting_basis",
+            "peak_operations_per_cycle",
+            "peak_basis",
+            "peak_evidence_sha256",
+        }
+        _require(not (set(item) - allowed), f"unknown {name} VPU class field")
+        count = _nonnegative_int(item.get("useful_operations"), f"{name}.useful_operations")
+        basis = item.get("counting_basis")
+        _require(isinstance(basis, str) and basis, f"{name}.counting_basis required")
+        issued = item.get("issued_operations")
+        if issued is not None:
+            _nonnegative_int(issued, f"{name}.issued_operations")
+            _require(count <= issued, f"{name}: useful work exceeds issued work")
+        peak = item.get("peak_operations_per_cycle")
+        peak_basis = item.get("peak_basis")
+        evidence = item.get("peak_evidence_sha256")
+        if evidence is not None:
+            _sha(evidence, f"{name}.peak_evidence_sha256")
+        if peak is not None:
+            _require(type(peak) in (int, float) and math.isfinite(peak) and peak > 0, f"{name}: invalid peak")
+            _require(peak_basis in ("structural_nominal", "measured_calibrated"), f"{name}.peak_basis required")
+            if peak_basis == "measured_calibrated":
+                _sha(evidence, f"{name}.peak_evidence_sha256")
+            _require(count <= peak * receipt["target_cycles"], f"{name}: work exceeds declared peak")
+        else:
+            _require(peak_basis is None and evidence is None, f"{name}: peak metadata needs a peak")
+        normalized[name] = {
+            "useful_operations": count,
+            "issued_operations": issued,
+            "counting_basis": basis,
+            "peak_operations_per_cycle": peak,
+            "peak_basis": peak_basis,
+            "peak_evidence_sha256": evidence,
+        }
+    return normalized
+
+
+def _summarize_vpu_classes(receipts: list[dict[str, Any]], total_cycles: int) -> dict[str, Any]:
+    result = {}
+    for name in sorted({name for receipt in receipts for name in receipt["vpu_operation_classes"]}):
+        items = [
+            receipt["vpu_operation_classes"][name] for receipt in receipts if name in receipt["vpu_operation_classes"]
+        ]
+        bases = {item["counting_basis"] for item in items}
+        _require(len(bases) == 1, f"{name}: incompatible VPU counting bases")
+        observed = sum(item["useful_operations"] for item in items)
+        complete = len(items) == len(receipts)
+        peaks = {
+            (item["peak_operations_per_cycle"], item["peak_basis"], item["peak_evidence_sha256"]) for item in items
+        }
+        peak, peak_basis, evidence = next(iter(peaks)) if len(peaks) == 1 else (None, None, None)
+        issued = [item["issued_operations"] for item in items]
+        result[name] = {
+            "counting_basis": next(iter(bases)),
+            "counted_phase_invocations": len(items),
+            "missing_work_phase_invocations": len(receipts) - len(items),
+            "observed_useful_operations": observed,
+            "useful_operations": observed if complete else None,
+            "issued_operations": sum(issued) if complete and all(value is not None for value in issued) else None,
+            "peak_operations_per_cycle": peak,
+            "peak_basis": peak_basis,
+            "peak_evidence_sha256": evidence,
+            "operations_per_target_cycle": observed / total_cycles if complete else None,
+            "utilization": observed / (peak * total_cycles) if complete and peak else None,
+        }
+    return result
+
+
 def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[str, Any]:
     _require(receipt.get("schema") == RECEIPT_SCHEMA, "unknown receipt schema")
     _require(receipt.get("model_revision") == workload["model_revision"], "model revision mismatch")
@@ -249,6 +327,7 @@ def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[
     receipt["transfers"] = _validate_transfers(receipt)
     receipt["occupancy"] = _validate_histogram(receipt)
     receipt["work"] = _validate_work(receipt)
+    receipt["vpu_operation_classes"] = _validate_vpu_classes(receipt)
     return receipt
 
 
@@ -342,6 +421,21 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 "peak_evidence_sha256": next(iter(evidence)) if peak else None,
                 "fraction": counts / (peak * total_cycles) if peak and counts is not None else None,
             }
+        scenario["vpu_operation_classes"] = _summarize_vpu_classes(list(slots.values()), total_cycles)
+        mxu0, mxu1 = (scenario["productive_utilization"][unit] for unit in ("mxu0", "mxu1"))
+        matching_basis = mxu0["peak_basis"] == mxu1["peak_basis"] and mxu0["peak_basis"] is not None
+        counted = all(item["useful_macs"] is not None and item["peak_macs_per_cycle"] for item in (mxu0, mxu1))
+        scenario["mac_utilization"] = {
+            "mxu0": mxu0["fraction"],
+            "mxu1": mxu1["fraction"],
+            "both": (
+                (mxu0["useful_macs"] + mxu1["useful_macs"])
+                / ((mxu0["peak_macs_per_cycle"] + mxu1["peak_macs_per_cycle"]) * total_cycles)
+            )
+            if counted and matching_basis
+            else None,
+            "aggregate_peak_basis": mxu0["peak_basis"] if counted and matching_basis else None,
+        }
         if backend == "board":
             scenario["observed_subset_debug_transfer_seconds"] = sum(
                 transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS

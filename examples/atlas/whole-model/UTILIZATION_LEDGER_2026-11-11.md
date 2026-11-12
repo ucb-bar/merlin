@@ -14,12 +14,26 @@ Subsequent update: the full 32-image all-MXU0 gate has now passed physical
 U250 queue 4055, with DBG1 365,280, useful MAC utilization 19.71%, RTL
 MXU0/VPU duties 69.47%/55.09% and overlap 37.70%. Chipyard receipt commit
 `33a2a0a0` supersedes the pending full-gate status below. The distinct
-45.61% connected MLP remains model-qualified; its exact FPGA packet is being
-prepared. Provenance and corrected RTL bounds are in
+45.61% connected MLP has subsequently passed all 66 phases on physical U250
+queue 4059, with exact full 1MiB state after every phase, 206572 DBG1 cycles,
+28779 C01 and 132 markers. RTL MXU0 computeBusy 79.19%, VPU 25.62%, overlap 7.70%;
+zero Atlas DMA and host uploads outside ROI. Chipyard receipt commit 371496ef,
+`docs/atlas-firesim-u250-evidence/connected-mlp-prefetch/physical-full66-receipt.json`.
+These results supersede the pending connected-MLP state below. Provenance and corrected RTL bounds are in
 [the connected MLP analysis](CONNECTED_MLP_ROOFLINE.md). Its previous
 32-cycle VLOAD initiation assumption is superseded by the legal 35-cycle
 interval. The vision A-resident 19,167,997-cycle result has also passed both
 model seeds, receipt in model2MLIR commit `f54e7e8`.
+
+Full-stage accounting update: the authenticated first-flow native application
+source contains 148 reachable typed contractions: 116 qlinear, 16 QK and
+16 PV. Their dense source work is 5,306,355,200 MACs (5,094,387,200 linear;
+105,984,000 QK; 105,984,000 PV). Selected output-buffer bindings plus hashed
+machine instructions currently attribute these to MXU1. This is a static
+graph census, not measured execution or a complete action-chunk total.
+`profile_application_work.py` reproduces it from the native application JSON,
+checks shapes, batch broadcasting, hashes and machine unit fields, and leaves
+runtime utilization null. The full 1/10/1 measurement slots remain open.
 
 ## The near-80% result
 

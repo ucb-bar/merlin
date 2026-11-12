@@ -108,6 +108,17 @@ predict that variant's utilization or end-to-end layer latency. Use the
 25-event observer for observed DMA requests/responses once its bitstream is
 qualified; keep static source traffic and observed physical traffic distinct.
 
+Subsequent physical result: U250 queue 4059 passed all 66 program outputs and
+every 1MiB VMEM word after each phase. DBG1=206572, C01=28779, 132 markers;
+corrected bins=[5961,147677,0,0,37027,15907,0,0]. Useful MXU0 MAC utilization
+is therefore physically reproduced at 45.6054%. RTL computeBusy 79.19%,
+VPU 25.62% and overlap 7.70% remain distinct metrics. Host staged 4517556 bytes,
+Rocket staging-write mcycle 26100212, excluded from the kernel ROI. Receipt is
+tracked in Chipyard commit 371496ef under
+`docs/atlas-firesim-u250-evidence/connected-mlp-prefetch/physical-full66-receipt.json`.
+The target HTIF timeout after successful UART remains a separate unresolved
+host-control issue. All previously described physical-prefix gates passed.
+
 ## Attainable-bound analysis
 
 An activation-sharing group is an analytical reuse group of output-channel

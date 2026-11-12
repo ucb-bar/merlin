@@ -67,6 +67,57 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
 
 
 class AggregateMeasurementsTest(unittest.TestCase):
+    def test_vpu_classes_use_total_cycles_and_preserve_distinct_operations(self) -> None:
+        multiply = {
+            "useful_operations": 800,
+            "issued_operations": 832,
+            "counting_basis": "canonical_bf16_multiply_elements",
+            "peak_operations_per_cycle": 16,
+            "peak_basis": "structural_nominal",
+        }
+        tanh = {**multiply, "useful_operations": 160, "counting_basis": "canonical_bf16_tanh_elements"}
+        records = [
+            receipt("gate", vpu_operation_classes={"bf16_mul": multiply, "bf16_tanh": tanh}),
+            receipt("down", target_cycles=300, vpu_operation_classes={"bf16_mul": multiply, "bf16_tanh": tanh}),
+        ]
+        classes = summarize(WORKLOAD, records)["scenarios"][BOARD_SCENARIO]["vpu_operation_classes"]
+        self.assertEqual(classes["bf16_mul"]["utilization"], 1600 / (16 * 400))
+        self.assertEqual(classes["bf16_tanh"]["utilization"], 320 / (16 * 400))
+        self.assertEqual(classes["bf16_mul"]["issued_operations"], 1664)
+
+    def test_vpu_missing_work_is_unknown_and_incompatible_counts_are_refused(self) -> None:
+        work = {"useful_operations": 31, "counting_basis": "logical_row_sum_additions"}
+        records = [receipt("gate", vpu_operation_classes={"row_sum": work}), receipt("down")]
+        item = summarize(WORKLOAD, records)["scenarios"][BOARD_SCENARIO]["vpu_operation_classes"]["row_sum"]
+        self.assertEqual(item["observed_useful_operations"], 31)
+        self.assertEqual(item["missing_work_phase_invocations"], 1)
+        self.assertIsNone(item["useful_operations"])
+        self.assertIsNone(item["utilization"])
+        records[1]["vpu_operation_classes"] = {"row_sum": {**work, "counting_basis": "broadcast_output_lanes"}}
+        with self.assertRaisesRegex(ValueError, "incompatible VPU counting bases"):
+            summarize(WORKLOAD, records)
+
+    def test_vpu_peak_requires_evidence_and_rejects_impossible_work(self) -> None:
+        work = {
+            "useful_operations": 1601,
+            "counting_basis": "bf16_mul_elements",
+            "peak_operations_per_cycle": 16,
+            "peak_basis": "structural_nominal",
+        }
+        with self.assertRaisesRegex(ValueError, "work exceeds declared peak"):
+            summarize(WORKLOAD, [receipt("gate", vpu_operation_classes={"bf16_mul": work})])
+        work.update(useful_operations=100, peak_basis="measured_calibrated")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            summarize(WORKLOAD, [receipt("gate", vpu_operation_classes={"bf16_mul": work})])
+
+    def test_aggregate_mac_utilization_counts_installed_units(self) -> None:
+        unit = {"useful_macs": 50, "peak_macs_per_cycle": 2, "peak_basis": "structural_nominal"}
+        records = [receipt("gate", work={"mxu0": unit, "mxu1": {**unit, "useful_macs": 0}})]
+        metric = summarize(WORKLOAD, records)["scenarios"][BOARD_SCENARIO]["mac_utilization"]
+        self.assertEqual(metric["mxu0"], 0.25)
+        self.assertEqual(metric["mxu1"], 0.0)
+        self.assertEqual(metric["both"], 0.125)
+
     def test_source_session_derives_all_three_stages_and_ten_flow_steps(self) -> None:
         contract = {
             "version": 2,

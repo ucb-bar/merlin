@@ -77,3 +77,25 @@ must therefore use compiler-generated streamed phases with explicit state
 and transfer accounting. The [measurement contract](MEASUREMENT_CONTRACT.md)
 keeps those board receipts separate from DDR3 FireSim timing and refuses
 whole-chunk totals until every declared phase has qualified receipts.
+
+## Native application work census
+
+`profile_application_work.py` binds dense source contractions to the
+compiler-selected output buffers and verifies their machine program hashes
+and MXU unit fields. It handles batch broadcasting and RHS orientation,
+excludes dead source nodes, and leaves mixed-unit or hidden fused work
+unassigned rather than inventing a split. Source op ordinals must not be
+used as region IDs: constant folding and fusion change that correspondence.
+
+```sh
+python examples/atlas/whole-model/profile_application_work.py \
+  --application "$APPLICATION_DIR" --stage flow_denoise --invocation 0 \
+  --out "$TMPDIR/flow0-static-work.json"
+```
+
+This is static accounting, not an execution receipt. `execution_qualified`
+is false and runtime cycles/utilization stay null. The per-operation shape
+census is not a universal VPU lane count: dtype conversion, reductions,
+masking and compiler decomposition need the operation-class rules in
+[`UTILIZATION_METHOD.md`](UTILIZATION_METHOD.md). Only measured execution
+can fill the stage/invocation coverage slots above.

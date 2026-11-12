@@ -72,6 +72,24 @@ Each receipt uses `atlas.smolvla.measurement.v1` and includes:
   explicit zero only when the phase has been counted and the unit did no
   useful work.
 
+For full graphs, prefer `vpu_operation_classes` over a mixed VPU lane total.
+Each class (for example `bf16_mul`, `bf16_tanh`, `fp8_pack`, `row_sum`) has
+`useful_operations`, a stable `counting_basis`, optional `issued_operations`,
+and an optional qualified `peak_operations_per_cycle` with the same
+`peak_basis`/`peak_evidence_sha256` rules. A reduction's scalar tree work,
+converted elements and elementwise lanes are different counting bases.
+Incompatible bases under one class name are rejected. Unknown throughput
+stays null. A missing class in a phase is unknown, not an inferred zero;
+explicit zeros are needed to qualify a complete-interval fraction.
+
+The summary reports each VPU class separately, dividing summed work by
+the summed target cycles and its qualified peak. It does not average phase
+percentages or collapse unlike operations into one VPU percentage. Its
+`mac_utilization` exposes MXU0, MXU1 and aggregate installed-MXU capacity
+explicitly; aggregate capacity is unknown unless both units' counts and
+compatible peak bases are qualified. Work absent from runtime receipts
+cannot be filled by assuming a static source census was executed.
+
 The histogram index is
 `(MXU0 computeBusy ? 1 : 0) + (MXU1 computeBusy ? 2 : 0) +
 (VPU busy ? 4 : 0)`. All bins must be measured over the same Atlas execution
