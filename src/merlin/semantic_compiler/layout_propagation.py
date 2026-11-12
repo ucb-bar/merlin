@@ -151,15 +151,38 @@ def _pointwise_unary(node):
     )
 
 
+class _Nodes(dict):
+    """Node table that invalidates the owner's reader index on every mutation."""
+
+    def __init__(self, owner, items):
+        super().__init__(items)
+        self.owner = owner
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.owner.readers = None
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self.owner.readers = None
+
+
 class _Graph:
     def __init__(self, source):
         self.order = [node.id for node in source.nodes]
-        self.nodes = {node.id: node for node in source.nodes}
+        self.readers = None
+        self.nodes = _Nodes(self, {node.id: node for node in source.nodes})
         self.outputs = set(source.outputs)
         self.serial = 0
+        self.refused = {}
 
     def users(self, key):
-        return [self.nodes[item] for item in self.order if key in self.nodes[item].inputs]
+        if self.readers is None:
+            self.readers = {}
+            for item in self.order:
+                for operand in dict.fromkeys(self.nodes[item].inputs):
+                    self.readers.setdefault(operand, []).append(item)
+        return [self.nodes[item] for item in self.readers.get(key, ())]
 
     def fresh(self, base):
         while True:
@@ -175,6 +198,7 @@ class _Graph:
     def remove(self, key):
         self.order.remove(key)
         del self.nodes[key]
+        self.readers = None
 
     def replace_uses(self, old, new):
         for key in self.order:
@@ -185,22 +209,39 @@ class _Graph:
             raise ValueError("layout propagation cannot alias an ordered output")
 
 
-def _compose_movement(graph, key, node, operand):
-    """Compose a movement node with its movement operand when the result is one affine read.
+_CHAIN_DEPTH = 6
 
-    Reshape-split coordinates are probed over the complete output domain, so a
-    composition is admitted only when it is exactly affine and in bounds.
-    Identity results alias the root; other results become one gather.
+
+def _compose_movement(graph, key, node, operand):
+    """Compose a movement node with its chain of movement ancestors into one affine read.
+
+    Pairwise compositions through a flattening reshape are often not affine
+    although the whole chain is (for example NCHW -> flatten -> transpose).
+    The deepest ancestor (up to six steps) whose composed index function is
+    exactly affine and in bounds over the full domain is chosen. Identity
+    results alias that ancestor; other results become one gather.
     """
-    if not operand.inputs or (node.op == "reshape" and operand.op == "reshape"):
+    outer = _reader(node, operand)
+    if outer is None:
         return False
-    root = graph.nodes[operand.inputs[0]]
-    outer, inner = _reader(node, operand), _reader(operand, root)
-    if outer is None or inner is None:
+    function, chain, current, best = outer, [], operand, None
+    for _ in range(_CHAIN_DEPTH):
+        if not current.inputs or current.effect != "pure":
+            break
+        root = graph.nodes[current.inputs[0]]
+        inner = _reader(current, root)
+        if inner is None:
+            break
+        function = (lambda first, second: lambda points: second(first(points)))(function, inner)
+        chain.append(current)
+        if not (node.op == "reshape" and len(chain) == 1 and current.op == "reshape"):
+            mapping = _affine(function, node.type.shape, root.type.shape)
+            if mapping is not None:
+                best = (root, mapping, list(chain))
+        current = root
+    if best is None:
         return False
-    mapping = _affine(lambda point: inner(outer(point)), node.type.shape, root.type.shape)
-    if mapping is None:
-        return False
+    root, mapping, chain = best
     rank = len(node.type.shape)
     if (
         node.type == root.type
@@ -213,8 +254,9 @@ def _compose_movement(graph, key, node, operand):
         graph.nodes[key] = replace(
             node, op="gather", inputs=(root.id,), attrs=(), index_maps=(mapping, pointwise_identity_maps(rank, 1)[-1])
         )
-    if operand.id in graph.nodes and operand.id not in graph.outputs and not graph.users(operand.id):
-        graph.remove(operand.id)
+    for skipped in chain:
+        if skipped.id in graph.nodes and skipped.id not in graph.outputs and not graph.users(skipped.id):
+            graph.remove(skipped.id)
     return True
 
 
@@ -228,8 +270,6 @@ def _compose_chains(graph):
         read = permutation_map(node, operand)
         inner = permutation_map(operand, graph.nodes[operand.inputs[0]]) if operand.inputs else None
         if read is None or inner is None:
-            if _compose_movement(graph, key, node, operand):
-                changed = True
             continue
         root = graph.nodes[operand.inputs[0]]
         combined = compose(inner, read)
@@ -245,6 +285,21 @@ def _compose_chains(graph):
             graph.remove(operand.id)
         changed = True
     return changed
+
+
+def _compose_movements(graph):
+    """General affine composition, tried only after permutations can no longer move."""
+    for key in list(graph.order):
+        node = graph.nodes.get(key)
+        if node is None or not node.inputs:
+            continue
+        operand = graph.nodes[node.inputs[0]]
+        if graph.refused.get(key) == (node, operand):
+            continue
+        if _compose_movement(graph, key, node, operand):
+            return True
+        graph.refused[key] = (node, operand)
+    return False
 
 
 def _plan(graph, key, read, operand, rules):
@@ -316,7 +371,9 @@ def propagate_layouts(source, rules=None, *, max_steps=100000):
         raise ValueError("layout propagation requires logical source values")
     graph = _Graph(source)
     steps = 0
-    while steps < max_steps and (_compose_chains(graph) or _sink(graph, rules)):
+    # Permutation composition and sinking take priority: a general affine
+    # composition could otherwise fold a movable permutation into a gather.
+    while steps < max_steps and (_compose_chains(graph) or _sink(graph, rules) or _compose_movements(graph)):
         steps += 1
     if steps >= max_steps:
         raise ValueError("layout propagation did not reach a fixed point")

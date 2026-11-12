@@ -219,3 +219,40 @@ def test_gather_of_gather_composes_into_one_affine_read():
     data = np.random.default_rng(7).standard_normal((4, 6)).astype("<f4")
     assert evaluate_graph(source, {"x": _value(x, data)}) == evaluate_graph(rewritten, {"x": _value(x, data)})
     assert verify_layout_propagation(rewritten, receipt).digest() == source.digest()
+
+
+def test_round_trip_through_full_flatten_cancels_as_a_chain():
+    """Pairwise compositions through a 1-D flatten are not affine; the whole chain is the identity."""
+    x = SemanticNode("x", "input", (), TensorType((1, 4, 6), "f32", F32), effect="input")
+    nchw = SemanticNode(
+        "nchw",
+        "gather",
+        ("x",),
+        TensorType((1, 6, 2, 2), "f32", F32),
+        index_maps=(
+            IndexMap(4, ((1, 0, 0, 0), (0, 0, 2, 1), (0, 1, 0, 0)), (0, 0, 0)),
+            pointwise_identity_maps(4, 1)[-1],
+        ),
+    )
+    flat = SemanticNode("flat", "reshape", ("nchw",), TensorType((24,), "f32", F32))
+    back = SemanticNode(
+        "back",
+        "gather",
+        ("flat",),
+        TensorType((1, 4, 6), "f32", F32),
+        index_maps=(IndexMap(3, ((0, 1, 4),), (0,)), pointwise_identity_maps(3, 1)[-1]),
+    )
+    out = SemanticNode(
+        "out",
+        "f32_add",
+        ("back", "x"),
+        TensorType((1, 4, 6), "f32", F32),
+        (("numeric_semantics", "ieee754-f32-add-rne-v1"),),
+        index_maps=pointwise_identity_maps(3, 2),
+    )
+    source = _request((x, nchw, flat, back, out), ("out",), ("x",))
+    rewritten, receipt = propagate_layouts(source)
+    assert [node.id for node in rewritten.nodes] == ["x", "out"]
+    data = np.random.default_rng(9).standard_normal((1, 4, 6)).astype("<f4")
+    assert evaluate_graph(source, {"x": _value(x, data)}) == evaluate_graph(rewritten, {"x": _value(x, data)})
+    assert verify_layout_propagation(rewritten, receipt).digest() == source.digest()
