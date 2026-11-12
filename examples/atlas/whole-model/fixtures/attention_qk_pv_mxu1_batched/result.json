@@ -1,0 +1,155 @@
+{
+  "data": "deterministic random finite-normal E4M3 (run_qloop_model.py --data 1), scalar exponents -5/-6, 15 batches; *w* rows use per-batch (rank-3) weights like v7 QK/PV, qk15/pv15 rows a shared weight",
+  "reference": "full independent per-lane mxu1_cap448_lane chain + restore_bf16 over every output; 0 mismatches",
+  "routes": {
+    "*-base": "ordered, exponent pages reloaded per output tile (pre a36633e)",
+    "qk15/pv15, *-ord": "ordered with batched scalar exponent hoist (a36633e)",
+    "qkbw/pvbw": "blocked-a-vmem batched (14bcda2)"
+  },
+  "runs": {
+    "pv15-base-model317": {
+      "cycles": 947049,
+      "output_dense_sha256": "63b9ba3ccfd44d4d1265fb8059b83ef592ada6169d0bd4bb05831e07230d53e8",
+      "productive_mxu1_fraction": 0.008067824368116117,
+      "program_sha256": "43dded938965c55c1f43e2323e846a732eafcd1e12ab178d3f5e1b822a8328bf",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        64,
+        163
+      ],
+      "total_instructions": 33659
+    },
+    "pv15-model317": {
+      "cycles": 750809,
+      "output_dense_sha256": "63b9ba3ccfd44d4d1265fb8059b83ef592ada6169d0bd4bb05831e07230d53e8",
+      "productive_mxu1_fraction": 0.010176522923939377,
+      "program_sha256": "6a2039017ccdd8af8bf26f3eba619283aa257c36db457874c8a886028e29372a",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        64,
+        163
+      ],
+      "total_instructions": 31122
+    },
+    "pvbw-model317": {
+      "cycles": 399063,
+      "output_dense_sha256": "d03b09d6943a161b066347edfafa1ee0c26cf58aae077a17dae41eb1d4079c0d",
+      "productive_mxu1_fraction": 0.019146412972387818,
+      "program_sha256": "12d279617958ee21abf0865c666b35a64ff3735758fbcb21b40ffeb7b95c1c8d",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        64,
+        163
+      ],
+      "total_instructions": 13226
+    },
+    "pvbw-model719": {
+      "cycles": 399063,
+      "output_dense_sha256": "d03b09d6943a161b066347edfafa1ee0c26cf58aae077a17dae41eb1d4079c0d",
+      "productive_mxu1_fraction": 0.019146412972387818,
+      "program_sha256": "12d279617958ee21abf0865c666b35a64ff3735758fbcb21b40ffeb7b95c1c8d",
+      "seed": 719,
+      "shape_mnk": [
+        50,
+        64,
+        163
+      ],
+      "total_instructions": 13226
+    },
+    "pvbw-ord-model317": {
+      "cycles": 750824,
+      "output_dense_sha256": "d03b09d6943a161b066347edfafa1ee0c26cf58aae077a17dae41eb1d4079c0d",
+      "productive_mxu1_fraction": 0.010176319616847623,
+      "program_sha256": "d194dab1a73320f748b20f166af7dd82d1d2b0e4d0317c6eca1dd5199532ac48",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        64,
+        163
+      ],
+      "total_instructions": 31139
+    },
+    "qk15-base-model317": {
+      "cycles": 1630209,
+      "output_dense_sha256": "c7f26b1737875ca2c23f390cdab48ec8b8cc344205b83f59b1524ec6ac8e7489",
+      "productive_mxu1_fraction": 0.004686899041779305,
+      "program_sha256": "9fd0e3a024cf11cd4d2ad3b3439f09453d7ba258dcd420d91194ba9525be4f7d",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        163,
+        64
+      ],
+      "total_instructions": 64019
+    },
+    "qk15-model317": {
+      "cycles": 1034849,
+      "output_dense_sha256": "c7f26b1737875ca2c23f390cdab48ec8b8cc344205b83f59b1524ec6ac8e7489",
+      "productive_mxu1_fraction": 0.0073833235573499125,
+      "program_sha256": "d272d6c347d3cc593a24dfdc2a7bfd65b0642a0c206113fbef06c4d0b77e1115",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        163,
+        64
+      ],
+      "total_instructions": 56322
+    },
+    "qk15-model719": {
+      "cycles": 1034849,
+      "output_dense_sha256": "c7f26b1737875ca2c23f390cdab48ec8b8cc344205b83f59b1524ec6ac8e7489",
+      "productive_mxu1_fraction": 0.0073833235573499125,
+      "program_sha256": "d272d6c347d3cc593a24dfdc2a7bfd65b0642a0c206113fbef06c4d0b77e1115",
+      "seed": 719,
+      "shape_mnk": [
+        50,
+        163,
+        64
+      ],
+      "total_instructions": 56322
+    },
+    "qkbw-model317": {
+      "cycles": 501708,
+      "output_dense_sha256": "47ca353a14ecf1b9f2856d35472aa12c9f3267529a11e846c30d4825106de75d",
+      "productive_mxu1_fraction": 0.015229226960702242,
+      "program_sha256": "299c93ea99842fd1bd8b36ce8db513dc5a0f50224ab5a287f62c09fada908678",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        163,
+        64
+      ],
+      "total_instructions": 16079
+    },
+    "qkbw-model719": {
+      "cycles": 501708,
+      "output_dense_sha256": "47ca353a14ecf1b9f2856d35472aa12c9f3267529a11e846c30d4825106de75d",
+      "productive_mxu1_fraction": 0.015229226960702242,
+      "program_sha256": "299c93ea99842fd1bd8b36ce8db513dc5a0f50224ab5a287f62c09fada908678",
+      "seed": 719,
+      "shape_mnk": [
+        50,
+        163,
+        64
+      ],
+      "total_instructions": 16079
+    },
+    "qkbw-ord-model317": {
+      "cycles": 1034864,
+      "output_dense_sha256": "47ca353a14ecf1b9f2856d35472aa12c9f3267529a11e846c30d4825106de75d",
+      "productive_mxu1_fraction": 0.007383216538598309,
+      "program_sha256": "c543a17ecf010bb853fdd1acdd6116c64507473adc71195d637a15925e686c06",
+      "seed": 317,
+      "shape_mnk": [
+        50,
+        163,
+        64
+      ],
+      "total_instructions": 56339
+    }
+  },
+  "schema": "atlas.attention_batched_mxu1_comparison.v1"
+}

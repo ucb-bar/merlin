@@ -1,0 +1,25 @@
+import json, os, sys
+from dataclasses import replace
+sys.path.insert(0, os.path.join(os.environ['T'], 'atlas-mlir/test'))
+from test_already_quantized import source_request
+from atlas_mlir_native.already_quantized import prepare_source
+from atlas_mlir_native.quantized_loop import execution_layout, virtual_source, operand_reuse
+from merlin.semantic_compiler.model import TensorType
+from merlin.semantic_compiler.codegen import CodegenOptions, codegen_options
+m, n, k, b = (int(x) for x in sys.argv[1:5]); out = sys.argv[5]
+if os.environ.get('BASELINE') == '1':
+    from math import prod
+    import atlas_mlir_native.exponent_restoration as er
+    _init = er.Restoration.__init__
+    def init(self, plan, *a, **kw):
+        _init(self, plan, *a, **kw); self.hoisted_scalar_pages = self.hoisted_scalar_pages and prod(plan.batch_shape) == 1
+    er.Restoration.__init__ = init
+source = source_request(m=m, n=n, k=k, batch=(b,))
+source = replace(source, nodes=tuple(replace(node, type=TensorType((), 'i32', 'raw-bit-pattern')) if node.id == 'sw' else node for node in source.nodes))
+if os.environ.get('PER_BATCH_W') == '1':
+    source = replace(source, nodes=tuple(replace(node, type=TensorType((b, n, k), 'i8', 'raw-bit-pattern')) if node.id == 'w' else node for node in source.nodes))
+plan = prepare_source(source)
+with codegen_options(CodegenOptions(program_size_limit_bytes=65536, io_memory_bytes=1 << 26)):
+    layout = execution_layout(plan); text = virtual_source(plan, layout)
+open(out, 'w').write(text); json.dump(layout, open(out.replace('.mlir', '-layout.json'), 'w'), indent=1)
+print(operand_reuse(plan), text.count('"atlas.virtual_dma_load_bf16"'), 'bf16 loads', layout['input_buffer_bytes'])
