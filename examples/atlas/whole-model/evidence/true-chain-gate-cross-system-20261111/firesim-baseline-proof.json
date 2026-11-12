@@ -1,0 +1,137 @@
+{
+  "schema": "atlas.firesim.sparse_resident_proof.v1",
+  "qualification_status": "output_and_roi_qualified",
+  "workload_scope": "diagnostic",
+  "configuration_id": "ee290-pinned-firesim-metasim-baseline",
+  "memory_scenario": "firesim_ddr3",
+  "memory_path_id": "chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a",
+  "window_id": "atlas.dbg1_c00_delta32.v1",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_model_receipt_sha256": "fa0d020f94a12be17740ab48d3fdff02247da5c02f2a356bd1b68b606f8826b1",
+  "program_sha256": "c4df9e3d247660c141726ae31398a0fbcdfeaaed1ae079f059b1f87c8598c5af",
+  "input_sha256": "8596dbc579fb53dd38a8a6b18ad80ce7f5fe4434cb219c93a9a30680f77c6437",
+  "input_hash_scope": "manifest input-region bytes concatenated in order; output sentinel separate",
+  "output_sha256": "51791eedb1e324de2f7f0c15314305c5cf17ed0b2b730cfdd42db306aa40bbda",
+  "output_prefill": {
+    "byte": 205,
+    "bytes": 16384,
+    "sha256": "81ec3e38d65bff948e9c8b5ecc6a2f58c706c46a12205dfabb58b95ceb009544"
+  },
+  "output_validated": true,
+  "output_validated_words": 4096,
+  "uart_transport": "ChipTop0 UART0 seven-bit-safe ASCII hex; pinned FireSim bridge drops byte bit 7",
+  "target_cycles": 20116,
+  "complete_workload_target_cycles": 20116,
+  "instret": 2855,
+  "imem_bytes": 11424,
+  "vmem_capacity_bytes": 1048576,
+  "simulated_target_clock_hz": 500000000,
+  "occupancy": {
+    "bins": [
+      4264,
+      3056,
+      84,
+      136,
+      6852,
+      2816,
+      268,
+      2640
+    ],
+    "raw_bins": [
+      4265,
+      3056,
+      84,
+      136,
+      6852,
+      2816,
+      268,
+      2640
+    ],
+    "raw_roi_cycles": 20117,
+    "raw_c00_markers": 2,
+    "boundary_correction": "exclude_one_idle_tail_C00_cycle_from_bin0",
+    "bin_bits": [
+      "mxu0_compute_busy",
+      "mxu1_compute_busy",
+      "vpu_busy"
+    ],
+    "model_all_operation_busy_comparable": false
+  },
+  "engine_events": {
+    "mxu0_cmd_issue": 372,
+    "mxu1_cmd_issue": 188,
+    "mxu0_data_busy": 6288,
+    "mxu1_data_busy": 3072,
+    "vpu_cmd_issue": 196
+  },
+  "engine_event_semantics": {
+    "mxu0_data_busy": "RTL mxu0.io.dataBusy, ROI gated target cycles",
+    "mxu1_data_busy": "RTL mxu1.io.dataBusy, ROI gated target cycles",
+    "mxu0_cmd_issue": "RTL mxu0.io.cmd.valid cycles; accepted issue not proven",
+    "mxu1_cmd_issue": "RTL mxu1.io.cmd.valid cycles; accepted issue not proven",
+    "vpu_cmd_issue": "RTL vpu.io.cmd.valid cycles; accepted issue not proven",
+    "model_mxu_busy": "npu_model any live op, including compute, weight push, activation push and pop; not directly comparable"
+  },
+  "host_staging": {
+    "declared_mmio_write_bytes": 216224,
+    "first_c00_sample_target_cycle": 1395000,
+    "sample_period_target_cycles": 1000,
+    "includes_boot_and_elf_preload": true
+  },
+  "atlas_dma_bytes": 0,
+  "atlas_dram_bytes": 0,
+  "runs": {
+    "candidate": {
+      "marker": "K",
+      "dbg1_cycles": 20116,
+      "instret": 2855,
+      "output_validated": true,
+      "uart_payload_ascii": "K00004e9400000b27\n",
+      "fased": {
+        "totalReads": 3530,
+        "totalReadBeats": 28142,
+        "totalWrites": 17,
+        "totalWriteBeats": 136
+      },
+      "host_exit_observed": false
+    },
+    "clean": {
+      "marker": "K",
+      "dbg1_cycles": 20116,
+      "instret": 2855,
+      "output_validated": true,
+      "uart_payload_ascii": "K00004e9400000b27\n",
+      "fased": {
+        "totalReads": 3530,
+        "totalReadBeats": 28142,
+        "totalWrites": 17,
+        "totalWriteBeats": 136
+      },
+      "host_exit_observed": false
+    }
+  },
+  "ddr3_timing_sha256": "6b8b98ee152a5e5c325a3bddc73a5ba06e484ca4ab7201442ca0f4f6164bc431",
+  "latency_histogram_available": false,
+  "latency_histogram_reason": "Pinned FASED BaseParams.latencyHistograms=false",
+  "memory_path_proof": {
+    "model": "FASED_DDR3",
+    "fased_bridge_present": true,
+    "traffic_reaches_bridge": true,
+    "evidence_sha256": "f5d78f0f2614fc0d32ae4abc200ffe6ba8fd1fc63fd7a7ec4282576c20d7b2df"
+  },
+  "evidence_file_sha256": {
+    "merlin_manifest": "036cbcf8ed4f919fa811d8c4dcd7fef02798176b735bfba8f5326d4364c2f084",
+    "fased_header": "9224ed63f2a7ccb587c47f58dab46deeae1959cc7debaaf4e9f3c2b585ac690d",
+    "ddr3_plusargs": "6b8b98ee152a5e5c325a3bddc73a5ba06e484ca4ab7201442ca0f4f6164bc431",
+    "candidate_log": "20ba324b0e7f43d95a556c70f09fe2e45ce3548c4e5e168ca3f0ca5aa0441c2c",
+    "candidate_uart": "8f592043d37dfae069953c8c1a86dc657fda5ba5f1b88aca8d7bea0e03e0bc66",
+    "candidate_fased": "db952885f09beedcd957aebf6b705adfd61f116ce164df624f3279a3a02a1b01",
+    "clean_log": "9a51b311469635ce1cc9f9c390822b0615390a965381ee13388ace1700dba016",
+    "clean_uart": "8f592043d37dfae069953c8c1a86dc657fda5ba5f1b88aca8d7bea0e03e0bc66",
+    "clean_fased": "db952885f09beedcd957aebf6b705adfd61f116ce164df624f3279a3a02a1b01",
+    "autocounter": "bc7cc87f1653b57674c73bcb2de414a55eb994cf9403d72fe1c540ddc2e8f5cb"
+  },
+  "model_prelaunch_full_vmem_hash_claimed": false,
+  "ddr3_streamed_layer_latency_qualified": false,
+  "full_smolvla_chunk_latency_qualified": false
+}

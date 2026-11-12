@@ -1,0 +1,17 @@
+{
+  "schema": "atlas.smolvla.workload.v1",
+  "workload_scope": "diagnostic",
+  "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_paper_ready": false,
+  "source_input_kind": "true_quantized_chain_gate_activation",
+  "stages": [
+    {
+      "id": "expert.0.mlp.gate_n128_quantized_chain",
+      "invocations": 1,
+      "phases": [
+        "gate_n128"
+      ]
+    }
+  ]
+}

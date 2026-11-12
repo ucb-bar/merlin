@@ -1,0 +1,436 @@
+{
+  "comparisons": [
+    {
+      "invocation": 0,
+      "left": "board:board_no_dram:atlas-sophialake-bringup-gate-n128-baseline:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1",
+      "phase_id": "gate_n128",
+      "right": "board:board_no_dram:atlas-sophialake-bringup-gate-n128-lookahead:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1",
+      "right_vs_left_speedup": 1.061642389698121,
+      "same_binary_input_output": false,
+      "same_input_output": true,
+      "same_memory_path": true,
+      "same_memory_scenario": true,
+      "same_program": false,
+      "same_window": true,
+      "stage_id": "expert.0.mlp.gate_n128_quantized_chain",
+      "target_cycle_delta": -1168
+    },
+    {
+      "invocation": 0,
+      "left": "board:board_no_dram:atlas-sophialake-bringup-gate-n128-baseline:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1",
+      "phase_id": "gate_n128",
+      "right": "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-baseline:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1",
+      "right_vs_left_speedup": null,
+      "same_binary_input_output": false,
+      "same_input_output": false,
+      "same_memory_path": false,
+      "same_memory_scenario": false,
+      "same_program": true,
+      "same_window": true,
+      "stage_id": "expert.0.mlp.gate_n128_quantized_chain",
+      "target_cycle_delta": null
+    },
+    {
+      "invocation": 0,
+      "left": "board:board_no_dram:atlas-sophialake-bringup-gate-n128-baseline:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1",
+      "phase_id": "gate_n128",
+      "right": "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-lookahead:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1",
+      "right_vs_left_speedup": null,
+      "same_binary_input_output": false,
+      "same_input_output": false,
+      "same_memory_path": false,
+      "same_memory_scenario": false,
+      "same_program": false,
+      "same_window": true,
+      "stage_id": "expert.0.mlp.gate_n128_quantized_chain",
+      "target_cycle_delta": null
+    },
+    {
+      "invocation": 0,
+      "left": "board:board_no_dram:atlas-sophialake-bringup-gate-n128-lookahead:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1",
+      "phase_id": "gate_n128",
+      "right": "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-baseline:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1",
+      "right_vs_left_speedup": null,
+      "same_binary_input_output": false,
+      "same_input_output": false,
+      "same_memory_path": false,
+      "same_memory_scenario": false,
+      "same_program": false,
+      "same_window": true,
+      "stage_id": "expert.0.mlp.gate_n128_quantized_chain",
+      "target_cycle_delta": null
+    },
+    {
+      "invocation": 0,
+      "left": "board:board_no_dram:atlas-sophialake-bringup-gate-n128-lookahead:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1",
+      "phase_id": "gate_n128",
+      "right": "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-lookahead:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1",
+      "right_vs_left_speedup": null,
+      "same_binary_input_output": false,
+      "same_input_output": false,
+      "same_memory_path": false,
+      "same_memory_scenario": false,
+      "same_program": true,
+      "same_window": true,
+      "stage_id": "expert.0.mlp.gate_n128_quantized_chain",
+      "target_cycle_delta": null
+    },
+    {
+      "invocation": 0,
+      "left": "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-baseline:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1",
+      "phase_id": "gate_n128",
+      "right": "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-lookahead:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1",
+      "right_vs_left_speedup": 1.061642389698121,
+      "same_binary_input_output": false,
+      "same_input_output": true,
+      "same_memory_path": true,
+      "same_memory_scenario": true,
+      "same_program": false,
+      "same_window": true,
+      "stage_id": "expert.0.mlp.gate_n128_quantized_chain",
+      "target_cycle_delta": -1168
+    }
+  ],
+  "expected_phase_invocations": 1,
+  "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "scenarios": {
+    "board:board_no_dram:atlas-sophialake-bringup-gate-n128-baseline:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1": {
+      "backend": "board",
+      "complete_workload_target_cycles": 20116,
+      "configuration_id": "atlas-sophialake-bringup-gate-n128-baseline",
+      "engine_duty": null,
+      "full_chunk_inference_seconds": null,
+      "full_chunk_target_cycles": null,
+      "inference_transfer_qualified": false,
+      "measured_phase_invocations": 1,
+      "memory_path_id": "sophialake_soc_jtag_vmem",
+      "memory_scenario": "board_no_dram",
+      "missing": [],
+      "observed_subset_accounted_debug_seconds": null,
+      "observed_subset_debug_transfer_seconds": 105.655,
+      "observed_subset_inference_seconds": null,
+      "observed_subset_instret": 2855,
+      "observed_subset_kernel_seconds": null,
+      "observed_subset_target_cycles": 20116,
+      "occupancy_bins": null,
+      "productive_utilization": {
+        "mxu0": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "mxu1": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "vpu": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_lane_ops_per_cycle": null,
+          "valid_lane_ops": null
+        }
+      },
+      "transfers": {
+        "activation_in": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "control": {
+          "bytes": 0,
+          "seconds": 0.18
+        },
+        "imem_in": {
+          "bytes": 11424,
+          "seconds": 0.482
+        },
+        "initial_state": {
+          "bytes": 1048576,
+          "seconds": 46.946
+        },
+        "output_out": {
+          "bytes": 1048576,
+          "seconds": 18.46
+        },
+        "restore": {
+          "bytes": 1060000,
+          "seconds": 39.587
+        },
+        "unclassified_input": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "weights_in": {
+          "bytes": 0,
+          "seconds": 0.0
+        }
+      },
+      "window_id": "atlas.dbg1_c00_delta32.v1"
+    },
+    "board:board_no_dram:atlas-sophialake-bringup-gate-n128-lookahead:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1": {
+      "backend": "board",
+      "complete_workload_target_cycles": 18948,
+      "configuration_id": "atlas-sophialake-bringup-gate-n128-lookahead",
+      "engine_duty": null,
+      "full_chunk_inference_seconds": null,
+      "full_chunk_target_cycles": null,
+      "inference_transfer_qualified": false,
+      "measured_phase_invocations": 1,
+      "memory_path_id": "sophialake_soc_jtag_vmem",
+      "memory_scenario": "board_no_dram",
+      "missing": [],
+      "observed_subset_accounted_debug_seconds": null,
+      "observed_subset_debug_transfer_seconds": 96.705,
+      "observed_subset_inference_seconds": null,
+      "observed_subset_instret": 2947,
+      "observed_subset_kernel_seconds": null,
+      "observed_subset_target_cycles": 18948,
+      "occupancy_bins": null,
+      "productive_utilization": {
+        "mxu0": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "mxu1": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "vpu": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_lane_ops_per_cycle": null,
+          "valid_lane_ops": null
+        }
+      },
+      "transfers": {
+        "activation_in": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "control": {
+          "bytes": 0,
+          "seconds": 0.21
+        },
+        "imem_in": {
+          "bytes": 11792,
+          "seconds": 0.556
+        },
+        "initial_state": {
+          "bytes": 1048576,
+          "seconds": 36.367
+        },
+        "output_out": {
+          "bytes": 1048576,
+          "seconds": 18.897
+        },
+        "restore": {
+          "bytes": 1060368,
+          "seconds": 40.675
+        },
+        "unclassified_input": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "weights_in": {
+          "bytes": 0,
+          "seconds": 0.0
+        }
+      },
+      "window_id": "atlas.dbg1_c00_delta32.v1"
+    },
+    "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-baseline:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1": {
+      "backend": "firesim",
+      "complete_workload_target_cycles": 20116,
+      "configuration_id": "ee290-pinned-firesim-metasim-baseline",
+      "engine_duty": {
+        "mxu0": 0.42990654205607476,
+        "mxu0_vpu_overlap": 0.2712268840723802,
+        "mxu1": 0.15549811095645258,
+        "mxu1_vpu_overlap": 0.14456154305030822,
+        "triple_overlap": 0.13123881487373235,
+        "vpu": 0.6251739908530523
+      },
+      "full_chunk_target_cycles": null,
+      "measured_phase_invocations": 1,
+      "memory_path_id": "chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a",
+      "memory_scenario": "firesim_ddr3",
+      "missing": [],
+      "observed_subset_instret": 2855,
+      "observed_subset_target_cycles": 20116,
+      "occupancy_bins": [
+        4264,
+        3056,
+        84,
+        136,
+        6852,
+        2816,
+        268,
+        2640
+      ],
+      "productive_utilization": {
+        "mxu0": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "mxu1": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "vpu": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_lane_ops_per_cycle": null,
+          "valid_lane_ops": null
+        }
+      },
+      "transfers": {
+        "activation_in": {
+          "bytes": 94208,
+          "seconds": 0.0
+        },
+        "control": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "imem_in": {
+          "bytes": 11424,
+          "seconds": 0.0
+        },
+        "initial_state": {
+          "bytes": 16384,
+          "seconds": 0.0
+        },
+        "output_out": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "restore": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "unclassified_input": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "weights_in": {
+          "bytes": 94208,
+          "seconds": 0.0
+        }
+      },
+      "window_id": "atlas.dbg1_c00_delta32.v1"
+    },
+    "firesim:firesim_ddr3:ee290-pinned-firesim-metasim-lookahead:chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a:atlas.dbg1_c00_delta32.v1": {
+      "backend": "firesim",
+      "complete_workload_target_cycles": 18948,
+      "configuration_id": "ee290-pinned-firesim-metasim-lookahead",
+      "engine_duty": {
+        "mxu0": 0.45640700865526707,
+        "mxu0_vpu_overlap": 0.29955668144395187,
+        "mxu1": 0.16508338610935192,
+        "mxu1_vpu_overlap": 0.15558370276546338,
+        "triple_overlap": 0.13468439940890858,
+        "vpu": 0.6645556259235803
+      },
+      "full_chunk_target_cycles": null,
+      "measured_phase_invocations": 1,
+      "memory_path_id": "chiptop0_serialtl_chiptop1_axi_fased_ddr3_sg093_500mhz_6b8b98ee152a",
+      "memory_scenario": "firesim_ddr3",
+      "missing": [],
+      "observed_subset_instret": 2947,
+      "observed_subset_target_cycles": 18948,
+      "occupancy_bins": [
+        3340,
+        2836,
+        44,
+        136,
+        6520,
+        3124,
+        396,
+        2552
+      ],
+      "productive_utilization": {
+        "mxu0": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "mxu1": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "vpu": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_lane_ops_per_cycle": null,
+          "valid_lane_ops": null
+        }
+      },
+      "transfers": {
+        "activation_in": {
+          "bytes": 94208,
+          "seconds": 0.0
+        },
+        "control": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "imem_in": {
+          "bytes": 11792,
+          "seconds": 0.0
+        },
+        "initial_state": {
+          "bytes": 16384,
+          "seconds": 0.0
+        },
+        "output_out": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "restore": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "unclassified_input": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "weights_in": {
+          "bytes": 94208,
+          "seconds": 0.0
+        }
+      },
+      "window_id": "atlas.dbg1_c00_delta32.v1"
+    }
+  },
+  "schema": "atlas.smolvla.coverage.v1",
+  "source_contract_sha256": null,
+  "source_input_kind": "true_quantized_chain_gate_activation",
+  "source_paper_ready": false,
+  "workload_scope": "diagnostic"
+}
