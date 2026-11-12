@@ -70,7 +70,9 @@ def main() -> None:
     profiled = compiled.get("kernel_cycle_profile") is not None
     if profiled and compiled["kernel_cycle_profile"].get("schema") != "atlas.dbg1_c00_delta32.v1":
         raise ValueError("unsupported kernel-cycle profile window")
-    session_fixture = source.get("source_fixture_schema") == "smolvla.atlas_full_session_gate_fixture.v1"
+    source_site_fixture = source.get("source_fixture_schema") == "smolvla.atlas_full_session_gate_fixture.v1"
+    chain_fixture = source.get("source_fixture_schema") == "smolvla.atlas_quantized_chain_gate_fixture.v1"
+    session_fixture = source_site_fixture or chain_fixture
     if digest(args.fixture_npz.read_bytes()) != source["fixture_sha256"]:
         raise ValueError("pinned source fixture bytes differ")
     if session_fixture:
@@ -82,12 +84,20 @@ def main() -> None:
             or capture["fixture_sha256"] != source["fixture_sha256"]
             or (source["activation_e8m0_code"], source["weight_e8m0_code"]) != (121, 115)
             or source["output_scale_power"] != -18
+            or (
+                chain_fixture
+                and (
+                    source.get("quantized_chain_activation") is not True
+                    or source.get("prefix_cache_sha256") != capture.get("prefix_cache_sha256")
+                    or capture.get("matches_exported_quantized_flow_input") is not True
+                )
+            )
         ):
-            raise ValueError("full-session quantization binding differs")
+            raise ValueError("source-site or quantized-chain binding differs")
     with np.load(args.fixture_npz, allow_pickle=False) as fixture:
         if session_fixture:
             a_words = np.zeros((64, 736), dtype=np.uint16)
-            a_words[:50, :720] = fixture["source_activation_bf16_words"]
+            a_words[:50, :720] = fixture["activation_bf16_words" if chain_fixture else "source_activation_bf16_words"]
             a_words = a_words.reshape(2, 32, 23, 32).transpose(0, 2, 1, 3).copy()
             a_fp8 = np.zeros((64, 736), dtype=np.uint8)
             a_fp8[:50, :720] = fixture["activation_fp8"]
@@ -95,13 +105,13 @@ def main() -> None:
             w_fp8 = np.zeros((128, 736), dtype=np.uint8)
             w_fp8[:, :720] = fixture["weight_fp8"]
             w_fp8 = w_fp8.reshape(4, 32, 23, 32).transpose(0, 2, 1, 3).copy()
-            source_fp32 = fixture["source_output_fp32"].copy()
-            torchao_fp32 = fixture["torchao_output_fp32"].copy()
+            reference_fp32 = fixture["quantized_gate_output_fp32" if chain_fixture else "source_output_fp32"].copy()
+            torchao_fp32 = None if chain_fixture else fixture["torchao_output_fp32"].copy()
         else:
             a_words = fixture["source_activation_bf16_words"].copy()
             a_fp8 = fixture["activation_fp8"].copy()
             w_fp8 = fixture["weight_fp8"][: args.n_tiles].copy()
-            source_fp32 = fixture["source_output_float32"][:, : args.n_tiles * 32].copy()
+            reference_fp32 = fixture["source_output_float32"][:, : args.n_tiles * 32].copy()
             torchao_fp32 = None
     if a_words.shape != (2, 23, 32, 32) or w_fp8.shape != (args.n_tiles, 23, 32, 32):
         raise ValueError("wrong M64/N source geometry")
@@ -274,7 +284,7 @@ def main() -> None:
             oracle_float[m * 32 : (m + 1) * 32, n * 32 : (n + 1) * 32] = (oracles[m][n].astype(np.uint32) << 16).view(
                 np.float32
             )
-    delta = np.abs(oracle_float[:50] - source_fp32)
+    delta = np.abs(oracle_float[:50] - reference_fp32)
     torchao_delta = np.abs(oracle_float[:50] - torchao_fp32) if torchao_fp32 is not None else None
     cycles = samples[0]["device_cycles"]
     target_cycles = samples[0]["kernel_cycle_delta32_dbg1"] if profiled else cycles
@@ -303,6 +313,8 @@ def main() -> None:
         "request_digest": source["request_digest"],
         "quantization_id": source.get("quantization_id"),
         "source_fixture_schema": source.get("source_fixture_schema"),
+        "quantized_chain_activation": source.get("quantized_chain_activation", False),
+        "prefix_cache_sha256": source.get("prefix_cache_sha256"),
         "model_source": model_source_identity(args),
         "random_init_seeds": [317, 719],
         "samples": samples,
@@ -333,8 +345,13 @@ def main() -> None:
         "mxu0_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / cycles,
         "mxu1_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitInner"] / cycles,
         "vpu_engine_busy_fraction": samples[0]["unit_busy_cycles"]["VectorExecutionUnit"] / cycles,
-        "source_fp32_mean_absolute_error": float(delta.mean()),
-        "source_fp32_max_absolute_error": float(delta.max()),
+        "reference_fp32_scope": "quantized_chain_gate_output" if chain_fixture else "source_model_gate_output",
+        "reference_fp32_mean_absolute_error": float(delta.mean()),
+        "reference_fp32_max_absolute_error": float(delta.max()),
+        "source_fp32_mean_absolute_error": float(delta.mean()) if not chain_fixture else None,
+        "source_fp32_max_absolute_error": float(delta.max()) if not chain_fixture else None,
+        "quantized_chain_fp32_mean_absolute_error": float(delta.mean()) if chain_fixture else None,
+        "quantized_chain_fp32_max_absolute_error": float(delta.max()) if chain_fixture else None,
         "torchao_fp32_mean_absolute_error": float(torchao_delta.mean()) if torchao_delta is not None else None,
         "torchao_fp32_max_absolute_error": float(torchao_delta.max()) if torchao_delta is not None else None,
         "checked_vmem_start": 0,

@@ -416,7 +416,9 @@ def main() -> None:
     if args.out_dir.exists():
         parser.error("output directory must be fresh")
     capture = json.loads(args.fixture_receipt.read_text())
-    session_fixture = capture.get("schema") == "smolvla.atlas_full_session_gate_fixture.v1"
+    source_site_fixture = capture.get("schema") == "smolvla.atlas_full_session_gate_fixture.v1"
+    chain_fixture = capture.get("schema") == "smolvla.atlas_quantized_chain_gate_fixture.v1"
+    session_fixture = source_site_fixture or chain_fixture
     if (
         digest(args.fixture_npz.read_bytes()) != capture.get("fixture_sha256")
         or (
@@ -426,7 +428,17 @@ def main() -> None:
                 or capture.get("quantization_id") != "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6"
                 or capture.get("source_module") != "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj"
                 or capture.get("fixture_mnk") != [50, 128, 720]
-                or capture.get("full_mnk") != [50, 2048, 720]
+                or (source_site_fixture and capture.get("full_mnk") != [50, 2048, 720])
+                or (
+                    chain_fixture
+                    and (
+                        capture.get("prefix_cache_sha256")
+                        != "7c72e5714aa05933793c03d2d1393906ac79fed172c9fec0d8017afe8c852fbf"
+                        or capture.get("matches_exported_quantized_flow_input") is not True
+                        or capture.get("source_site_fixture_sha256")
+                        != "9074f1e2f7a63077a5d98b419e4d87ca6c95ecc859be54ba9b9436386a396a43"
+                    )
+                )
                 or (capture.get("activation_e8m0_code"), capture.get("weight_e8m0_code")) != (121, 115)
             )
         )
@@ -451,7 +463,7 @@ def main() -> None:
             arrays[name] = value.copy()
     if session_fixture:
         a_words = np.zeros((64, 736), dtype=np.uint16)
-        a_words[:50, :720] = arrays["source_activation_bf16_words"]
+        a_words[:50, :720] = arrays["activation_bf16_words" if chain_fixture else "source_activation_bf16_words"]
         a_words = a_words.reshape(2, 32, 23, 32).transpose(0, 2, 1, 3).copy()
         a_fp8 = np.zeros((64, 736), dtype=np.uint8)
         a_fp8[:50, :720] = arrays["activation_fp8"]
@@ -535,6 +547,11 @@ def main() -> None:
                         "activation_e8m0_code": capture["activation_e8m0_code"],
                         "weight_e8m0_code": capture["weight_e8m0_code"],
                         "output_scale_power": output_scale_power,
+                        **(
+                            {"prefix_cache_sha256": capture["prefix_cache_sha256"], "quantized_chain_activation": True}
+                            if chain_fixture
+                            else {"quantized_chain_activation": False}
+                        ),
                     }
                     if session_fixture
                     else {}
