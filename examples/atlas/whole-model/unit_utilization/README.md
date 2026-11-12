@@ -108,17 +108,21 @@ and MXU1's one-row-per-valid-feed sequencer SHA256
 The pinned 302-Linear full-session TorchAO capture contains first vision
 encoder layer q projection weight `[768,768]` and MLP fc1 weight `[3072,768]`
 as E4M3 FP8 with E8M0 scale codes `[122,117]` at both sites. The session's
-seeded synthetic image and quantized weights are source-bound; its archive
-does not save the layer0 q projection or fc1 runtime activations. A replay
-capture in the editable model2MLIR task is in progress and must match the
-archived quantized prefix cache before its values are admitted as source-run
-cutpoints.
+seeded synthetic image and quantized weights are source-bound. A replay of
+that same seed0 image through all 302 TorchAO Linear transforms captured the
+actual q projection and fc1 inputs and outputs. Its full prefix KV array
+exactly matches the archived quantized flow input; both FP8 weight tensors
+match the captured safetensors bytes and both activation FP8 tensors match
+independent packing. The compressed fixture lives at
+`../../../../../.tmp/vision-layer0-quantized-source-v1/vision_layer0.npz`
+(SHA256 `30770ba381cff1defa9d0ce2504790762ff897acae01bc5a8e97dcc7b764376c`);
+the source receipt and replay script are committed in the managed model2MLIR
+task. These are source-run values from a seeded synthetic image, not a real
+camera sample, and no Atlas vision computation has been executed yet.
 For M1024, even the q projection FP8 input (786,432 bytes) plus BF16 output
 (1,572,864 bytes) exceeds bringup VMEM; fc1 weights alone need 2,359,296
 FP8 bytes and its BF16 output 6,291,456 bytes. A 32×128×768 panel group can
-fit 131,072 bytes of FP8 A/B plus BF16 output and has no K padding, but the
-exact layer0 activation capture has not yet been qualified. A source-weight
-plus diagnostic-activation case is possible now. Full M1024 operation latency
+fit 131,072 bytes of FP8 A/B plus BF16 output and has no K padding. Full M1024 operation latency
 is in scope for npu_model and verified FireSim Atlas DMA to DDR3; no-DRAM
 bringup can only run bounded correctness/isolation tiles. No generator-side
 interleave or prefetch phase policy was added for this case.
