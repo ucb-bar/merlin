@@ -1,0 +1,78 @@
+{
+  "schema": "smolvla.atlas_gate_full_layer.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "checkpoint_config_sha256": "650584b56c104720f7a3c91d1ec6bec9e8de8ac11e60c92ba2fa82d93eda147d",
+  "module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+  "full_mnk": [
+    50,
+    2048,
+    720
+  ],
+  "tile_mnk": [
+    50,
+    2048,
+    720
+  ],
+  "n_tiles": 64,
+  "padded_m": 64,
+  "padded_k": 736,
+  "k_panels": 23,
+  "activation_e8m0_code": 122,
+  "weight_e8m0_code": 116,
+  "bias_present": false,
+  "reference_panel_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "reference_full_k_tile_sha256": "6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb",
+  "reference_n128_sha256": "ce84e24e94ad89421018018ed6963e75f24d22cc6ed818166548d10ede0d0d5f",
+  "fixture_sha256": "cf5c9d8dc2a265ace5704213b70304761de7f3f13106aa86fef87bd057bb58f5",
+  "arrays": {
+    "source_activation_bf16_words": {
+      "shape": [
+        2,
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "edb8320602eb6184390ddd3dd7d3ec148ee6c9ee1bf16c81297c4184ef855943"
+    },
+    "source_weight_bf16_words": {
+      "shape": [
+        64,
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "a5d43b17ee56280305bbf534d316ead56cebdf87d8dacdcd35bb5082f3dbc958"
+    },
+    "activation_fp8": {
+      "shape": [
+        2,
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "506f05fa38d8678dc06798b6484d07607e9651eb4be1b61d1c18a1487d121183"
+    },
+    "weight_fp8": {
+      "shape": [
+        64,
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "dfd7fa0fdf5c8481f98d19072bc1ee08090da4c70a8cea56bf77891198665b5a"
+    },
+    "source_output_float32": {
+      "shape": [
+        50,
+        2048
+      ],
+      "dtype": "float32",
+      "sha256": "df291e32ac65e6bce3886e80dfe8a8b66f974bcbfed130271688810dc79c92d4"
+    }
+  }
+}

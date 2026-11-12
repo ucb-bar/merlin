@@ -1,0 +1,41 @@
+{
+  "schema": "merlin.attention_head0_resident_two_invocations.v1",
+  "execution_tier": "assembled_final_outputs_of_two_registered_compiler_model_runs",
+  "board_runs": 0,
+  "source_fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "query_invocations": [
+    {
+      "query_block": 0,
+      "receipt_sha256": "ecc5c70fe740fc751baa3572ae58476ed4d3aa851acf09c424bdb95560f021a8",
+      "target_sha256": "a2dd1b1dc6cc7d499c3abf7154e6442e2609f93376b0b0f7c949722db129a0ed",
+      "program_sha256": "9947e601d50674d99d197b47b01c624ab7bb0d66ae0a126325c03ae66196da4d",
+      "cycles": 13553
+    },
+    {
+      "query_block": 1,
+      "receipt_sha256": "05ea051f0e8efc1c264e4f387411cf869862d95b042da37a4d73d0d83fcd4e09",
+      "target_sha256": "e40cc546b792a09fd4c656382bf17eb9f747bf9586536ae3b58ec4be1935874b",
+      "program_sha256": "9947e601d50674d99d197b47b01c624ab7bb0d66ae0a126325c03ae66196da4d",
+      "cycles": 13553
+    }
+  ],
+  "query_rows": 50,
+  "keys": 163,
+  "reduction_width": 64,
+  "output_columns": 64,
+  "target_layout": "P FP8[50,163] || output BF16[50,64]",
+  "target_sha256": "3932a596b7846cfeeed3767fa2895bcff0ff8924a5d9a46f30f58d5f9d595027",
+  "p_codes_sha256": "ec07d5ea4023e702f4fbc5eda4785daefb960d68986ac745e71d68617565f624",
+  "out_bf16_sha256": "50ac22a1a0522dfbe420f5978f13cbcb00bef1837a37aeee34b9058decf556b2",
+  "total_model_cycles": 27106,
+  "diagnostics": {
+    "p_max_abs_vs_quantized_fp32": 0.012562378644990435,
+    "out_max_abs_vs_quantized_fp32": 0.006208023508631033,
+    "p_max_abs_vs_source_fp32": 0.024521201848983765,
+    "out_max_abs_vs_source_fp32": 0.018049269914627075,
+    "p_row_sum_min": 0.9864044189453125,
+    "p_row_sum_max": 1.0281982421875
+  },
+  "requires_dram": false,
+  "runtime_boundary": "Q BF16, K FP8 and V FP8 are staged source fixtures; projections are not connected"
+}

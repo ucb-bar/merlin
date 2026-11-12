@@ -1,0 +1,83 @@
+{
+  "schema": "merlin.smolvla_gate_vmem_banking_plan.v1",
+  "status": "capacity_only_no_executable",
+  "board_ready": false,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "source_first_cases_sha256": "48e79d41d71ce4744e73ecfc3795a0cb50a881c91e0832a955bf270468c0dddf",
+  "checkpoint_revision": "c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+  "source_mnk": [
+    50,
+    2048,
+    720
+  ],
+  "padded_k": 736,
+  "k_panels": 23,
+  "n_bank_columns": 896,
+  "phases": [
+    {
+      "first_output_column": 0,
+      "columns": 896,
+      "fp8_weight_bytes": 659456,
+      "immutable_weight_only": true
+    },
+    {
+      "first_output_column": 896,
+      "columns": 896,
+      "fp8_weight_bytes": 659456,
+      "immutable_weight_only": true
+    },
+    {
+      "first_output_column": 1792,
+      "columns": 256,
+      "fp8_weight_bytes": 188416,
+      "immutable_weight_only": true
+    }
+  ],
+  "vmem_limit_bytes": 1048576,
+  "vmem_regions": [
+    {
+      "name": "bf16_activation_padded_k",
+      "address": 4096,
+      "logical_bytes": 73600,
+      "allocated_bytes": 73728,
+      "end_exclusive": 77824
+    },
+    {
+      "name": "bf16_output_all_columns",
+      "address": 77824,
+      "logical_bytes": 204800,
+      "allocated_bytes": 204800,
+      "end_exclusive": 282624
+    },
+    {
+      "name": "fp8_weight_one_n_bank",
+      "address": 282624,
+      "logical_bytes": 659456,
+      "allocated_bytes": 659456,
+      "end_exclusive": 942080
+    },
+    {
+      "name": "reserved_constants",
+      "address": 942080,
+      "logical_bytes": 8192,
+      "allocated_bytes": 8192,
+      "end_exclusive": 950272
+    },
+    {
+      "name": "device_scratch",
+      "address": 950272,
+      "logical_bytes": 32768,
+      "allocated_bytes": 32768,
+      "end_exclusive": 983040
+    }
+  ],
+  "guard_before_address": 4092,
+  "guard_after_address": 983040,
+  "vmem_peak_end_exclusive_with_guard": 983044,
+  "vmem_headroom_bytes": 65532,
+  "host_numeric_intermediate_bytes": 0,
+  "transport_gap": "immutable FP8 weight bank load via UART/JTAG between phases not implemented",
+  "compute_gap": "source-derived full-K720 accumulation, bias, and all-M/N tiling not executed"
+}

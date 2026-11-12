@@ -1,0 +1,22 @@
+{
+  "all_masked_row_softmax_f32": [
+    0.5,
+    0.5
+  ],
+  "guard_max_equals_negative_infinity": false,
+  "mask_sentinel_decimal": -2.3819763e+38,
+  "mask_sentinel_f32_bits": "0xff333332",
+  "mask_values_f32_bits": [
+    "0x00000000",
+    "0xff333332"
+  ],
+  "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+  "openpi_source_sha256": "dcd7b6f508808ce4b7170a1720a4c62c6da04edae3652d16c94a469dca924e16",
+  "partly_masked_row_softmax_f32": [
+    1.0,
+    0.0
+  ],
+  "schema": "merlin.pi05_mask_semantics_probe.v1",
+  "scope": "two small source-mask examples; not an Atlas attention or model accuracy result",
+  "torch_version": "2.7.1+cpu"
+}

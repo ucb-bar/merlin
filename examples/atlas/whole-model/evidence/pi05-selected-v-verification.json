@@ -1,0 +1,57 @@
+{
+  "device_cycles": [
+    927758,
+    927758
+  ],
+  "dma_bytes_by_operand": {
+    "activation_load": 524288,
+    "output_store": 32768,
+    "weight_load": 524288
+  },
+  "dma_load_bytes": 1048576,
+  "dma_store_bytes": 32768,
+  "format_only_vs_source_f32": {
+    "max_abs": 0.09752273559570312,
+    "mean_abs": 0.014936776042750352,
+    "rms": 0.019074276376578693
+  },
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_latency_mode": "unloaded",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096,
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "numerics": "rtl",
+    "vmem_size": 1572864
+  },
+  "model_vs_format_only_f32": {
+    "max_abs": 1.4073905944824219,
+    "mean_abs": 0.07119138690817635,
+    "rms": 0.1286963952480545
+  },
+  "model_vs_source_f32": {
+    "max_abs": 1.4691886901855469,
+    "mean_abs": 0.07509836021300544,
+    "rms": 0.1331951268228773
+  },
+  "operand_manifest_sha256": "981a573d74d5625c28243eb195486b7df5db631ce5549b503d465214873c7ebe",
+  "output_sha256": "9d3e27cbcdd16e37fa5f054579aa4a46b58d1d8dccd4ce0efc91f9665830f5e7",
+  "program_sha256": "400a5a17bc77d49ef0f1522dccc5d995b71e670e56e8e303f3340cb2444d425b",
+  "receipt_sha256": "b08e79bbb018cfeb5574b362752d492802d0126c9966ad6721524a85a809c0ad",
+  "rtl_fma_sampled_mac_checks": 5,
+  "rtl_timing_measured": false,
+  "schema": "merlin.atlas_pi05_real_expert_projection_verification.v1",
+  "scope": "one_complete_expert_v_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation",
+  "source_layer_equivalence_qualified": false,
+  "source_rms_f32": 3.4916618917800104,
+  "worst_unrounded_dot_coordinate": [
+    13,
+    222
+  ]
+}

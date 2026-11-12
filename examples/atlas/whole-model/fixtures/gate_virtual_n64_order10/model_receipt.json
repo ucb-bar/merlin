@@ -1,0 +1,64 @@
+{
+  "schema": "merlin.smolvla_gate64_virtual_compiled_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "81c565a4aac573a6a334b74e9f68fea4a60b2ee44bb04678dd4554880178affe",
+  "program_sha256": "ac3a1869d07ed7dbdbc155fc31997d6a9be905b0309f4850237394caad276a37",
+  "request_digest": "f715f70ca6950908c84a48b92f136b985e9586effdaedb64d4b6414159dbc24f",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "samples": [
+    {
+      "device_cycles": 5790,
+      "cycle_csr": 5790,
+      "instruction_csr": 723,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 257,
+        "MatrixExecutionUnitSystolic": 4486,
+        "MatrixExecutionUnitInner": 770,
+        "VectorExecutionUnit": 3191,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 3360
+      },
+      "output_sha256": [
+        "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+        "3e29270365fc2d517b041f21577ea0e71c8d280fc0bfc8aa84ecbc22dc7999c3"
+      ],
+      "full_vmem_sha256": "ad4a7759038c2a78a7f6dec6ec1e5d0c615e087fda2cf7d37e617681a1ed9817"
+    },
+    {
+      "device_cycles": 5790,
+      "cycle_csr": 5790,
+      "instruction_csr": 723,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 257,
+        "MatrixExecutionUnitSystolic": 4486,
+        "MatrixExecutionUnitInner": 770,
+        "VectorExecutionUnit": 3191,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 3360
+      },
+      "output_sha256": [
+        "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+        "3e29270365fc2d517b041f21577ea0e71c8d280fc0bfc8aa84ecbc22dc7999c3"
+      ],
+      "full_vmem_sha256": "ad4a7759038c2a78a7f6dec6ec1e5d0c615e087fda2cf7d37e617681a1ed9817"
+    }
+  ],
+  "exact_target_oracle": true,
+  "valid_useful_mac_count": 1474560,
+  "valid_useful_mac_per_cycle": 254.67357512953367,
+  "mxu0_engine_busy_fraction": 0.7747841105354059,
+  "vpu_engine_busy_fraction": 0.5511226252158895,
+  "source_fp32_mean_absolute_error": 0.021448303014039993,
+  "source_fp32_max_absolute_error": 0.16622471809387207,
+  "checked_vmem_start": 0,
+  "checked_vmem_end": 1048576,
+  "requires_dram": false,
+  "dma_bytes": 0
+}

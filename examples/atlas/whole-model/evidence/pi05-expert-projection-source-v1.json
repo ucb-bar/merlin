@@ -1,0 +1,149 @@
+{
+  "application_input_fixture_sha256": "c273b87fe4a521cf100f455483ddeca3afdd46cd7dad98e868edf1619d4785f7",
+  "atlas_execution": false,
+  "rows": {
+    "mlp.down_proj": {
+      "activation": {
+        "bytes": 819200,
+        "filename": "mlp-down_proj-activation-f32.bin",
+        "sha256": "d2b9466e4e7534555ccf19a42116ea2b592a2e577494691578a96684b7aed4c2",
+        "shape": [
+          50,
+          4096
+        ]
+      },
+      "source-output": {
+        "bytes": 204800,
+        "filename": "mlp-down_proj-source-output-f32.bin",
+        "sha256": "9b4325bc08b15f4bfe9c31f1f6272bdac7d6386f939e491a81885ecc2c1f96c4",
+        "shape": [
+          50,
+          1024
+        ]
+      }
+    },
+    "mlp.gate_proj": {
+      "activation": {
+        "bytes": 204800,
+        "filename": "mlp-gate_proj-activation-f32.bin",
+        "sha256": "3895383141de0d65e5ff11a2de73819bd0ea5ac5efbecf0e726bc3645d0a86c0",
+        "shape": [
+          50,
+          1024
+        ]
+      },
+      "source-output": {
+        "bytes": 819200,
+        "filename": "mlp-gate_proj-source-output-f32.bin",
+        "sha256": "33dc44f5813d695a1c15da6baa215b411f64ea94aa3802e6794fdf16c9f08dcb",
+        "shape": [
+          50,
+          4096
+        ]
+      }
+    },
+    "mlp.up_proj": {
+      "activation": {
+        "bytes": 204800,
+        "filename": "mlp-up_proj-activation-f32.bin",
+        "sha256": "3895383141de0d65e5ff11a2de73819bd0ea5ac5efbecf0e726bc3645d0a86c0",
+        "shape": [
+          50,
+          1024
+        ]
+      },
+      "source-output": {
+        "bytes": 819200,
+        "filename": "mlp-up_proj-source-output-f32.bin",
+        "sha256": "42f0b8a6acd5adb165de8549b513cdc57c763e29f9417fb1207576b9968631f2",
+        "shape": [
+          50,
+          4096
+        ]
+      }
+    },
+    "self_attn.k_proj": {
+      "activation": {
+        "bytes": 204800,
+        "filename": "self_attn-k_proj-activation-f32.bin",
+        "sha256": "6fe303e4adeee0962a8b934b75bd3addcc7a72793d6a1a08c2a6114d4aa279f4",
+        "shape": [
+          50,
+          1024
+        ]
+      },
+      "source-output": {
+        "bytes": 51200,
+        "filename": "self_attn-k_proj-source-output-f32.bin",
+        "sha256": "0ddf633b8d33f4db30d722c8b8ec4294e9c96972b4eae1bebb20a09c3052042b",
+        "shape": [
+          50,
+          256
+        ]
+      }
+    },
+    "self_attn.o_proj": {
+      "activation": {
+        "bytes": 409600,
+        "filename": "self_attn-o_proj-activation-f32.bin",
+        "sha256": "7e3265cefd7cbc332721e3c4b0359363a445e5582bf625c9dfd498735ab10607",
+        "shape": [
+          50,
+          2048
+        ]
+      },
+      "source-output": {
+        "bytes": 204800,
+        "filename": "self_attn-o_proj-source-output-f32.bin",
+        "sha256": "a7f1b688c00dbb00c4568cd483aab8e647cde621c47a5552eb47a4e94138317a",
+        "shape": [
+          50,
+          1024
+        ]
+      }
+    },
+    "self_attn.q_proj": {
+      "activation": {
+        "bytes": 204800,
+        "filename": "self_attn-q_proj-activation-f32.bin",
+        "sha256": "6fe303e4adeee0962a8b934b75bd3addcc7a72793d6a1a08c2a6114d4aa279f4",
+        "shape": [
+          50,
+          1024
+        ]
+      },
+      "source-output": {
+        "bytes": 409600,
+        "filename": "self_attn-q_proj-source-output-f32.bin",
+        "sha256": "8a30766d3e1c7e34829854ded21f25dfadc322bffdaafaeebb10fc71dd18df8e",
+        "shape": [
+          50,
+          2048
+        ]
+      }
+    },
+    "self_attn.v_proj": {
+      "activation": {
+        "bytes": 204800,
+        "filename": "self_attn-v_proj-activation-f32.bin",
+        "sha256": "6fe303e4adeee0962a8b934b75bd3addcc7a72793d6a1a08c2a6114d4aa279f4",
+        "shape": [
+          50,
+          1024
+        ]
+      },
+      "source-output": {
+        "bytes": 51200,
+        "filename": "self_attn-v_proj-source-output-f32.bin",
+        "sha256": "1a7bd687e1fe60bfaf1d82b459896d83960fb53be832f0cd294686bb13d7560a",
+        "shape": [
+          50,
+          256
+        ]
+      }
+    }
+  },
+  "schema": "merlin.atlas_pi05_expert_projection_source_fixture.v1",
+  "source_layer_equivalence_qualified": false,
+  "source_report_sha256": "50cb6f98d9177aae57e2e2f470f4090b8d8201dd7b2470e107ad1dd0b507a85d"
+}

@@ -1,0 +1,237 @@
+{
+  "activation_tiles_sha256": "1f192e2f0996ecd8a158e2bcc08534c35b8bc96267b236c503c6cc63b4452b08",
+  "atlas_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "compiled_timing_checked": true,
+  "k_tiles": 19,
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "dma_beat_bytes": 32,
+    "numerics": "rtl"
+  },
+  "model_measured": true,
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "model_source_tree": "865b46a9456f47b4360200e64f1d481eee8c1382",
+  "mxu0_compiler_manifest_sha256": "19b97e4240ddd765a85f8145a39abb34ccb14e4a2cd6e1e76f73e4a1ebe92ba9",
+  "mxu0_dram_layout": {
+    "activation_address": 2415919104,
+    "output_address": 2415960064,
+    "weight_address": 2415939584
+  },
+  "mxu0_first_output_tile_metrics": {
+    "error_vs_format_only_f32": {
+      "max_abs": 0.10745620727539062,
+      "mean_abs": 0.022679314017295837,
+      "rms": 0.032813129013214704
+    },
+    "error_vs_source_f32": {
+      "max_abs": 0.11597025394439697,
+      "mean_abs": 0.026288703083992004,
+      "rms": 0.037261867157095674
+    },
+    "scale_product": 3.814697265625e-06,
+    "scaled_biased_output_sha256": "89faf8ec6254437363c2a7dec9d6871bd824cb33ca1495551b2048105cc25518"
+  },
+  "mxu0_first_output_tile_sha256": "6dd4fb15c4606cc32419b06d1414c634b8053f4453c76f6845013a6b80cb5a2e",
+  "mxu0_same_tile_model": {
+    "memory_contract": {
+      "backend": "CurveMemoryBackend",
+      "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+      "dma_beat_bytes": 32,
+      "numerics": "rtl"
+    },
+    "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+    "model_source_tree": "865b46a9456f47b4360200e64f1d481eee8c1382",
+    "output_repeatability": true,
+    "samples": [
+      {
+        "device_cycles": 35063,
+        "dma_bytes_by_operand": {
+          "activation_load": 19456,
+          "store": 2048,
+          "weight_load": 19456
+        },
+        "dram_port_cycles": 29937.71757710897,
+        "issued_instructions": 828,
+        "output_metrics": {
+          "error_vs_format_only_f32": {
+            "max_abs": 0.10745620727539062,
+            "mean_abs": 0.022679314017295837,
+            "rms": 0.032813129013214704
+          },
+          "error_vs_source_f32": {
+            "max_abs": 0.11597025394439697,
+            "mean_abs": 0.026288703083992004,
+            "rms": 0.037261867157095674
+          },
+          "scale_product": 3.814697265625e-06,
+          "scaled_biased_output_sha256": "89faf8ec6254437363c2a7dec9d6871bd824cb33ca1495551b2048105cc25518"
+        },
+        "output_sha256": "6dd4fb15c4606cc32419b06d1414c634b8053f4453c76f6845013a6b80cb5a2e",
+        "resource_bound_utilization": 0.7903202806377093,
+        "resource_charges": {
+          "DRAM": 27711,
+          "MXU0": 1184,
+          "MXU1": 0,
+          "S1": 828,
+          "VLOAD": 1330,
+          "VPU": 0,
+          "VSTORE": 70,
+          "XLU": 0
+        },
+        "useful_mxu0_peak_fraction": 0.016769814334198444
+      },
+      {
+        "device_cycles": 35063,
+        "dma_bytes_by_operand": {
+          "activation_load": 19456,
+          "store": 2048,
+          "weight_load": 19456
+        },
+        "dram_port_cycles": 29937.71757710897,
+        "issued_instructions": 828,
+        "output_metrics": {
+          "error_vs_format_only_f32": {
+            "max_abs": 0.10745620727539062,
+            "mean_abs": 0.022679314017295837,
+            "rms": 0.032813129013214704
+          },
+          "error_vs_source_f32": {
+            "max_abs": 0.11597025394439697,
+            "mean_abs": 0.026288703083992004,
+            "rms": 0.037261867157095674
+          },
+          "scale_product": 3.814697265625e-06,
+          "scaled_biased_output_sha256": "89faf8ec6254437363c2a7dec9d6871bd824cb33ca1495551b2048105cc25518"
+        },
+        "output_sha256": "6dd4fb15c4606cc32419b06d1414c634b8053f4453c76f6845013a6b80cb5a2e",
+        "resource_bound_utilization": 0.7903202806377093,
+        "resource_charges": {
+          "DRAM": 27711,
+          "MXU0": 1184,
+          "MXU1": 0,
+          "S1": 828,
+          "VLOAD": 1330,
+          "VPU": 0,
+          "VSTORE": 70,
+          "XLU": 0
+        },
+        "useful_mxu0_peak_fraction": 0.016769814334198444
+      }
+    ],
+    "warmup": 1
+  },
+  "mxu0_same_tile_program_sha256": "5ea9d4c0b3a630c60e2b9cfd1f21827055b3bf5cb05c1998d20192108263f0ea",
+  "mxu1_dram_layout": {
+    "activation_address": 2415919104,
+    "output_address": 2415958016,
+    "weight_address": 2415938560
+  },
+  "npu_model_words_equal": true,
+  "operand_manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7",
+  "output_repeatability": true,
+  "padded_k": 608,
+  "program_sha256": "2a7939f17f6c9f7674a6e18194c2e4ac511d258f692ff1c53f3d77cc761b4d1a",
+  "program_words": 355,
+  "replay_files_sha256": {
+    "activation-tiles.bin": "1f192e2f0996ecd8a158e2bcc08534c35b8bc96267b236c503c6cc63b4452b08",
+    "bias-tile-f32.bin": "38a9d42269793d02ddc6ba816bee4ded8dc92e9d3e3ab6b1fed551a4b85f83f4",
+    "format-tile-f32.bin": "cf05bb186050fb45f04d764da87d9a6a12e3dfa6d1ab6ecdb0eed27693b18045",
+    "mxu0-execution_plan.json": "8f87aef861e3029c06b4b7abc17c55dc294cf823be88170963b04a4284594c58",
+    "mxu0-manifest.json": "19b97e4240ddd765a85f8145a39abb34ccb14e4a2cd6e1e76f73e4a1ebe92ba9",
+    "mxu0-program.bin": "5ea9d4c0b3a630c60e2b9cfd1f21827055b3bf5cb05c1998d20192108263f0ea",
+    "mxu0-sample-00.bin": "6dd4fb15c4606cc32419b06d1414c634b8053f4453c76f6845013a6b80cb5a2e",
+    "mxu0-sample-01.bin": "6dd4fb15c4606cc32419b06d1414c634b8053f4453c76f6845013a6b80cb5a2e",
+    "mxu0-source-request.json": "d3f2b4ee5a4527e853e6fb441e0dd0644aea38153d1af98c322fc149958dfdb3",
+    "mxu1-patch-tile.S": "c0f4a283f81ffed7a1f1152221cccb619cce42080464d4e6d1384d8d86c40dcd",
+    "mxu1-patch-tile.mlir": "1a7fd27824ee82ee782cb2768dc152c70724290b689f8375c89de37c142d4e84",
+    "mxu1-sample-00.bin": "8d85d3e942510b8261a1d7245c8179d58473b90e04b6f81df2c17294a12170d0",
+    "mxu1-sample-01.bin": "8d85d3e942510b8261a1d7245c8179d58473b90e04b6f81df2c17294a12170d0",
+    "program.bin": "2a7939f17f6c9f7674a6e18194c2e4ac511d258f692ff1c53f3d77cc761b4d1a",
+    "source-tile-f32.bin": "9fd2cba76322aa6f425abe15671efb2beff681c52e0c74cb44f91fcbb8d099c6",
+    "weight-tiles.bin": "c011e9cbc7564047d43aaf0ffdb61d03d859316605471dabe34a105c18f6cc09"
+  },
+  "rtl_measured": false,
+  "same_physical_e4m3_input_bytes": true,
+  "samples": [
+    {
+      "device_cycles": 35018,
+      "dma_bytes_by_operand": {
+        "activation_load": 19456,
+        "store": 2048,
+        "weight_load": 19456
+      },
+      "dram_port_cycles": 29937.71757710897,
+      "issued_instructions": 354,
+      "output_metrics": {
+        "error_vs_format_only_f32": {
+          "max_abs": 0.01412200927734375,
+          "mean_abs": 0.0051555633544921875,
+          "rms": 0.006170443817475181
+        },
+        "error_vs_source_f32": {
+          "max_abs": 0.051163315773010254,
+          "mean_abs": 0.01540369912981987,
+          "rms": 0.020982985551287404
+        },
+        "scale_product": 3.814697265625e-06,
+        "scaled_biased_output_sha256": "8ad1301d0ea4dbe570b4c07e9df2d59c20ec86b447e6fcaf34c63ecff4a601c3"
+      },
+      "output_sha256": "8d85d3e942510b8261a1d7245c8179d58473b90e04b6f81df2c17294a12170d0",
+      "resource_bound_utilization": 0.7913358844023074,
+      "resource_charges": {
+        "DRAM": 27711,
+        "MXU0": 0,
+        "MXU1": 608,
+        "S1": 354,
+        "VLOAD": 1330,
+        "VPU": 0,
+        "VSTORE": 70,
+        "XLU": 0
+      },
+      "useful_mxu1_peak_fraction": 0.016791364441144555
+    },
+    {
+      "device_cycles": 35018,
+      "dma_bytes_by_operand": {
+        "activation_load": 19456,
+        "store": 2048,
+        "weight_load": 19456
+      },
+      "dram_port_cycles": 29937.71757710897,
+      "issued_instructions": 354,
+      "output_metrics": {
+        "error_vs_format_only_f32": {
+          "max_abs": 0.01412200927734375,
+          "mean_abs": 0.0051555633544921875,
+          "rms": 0.006170443817475181
+        },
+        "error_vs_source_f32": {
+          "max_abs": 0.051163315773010254,
+          "mean_abs": 0.01540369912981987,
+          "rms": 0.020982985551287404
+        },
+        "scale_product": 3.814697265625e-06,
+        "scaled_biased_output_sha256": "8ad1301d0ea4dbe570b4c07e9df2d59c20ec86b447e6fcaf34c63ecff4a601c3"
+      },
+      "output_sha256": "8d85d3e942510b8261a1d7245c8179d58473b90e04b6f81df2c17294a12170d0",
+      "resource_bound_utilization": 0.7913358844023074,
+      "resource_charges": {
+        "DRAM": 27711,
+        "MXU0": 0,
+        "MXU1": 608,
+        "S1": 354,
+        "VLOAD": 1330,
+        "VPU": 0,
+        "VSTORE": 70,
+        "XLU": 0
+      },
+      "useful_mxu1_peak_fraction": 0.016791364441144555
+    }
+  ],
+  "schema": "merlin.atlas_pi05_patch_mxu1_continuation_probe.v1",
+  "scope": "one real 32x32 patch matrix output tile; hand-scheduled diagnostic, not semantic selection",
+  "source_k": 588,
+  "warmup": 1,
+  "weight_tiles_sha256": "c011e9cbc7564047d43aaf0ffdb61d03d859316605471dabe34a105c18f6cc09"
+}

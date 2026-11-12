@@ -1,0 +1,2553 @@
+{
+  "schema": "merlin.atlas_bringup_source_inventory.v1",
+  "source_repo": "ucb-bar/atlas-mlir",
+  "comparison": "tree_to_tree",
+  "comparison_base": "8ee175c8614b517f80048886685a3e4029b98520",
+  "source_commit": "787ad515eb58487f35f3350d6a248e41317b9197",
+  "entries": [
+    {
+      "path": ".gitmodules",
+      "change": "A",
+      "candidate_owner": "pinned_dependency",
+      "git_object": "6bfe196e7df333fe60a24b25ca2378bd9c031349",
+      "bytes": 126,
+      "sha256": "84d713be2cfbc7c6daaae4e51eccad239650922c1c4478365aa19e434211c5d6"
+    },
+    {
+      "path": "CMakeLists.txt",
+      "change": "M",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "d14ac7c1bcf24431c6063d985bb006dffe475b9d",
+      "bytes": 4756,
+      "sha256": "b127dbfa7e0f42853d6d20bfb621580c7fa251e468bddd101400920fee23994f"
+    },
+    {
+      "path": "README.md",
+      "change": "M",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "c0d271b9ba0e80db5571c993ab1b7bd8fc9e4dba",
+      "bytes": 7191,
+      "sha256": "f1a5716360c5cb042162fd746dc1c18c34b09bd68376392dafcc7423aea48b7d"
+    },
+    {
+      "path": "docs/README.md",
+      "change": "M",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "a10e138c43bb7ae4b77461ae3a9c2251a52896ae",
+      "bytes": 2836,
+      "sha256": "e1964e92b72e6d6438c405d362ba23aa97d45c58ea741a7d85bf619ffbfb49a4"
+    },
+    {
+      "path": "docs/bringing-up-a-model.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "10aa94b32f23ce25218cd640ba5b76888cb1e495",
+      "bytes": 53268,
+      "sha256": "904e1dcb32bd590eec835287f6b1f3bc38e7ea578dd78755d327bbde55b4f945"
+    },
+    {
+      "path": "docs/chipyard-arena.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "a09d2d06bea3fe5b1a12c5618f8ad7edc421d0f5",
+      "bytes": 3211,
+      "sha256": "d46c6951c0a92046e3c54d6ec6a9488d3770e241cf3654a1b912a4e3ca55d581"
+    },
+    {
+      "path": "docs/dialect-reference.md",
+      "change": "M",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "2f4e1a58e18e87a73a831c33c1f8510d205d4b2e",
+      "bytes": 20236,
+      "sha256": "9be6479d496cc9c2684b56f76b25c770b0d79128e83f6040cfbb000325b181a9"
+    },
+    {
+      "path": "docs/full-model-contracts.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "c88c369e00b219b17d271fd28907257dc5227883",
+      "bytes": 4770,
+      "sha256": "95714c7df0218a9c2f9d8effc16fc9a278bb929e09f3e706ea99cb1526b09bd9"
+    },
+    {
+      "path": "docs/host-iss.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "5315cafeccca3f916738d77eeb754e8cc2b4d1ea",
+      "bytes": 5966,
+      "sha256": "2d0571d51515c9b7dbf58be1c4b313bfcb8e379e32c057b790327dae55101df2"
+    },
+    {
+      "path": "docs/host-launch.md",
+      "change": "M",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "28f7582955be240ebee49df178f449c9dc565526",
+      "bytes": 16292,
+      "sha256": "d2a7e123073f90699b9c1302fc5fc90ee1b2af3d079606bcba4273729f45be92"
+    },
+    {
+      "path": "docs/model-handoff.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "9d3e2ec9eacf785cfe3c48493151b38233a8de19",
+      "bytes": 4848,
+      "sha256": "ab8d62bf54adc6f75c1c6385950be0f2323edc3d4c52e8c7b2b5f1052fc2e528"
+    },
+    {
+      "path": "docs/model-tile-runner.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "7df5ce38640f617255d5184b2a695b2f9ed6cb32",
+      "bytes": 5611,
+      "sha256": "844871cedaa7c07481ed4dd19a81036ecdef102fa89e7e7758b56fc19d913a73"
+    },
+    {
+      "path": "docs/pack-relayout-loop.md",
+      "change": "M",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "55477ddddc9921ea602c539fe4584acd10c706cb",
+      "bytes": 7322,
+      "sha256": "d3777501fb8f7cc6a1c1909e0b9d1078441f07171605a266016b6e4fdff0a972"
+    },
+    {
+      "path": "docs/resnet-full-host.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "552c94834b2951c2081857ad502dd4650d79a33d",
+      "bytes": 9403,
+      "sha256": "640ff6634aa22b6a7cae83c4af8b10f5aa73150b1520c0c8db2261229d141d6a"
+    },
+    {
+      "path": "docs/resnet-sims.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "792e93e95d0336a4a17f922d947762a149c8f509",
+      "bytes": 4105,
+      "sha256": "9794a815dabd91eae69d2e11696bb5d38cd81b996a8173b90b658c926a3cb421"
+    },
+    {
+      "path": "docs/smol-fast-build.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "28a2d447aef7e579e5b48422e2ac3e0e7d41b212",
+      "bytes": 3050,
+      "sha256": "faab8ff8efd3149c3a97acac5608b200a23bfa08ba48d06c10a48e17ba406e14"
+    },
+    {
+      "path": "docs/smol-full-host.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "83d5204dd85ec25ece8c3a4b4251272cfbe51b88",
+      "bytes": 3317,
+      "sha256": "fd11e8913e3133d459ebade15511f974d802369fdf5689022e4b357e46776b54"
+    },
+    {
+      "path": "docs/smol_attention_capture.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "3369087b9b72aa319acf0a88d593225c8a2f587e",
+      "bytes": 15512,
+      "sha256": "0c9c70b444689c47af848c37a316044c14bf26edff5b1652ea522f3818bcce07"
+    },
+    {
+      "path": "docs/task-accuracy.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "e8dc646766cd157787f75bcad0e6cfc8a279b708",
+      "bytes": 5846,
+      "sha256": "c8f42b266b22d3b0967e501404780c0571bcdf24fcd92851db1f4cca2f1f55e2"
+    },
+    {
+      "path": "docs/timing-dma-cfg.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "8ed5b368bd2846994aea00696006aea58b94437a",
+      "bytes": 10231,
+      "sha256": "67f25cf208835740dbc5f3e997984989620b4a4141649fcaa5e2a26dfe8a7ff9"
+    },
+    {
+      "path": "docs/tiny-attention-build.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "89c0da03befd994db3d40a9ce6678ccce7cda15e",
+      "bytes": 7819,
+      "sha256": "c24571bfd2214d7d459219581e07b65e02a0793bd55ec2dc5e5b56f792d54f10"
+    },
+    {
+      "path": "docs/tiny-attention-export.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "2cdb27be102d8630da6500be9d91ba317e996bd0",
+      "bytes": 3415,
+      "sha256": "50087de753df97f3c90782a1a70c047dc6841dab4b04e10e3467e58b70497c85"
+    },
+    {
+      "path": "docs/tiny-fast-build.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "02b8b74f5d7ab2124d6b0fbbac89cd7217779c57",
+      "bytes": 3456,
+      "sha256": "3242dbf230916139e327d485946d7a8c1862fcbb1b811952c15a008000668392"
+    },
+    {
+      "path": "docs/traffic-reuse.md",
+      "change": "A",
+      "candidate_owner": "documentation_or_build_review",
+      "git_object": "600550868b5134527c7627fa16ded90e1fb0ee4d",
+      "bytes": 4648,
+      "sha256": "220e51363dd211828393f062cc105d5ed1b8383a802d74054af559aa4040f9f1"
+    },
+    {
+      "path": "include/Atlas/AtlasGuardedPack.h",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "f774bd6a8abdef521a59762d5cc5678157b45ada",
+      "bytes": 346,
+      "sha256": "3201375170166cf97684bb2e6dce519b93a10ea8523970027692f4b4061731f1"
+    },
+    {
+      "path": "include/Atlas/AtlasOps.td",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "9e41b251869bdfdb6b2a8cd8d715dd92ec781347",
+      "bytes": 20396,
+      "sha256": "1a8ed70ecf5337029458ce1822adc8e85d35731bc892b8af08530258e0546b07"
+    },
+    {
+      "path": "include/Atlas/AtlasStream.h",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "8a8313abdc623c33e6035c9bd0370512d4d62fac",
+      "bytes": 8365,
+      "sha256": "d1c76636fa29fca43430077781b734dda247e306f2544f25e78c3074e541ebba"
+    },
+    {
+      "path": "lib/AtlasBufferContractVerification.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "88bd771bc0ddbabdcd91dc6b3a954522e2b8f73a",
+      "bytes": 25642,
+      "sha256": "c62955deda393882d7b7d01c43396ae098a89caf9cf51ece0fe18b30d47de322"
+    },
+    {
+      "path": "lib/AtlasCFGContractVerification.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "645032764dfc6009802c46566bccc1bc2e678615",
+      "bytes": 42935,
+      "sha256": "00302a761f4e2a0a17c2a93113601963a10d3636050f34c4953c83dd452a2583"
+    },
+    {
+      "path": "lib/AtlasDMAWaitInsertion.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "10f32665fe1011f7cb5d54bd15d3d2d095f9489f",
+      "bytes": 13692,
+      "sha256": "76e98995e9849980cdeeb7006c9518c6d44b1a9f0bb77d3512911e15bb980596"
+    },
+    {
+      "path": "lib/AtlasGuardedPack.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "92bf0a85f0776bc5bcb0132d9a071471f6b036e1",
+      "bytes": 5781,
+      "sha256": "20b0be059169c0b0235b3975914cce52d0955599dd0c246e7887fe962b2f8727"
+    },
+    {
+      "path": "lib/AtlasOps.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "e99c8df7867c7b824acb9aec5de165e040a1de2a",
+      "bytes": 23002,
+      "sha256": "63f472a32b777e37ac0386fc027dd2533d77aab021631b9c087d1c2fb440f88d"
+    },
+    {
+      "path": "lib/AtlasPipeline.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "b7fd1ba10c188cbe3217a8db52ecc2bd0778e5f4",
+      "bytes": 4501,
+      "sha256": "29292f51a69643730ad8c61435482990495fc4085348578f86abebc575e52c0c"
+    },
+    {
+      "path": "lib/AtlasScheduling.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "eac7afafcdeaf218025c59f901e2cdae1652b0a6",
+      "bytes": 14571,
+      "sha256": "423024903f2246a347926bf3f0d94ad0a4a80ee2fb340f159b157ce303df2886"
+    },
+    {
+      "path": "lib/AtlasStream.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "f9934b737b6da277fa2f5ff0e64255da665d2000",
+      "bytes": 51183,
+      "sha256": "85d7030633060e9e9a782adc9688211ed249b9ea70a84c340830938df0f6be72"
+    },
+    {
+      "path": "lib/AtlasTiming.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "7aa1d90ad1e24c170bf13208aadb0077b7a4842e",
+      "bytes": 40549,
+      "sha256": "8c6993d66ff198a86accc13f2f2668e7c0911d567e330ad4a476ee83def40a6f"
+    },
+    {
+      "path": "lib/AtlasVirtualScheduling.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "e70e686cab71d6f5a40c044ed267b497fdb70b23",
+      "bytes": 37212,
+      "sha256": "7d11a8501363e5890a141df5ea58eb2d52b660847a88f39f016df9a3a9a7424d"
+    },
+    {
+      "path": "lib/AtlasVirtualToMachine.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "1d0f12cd1ca21a61b87f474325f20b7c81a4dc24",
+      "bytes": 47697,
+      "sha256": "bcbdd041c9d604c3f15b24d9b9da18f654051a41c612d00d8bfe932811ae490c"
+    },
+    {
+      "path": "lib/AtlasVirtualVerification.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "71fbee77453dd4b05b9a01ccd5eae004c4e36934",
+      "bytes": 22372,
+      "sha256": "de259c9361814989ac152cb254c256098e457614f20e2b5cc0ffe659556b3095"
+    },
+    {
+      "path": "python/atlas_mlir_native/binding.py",
+      "change": "M",
+      "candidate_owner": "review",
+      "git_object": "0e3a0baaf41697719a30236dd3862416fb4ba8d4",
+      "bytes": 214564,
+      "sha256": "3838e59e107b8b1e403c13849f8766e8a29583448ee86d4d3d3b1163b4f61dcb"
+    },
+    {
+      "path": "runtime/CMakeLists.txt",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "f1e468b4224bfe1a243a12691cb34c2741bf9db7",
+      "bytes": 3013,
+      "sha256": "c18af8cc4c1c52da8aac88db7620ae9ed552a701313199556c8469f025f83f7d"
+    },
+    {
+      "path": "runtime/atlas_host.c",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "e282924980c2b1837c4b24d8599021ce68c199b2",
+      "bytes": 8655,
+      "sha256": "8f6f5b55d0a3f52e39b3a9b7fafcf6d7043ba09176231a012b64af055a50fd0a"
+    },
+    {
+      "path": "runtime/atlas_host.h",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "84aed326ec8a6724e5c0ead969daf279bcc72c53",
+      "bytes": 3919,
+      "sha256": "9a0a64e475f08a4624dacfcb83460641c19ea97754ed40c1e894f3ef435e6a77"
+    },
+    {
+      "path": "runtime/atlas_host_check.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "bb4b9fb6cfb1c6a4529965a8983c749e0f8542a9",
+      "bytes": 2410,
+      "sha256": "edee2ff811759f59a336a02d8dc3e5d02a06d70dece6e2a478241c9f41418351"
+    },
+    {
+      "path": "runtime/atlas_host_layout.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "ceeaf02b343228fa540cf1a49c61db7ca0b1a2ec",
+      "bytes": 626,
+      "sha256": "bec2a01fe753675aa88d5c0bcc7f35377cdcb415041052fbfd026e1bd79b7af3"
+    },
+    {
+      "path": "runtime/atlas_model_tile.h",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "885233a29db90ea7838c78012f68ed91fff67392",
+      "bytes": 4295,
+      "sha256": "c315ea781d7a8f0321b46ddb7d7ddb3cec1e3215f62157fb11d9bf9b51e11674"
+    },
+    {
+      "path": "runtime/atlas_numeric.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "936732a8e40fecd9fc5c4ac75d8f4311956c4552",
+      "bytes": 1010,
+      "sha256": "1850a0bfab0f88017025b6394df92b345f39cb3ba48c4f6f999bbb598afcaa71"
+    },
+    {
+      "path": "runtime/atlas_ordered_k.c",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "7cf0273f42be9b68ec7cb534520fb3f663f35fab",
+      "bytes": 7525,
+      "sha256": "f64d6a0e5dc32b237750bf6fc4fbb3b4485b2d13fdd84c1013380c5195729142"
+    },
+    {
+      "path": "runtime/atlas_ordered_mn.c",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "c474d04484111079bfc718ac76263c4089d62241",
+      "bytes": 7921,
+      "sha256": "5b18948803d6648d8e3b9c3a9a8fe20334082a4a70096bb639cbae2c91caa839"
+    },
+    {
+      "path": "runtime/atlas_resnet_graph_device.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "71bde3b065d3f8fdaddad45e0e938e331bbf8208",
+      "bytes": 5949,
+      "sha256": "ba006cf269b9247b44db54d10d5e5b302f0ba9e88c20d8e23260219b376631db"
+    },
+    {
+      "path": "runtime/atlas_resnet_graph_device.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "70e8dc4147d51387901b327718388c20adcf57f1",
+      "bytes": 1540,
+      "sha256": "32daad04199879e96a0065aa9272f0a023958fff492b8795dc4b9dfdb145760a"
+    },
+    {
+      "path": "runtime/atlas_resnet_graph_math.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "d49d6edccd4280054ee3b3bcb476dff519bf9a7c",
+      "bytes": 7121,
+      "sha256": "e2864934f2f6f4db44d93434fb72266f9724d59f6725493344c62b0714f8ebfe"
+    },
+    {
+      "path": "runtime/atlas_resnet_graph_math.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "dacaaa6903e8b8bf461e048bba692a09769265db",
+      "bytes": 547,
+      "sha256": "00b70ffba7ac7c4b62930e1e8753825ca99c85baac5f8788c092908420eb7823"
+    },
+    {
+      "path": "runtime/atlas_result.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "c57e64bd2967323d19c9372a83843553df992c44",
+      "bytes": 2877,
+      "sha256": "9ef26df5d46c6400be3cc578e4a11186644dc20e52c104a032048039ad282b23"
+    },
+    {
+      "path": "runtime/atlas_source_mn.c",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "558f29809a9f7db560d10cd5d326648531c5c4e1",
+      "bytes": 10854,
+      "sha256": "5b9e8bba0865b0a10c9878916a73296bfa2c2c2b64baa4b28d0f77217b8089a4"
+    },
+    {
+      "path": "runtime/atlas_source_mn_memref.c",
+      "change": "M",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "a06f39233a6214a481378f5e21679cf6afbae1cd",
+      "bytes": 8353,
+      "sha256": "07a50383cd47d68f558d259ac224acd51620ffa1505bf3868d137cc6aa99c1dd"
+    },
+    {
+      "path": "runtime/ee290-model-platform.json",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "34ff8a49b857f8c888e69de5f5d53edfe29b0f16",
+      "bytes": 834,
+      "sha256": "a1194283341166a16181080c92c343bff4010ed337fe6059f861dce2c0dc8821"
+    },
+    {
+      "path": "runtime/host_templates/smol_link.ld",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "d8809cefb98442af9178d7007d7d38686e7c1624",
+      "bytes": 997,
+      "sha256": "6e69fe4856fa9387551935ff021abb013b59b08714cd56ee4a8318bdbf655590"
+    },
+    {
+      "path": "runtime/host_templates/smol_start.S",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "112b4f3824551dcefe4414ebe0c611b823819730",
+      "bytes": 745,
+      "sha256": "bf3918e24f8dcb04d685935a5395ba0be0995f62413cd3cf85b1fb113a535ee2"
+    },
+    {
+      "path": "runtime/host_templates/tiny_link.ld",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "212844b257230b36695c2733e0a9e64238b7ec0d",
+      "bytes": 739,
+      "sha256": "f158cedb154b6174f4b50673abd8eb5f8cde902f3b1133cf4314c39659b67fde"
+    },
+    {
+      "path": "runtime/host_templates/tiny_start.S",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "e46e41c57d326d5f63a290b96ff88533c5f6e1d6",
+      "bytes": 841,
+      "sha256": "d5710d476be2e1f1f9109772bfcec8fd0a45bb222aa92422d129b73f7a26e88b"
+    },
+    {
+      "path": "runtime/smol_attention.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "ef7b47506f7815a16a603663fd8eedf442b9f1b2",
+      "bytes": 690,
+      "sha256": "e5a58a0dc814bdb8bdeba26c317a2dbc3ef98d56496f0213d1f6de52dff42779"
+    },
+    {
+      "path": "runtime/smol_attention.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "fc4edfdfa801961c364468a292de6c073183797a",
+      "bytes": 692,
+      "sha256": "fac98ca89de345536aae8feb8a59e16fa41009779ac04302c9d85e0da64fd120"
+    },
+    {
+      "path": "runtime/smol_block_capture.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "d0efdbc81c00d9ef0f6e9ebd2f3f1afd48870bd9",
+      "bytes": 479,
+      "sha256": "4d20dfe21e1b52cfa89a4c7bd7079550a36ac09aae5c79bc0823d3b5d43c129c"
+    },
+    {
+      "path": "runtime/smol_block_raw_adapter.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "f866379bedb45318033cc9e2a0aec3ec306c90bf",
+      "bytes": 8604,
+      "sha256": "9c89bbead316e96818ec2eab937dfb5f1c058482f133d26c1489843378f6e038"
+    },
+    {
+      "path": "runtime/smol_block_raw_adapter.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "90c11a5b63ff083029155a8f14ff5d162bf2f495",
+      "bytes": 2318,
+      "sha256": "655353186a2bb13b26f661bece16faafef41b46d90844776f6ad88236a3abff2"
+    },
+    {
+      "path": "runtime/smol_fast_assets.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "050e0c8f666f8e1702b16b98ddf5681a4886b5f4",
+      "bytes": 268,
+      "sha256": "e7abea1372ae749155cc949d569212f52996ef962935565c67aeafb0bdb08821"
+    },
+    {
+      "path": "runtime/smol_full_driver.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "54182e96dec116972c5068cef59814508aeff7b9",
+      "bytes": 7769,
+      "sha256": "3121cbfe4525a2ee2b20fc6b164abeb68ee8df5d6d5ab47f9a4c9b81bca34500"
+    },
+    {
+      "path": "runtime/smol_full_driver.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "ad969388c5fdba0bcd1d885423b10f520e3b5d85",
+      "bytes": 2673,
+      "sha256": "828dfa39346c76b4bb955338c2e1a97185426e831aeef69912cbfd83d220bf71"
+    },
+    {
+      "path": "runtime/smol_full_phase.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "28c7599e8fc052c0093e9befb559a32c0e198c15",
+      "bytes": 471,
+      "sha256": "752916bc33b7672b8b61875035c027b88058d6718ea4178db7db6a40c0d2cbb5"
+    },
+    {
+      "path": "runtime/smol_fusion.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "148ea033e8353475fd2b2a424f29ed02c6a61ae7",
+      "bytes": 12370,
+      "sha256": "e8a677a0399400d440feb4dd416999cea239215b5c1cf0c6a7f0f6d57f821fad"
+    },
+    {
+      "path": "runtime/smol_fusion.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "7e7842116143d02e7ad25299b97b96399a5e424c",
+      "bytes": 1810,
+      "sha256": "39966ff066f87db12b51f53cf3eed15e0fca913b80117a65c5fbadda7fd09ab2"
+    },
+    {
+      "path": "runtime/smol_host_bits.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "959ff5d35c3bb00132e8bfd61018fa328aa9f57d",
+      "bytes": 598,
+      "sha256": "07c0338999d1551ad04871e6ad63b52005e3ca85cc2b8221f712a5f4146d4e71"
+    },
+    {
+      "path": "runtime/smol_policy_raw.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "caabb504f1e56568b8b6a42568b02676510a4582",
+      "bytes": 28121,
+      "sha256": "853fef9d8e1895f10f6aba461960fc886819dd70300f3997a1aefdab3d040774"
+    },
+    {
+      "path": "runtime/smol_policy_raw.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "a9bdec33e060e32968cf4cb300beb91e9d815372",
+      "bytes": 2813,
+      "sha256": "ebb5a27cfc240888452d7f64067730c21c3424eee5eda7f10c505c1bc10e2ce0"
+    },
+    {
+      "path": "runtime/tiny_attention.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "56dd4512a8d0c479e4fe461eb46c0dff5c300d47",
+      "bytes": 5435,
+      "sha256": "6e38287c224b6fd97285c542a59155cc022a4b877dcfb26657c6c0f03dc73ab3"
+    },
+    {
+      "path": "runtime/tiny_attention.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "ec6f2e3d67db55eaf79c3cde87fbc206235b919c",
+      "bytes": 2530,
+      "sha256": "bd4a05e3e15edcd8b06a2b8eebafe6f71bc63eb11228e23afd48d78fcea1625d"
+    },
+    {
+      "path": "runtime/tiny_projection.c",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "af55d448368e95609d944c6eb31ad703336e315a",
+      "bytes": 3200,
+      "sha256": "6558e81f39feb896fbd8d789ce9c228b8fd15afe889385313d8060d3825edf24"
+    },
+    {
+      "path": "runtime/tiny_projection.h",
+      "change": "A",
+      "candidate_owner": "merlin_runtime_review",
+      "git_object": "2e49724b36f5538fec443d3b340f5462d3739c96",
+      "bytes": 745,
+      "sha256": "97ce9fa12d9e2c526f74469cd99b17db16b39108fb4c59937133b82f82b57571"
+    },
+    {
+      "path": "test/CMakeLists.txt",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "046e05a7450b6c6cb2e22b2b8e2db93e7f33492d",
+      "bytes": 6770,
+      "sha256": "754912cd73b5a441350d19f3efe9d4a9366cff34d7ec9dab91ac350d06e3db43"
+    },
+    {
+      "path": "test/FAITHFULNESS.md",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "722b93ff9c54766625d7d4ad9acbd0c1c12df465",
+      "bytes": 2309,
+      "sha256": "ead9b05e73af39cac943cadeddffc7aafcf89c3a970330c776c645edda239adf"
+    },
+    {
+      "path": "test/bundle_payload_fixture.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "cf0ca295319d9a4d395eade66d38889f8ef37013",
+      "bytes": 416,
+      "sha256": "8840f08c85e62bc3452f3c015d8794636afe5bcc3475d0f512f8afb617d18e62"
+    },
+    {
+      "path": "test/cfg-dma-timing-verification.cpp",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "2de76a9475c49c37272f32554aff1521ee6cc624",
+      "bytes": 19480,
+      "sha256": "7d68164197c777855a768254e98c6a99554d88808410cdb74297818bd6ce3358"
+    },
+    {
+      "path": "test/examples/cfg_dma_kit_prefetch.S",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "71979115cd0383d6c2781c5103d79046fca5a570",
+      "bytes": 954,
+      "sha256": "74d0b0b60c112d3a3a052b53ac0683c77b373214e93c1924cd77ec07b94d727f"
+    },
+    {
+      "path": "test/fixtures/precision_modes/default_cells.json",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "5af312a77a2be48e7cd923e2f3fc7cbc886a676f",
+      "bytes": 39400,
+      "sha256": "8578b98f57ce98fa4f2a1c75b50e82ec7698627bd0f9cd1d81bdcc16d6ec70ac"
+    },
+    {
+      "path": "test/fixtures/tiny_full_host_stubs/host_stubs.c",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "c8d76734a5cbddc31a28546b9b1c7329b8d9b322",
+      "bytes": 2767,
+      "sha256": "93f1c3d4175767571711474cab6580313e12c42f0ea150f17c15179edd79700d"
+    },
+    {
+      "path": "test/fixtures/tiny_full_host_stubs/llama_host_attention.h",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "1823d20ddf1f477a19727d5b445ce9fc40e04a69",
+      "bytes": 971,
+      "sha256": "d5c84b5bef0460b4239a8b1b3350bfe04bcc935bc0891ffc9b8cf5a548472180"
+    },
+    {
+      "path": "test/fixtures/tiny_full_host_stubs/smol_host_ops.h",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "c1d586132394922e371b825f0a5674b4e9d951b5",
+      "bytes": 450,
+      "sha256": "00df5ba4e13f77a1802e71c79f76887c6799535363d1cca4df9fd9ce2d512fbd"
+    },
+    {
+      "path": "test/fixtures/tiny_full_host_stubs/tiny_block.h",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "7100fb7c0359a7f3518f04fa964e2c10725b02cb",
+      "bytes": 272,
+      "sha256": "6f7c320566ed2a814a0594f0b9e24eaf712f80a0cd6de2cfbe62c1e0f581286b"
+    },
+    {
+      "path": "test/full_bundle_fixture.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "815560683fa6286f56e689c72c1e5fff96ddec4d",
+      "bytes": 1760,
+      "sha256": "c7104ca535fabb3dbc6b52d0624af6de6596e211015717c15f18c0a270f657d7"
+    },
+    {
+      "path": "test/host-bits-object.c",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "bacd99cc57c088fa5e0d0da236f22c10db31ae5a",
+      "bytes": 152,
+      "sha256": "86ab789f6c4b5d7b6ecd0fb8204a6350e2c83b0433c05f6f87627baae81c9a16"
+    },
+    {
+      "path": "test/host-bits-test.c",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "65b06f393b69fca0c861e939842092351813d034",
+      "bytes": 1130,
+      "sha256": "c0641e7e9d3406bcd4d942f11804246489ef3cd50af9d6a534531fddf814dbb4"
+    },
+    {
+      "path": "test/host-check-test.c",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "5d768559e701cbac4ecd24364d13936f38601f81",
+      "bytes": 2258,
+      "sha256": "365868a8f17a19d9696f4d251d8307513a939bf9b12721859721836520d1ecb7"
+    },
+    {
+      "path": "test/host-check-unstable-test.c",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "75dc7a10f760a738c9af4286565f8803907c3800",
+      "bytes": 1803,
+      "sha256": "22bd67ec01a97c7ce9a08c9afd5d07e24e4a33143e30351e1e9c0c8f47351943"
+    },
+    {
+      "path": "test/lit/cfg_dma_kit_overlap.mlir",
+      "change": "A",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "f265114bc9efa313071249f0e7d57b5ac492f356",
+      "bytes": 5761,
+      "sha256": "1b149e8493a31b036afc81ebf5a239a9da096deb6206a95010bc1854352e9d98"
+    },
+    {
+      "path": "test/lit/cfg_dma_kit_prefetch.mlir",
+      "change": "A",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "bfc6a5aab5d57aa7913962eb227c19eea53c7ffd",
+      "bytes": 5704,
+      "sha256": "f933ce687619942b56d37b5b5ded5d466662e87183d51082f4172ae25e8adb7c"
+    },
+    {
+      "path": "test/lit/lit.cfg.py",
+      "change": "A",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "f146757017745b772d16121f2a7c45ad1539c0f2",
+      "bytes": 405,
+      "sha256": "e4384c4d6333c31d1446872c9e82360c2adcfe41dea2634de694b37845e6bab2"
+    },
+    {
+      "path": "test/raw-host-test.c",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "5d18f71d34236dbfe1fcf111a98c43c1c81b072e",
+      "bytes": 6917,
+      "sha256": "2f492219002059dd6e37e690aa0aad4524a1b31b3342fcf69551a513e3460b3b"
+    },
+    {
+      "path": "test/run_lit.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "22ee6a17a39ae9b2bd1fef8a3cde001ba1136454",
+      "bytes": 446,
+      "sha256": "aa405d9d33fe3eace7008f0c2c85b72422db35bf7904a70bb2db6e7b722f2f99"
+    },
+    {
+      "path": "test/test_atlas_compile.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "788524ddf322aea732d0ee59569a115cf5866d55",
+      "bytes": 3557,
+      "sha256": "c944e8ee269e665c10ac930b75387bb9034ce3371f90f896390a2b4a5de80b1a"
+    },
+    {
+      "path": "test/test_atlas_execution.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "146feb35613cfebe039f03afbfc1c9beacc8aab7",
+      "bytes": 6315,
+      "sha256": "2a5c2cdb72688abdc6c5db731908e0b3d78a711992c38bdb57fb8d6e98e2e26e"
+    },
+    {
+      "path": "test/test_atlas_result.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "9c84d2e862ea07d11dd1b3f79a5982a5fafd9465",
+      "bytes": 3550,
+      "sha256": "fb9a95ec0cc6ce13db31743963e331be33f5987da55d47308771f1c8b823281f"
+    },
+    {
+      "path": "test/test_attention_timing_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "e70880f2ba960edcdc5e2dc6076faf16e367cd10",
+      "bytes": 3592,
+      "sha256": "1ca4ae9ef6485df8021928cc86a25cb613bf5e571891b83682bf905d3eb3c9b7"
+    },
+    {
+      "path": "test/test_captured_attention_mlp_import.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "41e5719d5cffc40bd5485633be207b999a491c71",
+      "bytes": 15672,
+      "sha256": "58c0424aaf5e2ab5bafdf04afc67e0b5494fbf282234a6b4d4e5cb1669c2b093"
+    },
+    {
+      "path": "test/test_cfg_dma_timing.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "b3c3d0043dbb9a1f0c590a65147ae6716507331c",
+      "bytes": 4844,
+      "sha256": "41317457fd5a46c8c27efeaa84525a2df068c6cc26e9d096d379119e3afe8c2c"
+    },
+    {
+      "path": "test/test_chipyard_arena.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "e0d53168950ef243595d2811b189f64ab7d36ab8",
+      "bytes": 8548,
+      "sha256": "51ec8cc71770416f406a95317c3ef91773d435338e95bea5de221cafe1ed70e3"
+    },
+    {
+      "path": "test/test_chipyard_block_kernels.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "68e7fc184160cc8efaa3a211e58b61f05ca39d5b",
+      "bytes": 16070,
+      "sha256": "52420fc232d2bb334e6ae12544b53746548c201f6d6e2a461fd8f1d8e7173046"
+    },
+    {
+      "path": "test/test_chipyard_tiny_block.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "6c443c70620be4f13c9be2879ad79817ba0aff50",
+      "bytes": 2807,
+      "sha256": "bee2bd5ea5433d6fa50f7386f0a22f71ba8c7460e00e54e457caa71064b8fc0f"
+    },
+    {
+      "path": "test/test_chipyard_tools.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "f786193fc6a73a522d4f387941f6454188dc6279",
+      "bytes": 12165,
+      "sha256": "004d5fbd7cad3cdc51c166d522fe4c48b88cb13b751a10f3b5895765dcb52a76"
+    },
+    {
+      "path": "test/test_compile_workload_inputs.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "85c23bf65b53dc71f092c3d83c8538c9a933de9f",
+      "bytes": 3775,
+      "sha256": "4f9d46944f9b592435c0ea801c0d7839c12c4908ffa023fa632417394fddba51"
+    },
+    {
+      "path": "test/test_graph_program_bounds.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "705ec0d85edebb4d2312bcb70fb07b3b91a4d1da",
+      "bytes": 5973,
+      "sha256": "53bc518e00b2414d1990ebd15925e79ad51160b46931ec97be9abcf239695f66"
+    },
+    {
+      "path": "test/test_host_check.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "afc281610a4611ae62aa37d335cfd862b4ca6a5b",
+      "bytes": 2197,
+      "sha256": "96571426848a90efe69bcf0de2a4dc9824fb7d8954bf70bc96816f79f0c4aa1a"
+    },
+    {
+      "path": "test/test_host_iss.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "a9b265133388af0d3eee046058f7d6ef9fa4228c",
+      "bytes": 10552,
+      "sha256": "38d4a2896ab4c3c78cfb9fc258359fb10a76a110f46fe3cbf103216b892ff321"
+    },
+    {
+      "path": "test/test_host_iss_block_bundle.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "f14b0b7fd03da537b9bc90ed3682357ff1ea155f",
+      "bytes": 11497,
+      "sha256": "bb36bf5c52092a47c46cefb1d14d2a6d8bbf8c43dcbee10b8067926d90a331fe"
+    },
+    {
+      "path": "test/test_host_iss_completion_sites.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "25c2d51c35dbd6b3a87d3431cabd18cf33dcc014",
+      "bytes": 1738,
+      "sha256": "ba01b8eaf5246502d37910eaee80ed7bfb2e9d8b391d5b55057a1f8785aeb3de"
+    },
+    {
+      "path": "test/test_host_iss_full.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "9e75d99d2c22d571b3431310bee14365bdf719f4",
+      "bytes": 7303,
+      "sha256": "ba308aeb0d5289966a83fff318ab48b6cec65daceb845e9fe94769845d8f83ac"
+    },
+    {
+      "path": "test/test_host_iss_gdb_buffered.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "669b6197098509dd2d8886360733e80f1f842d15",
+      "bytes": 5677,
+      "sha256": "aff95553c610a8b07092130abbda94374fb6fab343535acc5bee8cc53ec222db"
+    },
+    {
+      "path": "test/test_host_iss_segments.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "9f4e7f3124f42a7e746ce4dc8e21f3f4723a0390",
+      "bytes": 6694,
+      "sha256": "fef46b1e8f609fa2883249bbea33bf0e2199d524e186053fdff5cf750384ce65"
+    },
+    {
+      "path": "test/test_host_iss_smol.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "fa68a7424e333b7d9b74b7401dc4712bbbf3fe04",
+      "bytes": 10633,
+      "sha256": "1f538541b792da04e7fc3d630652e226e0565ebd0fee4f170d65baa3ef187b1d"
+    },
+    {
+      "path": "test/test_host_iss_smol_full.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "e3c2971402f192651a3e7905336b48fbf07de23c",
+      "bytes": 11006,
+      "sha256": "ecdcec60b208258cf3a7b43afabf6c5f022d3f0b22d6f573b5ab1ee0ef875da7"
+    },
+    {
+      "path": "test/test_host_iss_smol_segment.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "13ce4ddfb2777bd7d96ec8adf575f1c06a15a664",
+      "bytes": 16314,
+      "sha256": "320554922c55af4dd4c7151732403627db89663b4bf33ab44dbc2419b7ab9bf8"
+    },
+    {
+      "path": "test/test_host_iss_tiny.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "a824f193e27b4cc8be85ba4c287817391c6cf04e",
+      "bytes": 10041,
+      "sha256": "69c2555f647356cb2161c1eb20d8a24cc481fbcab72be8bb56ff7141ac0b9692"
+    },
+    {
+      "path": "test/test_host_iss_tiny_full.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "9f25d6be3026ce4c93b5066128790df981da2f0e",
+      "bytes": 5127,
+      "sha256": "817730b7a8a05300afa6851aa9ec5493b8b27bd61a8dcd2a38b09b2d76b86c8b"
+    },
+    {
+      "path": "test/test_host_iss_tiny_segments.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "7c685fc44091074ec36335ac02c088806f90df43",
+      "bytes": 7538,
+      "sha256": "8b942b12e7ae0d2cb80924c98d9ab1b180f067752e45e364fd240d7169e89773"
+    },
+    {
+      "path": "test/test_host_iss_uart.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "f4aecd8c992d7f0386a44faca3184fbfc37d1616",
+      "bytes": 9066,
+      "sha256": "5103dc3e896cc5a177d6dba6e6f74aadbd4347e8b0837b989d426c250e2a69ef"
+    },
+    {
+      "path": "test/test_immutable_weight_reuse.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "501dc2c9bf2b59d061f356e6c36c4bd1bdc5fff9",
+      "bytes": 9338,
+      "sha256": "474c79c142c19470d944ced4e5c6018fc90dd1bc3c8ef81e7c9ac8d2e708f6ae"
+    },
+    {
+      "path": "test/test_kernel_library.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "8d2e591cfbaab676460d1ba8adc0db8a2299584e",
+      "bytes": 2967,
+      "sha256": "9fd4c474de930abaf681881a6990f2e201775eee56df1c31f32d1e0f48157f49"
+    },
+    {
+      "path": "test/test_loop_dma_overlap.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "e4c82cd885d9779b27be47e87f1eac6ea67003f0",
+      "bytes": 6565,
+      "sha256": "146ca833b8321818a9536f52b96a51fbb577ab97e9fbabbbbca3bc04571e1da5"
+    },
+    {
+      "path": "test/test_lower_atlas_program.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "1f43b07f04d864111574faf9d49e20844ebd6eef",
+      "bytes": 10985,
+      "sha256": "8a820f96eaeea9cae973645fe92928959dbc3bfaf921b99fb33f167baf1cca77"
+    },
+    {
+      "path": "test/test_model_coverage.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "70e6fea72013e3a8fa3b2857838a93c328443d4a",
+      "bytes": 17942,
+      "sha256": "c8f64b77f13c8c302f42656a744faf16ba7de293b7e96aa9e33f92020f99b531"
+    },
+    {
+      "path": "test/test_model_handoff.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "6228051c2aca8f5bfb2293bc01ff6a002f19f98e",
+      "bytes": 9011,
+      "sha256": "1fbd6ed0d2a05b10761fd488e038c9875b0611b3e2dbb4ccfcb63b80b8bbf3cb"
+    },
+    {
+      "path": "test/test_native_binding.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "58388327e9b9cbead0e91ea1a275b0646fa958d6",
+      "bytes": 405353,
+      "sha256": "cec45fe5d4d26787bffa0191bf3feb5ab485e356e9d34457e5228d9078155dec"
+    },
+    {
+      "path": "test/test_native_pipeline_pack.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "423fd0a95d8ecec2db26bdf4178d9f34d0e4010e",
+      "bytes": 6302,
+      "sha256": "d5e4a3adb17a1f49bdee88be9e04bc498a56b3d59c36d6c50774d969476931b2"
+    },
+    {
+      "path": "test/test_pack_roundtrip.py",
+      "change": "D",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": null,
+      "bytes": null,
+      "sha256": null
+    },
+    {
+      "path": "test/test_precision_modes.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "7f7c323e1824b49d9571cda89ad549a0845e9bbb",
+      "bytes": 7959,
+      "sha256": "391fbc64bc41b873a9cf3b5110cc0ac2538ab5e08739bd1bf1649234e92624ef"
+    },
+    {
+      "path": "test/test_program_traffic_reuse.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "2becae83f8713b632cfa813b026850dcc3738aef",
+      "bytes": 7942,
+      "sha256": "8c16992453e933a567ddcad2d45a47e0aa9aeb762c9d4d3925c4253c13c0d45f"
+    },
+    {
+      "path": "test/test_resnet_block_host.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "b3bf021d06163c1e9262791976f1e39a13403960",
+      "bytes": 7114,
+      "sha256": "3fd7592f5d0a9f74d8a411bedbbaaf765b1bb136e1cf3843e86a4f41b3cd5f64"
+    },
+    {
+      "path": "test/test_resnet_graph.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "2b75b90ea922a07d6facdc79c9c6168e91e9b320",
+      "bytes": 11548,
+      "sha256": "c199bc27f266edd6e8c2a3dbe4a645883b7ebbaf164bf75729dd8aee921e1c56"
+    },
+    {
+      "path": "test/test_resnet_graph_placement.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "8032f4321ca5cdb2181a3569604dd530ea837401",
+      "bytes": 3049,
+      "sha256": "d168680cd4afe15c80e86540830953d7f4f8785fd959467114ecbe670789994d"
+    },
+    {
+      "path": "test/test_resnet_preparation.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "cbec83896007d87dfb9977470bcfc0b8e5ac589f",
+      "bytes": 2524,
+      "sha256": "587e9ba7f552053d2919096a4f29d626d8324385c656db56b06c9b38b5f44cdb"
+    },
+    {
+      "path": "test/test_resnet_sims_package.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "65396e77516d7e582c47c3600ed7abb71de83c54",
+      "bytes": 4202,
+      "sha256": "41b9918c046e3196ea680d40a77a7a01e09922cf12c3c032ea39791ba17fd99f"
+    },
+    {
+      "path": "test/test_smol_capture_admission.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "5523a8d4f89bdfea159d29456fd3cdb2da438bcd",
+      "bytes": 14102,
+      "sha256": "dc38fc878be9a33fd71da5d5cf4fc2ea087b40e8f611deba16f44b85fcad4d3e"
+    },
+    {
+      "path": "test/test_smol_capture_backfill.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "8f8dcd168d797760eaa56e747bdd06ed644b0050",
+      "bytes": 20813,
+      "sha256": "b64bcdedc34c83fa39099a59fb0e6b01d44789f0239af0de098e92eabf4a9798"
+    },
+    {
+      "path": "test/test_smol_capture_fusion.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "ab4653d7e3ef27b892b0f483adbccd453c1e8643",
+      "bytes": 8301,
+      "sha256": "30df1726536d94306d52f5ab4516c04a8a7da79c875d4defe0a0973c00697523"
+    },
+    {
+      "path": "test/test_smol_capture_relocation.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "0083195404ba21c7949da6c878f7f91d4ab395df",
+      "bytes": 3557,
+      "sha256": "a862d6c2b0ec16efdd7765e933f48cd389b0c1c7d2dc5e462d6e4869bea7a525"
+    },
+    {
+      "path": "test/test_smol_fast_attention.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "07952bac999874e6d221cba3c56fa2fc41513318",
+      "bytes": 7979,
+      "sha256": "f796151b0d60ed105ad2c936847bbfbb32117db0ba1b0998e2df20b61153ac0d"
+    },
+    {
+      "path": "test/test_smol_fp8_producer.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "4dc83be6be91a5d9c158e8b65431db1d60bec067",
+      "bytes": 4425,
+      "sha256": "07e9aee772b36fc7dddd2ddc01f080fb30d88085d17299046b6b1a641e677162"
+    },
+    {
+      "path": "test/test_smol_full_audit_sources.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "6de37653a91a33cb9a456a7e701bfc08e78da710",
+      "bytes": 3355,
+      "sha256": "b9e4dca91f081e4c76a53cd03362ca11d1b36a05de2577c35b3bf1e0dea11de3"
+    },
+    {
+      "path": "test/test_smol_full_host_builder.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "61607747d70f7b8182b64e6dd2c0057a871ba1e8",
+      "bytes": 7094,
+      "sha256": "ce6bf5d646a3b0ec8a7b524f24c0c53592aad68e1fdc606c43f8ea7aad3b7b9a"
+    },
+    {
+      "path": "test/test_smol_full_phases.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "1c95d929a9e973dd59999217e74947adcabea561",
+      "bytes": 9578,
+      "sha256": "ae554316cee3bf8f88f9befc5a6ba1349a6fdbc3c0610055cb7b1383b2550d45"
+    },
+    {
+      "path": "test/test_smol_full_plan.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "812a16fed622c3f4fd27d0fed003517cf64cdf82",
+      "bytes": 2071,
+      "sha256": "65f45235d36ace6b66b59616a1ec58497f465c4c4b2c2ca3010ffcd637fa1d47"
+    },
+    {
+      "path": "test/test_smol_fusion_assets.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "6a10251f52798a755f62ff1642f31d07de2999e0",
+      "bytes": 7997,
+      "sha256": "960e6d48b9d75c238bd05d1890a1394fcd800b21b6eea63b2e0937d73e10e14a"
+    },
+    {
+      "path": "test/test_smol_fusion_program.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "46b1060e32469bca9dc6df73f956ad793398df2c",
+      "bytes": 7012,
+      "sha256": "3b3f0e9ac4a5bd63596e4f24512db9db6c17c25fd5d3d7afde307c12b6944808"
+    },
+    {
+      "path": "test/test_smol_fusion_runtime.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "d93c21452342fe13a21d924bcfa2b5c4a2e66905",
+      "bytes": 27773,
+      "sha256": "81a4d7ef47e8cc18c6caa5f50a2fa94106316830ef334c317562c67ba3d50548"
+    },
+    {
+      "path": "test/test_smol_policy_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "ce0f556e99a4c3b40a2af164b52350fb663c896c",
+      "bytes": 2115,
+      "sha256": "ef4ea8076cc6eaf2d65f80e1a84005a5eaf814c3e706f678a6a1f7fbfb9cf09c"
+    },
+    {
+      "path": "test/test_smol_policy_kernel.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "3e7c49fac21f359855319d59979a5f1e8626d7f7",
+      "bytes": 2804,
+      "sha256": "6b6c75d89feee2280d6dfcf689b3127875b7c1a991c1f7e282ca45cdcd57f850"
+    },
+    {
+      "path": "test/test_smol_policy_raw.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "2c3aa379035c174d21f10ccfb61f8fc8d6581d41",
+      "bytes": 12674,
+      "sha256": "0f36cbb501feffacd6882b8d86da79715059dd3bd1132bb9274749af0e3b3f06"
+    },
+    {
+      "path": "test/test_smol_sims_package.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "4c414cee5a0e46342fa2abb638275ada0b3e5961",
+      "bytes": 5769,
+      "sha256": "312839fb37ac58b3163da76de392b3ce7844d1300b360f4c935bfdee188e489a"
+    },
+    {
+      "path": "test/test_tile_arithmetic.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "539f97c127e6901fab96620c8a2250bb7a53b04b",
+      "bytes": 9530,
+      "sha256": "bbe1130e6690412c40c81b66370f284bfb9dff51ada8d63037842684bfd1a44d"
+    },
+    {
+      "path": "test/test_tiny_attention_build.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "04e6bed5445b7f8f50a6e609488ab9fdc1fd1820",
+      "bytes": 17625,
+      "sha256": "d3a5c29361f8c6b069fbf07cabeaa2192c3ecb6aeb269e9498bc4dba98e45b7c"
+    },
+    {
+      "path": "test/test_tiny_attention_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "2bb4d2fd7abf48a99928bca096e49fb0692371d0",
+      "bytes": 9154,
+      "sha256": "527b1611a0352a18298088c9ab501296b87eaf4f66f08d9f5e2e09a3cc982596"
+    },
+    {
+      "path": "test/test_tiny_attention_v2_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "e1b99671b2c16e846c647115e830ef9ba746fa8d",
+      "bytes": 6899,
+      "sha256": "50fee53d76386a1edd2febf760f55b7714ad24004470c0e75af9a53507420a39"
+    },
+    {
+      "path": "test/test_tiny_attention_v2_worker.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "d376bdb37b79af2bd03262136b9932e5d7c70962",
+      "bytes": 7041,
+      "sha256": "2d9adfa84a326349ed750c63690f1fd3fbd440d1c93d71e1c609a307d229a6de"
+    },
+    {
+      "path": "test/test_tiny_fast_initials.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "bc645ae67607d5506293154a49a2afe2abcce81b",
+      "bytes": 2668,
+      "sha256": "b8f4bf3b1115a38d51a4a3f6fb3550434a5ee952ed6e06178cd3e1e6bcd0713d"
+    },
+    {
+      "path": "test/test_tiny_full_build.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "0cec7819c742c77b056d9d06138f266b706f3acd",
+      "bytes": 3538,
+      "sha256": "dbb978859700c44bad7ab5cadb2f55a8d9471176fd5745fe5f6344c03e3caf02"
+    },
+    {
+      "path": "test/test_tiny_full_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "5eda0604ac7b7369ad8c85f5caced03a7df5c517",
+      "bytes": 9324,
+      "sha256": "d89c347d6a9cf3d3a4f9d7e2fec65d87026bd7344043405931c0092e9c007c36"
+    },
+    {
+      "path": "test/test_tiny_full_model.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "f7d9d3aa1cb95998fde98a7330199412c3417d14",
+      "bytes": 16377,
+      "sha256": "4a0868f63989403efe55a49f88d385e98dfad8ec7a78bbc349443ae5a260dec5"
+    },
+    {
+      "path": "test/test_tiny_full_projection.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "c57f6b3f673d67c8b94eaaf2b1357f39ecc0717b",
+      "bytes": 16191,
+      "sha256": "bbecfbb98969ccbb1ba518f30e8a9ddbfe5c0c375551fda7d3445b1fcd9b133e"
+    },
+    {
+      "path": "test/test_tiny_full_reuse.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "b7238303e2bab39729967e2f9b3fa922125b5311",
+      "bytes": 2269,
+      "sha256": "8045e6a848d463e873175a463de045be195b4e8da252af12acb5b3b125f6382d"
+    },
+    {
+      "path": "test/test_tiny_full_segments.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "6bdc5945b55c0ea1e40f1072c6901c98dabea432",
+      "bytes": 7681,
+      "sha256": "0923247faed0f09049d9d983cfd922dab519cca7a0cf3dcfcacaa48ecd9382af"
+    },
+    {
+      "path": "test/test_tiny_fusion.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "0633e02c05c60040310f1546a9d961883de716bb",
+      "bytes": 3292,
+      "sha256": "785fe078fa1ba912255f645e59abe7b0a6c77820fba19345dad0d5febceb8ead"
+    },
+    {
+      "path": "test/test_tiny_fusion_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "ea74e762e60d3c6d2f2388a4f8d1c81c6edc15de",
+      "bytes": 16327,
+      "sha256": "7f176c1cfecbe3e999c9e51cfd7837b164504bc280dc1ec672f9a0cd8949989e"
+    },
+    {
+      "path": "test/test_tiny_qualification_reuse.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "b3bd3254b118688d6315562221167a97fb3d16f7",
+      "bytes": 1498,
+      "sha256": "121df5a3ae50ab8ba36e34e4edb56953eed2d659fa10936898c63718bcf95247"
+    },
+    {
+      "path": "test/test_tiny_receipt_paths.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "24c6a1c8849ab24fdfbcd0046fd26264f7984948",
+      "bytes": 1505,
+      "sha256": "ad5e7961f3077b4f41dd3b02d725db36821edd04c62277f78fe2763d651ef61f"
+    },
+    {
+      "path": "test/test_untimed_pipeline.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "7e1aea93630cf46afc217213eb7860b02c44df75",
+      "bytes": 12462,
+      "sha256": "422598d26da83926f8e5a85db754e3c7467456172cf697a5eb9519bc332f2786"
+    },
+    {
+      "path": "test/test_virtual_dma_lowering.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "1896be108901f821898becec5f3096a449cac9f9",
+      "bytes": 47462,
+      "sha256": "7129deb5cf81cc8194d379d877000ecd452cac49238fee9be445d9d19b896ec2"
+    },
+    {
+      "path": "test/test_virtual_evaluator_arithmetic.py",
+      "change": "M",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "2b59c68046ea1b3d87646ec8350d4b6e07805be5",
+      "bytes": 40117,
+      "sha256": "bdf3faf7709aba9a741d478f4044d2884b8387f2f374d5558eaff0e8aaa7ea1e"
+    },
+    {
+      "path": "test/test_workload_contraction.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "386d84d8a8cb839d700e54a9e0f0e4d2ce278a70",
+      "bytes": 5809,
+      "sha256": "a509de5c759514518cee5046ee7407f886920b3851ad2b6eb6fd42b54b67af80"
+    },
+    {
+      "path": "test/tiny_contract_fixture.py",
+      "change": "A",
+      "candidate_owner": "merlin_model_tests",
+      "git_object": "2d873ec7d65d7b5d94990bac7db92ca6cfc6090a",
+      "bytes": 2249,
+      "sha256": "88a627f336a57ddaf072cb9aa610445bda0420bf15dc9952940dd7ef48ee57ef"
+    },
+    {
+      "path": "third_party/atlas-kernels",
+      "change": "A",
+      "candidate_owner": "pinned_dependency",
+      "git_object": "f9be64642907814caad500afd1e6fd6ad4bfcd48",
+      "bytes": null,
+      "sha256": null
+    },
+    {
+      "path": "tools/atlas-emit.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "d0f3c6864fa5af1bcc5ea91143dc7ea13369ce8d",
+      "bytes": 8714,
+      "sha256": "b959f0dcd351893382368d2f579af37af6d0c08fcb3a1852b0746cdd1d5761a1"
+    },
+    {
+      "path": "tools/atlas-opt.cpp",
+      "change": "M",
+      "candidate_owner": "atlas_compiler",
+      "git_object": "8a14b2d60cbd6bf46ba8e8cc32f223676971610e",
+      "bytes": 2108,
+      "sha256": "0eee2539b92aaea6207812197b947b80ef1612ef10fad3a6aff4fcb999465e07"
+    },
+    {
+      "path": "tools/atlas_host_build.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "0668fb2199d9bf5815b59932fe7f232e2cd8d682",
+      "bytes": 6304,
+      "sha256": "59881d94e9ea5dbde98060d957c1f918c1f17cf77d6219a32ed15ea30d82aa85"
+    },
+    {
+      "path": "tools/atlas_host_layout.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8b4b41c06ff4af08587e33579a842252a6d89c55",
+      "bytes": 1242,
+      "sha256": "a00c9624b9768b74b2a5c93b695962b0fb20cf929bf186f35744bc6abb6f1bd0"
+    },
+    {
+      "path": "tools/atlas_model_handoff.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "c47fb1975aae2d3e8f03b3f628abab0b4a7f5fd9",
+      "bytes": 9777,
+      "sha256": "547f5414b85ba296e03e8869022f3526334387ee71b964826261d9334bebc014"
+    },
+    {
+      "path": "tools/atlas_virtual_evaluator.py",
+      "change": "M",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "fb6f60cb7d87d98ae7bf871ccf84fa00c0123936",
+      "bytes": 42180,
+      "sha256": "1be80be638ea0afe3e59e2169ee07fde58e5b6b6d1fc0e8a285159aeb03af900"
+    },
+    {
+      "path": "tools/attention_timing_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "c008c9057dff15c2abf8216025ab9bacf06d87bf",
+      "bytes": 4813,
+      "sha256": "11eba879717138928938411c60bd3d839a32ebe50d210b9f9652c8687fd01f74"
+    },
+    {
+      "path": "tools/build_resnet_graph_host.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "6a65e0bd235c4a38b86ec845ac6b407ea5f549dd",
+      "bytes": 20667,
+      "sha256": "710eaa1097a2e402afcd39159bf31bb9087cd556d890070e5118e88eb7800771"
+    },
+    {
+      "path": "tools/build_smol_fast.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "fefc79ec6b8abbcfcc0eed9f8fe6312f718f96b6",
+      "bytes": 7111,
+      "sha256": "2a99e74e589edf555671b729d4ff56735029f5d5b3c53023a204a1404b1d78c1"
+    },
+    {
+      "path": "tools/build_smol_full_host.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "09df3bfeadf9af6cffb3ed4c988e3a42a3a78235",
+      "bytes": 56594,
+      "sha256": "9bf092275d773d73b9380f2505af2e5ab3e6ca85c9497925ca00563a79b464dd"
+    },
+    {
+      "path": "tools/capture_smolvla_attention.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "c716173b0f3771f63069276542a04802ce267b8c",
+      "bytes": 186,
+      "sha256": "f855a04e3662ff42b228c19e01cbfc4343098b2263c0e44aaaad81dc4a2f4fc6"
+    },
+    {
+      "path": "tools/check_faithfulness.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "881eb921946352d395ffabec8942b503a8cbf70b",
+      "bytes": 2029,
+      "sha256": "3d7c69f0154f16ba42cca1091ed13dae8c33883a2a108f52d70bae6c449a55c7"
+    },
+    {
+      "path": "tools/check_resnet_graph_replay.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "3bab88ab50cbde2a8ee2af96982513b405156531",
+      "bytes": 8539,
+      "sha256": "d61b62626e09e2b5dcc2183ee62dd666501302befcfa93789373756dedb96b1a"
+    },
+    {
+      "path": "tools/check_smol_full_bundle.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "ffec7bb1bd7f1c63c6821c6fba5fe735baa7da04",
+      "bytes": 4406,
+      "sha256": "2c08410d07746cd698a6bd14500abde30624e1ba540d6739bca80b81c3f17448"
+    },
+    {
+      "path": "tools/chipyard/arena.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "cdfee6e0e363f2764f2844a45b9e13e7f0a4b2a8",
+      "bytes": 8603,
+      "sha256": "2d12da5f7d235be34d035a777058edeaed0ae0b3d124da97d7c2c2b8a89cf4fc"
+    },
+    {
+      "path": "tools/chipyard/block_kernel_launch.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8116ee0913c1e767c068994dac38ce06bb2911cf",
+      "bytes": 5453,
+      "sha256": "728d92e45877ba7cc5274c22ccb296face5a28599c2d5a02b44bb0743ad45ed9"
+    },
+    {
+      "path": "tools/chipyard/block_kernels.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "d7fe2f37fb7671115f315a0cd02bd019d60982d3",
+      "bytes": 24685,
+      "sha256": "af8268d97e0910d626b007f977ac768ec3a5df70a8067da2a7265706e808bf7f"
+    },
+    {
+      "path": "tools/chipyard/firesim_target.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "aacdd4ec89035af686156ff6ed5202e71e8cbb75",
+      "bytes": 2568,
+      "sha256": "eecfe4a3ef062c47db5921013e3466d1706e34e768c4bafd257df19b1a6a0bbe"
+    },
+    {
+      "path": "tools/chipyard/kernel_launch.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "4380c4b56c0c9a27eeee8992127a3df11308f92a",
+      "bytes": 3447,
+      "sha256": "d856a42da150813b22321ee5a0736661f2dc3a71c80fa3cd91432571cd659562"
+    },
+    {
+      "path": "tools/chipyard/resnet_kernels.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9bda3a8cc64c74cca4ad7784ede67dafb5a28641",
+      "bytes": 12518,
+      "sha256": "72b45d1f8abf6fc44210e79b7b64158cea408f25fddabd3475547a4b51753b24"
+    },
+    {
+      "path": "tools/chipyard/result_transport.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "de84b757d054fbc02b2aaee719f3b1a63ca834b6",
+      "bytes": 2842,
+      "sha256": "5472a9f265735f9e3588b5acef87cf3d534e1eb3a81261b662791bafa94ed923"
+    },
+    {
+      "path": "tools/chipyard/run_sim.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "97575a0d961e3e162157c9adf9e8d94febe7e4ea",
+      "bytes": 5624,
+      "sha256": "db101989e8e86135470bcc193aa880f517aa62240353933795632e3a0a7390fb"
+    },
+    {
+      "path": "tools/chipyard/smol_layer.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "6a42e0be6d10b0d6fd3b4b164d4205b6f1dc2a58",
+      "bytes": 19171,
+      "sha256": "6610dba1773cbfee5de37fdcfc41b970045ccea6db3e2f0bda6d227d6a76c096"
+    },
+    {
+      "path": "tools/chipyard/smol_layer_host.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8275a1cd70925e7348da8e2bf43b185914123ace",
+      "bytes": 6722,
+      "sha256": "6b182b897c8e7f6c61b36e3bee7de858fc6dc67c96027a3944e6025c1e9d2013"
+    },
+    {
+      "path": "tools/chipyard/tiny_block.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9cc439e3d9037a76b1374461b587923af1a29928",
+      "bytes": 22988,
+      "sha256": "e047306f8ce927523a73fe1dd3c6e4075b02819b502636198dd96fd6abb4e7ed"
+    },
+    {
+      "path": "tools/chipyard/tiny_block_host.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8a4d55a4f853bd303f8486ae6d79bf1a881206b6",
+      "bytes": 3681,
+      "sha256": "e7f30c936507b81ae2092312d4d60c387156ea34b5a2490b0dc5f9288eb76063"
+    },
+    {
+      "path": "tools/chipyard/tiny_block_ref.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "585f52391c58fc65176e9b9d4169437b80b0e2e6",
+      "bytes": 893,
+      "sha256": "076177f5015e29cb8b2d94a2c2985beb13f7d9753b8a51aaf62ea7abd063c05c"
+    },
+    {
+      "path": "tools/compile_resnet_templates.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "1eb14374e57f73b6a411dfda11ea54802880befb",
+      "bytes": 7576,
+      "sha256": "e5e369dceb120ad60815d7dae9642c69695374c5a503ec7128daaee44151be2d"
+    },
+    {
+      "path": "tools/compile_workload_inputs.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "ad1c28eabdbdaf5164431104926a4d86f8ddf7f1",
+      "bytes": 3591,
+      "sha256": "c5ef3763705e8851fbaeb2a3756994bb108fb85b5f66a75fffdc8bfd97d153b9"
+    },
+    {
+      "path": "tools/export_smol_policy_kernels.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "fcb0e9510478735a94f73cd68edcc0b99924eb0c",
+      "bytes": 15592,
+      "sha256": "378900103e32c7f453c53220460e25d276c2e0426e8aea3a018e7d161a6e7059"
+    },
+    {
+      "path": "tools/generate_resnet_graph.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "091b0a8abbca9395576e47f1cf0624931fa8d9b8",
+      "bytes": 19205,
+      "sha256": "25824c6db30f6ff4d2788593ed454a3a2391408c53a53b51a6ea945bce8b1559"
+    },
+    {
+      "path": "tools/generate_smol_fast_assets.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "cd038ef8b18f3fa44e0ca13bc776034eee7b43f7",
+      "bytes": 7353,
+      "sha256": "62c0fca1c9d3bd68fba438df292bb2525ed9edbac8e609b286300be773425a66"
+    },
+    {
+      "path": "tools/host_iss/block_bundle.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "de95dd51e562f8126c1e1aaf67894e29c4c2cff3",
+      "bytes": 3348,
+      "sha256": "56e8ba814419bb8bf4e1bbc8eea37dc81d73e3ed39600e856b9454eaf2b89774"
+    },
+    {
+      "path": "tools/host_iss/bundle.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8a8efef3c0b684c7b67a6f62b96bf4368b355425",
+      "bytes": 8315,
+      "sha256": "0e0191f8a1784913259b416f2306a713755834b7103fe8590a736ea3d94f0ef2"
+    },
+    {
+      "path": "tools/host_iss/elf_image.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "ba37e9fffb4b5b69469ded0d76e0615383b24b54",
+      "bytes": 4161,
+      "sha256": "f01f8f34f5b5ed684ff47fdc0de7817e4e8ca0241ea16963f9510a3798775305"
+    },
+    {
+      "path": "tools/host_iss/full_bundle.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "207487a7c4281b669271c28802e6f9f86e1bfcc5",
+      "bytes": 8522,
+      "sha256": "87853c037dd426bdbe489307e06ac36374a9b80a95287d13fbf7ce829e31cdf8"
+    },
+    {
+      "path": "tools/host_iss/gdb_remote.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9d765ca9385a5d19ad82dbcda18c50124f866a1f",
+      "bytes": 8040,
+      "sha256": "f2bcadfb40fb8c5e1999b0a77b924d13700e2ef6551463e669f699c7ab329230"
+    },
+    {
+      "path": "tools/host_iss/model_device.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "2c13f68531293624abff1d391077a6f88be014c4",
+      "bytes": 11460,
+      "sha256": "b39eefa9cdb52a3e5309d1173f5de039fad3565bc0ddfc6ecac3e7f7d3a64fed"
+    },
+    {
+      "path": "tools/host_iss/placement.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8dc9bccbce0afbdad88cdeac73e26df951942193",
+      "bytes": 1064,
+      "sha256": "e0b17880db64c079f04075c15d8179ac92495766a148dfab22132284f99e20b2"
+    },
+    {
+      "path": "tools/host_iss/process_cleanup.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "f2fa09f41f80bd7d3c1c19539929f846dd02208f",
+      "bytes": 556,
+      "sha256": "b3b93e0a3e37037fbc70b6f77e277404e9677fcc7b569001d0dc37859121d822"
+    },
+    {
+      "path": "tools/host_iss/result_lines.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "a371d72875a8cc6ce0fb13c2369ffe15e689bf10",
+      "bytes": 2492,
+      "sha256": "1e08a5a7621537d4c4f3e36633c16b55a47b5d64d09c7afb217d382c557ae3bb"
+    },
+    {
+      "path": "tools/host_iss/run.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "6ad1ec87fdbf99ee37b4da105582e0ec1beb2f67",
+      "bytes": 16704,
+      "sha256": "eb3693dd0ee5d478c50516e78cf317d628a0d52edba31c2e7006aff6362562d6"
+    },
+    {
+      "path": "tools/host_iss/run_smol_segment.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "f0a73a26fced4efeb7b1fb8d387badb8bc63c459",
+      "bytes": 8270,
+      "sha256": "67c05b4dc9c69ca13497fbe86fb2d0dc23a90ee8eb0d1862792111cd147e8c46"
+    },
+    {
+      "path": "tools/host_iss/run_tiny_segment.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "3f131c89261cc1869e69c999142ab3cebe7818b7",
+      "bytes": 3741,
+      "sha256": "61b34736ca301ac6dfd2f484f4ad08a612512dad150f415105a964750168ecd7"
+    },
+    {
+      "path": "tools/host_iss/segment_boundary.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "c58df76d31b00b290877c30d01fb5b1e8c367442",
+      "bytes": 9470,
+      "sha256": "4ea4ea5c15892112d9d7bcbfa276d358ca3c7afe8462f4528e689b205b70357c"
+    },
+    {
+      "path": "tools/host_iss/segment_runner.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "b80ab61119f0fa7f276f63830f1b448d26f5e853",
+      "bytes": 17028,
+      "sha256": "763ddb9416f41f01d5cb37eb6446351172c21356245837573ab3630772749191"
+    },
+    {
+      "path": "tools/host_iss/segment_uart.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "993efc05b1331d3245f40c1a60e3b8bac8d7034e",
+      "bytes": 2254,
+      "sha256": "441bb7eadb5ec04c8e2e41846a78fd77b7a82f88dfe92b2c1e1c3610fc82599b"
+    },
+    {
+      "path": "tools/host_iss/smol_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "e57db960abb34e60197b2b078040b9cff0ca3c99",
+      "bytes": 8882,
+      "sha256": "76f581c41dee7761915e0e3e76e3b9fc5ad921ed552d27776bd69a2cca7fe106"
+    },
+    {
+      "path": "tools/host_iss/smol_full_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "88651780452637952e226fe2d42afc40b22e639c",
+      "bytes": 32114,
+      "sha256": "79bafec29380a0d2c8ed983ae84d58cc7e4dc01e8cfba63adfacc7457c51b5fd"
+    },
+    {
+      "path": "tools/host_iss/smol_segment_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "f2f404e3d7b58131f3fad6c1b55a12f26011c2dc",
+      "bytes": 12333,
+      "sha256": "33b4e0955650d03278d3ba667b1a16d9977b0d6c39c9ffb2d673cbe806158577"
+    },
+    {
+      "path": "tools/host_iss/tiny_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "96dc122aac4a7a7da97e74fb5649a32b86f6c036",
+      "bytes": 8217,
+      "sha256": "5d7a39590ab286073c409afbe4b4d8ac3f0150317393f433c668a89f9c50e135"
+    },
+    {
+      "path": "tools/host_iss/tiny_full_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "220a0d38787837190d4099d6b4fcade489ea2e45",
+      "bytes": 19873,
+      "sha256": "b2266a317dbe46a454e05db11ad612b394679110b4a1366467e79f58e04f63c9"
+    },
+    {
+      "path": "tools/host_iss/tiny_segment_contract.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "acda919ee5efe2012df55c1cf45484d3a5780609",
+      "bytes": 12230,
+      "sha256": "f3e2362e915fc098b26bef44142aef6e239ea44baf46674a6f51606b36c5c63d"
+    },
+    {
+      "path": "tools/host_iss/uart_device.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "ff04d7b469b90afdbf09a4f1583bd85eaae28a1c",
+      "bytes": 6640,
+      "sha256": "edbd8c9b181b7e40af334c5daed89beb2a71b6a8e50b59175e1517cd5ef4bb7c"
+    },
+    {
+      "path": "tools/kernel_library.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "b5964de3f64ec40c9fcd73e1ad81a54aab2b4d4b",
+      "bytes": 3148,
+      "sha256": "b01b05d3fb6fa59fd13434d81e2636ffe6b01067ad8cd9d455df4cacf7030ba3"
+    },
+    {
+      "path": "tools/precision_modes/__init__.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "067ab7c87abccb11a729fa5a94890582847543ad",
+      "bytes": 59,
+      "sha256": "7236bc585cf6328b842c79c1afd2f7c640927d91a939949704e0b5b5f65ec0f7"
+    },
+    {
+      "path": "tools/precision_modes/__main__.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "7755fae1fe4802280c4fc9f2f6a7e149a5bcc95e",
+      "bytes": 2052,
+      "sha256": "267bb7805c60dab5d2d6abd899b37b038e0f40b0ca2bfe327573eed89eab0c6f"
+    },
+    {
+      "path": "tools/precision_modes/arithmetic.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "b01afd0e394d9d2245928429d152ab6fb87ad028",
+      "bytes": 4126,
+      "sha256": "f1f92c4f014805c2b3fc0e4da6e81dd7bd8198924428e060af015524935affc1"
+    },
+    {
+      "path": "tools/precision_modes/ordered_mac.cpp",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "4a85aa78ca92ef1e5a8a296826dee9c10829078e",
+      "bytes": 1010,
+      "sha256": "80a03d0698143811319d8093b694ee31210f762fb1bf8feec59fe7dda30383c8"
+    },
+    {
+      "path": "tools/precision_modes/resnet.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "7630b5088845013f2f365caa98bd6624a5c3ea56",
+      "bytes": 5069,
+      "sha256": "8ee7ab3853b05149cc9cdc521522e06a8402361bca2e44e6a8ec263b5bb2735b"
+    },
+    {
+      "path": "tools/precision_modes/resnet_half_work.txt",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "32098cbc2194d3830553046e0936b51b61f784f0",
+      "bytes": 511,
+      "sha256": "166c8d5a4f0122ce32b53026f868cd70cd25a9edeb4b4d9f77a50060049cae4a"
+    },
+    {
+      "path": "tools/precision_modes/smol.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "b871956272dfbe13880d37cb291ef79f0e7b38d8",
+      "bytes": 3313,
+      "sha256": "0beb142bef6125d511f94315bb601c1c8790ac8bfbb621eb063ed506bb5b5881"
+    },
+    {
+      "path": "tools/precision_modes/tiny.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "7c40643eaba668efd18f20085d340c2fc44e2349",
+      "bytes": 10277,
+      "sha256": "a41aafb1f9b61cb6e48ad2b0ec402e8c69b5a8fb84acd0d0ce5590dac990ba21"
+    },
+    {
+      "path": "tools/prepare_resnet_graph_bundle.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "c8e9520ce31cb21550f12c8149115927ecedb06e",
+      "bytes": 10298,
+      "sha256": "a2978c236222b3168e1f577b0b06da369dd46c9592fb8200b5cfd248ee7d375b"
+    },
+    {
+      "path": "tools/resnet_sims/build.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9a75359b79ac8575173f7f0ba47ebe889fdfa63c",
+      "bytes": 4513,
+      "sha256": "cfda68621dcde1a5cf04371d6f30b8e5792e0bbd9532d767ad3528262192c855"
+    },
+    {
+      "path": "tools/resnet_sims/fast.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "63ab83cadf14e8312c4b47f81f1dc13f75547a05",
+      "bytes": 7753,
+      "sha256": "6a2381f2bffc203c8af93962705f33f5df229626c7163b1cb51c76627551dc2c"
+    },
+    {
+      "path": "tools/resnet_sims/package.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "223aae50e72967ddcee8f5865ed7f2e6ceff6f49",
+      "bytes": 15880,
+      "sha256": "6f8adf9bd225136dc107b9c474eefcae3806673fb069e1e6515db7b9a7f9edc8"
+    },
+    {
+      "path": "tools/resnet_sims/templates/host.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "49ec7c769b0f60ccb14cbecbe1eb5003be67dae7",
+      "bytes": 16493,
+      "sha256": "625c297ef20a271406ee58f3bd3c28c97d2f52e5d99609fb04d0bbf53c9615c3"
+    },
+    {
+      "path": "tools/resnet_sims/templates/host.h",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8994780655ef33d890902c7a7d190e342d46e46f",
+      "bytes": 1094,
+      "sha256": "c903494116e979918b94247294d6cda5ca5676330fa24f70d0839b88eb88661f"
+    },
+    {
+      "path": "tools/resnet_sims/templates/qemu_console.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "2df74758b74b51deef1feda26a22cec0467a6616",
+      "bytes": 695,
+      "sha256": "c06fe9f78ed714d8848a9d899c98ce97413f2051cbfc8017d0134c16b340534b"
+    },
+    {
+      "path": "tools/run_model_tile.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "1b955b1b2040dfc4e2abf146438f8d5b493a43ac",
+      "bytes": 26334,
+      "sha256": "8dd114bccda37c04f1954592c20deadd3f6681681f02c16f4fcaa4996590360e"
+    },
+    {
+      "path": "tools/run_workload_contraction.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "deb3bad367a58fb44c75162464b34bd1199aaa9c",
+      "bytes": 10878,
+      "sha256": "57887cde3186d3658fd7207d997409f875bab8cff73e3c00345e93cd574b1c8a"
+    },
+    {
+      "path": "tools/smol_archived_host_inputs.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "7038789ad82fcd49b79fbcf4048797d73921476e",
+      "bytes": 6955,
+      "sha256": "7b4ba1448ae857d5bd43901407b81f7213d4392d95d6dd166d7df9a94031dab0"
+    },
+    {
+      "path": "tools/smol_attention_assets.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "d596a0d554059f3b97c6cae4f278bedc14848042",
+      "bytes": 8606,
+      "sha256": "9016402c1d5820a1b4159f2fd33dc6b72f06a473994a86c6fddad219c48bc1db"
+    },
+    {
+      "path": "tools/smol_capture/__init__.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9668f4b5d99d8874b88985b5a3fade16c45c93aa",
+      "bytes": 78,
+      "sha256": "63d534ad90f42af20cf37bed6f8425c6739b5dd54f41eb0d5f94daca8e654055"
+    },
+    {
+      "path": "tools/smol_capture/admission.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8dbcbc8e4d8c7c2bb8f80738975c62fea0791714",
+      "bytes": 18816,
+      "sha256": "86f7fc2783ed83950cf4820a204dc27748faca48e5d5f97e2641a2db04130359"
+    },
+    {
+      "path": "tools/smol_capture/capture.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "051a6ad62d070f0419c3a28cdad78c85d86476bb",
+      "bytes": 68766,
+      "sha256": "833abc60dcc54a269307a2956377c0933aa46b5eb0938d6a993243e42e00df9d"
+    },
+    {
+      "path": "tools/smol_capture/fast_attention.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "2c540c9b17a756193af355abe0394966c3e2a012",
+      "bytes": 13926,
+      "sha256": "d484b06889ec56b13ecc303bbff78d7b158f5c70f7bbe284c575e871a54e255f"
+    },
+    {
+      "path": "tools/smol_capture/fast_ipt.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "e0a4e9febc2e1f8177d808d67710d382bd1faacb",
+      "bytes": 5266,
+      "sha256": "210610510f24e8d48aa6764224c6b2188cec48a2f76009147762510fa25c0ecc"
+    },
+    {
+      "path": "tools/smol_capture/fusion.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "6c192091fbfe7951efaab57bf809ea3c651cc0ed",
+      "bytes": 8617,
+      "sha256": "83ff214eebdc3bb11d398f4d5ac798c352ff7e7edee066e644ed3d7f8708896d"
+    },
+    {
+      "path": "tools/smol_capture/model.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "7fd33d3e9face347856f2e57cf9c6017b3774f31",
+      "bytes": 9476,
+      "sha256": "74784dc2c2f5586f8eb0bf65bee45107da4a4e18a492eef9f41463507a1b30e0"
+    },
+    {
+      "path": "tools/smol_capture/smol_native_device.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "49294417a43e33d03c7068b6c7db8a09fec52781",
+      "bytes": 4221,
+      "sha256": "77b169d56be2ba9acb9c0fa41edda434d3b4789b2eb380619d4106592dc83662"
+    },
+    {
+      "path": "tools/smol_capture/smol_native_device.h",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "4f41fdc9b96cb586f227e0e3753452395e6791d0",
+      "bytes": 639,
+      "sha256": "2bebdfe42293f5e62610535011c88b7c37db1532d3e6b1c0ebdf96d9eb1a42fa"
+    },
+    {
+      "path": "tools/smol_capture/stats.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "03d54f4b5c3e051a5d556a47916ce40ad530037e",
+      "bytes": 3181,
+      "sha256": "207c9268aa70c811f42b6bc23b09adc645ca73e8fd27411b606dd38d713c9481"
+    },
+    {
+      "path": "tools/smol_capture/worker.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "1b87e1cefa232421504aced3037aa8f0f7000af4",
+      "bytes": 8454,
+      "sha256": "0deda480442b98d601b960d1838d49e489afe75eebb768fa3545e959f837962a"
+    },
+    {
+      "path": "tools/smol_capture/wrapper.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "cb86348a6c66be229277b208f5ca59c7ccd5c585",
+      "bytes": 5956,
+      "sha256": "1461f85f14e2b5d5c18308b9b89c8e92cb460dbc42c34b397558c23337a9d5d6"
+    },
+    {
+      "path": "tools/smol_capture_audit.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "fb7f1809a2d6add2c7a2a5b9b0fe45efce63c6ad",
+      "bytes": 6366,
+      "sha256": "d14dc541574af55ff894481fa13b0aab5c5e095aa9449c3e60d6efc4ec05c028"
+    },
+    {
+      "path": "tools/smol_capture_backfill.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "d5a9b4ccbc79acab518036c3eedc81cbeee0adb3",
+      "bytes": 17299,
+      "sha256": "d4394f3cb7c40122278e7bb1c52c758252f07df99468937c2a95f77642a7125b"
+    },
+    {
+      "path": "tools/smol_capture_smoke.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "1c79876abdc08847ee9f1c8f306afefdc412aa57",
+      "bytes": 4204,
+      "sha256": "656e4a451b99aae87fddb9150852b60e4ad2bb770825a6ebcae2789665b8e19d"
+    },
+    {
+      "path": "tools/smol_full_driver_emit.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "80b9ee70706fee4d4337f18822c7674bd7708cc2",
+      "bytes": 13031,
+      "sha256": "6a867d590307917a13b466525d0b9a3e2432743f21c23ad59de5f669a052cdcc"
+    },
+    {
+      "path": "tools/smol_full_phases.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "f290863bc436e007af96d03525124eba88d99469",
+      "bytes": 6885,
+      "sha256": "4c481d1a9a8fd4652eda3cc1304f02663b6c3a9faf3bb026885ce81e8715111b"
+    },
+    {
+      "path": "tools/smol_full_plan.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "ff22a0299d205c61060f7730a50ec29529e26c50",
+      "bytes": 12235,
+      "sha256": "66f2932b09b4c0c85b14ad56e85234256117881ee56a3946c12d2a94c989c387"
+    },
+    {
+      "path": "tools/smol_full_tables.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "4d75b7efd87517845a5099d9527217a28138d7ba",
+      "bytes": 5165,
+      "sha256": "98a0bd1cc9be7386b10536748ce4f1d82b80439d6f4292a7553966e703740aa3"
+    },
+    {
+      "path": "tools/smol_fusion_assets.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "29412ece073a584f271fb408ff85109261ebe20f",
+      "bytes": 10677,
+      "sha256": "4bca47a7fe5275ea1e422342f7ec72c3e47a0ee5201b993abab5473bec7ff807"
+    },
+    {
+      "path": "tools/smol_model_binding.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "2c10b31494fc2e755bafdadfc135ed52fcb26eef",
+      "bytes": 1533,
+      "sha256": "3633862cdf8dcdf778ad7ec8cc5300a4ee32fc765e93b6020cf272ea18b779e2"
+    },
+    {
+      "path": "tools/smol_policy_kernel.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "d9050d37af73c1af717f939a653357f6e173b269",
+      "bytes": 3278,
+      "sha256": "1e9070bdd35a891b1b4076da1f581075e09007f6d51284bfa0006683ef310170"
+    },
+    {
+      "path": "tools/smol_shared_assets.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "992db3a185a177a6b6aa9aa8f028931fb7cadc58",
+      "bytes": 2616,
+      "sha256": "31975dba3ff2409c7a0538c484981cd94e0f0154b71aa3072bfc6635bbe4e6dc"
+    },
+    {
+      "path": "tools/smol_sims/build-smolvla.sh",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "2b70199fd34869c804dd550bd373afe2df728bc4",
+      "bytes": 6360,
+      "sha256": "fbc20fc28f1e050c7b12cc0457060c277550e9435b22d39f720897acd841ff2e"
+    },
+    {
+      "path": "tools/smol_sims/extract_blobs.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "45031716a87cc5d74f2a09810b08fc46937d9109",
+      "bytes": 4148,
+      "sha256": "6b95c9f3a5b8a74da20a434620c22cd76f25eaa0ee210b187c4baf0b9044a504"
+    },
+    {
+      "path": "tools/smol_sims/generate_fast.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "50d29f2793bb3067f2828c75f224bcc8d5c7ff29",
+      "bytes": 6293,
+      "sha256": "ef22bbfc6144794d130f32aa305c13e7b98023ab3cc08bc70a9fad52189ec457"
+    },
+    {
+      "path": "tools/smol_sims/package.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "fcc2044958c59287f8251f11756eec340fff74f2",
+      "bytes": 6815,
+      "sha256": "6f63fc68075124f7b6ba00a40434bbb8ac964287ec2fceb3fd861f466ce8b5a0"
+    },
+    {
+      "path": "tools/smol_sims/templates/CMakeLists.txt",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "66a306281f58717a1b6e01568a52c321738b40ad",
+      "bytes": 4023,
+      "sha256": "c63eb7c12c6ced472b2736487cd900af5a5ee1651ba64c931b8a1bdd185a6466"
+    },
+    {
+      "path": "tools/smol_sims/templates/smolvla_main.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "18374047acf685ffd621704a8cc09287282c972b",
+      "bytes": 996,
+      "sha256": "57186bd7a3ddefbb27911a5451e14a0ac0d2c830fb27ca7db2d170b3ecd8f1a2"
+    },
+    {
+      "path": "tools/tiny_full/ATTENTION_EXECUTION.md",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "cf120533c34632a40ed411a020bc2c5822da142e",
+      "bytes": 3596,
+      "sha256": "c2d3482380c60b6580da9ebcc9735b2ff205b051f08c60035d7ff4563a251e68"
+    },
+    {
+      "path": "tools/tiny_full/REPRODUCING.md",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "111eb79bcc28585a0a3421f747622b95c1de395f",
+      "bytes": 15585,
+      "sha256": "36b1acba96eba5e23912ea91c4ad715f0a671e845a12760924548776c6cf0b2a"
+    },
+    {
+      "path": "tools/tiny_full/attention_bundle.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "1e7d1fceae9a845cc68fabe5cc98176b7e04193c",
+      "bytes": 46834,
+      "sha256": "3acefdd2fecff543bdbbad0ab4c609330d6ee469817497c6154789ef2b738910"
+    },
+    {
+      "path": "tools/tiny_full/attention_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "35b09015faa2b1e20f87bf8846c51dd5795b6c37",
+      "bytes": 52531,
+      "sha256": "15665c93ca807557823e39655c30fb2fe9d69073fc2e39de46cfca40ce5e030d"
+    },
+    {
+      "path": "tools/tiny_full/attention_v2_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "6a2da8d76cfd77019e18f319939d122ef2d199f3",
+      "bytes": 12303,
+      "sha256": "dc849a85618efed57797eefeed69c559a67862a4f6311e44dce96fe6d83285c6"
+    },
+    {
+      "path": "tools/tiny_full/attention_v2_worker.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9b05ff0c6f33a64e8a3c61666baef2d4287496c3",
+      "bytes": 20422,
+      "sha256": "4554777148935003a89d0d4a993188c9645a7d2012c379e0713d784750efb41a"
+    },
+    {
+      "path": "tools/tiny_full/attention_worker.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "5d5b6992bc47997ab9de602eafccd1c025feb9f6",
+      "bytes": 5832,
+      "sha256": "306471f3dce2a0f046918933ee7f9cfd6c15efb76a2e65085c43f09535c79394"
+    },
+    {
+      "path": "tools/tiny_full/build_attention.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "729378710882d16db48d95e55b4387ac91a523cb",
+      "bytes": 10062,
+      "sha256": "d5902ac28c466597c0993db7135d9860d313133991f773f165c3298b014d4a7f"
+    },
+    {
+      "path": "tools/tiny_full/build_fast.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "e85709867cda2597fab229e4eb63f28fcb141a5e",
+      "bytes": 9232,
+      "sha256": "ec0faceb6698cde16796384108e90d1d7800a3ce8cec6f68e164ab0424344e50"
+    },
+    {
+      "path": "tools/tiny_full/build_host.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "b67ca3f68f1af32495f9ba3db5a8e3a6a27320ee",
+      "bytes": 27342,
+      "sha256": "dcedc267a8a9a0acf7913afb9476176c9d18bb6046a6e2744d6f09960ffdbbc9"
+    },
+    {
+      "path": "tools/tiny_full/capture_boundaries.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "83d4c3f7202bb9a9aaf679469c960b76c79c0019",
+      "bytes": 25862,
+      "sha256": "45f9dd9007fe30a0541a81efa9f42e5c13b9241879559396327c496370ac37ec"
+    },
+    {
+      "path": "tools/tiny_full/check_programs.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "153f2e11bd99bb6a2b42bfafba26471276e02194",
+      "bytes": 4538,
+      "sha256": "108f0ab8c8f9417226b70123efc24d65edfe4cf2e4da8050d564e2b099a113c7"
+    },
+    {
+      "path": "tools/tiny_full/d1-model.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "8d296cc42053517c2bbca071c755f80b55da1c8b",
+      "bytes": 13299,
+      "sha256": "7553a0c8c9ef2ee3e1a53932b6ce498ede74f30372217555eb87ba994ef0249a"
+    },
+    {
+      "path": "tools/tiny_full/d1-qualify.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "6b98a378a0f13ddbdfc21894f4743ffacbaa24ee",
+      "bytes": 23668,
+      "sha256": "b710644c111b7f6d8f1beb4aa772420acb2cfa407ff3e9ae9217afe65d9678a8"
+    },
+    {
+      "path": "tools/tiny_full/d1-v2-qualify.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "945a11a9cec7d194cd177d4808bf681464a149fb",
+      "bytes": 10176,
+      "sha256": "80e7fc52ef00208f4f2eb5e149cfe274eccc286fa3c47f20e6bb87e7920cd4fc"
+    },
+    {
+      "path": "tools/tiny_full/d1-v2-support.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "7e1032cdaeb8ed236b20634d45e07e6161ffbda7",
+      "bytes": 2508,
+      "sha256": "35862c9b9c147c3057bf5692eca96063413037b1616f35eddf8811633dff3b2e"
+    },
+    {
+      "path": "tools/tiny_full/export_capture.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "c20206624851993aca509ae5858b5175e5817d2f",
+      "bytes": 19115,
+      "sha256": "d88e5264e75699577551fd31c098114b29fca1333693f24b1d64a2ca372f84c9"
+    },
+    {
+      "path": "tools/tiny_full/fusion.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9890a6fe796c9525730242a912698d037704a1b9",
+      "bytes": 6379,
+      "sha256": "bc49aca6bbde61adb628a048312ce364755e93b5134a38059553c923f6f33d0c"
+    },
+    {
+      "path": "tools/tiny_full/fusion_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "919f934ffb2af59b465cea767194c86c619439d8",
+      "bytes": 15028,
+      "sha256": "630a2a395d4c18a2d58d40edd37b2a1524fb57af8368af216f5e024074c0ac3c"
+    },
+    {
+      "path": "tools/tiny_full/fusion_layout.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "012a6ca6d7b381640fccffb72ec1cc534e8c2aae",
+      "bytes": 1251,
+      "sha256": "97364efc056329070862a0f037ab4454af2a301905490c5b95dbceaca2aba7d6"
+    },
+    {
+      "path": "tools/tiny_full/norm.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "02a66f019e5498516ad6977e573c969bc637957d",
+      "bytes": 3322,
+      "sha256": "725dc88751adee2a7474a7fc2a654abf6aa8ef5f95e386203aeeb7fe4dc74b50"
+    },
+    {
+      "path": "tools/tiny_full/norm_export.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "f113572ceb31492cdec6bf114ca40889c1443aff",
+      "bytes": 6580,
+      "sha256": "15762a1248f49bd892d4b22e5d2202c93ed4554d53b6bf0470ae5e0b3d266847"
+    },
+    {
+      "path": "tools/tiny_full/receipt_paths.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "e1d96e4eb71c7b43f1bdb6615b8622aa5a1aa236",
+      "bytes": 1723,
+      "sha256": "ac66e8599cb01df5ae5ef3e46167147ea7e3213f739f8ae93ac1045405088cc6"
+    },
+    {
+      "path": "tools/tiny_full/reuse_assets.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "b96c088947fa7a7aedb6b45ceb43166cd0210d02",
+      "bytes": 6579,
+      "sha256": "bbcc3530451c0fedf9797cb8d943446460754d3a8d435b458a8fcfbb6c67aabc"
+    },
+    {
+      "path": "tools/tiny_full/segment_assets.py",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "127426f7f482d8ccf252b4f7159438de375aa606",
+      "bytes": 2421,
+      "sha256": "5d5f48cf228deb516bce1c33c15cab7163031b3d5dfdedca4a04c9a53c45ecaa"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_link.ld",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "a134bab7fa22d65ff7a9f69750cada857a3b7952",
+      "bytes": 2380,
+      "sha256": "c3aa32519b2ffcbbe424662344d7a2b90e5c31bb33164c9429daaf422d20de79"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_model.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "e3020ba971cf03ea12deaa868a39a029608cca50",
+      "bytes": 17970,
+      "sha256": "ec3f9236f383e656b015551f8d830240ea06c49f14d4dc5c948aa202c94d66a2"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_model.h",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "086c427832bfbda79e6c52a089908cecb1df9213",
+      "bytes": 5274,
+      "sha256": "42435d83605bad19b3359ff22a8387b649a591b9922341a40fc00a070eecda09"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_projection.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9ead65ae410704a40e0fa842f25e22403fefdb95",
+      "bytes": 31546,
+      "sha256": "b7cb147ce2c834c5fadaf986c88fbb4ed8f56608b10071ebe890d864c58c924c"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_projection.h",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "62775e1c1cbef61dff4c3a9acc7c5c2be5ccff9e",
+      "bytes": 3831,
+      "sha256": "ecded0627e0de30a93eb8bfab662a7297e8c8f2b2989822c6b332f70db457ec4"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_segment_target.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "4d47a85f2c776451aed97854a04c9005bbbce2e8",
+      "bytes": 4959,
+      "sha256": "84bae22cb1a208d3f54148f941b519f8b3d0d846b8261cf444f60229b90884ed"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_start.S",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "9f85ec3f7d50bcb1a4c997e122ced5c1004984cf",
+      "bytes": 1081,
+      "sha256": "dbf7e64ab4373c609628507756191ccd37a5761b2d8a02846727235cf52ef0e6"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_target.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "80e5d61fcd3602c02aa844b3f47d1d0fb3b67471",
+      "bytes": 5655,
+      "sha256": "0aa21f56d3b45ea781b38512fcc5a0284b721720ad4816aceffd9c8f7503017a"
+    },
+    {
+      "path": "tools/tiny_full/tiny_full_tiles.h",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "3eb113946beab5a57104063db47c5797b63987c0",
+      "bytes": 595,
+      "sha256": "243ac633a9bf01fbfa4e279861d0412a211f460072d2ae24bde8a9478aba43ca"
+    },
+    {
+      "path": "tools/tiny_full/tinyllama_main.c",
+      "change": "A",
+      "candidate_owner": "merlin_bringup_review",
+      "git_object": "1a0e87c881b00d9215c1ef2d81dbb7d9c44dcf25",
+      "bytes": 21309,
+      "sha256": "0a6e1edb6763f76c8bd2087bcab633693905cd9c9208073dca94978559b5a3ad"
+    }
+  ]
+}

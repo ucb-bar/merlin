@@ -1,0 +1,66 @@
+{
+  "bf16_fp8_reference_sha256": "9f0f465cc65ec92a64370a54e5c7f5d6e39f1fcf40ecd25014d3e6561f6ee6df",
+  "bf16_mismatches": 0,
+  "exact_bf16_cells_checked": 1024,
+  "finite_normal_or_zero_inputs": true,
+  "model_cycles": [
+    35018,
+    35018
+  ],
+  "mxu0_error_vs_format_only_f32": {
+    "max_abs": 0.10745620727539062,
+    "mean_abs": 0.022679314017295837,
+    "rms": 0.032813129013214704
+  },
+  "mxu0_error_vs_source_f32": {
+    "max_abs": 0.11597025394439697,
+    "mean_abs": 0.026288703083992004,
+    "rms": 0.037261867157095674
+  },
+  "mxu0_model_cycles": [
+    35063,
+    35063
+  ],
+  "mxu0_program_sha256": "5ea9d4c0b3a630c60e2b9cfd1f21827055b3bf5cb05c1998d20192108263f0ea",
+  "mxu1_error_vs_format_only_f32": {
+    "max_abs": 0.01412200927734375,
+    "mean_abs": 0.0051555633544921875,
+    "rms": 0.006170443817475181
+  },
+  "mxu1_error_vs_source_f32": {
+    "max_abs": 0.051163315773010254,
+    "mean_abs": 0.01540369912981987,
+    "rms": 0.020982985551287404
+  },
+  "mxu1_format_only_rms_reduction_fraction": 0.8119519837626523,
+  "mxu1_model_cycle_change_fraction": -0.001283404158229473,
+  "mxu1_source_rms_reduction_fraction": 0.43687777472816003,
+  "operand_manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7",
+  "program_sha256": "2a7939f17f6c9f7674a6e18194c2e4ac511d258f692ff1c53f3d77cc761b4d1a",
+  "receipt_sha256": "093f06ef4cdf4ea1c1613c9a85f3d74ddb52f708b625d9a7612c3aad6ddd3647",
+  "replay_files_sha256": {
+    "activation-tiles.bin": "1f192e2f0996ecd8a158e2bcc08534c35b8bc96267b236c503c6cc63b4452b08",
+    "bias-tile-f32.bin": "38a9d42269793d02ddc6ba816bee4ded8dc92e9d3e3ab6b1fed551a4b85f83f4",
+    "format-tile-f32.bin": "cf05bb186050fb45f04d764da87d9a6a12e3dfa6d1ab6ecdb0eed27693b18045",
+    "mxu0-execution_plan.json": "8f87aef861e3029c06b4b7abc17c55dc294cf823be88170963b04a4284594c58",
+    "mxu0-manifest.json": "19b97e4240ddd765a85f8145a39abb34ccb14e4a2cd6e1e76f73e4a1ebe92ba9",
+    "mxu0-program.bin": "5ea9d4c0b3a630c60e2b9cfd1f21827055b3bf5cb05c1998d20192108263f0ea",
+    "mxu0-sample-00.bin": "6dd4fb15c4606cc32419b06d1414c634b8053f4453c76f6845013a6b80cb5a2e",
+    "mxu0-sample-01.bin": "6dd4fb15c4606cc32419b06d1414c634b8053f4453c76f6845013a6b80cb5a2e",
+    "mxu0-source-request.json": "d3f2b4ee5a4527e853e6fb441e0dd0644aea38153d1af98c322fc149958dfdb3",
+    "mxu1-patch-tile.S": "c0f4a283f81ffed7a1f1152221cccb619cce42080464d4e6d1384d8d86c40dcd",
+    "mxu1-patch-tile.mlir": "1a7fd27824ee82ee782cb2768dc152c70724290b689f8375c89de37c142d4e84",
+    "mxu1-sample-00.bin": "8d85d3e942510b8261a1d7245c8179d58473b90e04b6f81df2c17294a12170d0",
+    "mxu1-sample-01.bin": "8d85d3e942510b8261a1d7245c8179d58473b90e04b6f81df2c17294a12170d0",
+    "program.bin": "2a7939f17f6c9f7674a6e18194c2e4ac511d258f692ff1c53f3d77cc761b4d1a",
+    "source-tile-f32.bin": "9fd2cba76322aa6f425abe15671efb2beff681c52e0c74cb44f91fcbb8d099c6",
+    "weight-tiles.bin": "c011e9cbc7564047d43aaf0ffdb61d03d859316605471dabe34a105c18f6cc09"
+  },
+  "reset_products_truncated_by_anchor": 0,
+  "rtl_arithmetic_mirror_sha256": "d2c40f15dba5877e982724090e2000ffad0ca4ce61183b073d22f69a1b406ff2",
+  "same_dma_bytes_by_operand": true,
+  "same_physical_e4m3_input_bytes": true,
+  "schema": "merlin.atlas_pi05_patch_mxu1_independent_check.v1",
+  "scope": "one real 32x32 tile, 19 K tiles; hand-scheduled diagnostic, no semantic selection or RTL run",
+  "status": "verified_model_against_rtl_arithmetic_mirror"
+}

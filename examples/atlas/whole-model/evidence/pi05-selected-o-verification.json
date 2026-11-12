@@ -1,0 +1,57 @@
+{
+  "device_cycles": [
+    7327593,
+    7327566
+  ],
+  "dma_bytes_by_operand": {
+    "activation_load": 4194304,
+    "output_store": 131072,
+    "weight_load": 4194304
+  },
+  "dma_load_bytes": 8388608,
+  "dma_store_bytes": 131072,
+  "format_only_vs_source_f32": {
+    "max_abs": 0.08885329961776733,
+    "mean_abs": 0.01097767431424245,
+    "rms": 0.014177682619372727
+  },
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_latency_mode": "unloaded",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096,
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "numerics": "rtl",
+    "vmem_size": 1572864
+  },
+  "model_vs_format_only_f32": {
+    "max_abs": 0.2113184928894043,
+    "mean_abs": 0.012056581450451631,
+    "rms": 0.01749104899980207
+  },
+  "model_vs_source_f32": {
+    "max_abs": 0.24218034744262695,
+    "mean_abs": 0.016718871982327528,
+    "rms": 0.0225434268906789
+  },
+  "operand_manifest_sha256": "1493ccdeb14bf3a26934e49751a261553ebe67340885e097a3b143ee120d861f",
+  "output_sha256": "a9d5fbf45898dc8ffa717a674eeb1aa135c8b87d81ab6a404748b175d3dea03f",
+  "program_sha256": "01a9fb9e851ef5595a22c39049774d1222ef1b24442e8973589ea64ae2a09d1e",
+  "receipt_sha256": "770e8601cd64523ad560ff993379470c2187fdd60325190b16c29855d2ed5631",
+  "rtl_fma_sampled_mac_checks": 5,
+  "rtl_timing_measured": false,
+  "schema": "merlin.atlas_pi05_real_expert_projection_verification.v1",
+  "scope": "one_complete_expert_o_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation",
+  "source_layer_equivalence_qualified": false,
+  "source_rms_f32": 0.3866538604208033,
+  "worst_unrounded_dot_coordinate": [
+    49,
+    590
+  ]
+}

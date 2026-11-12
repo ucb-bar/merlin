@@ -1,0 +1,18 @@
+{
+  "activation_bytes_compared": 5603328,
+  "mxu1_tile_probe_sha256": "093f06ef4cdf4ea1c1613c9a85f3d74ddb52f708b625d9a7612c3aad6ddd3647",
+  "native_full_compiled_manifest_sha256": "21b202c0131ccd6d0fac2a779cf11769ad20bdf9d6d5fbf8699d0b00babb1685",
+  "native_full_program_sha256": "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f",
+  "native_full_receipt_sha256": "40aca6b943c2695e784d78b438e5cdc72b89eb0b9dc231fa78ca5790ee7d5b96",
+  "native_panel_shape": [
+    128,
+    192,
+    588
+  ],
+  "operand_manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7",
+  "output_tiles_checked": 288,
+  "same_physical_e4m3_bytes": true,
+  "schema": "merlin.atlas_pi05_patch_mxu1_native_input_equivalence.v1",
+  "status": "all_real_patch_tiles_match_native_mxu0_physical_bytes",
+  "weight_bytes_compared": 5603328
+}

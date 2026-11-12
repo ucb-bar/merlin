@@ -1,0 +1,12 @@
+{
+  "schema": "merlin.smolvla_head0_k_block_virtual_source.v1",
+  "block": 2,
+  "key_rows": [
+    64,
+    96
+  ],
+  "virtual_sha256": "56652550ce5f47ba94889cb1e36d8a80db39b6275f8f18fcab0109906a169a45",
+  "source_fixture_sha256": "8f387a5bce72ca7ffe214aa8795804b2c50912ff9da7f620c531a5010ab7adfe",
+  "source_capture_receipt_sha256": "3a413e7226238bfc097f576d1f14b6ebc8fd2c9b3a2f1ff400127aa785882316",
+  "emitter_sha256": "6862ba94edbbaa920a91f32134824ef5b384e4e13358db9d2ffd05de27ab7743"
+}

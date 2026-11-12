@@ -1,0 +1,48 @@
+{
+  "schema": "merlin.smolvla_kqv_one_flag_adapter_compat.v1",
+  "execution_tier": "read_only_adapter_compile_compatibility_not_model_or_board",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "adapter_file_sha256": "01a20499d1e58e2b6ff4865bf099ddd29754cd0415d5727dceb534d88b839804",
+  "adapter_source_revision": "39474b469b9910bd97f8ab37af02db9220ca66d7",
+  "adapter_source_clean": false,
+  "model_receipt_sha256": "7ce7b681feb72334ee6ffeadb2bb09b7d2709ba37d80612bd01584a61505e80b",
+  "compiler_source_revision": "f367521fbd453377510240633efd30fd20d3f2a9",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "vmem_bytes": 1048576,
+  "imem_practical_bytes": 65536,
+  "phases": [
+    {
+      "phase": "v_projection_prefix32_xlu_virtual",
+      "virtual_sha256": "5ba3d4d984f264ae19d1a89dddf5336adb9ad80546a6661f9e2ce2404daa36a5",
+      "adapter_compile_receipt_sha256": "f72415988650556b35ea60e9358740edda432f80afaf0f00e9058bbc1443a654",
+      "program_sha256": "35e226a9d41d978f77c75488c649b09ccb5569fe132d1a4a1ed1a56cbcff6d59",
+      "program_bytes": 3156,
+      "model_program_sha256_match": true
+    },
+    {
+      "phase": "q_projection_rope_prefix32_virtual",
+      "virtual_sha256": "c5c0f218e4837392a1af4b1670a4b860d403b9d729f8e776197083c8ef4eedd8",
+      "adapter_compile_receipt_sha256": "115042e43e4bf234ee1ae37fe6dbc04e75748fa37327c848301a6619024c8be8",
+      "program_sha256": "97861623e57a8fa902b53071819fe748317032e6215ae527c5579b97b2e99625",
+      "program_bytes": 4744,
+      "model_program_sha256_match": true
+    },
+    {
+      "phase": "k_projection_rope_prefix32_virtual",
+      "virtual_sha256": "bf8daeb84d5ef3584d845a8db4444ed9aeec17d7a07c1f1f52d365aa9f003648",
+      "adapter_compile_receipt_sha256": "7cf8290cca9f8dda39af7427e4acb62e8eec9991960bbd9c93bcde9b9e3bc16f",
+      "program_sha256": "41d184437781d056e1684620e4b6f1a0783c4f82fcf592e6a791562813770de4",
+      "program_bytes": 6148,
+      "model_program_sha256_match": true
+    },
+    {
+      "phase": "attention_fullkeys_q0_n64_virtual",
+      "virtual_sha256": "71979b2e57168defd282b037b16b246f4cd5bb1b09499b61bdb11167e2dd8072",
+      "adapter_compile_receipt_sha256": "d760cee27774a5fc08e780460870cf8d1bb3ad025e0247a94b5498c1fd00fe54",
+      "program_sha256": "263aca5182b73a34274906062b6b2c6a73761dda06599012ff2dea8dfc4a103f",
+      "program_bytes": 2088,
+      "model_program_sha256_match": true
+    }
+  ],
+  "note": "Adapter source file was read-only and byte-pinned; its task branch had unrelated dirty files. Model proof is in the separate pinned receipt."
+}

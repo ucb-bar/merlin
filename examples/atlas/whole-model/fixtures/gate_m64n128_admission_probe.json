@@ -1,0 +1,79 @@
+{
+  "schema": "probe.m64n128.v1",
+  "probe_only": true,
+  "program_sha256": "6e40f2e969eed83c6d2786e84a9bc64d091afcee3572518722b37b3171d4c4cb",
+  "program_bytes": 17712,
+  "scratch_range": [
+    745472,
+    751616
+  ],
+  "valid_macs": 4608000,
+  "samples": [
+    {
+      "cycles": 41743,
+      "instret": 4427,
+      "busy": {
+        "ScalarExecutionUnit": 1681,
+        "MatrixExecutionUnitSystolic": 21968,
+        "MatrixExecutionUnitInner": 1540,
+        "VectorExecutionUnit": 6776,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 27201
+      },
+      "full_vmem_sha256": "157f5d3b1ed14cce0a0e0e30d35230affeed5143864b71bc9894d702764cf9bd",
+      "scratch_sha256": "9a33da173fa1855df47589b8319adc11d58458f87e6c535f67fb8219caa06816",
+      "output_hashes": [
+        "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+        "3e29270365fc2d517b041f21577ea0e71c8d280fc0bfc8aa84ecbc22dc7999c3",
+        "836b8ba578a9e2d5f6f1028a23d70fddce518cd85b80520def0c179a9e90ab5a",
+        "d54d6fb0c00d6e3396f24a60593ef5cb9d9fa674569c4cb3f39b3bda9bb3a1d8",
+        "67656d720ae2a884d3b09dabc7d57ba915327c30db90427da9beeda0f320daef",
+        "8f113bbe3e907755f912f87b1805791f65a610fc03d18775763041c1fbf32221",
+        "33c8a24973325b7a5de370fe11e2896c2e368e09a2383aa44e51060585737a52",
+        "6aea866a0fe645f8c69b1996eadca07cb760af5246064af12564fec6e319cad8"
+      ]
+    },
+    {
+      "cycles": 41743,
+      "instret": 4427,
+      "busy": {
+        "ScalarExecutionUnit": 1681,
+        "MatrixExecutionUnitSystolic": 21968,
+        "MatrixExecutionUnitInner": 1540,
+        "VectorExecutionUnit": 6776,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 27201
+      },
+      "full_vmem_sha256": "157f5d3b1ed14cce0a0e0e30d35230affeed5143864b71bc9894d702764cf9bd",
+      "scratch_sha256": "9a33da173fa1855df47589b8319adc11d58458f87e6c535f67fb8219caa06816",
+      "output_hashes": [
+        "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+        "3e29270365fc2d517b041f21577ea0e71c8d280fc0bfc8aa84ecbc22dc7999c3",
+        "836b8ba578a9e2d5f6f1028a23d70fddce518cd85b80520def0c179a9e90ab5a",
+        "d54d6fb0c00d6e3396f24a60593ef5cb9d9fa674569c4cb3f39b3bda9bb3a1d8",
+        "67656d720ae2a884d3b09dabc7d57ba915327c30db90427da9beeda0f320daef",
+        "8f113bbe3e907755f912f87b1805791f65a610fc03d18775763041c1fbf32221",
+        "33c8a24973325b7a5de370fe11e2896c2e368e09a2383aa44e51060585737a52",
+        "6aea866a0fe645f8c69b1996eadca07cb760af5246064af12564fec6e319cad8"
+      ]
+    }
+  ],
+  "zero_dma": true,
+  "exact_outputs_and_external_vmem": true,
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "compiler_source_revision": "7c42f2e6162e4f590f6ec27f5b41b34979bfd088",
+  "compiler_tool_sha256": "fc7893326acbfc85c9ffe1623ca45c47f1f0ade830691309c60fc38399533986",
+  "virtual_sha256": "fae148e57efbfaa55b58caa8f34857fbabe29311905bbe9dbaa45899358eb16c",
+  "source_identity_caveat": "temporary four-tile probe reused M50N64 label; unqualified",
+  "frame_words_available": 61440,
+  "frame_words_used": 52736,
+  "pinned_bytes": 204800,
+  "private_spill_bytes": 6144,
+  "mxu_acc_saves": 122,
+  "mxu_acc_restores": 122,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "board_runs": 0
+}

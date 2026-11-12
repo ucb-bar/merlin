@@ -1,0 +1,46 @@
+{
+  "schema": "merlin.atlas_sparse_resident_loader.v1",
+  "scope": "quantized_chain_gate_output",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "program_file": "program.bin",
+  "program_sha256": "c4df9e3d247660c141726ae31398a0fbcdfeaaed1ae079f059b1f87c8598c5af",
+  "program_imem_words": 2856,
+  "input_regions": [
+    {
+      "purpose": "activation",
+      "file": "activation.bin",
+      "vmem_byte_address": 540672,
+      "word_count": 23552,
+      "sha256": "162dc608c3355724d097356716ffd50f25ff0f82c687589c842c3f333a76b70a"
+    },
+    {
+      "purpose": "weight",
+      "file": "weight.bin",
+      "vmem_byte_address": 634880,
+      "word_count": 23552,
+      "sha256": "5a51e6ee0628a972716d2b60642d282502ae4960c71c05ec1dd7062a227df855"
+    }
+  ],
+  "expected_output_region": {
+    "purpose": "expected_output",
+    "file": "expected-output.bin",
+    "vmem_byte_address": 729088,
+    "word_count": 4096,
+    "sha256": "51791eedb1e324de2f7f0c15314305c5cf17ed0b2b730cfdd42db306aa40bbda"
+  },
+  "expected_output_tile_sha256": [
+    "df4b9a26cc09483c23ca62e7580a7faaa337418d2641f94a8561b9f7fde3e922",
+    "9bfd065fc3e01aedb698abda0873a560f8854a0cae3dfa291f6fea4634d1e2b2",
+    "5f32ab3f436b8830465162c43bea8950787b35f5ed19db542ef6ed5db64c84c1",
+    "fc1e3f65fbd7ba78d3b54a0e07b7764546644d238b99ea9d5842d08109293806",
+    "bdd56e3c295cd8204efc6af39ed5f64d3c2fae6a811fcc14b85c8035ec114eca",
+    "7149309d7550182be69efb392dc3301fbe7c88624f44ca71c437619504cd9705",
+    "2a08046da0a37ea1c8ffdf3ddaa180217fbf7a2b13223cb2af02d6fc47b6c76a",
+    "074c44a8d6f3314ee7e549e5ea9965c754b84fdbb0a08e4be44c19c62a25a3af"
+  ],
+  "model_receipt_sha256": "fa0d020f94a12be17740ab48d3fdff02247da5c02f2a356bd1b68b606f8826b1",
+  "model_prelaunch_full_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+  "full_vmem_hash_requires_cd_fill": true,
+  "sparse_loader_checks_only_declared_outputs": true,
+  "board_runs": 0
+}

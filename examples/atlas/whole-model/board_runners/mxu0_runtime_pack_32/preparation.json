@@ -1,0 +1,23 @@
+{
+  "schema": "merlin.gate32_runtime_pack_stream_board_preparation.v1",
+  "case": "mxu0_runtime_pack_32",
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "fixture_receipt_sha256": "f5429916ff747cc4f4d2214cef0e03a3d471671e8222e7f7a96ada516bd8cb24",
+  "model_receipt_sha256": "fb2b37af5c8ced8fbe08e814359a263acc3fc2e02956c4d0cc5675cc87737e4b",
+  "source_sha256": "3ddb72582ed97438dc35c29b5879b20c9c2cc0fca0649f21485cc1cbd96531b7",
+  "image_sha256": "c9d0376be6ddf21a51ef8a05fc554c725d24b1b2b750f049f3793661dda84e16",
+  "image_bytes": 1696,
+  "vmem_window_bytes": 68608,
+  "vmem_guard_bytes": 8,
+  "vmem_save_words": 17154,
+  "imem_save_words": 424,
+  "output_sha256": "7c353ed000539aa6dc82f3d8f1da2c493f01db551f342d94c1d42d888d52a156",
+  "output_words": 16384,
+  "model_cycle_csr_delta": 4763,
+  "model_instret_csr_delta": 415,
+  "model_mxu0_busy_fraction": 0.7004820792286732,
+  "model_vpu_busy_fraction": 0.8989729616432613,
+  "requires_dram": false,
+  "board_ready": true,
+  "board_executed": false
+}

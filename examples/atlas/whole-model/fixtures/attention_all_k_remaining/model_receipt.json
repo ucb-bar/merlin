@@ -1,0 +1,226 @@
+{
+  "schema": "merlin.smolvla_remaining_k_projection_model.v1",
+  "execution_tier": "four_registered_compiler_images_sequential_pinned_model",
+  "board_runs": 0,
+  "source_fixture_sha256": "8f387a5bce72ca7ffe214aa8795804b2c50912ff9da7f620c531a5010ab7adfe",
+  "source_capture_receipt_sha256": "3a413e7226238bfc097f576d1f14b6ebc8fd2c9b3a2f1ff400127aa785882316",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "compiler_tool_sha256": {
+    "atlas_opt": "fbec5b89bd64a8ffdddcf464ddb6ad4fe8732af872805d5ed044585ffea6c04b",
+    "atlas_emit": "b7db0cf6d6c7af108bf1e2cb2d09641c5b3b0fd584c3bb7fa85883cafa676665"
+  },
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "vmem_bytes": 1048576,
+  "practical_imem_limit_bytes": 65536,
+  "program_sha256": [
+    "669f8c6623310fe72944a49178ab48ac04b6d863b1f42e3772e222bb83510e89",
+    "7d732bb6ee26cad809c19f154bfa4d4948980d9abdc7304fa1b0172bb51e3e2f",
+    "9e02c20a7de8f6197ce7bcb4ab8bc8142bdeb776f82d57565172ccae3e2ce6b6",
+    "895946cc654f3f3e7545876f1d80faa85f19a111fa81dbe3c37af1da9f2e231c"
+  ],
+  "program_bytes": [
+    6396,
+    11160,
+    5004,
+    5004
+  ],
+  "virtual_sha256": [
+    "56652550ce5f47ba94889cb1e36d8a80db39b6275f8f18fcab0109906a169a45",
+    "d2a31a6181ddfbee773762e93c8422e76934cfb2a2d42d1ce7a9d38641af1064",
+    "f05ad7b2323440b4c2228e40ae8d3354f823fd206667ef6be7bb94b1b99c8f6d",
+    "e91870d2ef855ec5d4f7e05fe3d1e27704ccb805282be7c521db05af2be673e2"
+  ],
+  "compiled_ir_sha256": [
+    "41067dadd9be21612a528fa713c3ec66812674e8769d1e54a88eaec2a61c02c4",
+    "28a9c2bb325bbb1ca2dc72be4580a8cd4b07c06a26b6dfd361a091583d09e85b",
+    "a8e024878daa9a20eddff3bf767dda8b060e68041ce9e40cff9020316f718022",
+    "e234555c724ccefdd6819b758af8ecefc84592942bd7f7960387ea1c66d2098a"
+  ],
+  "source_fp32_max_abs_by_block": [
+    0.23338842391967773,
+    0.2507295608520508,
+    0.16245603561401367,
+    0.10108709335327148
+  ],
+  "full_vmem_hashes_identical_between_seeds": true,
+  "checked_vmem_bytes_per_phase": 1046528,
+  "excluded_compiler_pack_scratch_bytes": [
+    0,
+    2048
+  ],
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "host_numerical_intermediate": false,
+  "runs": [
+    {
+      "seed": 317,
+      "phases": [
+        {
+          "block": 2,
+          "cycles": 9834,
+          "instret": 1598,
+          "busy": {
+            "ScalarExecutionUnit": 564,
+            "MatrixExecutionUnitSystolic": 7998,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 8770,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 6757
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "3475224bdc516d081a5b27daf9bd68bb990157a7c61f2d47d62ef02ab25a0290",
+          "target_sha256": [
+            "05669a248a0939d20f9653818779ea2278e7077c1ff1d0559fd2d04dad96da56",
+            "f62f09687d1c0cb46e5b10b3d25abdb6c9dfd7f4146bb88b8666e27c0ae677e1"
+          ]
+        },
+        {
+          "block": 3,
+          "cycles": 16882,
+          "instret": 2789,
+          "busy": {
+            "ScalarExecutionUnit": 984,
+            "MatrixExecutionUnitSystolic": 14092,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 15282,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 11803
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "d17db82566b094f0c043279cbe6c95b553dc060ca89831879706cda71bd7bf00",
+          "target_sha256": [
+            "177957d5fa964a9136b0b2d934eb570e8b8d5aed2a46c658c8ad0cfa0c574240",
+            "bba83e545df711c8c762c5c5c8219e531f7afd03327c317eabf22788d9441482"
+          ]
+        },
+        {
+          "block": 4,
+          "cycles": 7916,
+          "instret": 1250,
+          "busy": {
+            "ScalarExecutionUnit": 441,
+            "MatrixExecutionUnitSystolic": 6164,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 6908,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 5287
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "d5ce8625c47900327a0528c94608ce90172b877081255a8bf99a68887d89e886",
+          "target_sha256": [
+            "78eca15c83b221aadd0bad2d5fcd3d2518161c3c45abae8672fc58aec3c23fcd",
+            "975fb14c7c6dfd08be0a781e38b3d87f831ef4332acecc581c0cfa7d1b95f50f"
+          ]
+        },
+        {
+          "block": 5,
+          "cycles": 7916,
+          "instret": 1250,
+          "busy": {
+            "ScalarExecutionUnit": 441,
+            "MatrixExecutionUnitSystolic": 6164,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 6908,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 5287
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "2ab4916bac624fc77ef4b7852d52cb5362039bf41c0f1220935b0cba5862a2c3",
+          "target_sha256": [
+            "a8d4eab59a14a37958a53ea3f3b6cfd785f74fb8b90aca47fe050724cabb6aea",
+            "ef2c0398165bd7ea30f946140b9b2be66c1a4a978412401348a27da6783ba38b"
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 719,
+      "phases": [
+        {
+          "block": 2,
+          "cycles": 9834,
+          "instret": 1598,
+          "busy": {
+            "ScalarExecutionUnit": 564,
+            "MatrixExecutionUnitSystolic": 7998,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 8770,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 6757
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "3475224bdc516d081a5b27daf9bd68bb990157a7c61f2d47d62ef02ab25a0290",
+          "target_sha256": [
+            "05669a248a0939d20f9653818779ea2278e7077c1ff1d0559fd2d04dad96da56",
+            "f62f09687d1c0cb46e5b10b3d25abdb6c9dfd7f4146bb88b8666e27c0ae677e1"
+          ]
+        },
+        {
+          "block": 3,
+          "cycles": 16882,
+          "instret": 2789,
+          "busy": {
+            "ScalarExecutionUnit": 984,
+            "MatrixExecutionUnitSystolic": 14092,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 15282,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 11803
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "d17db82566b094f0c043279cbe6c95b553dc060ca89831879706cda71bd7bf00",
+          "target_sha256": [
+            "177957d5fa964a9136b0b2d934eb570e8b8d5aed2a46c658c8ad0cfa0c574240",
+            "bba83e545df711c8c762c5c5c8219e531f7afd03327c317eabf22788d9441482"
+          ]
+        },
+        {
+          "block": 4,
+          "cycles": 7916,
+          "instret": 1250,
+          "busy": {
+            "ScalarExecutionUnit": 441,
+            "MatrixExecutionUnitSystolic": 6164,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 6908,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 5287
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "d5ce8625c47900327a0528c94608ce90172b877081255a8bf99a68887d89e886",
+          "target_sha256": [
+            "78eca15c83b221aadd0bad2d5fcd3d2518161c3c45abae8672fc58aec3c23fcd",
+            "975fb14c7c6dfd08be0a781e38b3d87f831ef4332acecc581c0cfa7d1b95f50f"
+          ]
+        },
+        {
+          "block": 5,
+          "cycles": 7916,
+          "instret": 1250,
+          "busy": {
+            "ScalarExecutionUnit": 441,
+            "MatrixExecutionUnitSystolic": 6164,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 6908,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 0,
+            "LoadStoreUnit": 5287
+          },
+          "checked_vmem_bytes": 1046528,
+          "vmem_sha256": "2ab4916bac624fc77ef4b7852d52cb5362039bf41c0f1220935b0cba5862a2c3",
+          "target_sha256": [
+            "a8d4eab59a14a37958a53ea3f3b6cfd785f74fb8b90aca47fe050724cabb6aea",
+            "ef2c0398165bd7ea30f946140b9b2be66c1a4a978412401348a27da6783ba38b"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "activation_e8m0_code": 122,
+  "atlas_execution": false,
+  "files": {
+    "activation-e4m3.bin": {
+      "bytes": 51200,
+      "sha256": "d67acb3494e9eac77e02523dafff1d1f551048ff9781d7822e87f6b9ebde8493"
+    },
+    "format-output-f32.bin": {
+      "bytes": 819200,
+      "sha256": "896e4188bf406b7930f1346bf69c6cfada60df8856b127bf7c95a77e65e2f278"
+    },
+    "source-output-f32.bin": {
+      "bytes": 819200,
+      "sha256": "33dc44f5813d695a1c15da6baa215b411f64ea94aa3802e6794fdf16c9f08dcb"
+    },
+    "weight-e4m3.bin": {
+      "bytes": 4194304,
+      "sha256": "08d2f392a415605e071d371858e125aaad8a46da03650d3b1ba88c09e31ee928"
+    }
+  },
+  "format_error_rms": 0.034626368433237076,
+  "matrix_shape": [
+    50,
+    4096,
+    1024
+  ],
+  "npu_model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "projection_fixture_sha256": "897bd834ac333594abf6000ab7bf165b55ac9ab6dacdf790bfa8055e44bae6ab",
+  "scale_selection_node_id": "op290r0",
+  "scale_selection_qualification": "format_only; model_quality_unmeasured",
+  "scale_selection_sha256": "4c0ff11a323cb78aec3a108a4436648b6d1a85169baceb874ebecb5c28660b27",
+  "schema": "merlin.atlas_real_projection_operands.v1",
+  "scope": "pi05_expert_layer_0_gate_projection_real_checkpoint_weight_seeded_source_activation",
+  "source_activation_sha256": "3895383141de0d65e5ff11a2de73819bd0ea5ac5efbecf0e726bc3645d0a86c0",
+  "source_fixture_sha256": "c273b87fe4a521cf100f455483ddeca3afdd46cd7dad98e868edf1619d4785f7",
+  "source_layer_equivalence_qualified": false,
+  "source_output_rms": 1.1173925399780273,
+  "source_report_sha256": "50cb6f98d9177aae57e2e2f470f4090b8d8201dd7b2470e107ad1dd0b507a85d",
+  "weight_e8m0_code": 118
+}

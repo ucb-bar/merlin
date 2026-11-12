@@ -115,6 +115,25 @@ entries:
       mining/k1.py folds into a parameterized board bench, and the frozen manifest key is renamed
       at its next schema version. Delete each path from this list as it lands.
 
+  - id: compile-cli-selects-the-atlas-bringup-target
+    kind: target_coupling
+    status: triaged
+    owner: compiler
+    items:
+      - merlin/python/merlin/compile/command.py
+    why: >-
+      The requested one-flag bringup mode selects the pinned Atlas target inside the shared compile
+      command. The flag and the target selection are explicit to keep no-DRAM compilation from
+      silently changing another target's policy, but this puts a target-specific decision in the
+      shared CLI module.
+    blocks: >-
+      Reusing the bringup flag for another target without changing the shared CLI. It does not
+      affect compilation when the flag is absent.
+    removal_condition: >-
+      Move bringup mode selection into a registered target profile and have the shared CLI resolve
+      the profile through the target registry, with no Atlas literal or bringup-specific branch in
+      this module. Delete this entry when that path replaces the current switch.
+
   # ---------------------------------------------------------------- scheduling-decision dialect
   - id: schedule-dialect-ops-nothing-constructs
     kind: dead_seam

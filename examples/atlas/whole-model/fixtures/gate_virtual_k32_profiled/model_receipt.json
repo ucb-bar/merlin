@@ -1,0 +1,70 @@
+{
+  "schema": "merlin.smolvla_gate_virtual_compiled_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "37cc95064962140ae3d10c6407538e2e61ffcd055948247983f9a84e905de8a9",
+  "program_sha256": "ed63e3e00061fb15e27f9ccbf2c3fcdf61b9979dbd24db7f1b07538d466bfaf6",
+  "request_digest": "a929725276763f6f289fb2031f5cb5db91098889cf8173cba4cf93dda6237122",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "samples": [
+    {
+      "device_cycles": 481,
+      "cycle_csr": 479,
+      "instruction_csr": 46,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 165,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 264,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 175
+      },
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "checked_full_vmem_sha256": "b0d741c8b40d3d50e7f3f28b7f7d90072de5c629be5484da1483fb5f2b89a592",
+      "kernel_cycle_delta32_dbg1": 474,
+      "completion_dbg0": 1
+    },
+    {
+      "device_cycles": 481,
+      "cycle_csr": 479,
+      "instruction_csr": 46,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 165,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 264,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 175
+      },
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "checked_full_vmem_sha256": "b0d741c8b40d3d50e7f3f28b7f7d90072de5c629be5484da1483fb5f2b89a592",
+      "kernel_cycle_delta32_dbg1": 474,
+      "completion_dbg0": 1
+    }
+  ],
+  "valid_useful_mac_count": 32768,
+  "valid_useful_mac_per_cycle": 68.12474012474013,
+  "mxu0_engine_busy_fraction": 0.34303534303534305,
+  "vpu_engine_busy_fraction": 0.5488565488565489,
+  "engine_busy_note": "includes in-flight pack, MXU relay, weight, readout, and VPU commands",
+  "exact_target_oracle": true,
+  "checked_vmem_start": 0,
+  "checked_vmem_end": 1048576,
+  "staged_window_start": 540668,
+  "staged_window_end": 545796,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "kernel_cycle_profile": {
+    "schema": "atlas.dbg1_c00_delta32.v1",
+    "cycle_counter": "in-program C00 snapshot delta in DBG1/C11",
+    "instret_counter": "C01 after ECALL (model does not include JTAG overhead)",
+    "cycle_width_bits": 32,
+    "board_measured": false
+  }
+}

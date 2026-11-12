@@ -1,0 +1,40 @@
+{
+  "expected_bf16_cells": 24576,
+  "expected_output_sha256": "0f7b0c30fd21ba64b12fa1fd6d870ef5ba7e1ff79f4b0d0dfba4e6c6326cdada",
+  "fixture_input_chunks": 95,
+  "fixture_manifest_sha256": "13909e93351aa1846537be265bb57ec9c3c8f114e3e792113fef9b34d6b9444c",
+  "fixture_name": "pi05_patch_real_rtl_first_v1",
+  "fixture_schema": "atlas.rtl_tile_fixture.v3",
+  "fixture_tree_sha256": "70013e52e6e1333d539748bd64f3b150c5620e8967c7d491132e6175c0fc8cf9",
+  "memory_curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+  "missing_dependencies": [
+    "verilator executable",
+    "Scala dependency classpath",
+    "ScalaTest classpath",
+    "Scala compiler",
+    "Chisel compiler plugin",
+    "initialized RTL submodules"
+  ],
+  "model_cycles": [
+    840669,
+    840669
+  ],
+  "model_numeric_mode": "rtl",
+  "model_receipt_sha256": "e0cf8bbc68820ce18c596ad2e2b03d5b7055d22d88d87ae72e1fef663fea4fc0",
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "model_verification_sha256": "0027ede1f4997a5ae99c9567998e7e6fe35f107918f3cc6ac98f6fc311cb09c1",
+  "program_sha256": "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f",
+  "rtl_cycles": null,
+  "rtl_output_sha256": null,
+  "rtl_root_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "rtl_runner_sha256": "01b37e922dc61cde82b10b9f6fc37efb13f58f58f730a123e23c0b3eca2f9257",
+  "rtl_status": "not_run_missing_dependencies",
+  "schema": "merlin.atlas_real_patch_rtl_fixture_audit.v1",
+  "scope": "one real camera first matrix panel; same program and bytes prepared for standalone RTL",
+  "uninitialized_submodules": [
+    "dependencies/fpex",
+    "dependencies/sp26-fp-units",
+    "npu-model",
+    "pi0-quant"
+  ]
+}

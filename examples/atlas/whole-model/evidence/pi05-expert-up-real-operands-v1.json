@@ -1,0 +1,38 @@
+{
+  "activation_e8m0_code": 121,
+  "atlas_execution": false,
+  "files": {
+    "activation-e4m3.bin": {
+      "bytes": 51200,
+      "sha256": "47c832078452bd9e825061418191fc6e1f16c5d4a972e990b7abc7345a7965c6"
+    },
+    "format-output-f32.bin": {
+      "bytes": 819200,
+      "sha256": "83a2bfcaa27e7659e5a2bba6090619adcc02ca9a7267ea3042d74dc1b0cc05f0"
+    },
+    "source-output-f32.bin": {
+      "bytes": 819200,
+      "sha256": "42f0b8a6acd5adb165de8549b513cdc57c763e29f9417fb1207576b9968631f2"
+    },
+    "weight-e4m3.bin": {
+      "bytes": 4194304,
+      "sha256": "8fcb65bbb438474af6522bd5975fb63a573ecb72137b2494a459c6dcbd4678bb"
+    }
+  },
+  "format_error_rms": 0.03515490144491196,
+  "matrix_shape": [
+    50,
+    4096,
+    1024
+  ],
+  "npu_model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "projection_fixture_sha256": "897bd834ac333594abf6000ab7bf165b55ac9ab6dacdf790bfa8055e44bae6ab",
+  "schema": "merlin.atlas_real_projection_operands.v1",
+  "scope": "pi05_expert_layer_0_up_projection_real_checkpoint_weight_seeded_source_activation",
+  "source_activation_sha256": "3895383141de0d65e5ff11a2de73819bd0ea5ac5efbecf0e726bc3645d0a86c0",
+  "source_fixture_sha256": "c273b87fe4a521cf100f455483ddeca3afdd46cd7dad98e868edf1619d4785f7",
+  "source_layer_equivalence_qualified": false,
+  "source_output_rms": 1.0124831199645996,
+  "source_report_sha256": "50cb6f98d9177aae57e2e2f470f4090b8d8201dd7b2470e107ad1dd0b507a85d",
+  "weight_e8m0_code": 117
+}

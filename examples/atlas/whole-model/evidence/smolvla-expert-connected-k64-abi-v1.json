@@ -1,0 +1,62 @@
+{
+  "schema": "merlin.expert_connected_k64_phases.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_fixtures": {
+    "gate64": "f70bc7f6e1598e6b7f0db340756199db244d9889477c8ae79b17d47b29890441",
+    "up2": "04636dc45d99c188151e4119ee687133f1df8a438329aa470b7b44889908ce9f",
+    "down": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb"
+  },
+  "phase_virtual_sha256": {
+    "second": "2c615e8a6bb2fb0ae3fdf320f1fd7eae3a8439fe77d4fefd16845a936b1d87ca",
+    "down_k64": "d916c8103808059c46e61e261b78dd62957c66a96f196130638f0c5a80e0410e"
+  },
+  "weight_uploads": [
+    {
+      "phase": "second",
+      "gate_weight_byte": 587776,
+      "gate_weight_bytes": 23552,
+      "up_weight_byte": 611328,
+      "up_weight_bytes": 23552,
+      "down_weight_byte": 634880,
+      "down_weight_bytes": 1024
+    },
+    {
+      "phase": "down_k64",
+      "down_weight0_byte": 587776,
+      "down_weight1_byte": 588800,
+      "each_bytes": 1024
+    }
+  ],
+  "resident_numerical_intermediates": [
+    {
+      "name": "silu0",
+      "byte": 642048,
+      "bytes": 2048
+    },
+    {
+      "name": "gate1",
+      "byte": 644096,
+      "bytes": 2048
+    },
+    {
+      "name": "up1",
+      "byte": 646144,
+      "bytes": 2048
+    },
+    {
+      "name": "silu1",
+      "byte": 648192,
+      "bytes": 2048
+    }
+  ],
+  "phase_outputs": {
+    "second_partial_byte": 650240,
+    "down_k64_byte": 635904
+  },
+  "vmem_address_end_exclusive": 652288,
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "board_runs": 0
+}

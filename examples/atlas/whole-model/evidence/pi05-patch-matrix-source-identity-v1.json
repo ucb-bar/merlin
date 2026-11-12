@@ -1,0 +1,42 @@
+{
+  "bias_shape": [
+    1152
+  ],
+  "image_shape": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "input_image_bytes_f32": 602112,
+  "matrix_output_sha256": "0604cede1606b80b252d3107ef00e4344fced0d8a6d6d1bc7977b5fd10439473",
+  "max_abs_error_f32": 2.86102294921875e-06,
+  "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+  "output_bytes_f32": 1179648,
+  "output_shape": [
+    1,
+    1152,
+    16,
+    16
+  ],
+  "patch_matrix_shape": [
+    1,
+    256,
+    588
+  ],
+  "rms_error_f32": 2.345161504990756e-07,
+  "schema": "merlin.pi05_patch_conv_matrix_identity.v1",
+  "scope": "source-level FP32 algebraic probe with seeded weights; no Atlas execution or checkpoint accuracy",
+  "seed": 20261106,
+  "siglip_source_sha256": "ef2e99500f263fdd78db9d4d9a255e29d844eb92f53c25ad640f8056700ef84b",
+  "source_output_sha256": "b0240335655c66927a570f85d3da5e4fe803cdaf85c6ff33be85eb7ee10081fd",
+  "torch_version": "2.7.1+cpu",
+  "unfolded_patch_bytes_f32": 602112,
+  "weight_bytes_f32": 2709504,
+  "weight_shape": [
+    1152,
+    3,
+    14,
+    14
+  ]
+}

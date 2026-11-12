@@ -1,0 +1,57 @@
+{
+  "device_cycles": [
+    14842985,
+    14842958
+  ],
+  "dma_bytes_by_operand": {
+    "activation_load": 8388608,
+    "output_store": 524288,
+    "weight_load": 8388608
+  },
+  "dma_load_bytes": 16777216,
+  "dma_store_bytes": 524288,
+  "format_only_vs_source_f32": {
+    "max_abs": 0.16038751602172852,
+    "mean_abs": 0.027575610521911927,
+    "rms": 0.034626367618966945
+  },
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_latency_mode": "unloaded",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096,
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "numerics": "rtl",
+    "vmem_size": 1572864
+  },
+  "model_vs_format_only_f32": {
+    "max_abs": 0.38083982467651367,
+    "mean_abs": 0.026167233952728564,
+    "rms": 0.03793450400676798
+  },
+  "model_vs_source_f32": {
+    "max_abs": 0.43230390548706055,
+    "mean_abs": 0.03935624606763156,
+    "rms": 0.05146646487885534
+  },
+  "operand_manifest_sha256": "ecdd2f63db2365677a08a1f45a476c9bf4673a4ad71001ff01685aa4e8e12f63",
+  "output_sha256": "7710a224b8cfdf0d9e4e18f6f3be8a0320d807625e74b78fe1b52fec60a81a87",
+  "program_sha256": "eca34a3da05b4047c55c6ff41bc7ea63cc155f7cf988e86a80c979f53c139fea",
+  "receipt_sha256": "f90b189d5ab2a8ce56cc70fd7d69007bc99581afe690d08c9059cffb7cf1e119",
+  "rtl_fma_sampled_mac_checks": 5,
+  "rtl_timing_measured": false,
+  "schema": "merlin.atlas_pi05_real_expert_projection_verification.v1",
+  "scope": "one_complete_expert_gate_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation",
+  "source_layer_equivalence_qualified": false,
+  "source_rms_f32": 1.1173925034134458,
+  "worst_unrounded_dot_coordinate": [
+    42,
+    1755
+  ]
+}

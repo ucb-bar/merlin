@@ -1,0 +1,169 @@
+{
+  "schema": "merlin.smolvla_gate_m64n128_mixed_virtual_compiled_model.v1",
+  "output_units": [
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1
+  ],
+  "execution_tier": "npu_model_only",
+  "measurement_window_id": "npu_model.program_start_to_drained_ecall.v1",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "1a97bc2596ca4bba3c9a6fc3ebee6ed5e44076f620fa5a61d9a803c89c075643",
+  "program_sha256": "678184c3812e1c76d3c1b4100c5cc791f36a36565b9fe3596fa76e350e4dfaa0",
+  "request_digest": "0d3602d9b962b1fcb26562fa0786af705690e96c2ccd3898693384f0a88a0958",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "random_init_seeds": [
+    317,
+    719
+  ],
+  "samples": [
+    {
+      "device_cycles": 26825,
+      "cycle_csr": 26825,
+      "instruction_csr": 3963,
+      "prelaunch_full_vmem_sha256": "8c1d1890b3a2c6f62ddb5351ca13adc98a84e9151137e1ecf526925dd152949f",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 1475,
+        "MatrixExecutionUnitSystolic": 12160,
+        "MatrixExecutionUnitInner": 7886,
+        "VectorExecutionUnit": 25256,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 16657
+      },
+      "mxu0_mxu1_vpu_busy_histogram": {
+        "000": 585,
+        "001": 7358,
+        "010": 296,
+        "011": 6426,
+        "100": 504,
+        "101": 10492,
+        "110": 184,
+        "111": 980
+      },
+      "output_sha256": [
+        "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+        "e3df63973d17d1903d45f62bfeca3045449d29f1a0e0269ffdf80b54c1422a46",
+        "836b8ba578a9e2d5f6f1028a23d70fddce518cd85b80520def0c179a9e90ab5a",
+        "75da1f32b0e68e217231c66d6f1e0a08a99f5124166b5747b440fff3560e6e37",
+        "67656d720ae2a884d3b09dabc7d57ba915327c30db90427da9beeda0f320daef",
+        "9019c43e45e03ed3095a5fd2a15027919e0cdf99917fb614de68ffe491b83a00",
+        "33c8a24973325b7a5de370fe11e2896c2e368e09a2383aa44e51060585737a52",
+        "b0ce1c3a1b3bac232bc85a5b88ce63baa9a8cc74637ab3c7be51b95d253ec43c"
+      ],
+      "full_vmem_sha256": "79c02fe607aff33f613fbe831c86f9499d434e215bbdbf0575b0e8baa3f291bc",
+      "pack_scratch_sha256": "0ca3bfdeda1ef5036bfa5dad078a9f15724e79cf296bd4388cf786bfaf4195d0",
+      "private_spill_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mxu0_mxu1_concurrent_busy_cycles": 1164,
+      "mxu0_vpu_concurrent_busy_cycles": 11472,
+      "mxu1_vpu_concurrent_busy_cycles": 7406
+    },
+    {
+      "device_cycles": 26825,
+      "cycle_csr": 26825,
+      "instruction_csr": 3963,
+      "prelaunch_full_vmem_sha256": "8c1d1890b3a2c6f62ddb5351ca13adc98a84e9151137e1ecf526925dd152949f",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 1475,
+        "MatrixExecutionUnitSystolic": 12160,
+        "MatrixExecutionUnitInner": 7886,
+        "VectorExecutionUnit": 25256,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 16657
+      },
+      "mxu0_mxu1_vpu_busy_histogram": {
+        "000": 585,
+        "001": 7358,
+        "010": 296,
+        "011": 6426,
+        "100": 504,
+        "101": 10492,
+        "110": 184,
+        "111": 980
+      },
+      "output_sha256": [
+        "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+        "e3df63973d17d1903d45f62bfeca3045449d29f1a0e0269ffdf80b54c1422a46",
+        "836b8ba578a9e2d5f6f1028a23d70fddce518cd85b80520def0c179a9e90ab5a",
+        "75da1f32b0e68e217231c66d6f1e0a08a99f5124166b5747b440fff3560e6e37",
+        "67656d720ae2a884d3b09dabc7d57ba915327c30db90427da9beeda0f320daef",
+        "9019c43e45e03ed3095a5fd2a15027919e0cdf99917fb614de68ffe491b83a00",
+        "33c8a24973325b7a5de370fe11e2896c2e368e09a2383aa44e51060585737a52",
+        "b0ce1c3a1b3bac232bc85a5b88ce63baa9a8cc74637ab3c7be51b95d253ec43c"
+      ],
+      "full_vmem_sha256": "79c02fe607aff33f613fbe831c86f9499d434e215bbdbf0575b0e8baa3f291bc",
+      "pack_scratch_sha256": "0ca3bfdeda1ef5036bfa5dad078a9f15724e79cf296bd4388cf786bfaf4195d0",
+      "private_spill_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mxu0_mxu1_concurrent_busy_cycles": 1164,
+      "mxu0_vpu_concurrent_busy_cycles": 11472,
+      "mxu1_vpu_concurrent_busy_cycles": 7406
+    }
+  ],
+  "exact_target_oracle": true,
+  "valid_m_rows": [
+    32,
+    18
+  ],
+  "padded_m_rows": 14,
+  "valid_useful_mac_count": 4608000,
+  "valid_useful_mac_per_cycle": 171.78005591798694,
+  "valid_useful_macs_by_unit": {
+    "0": 2304000,
+    "1": 2304000
+  },
+  "valid_mxu_peak_fraction_by_unit": {
+    "0": 0.08387698042870456,
+    "1": 0.08387698042870456
+  },
+  "nominal_mxu_peak_macs_per_cycle_by_unit": {
+    "0": 1024,
+    "1": 1024
+  },
+  "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
+  "source_unique_vpu_pack_elements": 36000,
+  "issued_valid_vpu_pack_elements": 144000,
+  "prepacked_activation_diagnostic": false,
+  "valid_vpu_scale_elements": 6400,
+  "memory_model": "bringup_no_dram_vmem_only",
+  "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
+  "mxu0_engine_busy_fraction": 0.4533084808946878,
+  "mxu1_engine_busy_fraction": 0.2939794967381174,
+  "vpu_engine_busy_fraction": 0.9415097856477167,
+  "source_fp32_mean_absolute_error": 0.018863430246710777,
+  "source_fp32_max_absolute_error": 0.18847990036010742,
+  "checked_vmem_start": 0,
+  "checked_vmem_end": 1048576,
+  "private_spill_range": [
+    745472,
+    745472
+  ],
+  "private_pack_scratch_range": [
+    131072,
+    133120
+  ],
+  "checked_vmem_bytes": 1046528,
+  "compiled_mxu_operation_counts": {
+    "0": {
+      "atlas.mxu_push": 142,
+      "atlas.mxu_pop": 100,
+      "atlas.mxu_matmul": 92
+    },
+    "1": {
+      "atlas.mxu_push": 134,
+      "atlas.mxu_pop": 92,
+      "atlas.mxu_matmul": 92
+    }
+  },
+  "requires_dram": false,
+  "dma_bytes": 0
+}

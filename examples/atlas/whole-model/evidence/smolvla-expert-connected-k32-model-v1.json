@@ -1,0 +1,119 @@
+{
+  "schema": "merlin.smolvla_expert_connected_k32_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_fixtures": {
+    "gate": "6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb",
+    "up": "afbcf813408e7bb42cf09cf710f883c69e3a02afe7825b479e43e22f31b55abb",
+    "down": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb"
+  },
+  "virtual_sha256": "93f85fe69fbde7f7ced412d2b9b5d03670b2e8fb85ff65a062b2c103f0f87c66",
+  "abi_sha256": "dd753c17401665a249f87996558a5c0851e1a2ad1703a4d5bfa764fb7b32d73b",
+  "machine_source_sha256": "47d1629fa1827f1dbbc1d18eb26d31e625442d3d7a4dfaea32af7998e838466e",
+  "program_sha256": "98183f58d1639264a3a80d0840e944fb7931e0def13c3921ccbdcea0bbae084e",
+  "program_bytes": 4708,
+  "imem_capacity_bytes": 65536,
+  "vmem_capacity_bytes": 1048576,
+  "vmem_staged_bytes": 103424,
+  "vmem_address_end_exclusive": 644096,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "host_numerical_intermediate_bytes": 0,
+  "memory_check": "every byte of conservative 1 MiB VMEM, including all three intermediate outputs, final partial output, unstaged bytes and guards",
+  "engine_busy_note": "MXU0 busy includes FP8 PACK relayout and weight/readout commands; only mxu_matmul contributes useful MACs",
+  "weight_staging_policy": "immutable gate/up/down K32 source weights pre-staged in VMEM; no runtime upload in this milestone",
+  "output_scope": "M32/N32 partial down projection with only first K32 of K2048",
+  "full_down_k": 2048,
+  "executed_down_k": 32,
+  "numerical_oracle": "independent selected RTL 720+720+32 ordered MXU0 fma_bits per output element, RTL BF16 scaling and tanh LUT SiLU/mul, independent BF16-to-FP8 lane pack",
+  "intermediate_output_sha256": {
+    "gate": "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+    "up": "27cb76e8ee5a299a51e8a7f248001063648cbccc7cc71ee9b381c5cc373b4c51",
+    "silu_times_up": "ebf948cb60a083dccc4c2577317a0633215f961ae5f097e5a8f42d6a677f23a8"
+  },
+  "quality": {
+    "gate_vs_source": {
+      "mean_absolute": 0.0201314277946949,
+      "max_absolute": 0.16622471809387207
+    },
+    "up_vs_source": {
+      "mean_absolute": 0.019406450912356377,
+      "max_absolute": 0.1401757001876831
+    },
+    "down_input_vs_source_down_bf16": {
+      "mean_absolute": 0.005220891907811165,
+      "max_absolute": 0.06640625
+    },
+    "connected_partial_vs_source_input_quantized_partial": {
+      "mean_absolute": 0.0007535666227340698,
+      "max_absolute": 0.005126953125
+    }
+  },
+  "operation_counts": {
+    "atlas.alu_imm": 138,
+    "atlas.csr": 1,
+    "atlas.delay": 306,
+    "atlas.mxu_matmul": 47,
+    "atlas.mxu_pop": 50,
+    "atlas.mxu_push": 94,
+    "atlas.scalar_load": 141,
+    "atlas.trap": 1,
+    "atlas.upper": 147,
+    "atlas.vli": 3,
+    "atlas.vload": 139,
+    "atlas.vpu_binary": 7,
+    "atlas.vpu_pack": 94,
+    "atlas.vpu_unary": 1,
+    "atlas.vstore": 8
+  },
+  "atlas_compiler_revision": "098b1571fea70ff508b19475c380c917acdc899e",
+  "selected_variant_inventory_sha256": "d963f4e5b0a0b2674358f1512380825cddb993ac5aa41736a619bc1f5a6ad3f5",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "samples": [
+    {
+      "cycles": 7633,
+      "cycle_csr_delta": 7633,
+      "instruction_csr_delta": 1176,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 427,
+        "MatrixExecutionUnitSystolic": 6226,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 6844,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 5143
+      },
+      "mxu0_busy_duty": 0.8156688064981004,
+      "vpu_busy_duty": 0.8966330407441373,
+      "useful_macs": 1507328,
+      "useful_macs_per_cycle": 197.47517358836632,
+      "output_sha256": "dd095713a5a9f2b0bd365ac61ac5cc02d9fb57f7779cd97475e0a3b945ae1f8c",
+      "dma_bytes": 0
+    },
+    {
+      "cycles": 7633,
+      "cycle_csr_delta": 7633,
+      "instruction_csr_delta": 1176,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 427,
+        "MatrixExecutionUnitSystolic": 6226,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 6844,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 5143
+      },
+      "mxu0_busy_duty": 0.8156688064981004,
+      "vpu_busy_duty": 0.8966330407441373,
+      "useful_macs": 1507328,
+      "useful_macs_per_cycle": 197.47517358836632,
+      "output_sha256": "dd095713a5a9f2b0bd365ac61ac5cc02d9fb57f7779cd97475e0a3b945ae1f8c",
+      "dma_bytes": 0
+    }
+  ]
+}

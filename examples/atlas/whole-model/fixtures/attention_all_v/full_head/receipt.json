@@ -1,0 +1,264 @@
+{
+  "schema": "smolvla.atlas_attention_full_head_source.v1",
+  "evidence": "source_capture_only_not_atlas_execution",
+  "checkpoint": "lerobot/smolvla_base",
+  "checkpoint_revision": "c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "checkpoint_config_sha256": "650584b56c104720f7a3c91d1ec6bec9e8de8ac11e60c92ba2fa82d93eda147d",
+  "seed": 0,
+  "head": 0,
+  "source_stage": "first flow_denoise expert attention",
+  "shapes": {
+    "mask": [
+      50,
+      163
+    ],
+    "q_source_fp32": [
+      50,
+      64
+    ],
+    "kt_source_fp32": [
+      64,
+      163
+    ],
+    "p_source_fp32": [
+      50,
+      163
+    ],
+    "v_source_fp32": [
+      163,
+      64
+    ],
+    "scores_source_fp32": [
+      50,
+      163
+    ],
+    "output_source_fp32": [
+      50,
+      64
+    ],
+    "q_source_bf16_words": [
+      50,
+      64
+    ],
+    "kt_source_bf16_words": [
+      64,
+      163
+    ],
+    "p_source_bf16_words": [
+      50,
+      163
+    ],
+    "v_source_bf16_words": [
+      163,
+      64
+    ],
+    "q_fp8": [
+      50,
+      64
+    ],
+    "kt_fp8": [
+      64,
+      163
+    ],
+    "p_fp8": [
+      50,
+      163
+    ],
+    "v_fp8": [
+      163,
+      64
+    ]
+  },
+  "mask_true": 6925,
+  "mask_false": 1225,
+  "policies": {
+    "q": {
+      "e8m0_code": 121,
+      "details": {
+        "initial_e8m0_code": 120,
+        "e8m0_code": 121,
+        "source_amax": 3.393052101135254,
+        "source": {
+          "shape": [
+            50,
+            64
+          ],
+          "dtype": "torch.float32",
+          "sha256": "6c00db2b9922ad6189803f49b1b3b4c15278b1e3081537dd1b9d2b8cab337986"
+        },
+        "source_fp32_sha256": "6c00db2b9922ad6189803f49b1b3b4c15278b1e3081537dd1b9d2b8cab337986",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      }
+    },
+    "kt": {
+      "e8m0_code": 121,
+      "details": {
+        "initial_e8m0_code": 121,
+        "e8m0_code": 121,
+        "source_amax": 3.75337553024292,
+        "source": {
+          "shape": [
+            64,
+            163
+          ],
+          "dtype": "torch.float32",
+          "sha256": "c4085f7fbd48f1eb5f16c9b76b873db13fa2a88ca60a65699ed830d32bc53247"
+        },
+        "source_fp32_sha256": "c4085f7fbd48f1eb5f16c9b76b873db13fa2a88ca60a65699ed830d32bc53247",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      }
+    },
+    "p": {
+      "e8m0_code": 117,
+      "details": {
+        "initial_e8m0_code": 116,
+        "e8m0_code": 117,
+        "source_amax": 0.19639620184898376,
+        "source": {
+          "shape": [
+            50,
+            163
+          ],
+          "dtype": "torch.float32",
+          "sha256": "c9e6a77d388e3050568170fa7618594c9ea78ecfa293a7a0b0a6e01223cabdae"
+        },
+        "source_fp32_sha256": "c9e6a77d388e3050568170fa7618594c9ea78ecfa293a7a0b0a6e01223cabdae",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      }
+    },
+    "v": {
+      "e8m0_code": 121,
+      "details": {
+        "initial_e8m0_code": 120,
+        "e8m0_code": 121,
+        "source_amax": 2.3683416843414307,
+        "source": {
+          "shape": [
+            163,
+            64
+          ],
+          "dtype": "torch.float32",
+          "sha256": "4f5553b3aff8a5c66d1d20bc52bb648cfe45413fdb7e242244cfff0c5a27a962"
+        },
+        "source_fp32_sha256": "4f5553b3aff8a5c66d1d20bc52bb648cfe45413fdb7e242244cfff0c5a27a962",
+        "all_bytes_mxu0_admitted": true,
+        "invalid_mxu0_bytes": []
+      }
+    }
+  },
+  "arrays": {
+    "mask": {
+      "dtype": "bool",
+      "sha256": "e89a9fc0f7495213e1d10dc02dcd31993e1d018e87a9bb440958d6af2b34c6cf"
+    },
+    "q_source_fp32": {
+      "dtype": "float32",
+      "sha256": "6c00db2b9922ad6189803f49b1b3b4c15278b1e3081537dd1b9d2b8cab337986"
+    },
+    "kt_source_fp32": {
+      "dtype": "float32",
+      "sha256": "c4085f7fbd48f1eb5f16c9b76b873db13fa2a88ca60a65699ed830d32bc53247"
+    },
+    "p_source_fp32": {
+      "dtype": "float32",
+      "sha256": "c9e6a77d388e3050568170fa7618594c9ea78ecfa293a7a0b0a6e01223cabdae"
+    },
+    "v_source_fp32": {
+      "dtype": "float32",
+      "sha256": "4f5553b3aff8a5c66d1d20bc52bb648cfe45413fdb7e242244cfff0c5a27a962"
+    },
+    "scores_source_fp32": {
+      "dtype": "float32",
+      "sha256": "9c9475369677a277866055c5309369adf4dcc348f031a0777533328f9be85193"
+    },
+    "output_source_fp32": {
+      "dtype": "float32",
+      "sha256": "52358575827bb99b90c31672d2dfa414c9b7b6c5c46ac940add7502e8a6510ed"
+    },
+    "q_source_bf16_words": {
+      "dtype": "uint16",
+      "sha256": "8e018e67cf8e0b2af3563e467b22b4c915fdf87d566c7a821d2120c8784d916c"
+    },
+    "kt_source_bf16_words": {
+      "dtype": "uint16",
+      "sha256": "aba782d56c84d53c5a2f713572d0d80fdb3b7633dd602680c3f98cb127547b46"
+    },
+    "p_source_bf16_words": {
+      "dtype": "uint16",
+      "sha256": "f1389105dd293f4523eecdf222300af6a8b46b68a811ff1f785f20412ee6a69d"
+    },
+    "v_source_bf16_words": {
+      "dtype": "uint16",
+      "sha256": "2ae1336a1f4adca4c60d07e34c806ffac20196f82de4f7d119e3272dd56b8629"
+    },
+    "q_fp8": {
+      "dtype": "uint8",
+      "sha256": "5d824a9ff229dd5cb291f92588392d69a628883a2c4c55217e25e0607aa77b16"
+    },
+    "kt_fp8": {
+      "dtype": "uint8",
+      "sha256": "e0d9ed53c0fc422bdc2a2d8b35b77be3ba4d642bb4209dc4f4fda277970262ae"
+    },
+    "p_fp8": {
+      "dtype": "uint8",
+      "sha256": "ba2e2a2bef34ce42016cb63d03dc90242ed3f99a7fbe7d97d1ed8d754fce4a3a"
+    },
+    "v_fp8": {
+      "dtype": "uint8",
+      "sha256": "88ac0afcdb388177390d8ad57fbfc05662266e8aa15f54b04a9851e95dd03b28"
+    }
+  },
+  "source_stage_inputs": [
+    {
+      "shape": [
+        1,
+        113
+      ],
+      "dtype": "torch.bool",
+      "sha256": "dc5e8f8d54bc280b146c76c1cf53581bbd5e073ccaf212aca935d3aff63f6bce"
+    },
+    {
+      "shape": [
+        2,
+        16,
+        1,
+        113,
+        5,
+        64
+      ],
+      "dtype": "torch.float32",
+      "sha256": "e23a5c316592018ccba27940b9074c40dff46acc3417778b683758c353b4c56d"
+    },
+    {
+      "shape": [
+        1,
+        50,
+        32
+      ],
+      "dtype": "torch.float32",
+      "sha256": "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+    },
+    {
+      "shape": [
+        1
+      ],
+      "dtype": "torch.float32",
+      "sha256": "e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c"
+    }
+  ],
+  "generator_sha256": "0fe13d2858388d65082c3675560bff1265fbc8ce8beb2dde369009531b3ccd18",
+  "fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "package_versions": {
+    "torch": "2.10.0+cu128",
+    "torchao": "0.15.0",
+    "numpy": "2.2.6"
+  },
+  "limits": [
+    "One head from one seeded flow step.",
+    "No connected Atlas QK, mask, softmax or PV program is established."
+  ]
+}

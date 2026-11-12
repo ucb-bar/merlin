@@ -1,0 +1,30 @@
+{
+  "artifact_kind": "program",
+  "atlas_emit_sha256": "9c609779a87d799884d2cabd05228f40d87441dc94fa39443397318fd129e1df",
+  "atlas_opt_sha256": "f82304b293192821e8492c9cae95fa10076908ac64c5a0da9df8f97f38864ba4",
+  "binary_sha256": "5ea9d4c0b3a630c60e2b9cfd1f21827055b3bf5cb05c1998d20192108263f0ea",
+  "binding_source_sha256": "4341aa5bc9b53db7fa9e76cd333a26ade9530311db00bfab172093556b04680b",
+  "compile_mode": "diagnostic",
+  "engine": "merlin_native",
+  "execution_plan_sha256": "8f87aef861e3029c06b4b7abc17c55dc294cf823be88170963b04a4284594c58",
+  "io_memory_bytes": 262144,
+  "loop_lowering_source_sha256": "d8ed0a04f2a15e0f55990829c0a97e6fe6e819eed98dd17d9f427f864a36d421",
+  "lowering_pipeline": "mandatory",
+  "native_snapshot_sha256": "6e608b19fac7a7c249ae1bc21e30ee853c23885c38ed1173a162a70a06c1f51f",
+  "qualification_scope": "diagnostic_only",
+  "request_digest": "74ef7b1982d1dfeb99189bde43c1423dc50feffbb0df32d0579d1dd3f81a4fa3",
+  "schema": "atlas.native_looped_mnk_compilation.v1",
+  "semantic_qualification_pipeline": "mandatory",
+  "stage_artifacts": {
+    "atlas-machine.mlir": "fde869731334de8d01d3014ba04115b2830feb7e1f6924ccd1e38813a92bdeeb",
+    "atlas-virtual.mlir": "9c78a8c9f30d003015ad679d31dae1fac4dca14461ec93086629fda7beaac172",
+    "execution_plan.json": "8f87aef861e3029c06b4b7abc17c55dc294cf823be88170963b04a4284594c58",
+    "looped-mnk-tiling.json": "51f48e62329ff82b8ffbfb1f48a335fff26f266d2f8d7327d86fb0c1e64fb0e5",
+    "physical-program.json": "8d24a15219d15bf55363a7d83015a7f25e8ad35481b74b0055348891be0c9d91",
+    "source-request.json": "d3f2b4ee5a4527e853e6fb441e0dd0644aea38153d1af98c322fc149958dfdb3",
+    "tile-body-selection.json": "bde838a0a21a0423c8fcb64a7de81906cb80227496dcc8c2cafb6a13644aba6b"
+  },
+  "target_identity": "atlas-rtl-0079c0541111197741a231c002e3843fa6f545b2:movement-mxu01-vpu-pack-tile-v24",
+  "target_inventory_sha256": "d963f4e5b0a0b2674358f1512380825cddb993ac5aa41736a619bc1f5a6ad3f5",
+  "tile_body_check_fingerprint": "d9e00df2ce84e11bc34424fbdcb72c84bdf169ce1b683832a9cb6e3ca02945bd"
+}

@@ -1,0 +1,148 @@
+{
+  "board_runs": 0,
+  "captured_source_mlir_sha256": "b3c2a1fd3d8c5a5bc743697c6cd467400a3bc52b9b80ad5b434c608166393200",
+  "drift": {
+    "elements": 1024,
+    "max_absolute": 0.00093841552734375,
+    "mean_absolute": 0.00010454370931256562,
+    "nonzero_elements": 998,
+    "rms": 0.000157537408692728
+  },
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "input_stage": {
+    "activation": {
+      "address": 4096,
+      "bytes": 2048,
+      "sha256": "1ddc3e256fa2d035aee5b9b9189470a60380a631ef45e6d715828056d19458ef"
+    },
+    "output": {
+      "address": 7168,
+      "bytes": 2048
+    },
+    "packed_activation": {
+      "address": 9216,
+      "bytes": 1024
+    },
+    "vmem_end_exclusive": 10240,
+    "weight": {
+      "address": 6144,
+      "bytes": 1024,
+      "sha256": "575f7f8f2b9d8857cc5944384e5ef8942f8816a6312990f8629f90691eda3ccc"
+    }
+  },
+  "machine_emission": "reviewed hand-scheduled Atlas VMEM template bound to Merlin semantic request",
+  "machine_mlir_sha256": "2cdf366b704dcdfd52733308695a5e9063e7e8b62dc83fb72ea379d01696842b",
+  "merlin_request_digest": "71404542d496bdc53ce7c7844904139330cd29da2e49000597d56c6ba79fb286",
+  "model_receipt_sha256": "16f95743af22a7fa19daa47a65abe32a917db0b06f542918e49798ae91f4432e",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "precision_selection": {
+    "activation_fp8_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+    "e8m0_codes": [
+      122,
+      116
+    ],
+    "host_numerical_intermediate_bytes": 0,
+    "name": "mxu1-ordered-bf16-vpu-scale-v1",
+    "selection_source": "required_cli_parameter",
+    "source": "TorchAO FP8-dequantized F32 linear",
+    "source_equivalent": false,
+    "target": "mxu1-model47-e4m3-cap448-anchor-bf16-seeded-ordered-v1",
+    "torchao_fp8_bytes_equal_rtl_pack": true,
+    "weight_fp8_sha256": "575f7f8f2b9d8857cc5944384e5ef8942f8816a6312990f8629f90691eda3ccc"
+  },
+  "program_bytes": 168,
+  "program_operations": [
+    "atlas.csr",
+    "atlas.csr",
+    "atlas.alu_imm",
+    "atlas.vload",
+    "atlas.delay",
+    "atlas.alu_imm",
+    "atlas.vload",
+    "atlas.delay",
+    "atlas.scalar_load",
+    "atlas.vpu_pack",
+    "atlas.delay",
+    "atlas.alu_imm",
+    "atlas.alu_imm",
+    "atlas.vstore",
+    "atlas.delay",
+    "atlas.alu_imm",
+    "atlas.vload",
+    "atlas.delay",
+    "atlas.mxu_push",
+    "atlas.delay",
+    "atlas.mxu_matmul",
+    "atlas.delay",
+    "atlas.mxu_pop",
+    "atlas.delay",
+    "atlas.vli",
+    "atlas.delay",
+    "atlas.vpu_binary",
+    "atlas.delay",
+    "atlas.alu_imm",
+    "atlas.vstore",
+    "atlas.delay",
+    "atlas.alu_imm",
+    "atlas.alu_imm",
+    "atlas.vstore",
+    "atlas.delay",
+    "atlas.csr",
+    "atlas.csr",
+    "atlas.alu_reg",
+    "atlas.alu_reg",
+    "atlas.csr",
+    "atlas.csr",
+    "atlas.trap"
+  ],
+  "program_sha256": "87788057c060dcd31b9fa0ad0940e715da760502e483d127c96fd3116da6a65c",
+  "requires_dram": false,
+  "samples": [
+    {
+      "cycle_csr_delta": 1091,
+      "device_cycles": 1099,
+      "dma_bytes": 0,
+      "instruction_csr_delta": 33,
+      "output_sha256": "cd798ea07fb836544c11d1be978a70bc8c736cff4271f07b6927f1f133a9d34a",
+      "packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+      "unit_busy_cycles": {
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 210,
+        "MatrixExecutionUnitInner": 101,
+        "MatrixExecutionUnitSystolic": 0,
+        "ScalarExecutionUnit": 17,
+        "VectorExecutionUnit": 197
+      }
+    },
+    {
+      "cycle_csr_delta": 1091,
+      "device_cycles": 1099,
+      "dma_bytes": 0,
+      "instruction_csr_delta": 33,
+      "output_sha256": "cd798ea07fb836544c11d1be978a70bc8c736cff4271f07b6927f1f133a9d34a",
+      "packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+      "unit_busy_cycles": {
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 210,
+        "MatrixExecutionUnitInner": 101,
+        "MatrixExecutionUnitSystolic": 0,
+        "ScalarExecutionUnit": 17,
+        "VectorExecutionUnit": 197
+      }
+    }
+  ],
+  "schema": "merlin.torchao_selected_gate32_vmem.v1",
+  "scope": "one pinned source-derived gate32 Linear; not a general TorchAO converter",
+  "source_f32_output_sha256": "da62d8aa14f23de3a053d7697d30109d43d056729391675d59ebae464bf980cc",
+  "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+  "status": "verified_selected_precision_on_pinned_model",
+  "target_output_physical_sha256": "cd798ea07fb836544c11d1be978a70bc8c736cff4271f07b6927f1f133a9d34a",
+  "vmem_guard_bytes": 8,
+  "vmem_window_bytes": 6144
+}

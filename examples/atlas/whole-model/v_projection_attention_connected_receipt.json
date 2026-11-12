@@ -1,0 +1,143 @@
+{
+  "schema": "merlin.smolvla_v_projection_attention_connected.v1",
+  "execution_tier": "two_registered_compiler_images_sequential_pinned_model",
+  "board_runs": 0,
+  "source_v_fixture_sha256": "f35827f0dff9c79a98d3aa338bc0f8f0b5091b7c863438d41a75f219a8833bd8",
+  "source_head_fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "atlas_source_revision": "f367521fbd453377510240633efd30fd20d3f2a9",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "atlas_opt_sha256": "68030703d2debbfad084620ed7fda6fd19091587e094195730750dade5e40547",
+  "atlas_emit_sha256": "08dd31fafed972229a93640d7333d488a7425c1aab4bb5d23846653d74956f2f",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "registered_pass_pipeline": "Pass Manager with 19 passes:\nbuiltin.module(\n  spill-atlas-mxu-state{max-spills=256},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-boundary-to-dma,\n  schedule-atlas-virtual{random-seed=-1},\n  verify-atlas-virtual-stream,\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-pack-relayout,\n  schedule-atlas-virtual{random-seed=-1},\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-to-machine{allocation-report= program-size-limit-bytes=0 resource-planning-report=},\n  insert-atlas-dma-waits,\n  verify-atlas-machine-stream,\n  verify-atlas-generated-schedule,\n  schedule-atlas-stream{insert-delays=true provider=},\n  verify-atlas-machine-stream,\n  verify-atlas-timing{provider=},\n  verify-atlas-generated-schedule\n)",
+  "virtual_source_sha256": [
+    "066e7398bc6ea8af8f920b4400780922f5c314cdbaf28dcc5cdaf2f229e3959b",
+    "71979b2e57168defd282b037b16b246f4cd5bb1b09499b61bdb11167e2dd8072"
+  ],
+  "program_sha256": [
+    "b46242978f41f7c0602f346b08dc6126bc2ca31df1bd8a184c3ec180f18cf153",
+    "263aca5182b73a34274906062b6b2c6a73761dda06599012ff2dea8dfc4a103f"
+  ],
+  "program_bytes": [
+    3320,
+    2088
+  ],
+  "operation_counts": [
+    {
+      "atlas.alu_imm": 104,
+      "atlas.alu_reg": 3,
+      "atlas.branch": 1,
+      "atlas.csr": 1,
+      "atlas.delay": 232,
+      "atlas.jump": 4,
+      "atlas.mxu_matmul": 30,
+      "atlas.mxu_pop": 33,
+      "atlas.mxu_push": 62,
+      "atlas.scalar_load": 97,
+      "atlas.scalar_store": 1,
+      "atlas.trap": 1,
+      "atlas.upper": 98,
+      "atlas.vli": 2,
+      "atlas.vload": 91,
+      "atlas.vpu_binary": 1,
+      "atlas.vpu_pack": 64,
+      "atlas.vstore": 5
+    },
+    {
+      "atlas.alu_imm": 59,
+      "atlas.csr": 1,
+      "atlas.delay": 161,
+      "atlas.mxu_matmul": 24,
+      "atlas.mxu_pop": 16,
+      "atlas.mxu_push": 32,
+      "atlas.scalar_load": 24,
+      "atlas.trap": 1,
+      "atlas.upper": 62,
+      "atlas.vli": 3,
+      "atlas.vload": 40,
+      "atlas.vpu_binary": 42,
+      "atlas.vpu_pack": 16,
+      "atlas.vpu_reduce": 12,
+      "atlas.vpu_unary": 7,
+      "atlas.vstore": 22
+    }
+  ],
+  "target_sha256": "8680f03da60344aca924fbd242a5bca023b1c9ac420cdb644fab5fbf25b145c4",
+  "target_layout": "V BF16[2048] || V row FP8[1024] || V attention FP8[1024] || attention P/P-BF16/out[22528]",
+  "vmem_capacity_bytes": 1048576,
+  "imem_practical_limit_bytes": 65536,
+  "requires_dram": false,
+  "host_numerical_intermediate": false,
+  "source_v_max_abs_drift": 0.010800663381814957,
+  "projected_v_fp8_bytes_different_from_source_fixture": 713,
+  "connected_output0_max_abs_vs_source_fp32": 0.01429910957813263,
+  "connected_output0_max_abs_delta_vs_original_fixture_v": 0.000244140625,
+  "scope": "first 32 prefix V keys/head0 cols0:32 feed first 32 query rows, all 163 masked keys and 64 V output columns",
+  "boundary": "other Q/K/V tiles are source-captured inputs; Q/K RoPE producers remain unconnected",
+  "runs": [
+    [
+      {
+        "phase": "complete_k960_v_producer",
+        "cycles": 27353,
+        "instructions": 23338,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 19747,
+          "MatrixExecutionUnitSystolic": 4034,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 4419,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 9504
+        },
+        "full_vmem_sha256": "5a75942463e5244e2ed1a1f83cc6021070e2b5c84bc1ba7409a1053f9a45ef8b"
+      },
+      {
+        "phase": "full163_key_attention",
+        "cycles": 6306,
+        "instructions": 521,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 146,
+          "MatrixExecutionUnitSystolic": 1274,
+          "MatrixExecutionUnitInner": 849,
+          "VectorExecutionUnit": 4836,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 2168
+        },
+        "full_vmem_sha256": "d63ee71f93597376b62b37ffd81d23adf4b995d797485aa17ae221883cadbeaf"
+      }
+    ],
+    [
+      {
+        "phase": "complete_k960_v_producer",
+        "cycles": 27353,
+        "instructions": 23338,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 19747,
+          "MatrixExecutionUnitSystolic": 4034,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 4419,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 9504
+        },
+        "full_vmem_sha256": "5a75942463e5244e2ed1a1f83cc6021070e2b5c84bc1ba7409a1053f9a45ef8b"
+      },
+      {
+        "phase": "full163_key_attention",
+        "cycles": 6306,
+        "instructions": 521,
+        "busy_cycles": {
+          "ScalarExecutionUnit": 146,
+          "MatrixExecutionUnitSystolic": 1274,
+          "MatrixExecutionUnitInner": 849,
+          "VectorExecutionUnit": 4836,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 2168
+        },
+        "full_vmem_sha256": "d63ee71f93597376b62b37ffd81d23adf4b995d797485aa17ae221883cadbeaf"
+      }
+    ]
+  ]
+}

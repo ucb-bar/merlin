@@ -1,0 +1,53 @@
+{
+  "schema": "merlin.attention_q0_n64_profiled_board_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "program_sha256": "fd4dd8452f5d846e16d842765eb41679ed804eeeba8e107227be58311be4f725",
+  "baseline_program_sha256": "263aca5182b73a34274906062b6b2c6a73761dda06599012ff2dea8dfc4a103f",
+  "source_virtual_sha256": "71979b2e57168defd282b037b16b246f4cd5bb1b09499b61bdb11167e2dd8072",
+  "fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "independent_target_sha256": "a2dd1b1dc6cc7d499c3abf7154e6442e2609f93376b0b0f7c949722db129a0ed",
+  "independent_model_receipt_sha256": "82385c939d15d43b81327061761c56dde73ceabde49d6ecac23615b80220cb87",
+  "input_payload_sha256": "adc929b0c585f17e796e5401d7319ebb5f31b02c6637786b18396d37fa8c35a9",
+  "expected_payload_sha256": "0c66b5fe5dea8e4e87be8960bcb3a00b7360d9291afdf83998e30f6ca319101f",
+  "full_vmem_bytes_checked": 1048576,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "softmax_oracle_limit": "BF16 softmax P has FP32 drift/mask and exact FP8 pack checks, but no independent bit-exact RTL oracle",
+  "samples": [
+    {
+      "seed": 317,
+      "baseline": {
+        "device_cycles": 6306,
+        "instret": 521,
+        "completion_dbg0": 1,
+        "kernel_cycle_delta32_dbg1": 0,
+        "full_vmem_sha256": "e7b711b511792bbc953bbf255ae88569e210beefeb68cda27babf539e31e21f7"
+      },
+      "profiled": {
+        "device_cycles": 6312,
+        "instret": 527,
+        "completion_dbg0": 1,
+        "kernel_cycle_delta32_dbg1": 6305,
+        "full_vmem_sha256": "e7b711b511792bbc953bbf255ae88569e210beefeb68cda27babf539e31e21f7"
+      }
+    },
+    {
+      "seed": 719,
+      "baseline": {
+        "device_cycles": 6306,
+        "instret": 521,
+        "completion_dbg0": 1,
+        "kernel_cycle_delta32_dbg1": 0,
+        "full_vmem_sha256": "e7b711b511792bbc953bbf255ae88569e210beefeb68cda27babf539e31e21f7"
+      },
+      "profiled": {
+        "device_cycles": 6312,
+        "instret": 527,
+        "completion_dbg0": 1,
+        "kernel_cycle_delta32_dbg1": 6305,
+        "full_vmem_sha256": "e7b711b511792bbc953bbf255ae88569e210beefeb68cda27babf539e31e21f7"
+      }
+    }
+  ]
+}
