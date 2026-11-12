@@ -164,7 +164,16 @@ def _validate_work(receipt: dict[str, Any]) -> dict[str, Any]:
     _require(not (set(work) - set(WORK_UNITS)), "unknown work unit")
     normalized: dict[str, Any] = {}
     for unit, (count_key, peak_key) in WORK_UNITS.items():
-        item = work.get(unit, {count_key: 0})
+        item = work.get(unit)
+        if item is None:
+            normalized[unit] = {
+                count_key: None,
+                peak_key: None,
+                "peak_basis": None,
+                "peak_evidence_sha256": None,
+                "productive_utilization": None,
+            }
+            continue
         _require(isinstance(item, dict), f"work.{unit} must be an object")
         _require(
             not (set(item) - {count_key, peak_key, "peak_basis", "peak_evidence_sha256"}),
@@ -318,7 +327,8 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
             scenario["engine_duty"] = None
         scenario["productive_utilization"] = {}
         for unit, (count_key, peak_key) in WORK_UNITS.items():
-            counts = sum(receipt["work"][unit][count_key] for receipt in slots.values())
+            reported_counts = [receipt["work"][unit][count_key] for receipt in slots.values()]
+            counts = sum(reported_counts) if all(count is not None for count in reported_counts) else None
             peaks = {receipt["work"][unit][peak_key] for receipt in slots.values()}
             bases = {receipt["work"][unit]["peak_basis"] for receipt in slots.values()}
             evidence = {receipt["work"][unit]["peak_evidence_sha256"] for receipt in slots.values()}
@@ -328,7 +338,7 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 peak_key: peak,
                 "peak_basis": next(iter(bases)) if peak else None,
                 "peak_evidence_sha256": next(iter(evidence)) if peak else None,
-                "fraction": counts / (peak * total_cycles) if peak else None,
+                "fraction": counts / (peak * total_cycles) if peak and counts is not None else None,
             }
         if backend == "board":
             kernel_seconds = sum(

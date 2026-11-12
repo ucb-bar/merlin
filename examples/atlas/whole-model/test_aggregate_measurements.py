@@ -121,6 +121,14 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertEqual(scenario["transfers"]["restore"]["seconds"], 0.4)
         self.assertEqual(scenario["productive_utilization"]["mxu0"]["fraction"], 0.25)
         self.assertEqual(scenario["productive_utilization"]["mxu0"]["peak_basis"], "structural_nominal")
+        self.assertIsNone(scenario["productive_utilization"]["mxu1"]["useful_macs"])
+
+    def test_missing_work_count_is_unknown_not_zero(self) -> None:
+        with_work = receipt("gate")
+        without_work = receipt("down", work={})
+        scenario = summarize(WORKLOAD, [with_work, without_work])["scenarios"][BOARD_SCENARIO]
+        self.assertIsNone(scenario["productive_utilization"]["mxu0"]["useful_macs"])
+        self.assertIsNone(scenario["productive_utilization"]["mxu0"]["fraction"])
 
     def test_complete_pinned_action_chunk_can_claim_full_chunk_cycles(self) -> None:
         workload = {

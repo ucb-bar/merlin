@@ -68,7 +68,9 @@ Each receipt uses `atlas.smolvla.measurement.v1` and includes:
   `peak_lane_ops_per_cycle`. Every declared peak must also say
   `peak_basis: "structural_nominal"` or `"measured_calibrated"`; the latter
   requires `peak_evidence_sha256`. An unknown peak stays absent rather than
-  being guessed.
+  being guessed. An omitted work count is unknown, not zero; report an
+  explicit zero only when the phase has been counted and the unit did no
+  useful work.
 
 The histogram index is
 `(MXU0 computeBusy ? 1 : 0) + (MXU1 computeBusy ? 2 : 0) +
