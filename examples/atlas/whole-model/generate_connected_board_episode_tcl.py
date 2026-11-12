@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Validate a connected Atlas board package and emit a guarded OpenOCD episode."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+from pathlib import Path
+
+VMEM_BASE = 0x20000000
+IMEM_BASE = 0x00020000
+VMEM_BYTES = 1048576
+IMEM_LIMIT = 65536
+SAFE_NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def asset(package: Path, name: str, size: int, digest: str) -> bytes:
+    if not SAFE_NAME.fullmatch(name):
+        raise ValueError(f"unsafe package filename: {name}")
+    data = (package / name).read_bytes()
+    if len(data) != size or sha(data) != digest:
+        raise ValueError(f"asset bytes or SHA-256 differ: {name}")
+    return data
+
+
+def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
+    manifest = json.loads((package / "manifest.json").read_text())
+    if (
+        manifest.get("schema") != "merlin.atlas_connected_board_episode.v1"
+        or not SAFE_NAME.fullmatch(str(manifest.get("workload", "")))
+        or manifest.get("mode_flag") != "--atlas-bringup-no-dram"
+        or manifest.get("profile_flag") != "--bringup-profile-kernel-cycles"
+        or manifest.get("vmem_bytes") != VMEM_BYTES
+        or manifest.get("imem_limit_bytes") != IMEM_LIMIT
+        or manifest.get("requires_dram") is not False
+        or manifest.get("dma_bytes") != 0
+        or len(manifest.get("phases", [])) != manifest.get("phase_count")
+        or not 1 <= count <= manifest["phase_count"]
+    ):
+        raise ValueError("manifest is not an admitted profiled no-DRAM episode")
+    phases = manifest["phases"][:count]
+    if not re.fullmatch(r"[0-9a-f]{64}", str(manifest.get("model_receipt_sha256", ""))):
+        raise ValueError("model receipt SHA-256 is absent")
+    model_receipt = (package / "model_receipt.json").read_bytes()
+    if sha(model_receipt) != manifest["model_receipt_sha256"]:
+        raise ValueError("model receipt differs from episode manifest")
+    model = json.loads(model_receipt)
+    if (
+        model.get("model_revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
+        or model.get("mode_flag") != "--atlas-bringup-no-dram"
+        or model.get("compiler_pass") != "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
+        or model.get("board_runs") != 0
+    ):
+        raise ValueError("model receipt is not the profiled pinned no-DRAM chain")
+    prior = None
+    for index, phase in enumerate(phases):
+        if (
+            phase["index"] != index
+            or not SAFE_NAME.fullmatch(str(phase.get("name", "")))
+            or type(phase["program_bytes"]) is not int
+            or not 0 < phase["program_bytes"] <= IMEM_LIMIT
+        ):
+            raise ValueError(f"phase {index} index or IMEM limit differs")
+        asset(package, phase["program_file"], phase["program_bytes"], phase["program_sha256"])
+        expected = asset(package, phase["expected_file"], VMEM_BYTES, phase["expected_sha256"])
+        if not (0 < phase["model_profile_cycles"] <= phase["model_cycles"] and phase["model_instret"] > 0):
+            raise ValueError(f"phase {index} has invalid model counters")
+        if index == 0 and len(phase["uploads"]) != 1:
+            raise ValueError("first phase must initialize the entire admitted VMEM")
+        if index > 0 and prior is None:
+            raise ValueError("phase predecessor missing")
+        staged = bytearray(prior) if prior is not None else bytearray(VMEM_BYTES)
+        prior_end = -1
+        for upload in phase["uploads"]:
+            if (
+                upload["kind"] != ("initial_state" if index == 0 else "immutable_phase_input")
+                or type(upload["byte"]) is not int
+                or type(upload["bytes"]) is not int
+                or upload["bytes"] <= 0
+                or upload["byte"] % 4
+                or upload["bytes"] % 4
+                or upload["byte"] <= prior_end
+                or upload["byte"] + upload["bytes"] > VMEM_BYTES
+            ):
+                raise ValueError(f"phase {index} has unsafe or overlapping upload")
+            data = asset(package, upload["file"], upload["bytes"], upload["sha256"])
+            staged[upload["byte"] : upload["byte"] + len(data)] = data
+            prior_end = upload["byte"] + len(data) - 1
+        if sha(staged) != phase["staged_vmem_sha256"]:
+            raise ValueError(f"phase {index} stage does not derive from preceding output")
+        if index == 0 and (phase["uploads"][0]["byte"] != 0 or phase["uploads"][0]["bytes"] != VMEM_BYTES):
+            raise ValueError("initial stage does not cover admitted VMEM")
+        prior = expected
+    return manifest, phases
+
+
+def render(package: Path, manifest: dict, phases: list[dict]) -> str:
+    manifest_bytes = (package / "manifest.json").read_bytes()
+    imem_backup_bytes = max(phase["program_bytes"] for phase in phases)
+    rows = [
+        "# Generated guarded Atlas connected episode. No flash, reset, DMA, or DRAM.",
+        "proc readhex {address} {",
+        "  set line [mdw $address 1]",
+        '  if {![regexp {:[[:space:]]*([0-9a-fA-F]+)} $line whole hex]} { error "cannot parse mdw $address: $line" }',
+        "  return [string tolower $hex]",
+        "}",
+        'proc checkhex {label actual expected} { if {$actual ne $expected} { error "$label mismatch: $actual expected $expected" } }',
+        "proc sha_file {path} {",
+        "  set line [exec sha256sum -- $path]",
+        '  if {![regexp {^([0-9a-f]{64})[[:space:]]} $line whole digest]} { error "cannot hash $path: $line" }',
+        "  return $digest",
+        "}",
+        "proc check_asset {path bytes digest} {",
+        '  if {![file isfile $path] || [file size $path] != $bytes || [sha_file $path] ne $digest} { error "asset mismatch: $path" }',
+        "}",
+        "set asset_dir [file dirname [file normalize [info script]]]",
+        f"set episode_name {manifest['workload']}_prefix_{len(phases)}",
+        'set run_dir ""',
+        "set host_may_be_halted 0",
+        "set atlas_may_be_running 0",
+        "set vm_saved 0",
+        "set im_saved 0",
+        "set vm_touched 0",
+        "set im_touched 0",
+        "set result [catch {",
+        f"  check_asset [file join $asset_dir manifest.json] {len(manifest_bytes)} {sha(manifest_bytes)}",
+        f"  check_asset [file join $asset_dir model_receipt.json] {len((package / 'model_receipt.json').read_bytes())} {manifest['model_receipt_sha256']}",
+    ]
+    for phase in phases:
+        rows.append(
+            f"  check_asset [file join $asset_dir {phase['program_file']}] "
+            f"{phase['program_bytes']} {phase['program_sha256']}"
+        )
+        rows.append(
+            f"  check_asset [file join $asset_dir {phase['expected_file']}] {VMEM_BYTES} {phase['expected_sha256']}"
+        )
+        for upload in phase["uploads"]:
+            rows.append(f"  check_asset [file join $asset_dir {upload['file']}] {upload['bytes']} {upload['sha256']}")
+    rows += [
+        f'  echo "ASSETS_VERIFIED PHASES={len(phases)} MANIFEST_SHA256={sha(manifest_bytes)}"',
+        "  if {[info exists ::env(ATLAS_RUN_SCRATCH_DIR)]} {",
+        "    set scratch_base $::env(ATLAS_RUN_SCRATCH_DIR)",
+        '    if {[string index $scratch_base 0] ne "/"} { error "scratch path must be absolute" }',
+        "  } else { set scratch_base [file join $asset_dir .tmp] }",
+        "  file mkdir $scratch_base",
+        '  set run_dir [file join $scratch_base "$episode_name-[clock seconds]-[pid]"]',
+        '  if {[file exists $run_dir]} { error "refusing to reuse backup directory" }',
+        "  file mkdir $run_dir",
+        "  set vm_backup [file join $run_dir vmem-before.bin]",
+        "  set im_backup [file join $run_dir imem-before.bin]",
+        '  echo "BACKUP_DIR=$run_dir"',
+        "  init",
+        "  set host_may_be_halted 1",
+        "  halt",
+        "  set misa_line [reg misa]",
+        '  if {![string match *0x800000000034112d* $misa_line]} { error "unexpected host MISA: $misa_line" }',
+        '  echo "HOST_MISA=$misa_line"',
+        "  mww 0x00040018 0",
+        "  checkhex EXEC_STOP [readhex 0x00040018] 00000000",
+        "  set prior_status [readhex 0x00040008]",
+        '  if {$prior_status ne "00000001" && $prior_status ne "00000005"} { error "unexpected Atlas status $prior_status" }',
+        "  set backup_start [clock milliseconds]",
+        f"  dump_image $vm_backup {VMEM_BASE:#010x} {VMEM_BYTES}",
+        f'  if {{![file isfile $vm_backup] || [file size $vm_backup] != {VMEM_BYTES}}} {{ error "VMEM backup missing or truncated" }}',
+        f"  verify_image $vm_backup {VMEM_BASE:#010x} bin",
+        "  set vm_saved 1",
+        f"  dump_image $im_backup {IMEM_BASE:#010x} {imem_backup_bytes}",
+        f'  if {{![file isfile $im_backup] || [file size $im_backup] != {imem_backup_bytes}}} {{ error "IMEM backup missing or truncated" }}',
+        f"  verify_image $im_backup {IMEM_BASE:#010x} bin",
+        "  set im_saved 1",
+        f'  echo "BACKUP_VERIFIED VMEM_BYTES={VMEM_BYTES} IMEM_BYTES={imem_backup_bytes} WALL_MS=[expr {{[clock milliseconds]-$backup_start}}] VMEM_SHA256=[sha_file $vm_backup] IMEM_SHA256=[sha_file $im_backup]"',
+    ]
+    for phase in phases:
+        index = phase["index"]
+        activation_bytes = sum(u["bytes"] for u in phase["uploads"] if u["kind"] == "initial_state")
+        immutable_bytes = sum(u["bytes"] for u in phase["uploads"] if u["kind"] != "initial_state")
+        rows += [
+            f'  echo "PHASE_BEGIN INDEX={index} NAME={phase["name"]}"',
+            "  mww 0x00040018 0",
+            "  checkhex EXEC_STOP [readhex 0x00040018] 00000000",
+            "  mww 0x00040010 0",
+            "  mww 0x00040014 0",
+            "  mww 0x00040004 0",
+            "  checkhex DBG0_CLEARED [readhex 0x00040010] 00000000",
+            "  checkhex DBG1_CLEARED [readhex 0x00040014] 00000000",
+            "  checkhex INSTRET_CLEARED [readhex 0x00040004] 00000000",
+            "  set upload_start [clock milliseconds]",
+        ]
+        for upload in phase["uploads"]:
+            address = VMEM_BASE + upload["byte"]
+            rows += [
+                "  set vm_touched 1",
+                f"  load_image [file join $asset_dir {upload['file']}] {address:#010x} bin",
+                f"  verify_image [file join $asset_dir {upload['file']}] {address:#010x} bin",
+            ]
+        rows += [
+            f'  echo "PHASE_UPLOAD INDEX={index} ACTIVATION_BYTES={activation_bytes} IMMUTABLE_BYTES={immutable_bytes} WALL_MS=[expr {{[clock milliseconds]-$upload_start}}]"',
+            "  set program_start [clock milliseconds]",
+            "  set im_touched 1",
+            f"  load_image [file join $asset_dir {phase['program_file']}] {IMEM_BASE:#010x} bin",
+            f"  verify_image [file join $asset_dir {phase['program_file']}] {IMEM_BASE:#010x} bin",
+            f'  echo "PHASE_IMEM INDEX={index} BYTES={phase["program_bytes"]} WALL_MS=[expr {{[clock milliseconds]-$program_start}}] SHA256={phase["program_sha256"]}"',
+            "  set control_start [clock milliseconds]",
+            "  set atlas_may_be_running 1",
+            "  mww 0x00040018 1",
+            "  set finished 0",
+            "  for {set attempt 0} {$attempt < 200} {incr attempt} {",
+            "    set status [readhex 0x00040008]",
+            '    if {$status eq "00000005"} { set finished 1; break }',
+            '    if {$status ne "00000000" && $status ne "00000001"} { error "unexpected Atlas status $status" }',
+            "  }",
+            f'  if {{!$finished}} {{ error "phase {index} did not ECALL within 200 status reads" }}',
+            "  checkhex EXEC_AFTER_ECALL [readhex 0x00040018] 00000000",
+            "  scan [readhex 0x00040004] %x retired",
+            f'  if {{$retired != {phase["model_instret"]}}} {{ error "phase {index} instret $retired differs from model {phase["model_instret"]}" }}',
+            "  checkhex DBG0_COMPLETION [readhex 0x00040010] 00000001",
+            "  scan [readhex 0x00040014] %x cycles",
+            f'  if {{$cycles < 1 || $cycles > 1000000}} {{ error "phase {index} invalid DBG1 cycle delta $cycles" }}',
+            f'  echo "PHASE_CONTROL INDEX={index} WALL_MS=[expr {{[clock milliseconds]-$control_start}}] BOARD_CYCLES=$cycles MODEL_PROFILE_CYCLES={phase["model_profile_cycles"]} BOARD_INSTRET=$retired"',
+            "  set output_start [clock milliseconds]",
+            f"  verify_image [file join $asset_dir {phase['expected_file']}] {VMEM_BASE:#010x} bin",
+            f'  echo "PHASE_OUTPUT INDEX={index} VERIFIED_BYTES={VMEM_BYTES} WALL_MS=[expr {{[clock milliseconds]-$output_start}}] EXPECTED_SHA256={phase["expected_sha256"]}"',
+            "  mww 0x00040018 0",
+            "  checkhex EXEC_FINAL [readhex 0x00040018] 00000000",
+            "  set atlas_may_be_running 0",
+            f'  echo "PHASE_RESULT=PASS INDEX={index} BOARD_CYCLES=$cycles INSTRET=$retired"',
+        ]
+    rows += [
+        "} failure]",
+        "set stop_rc 0",
+        'set stop_failure ""',
+        "if {$atlas_may_be_running} {",
+        "  set stop_rc [catch { mww 0x00040018 0; checkhex EXEC_CLEANUP [readhex 0x00040018] 00000000 } stop_failure]",
+        '  echo "ATLAS_STOP_CLEANUP_RC=$stop_rc $stop_failure"',
+        "}",
+        "set vm_restore_rc 0",
+        'set vm_restore_failure ""',
+        "if {$vm_touched} {",
+        "  if {$vm_saved && !$stop_rc} {",
+        "    set vm_restore_rc [catch {",
+        "      set restore_start [clock milliseconds]",
+        f"      load_image $vm_backup {VMEM_BASE:#010x} bin",
+        f"      verify_image $vm_backup {VMEM_BASE:#010x} bin",
+        f'      echo "VMEM_RESTORED_BYTES={VMEM_BYTES} WALL_MS=[expr {{[clock milliseconds]-$restore_start}}] SHA256=[sha_file $vm_backup]"',
+        "    } vm_restore_failure]",
+        '  } else { set vm_restore_rc 1; set vm_restore_failure "VMEM dirty without verified backup or Atlas stop" }',
+        "}",
+        "set im_restore_rc 0",
+        'set im_restore_failure ""',
+        "if {$im_touched} {",
+        "  if {$im_saved && !$stop_rc} {",
+        "    set im_restore_rc [catch {",
+        "      set restore_start [clock milliseconds]",
+        f"      load_image $im_backup {IMEM_BASE:#010x} bin",
+        f"      verify_image $im_backup {IMEM_BASE:#010x} bin",
+        f'      echo "IMEM_RESTORED_BYTES={imem_backup_bytes} WALL_MS=[expr {{[clock milliseconds]-$restore_start}}] SHA256=[sha_file $im_backup]"',
+        "    } im_restore_failure]",
+        '  } else { set im_restore_rc 1; set im_restore_failure "IMEM dirty without verified backup or Atlas stop" }',
+        "}",
+        "set resume_rc 0",
+        'set resume_failure ""',
+        "if {$host_may_be_halted && !$stop_rc && !$vm_restore_rc && !$im_restore_rc} {",
+        "  set resume_rc [catch { resume } resume_failure]",
+        '  echo "HOST_RESUME_RC=$resume_rc $resume_failure"',
+        "} elseif {$host_may_be_halted} {",
+        '  echo "HOST_HELD_HALTED_FOR_RECOVERY=1 BACKUP_DIR=$run_dir"',
+        "}",
+        "if {$result || $stop_rc || $vm_restore_rc || $im_restore_rc || $resume_rc} {",
+        '  echo "RUN_RESULT=FAIL CASE=$episode_name $failure $stop_failure $vm_restore_failure $im_restore_failure"',
+        "} else {",
+        f'  echo "RUN_RESULT=PASS CASE=$episode_name PHASES={len(phases)} BACKUP_DIR=$run_dir"',
+        "}",
+        "shutdown",
+    ]
+    return "\n".join(rows) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("--phases", type=int, help="connected prefix length; default is all phases")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    package = args.package.resolve()
+    manifest = json.loads((package / "manifest.json").read_text())
+    count = args.phases if args.phases is not None else manifest["phase_count"]
+    manifest, phases = validate(package, count)
+    if args.out.exists():
+        raise ValueError("output Tcl must be fresh")
+    args.out.write_text(render(package, manifest, phases))
+    print(
+        json.dumps(
+            {
+                "phases": count,
+                "runner_sha256": sha(args.out.read_bytes()),
+                "program_upload_bytes": sum(p["program_bytes"] for p in phases),
+                "activation_upload_bytes": sum(
+                    u["bytes"] for p in phases for u in p["uploads"] if u["kind"] == "initial_state"
+                ),
+                "immutable_upload_bytes": sum(
+                    u["bytes"] for p in phases for u in p["uploads"] if u["kind"] == "immutable_phase_input"
+                ),
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -11,6 +11,10 @@ ATLAS_SOURCE=${ATLAS_SOURCE:-$PRIMARY_TASK/atlas-mlir}
 HEAD_CAPTURE=${HEAD_CAPTURE:-$HERE/fixtures/attention_all_v/full_head}
 OUT_DIR=${OUT_DIR:-$TASK_ROOT/.tmp}
 mkdir -p "$OUT_DIR"
+board_package_args=()
+if [[ -n "${BOARD_PACKAGE_DIR:-}" ]]; then
+  board_package_args=(--board-package-dir "$BOARD_PACKAGE_DIR")
+fi
 
 PYTHONPATH="$MODEL_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" "$HERE/profile_head0_all_queries_connected.py" \
   --v-fixture "$HERE/v_projection_prefix32_fixture.npz" \
@@ -35,5 +39,6 @@ PYTHONPATH="$MODEL_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" "$HERE/profile
   --atlas-source "$ATLAS_SOURCE" \
   --model-root "$MODEL_ROOT" \
   --v-transpose xlu \
+  "${board_package_args[@]}" \
   --target "$OUT_DIR/head0_all_queries_target.bin" \
   --out "$OUT_DIR/head0_all_queries_receipt.json"

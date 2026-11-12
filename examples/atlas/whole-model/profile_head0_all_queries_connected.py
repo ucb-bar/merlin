@@ -186,6 +186,11 @@ def main() -> None:
     parser.add_argument("--v-transpose", choices=("scalar", "xlu"), default="scalar")
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--board-package-dir",
+        type=Path,
+        help="fresh directory for profiled one-flag images and exact connected board uploads",
+    )
     args = parser.parse_args()
 
     import npu_model
@@ -399,6 +404,11 @@ def main() -> None:
     )
     if "Pass Manager with 19 passes" not in pipeline.stdout + pipeline.stderr:
         raise ValueError("Q producer did not use registered compiler pipeline")
+    board_dir = args.board_package_dir
+    if board_dir is not None:
+        if board_dir.exists():
+            raise ValueError("board package directory must be fresh")
+        board_dir.mkdir(parents=True)
     binaries = []
     programs = []
     op_counts = []
@@ -426,17 +436,65 @@ def main() -> None:
             sources,
             (46, 60, 60, 60, 106, 46, 46, 60, 60, 60, 106, 46, 46, 24, 0, 46, 24),
         ):
-            machine = Path(temporary) / f"{label}.mlir"
-            subprocess.run(
-                [
-                    str(args.atlas_bin / "atlas-opt"),
-                    "--atlas-compile=program-size-limit-bytes=65536",
-                    str(source),
-                    "-o",
-                    str(machine),
-                ],
-                check=True,
-            )
+            if board_dir is None:
+                machine = Path(temporary) / f"{label}.mlir"
+                subprocess.run(
+                    [
+                        str(args.atlas_bin / "atlas-opt"),
+                        "--atlas-compile=program-size-limit-bytes=65536",
+                        str(source),
+                        "-o",
+                        str(machine),
+                    ],
+                    check=True,
+                )
+            else:
+                # The board image goes through the same one-flag Merlin adapter
+                # as other no-DRAM tests. The source was checked against its
+                # Merlin builder above; bind that exact virtual IR by hash.
+                source_receipt = Path(temporary) / f"{label}.source-receipt.json"
+                source_receipt.write_text(
+                    json.dumps(
+                        {
+                            "schema": "merlin.smolvla_head0_connected_virtual.v1",
+                            "phase": label,
+                            "virtual_sha256": digest(source.read_bytes()),
+                        },
+                        indent=2,
+                    )
+                    + "\n"
+                )
+                compiled_dir = Path(temporary) / f"{label}.compiled"
+                compiled = json.loads(
+                    subprocess.check_output(
+                        [
+                            sys.executable,
+                            "-m",
+                            "merlin.compile_cli",
+                            "--atlas-bringup-no-dram",
+                            "--bringup-profile-kernel-cycles",
+                            "--workload",
+                            f"smolvla-head0-connected-{label.lower()}",
+                            "--bringup-virtual-ir",
+                            str(source),
+                            "--bringup-source-receipt",
+                            str(source_receipt),
+                            "--bringup-compiler-bin",
+                            str(args.atlas_bin),
+                            "--bringup-compiler-source",
+                            str(args.atlas_source),
+                            "--output",
+                            str(compiled_dir),
+                            "--run",
+                            "none",
+                            "--json",
+                        ],
+                        text=True,
+                    )
+                )
+                if compiled.get("status") != "compiled":
+                    raise ValueError(f"one-flag profiled compilation failed for {label}: {compiled}")
+                machine = compiled_dir / "compiled.mlir"
             subprocess.run(
                 [
                     str(args.atlas_bin / "atlas-opt"),
@@ -459,6 +517,10 @@ def main() -> None:
                 )
             )
             image = b"".join(struct.pack("<I", int(line, 16)) for line in emitted.splitlines())
+            if board_dir is not None:
+                if image != (compiled_dir / "program.bin").read_bytes():
+                    raise ValueError(f"Merlin and Atlas emitted different {label} image bytes")
+                (board_dir / f"program-{len(binaries):02d}.bin").write_bytes(image)
             operations = [row["operation"] for row in program["instructions"]]
             if (
                 len(image) >= 65536
@@ -690,6 +752,7 @@ def main() -> None:
 
     torch.set_num_threads(1)
     runs = []
+    board_phases = []
     frozen_target = None
     frozen_vmem = None
     for seed in (317, 719):
@@ -708,6 +771,7 @@ def main() -> None:
         retained_state = None
         tail_q_stage = None
         tail_q_expected = None
+        previous_board_state = None
         for phase, program in enumerate(programs):
             if phase == 1:
                 before = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
@@ -812,6 +876,62 @@ def main() -> None:
                     (Q1_TARGET, qt1),
                 ):
                     tail_q_expected[address * 4 : address * 4 + 2048] = physical_bf16(words)
+            staged_board_state = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
+            if board_dir is not None:
+                if seed == 317:
+                    uploads = []
+                    if phase == 0:
+                        if staged_board_state != q_stage:
+                            raise ValueError("initial board stage differs from model stage")
+                        initial_name = "initial-vmem.bin"
+                        (board_dir / initial_name).write_bytes(staged_board_state)
+                        uploads.append(
+                            {
+                                "file": initial_name,
+                                "byte": 0,
+                                "bytes": 1048576,
+                                "sha256": digest(staged_board_state),
+                                "kind": "initial_state",
+                            }
+                        )
+                    else:
+                        if previous_board_state is None:
+                            raise ValueError("missing prior board phase state")
+                        # Only changed, word-aligned bytes may be uploaded.
+                        # This preserves every numerical intermediate produced
+                        # by earlier phases instead of replaying it from host.
+                        old_words = np.frombuffer(previous_board_state, dtype="<u4")
+                        new_words = np.frombuffer(staged_board_state, dtype="<u4")
+                        changed = np.flatnonzero(old_words != new_words)
+                        if changed.size:
+                            starts = np.r_[changed[0], changed[1:][np.diff(changed) != 1]]
+                            ends = np.r_[changed[:-1][np.diff(changed) != 1] + 1, changed[-1] + 1]
+                            for segment, (start_word, end_word) in enumerate(zip(starts, ends)):
+                                start, end = int(start_word) * 4, int(end_word) * 4
+                                payload = staged_board_state[start:end]
+                                name = f"upload-{phase:02d}-{segment:03d}.bin"
+                                (board_dir / name).write_bytes(payload)
+                                uploads.append(
+                                    {
+                                        "file": name,
+                                        "byte": start,
+                                        "bytes": len(payload),
+                                        "sha256": digest(payload),
+                                        "kind": "immutable_phase_input",
+                                    }
+                                )
+                    board_phases.append(
+                        {
+                            "index": phase,
+                            "program_file": f"program-{phase:02d}.bin",
+                            "program_bytes": len(binaries[phase]),
+                            "program_sha256": digest(binaries[phase]),
+                            "staged_vmem_sha256": digest(staged_board_state),
+                            "uploads": uploads,
+                        }
+                    )
+                elif digest(staged_board_state) != board_phases[phase]["staged_vmem_sha256"]:
+                    raise ValueError(f"second-seed board stage differs at phase {phase}")
             core.load_program(program)
             core.ifu.reset()
             core._reset_s1()
@@ -827,6 +947,15 @@ def main() -> None:
             if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
                 raise RuntimeError(f"phase {phase} did not halt and drain")
             observed = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
+            if board_dir is not None:
+                if seed == 317:
+                    expected_name = f"expected-{phase:02d}.bin"
+                    (board_dir / expected_name).write_bytes(observed)
+                    board_phases[phase]["expected_file"] = expected_name
+                    board_phases[phase]["expected_sha256"] = digest(observed)
+                elif digest(observed) != board_phases[phase]["expected_sha256"]:
+                    raise ValueError(f"second-seed board output differs at phase {phase}")
+            previous_board_state = observed
             base_states = (
                 q_expected,
                 k_expected,
@@ -930,8 +1059,20 @@ def main() -> None:
                 if hasattr(unit, "busy_cycles")
             }
             inst = core.arch_state.read_csrf(0xC01) - i0
-            if core.arch_state.read_csrf(0xC00) - c0 != cycles or inst <= 0 or busy["DmaExecutionUnit"]:
-                raise ValueError("cycle/instret or zero-DMA gate failed")
+            profile_cycles = core.arch_state.read_csrf(0xC11) if board_dir is not None else None
+            if board_dir is not None and not (0 < profile_cycles <= cycles):
+                raise ValueError(f"phase {phase} has no bounded in-program DBG1 cycle interval")
+            csr_cycles = core.arch_state.read_csrf(0xC00) - c0
+            # In the profiled image the model's C00 register is two ticks
+            # behind Core.cycle_count after the final CSR/ECALL sequence. The
+            # DBG1 delta is the on-chip interval used by the physical runner.
+            cycle_consistent = csr_cycles == cycles if board_dir is None else csr_cycles == cycles - 2
+            if not cycle_consistent or inst <= 0 or busy["DmaExecutionUnit"]:
+                raise ValueError(
+                    f"phase {phase} cycle/instret or zero-DMA gate failed: "
+                    f"core_cycles={cycles} csr_cycles={csr_cycles} instret={inst} "
+                    f"dma_busy={busy['DmaExecutionUnit']} profile_cycles={profile_cycles}"
+                )
             phases.append(
                 {
                     "phase": (
@@ -955,6 +1096,7 @@ def main() -> None:
                     )[phase],
                     "cycles": cycles,
                     "instructions": inst,
+                    **({"profile_cycles": profile_cycles} if board_dir is not None else {}),
                     "busy_cycles": busy,
                     "full_vmem_sha256": digest(observed),
                     "diagnostics": diagnostics,
@@ -996,6 +1138,42 @@ def main() -> None:
         runs.append(phases)
     if runs[0] != runs[1]:
         raise ValueError("two pinned connected runs/counters differ")
+    if board_dir is not None:
+        for package_phase, model_phase in zip(board_phases, runs[0]):
+            package_phase.update(
+                {
+                    "name": model_phase["phase"],
+                    "model_cycles": model_phase["cycles"],
+                    "model_profile_cycles": model_phase["profile_cycles"],
+                    "model_instret": model_phase["instructions"],
+                }
+            )
+        board_manifest = {
+            "schema": "merlin.atlas_connected_board_episode.v1",
+            "workload": "smolvla_head0_all50q_all163kv",
+            "mode_flag": "--atlas-bringup-no-dram",
+            "profile_flag": "--bringup-profile-kernel-cycles",
+            "vmem_bytes": 1048576,
+            "imem_limit_bytes": 65536,
+            "requires_dram": False,
+            "dma_bytes": 0,
+            "phase_count": len(board_phases),
+            "program_upload_bytes": sum(phase["program_bytes"] for phase in board_phases),
+            "activation_upload_bytes": sum(
+                upload["bytes"]
+                for phase in board_phases
+                for upload in phase["uploads"]
+                if upload["kind"] == "initial_state"
+            ),
+            "immutable_upload_bytes": sum(
+                upload["bytes"]
+                for phase in board_phases
+                for upload in phase["uploads"]
+                if upload["kind"] == "immutable_phase_input"
+            ),
+            "phases": board_phases,
+        }
+        (board_dir / "manifest.json").write_text(json.dumps(board_manifest, indent=2) + "\n")
     if args.target.exists() and args.target.read_bytes() != frozen_target:
         raise ValueError("frozen target differs")
     args.target.write_bytes(frozen_target)
@@ -1019,7 +1197,12 @@ def main() -> None:
         "atlas_emit_sha256": digest((args.atlas_bin / "atlas-emit").read_bytes()),
         "selected_rtl_revision": inventory["selected_sources"]["rtl_revision"],
         "registered_pass_pipeline": (pipeline.stdout + pipeline.stderr).strip(),
-        "compiler_pass": "--atlas-compile=program-size-limit-bytes=65536",
+        "compiler_pass": (
+            "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
+            if board_dir is not None
+            else "--atlas-compile=program-size-limit-bytes=65536"
+        ),
+        "mode_flag": "--atlas-bringup-no-dram" if board_dir is not None else None,
         "virtual_source_sha256": [digest(x.read_bytes()) for x in sources],
         "program_sha256": [digest(x) for x in binaries],
         "program_bytes": [len(x) for x in binaries],
@@ -1071,6 +1254,12 @@ def main() -> None:
         "runs": runs,
     }
     args.out.write_text(json.dumps(report, indent=2) + "\n")
+    if board_dir is not None:
+        (board_dir / "model_receipt.json").write_bytes(args.out.read_bytes())
+        manifest_path = board_dir / "manifest.json"
+        package_manifest = json.loads(manifest_path.read_text())
+        package_manifest["model_receipt_sha256"] = digest(args.out.read_bytes())
+        manifest_path.write_text(json.dumps(package_manifest, indent=2) + "\n")
     print(
         json.dumps(
             {
