@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from merlin.semantic_compiler.target_binding import NativeCompilationError
-from merlin.xdsl_dialects.lowering.global_plan import CycleInterval, GlobalPlan, verify_global_plan
+from merlin.xdsl_dialects.lowering.global_plan import (
+    CycleInterval,
+    GlobalPlan,
+    verify_global_plan,
+    verify_representation_flow,
+)
 
 from .semantic_regions import outline_semantic_regions, semantic_dispatch
 
@@ -38,7 +43,7 @@ def select_application_plan(source, alternatives, *, max_states=10_000):
                 (),
                 CycleInterval.unknown("first-valid application partition; costs are not ranked"),
             )
-            if verify_global_plan(program, plan):
+            if verify_global_plan(program, plan) or verify_representation_flow(program, plan):
                 continue
             try:
                 outline_semantic_regions(source, entry="application", plan=plan)
@@ -57,9 +62,17 @@ def application_plan(source, adapter):
     """Use shared selection for region-enumerating providers.
 
     Legacy providers may still supply a complete plan. A failed enumeration
-    never falls back to that route or silently changes placement.
+    never falls back to that route or silently changes placement. Every
+    producer/consumer edge must connect representations exactly or through an
+    explicit transition; a provider cannot imply a host or device conversion.
     """
     enumerate_regions = getattr(adapter, "application_region_alternatives", None)
     if enumerate_regions is not None:
         return select_application_plan(source, enumerate_regions(source))
-    return adapter.plan(source)
+    plan = adapter.plan(source)
+    problems = verify_representation_flow(semantic_dispatch(source, entry="application"), plan)
+    if problems:
+        raise NativeCompilationError(
+            "unsupported_semantics", "application representations do not connect: " + "; ".join(problems[:8])
+        )
+    return plan
