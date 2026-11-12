@@ -127,8 +127,10 @@ FASED DDR3. Give those paths different `memory_path_id` values until their
 timing equivalence is demonstrated.
 The aggregator reports observed subset totals for each backend and
 configuration, but never silently combines board no-DRAM with FireSim DDR3
-cycles. It reports cross-system cycle deltas only when the binary, input,
-output, memory class, memory path, and execution window match.
+cycles. It reports target-cycle deltas only when validated input and output
+state hashes, memory class, memory path, and execution window match. A
+compiler-variant comparison may have different program hashes;
+`same_program` makes that distinction explicit.
 
 Run the validator with one workload manifest and one or more receipt files:
 

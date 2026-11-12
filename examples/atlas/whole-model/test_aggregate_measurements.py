@@ -258,6 +258,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
         )
         comparison = summarize(WORKLOAD, [one, two])["comparisons"][0]
         self.assertFalse(comparison["same_binary_input_output"])
+        self.assertFalse(comparison["same_input_output"])
         self.assertTrue(comparison["same_memory_scenario"])
         self.assertIsNone(comparison["target_cycle_delta"])
 
@@ -274,6 +275,18 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertFalse(comparison["same_memory_scenario"])
         self.assertFalse(comparison["same_memory_path"])
         self.assertIsNone(comparison["target_cycle_delta"])
+
+        optimized = receipt(
+            "gate",
+            configuration_id="sophia-lake-001-optimized",
+            program_sha256=HASH_B,
+            target_cycles=90,
+        )
+        comparison = summarize(WORKLOAD, [one, optimized])["comparisons"][0]
+        self.assertFalse(comparison["same_program"])
+        self.assertTrue(comparison["same_input_output"])
+        self.assertFalse(comparison["same_binary_input_output"])
+        self.assertEqual(abs(comparison["target_cycle_delta"]), 10)
 
         different_window = receipt(
             "gate",

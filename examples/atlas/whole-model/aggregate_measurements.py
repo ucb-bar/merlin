@@ -383,9 +383,9 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
             for slot in sorted(left_slots.keys() & right_slots.keys()):
                 left = left_slots[slot]
                 right = right_slots[slot]
-                same_artifact = all(
-                    left[key] == right[key] for key in ("program_sha256", "input_sha256", "output_sha256")
-                )
+                same_program = left["program_sha256"] == right["program_sha256"]
+                same_input_output = all(left[key] == right[key] for key in ("input_sha256", "output_sha256"))
+                same_artifact = same_program and same_input_output
                 same_memory = _memory_class(left_key[1]) == _memory_class(right_key[1])
                 same_memory_path = left["memory_path_id"] == right["memory_path_id"]
                 same_window = left["window_id"] == right["window_id"]
@@ -396,12 +396,14 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                         "phase_id": slot[2],
                         "left": ":".join(left_key),
                         "right": ":".join(right_key),
+                        "same_program": same_program,
+                        "same_input_output": same_input_output,
                         "same_binary_input_output": same_artifact,
                         "same_memory_scenario": same_memory,
                         "same_memory_path": same_memory_path,
                         "same_window": same_window,
                         "target_cycle_delta": right["target_cycles"] - left["target_cycles"]
-                        if same_artifact and same_memory and same_memory_path and same_window
+                        if same_input_output and same_memory and same_memory_path and same_window
                         else None,
                     }
                 )
