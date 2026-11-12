@@ -5,6 +5,17 @@ from hashlib import sha256
 from pathlib import Path
 
 
+def load_input_schedule(path, staged):
+    """Return one byte-bound argument, every scheduled value, and the policy digest.
+
+    The same authenticated policy as a specialization; its ``step_index`` is
+    not used because every step is compiled into one lifted application.
+    """
+    index, _, digest = load_input_specialization(path, staged)
+    policy = json.loads(Path(path).read_bytes())
+    return index, tuple(bytes.fromhex(value) for value in policy["values_hex"]), digest
+
+
 def load_input_specialization(path, staged):
     """Return one byte-bound argument and a digest of its complete schedule.
 

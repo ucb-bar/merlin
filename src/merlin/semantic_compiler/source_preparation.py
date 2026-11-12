@@ -9,17 +9,26 @@ SCHEMA = "merlin.source_preparation.v2"
 _VIEWS_SCHEMA = "merlin.source_preparation.v3"
 _EMBEDDING_SCHEMA = "merlin.source_preparation.v4"
 _PRUNED_SCHEMA = "merlin.source_preparation.v5"
+_SCHEDULE_SCHEMA = "merlin.source_preparation.v6"
 
 
-def prepare_source(source, *, constant_math_policy=None, include_tensor_constants=True, removable_inputs=()):
-    """Prepare the source, then drop caller-named inputs nothing reads any more.
+def prepare_source(
+    source, *, constant_math_policy=None, include_tensor_constants=True, removable_inputs=(), input_schedules=()
+):
+    """Prepare the source, lift finite input schedules, then drop unread caller-named inputs.
 
+    ``input_schedules`` pairs a declared input with every exact value it takes
+    across invocations; its constant closure is evaluated per value and the
+    closure frontier becomes runtime inputs (see ``input_schedule``).
     ``removable_inputs`` names boundary inputs the caller binds outside the
     invocation ABI (immutable parameters); empty keeps every declared input.
     """
     source, record = _prepare_embedded_source(
         source, constant_math_policy=constant_math_policy, include_tensor_constants=include_tensor_constants
     )
+    if input_schedules:
+        source, record = _lift_schedules(source, record, input_schedules, constant_math_policy,
+                                         include_tensor_constants)
     if not removable_inputs:
         return source, record
     from .input_pruning import prune_unused_inputs
@@ -34,6 +43,35 @@ def prepare_source(source, *, constant_math_policy=None, include_tensor_constant
         "after_digest": source.digest(),
         "prepared": record,
         "pruned_inputs": pruned,
+        "limits": record.get("limits", []),
+    }
+
+
+def _closure_preparation(constant_math_policy, include_tensor_constants):
+    def prepare(request):
+        return _prepare_embedded_source(
+            request, constant_math_policy=constant_math_policy, include_tensor_constants=include_tensor_constants
+        )
+
+    return prepare
+
+
+def _lift_schedules(source, record, input_schedules, constant_math_policy, include_tensor_constants):
+    from .input_schedule import lift_input_schedule
+
+    before, receipts = source, []
+    prepare = _closure_preparation(constant_math_policy, include_tensor_constants)
+    for input_id, values in input_schedules:
+        source, receipt = lift_input_schedule(source, input_id, list(values), prepare)
+        receipts.append(receipt)
+    return source, {
+        "schema": _SCHEDULE_SCHEMA,
+        "before_digest": before.digest(),
+        "after_digest": source.digest(),
+        "prepared": record,
+        "schedules": receipts,
+        "closure_preparation": {"constant_math_policy": constant_math_policy,
+                                "include_tensor_constants": include_tensor_constants},
         "limits": record.get("limits", []),
     }
 
@@ -144,6 +182,31 @@ def verify_source_preparation(source, record):
         if prepared.digest() != record["before_digest"]:
             raise ValueError("source preparation pruning input changed")
         return verify_source_preparation(prepared, record["prepared"])
+    if isinstance(record, dict) and record.get("schema") == _SCHEDULE_SCHEMA:
+        from .input_schedule import verify_input_schedule_lifting
+
+        fields = {"schema", "before_digest", "after_digest", "prepared", "schedules", "closure_preparation", "limits"}
+        closure = record.get("closure_preparation") if isinstance(record, dict) else None
+        if (
+            set(record) != fields
+            or record["after_digest"] != source.digest()
+            or not isinstance(record["prepared"], dict)
+            or record["prepared"].get("schema") in {_SCHEDULE_SCHEMA, _PRUNED_SCHEMA}
+            or not isinstance(record["schedules"], list)
+            or not record["schedules"]
+            or not isinstance(closure, dict)
+            or set(closure) != {"constant_math_policy", "include_tensor_constants"}
+            or type(closure["include_tensor_constants"]) is not bool
+            or record["limits"] != record["prepared"].get("limits", [])
+        ):
+            raise ValueError("source preparation schedule receipt has invalid fields or identity")
+        prepare = _closure_preparation(closure["constant_math_policy"], closure["include_tensor_constants"])
+        prepared = source
+        for receipt in reversed(record["schedules"]):
+            prepared = verify_input_schedule_lifting(prepared, receipt, prepare)
+        if prepared.digest() != record["before_digest"]:
+            raise ValueError("source preparation schedule input changed")
+        return verify_source_preparation(prepared, record["prepared"])
     if isinstance(record, dict) and record.get("schema") == _EMBEDDING_SCHEMA:
         from .constant_embedding import verify_constant_embeddings
 
@@ -215,11 +278,18 @@ def verify_source_preparation(source, record):
 
 
 def preparation_filename(record):
-    composite = record.get("schema") in {SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA, _EMBEDDING_SCHEMA, _PRUNED_SCHEMA}
+    composite = record.get("schema") in {
+        SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA, _EMBEDDING_SCHEMA, _PRUNED_SCHEMA, _SCHEDULE_SCHEMA
+    }
     return "source-preparation.json" if composite else "source-constant-folding.json"
 
 
 def preparation_counts(record):
+    if record.get("schema") == _SCHEDULE_SCHEMA:
+        return {
+            **preparation_counts(record["prepared"]),
+            "source_lifted_input_schedules": len(record["schedules"]),
+        }
     if record.get("schema") == _PRUNED_SCHEMA:
         return {
             **preparation_counts(record["prepared"]),

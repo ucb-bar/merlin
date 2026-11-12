@@ -115,6 +115,11 @@ def add_native_codegen_commands(sub, handlers):
         "--application-input-specialization", action="append",
         help="source-bound exact input schedule and selected step JSON; repeat for independent inputs"
     )
+    native_compile.add_argument(
+        "--application-input-schedule", action="append",
+        help="source-bound exact input schedule JSON whose constant closure is lifted per step; "
+        "one application then serves every step",
+    )
     native_compile.add_argument("--already-quantized", action="store_true", help="preserve authored codes and exponent data through the selected application provider")
     native_compile.add_argument("--application-name", default="application", help="C application namespace")
     native_compile.add_argument(
@@ -255,6 +260,10 @@ def add_native_codegen_commands(sub, handlers):
     native_verify.add_argument(
         "--application-input-specialization", action="append",
         help="same source-bound exact input schedule and selected step JSON; repeat for independent inputs"
+    )
+    native_verify.add_argument(
+        "--application-input-schedule", action="append",
+        help="same lifted source-bound exact input schedules used during application compilation",
     )
     native_verify.add_argument(
         "--application-parameters",

@@ -15,7 +15,7 @@ from merlin.semantic_compiler.constant_math_backend import MathUnavailable
 from merlin.semantic_compiler.linalg_bridge import translate_linalg_text
 from merlin.semantic_compiler.source_preparation import preparation_counts, prepare_source
 from merlin.semantic_compiler.target_binding import NativeCompilationError
-from merlin.targetgen.native_input_specialization import load_input_specialization
+from merlin.targetgen.native_input_specialization import load_input_schedule, load_input_specialization
 
 
 def _source(args, binding, target_identity):
@@ -75,8 +75,11 @@ def _source(args, binding, target_identity):
     state_arguments = {port.argument_index for port in declaration.ports} if declaration else set()
     selected = getattr(args, "application_input_specialization", None) or ()
     specializations = tuple(sorted((load_input_specialization(path, staged) for path in selected), key=lambda row: row[0]))
-    if (len({row[0] for row in specializations}) != len(specializations)
-            or any(row[0] in parameters or row[0] in state_arguments for row in specializations)):
+    scheduled = tuple(sorted((load_input_schedule(path, staged)
+                              for path in getattr(args, "application_input_schedule", None) or ()),
+                             key=lambda row: row[0]))
+    if (len({row[0] for row in (*specializations, *scheduled)}) != len(specializations) + len(scheduled)
+            or any(row[0] in parameters or row[0] in state_arguments for row in (*specializations, *scheduled))):
         raise NativeCompilationError("unsupported_semantics", "selected input overlaps lifted parameters or state")
     argument_constants = {index: payload for index, payload in parameters.items() if index not in state_arguments}
     argument_constants.update((index, value) for index, value, _ in specializations)
@@ -98,6 +101,10 @@ def _source(args, binding, target_identity):
         source = replace(source, source_identity=sha256(
             (source.source_identity + ":specialization:" + ":".join(row[2] for row in specializations)).encode()
         ).hexdigest())
+    if scheduled:
+        source = replace(source, source_identity=sha256(
+            (source.source_identity + ":schedule:" + ":".join(row[2] for row in scheduled)).encode()
+        ).hexdigest())
     if declaration is not None:
         source = replace(
             source,
@@ -111,6 +118,7 @@ def _source(args, binding, target_identity):
             removable_inputs=tuple(
                 f"arg{index}" for index, row in enumerate(staged.argument_bindings) if row["kind"] == "param"
             ) if reachable else (),
+            input_schedules=tuple((f"arg{index}", values) for index, values, _ in scheduled),
         )
     except MathUnavailable as error:
         raise NativeCompilationError(error.status, str(error)) from error
