@@ -378,6 +378,25 @@ def verify_global_plan(program: DispatchProgram, plan: GlobalPlan) -> list[str]:
     return problems
 
 
+def representation_physical_sizes(plan: GlobalPlan) -> tuple[tuple[str, int], ...]:
+    """Physical bytes of produced buffers whose representation declares them.
+
+    A representation may carry a ``physical_bytes`` attribute when its storage
+    differs from the dense logical size (for example padded device tiles).
+    """
+
+    sizes: dict[str, int] = {}
+    for alternative in plan.selected:
+        for item in alternative.outputs:
+            attributes = dict(item.representation.attributes)
+            if "physical_bytes" in attributes:
+                size = int(attributes["physical_bytes"])
+                if size <= 0:
+                    raise ValueError(f"buffer {item.buffer!r} declares non-positive physical bytes")
+                sizes[item.buffer] = size
+    return tuple(sorted(sizes.items()))
+
+
 def verify_representation_flow(
     program: DispatchProgram,
     plan: GlobalPlan,
