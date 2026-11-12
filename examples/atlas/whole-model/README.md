@@ -53,3 +53,25 @@ SmolVLA and ResNet-50 are held-out validation workloads, never capsule derivatio
 or tuning inputs. Partial checkpoints, synthetic data and one denoising stage
 remain explicitly diagnostic. The evaluator uses the selected OOT compiler and
 saved facts; it does not download a model or silently select a reference backend.
+
+## Pinned SmolVLA quantized action measurement
+
+[`smolvla_quantized_full_seed0_workload.json`](smolvla_quantized_full_seed0_workload.json)
+is derived from the full pretrained model2MLIR three-stage session captured
+with the Atlas TorchAO E8M0/FP8 policy. It declares one prefix, ten flow
+steps, and one action decode, all timed. The synthetic input and
+`source_paper_ready: false` status are preserved. The `complete` phase names
+are required coverage slots, not claims that a complete stage fits or has run
+on Atlas. One attention head, expert MLP, or gate projection may be compared
+as a diagnostic but cannot fill those slots.
+
+The policy ID is
+`d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6`.
+Its source plan, numerical receipt, and M50×N128×K720 gate fixture are in the
+sibling model2MLIR task's `workloads/smolvla/fixtures/full_session_seed0`.
+The three-stage source capture is 705 MiB of packed weights per neural stage,
+and its source prefix KV cache is 4,628,480 bytes. The physical no-DRAM board
+must therefore use compiler-generated streamed phases with explicit state
+and transfer accounting. The [measurement contract](MEASUREMENT_CONTRACT.md)
+keeps those board receipts separate from DDR3 FireSim timing and refuses
+whole-chunk totals until every declared phase has qualified receipts.

@@ -1,0 +1,31 @@
+{
+  "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "schema": "atlas.smolvla.workload.v1",
+  "source_contract_sha256": "1ce9c8c732c3d48ec27dd5a362461cf4fe8695c71e9ff08d43585f57668cf33b",
+  "source_input_kind": "synthetic_random",
+  "source_paper_ready": false,
+  "stages": [
+    {
+      "id": "prefix_encode",
+      "invocations": 1,
+      "phases": [
+        "complete"
+      ]
+    },
+    {
+      "id": "flow_denoise",
+      "invocations": 10,
+      "phases": [
+        "complete"
+      ]
+    },
+    {
+      "id": "action_decode",
+      "invocations": 1,
+      "phases": [
+        "complete"
+      ]
+    }
+  ]
+}
