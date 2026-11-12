@@ -48,6 +48,21 @@ def compile_resident_virtual(
                 "gate_full_m50n2048",
                 ("--n-tiles", "4"),
             ),
+            "smolvla-gate-m50n128-mixed-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_full_m50n2048",
+                ("--n-tiles", "4", "--mixed-units"),
+            ),
+            "smolvla-gate-m50n128-mixed-group2-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_full_m50n2048",
+                ("--n-tiles", "4", "--mixed-units", "--n-group-tiles", "2"),
+            ),
+            "smolvla-gate-m50n128-group2-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_full_m50n2048",
+                ("--n-tiles", "4", "--n-group-tiles", "2"),
+            ),
         }
         if workload in {"smolvla-patch-conv-k768-tile", "smolvla-patch-conv-k768-raw-strip"}:
             emitter = (
@@ -229,14 +244,12 @@ def compile_resident_virtual(
     metadata = json.loads(subprocess.check_output([str(emit), "--program-json", str(compiled)], text=True))
     operations = {row["operation"] for row in metadata["instructions"]}
     profile_ops = [
-        row for row in metadata["instructions"]
-        if row.get("fields", {}).get("atlas.kernel_cycle_profile") is True
+        row for row in metadata["instructions"] if row.get("fields", {}).get("atlas.kernel_cycle_profile") is True
     ]
     profile_names = [row["operation"] for row in profile_ops]
     profile_exits = sum(row["operation"] == "atlas.trap" for row in metadata["instructions"])
     expected_profile_names = ["atlas.csr", "atlas.csr"] + [
-        op for _ in range(profile_exits)
-        for op in ("atlas.csr", "atlas.csr", "atlas.alu_reg", "atlas.csr")
+        op for _ in range(profile_exits) for op in ("atlas.csr", "atlas.csr", "atlas.alu_reg", "atlas.csr")
     ]
     machine_text = compiled.read_text()
     if (
@@ -245,11 +258,14 @@ def compile_resident_virtual(
         or metadata.get("selected_rtl_revision") != SELECTED_RTL
         or "atlas.generated_from_virtual" not in machine_text
         or "atlas.resident_vmem" not in machine_text
-        or (profile_kernel_cycles and (
-            'atlas.kernel_cycle_profile = "dbg1-c00-delta32-v1"' not in machine_text
-            or profile_exits < 1
-            or profile_names != expected_profile_names
-        ))
+        or (
+            profile_kernel_cycles
+            and (
+                'atlas.kernel_cycle_profile = "dbg1-c00-delta32-v1"' not in machine_text
+                or profile_exits < 1
+                or profile_names != expected_profile_names
+            )
+        )
         or (not profile_kernel_cycles and (profile_ops or "atlas.kernel_cycle_profile" in machine_text))
     ):
         raise ValueError("compiled image violates IMEM, no-DMA, pinned RTL, or virtual provenance")
@@ -301,7 +317,15 @@ def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("expected one JSON compile request")
     request = json.loads(sys.argv[1])
-    expected = {"workload", "virtual_ir", "source_receipt", "output", "compiler_bin", "compiler_source", "profile_kernel_cycles"}
+    expected = {
+        "workload",
+        "virtual_ir",
+        "source_receipt",
+        "output",
+        "compiler_bin",
+        "compiler_source",
+        "profile_kernel_cycles",
+    }
     if set(request) != expected:
         raise ValueError("unexpected bringup adapter request fields")
     if type(request["profile_kernel_cycles"]) is not bool:

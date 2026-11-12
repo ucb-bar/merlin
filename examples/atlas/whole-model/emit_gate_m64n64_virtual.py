@@ -21,10 +21,19 @@ FRAME_END_WORD = 196608
 
 
 def source_request(
-    fixture: Path, capture: dict, n_tiles: int = N_TILES, *, mixed_units: bool = False
+    fixture: Path,
+    capture: dict,
+    n_tiles: int = N_TILES,
+    *,
+    mixed_units: bool = False,
+    n_group_tiles: int | None = None,
 ) -> KernelRequest:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
+    if n_group_tiles is None:
+        n_group_tiles = n_tiles
+    if n_group_tiles not in (2, 4) or n_tiles % n_group_tiles:
+        raise ValueError("N groups must contain two or four complete tiles")
     bf16 = TensorType((32, 32), "bf16", "atlas_rtl_bf16")
     fp8 = TensorType((32, 32), "fp8_e4m3fn", "atlas_e8m0")
     nodes: list[SemanticNode] = []
@@ -42,43 +51,44 @@ def source_request(
     outputs: list[str] = []
     for m in range(M_BLOCKS):
         previous: list[str | None] = [None] * n_tiles
-        for panel in range(K_PANELS):
-            activation = f"activation_{m}_{panel}"
-            packed = f"packed_{m}_{panel}"
-            nodes.append(
-                SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (activation,), fp8, attrs=(("scale_code", 122),))
-            )
-            for n in range(n_tiles):
-                unit = n % 2 if mixed_units else 0
-                acc = TensorType(
-                    (32, 32),
-                    f"atlas_mxu{unit}_acc",
-                    "atlas_ordered_bf16_fma" if unit == 0 else "atlas_rtl_ipt_cap448",
-                )
-                weight = f"weight_{n}_{panel}"
-                product = f"acc_{m}_{n}_{panel}"
-                prior = previous[n]
+        for group_start in range(0, n_tiles, n_group_tiles):
+            for panel in range(K_PANELS):
+                activation = f"activation_{m}_{panel}"
+                packed = f"packed_{m}_{panel}" + (f"_group{group_start}" if group_start else "")
                 nodes.append(
-                    SemanticNode(
-                        product,
-                        f"atlas_mxu{unit}_reset" if prior is None else f"atlas_mxu{unit}_accumulate",
-                        (packed, weight) if prior is None else (packed, weight, prior),
-                        acc,
+                    SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (activation,), fp8, attrs=(("scale_code", 122),))
+                )
+                for n in range(group_start, group_start + n_group_tiles):
+                    unit = n % 2 if mixed_units else 0
+                    acc = TensorType(
+                        (32, 32),
+                        f"atlas_mxu{unit}_acc",
+                        "atlas_ordered_bf16_fma" if unit == 0 else "atlas_rtl_ipt_cap448",
+                    )
+                    weight = f"weight_{n}_{panel}"
+                    product = f"acc_{m}_{n}_{panel}"
+                    prior = previous[n]
+                    nodes.append(
+                        SemanticNode(
+                            product,
+                            f"atlas_mxu{unit}_reset" if prior is None else f"atlas_mxu{unit}_accumulate",
+                            (packed, weight) if prior is None else (packed, weight, prior),
+                            acc,
+                        )
+                    )
+                    previous[n] = product
+            for n in range(group_start, group_start + n_group_tiles):
+                unit = n % 2 if mixed_units else 0
+                assert previous[n] is not None
+                raw = f"raw_result_{m}_{n}"
+                output = f"gate_output_{m}_{n}"
+                nodes.extend(
+                    (
+                        SemanticNode(raw, f"atlas_mxu{unit}_readout_bf16", (previous[n],), bf16),
+                        SemanticNode(output, "atlas_vpu_scale_bf16", (raw,), bf16, attrs=(("bits", 14208),)),
                     )
                 )
-                previous[n] = product
-        for n in range(n_tiles):
-            unit = n % 2 if mixed_units else 0
-            assert previous[n] is not None
-            raw = f"raw_result_{m}_{n}"
-            output = f"gate_output_{m}_{n}"
-            nodes.extend(
-                (
-                    SemanticNode(raw, f"atlas_mxu{unit}_readout_bf16", (previous[n],), bf16),
-                    SemanticNode(output, "atlas_vpu_scale_bf16", (raw,), bf16, attrs=(("bits", 14208),)),
-                )
-            )
-            outputs.append(output)
+                outputs.append(output)
     return KernelRequest(
         nodes=tuple(nodes),
         outputs=tuple(outputs),
@@ -89,15 +99,24 @@ def source_request(
         source_identity=(
             f"{capture['checkpoint']}:{capture['module']}:{digest(fixture.read_bytes())}:M50N{n_tiles * 32}K720"
             + (":mixed-mxu0-mxu1" if mixed_units else "")
+            + (f":n-group{n_group_tiles}" if n_group_tiles < n_tiles else "")
         ),
     )
 
 
 def emit_virtual(
-    request: KernelRequest, n_tiles: int = N_TILES, *, mixed_units: bool = False
+    request: KernelRequest,
+    n_tiles: int = N_TILES,
+    *,
+    mixed_units: bool = False,
+    n_group_tiles: int | None = None,
 ) -> tuple[str, dict[str, int]]:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
+    if n_group_tiles is None:
+        n_group_tiles = n_tiles
+    if n_group_tiles not in (2, 4) or n_tiles % n_group_tiles:
+        raise ValueError("N groups must contain two or four complete tiles")
     if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(n_tiles)):
         raise ValueError("request does not expose every M/N output tile")
     lines = [
@@ -137,81 +156,88 @@ def emit_virtual(
 
     state = 0
     for m in range(M_BLOCKS):
-        for panel in range(K_PANELS):
-            activation = f"activation_{m}_{panel}"
-            packed = f"packed_{m}_{panel}"
-            if request.node(packed).inputs != (activation,) or dict(request.node(packed).attrs) != {"scale_code": 122}:
-                raise ValueError("semantic activation pack changed")
-            state += 1
-            lines.append(
-                f'    %s{state}, %{activation} = "atlas.virtual_restore"(%s{state - 1}, %{activation}_slot) '
-                ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
-            )
-            lines.append(
-                f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}) {{scale_code = 122 : i32}} '
-                ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
-            )
-            for n in range(n_tiles):
-                unit = n % 2 if mixed_units else 0
-                weight = f"weight_{n}_{panel}"
-                product = f"acc_{m}_{n}_{panel}"
+        for group_start in range(0, n_tiles, n_group_tiles):
+            suffix = f"_group{group_start}" if group_start else ""
+            for panel in range(K_PANELS):
+                activation = f"activation_{m}_{panel}"
+                packed = f"packed_{m}_{panel}{suffix}"
+                if request.node(packed).inputs != (activation,) or dict(request.node(packed).attrs) != {
+                    "scale_code": 122
+                }:
+                    raise ValueError("semantic activation pack changed")
                 state += 1
                 lines.append(
-                    f'    %s{state}, %{weight}_m{m} = "atlas.virtual_restore"(%s{state - 1}, %{weight}_slot) '
-                    ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_fp8)"
+                    f'    %s{state}, %{activation}{suffix} = "atlas.virtual_restore"(%s{state - 1}, %{activation}_slot) '
+                    ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
                 )
-                state += 1
                 lines.append(
-                    f'    %s{state}, %weight_handle_{m}_{n}_{panel} = "atlas.virtual_mxu_load_weight"'
-                    f"(%s{state - 1}, %{weight}_m{m}) {{unit = {unit} : i32}} "
-                    ": (!atlas.virtual_state, !atlas.virtual_fp8) -> "
-                    f"(!atlas.virtual_state, !atlas.virtual_mxu_weight<{unit}>)"
+                    f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}{suffix}) {{scale_code = 122 : i32}} '
+                    ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
                 )
-                prior = f"acc_{m}_{n}_{panel - 1}"
-                node = request.node(product)
-                if panel == 0:
-                    if node.op != f"atlas_mxu{unit}_reset" or node.inputs != (packed, weight):
-                        raise ValueError("semantic MXU reset changed")
-                    operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}"
-                    types = f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>"
-                    opname = "atlas.virtual_mxu_reset"
-                else:
-                    if node.op != f"atlas_mxu{unit}_accumulate" or node.inputs != (packed, weight, prior):
-                        raise ValueError("semantic MXU accumulation changed")
-                    operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}, %{prior}"
-                    types = (
-                        f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>, "
-                        f"!atlas.virtual_mxu_acc<{unit}>"
+                for n in range(group_start, group_start + n_group_tiles):
+                    unit = n % 2 if mixed_units else 0
+                    weight = f"weight_{n}_{panel}"
+                    product = f"acc_{m}_{n}_{panel}"
+                    state += 1
+                    lines.append(
+                        f'    %s{state}, %{weight}_m{m} = "atlas.virtual_restore"(%s{state - 1}, %{weight}_slot) '
+                        ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_fp8)"
                     )
-                    opname = "atlas.virtual_mxu_accumulate"
+                    state += 1
+                    lines.append(
+                        f'    %s{state}, %weight_handle_{m}_{n}_{panel} = "atlas.virtual_mxu_load_weight"'
+                        f"(%s{state - 1}, %{weight}_m{m}) {{unit = {unit} : i32}} "
+                        ": (!atlas.virtual_state, !atlas.virtual_fp8) -> "
+                        f"(!atlas.virtual_state, !atlas.virtual_mxu_weight<{unit}>)"
+                    )
+                    prior = f"acc_{m}_{n}_{panel - 1}"
+                    node = request.node(product)
+                    if panel == 0:
+                        if node.op != f"atlas_mxu{unit}_reset" or node.inputs != (packed, weight):
+                            raise ValueError("semantic MXU reset changed")
+                        operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}"
+                        types = f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>"
+                        opname = "atlas.virtual_mxu_reset"
+                    else:
+                        if node.op != f"atlas_mxu{unit}_accumulate" or node.inputs != (packed, weight, prior):
+                            raise ValueError("semantic MXU accumulation changed")
+                        operands = f"%s{state}, %{packed}, %weight_handle_{m}_{n}_{panel}, %{prior}"
+                        types = (
+                            f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>, "
+                            f"!atlas.virtual_mxu_acc<{unit}>"
+                        )
+                        opname = "atlas.virtual_mxu_accumulate"
+                    state += 1
+                    lines.append(
+                        f'    %s{state}, %{product} = "{opname}"({operands}) : ({types}) '
+                        f"-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<{unit}>)"
+                    )
+            scale = f"scale_{m}{suffix}"
+            lines.append(
+                f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> !atlas.virtual_bf16'
+            )
+            for n in range(group_start, group_start + n_group_tiles):
+                unit = n % 2 if mixed_units else 0
+                prior = f"acc_{m}_{n}_{K_PANELS - 1}"
+                raw = f"raw_result_{m}_{n}"
+                output = f"gate_output_{m}_{n}"
+                if request.node(raw).inputs != (prior,) or request.node(output).inputs != (raw,):
+                    raise ValueError("semantic readout or output scale changed")
                 state += 1
                 lines.append(
-                    f'    %s{state}, %{product} = "{opname}"({operands}) : ({types}) '
-                    f"-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<{unit}>)"
+                    f'    %s{state}, %{raw} = "atlas.virtual_mxu_readout_bf16"(%s{state - 1}, %{prior}) '
+                    f": (!atlas.virtual_state, !atlas.virtual_mxu_acc<{unit}>) "
+                    "-> (!atlas.virtual_state, !atlas.virtual_bf16)"
                 )
-        lines.append(f'    %scale_{m} = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> !atlas.virtual_bf16')
-        for n in range(n_tiles):
-            unit = n % 2 if mixed_units else 0
-            prior = f"acc_{m}_{n}_{K_PANELS - 1}"
-            raw = f"raw_result_{m}_{n}"
-            output = f"gate_output_{m}_{n}"
-            if request.node(raw).inputs != (prior,) or request.node(output).inputs != (raw,):
-                raise ValueError("semantic readout or output scale changed")
-            state += 1
-            lines.append(
-                f'    %s{state}, %{raw} = "atlas.virtual_mxu_readout_bf16"(%s{state - 1}, %{prior}) '
-                f": (!atlas.virtual_state, !atlas.virtual_mxu_acc<{unit}>) "
-                "-> (!atlas.virtual_state, !atlas.virtual_bf16)"
-            )
-            lines.append(
-                f'    %{output} = "atlas.virtual_vpu_binary"(%{raw}, %scale_{m}) {{kind = "mul"}} '
-                ": (!atlas.virtual_bf16, !atlas.virtual_bf16) -> !atlas.virtual_bf16"
-            )
-            state += 1
-            lines.append(
-                f'    %s{state} = "atlas.virtual_save"(%s{state - 1}, %{output}_slot, %{output}) '
-                ": (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_bf16) -> !atlas.virtual_state"
-            )
+                lines.append(
+                    f'    %{output} = "atlas.virtual_vpu_binary"(%{raw}, %{scale}) {{kind = "mul"}} '
+                    ": (!atlas.virtual_bf16, !atlas.virtual_bf16) -> !atlas.virtual_bf16"
+                )
+                state += 1
+                lines.append(
+                    f'    %s{state} = "atlas.virtual_save"(%s{state - 1}, %{output}_slot, %{output}) '
+                    ": (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_bf16) -> !atlas.virtual_state"
+                )
     lines.extend((f"    return %s{state} : !atlas.virtual_state", "  }", "}"))
     return "\n".join(lines) + "\n", slots
 
@@ -222,6 +248,7 @@ def main() -> None:
     parser.add_argument("--fixture-receipt", type=Path, required=True)
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
     parser.add_argument("--mixed-units", action="store_true")
+    parser.add_argument("--n-group-tiles", type=int, choices=(2, 4), help="Finish each N group before the next one")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
     if args.out_dir.exists():
@@ -256,10 +283,17 @@ def main() -> None:
         for right in range(left + 1, args.n_tiles)
     ):
         raise ValueError("N tiles have identical weights")
+    n_group_tiles = args.n_group_tiles or args.n_tiles
     request = KernelRequest.from_record(
-        source_request(args.fixture_npz, capture, args.n_tiles, mixed_units=args.mixed_units).record()
+        source_request(
+            args.fixture_npz,
+            capture,
+            args.n_tiles,
+            mixed_units=args.mixed_units,
+            n_group_tiles=n_group_tiles,
+        ).record()
     )
-    virtual, slots = emit_virtual(request, args.n_tiles, mixed_units=args.mixed_units)
+    virtual, slots = emit_virtual(request, args.n_tiles, mixed_units=args.mixed_units, n_group_tiles=n_group_tiles)
     staged_a = a_words.reshape(2, 23, 32, 2, 16).transpose(0, 1, 3, 2, 4).astype("<u2")
     oracle_hashes = []
     for m in range(M_BLOCKS):
@@ -294,6 +328,7 @@ def main() -> None:
                 "logical_m": 50,
                 "padded_m": 64,
                 "n": args.n_tiles * 32,
+                "n_group_tiles": n_group_tiles,
                 "k": 720,
                 "slots_word": slots,
                 "input_staging_sha256": digest(staged_a.tobytes()),

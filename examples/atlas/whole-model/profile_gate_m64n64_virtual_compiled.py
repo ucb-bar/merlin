@@ -20,6 +20,7 @@ def main() -> None:
     parser.add_argument("--compiled-dir", type=Path, required=True)
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
     parser.add_argument("--mixed-units", action="store_true")
+    parser.add_argument("--n-group-tiles", type=int, choices=(2, 4))
     parser.add_argument("--program-json", type=Path)
     parser.add_argument("--fixture-npz", type=Path, required=True)
     parser.add_argument("--atlas-source", type=Path, required=True)
@@ -48,12 +49,14 @@ def main() -> None:
     if (
         compiled["schema"] != "merlin.atlas_resident_virtual_compile.v1"
         or not isinstance(source, dict)
-        or source.get("schema") != (
+        or source.get("schema")
+        != (
             f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_mixed_virtual_source.v1"
             if args.mixed_units
             else f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_virtual_source.v1"
         )
         or (source["logical_m"], source["padded_m"], source["n"], source["k"]) != (50, 64, args.n_tiles * 32, 720)
+        or source.get("n_group_tiles", args.n_tiles) != (args.n_group_tiles or args.n_tiles)
         or compiled["virtual_sha256"] != source["virtual_sha256"]
         or compiled["requires_dram"]
         or compiled["dma_instruction_count"]
@@ -107,6 +110,10 @@ def main() -> None:
     spill_end = 0x84000 + int(used.group(1)) * 4
     if spill_end < external_end or spill_end > 0xC0000:
         raise ValueError("private spill extent escapes selected bank-2 frame")
+    # AtlasVirtualAllocation reserves these two 1 KiB tiles for PACK and
+    # PACK relayout in the bank-2 resident mode.  Larger N slices can leave
+    # their final scratch values there; neither tile is an external boundary.
+    pack_scratch_begin, pack_scratch_end = 0x20000, 0x20800
     initial = bytearray((index * 13 + 71) % 256 for index in range(last - first))
     for m in range(2):
         for panel in range(23):
@@ -142,9 +149,9 @@ def main() -> None:
             for unit in (0, 1)
         }
         expected_matmuls = 2 * 23 * (args.n_tiles // 2 if args.mixed_units else args.n_tiles)
-        if operation_counts[0]["atlas.mxu_matmul"] != expected_matmuls or operation_counts[1][
-            "atlas.mxu_matmul"
-        ] != (expected_matmuls if args.mixed_units else 0):
+        if operation_counts[0]["atlas.mxu_matmul"] != expected_matmuls or operation_counts[1]["atlas.mxu_matmul"] != (
+            expected_matmuls if args.mixed_units else 0
+        ):
             raise ValueError("compiled image omitted or reassigned useful matrix updates")
     config = DefaultHardwareConfig()
     config.arch_state_config = dataclasses.replace(
@@ -152,7 +159,8 @@ def main() -> None:
     )
     torch.set_num_threads(1)
     samples = []
-    for _ in range(2):
+    for seed in (317, 719):
+        config.arch_state_config = dataclasses.replace(config.arch_state_config, init_seed=seed)
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
         core.load_program(InstantiableProgram(instructions))
         core.arch_state.vmem.fill_(0xCD)
@@ -160,39 +168,54 @@ def main() -> None:
         core.arch_state.halted = False
         start = core.cycle_count
         engines = {type(unit).__name__: unit for unit in core.exus if hasattr(unit, "busy_cycles")}
-        overlap01 = overlap0v = overlap1v = 0
+        # Index bits are MXU0, MXU1, VPU.  Count the same target cycles as
+        # the device interval, including cycles when all three are idle.
+        busy_histogram = {f"{mask:03b}": 0 for mask in range(8)}
         while not core.is_finished() and core.cycle_count - start < 300000:
             before = {name: unit.busy_cycles for name, unit in engines.items()}
             core.tick()
             m0 = engines["MatrixExecutionUnitSystolic"].busy_cycles > before["MatrixExecutionUnitSystolic"]
             m1 = engines["MatrixExecutionUnitInner"].busy_cycles > before["MatrixExecutionUnitInner"]
             vpu = engines["VectorExecutionUnit"].busy_cycles > before["VectorExecutionUnit"]
-            overlap01 += int(m0 and m1)
-            overlap0v += int(m0 and vpu)
-            overlap1v += int(m1 and vpu)
+            busy_histogram[f"{int(m0)}{int(m1)}{int(vpu)}"] += 1
         if not core.is_finished() or any(unit.has_in_flight for unit in core.exus):
             raise RuntimeError("compiled M64/N gate slice failed to halt and drain")
         core.stop()
         observed = core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes()
-        for begin, end in ((0, external_end), (spill_end, 1048576)):
+        for begin, end in (
+            (0, pack_scratch_begin),
+            (pack_scratch_end, external_end),
+            (spill_end, 1048576),
+        ):
             if observed[begin:end] != full_expected[begin:end]:
                 mismatch = next(i for i in range(begin, end) if observed[i] != full_expected[i])
                 raise ValueError(f"compiled M64/N output, input or VMEM guard differs at {mismatch:#x}")
         busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
         if busy["DmaExecutionUnit"]:
             raise ValueError("DMA was active")
+        cycles = core.cycle_count - start
+        if sum(busy_histogram.values()) != cycles:
+            raise ValueError("busy histogram does not cover the target-cycle interval")
+        for bit, name in enumerate(("MatrixExecutionUnitSystolic", "MatrixExecutionUnitInner", "VectorExecutionUnit")):
+            if sum(count for state, count in busy_histogram.items() if state[bit] == "1") != busy[name]:
+                raise ValueError(f"busy histogram differs from {name} counter")
+        overlap01 = sum(count for state, count in busy_histogram.items() if state[:2] == "11")
+        overlap0v = sum(count for state, count in busy_histogram.items() if state[0] == state[2] == "1")
+        overlap1v = sum(count for state, count in busy_histogram.items() if state[1] == state[2] == "1")
         samples.append(
             {
-                "device_cycles": core.cycle_count - start,
+                "device_cycles": cycles,
                 "cycle_csr": core.arch_state.read_csrf(0xC00),
                 "instruction_csr": core.arch_state.read_csrf(0xC01),
                 "unit_busy_cycles": busy,
+                "mxu0_mxu1_vpu_busy_histogram": busy_histogram,
                 "output_sha256": [
                     digest(observed[slots[f"gate_output_{m}_{n}"] * 4 : slots[f"gate_output_{m}_{n}"] * 4 + 2048])
                     for m in range(2)
                     for n in range(args.n_tiles)
                 ],
                 "full_vmem_sha256": digest(observed),
+                "pack_scratch_sha256": digest(observed[pack_scratch_begin:pack_scratch_end]),
                 "private_spill_sha256": digest(observed[external_end:spill_end]),
                 "mxu0_mxu1_concurrent_busy_cycles": overlap01,
                 "mxu0_vpu_concurrent_busy_cycles": overlap0v,
@@ -210,6 +233,11 @@ def main() -> None:
     delta = np.abs(oracle_float[:50] - source_fp32)
     cycles = samples[0]["device_cycles"]
     useful_macs = 50 * args.n_tiles * 32 * 720
+    useful_macs_by_unit = {
+        str(unit): 50 * sum((n % 2 if args.mixed_units else 0) == unit for n in range(args.n_tiles)) * 32 * 720
+        for unit in (0, 1)
+    }
+    n_group_tiles = args.n_group_tiles or args.n_tiles
     receipt = {
         "schema": (
             f"merlin.smolvla_gate_m64n{args.n_tiles * 32}_mixed_virtual_compiled_model.v1"
@@ -218,17 +246,27 @@ def main() -> None:
         ),
         "output_units": [n % 2 if args.mixed_units else 0 for _m in range(2) for n in range(args.n_tiles)],
         "execution_tier": "npu_model_only",
+        "measurement_window_id": "npu_model.program_start_to_drained_ecall.v1",
         "board_runs": 0,
         "compiler_receipt_sha256": digest(compiled_path.read_bytes()),
         "program_sha256": compiled["program_sha256"],
         "request_digest": source["request_digest"],
         "model_source": model_source_identity(args),
+        "random_init_seeds": [317, 719],
         "samples": samples,
         "exact_target_oracle": True,
         "valid_m_rows": [32, 18],
         "padded_m_rows": 14,
         "valid_useful_mac_count": useful_macs,
         "valid_useful_mac_per_cycle": useful_macs / cycles,
+        "valid_useful_macs_by_unit": useful_macs_by_unit,
+        "valid_mxu_peak_fraction_by_unit": {
+            unit: count / (32 * 32 * cycles) for unit, count in useful_macs_by_unit.items()
+        },
+        "source_unique_vpu_pack_elements": 50 * 720,
+        "issued_valid_vpu_pack_elements": 50 * 720 * (args.n_tiles // n_group_tiles),
+        "valid_vpu_scale_elements": 50 * args.n_tiles * 32,
+        "memory_model": "bringup_no_dram_vmem_only",
         "mxu0_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / cycles,
         "mxu1_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitInner"] / cycles,
         "vpu_engine_busy_fraction": samples[0]["unit_busy_cycles"]["VectorExecutionUnit"] / cycles,
@@ -237,7 +275,8 @@ def main() -> None:
         "checked_vmem_start": 0,
         "checked_vmem_end": 1048576,
         "private_spill_range": [external_end, spill_end],
-        "checked_vmem_bytes": 1048576 - (spill_end - external_end),
+        "private_pack_scratch_range": [pack_scratch_begin, pack_scratch_end],
+        "checked_vmem_bytes": 1048576 - (spill_end - external_end) - (pack_scratch_end - pack_scratch_begin),
         "compiled_mxu_operation_counts": {str(unit): dict(counts) for unit, counts in operation_counts.items()}
         if operation_counts is not None
         else None,

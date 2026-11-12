@@ -68,11 +68,15 @@ run on physical hardware yet.
 
 The auto source cases are `smolvla-gate32-k32`, `smolvla-gate32-k720`,
 `smolvla-gate-m50n64-k720`, `smolvla-gate-m50n128-k720`,
-`smolvla-gate-m50n64-mixed-k720`, `smolvla-q-rope-prefix32`,
+`smolvla-gate-m50n64-mixed-k720`, `smolvla-gate-m50n128-mixed-k720`,
+`smolvla-gate-m50n128-group2-k720`,
+`smolvla-gate-m50n128-mixed-group2-k720`, `smolvla-q-rope-prefix32`,
 `smolvla-k-rope-prefix32`, `smolvla-k-rope-prefix-next32`,
 `smolvla-v-prefix32-xlu`, `smolvla-patch-conv-k768-tile`, and
 `smolvla-patch-conv-k768-raw-strip` (the two Conv cases require the sibling
-pinned Model2MLIR source fixture). The Q case checks
+pinned Model2MLIR source fixture). The [M50×N128 grouping ablation](GATE_N128_GROUPED_COMPILER.md)
+compares one-program schedules from the same source fixture and quantization.
+The Q case checks
 its pinned pretrained fixture against the source capture receipt before
 generating the complete K720 Q
 projection and RoPE program. A fresh one-flag compile reproduced the
