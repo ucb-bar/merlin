@@ -165,3 +165,48 @@ fit 131,072 bytes of FP8 A/B plus BF16 output and has no K padding. Full M1024 o
 is in scope for npu_model and verified FireSim Atlas DMA to DDR3; no-DRAM
 bringup can only run bounded correctness/isolation tiles. No generator-side
 interleave or prefetch phase policy was added for this case.
+
+The full q projection has 603,979,776 source-valid MACs and a structural
+MXU lower bound of 589,824 cycles at 1,024 MAC/cycle. Its FP8 input, FP8
+weight and BF16 output total at least 2,949,120 bytes of distinct tensors.
+Full fc1 has 2,415,919,104 source-valid MACs, a 2,359,296-cycle structural
+MXU lower bound, and 9,437,184 bytes across the same three tensor classes.
+All M/N/K dimensions are multiples of 32, so these work counts contain no
+tail padding. These are capacity bounds, not measured latency or DMA bytes;
+the compiler's actual transfer schedule and memory traffic must be checked
+when its DRAM planner is available.
+
+A candidate balanced MXU0+VPU slice inside the source expert attention layer
+could process head-0 softmax while projecting independent next-head Q tiles.
+Four M32×N32×K720 Q tiles require 2,949,120 valid MXU0 MACs, with a
+2,880-cycle structural minimum. The head-0 32-query×163-key softmax has at
+least seven elementwise or conversion operations per valid score in the
+current Atlas graph: scale, mask, center, log2 scale, exp2, probability
+multiply and FP8 pack. That is 36,512 valid VPU lane operations, a
+2,282-cycle lower bound at 16 lanes/cycle, before reductions. This ratio
+makes four Q tiles a plausible first scheduler experiment, not evidence of
+70–80% sustained overlap. The current multi-image attention chain separates
+these operations. A same-run 302-site quantized source fixture now pins
+expert Q [50,960], K/V [50,320], post-RoPE head0 Q/K, V, mask, scores,
+probabilities and PV output; its 2.0 MiB compressed file SHA256 is
+`ebc95e1db5fd7763f63a18ac897f87833ede1493d6093b5d1206a33eb859274d`
+in the managed model2MLIR `full_session_seed0` fixture directory. The
+head1/head2 Q columns and head0 attention reference values therefore share
+one quantized first-flow run. This is source FP32 attention arithmetic; Atlas
+BF16 softmax still needs an independent numerical oracle.
+
+A compiler-owned proof would normalize the captured TorchAO FP8 cast/dequant
+sequence into Atlas quantization operations, then admit the source DAG for
+head0 Q/K/V→RoPE→QK→masked softmax→PV and independent head1/head2 Q
+projections. The compiler would choose tile banking and legal order from DAG
+dependencies, preserving all numerical intermediates on Atlas. The first
+bounded model gate would require bit-exact Q/K/V, mask, probability and PV
+checks against an independent Atlas BF16 arithmetic oracle under two
+distinct initial VMEM seeds, plus bounded drift from the source FP32
+reference. A sustained ROI would include multiple
+head/query blocks and at least 10,000 DBG1 cycles, with source-valid versus
+padded issued MAC/lane work, C01, and eight passive FireSim RTL occupancy
+bins. The DRAM variant would require nonzero, verified Atlas DMA traffic
+through FASED DDR3. No such schedule or utilization result is claimed yet;
+full-stage native compilation currently stops at the unannotated TorchAO
+F32→FP8 cast and needs compiler source normalization first.
