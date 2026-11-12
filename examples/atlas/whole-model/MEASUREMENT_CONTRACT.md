@@ -122,3 +122,7 @@ python examples/atlas/whole-model/aggregate_measurements.py \
   --receipt /absolute/path/phase1.json \
   --out /absolute/path/summary.json
 ```
+
+For a multi-image board episode, pass the collector's JSON array with
+`--receipts-file /absolute/path/receipts.json`; this can be combined with
+individual `--receipt` files from the model or FireSim.

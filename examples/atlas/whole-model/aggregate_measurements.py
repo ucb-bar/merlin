@@ -350,11 +350,19 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workload", required=True, type=Path)
-    parser.add_argument("--receipt", required=True, type=Path, action="append")
+    parser.add_argument("--receipt", type=Path, action="append", default=[])
+    parser.add_argument("--receipts-file", type=Path, action="append", default=[])
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if not args.receipt and not args.receipts_file:
+        parser.error("at least one --receipt or --receipts-file is required")
     workload = json.loads(args.workload.read_text())
     receipts = [json.loads(path.read_text()) for path in args.receipt]
+    for path in args.receipts_file:
+        batch = json.loads(path.read_text())
+        if not isinstance(batch, list) or not all(isinstance(item, dict) for item in batch):
+            raise ValueError(f"{path}: expected an array of receipt objects")
+        receipts.extend(batch)
     summary = summarize(workload, receipts)
     serialized = json.dumps(summary, indent=2, sort_keys=True) + "\n"
     if args.out is None:
