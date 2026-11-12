@@ -25,8 +25,11 @@ def main() -> None:
     if args.out_dir.exists() or not 1 <= args.workers <= 12:
         parser.error("output must be fresh and workers in [1,12]")
     abi = json.loads((args.phase_dir / "abi.json").read_text())
-    if abi.get("schema") != "merlin.smolvla_quantized_chain_mlp_connected_tile.v1" or len(abi["phase_names"]) != 65:
-        raise ValueError("not the pinned 65-phase connected MLP schedule")
+    if abi.get("schema") != "merlin.smolvla_quantized_chain_mlp_connected_tile.v1" or len(abi["phase_names"]) not in (
+        65,
+        66,
+    ):
+        raise ValueError("not the pinned 65/66-phase connected MLP schedule")
     for name in abi["phase_names"]:
         virtual = args.phase_dir / f"{name}.mlir"
         source = args.phase_dir / f"{name}.source-receipt.json"
@@ -39,13 +42,24 @@ def main() -> None:
 
     def compile_one(name: str) -> tuple[str, dict]:
         command = [
-            sys.executable, "-m", "merlin.compile_cli", "--atlas-bringup-no-dram",
-            "--bringup-profile-kernel-cycles", "--workload", f"smolvla-chain-mlp-{name}",
-            "--bringup-virtual-ir", str(args.phase_dir / f"{name}.mlir"),
-            "--bringup-source-receipt", str(args.phase_dir / f"{name}.source-receipt.json"),
-            "--bringup-compiler-bin", str(args.atlas_bin),
-            "--bringup-compiler-source", str(args.atlas_source),
-            "--output", str(args.out_dir / name), "--json",
+            sys.executable,
+            "-m",
+            "merlin.compile_cli",
+            "--atlas-bringup-no-dram",
+            "--bringup-profile-kernel-cycles",
+            "--workload",
+            f"smolvla-chain-mlp-{name}",
+            "--bringup-virtual-ir",
+            str(args.phase_dir / f"{name}.mlir"),
+            "--bringup-source-receipt",
+            str(args.phase_dir / f"{name}.source-receipt.json"),
+            "--bringup-compiler-bin",
+            str(args.atlas_bin),
+            "--bringup-compiler-source",
+            str(args.atlas_source),
+            "--output",
+            str(args.out_dir / name),
+            "--json",
         ]
         process = subprocess.run(command, capture_output=True, text=True, env=os.environ.copy(), check=False)
         if process.returncode:
@@ -75,8 +89,11 @@ def main() -> None:
             or receipt.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
         ):
             raise ValueError(f"phase {name} compilation contract failed")
-        images[name] = {"program_sha256": receipt["program_sha256"], "program_bytes": len(image),
-                        "compile_receipt_sha256": sha((directory / "receipt.json").read_bytes())}
+        images[name] = {
+            "program_sha256": receipt["program_sha256"],
+            "program_bytes": len(image),
+            "compile_receipt_sha256": sha((directory / "receipt.json").read_bytes()),
+        }
     manifest = {
         "schema": "merlin.smolvla_quantized_chain_mlp_compiled_tile.v1",
         "source_abi_sha256": sha((args.phase_dir / "abi.json").read_bytes()),
