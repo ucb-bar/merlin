@@ -57,6 +57,13 @@ def main() -> None:
         or compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
     ):
         raise ValueError("not a profiled, source-bound, no-DRAM compiler image")
+    if (
+        source["valid_mac_count"] < 0
+        or source["valid_mac_count"] > source.get("issued_mac_count", source["valid_mac_count"])
+        or source.get("vpu_valid_lane_ops", 0) < 0
+        or source.get("vpu_valid_lane_ops", 0) > source.get("vpu_issued_lane_ops", source.get("vpu_valid_lane_ops", 0))
+    ):
+        raise ValueError("source-valid work exceeds physically issued work")
     image = (args.compiled_dir / "program.bin").read_bytes()
     if digest(image) != compiled["program_sha256"] or len(image) > 65536:
         raise ValueError("program differs or exceeds practical IMEM")
@@ -155,8 +162,10 @@ def main() -> None:
         "model_source": model_source_identity(args),
         "samples": samples,
         "valid_mac_count": source["valid_mac_count"],
+        "issued_mac_count": source.get("issued_mac_count", source["valid_mac_count"]),
         "vpu_scale_elements": source.get("vpu_scale_elements", 0),
         "vpu_valid_lane_ops": source.get("vpu_valid_lane_ops", source.get("vpu_scale_elements", 0)),
+        "vpu_issued_lane_ops": source.get("vpu_issued_lane_ops", source.get("vpu_scale_elements", 0)),
         "vpu_op_class_counts": source.get("vpu_op_class_counts", {}),
         "requires_dram": False,
         "dma_bytes": 0,

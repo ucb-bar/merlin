@@ -33,7 +33,9 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--export-loader-dir", type=Path)
     parser.add_argument("--export-full-state-dir", type=Path, help="export seed-317 full pre/post VMEM images")
-    parser.add_argument("--sparse-zero-init", action="store_true", help="zero all VMEM, stage only inputs and CD output sentinel")
+    parser.add_argument(
+        "--sparse-zero-init", action="store_true", help="zero all VMEM, stage only inputs and CD output sentinel"
+    )
     args = parser.parse_args()
     if args.out.exists():
         parser.error("receipt output must be fresh")
@@ -173,8 +175,10 @@ def main() -> None:
     # PACK relayout in the bank-2 resident mode.  Larger N slices can leave
     # their final scratch values there; neither tile is an external boundary.
     pack_scratch_begin, pack_scratch_end = 0x20000, 0x20800
-    initial = bytearray(last - first) if args.sparse_zero_init else bytearray(
-        (index * 13 + 71) % 256 for index in range(last - first)
+    initial = (
+        bytearray(last - first)
+        if args.sparse_zero_init
+        else bytearray((index * 13 + 71) % 256 for index in range(last - first))
     )
     for m in range(2):
         for panel in range(23):
@@ -254,10 +258,7 @@ def main() -> None:
             m1 = engines["MatrixExecutionUnitInner"].busy_cycles > before["MatrixExecutionUnitInner"]
             vpu = engines["VectorExecutionUnit"].busy_cycles > before["VectorExecutionUnit"]
             busy_histogram[f"{int(m0)}{int(m1)}{int(vpu)}"] += 1
-            compute_after = {
-                name: any(op.kind == "compute" for op in engines[name]._ops)
-                for name in compute_before
-            }
+            compute_after = {name: any(op.kind == "compute" for op in engines[name]._ops) for name in compute_before}
             c0 = compute_before["MatrixExecutionUnitSystolic"] or compute_after["MatrixExecutionUnitSystolic"]
             c1 = compute_before["MatrixExecutionUnitInner"] or compute_after["MatrixExecutionUnitInner"]
             compute_only_histogram[f"{int(c0)}{int(c1)}{int(vpu)}"] += 1
@@ -317,7 +318,8 @@ def main() -> None:
                 "pack_scratch_sha256": digest(observed[pack_scratch_begin:pack_scratch_end]),
                 "private_spill_sha256": digest(observed[external_end:spill_end]),
                 "resident_pack_cache_sha256": digest(observed[cache_begin:cache_end])
-                if args.resident_pack_cache else None,
+                if args.resident_pack_cache
+                else None,
                 "mxu0_mxu1_concurrent_busy_cycles": overlap01,
                 "mxu0_vpu_concurrent_busy_cycles": overlap0v,
                 "mxu1_vpu_concurrent_busy_cycles": overlap1v,
@@ -336,6 +338,13 @@ def main() -> None:
     cycles = samples[0]["device_cycles"]
     target_cycles = samples[0]["kernel_cycle_delta32_dbg1"] if profiled else cycles
     useful_macs = 50 * args.n_tiles * 32 * 720
+    if (
+        source.get("valid_useful_mac_count", useful_macs) != useful_macs
+        or source.get("issued_mac_count", 64 * args.n_tiles * 32 * 736) != 64 * args.n_tiles * 32 * 736
+        or source.get("vpu_output_scale_valid_lane_ops", 50 * args.n_tiles * 32) != 50 * args.n_tiles * 32
+        or source.get("vpu_output_scale_issued_lane_ops", 64 * args.n_tiles * 32) != 64 * args.n_tiles * 32
+    ):
+        raise ValueError("source-valid or padded-issued work count changed")
     useful_macs_by_unit = {
         str(unit): 50 * sum((n % 2 if args.mixed_units else 0) == unit for n in range(args.n_tiles)) * 32 * 720
         for unit in (0, 1)
@@ -355,7 +364,10 @@ def main() -> None:
         "device_cycles_window_id": "npu_model.program_start_to_drained_ecall.v1",
         "busy_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
         "compute_only_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
-        "compute_only_event_definition": "per cycle any live npu_model MXU _Operation.kind == compute before or after Core.tick; excludes standalone weight/activation pushes and pops; provisional RTL computeBusy analogue",
+        "compute_only_event_definition": (
+            "per cycle any live npu_model MXU _Operation.kind == compute before or after Core.tick; "
+            "excludes standalone weight/activation pushes and pops; provisional RTL computeBusy analogue"
+        ),
         "board_runs": 0,
         "compiler_receipt_sha256": digest(compiled_path.read_bytes()),
         "program_sha256": compiled["program_sha256"],
@@ -372,6 +384,7 @@ def main() -> None:
         "valid_m_rows": [32, 18],
         "padded_m_rows": 14,
         "valid_useful_mac_count": useful_macs,
+        "issued_mac_count": source.get("issued_mac_count", 64 * args.n_tiles * 32 * 736),
         "valid_useful_mac_per_cycle": useful_macs / cycles,
         "valid_useful_mac_per_target_cycle": useful_macs / target_cycles,
         "valid_useful_macs_by_unit": useful_macs_by_unit,
@@ -383,7 +396,9 @@ def main() -> None:
         },
         "nominal_mxu_peak_macs_per_cycle_by_unit": {"0": 1024, "1": 1024},
         "peak_basis": "structural_nominal",
-        "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
+        "nominal_peak_basis": (
+            "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak"
+        ),
         "source_unique_vpu_pack_elements": 0 if args.prepacked_activation else 50 * 720,
         "issued_valid_vpu_pack_elements": 0
         if args.prepacked_activation
@@ -392,6 +407,7 @@ def main() -> None:
         "resident_pack_cache": args.resident_pack_cache,
         "pack_lookahead": args.pack_lookahead,
         "valid_vpu_scale_elements": 50 * args.n_tiles * 32,
+        "issued_vpu_scale_elements": source.get("vpu_output_scale_issued_lane_ops", 64 * args.n_tiles * 32),
         "memory_model": "bringup_no_dram_vmem_only",
         "full_vmem_state_export": {
             "directory": str(args.export_full_state_dir.resolve()),
@@ -399,8 +415,12 @@ def main() -> None:
             "prelaunch_file": "prelaunch.vmem.bin",
             "postlaunch_file": "postlaunch.vmem.bin",
             "bytes_per_image": 1048576,
-        } if args.export_full_state_dir is not None else None,
-        "initial_vmem_policy": "zero_plus_sparse_inputs_cd_output" if args.sparse_zero_init else "cd_fill_plus_all_external_slots",
+        }
+        if args.export_full_state_dir is not None
+        else None,
+        "initial_vmem_policy": "zero_plus_sparse_inputs_cd_output"
+        if args.sparse_zero_init
+        else "cd_fill_plus_all_external_slots",
         "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
         "mxu0_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitSystolic"] / cycles,
         "mxu1_engine_busy_fraction": samples[0]["unit_busy_cycles"]["MatrixExecutionUnitInner"] / cycles,
@@ -438,23 +458,24 @@ def main() -> None:
             ("weight", "weight.bin", slots["weight_0_0"] * 4, weight_bytes),
             ("expected_output", "expected-output.bin", slots["gate_output_0_0"] * 4, output_bytes),
         )
-        if (
-            slots["weight_0_0"] * 4 != slots["activation_0_0"] * 4 + len(activation_bytes)
-            or slots["gate_output_0_0"] * 4 != slots["weight_0_0"] * 4 + len(weight_bytes)
-        ):
+        if slots["weight_0_0"] * 4 != slots["activation_0_0"] * 4 + len(activation_bytes) or slots[
+            "gate_output_0_0"
+        ] * 4 != slots["weight_0_0"] * 4 + len(weight_bytes):
             raise ValueError("loader regions are not contiguous")
         manifest_regions = []
         for purpose, filename, at, data in regions:
             if at % 4 or len(data) % 4:
                 raise ValueError("loader region must be word aligned")
             (export / filename).write_bytes(data)
-            manifest_regions.append({
-                "purpose": purpose,
-                "file": filename,
-                "vmem_byte_address": at,
-                "word_count": len(data) // 4,
-                "sha256": digest(data),
-            })
+            manifest_regions.append(
+                {
+                    "purpose": purpose,
+                    "file": filename,
+                    "vmem_byte_address": at,
+                    "word_count": len(data) // 4,
+                    "sha256": digest(data),
+                }
+            )
         (export / "program.bin").write_bytes(program_bytes)
         loader_manifest = {
             "schema": "merlin.atlas_sparse_resident_loader.v1",

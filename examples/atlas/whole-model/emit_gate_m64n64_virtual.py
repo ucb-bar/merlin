@@ -237,7 +237,8 @@ def emit_virtual(
                     else:
                         lines.append(
                             f'    %{packed_node} = "atlas.virtual_pack_fp8"(%{restored}) '
-                            f"{{scale_code = {activation_scale_code} : i32}} : (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
+                            f"{{scale_code = {activation_scale_code} : i32}} "
+                            ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
                         )
                         packed_values[m] = packed_node
                 for n in range(group_start, group_start + n_group_tiles):
@@ -291,7 +292,8 @@ def emit_virtual(
             for m in range(M_BLOCKS):
                 scale = f"scale_{m}{suffix}"
                 lines.append(
-                    f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> !atlas.virtual_bf16'
+                    f'    %{scale} = "atlas.virtual_vpu_splat"() '
+                    f"{{bits = {output_scale_bits} : i32}} : () -> !atlas.virtual_bf16"
                 )
                 for n in range(group_start, group_start + n_group_tiles):
                     unit = n % 2 if mixed_units else 0
@@ -329,19 +331,19 @@ def emit_virtual(
                 state += 1
                 lines.append(
                     f'    %s{state}, %{activation}_cache = "atlas.virtual_restore"'
-                    f'(%s{state - 1}, %{activation}_slot) '
-                    ': (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)'
+                    f"(%s{state - 1}, %{activation}_slot) "
+                    ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
                 )
                 lines.append(
                     f'    %{cache_name}_m{m}_value = "atlas.virtual_pack_fp8"(%{activation}_cache) '
-                    f'{{scale_code = {activation_scale_code} : i32}} '
-                    ': (!atlas.virtual_bf16) -> !atlas.virtual_fp8'
+                    f"{{scale_code = {activation_scale_code} : i32}} "
+                    ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
                 )
                 state += 1
                 lines.append(
                     f'    %s{state} = "atlas.virtual_save"(%s{state - 1}, %{cache_name}_slot, '
-                    f'%{cache_name}_m{m}_value) '
-                    ': (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_fp8) -> !atlas.virtual_state'
+                    f"%{cache_name}_m{m}_value) "
+                    ": (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_fp8) -> !atlas.virtual_state"
                 )
         for group_start in range(0, n_tiles, n_group_tiles):
             suffix = f"_group{group_start}" if group_start else ""
@@ -355,12 +357,14 @@ def emit_virtual(
                     raise ValueError("semantic activation pack changed")
                 if not pack_lookahead or panel == 0:
                     state += 1
-                    restored_type = "!atlas.virtual_fp8" if prepacked_activation or resident_pack_cache else "!atlas.virtual_bf16"
+                    restored_type = (
+                        "!atlas.virtual_fp8" if prepacked_activation or resident_pack_cache else "!atlas.virtual_bf16"
+                    )
                     restored_slot = f"packed_cache_{panel}" if resident_pack_cache else activation
                     restored_name = packed if resident_pack_cache else f"{activation}{suffix}"
                     lines.append(
                         f'    %s{state}, %{restored_name} = "atlas.virtual_restore"'
-                        f'(%s{state - 1}, %{restored_slot}_slot) '
+                        f"(%s{state - 1}, %{restored_slot}_slot) "
                         f": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, {restored_type})"
                     )
                     packed_value = restored_name if resident_pack_cache or prepacked_activation else packed
@@ -416,18 +420,19 @@ def emit_virtual(
                         state += 1
                         lines.append(
                             f'    %s{state}, %{next_activation}{suffix} = "atlas.virtual_restore"'
-                            f'(%s{state - 1}, %{next_activation}_slot) '
-                            ': (!atlas.virtual_state, !atlas.virtual_spill) -> '
-                            '(!atlas.virtual_state, !atlas.virtual_bf16)'
+                            f"(%s{state - 1}, %{next_activation}_slot) "
+                            ": (!atlas.virtual_state, !atlas.virtual_spill) -> "
+                            "(!atlas.virtual_state, !atlas.virtual_bf16)"
                         )
                         lines.append(
                             f'    %{next_packed} = "atlas.virtual_pack_fp8"(%{next_activation}{suffix}) '
-                            f'{{scale_code = {activation_scale_code} : i32}} '
-                            ': (!atlas.virtual_bf16) -> !atlas.virtual_fp8'
+                            f"{{scale_code = {activation_scale_code} : i32}} "
+                            ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
                         )
             scale = f"scale_{m}{suffix}"
             lines.append(
-                f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> !atlas.virtual_bf16'
+                f'    %{scale} = "atlas.virtual_vpu_splat"() '
+                f"{{bits = {output_scale_bits} : i32}} : () -> !atlas.virtual_bf16"
             )
             for n in range(group_start, group_start + n_group_tiles):
                 unit = n % 2 if mixed_units else 0
@@ -466,8 +471,12 @@ def main() -> None:
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
     parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--prepacked-activation", action="store_true", help="diagnostic: stage captured FP8 activation")
-    parser.add_argument("--resident-pack-cache", action="store_true", help="pack BF16 once into resident FP8 scratch per M block")
-    parser.add_argument("--pack-lookahead", action="store_true", help="schedule next BF16 pack after current first MXU update")
+    parser.add_argument(
+        "--resident-pack-cache", action="store_true", help="pack BF16 once into resident FP8 scratch per M block"
+    )
+    parser.add_argument(
+        "--pack-lookahead", action="store_true", help="schedule next BF16 pack after current first MXU update"
+    )
     parser.add_argument(
         "--weight-reuse-across-m", action="store_true", help="reuse one source weight tile across both M blocks"
     )
@@ -540,6 +549,8 @@ def main() -> None:
         raise ValueError("wrong M64/N panelization")
     if np.any(a_words[1, :, 18:]) or np.any(a_fp8[1, :, 18:]):
         raise ValueError("M50 padded rows are not zero")
+    if np.any(a_fp8[:, -1, :, 16:]) or np.any(w_fp8[:, -1, :, 16:]):
+        raise ValueError("K720 padded tail is not zero")
     if any(
         np.array_equal(w_fp8[left], w_fp8[right])
         for left in range(args.n_tiles)
@@ -626,6 +637,10 @@ def main() -> None:
                 "logical_m": 50,
                 "padded_m": 64,
                 "n": args.n_tiles * 32,
+                "valid_useful_mac_count": 50 * args.n_tiles * 32 * 720,
+                "issued_mac_count": 64 * args.n_tiles * 32 * 736,
+                "vpu_output_scale_valid_lane_ops": 50 * args.n_tiles * 32,
+                "vpu_output_scale_issued_lane_ops": 64 * args.n_tiles * 32,
                 "n_group_tiles": n_group_tiles,
                 "prepacked_activation": args.prepacked_activation,
                 "weight_reuse_across_m": args.weight_reuse_across_m,

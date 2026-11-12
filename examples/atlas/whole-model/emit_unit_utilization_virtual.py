@@ -227,7 +227,10 @@ def emit_virtual(request: KernelRequest, mode: str, vpu_depth: int = 1) -> tuple
                 if node.op != f"atlas_mxu{unit}_accumulate" or node.inputs != (a, w, previous):
                     raise ValueError("semantic MXU accumulation changed")
                 operands = f"%s{state}, %{a}, %weight_handle_{panel}, %{previous}"
-                types = f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>, !atlas.virtual_mxu_acc<{unit}>"
+                types = (
+                    f"!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<{unit}>, "
+                    f"!atlas.virtual_mxu_acc<{unit}>"
+                )
                 opname = "atlas.virtual_mxu_accumulate"
             state += 1
             lines.append(
@@ -279,6 +282,8 @@ def prepare(fixture: Path, receipt_path: Path, mode: str, out: Path, vpu_depth: 
         bf16 = arrays["source_activation_bf16_words"].copy()
         activation = arrays["activation_fp8"].copy()
         weight = arrays["weight_fp8"].copy()
+    if any(np.any(tensor[-1, :, 16:]) for tensor in (bf16, activation, weight)):
+        raise ValueError("source K720 tail padding is not zero")
     request = semantic_request(mode, fixture, capture, vpu_depth)
     virtual, slots = emit_virtual(request, mode, vpu_depth)
     first = BASE_WORD * 4 - 4
@@ -335,7 +340,10 @@ def prepare(fixture: Path, receipt_path: Path, mode: str, out: Path, vpu_depth: 
         "expected_sha256": digest(expected_window),
         "output_sha256": {name: digest(raw) for name, raw in output_payloads.items()},
         "valid_mac_count": 32 * 32 * 720 if mode != "vpu" else 0,
+        "issued_mac_count": 32 * 32 * PANELS * 32 if mode != "vpu" else 0,
         "vpu_scale_elements": vpu_depth * PANELS * 32 * 32 if mode == "vpu" else 0,
+        "vpu_valid_lane_ops": vpu_depth * 32 * 720 if mode == "vpu" else 0,
+        "vpu_issued_lane_ops": vpu_depth * PANELS * 32 * 32 if mode == "vpu" else 0,
         "vpu_depth": vpu_depth if mode == "vpu" else 0,
         "requires_dram": False,
         "dma_instruction_count": 0,

@@ -218,6 +218,7 @@ def emit(fixture: Path, capture_path: Path, tanh_path: Path, output: Path) -> di
         "valid_mac_count": 0,
         "vpu_scale_elements": 0,
         "vpu_valid_lane_ops": 5 * TILES * LANES_PER_TILE,
+        "vpu_issued_lane_ops": 5 * TILES * LANES_PER_TILE,
         "vpu_op_class_counts": {
             "bf16_mul": 3 * TILES * LANES_PER_TILE,
             "bf16_tanh": TILES * LANES_PER_TILE,
