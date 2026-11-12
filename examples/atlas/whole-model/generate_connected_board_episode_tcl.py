@@ -52,6 +52,7 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
         raise ValueError("model receipt differs from episode manifest")
     model = json.loads(model_receipt)
     expert_model = model.get("schema") == "merlin.expert_full_layer_bounded_model.v1"
+    gate_model = model.get("schema") == "merlin.smolvla_gate_m64n128_mixed_virtual_compiled_model.v1"
     if expert_model:
         runs = model.get("runs")
         if (
@@ -69,6 +70,46 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
             or len(model.get("program_sha256", [])) != manifest["phase_count"]
         ):
             raise ValueError("model receipt is not the profiled pinned expert chain")
+    elif gate_model:
+        samples = model.get("samples", [])
+        if (
+            manifest["phase_count"] != 1
+            or model.get("model_source", {}).get("revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
+            or model.get("measurement_window_id") != "atlas.dbg1_c00_delta32.v1"
+            or model.get("random_init_seeds") != [317, 719]
+            or len(samples) != 2
+            or samples[0] != samples[1]
+            or model.get("board_runs") != 0
+            or model.get("requires_dram") is not False
+            or model.get("dma_bytes") != 0
+            or model.get("quantized_chain_activation") is not True
+            or model.get("quantization_id") != manifest.get("quantization_id")
+        ):
+            raise ValueError("model receipt is not the exact profiled quantized-chain gate")
+        paired_raw = asset(
+            package, "paired_manifest.json", manifest["paired_manifest_bytes"], manifest["paired_manifest_sha256"]
+        )
+        paired = json.loads(paired_raw)
+        sparse_raw = asset(
+            package, "sparse_manifest.json", manifest["sparse_manifest_bytes"], manifest["sparse_manifest_sha256"]
+        )
+        sparse = json.loads(sparse_raw)
+        variant = manifest.get("gate_variant")
+        paired_row = paired.get("models", {}).get(variant, {})
+        if (
+            paired.get("schema") != "merlin.quantized_chain_gate_paired_full_vmem.v1"
+            or paired.get("measurement_window_id") != "atlas.dbg1_c00_delta32.v1"
+            or paired.get("bytes_per_image") != VMEM_BYTES
+            or paired.get("board_runs") != 0
+            or paired_row.get("model_receipt_sha256") != manifest["model_receipt_sha256"]
+            or paired_row.get("program_sha256") != model["program_sha256"]
+            or paired_row.get("target_cycles_dbg1") != model["target_cycles"]
+            or sparse.get("schema") != "merlin.atlas_sparse_resident_loader.v1"
+            or sparse.get("quantization_id") != model["quantization_id"]
+            or sparse.get("program_sha256") != model["program_sha256"]
+            or sparse.get("board_runs") != 0
+        ):
+            raise ValueError("paired state or sparse compiler inputs differ from gate model")
     elif (
         model.get("model_revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
         or model.get("mode_flag") != "--atlas-bringup-no-dram"
@@ -116,6 +157,56 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
                 or compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
             ):
                 raise ValueError(f"phase {index} differs from expert model or compiler receipt")
+        if gate_model:
+            sample = model["samples"][0]
+            compile_raw = asset(
+                package,
+                phase["compiler_receipt_file"],
+                phase["compiler_receipt_bytes"],
+                phase["compiler_receipt_sha256"],
+            )
+            compiled = json.loads(compile_raw)
+            paired_row = paired["models"][manifest["gate_variant"]]
+            input_regions = sparse.get("input_regions", [])
+            output_region = sparse.get("expected_output_region", {})
+            prelaunch = (package / phase["uploads"][0]["file"]).read_bytes()
+            if (
+                phase["program_sha256"] != model["program_sha256"]
+                or phase["program_sha256"] != compiled.get("program_sha256")
+                or phase["program_bytes"] != compiled.get("program_bytes")
+                or phase["compiler_receipt_sha256"] != model["compiler_receipt_sha256"]
+                or compiled.get("mode_flag") != "--atlas-bringup-no-dram"
+                or compiled.get("compiler_pass")
+                != "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
+                or compiled.get("requires_dram") is not False
+                or compiled.get("dma_instruction_count") != 0
+                or compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
+                or phase["staged_vmem_sha256"] != paired["prelaunch_sha256"]
+                or phase["staged_vmem_sha256"] != sample["prelaunch_full_vmem_sha256"]
+                or phase["expected_sha256"] != paired["postlaunch_sha256"]
+                or phase["expected_sha256"] != sample["full_vmem_sha256"]
+                or phase["model_profile_cycles"] != sample["kernel_cycle_delta32_dbg1"]
+                or phase["model_instret"] != sample["instruction_csr"]
+                or phase["model_cycles"] != sample["device_cycles"]
+                or paired_row["prelaunch_full_vmem_sha256"] != phase["staged_vmem_sha256"]
+                or paired_row["postlaunch_full_vmem_sha256"] != phase["expected_sha256"]
+                or sparse["model_prelaunch_full_vmem_sha256"] != phase["staged_vmem_sha256"]
+                or len(input_regions) != 2
+                or [row.get("purpose") for row in input_regions] != ["activation", "weight"]
+                or any(
+                    sha(prelaunch[row["vmem_byte_address"] : row["vmem_byte_address"] + 4 * row["word_count"]])
+                    != row["sha256"]
+                    for row in input_regions
+                )
+                or sha(
+                    expected[
+                        output_region["vmem_byte_address"] : output_region["vmem_byte_address"]
+                        + 4 * output_region["word_count"]
+                    ]
+                )
+                != output_region["sha256"]
+            ):
+                raise ValueError(f"phase {index} differs from gate model, paired state, or compiler receipt")
         if not (0 < phase["model_profile_cycles"] <= phase["model_cycles"] and phase["model_instret"] > 0):
             raise ValueError(f"phase {index} has invalid model counters")
         if index == 0 and len(phase["uploads"]) != 1:
