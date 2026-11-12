@@ -25,7 +25,8 @@ def slot(name: str, kind: str, words: int, word: int, purpose: str) -> str:
 
 
 def producer(tile: int, fixture_hash: str, *, activation_word: int = A_BASE,
-             full_resident: bool = False, m_block: int = 0) -> str:
+             full_resident: bool = False, m_block: int = 0,
+             activation_code: int = 122, output_scale_bits: int = 14208) -> str:
     attrs = "atlas.resident_vmem, atlas.resident_full_vmem" if full_resident else "atlas.resident_vmem"
     name = f"expert_product_m{m_block}_{tile:02d}" if full_resident or m_block else f"expert_product_{tile:02d}"
     lines=[f"// Source-derived expert gate/up tile {tile}; numerical SiLU x up output stays in VMEM.",
@@ -39,7 +40,7 @@ def producer(tile: int, fixture_hash: str, *, activation_word: int = A_BASE,
     lines.extend((slot("gate_slot","bf16",512,G_OUT_BASE,"output"),
                   slot("up_slot","bf16",512,U_OUT_BASE,"output"),
                   slot("product_slot","bf16",512,S_OUT_BASE+512*tile,"output"),
-                  f'    %scale = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> {BF16}',
+                  f'    %scale = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> {BF16}',
                   f'    %half = "atlas.virtual_vpu_splat"() {{bits = 16128 : i32}} : () -> {BF16}',
                   f'    %one = "atlas.virtual_vpu_splat"() {{bits = 16256 : i32}} : () -> {BF16}'))
     state="%s0"
@@ -60,7 +61,7 @@ def producer(tile: int, fixture_hash: str, *, activation_word: int = A_BASE,
             lines.append(f'    {next_s}, {w} = "atlas.virtual_restore"({state}, %{name}_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})')
             state=next_s
             packed=f"%{name}_packed{panel}"
-            lines.append(f'    {packed} = "atlas.virtual_pack_fp8"({a}) {{scale_code = 122 : i32}} : ({BF16}) -> {FP8}')
+            lines.append(f'    {packed} = "atlas.virtual_pack_fp8"({a}) {{scale_code = {activation_code} : i32}} : ({BF16}) -> {FP8}')
             weight=f"%{name}_weight{panel}"
             next_s=next_state()
             lines.append(f'    {next_s}, {weight} = "atlas.virtual_mxu_load_weight"({state}, {w}) {{unit = 0 : i32}} : ({STATE}, {FP8}) -> ({STATE}, !atlas.virtual_mxu_weight<0>)')
@@ -101,7 +102,8 @@ def producer(tile: int, fixture_hash: str, *, activation_word: int = A_BASE,
 
 
 def reducer(tiles: int, fixture_hash: str, *, output_word: int = Y_BASE,
-            full_resident: bool = False, m_block: int = 0, n_tile: int = 0) -> str:
+            full_resident: bool = False, m_block: int = 0, n_tile: int = 0,
+            activation_code: int = 122, output_scale_bits: int = 14208) -> str:
     attrs = "atlas.resident_vmem, atlas.resident_full_vmem" if full_resident else "atlas.resident_vmem"
     name = f"expert_down_m{m_block}_n{n_tile}_k{tiles*32}" if full_resident or m_block or n_tile else f"expert_down_k{tiles*32}"
     lines=[f"// Ordered down K{tiles*32} from {tiles} on-device BF16 SiLU x up tiles.",
@@ -112,7 +114,7 @@ def reducer(tiles: int, fixture_hash: str, *, output_word: int = Y_BASE,
         lines.extend((slot(f"a_slot_{index}","bf16",512,S_OUT_BASE+512*index,"input"),
                       slot(f"w_slot_{index}","fp8",256,A_BASE+256*index,"input")))
     lines.extend((slot("y_slot","bf16",512,output_word,"output"),
-                  f'    %scale = "atlas.virtual_vpu_splat"() {{bits = 14208 : i32}} : () -> {BF16}'))
+                  f'    %scale = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> {BF16}'))
     state="%s0"
     acc=""
     number=0
@@ -123,7 +125,7 @@ def reducer(tiles: int, fixture_hash: str, *, output_word: int = Y_BASE,
         lines.append(f'    {next_s}, {a} = "atlas.virtual_restore"({state}, %a_slot_{index}) : ({STATE}, {SLOT}) -> ({STATE}, {BF16})')
         state=next_s
         packed=f"%p{index}"
-        lines.append(f'    {packed} = "atlas.virtual_pack_fp8"({a}) {{scale_code = 122 : i32}} : ({BF16}) -> {FP8}')
+        lines.append(f'    {packed} = "atlas.virtual_pack_fp8"({a}) {{scale_code = {activation_code} : i32}} : ({BF16}) -> {FP8}')
         number+=1
         next_s=f"%s{number}"
         w=f"%w{index}"
