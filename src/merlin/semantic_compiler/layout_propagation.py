@@ -196,7 +196,7 @@ def _compose_movement(graph, key, node, operand):
         return False
     root = graph.nodes[operand.inputs[0]]
     outer, inner = _reader(node, operand), _reader(operand, root)
-    if outer is None or inner is None or (node.op != "reshape" and operand.op != "reshape"):
+    if outer is None or inner is None:
         return False
     mapping = _affine(lambda point: inner(outer(point)), node.type.shape, root.type.shape)
     if mapping is None:

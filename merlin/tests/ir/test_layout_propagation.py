@@ -195,3 +195,27 @@ def test_non_affine_movement_composition_is_left_alone():
     source = _request((x, t, flat), ("flat",), ("x",))
     rewritten, _ = propagate_layouts(source)
     assert rewritten.digest() == source.digest()
+
+
+def test_gather_of_gather_composes_into_one_affine_read():
+    x = SemanticNode("x", "input", (), TensorType((4, 6), "f32", F32), effect="input")
+    first = SemanticNode(
+        "g1",
+        "gather",
+        ("x",),
+        TensorType((4, 3), "f32", F32),
+        index_maps=(IndexMap(2, ((1, 0), (0, 2)), (0, 0)), pointwise_identity_maps(2, 1)[-1]),
+    )
+    second = SemanticNode(
+        "g2",
+        "gather",
+        ("g1",),
+        TensorType((3, 2), "f32", F32),
+        index_maps=(IndexMap(2, ((0, 2), (1, 0)), (0, 0)), pointwise_identity_maps(2, 1)[-1]),
+    )
+    source = _request((x, first, second), ("g2",), ("x",))
+    rewritten, receipt = propagate_layouts(source)
+    assert [node.id for node in rewritten.nodes] == ["x", "g2"] and rewritten.node("g2").inputs == ("x",)
+    data = np.random.default_rng(7).standard_normal((4, 6)).astype("<f4")
+    assert evaluate_graph(source, {"x": _value(x, data)}) == evaluate_graph(rewritten, {"x": _value(x, data)})
+    assert verify_layout_propagation(rewritten, receipt).digest() == source.digest()
