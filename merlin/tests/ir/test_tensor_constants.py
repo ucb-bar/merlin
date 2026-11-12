@@ -115,3 +115,44 @@ def test_scan_signed_zero_subnormal_and_output_overflow():
     values = _evaluate(folded)[0].elements
     assert values[0] == 0 and values[1] == 1 and values[4] == 0x7F800000 and values[5] == 0x7F7FFFFF
     assert verify_constant_folding(folded, record).digest() == source.digest()
+
+
+@pytest.mark.parametrize("right", [False, True])
+def test_constant_bucketize_folds_to_the_exact_source_boundary_count(right):
+    from merlin.tests.runtime.test_bucketize_c import request_for
+
+    boundaries = np.array([-np.inf, -1.0, -0.0, 0.0, 0.25, 0.25, 1.0, np.inf], dtype="<f4")
+    bits = np.array([0, 0x80000000, 0x3E800000, 0x3F800000, 0xBF800000, 0x7F800000, 0xFF800000,
+                     0x7FC12345, 0xFFC00001, 0x3E7FFFFF, 0x3E800001, 0x40000000], dtype="<u4")
+    values = bits.view("<f4")
+    request = request_for(right, len(boundaries), (len(values),), limits=boundaries)
+    value_node = replace(request.nodes[0], op="constant", effect="constant")
+    source = replace(request, nodes=(value_node, *request.nodes[1:]), input_storages=(),
+                     constants=(*request.constants, ConstantBinding("values", "f32-le-raw", values.tobytes().hex())))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    assert [row["original"]["id"] for row in receipt["folds"]] == ["out"]
+    with np.errstate(invalid="ignore"):
+        expected = np.searchsorted(boundaries, values, side="right" if right else "left").astype("<i8")
+    # Unordered predicates count every boundary for a NaN query.
+    expected[np.isnan(values)] = len(boundaries)
+    out = next(c for c in folded.constants if c.node_id == "out")
+    assert bytes.fromhex(out.data_hex) == expected.tobytes()
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()
+    unchanged, receipt = fold_source_constants(source, include_tensor_ops=False)
+    assert unchanged.digest() == source.digest() and not receipt["folds"]
+
+
+def test_constant_bucketize_with_runtime_values_or_wrong_policy_is_not_folded():
+    from merlin.tests.runtime.test_bucketize_c import request_for
+
+    boundaries = np.array([0.0, 1.0], dtype="<f4")
+    runtime = request_for(True, 2, (3,), limits=boundaries)
+    folded, receipt = fold_source_constants(runtime, include_tensor_ops=True)
+    assert folded.digest() == runtime.digest() and not receipt["folds"]
+    value_node = replace(runtime.nodes[0], op="constant", effect="constant")
+    wrong = replace(runtime.nodes[2], attrs=(("numeric_semantics", "other"), ("right", True), ("boundary_count", 2)))
+    source = replace(runtime, nodes=(value_node, runtime.nodes[1], wrong), input_storages=(),
+                     constants=(*runtime.constants, ConstantBinding("values", "f32-le-raw", bytes(12).hex())))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    assert folded.digest() == source.digest()
+    assert receipt["deferred"][0]["node"] == "out"

@@ -9,10 +9,50 @@ from math import prod
 
 from .model import IndexMap, TensorType, pointwise_identity_maps
 
-OPERATIONS = frozenset({"identity", "reshape", "gather", "concat", "i64_cumsum", "i64_min_value", "i64_reduce_add", "ordered_f32_scan_f64"})
+OPERATIONS = frozenset({"identity", "reshape", "gather", "concat", "i64_cumsum", "i64_min_value", "i64_reduce_add",
+                        "ordered_f32_scan_f64", "bucketize"})
+
+
+def _bucketize(node, operands, payloads):
+    """Count boundaries exactly as the source reduction does.
+
+    ``f32-unordered-boundary-count-i64-v1``: each result counts boundaries b
+    with unordered ``b <= x`` (right) or ``b < x``. A NaN on either side
+    satisfies an unordered predicate. No sortedness assumption is needed.
+    """
+    from .predicate_values import ordered_float_compare
+
+    attrs = dict(node.attrs)
+    rank = len(node.type.shape)
+    if len(operands) != 2 or len(payloads) != 2 or not rank or len(operands[1].type.shape) != 1:
+        raise ValueError("constant bucketize needs values and one boundary vector")
+    count = operands[1].type.shape[0]
+    projection = IndexMap(rank + 1, tuple(tuple(int(i == j) for j in range(rank + 1)) for i in range(rank)),
+                          (0,) * rank)
+    if (operands[0].type != TensorType(node.type.shape, "f32", "raw-bit-pattern")
+            or operands[1].type != TensorType((count,), "f32", "raw-bit-pattern")
+            or node.type != TensorType(node.type.shape, "i64", "signed-i64")
+            or node.index_maps != (projection, IndexMap(rank + 1, ((0,) * rank + (1,),), (0,)), projection)
+            or set(attrs) != {"numeric_semantics", "right", "boundary_count"}
+            or attrs["numeric_semantics"] != "f32-unordered-boundary-count-i64-v1"
+            or type(attrs["right"]) is not bool or attrs["boundary_count"] != count
+            or len(payloads[0]) != prod(node.type.shape) * 4 or len(payloads[1]) != count * 4):
+        raise ValueError("constant bucketize has a different type, map or numerical policy")
+    words = lambda data: [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]  # noqa: E731
+    boundaries, magnitude = words(payloads[1]), 0x7FFFFFFF
+    result = bytearray()
+    for value in words(payloads[0]):
+        total = 0
+        for boundary in boundaries:
+            unordered = (value & magnitude) > 0x7F800000 or (boundary & magnitude) > 0x7F800000
+            total += unordered or bool(ordered_float_compare(boundary, value, 4, "ole" if attrs["right"] else "olt"))
+        result.extend(total.to_bytes(8, "little", signed=True))
+    return bytes(result)
 
 
 def fold_tensor(node, operands, payloads):
+    if node.op == "bucketize":
+        return _bucketize(node, operands, payloads)
     if node.op == "i64_min_value":
         attrs = dict(node.attrs)
         if (len(operands) != 1 or len(payloads) != 1 or node.index_maps
