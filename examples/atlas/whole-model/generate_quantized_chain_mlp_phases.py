@@ -63,9 +63,12 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--resident-activation-prepack", action="store_true")
     parser.add_argument("--interleave-gate-up", action="store_true")
+    parser.add_argument("--prefetch-up-weight", action="store_true")
     args = parser.parse_args()
     if args.interleave_gate_up and not args.resident_activation_prepack:
         parser.error("gate/up interleave requires --resident-activation-prepack")
+    if args.prefetch_up_weight and not args.interleave_gate_up:
+        parser.error("up-weight prefetch requires --interleave-gate-up")
     if args.out_dir.exists():
         parser.error("phase output directory must be fresh")
     receipt = json.loads(args.receipt.read_text())
@@ -136,6 +139,7 @@ def main() -> None:
             full_resident=args.resident_activation_prepack,
             activation_fp8_word=ACTIVATION_FP8_CACHE_BYTE // 4 if args.resident_activation_prepack else None,
             interleave_gate_up=args.interleave_gate_up,
+            prefetch_up_weight=args.prefetch_up_weight,
         )
         names.append(name)
         path = args.out_dir / f"{name}.mlir"
@@ -147,6 +151,7 @@ def main() -> None:
             "kind": "gate_up_silu_product",
             "resident_activation_prepack": args.resident_activation_prepack,
             **({"interleave_gate_up": True} if args.interleave_gate_up else {}),
+            **({"prefetch_up_weight": True} if args.prefetch_up_weight else {}),
             "m_block": 0,
             "hidden_tile": k,
             "virtual_sha256": sources[path.name],
@@ -205,6 +210,7 @@ def main() -> None:
         "phase_names": names,
         "resident_activation_prepack": args.resident_activation_prepack,
         **({"interleave_gate_up": True} if args.interleave_gate_up else {}),
+        **({"prefetch_up_weight": True} if args.prefetch_up_weight else {}),
         "activation_fp8_cache_base_byte": ACTIVATION_FP8_CACHE_BYTE if args.resident_activation_prepack else None,
         "activation_fp8_cache_end_exclusive": ACTIVATION_FP8_CACHE_BYTE + 23 * 1024
         if args.resident_activation_prepack

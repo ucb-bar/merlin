@@ -1,0 +1,42 @@
+{
+  "schema": "merlin.atlas_resident_virtual_compile.v1",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "workload": "smolvla-chain-mlp-prepack_m0_activation",
+  "selected_target": "Sophia Lake Atlas",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "vmem_bytes": 1048576,
+  "imem_bytes": 65536,
+  "compiler_pass": "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true",
+  "compiler_source_revision": "e0fb6b648ef44dffd30b3c1c3879b4e6829c91a8",
+  "compiler_tool_sha256": "3933237678df942ee6ab1fbc0c1f5810e657be31abda17ff7a1628e91fd14144",
+  "virtual_sha256": "c0a98cd50805d8a68fca59956c38432a7207d2ab92c40848fdf3837bfd9550ea",
+  "source_receipt_sha256": "16b8f8f7473ae45d3dbfdda28d4613254a34c928daeca3c971dc0158182cbd62",
+  "source_receipt": {
+    "schema": "merlin.smolvla_quantized_chain_mlp_phase_source.v1",
+    "phase": "prepack_m0_activation",
+    "kind": "device_resident_bf16_to_fp8_activation_prepack",
+    "m_block": 0,
+    "virtual_sha256": "c0a98cd50805d8a68fca59956c38432a7207d2ab92c40848fdf3837bfd9550ea",
+    "source_fixture_sha256": "d567373e2c787915b556a39f13d045c465af795579c7f76a56c047bada956a3f",
+    "source_receipt_sha256": "322493849ae464ba635180756d1554e0199bd3004d1490acf49141a463f07716",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "activation_e8m0_code": 121,
+    "requires_dram": false,
+    "dma_instruction_count": 0
+  },
+  "compiled_ir_sha256": "a3727d3c657dbad32b028fb046a6f68d60e82ce9d2bbf4c9f82239c794c748a5",
+  "program_sha256": "6eb5edf1409c3217bc1d7e67111f3bf4adbf8270d8878ece09b3c906c80e85a4",
+  "program_bytes": 2048,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "model_verified": false,
+  "board_runs": 0,
+  "kernel_cycle_profile": {
+    "schema": "atlas.dbg1_c00_delta32.v1",
+    "cycle_read_after": "ECALL status 5",
+    "cycle_register": "DBG1/C11",
+    "instret_register": "MMIO C01, clear before launch",
+    "cycle_width_bits": 32,
+    "model_verified": false
+  }
+}

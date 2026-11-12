@@ -47,11 +47,14 @@ def producer(
     output_scale_bits: int = 14208,
     activation_fp8_word: int | None = None,
     interleave_gate_up: bool = False,
+    prefetch_up_weight: bool = False,
 ) -> str:
     if activation_fp8_word is not None and not full_resident:
         raise ValueError("cross-phase FP8 activation cache requires full resident VMEM")
     if interleave_gate_up and activation_fp8_word is None:
         raise ValueError("gate/up interleave requires the resident FP8 activation cache")
+    if prefetch_up_weight and not interleave_gate_up:
+        raise ValueError("up-weight prefetch requires gate/up interleave")
     attrs = "atlas.resident_vmem, atlas.resident_full_vmem" if full_resident else "atlas.resident_vmem"
     name = f"expert_product_m{m_block}_{tile:02d}" if full_resident or m_block else f"expert_product_{tile:02d}"
     lines = [
@@ -153,6 +156,7 @@ def producer(
                 f'    {next_s}, {a} = "atlas.virtual_restore"({state}, %a_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})'
             )
             state = next_s
+            loaded_weights = {}
             for name in ("g", "u"):
                 w = f"%{name}_w{panel}"
                 next_s = next_state()
@@ -166,6 +170,9 @@ def producer(
                     f'    {next_s}, {weight} = "atlas.virtual_mxu_load_weight"({state}, {w}) {{unit = 0 : i32}} : ({STATE}, {FP8}) -> ({STATE}, !atlas.virtual_mxu_weight<0>)'
                 )
                 state = next_s
+                loaded_weights[name] = weight
+                if prefetch_up_weight:
+                    continue
                 new_acc = f"%{name}_acc{panel}"
                 next_s = next_state()
                 if panel == 0:
@@ -177,6 +184,20 @@ def producer(
                         f'    {next_s}, {new_acc} = "atlas.virtual_mxu_accumulate"({state}, {a}, {weight}, {accs[name]}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<0>, !atlas.virtual_mxu_acc<0>) -> ({STATE}, !atlas.virtual_mxu_acc<0>)'
                     )
                 state, accs[name] = next_s, new_acc
+            if prefetch_up_weight:
+                for name in ("g", "u"):
+                    weight = loaded_weights[name]
+                    new_acc = f"%{name}_acc{panel}"
+                    next_s = next_state()
+                    if panel == 0:
+                        lines.append(
+                            f'    {next_s}, {new_acc} = "atlas.virtual_mxu_reset"({state}, {a}, {weight}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<0>) -> ({STATE}, !atlas.virtual_mxu_acc<0>)'
+                        )
+                    else:
+                        lines.append(
+                            f'    {next_s}, {new_acc} = "atlas.virtual_mxu_accumulate"({state}, {a}, {weight}, {accs[name]}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<0>, !atlas.virtual_mxu_acc<0>) -> ({STATE}, !atlas.virtual_mxu_acc<0>)'
+                        )
+                    state, accs[name] = next_s, new_acc
         results = {}
         for name in ("g", "u"):
             next_s = next_state()
