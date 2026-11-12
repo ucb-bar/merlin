@@ -130,7 +130,8 @@ configuration, but never silently combines board no-DRAM with FireSim DDR3
 cycles. It reports target-cycle deltas only when validated input and output
 state hashes, memory class, memory path, and execution window match. A
 compiler-variant comparison may have different program hashes;
-`same_program` makes that distinction explicit.
+`same_program` makes that distinction explicit. `right_vs_left_speedup`
+is a target-cycle ratio and is `null` when the comparison is not qualified.
 
 Run the validator with one workload manifest and one or more receipt files:
 

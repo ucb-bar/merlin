@@ -389,6 +389,7 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 same_memory = _memory_class(left_key[1]) == _memory_class(right_key[1])
                 same_memory_path = left["memory_path_id"] == right["memory_path_id"]
                 same_window = left["window_id"] == right["window_id"]
+                comparable = same_input_output and same_memory and same_memory_path and same_window
                 comparisons.append(
                     {
                         "stage_id": slot[0],
@@ -402,9 +403,8 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                         "same_memory_scenario": same_memory,
                         "same_memory_path": same_memory_path,
                         "same_window": same_window,
-                        "target_cycle_delta": right["target_cycles"] - left["target_cycles"]
-                        if same_input_output and same_memory and same_memory_path and same_window
-                        else None,
+                        "target_cycle_delta": right["target_cycles"] - left["target_cycles"] if comparable else None,
+                        "right_vs_left_speedup": left["target_cycles"] / right["target_cycles"] if comparable else None,
                     }
                 )
     result["comparisons"] = comparisons

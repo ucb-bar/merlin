@@ -287,6 +287,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertTrue(comparison["same_input_output"])
         self.assertFalse(comparison["same_binary_input_output"])
         self.assertEqual(abs(comparison["target_cycle_delta"]), 10)
+        self.assertAlmostEqual(comparison["right_vs_left_speedup"], 100 / 90)
 
         different_window = receipt(
             "gate",
