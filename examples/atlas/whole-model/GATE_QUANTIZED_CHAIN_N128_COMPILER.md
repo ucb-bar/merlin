@@ -95,3 +95,9 @@ package was exported during the same exact two-seed model replay and binds
 the committed model receipt SHA. The model prelaunch full-VMEM SHA assumes a
 `0xcd` fill of all 1 MiB; a sparse physical loader checks declared outputs
 without claiming that full-state hash.
+
+The improved two-tile-group lookahead compiler schedule is documented in
+`GATE_CHAIN_PACK_SCHEDULING_ATTRIBUTION.md`. It retains the exact same staged
+input and output hashes while reducing pinned-model DBG1 cycles to 18,948
+(5.81% lower than this baseline). Its own sparse loader is under
+`fixtures/gate_quantized_chain_pack_lookahead_sparse_loader/`.

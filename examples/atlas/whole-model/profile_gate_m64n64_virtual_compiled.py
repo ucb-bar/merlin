@@ -23,6 +23,7 @@ def main() -> None:
     parser.add_argument("--n-group-tiles", type=int, choices=(1, 2, 4))
     parser.add_argument("--prepacked-activation", action="store_true")
     parser.add_argument("--resident-pack-cache", action="store_true")
+    parser.add_argument("--pack-lookahead", action="store_true")
     parser.add_argument("--program-json", type=Path)
     parser.add_argument("--fixture-npz", type=Path, required=True)
     parser.add_argument("--atlas-source", type=Path, required=True)
@@ -64,6 +65,7 @@ def main() -> None:
         or source.get("n_group_tiles", args.n_tiles) != (args.n_group_tiles or args.n_tiles)
         or source.get("prepacked_activation", False) != args.prepacked_activation
         or source.get("resident_pack_cache", False) != args.resident_pack_cache
+        or source.get("pack_lookahead", False) != args.pack_lookahead
         or compiled["virtual_sha256"] != source["virtual_sha256"]
         or compiled["requires_dram"]
         or compiled["dma_instruction_count"]
@@ -355,6 +357,7 @@ def main() -> None:
         else 50 * 720 * (1 if args.resident_pack_cache else args.n_tiles // n_group_tiles),
         "prepacked_activation_diagnostic": args.prepacked_activation,
         "resident_pack_cache": args.resident_pack_cache,
+        "pack_lookahead": args.pack_lookahead,
         "valid_vpu_scale_elements": 50 * args.n_tiles * 32,
         "memory_model": "bringup_no_dram_vmem_only",
         "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",

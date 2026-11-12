@@ -42,6 +42,7 @@ def source_request(
     prepacked_activation: bool = False,
     weight_reuse_across_m: bool = False,
     resident_pack_cache: bool = False,
+    pack_lookahead: bool = False,
 ) -> KernelRequest:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
@@ -51,6 +52,8 @@ def source_request(
         raise ValueError("N groups must contain one, two or four complete tiles")
     if resident_pack_cache and (prepacked_activation or weight_reuse_across_m or n_group_tiles == n_tiles):
         raise ValueError("resident pack cache requires BF16 inputs, separate M blocks, and multiple N groups")
+    if pack_lookahead and (prepacked_activation or weight_reuse_across_m or resident_pack_cache or n_group_tiles != 2):
+        raise ValueError("pack lookahead requires BF16 inputs and two-tile N groups")
     _power, output_scale_bits = _output_scale(capture)
     bf16 = TensorType((32, 32), "bf16", "atlas_rtl_bf16")
     fp8 = TensorType((32, 32), "fp8_e4m3fn", "atlas_e8m0")
@@ -135,6 +138,7 @@ def source_request(
             + (":prepacked-fp8-diagnostic" if prepacked_activation else "")
             + (":weight-reuse-across-m" if weight_reuse_across_m else "")
             + (":resident-pack-cache" if resident_pack_cache else "")
+            + (":pack-lookahead" if pack_lookahead else "")
         ),
     )
 
@@ -148,6 +152,7 @@ def emit_virtual(
     prepacked_activation: bool = False,
     weight_reuse_across_m: bool = False,
     resident_pack_cache: bool = False,
+    pack_lookahead: bool = False,
 ) -> tuple[str, dict[str, int]]:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
@@ -157,6 +162,8 @@ def emit_virtual(
         raise ValueError("N groups must contain one, two or four complete tiles")
     if resident_pack_cache and (prepacked_activation or weight_reuse_across_m or n_group_tiles == n_tiles):
         raise ValueError("resident pack cache requires BF16 inputs, separate M blocks, and multiple N groups")
+    if pack_lookahead and (prepacked_activation or weight_reuse_across_m or resident_pack_cache or n_group_tiles != 2):
+        raise ValueError("pack lookahead requires BF16 inputs and two-tile N groups")
     if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(n_tiles)):
         raise ValueError("request does not expose every M/N output tile")
     output_scale_bits = dict(request.node("gate_output_0_0").attrs)["bits"]
@@ -346,22 +353,25 @@ def emit_virtual(
                     or dict(request.node(packed).attrs) != {"scale_code": activation_scale_code}
                 ):
                     raise ValueError("semantic activation pack changed")
-                state += 1
-                restored_type = "!atlas.virtual_fp8" if prepacked_activation or resident_pack_cache else "!atlas.virtual_bf16"
-                restored_slot = f"packed_cache_{panel}" if resident_pack_cache else activation
-                restored_name = packed if resident_pack_cache else f"{activation}{suffix}"
-                lines.append(
-                    f'    %s{state}, %{restored_name} = "atlas.virtual_restore"'
-                    f'(%s{state - 1}, %{restored_slot}_slot) '
-                    f": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, {restored_type})"
-                )
-                packed_value = restored_name if resident_pack_cache or prepacked_activation else packed
-                if not prepacked_activation and not resident_pack_cache:
+                if not pack_lookahead or panel == 0:
+                    state += 1
+                    restored_type = "!atlas.virtual_fp8" if prepacked_activation or resident_pack_cache else "!atlas.virtual_bf16"
+                    restored_slot = f"packed_cache_{panel}" if resident_pack_cache else activation
+                    restored_name = packed if resident_pack_cache else f"{activation}{suffix}"
                     lines.append(
-                        f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}{suffix}) '
-                        f"{{scale_code = {activation_scale_code} : i32}} "
-                        ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
+                        f'    %s{state}, %{restored_name} = "atlas.virtual_restore"'
+                        f'(%s{state - 1}, %{restored_slot}_slot) '
+                        f": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, {restored_type})"
                     )
+                    packed_value = restored_name if resident_pack_cache or prepacked_activation else packed
+                    if not prepacked_activation and not resident_pack_cache:
+                        lines.append(
+                            f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}{suffix}) '
+                            f"{{scale_code = {activation_scale_code} : i32}} "
+                            ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
+                        )
+                else:
+                    packed_value = packed
                 for n in range(group_start, group_start + n_group_tiles):
                     unit = n % 2 if mixed_units else 0
                     weight = f"weight_{n}_{panel}"
@@ -400,6 +410,21 @@ def emit_virtual(
                         f'    %s{state}, %{product} = "{opname}"({operands}) : ({types}) '
                         f"-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<{unit}>)"
                     )
+                    if pack_lookahead and n == group_start and panel + 1 < K_PANELS:
+                        next_activation = f"activation_{m}_{panel + 1}"
+                        next_packed = f"packed_{m}_{panel + 1}{suffix}"
+                        state += 1
+                        lines.append(
+                            f'    %s{state}, %{next_activation}{suffix} = "atlas.virtual_restore"'
+                            f'(%s{state - 1}, %{next_activation}_slot) '
+                            ': (!atlas.virtual_state, !atlas.virtual_spill) -> '
+                            '(!atlas.virtual_state, !atlas.virtual_bf16)'
+                        )
+                        lines.append(
+                            f'    %{next_packed} = "atlas.virtual_pack_fp8"(%{next_activation}{suffix}) '
+                            f'{{scale_code = {activation_scale_code} : i32}} '
+                            ': (!atlas.virtual_bf16) -> !atlas.virtual_fp8'
+                        )
             scale = f"scale_{m}{suffix}"
             lines.append(
                 f'    %{scale} = "atlas.virtual_vpu_splat"() {{bits = {output_scale_bits} : i32}} : () -> !atlas.virtual_bf16'
@@ -442,6 +467,7 @@ def main() -> None:
     parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--prepacked-activation", action="store_true", help="diagnostic: stage captured FP8 activation")
     parser.add_argument("--resident-pack-cache", action="store_true", help="pack BF16 once into resident FP8 scratch per M block")
+    parser.add_argument("--pack-lookahead", action="store_true", help="schedule next BF16 pack after current first MXU update")
     parser.add_argument(
         "--weight-reuse-across-m", action="store_true", help="reuse one source weight tile across both M blocks"
     )
@@ -531,6 +557,7 @@ def main() -> None:
             prepacked_activation=args.prepacked_activation,
             weight_reuse_across_m=args.weight_reuse_across_m,
             resident_pack_cache=args.resident_pack_cache,
+            pack_lookahead=args.pack_lookahead,
         ).record()
     )
     virtual, slots = emit_virtual(
@@ -541,6 +568,7 @@ def main() -> None:
         prepacked_activation=args.prepacked_activation,
         weight_reuse_across_m=args.weight_reuse_across_m,
         resident_pack_cache=args.resident_pack_cache,
+        pack_lookahead=args.pack_lookahead,
     )
     staged_a = (
         a_fp8.astype("u1")
@@ -602,6 +630,7 @@ def main() -> None:
                 "prepacked_activation": args.prepacked_activation,
                 "weight_reuse_across_m": args.weight_reuse_across_m,
                 "resident_pack_cache": args.resident_pack_cache,
+                "pack_lookahead": args.pack_lookahead,
                 "k": 720,
                 "slots_word": slots,
                 "input_staging_sha256": digest(staged_a.tobytes()),
