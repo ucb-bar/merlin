@@ -102,6 +102,10 @@ def add_native_codegen_commands(sub, handlers):
     native_compile.add_argument(
         "--application-state", help="source-bound JSON mapping state inputs, updates and initialization"
     )
+    native_compile.add_argument(
+        "--application-input-specialization", action="append",
+        help="source-bound exact input schedule and selected step JSON; repeat for independent inputs"
+    )
     native_compile.add_argument("--already-quantized", action="store_true", help="preserve authored codes and exponent data through the selected application provider")
     native_compile.add_argument("--application-name", default="application", help="C application namespace")
     native_compile.add_argument(
@@ -236,6 +240,10 @@ def add_native_codegen_commands(sub, handlers):
     )
     native_verify.add_argument(
         "--application-state", help="same explicit state interface used during application compilation"
+    )
+    native_verify.add_argument(
+        "--application-input-specialization", action="append",
+        help="same source-bound exact input schedule and selected step JSON; repeat for independent inputs"
     )
     native_verify.add_argument(
         "--application-parameters",

@@ -15,6 +15,7 @@ from merlin.semantic_compiler.constant_math_backend import MathUnavailable
 from merlin.semantic_compiler.linalg_bridge import translate_linalg_text
 from merlin.semantic_compiler.source_preparation import preparation_counts, prepare_source
 from merlin.semantic_compiler.target_binding import NativeCompilationError
+from merlin.targetgen.native_input_specialization import load_input_specialization
 
 
 def _source(args, binding, target_identity):
@@ -70,17 +71,28 @@ def _source(args, binding, target_identity):
         **({"kinds": ("constant", "buffer"), "max_bytes": 64 * 1024 * 1024} if external else {}),
     )
     state_arguments = {port.argument_index for port in declaration.ports} if declaration else set()
+    selected = getattr(args, "application_input_specialization", None) or ()
+    specializations = tuple(sorted((load_input_specialization(path, staged) for path in selected), key=lambda row: row[0]))
+    if (len({row[0] for row in specializations}) != len(specializations)
+            or any(row[0] in parameters or row[0] in state_arguments for row in specializations)):
+        raise NativeCompilationError("unsupported_semantics", "selected input overlaps lifted parameters or state")
+    argument_constants = {index: payload for index, payload in parameters.items() if index not in state_arguments}
+    argument_constants.update((index, value) for index, value, _ in specializations)
     source = translate_linalg_text(
         staged.program,
         entry=staged.entry,
         target_identity=target_identity,
         lowering_policy=args.mode,
-        argument_constants={index: payload for index, payload in parameters.items() if index not in state_arguments},
+        argument_constants=argument_constants,
         source_operation_translators=source_translators,
     ).request
     state = None
     if external:
         source = replace(source, source_identity=parameter_source_identity(source.source_identity, staged))
+    if specializations:
+        source = replace(source, source_identity=sha256(
+            (source.source_identity + ":specialization:" + ":".join(row[2] for row in specializations)).encode()
+        ).hexdigest())
     if declaration is not None:
         source = replace(
             source,

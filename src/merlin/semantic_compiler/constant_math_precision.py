@@ -11,7 +11,7 @@ from dataclasses import replace
 from hashlib import sha256
 from math import prod
 
-from .constant_math_backend import MathHelper, validate_policy
+from .constant_math_backend import MathHelper, UNARY_POLICY, validate_policy
 from .model import ConstantBinding, SemanticNode, TensorType, pointwise_identity_maps
 
 
@@ -22,7 +22,14 @@ def _signature(node, operands):
     width = 32 if dtype == "f32" else 64
     attrs = dict(node.attrs)
     literal = None
-    if attrs.get("operation") == "literal_base_pow_f32":
+    unary = None
+    if node.op in {f"source_{dtype}_sin_unqualified", f"source_{dtype}_cos_unqualified"}:
+        unary = "sin" if "_sin_" in node.op else "cos"
+        if len(operands) != 1 or attrs != {
+            "numeric_semantics": f"source-{dtype}-{unary}-unqualified-v1"
+        }:
+            raise ValueError("constant unary source signature differs")
+    elif attrs.get("operation") == "literal_base_pow_f32":
         bits = attrs.get("literal_bits")
         if (
             node.op != "source_f32_composite_unqualified"
@@ -49,7 +56,7 @@ def _signature(node, operands):
         or node.index_maps != pointwise_identity_maps(len(node.type.shape), len(operands))
     ):
         raise ValueError("constant power source types or logical maps differ")
-    return width, literal
+    return width, literal, unary
 
 
 def prepare_constant_math(source, policy, *, helper=None, element_limit=None):
@@ -69,6 +76,11 @@ def prepare_constant_math(source, policy, *, helper=None, element_limit=None):
         nodes[node.id] = node
         if node.effect != "pure" or not (
             node.op in {"source_f32_powf_unqualified", "source_f64_powf_unqualified"}
+            or policy["policy"] == UNARY_POLICY
+            and node.op in {
+                "source_f32_sin_unqualified", "source_f32_cos_unqualified",
+                "source_f64_sin_unqualified", "source_f64_cos_unqualified",
+            }
             or node.op == "source_f32_composite_unqualified"
             and dict(node.attrs).get("operation") == "literal_base_pow_f32"
         ):
@@ -82,7 +94,7 @@ def prepare_constant_math(source, policy, *, helper=None, element_limit=None):
             deferred.append({"node": node.id, "status": "resource_limit", "reason": "constant math element budget"})
             continue
         try:
-            width, literal = _signature(node, operands)
+            width, literal, unary = _signature(node, operands)
             payloads = [bytes.fromhex(bindings[item.id].data_hex) for item in operands]
             if any(bindings[item.id].encoding != node.type.dtype + "-le-raw" for item in operands):
                 raise ValueError("constant power input encoding differs")
@@ -90,10 +102,17 @@ def prepare_constant_math(source, policy, *, helper=None, element_limit=None):
                 tuple(int.from_bytes(data[i : i + width // 8], "little") for i in range(0, len(data), width // 8))
                 for data in payloads
             ]
-            pairs = zip(*words, strict=True) if literal is None else ((literal, x) for x in words[0])
             result, precisions = bytearray(), Counter()
-            for base, exponent in pairs:
-                bits, precision = helper.power(width, base, exponent, policy["max_precision_bits"])
+            arguments = (
+                ((word,) for word in words[0]) if unary else
+                ((literal, word) for word in words[0]) if literal is not None else
+                zip(*words, strict=True)
+            )
+            for values in arguments:
+                bits, precision = (
+                    helper.unary_reference(width, values[0], unary, policy["max_precision_bits"])
+                    if unary else helper.power(width, *values, policy["max_precision_bits"])
+                )
                 result.extend(bits.to_bytes(width // 8, "little"))
                 precisions[str(precision)] += 1
         except (ValueError, ArithmeticError) as error:

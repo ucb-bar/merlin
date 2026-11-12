@@ -75,6 +75,18 @@ def test_escaping_broadcast_and_cast_remain_explicit_results():
     assert verify_source_preparation(result, receipt).digest() == original.digest()
 
 
+def test_same_type_identity_is_elided_before_dynamic_pointwise_use():
+    original = source("add")
+    x = original.node("x")
+    identity = SemanticNode("copy", "identity", ("x",), x.type)
+    output = replace(original.node("out"), inputs=("copy", "x"))
+    original = replace(original, nodes=(original.node("weight"), x, identity, output))
+    prepared, receipt = prepare_source(original)
+    assert prepared.node("out").inputs == ("x", "x")
+    assert all(node.id != "copy" for node in prepared.nodes)
+    assert verify_source_preparation(prepared, receipt).digest() == original.digest()
+
+
 def test_rank_three_projection_preserves_permuted_matrix_indices():
     original = source()
     weight, x, view, cast, output = original.nodes

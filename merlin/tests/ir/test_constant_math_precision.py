@@ -14,7 +14,7 @@ import pytest
 
 from merlin.semantic_compiler.constant_math_backend import HELPER_ENV, MathHelper, MathUnavailable, build_helper
 from merlin.semantic_compiler.constant_math_precision import prepare_constant_math, verify_constant_math
-from merlin.semantic_compiler.model import SemanticNode, pointwise_identity_maps
+from merlin.semantic_compiler.model import SemanticNode, TensorType, pointwise_identity_maps
 from merlin.semantic_compiler.scalar_reference import _round
 from merlin.semantic_compiler.source_preparation import prepare_source, verify_source_preparation
 from merlin.tests.ir.test_semantic_constant_folding import request
@@ -48,6 +48,33 @@ def power(width, bases, exponents):
     return request(
         f"source_{dtype}_powf_unqualified", dtype, dtype, f"source-{dtype}-powf-unqualified-v1", [bases, exponents]
     )
+
+
+def test_selected_constant_unary_folds_and_replays_without_changing_old_policy(helper, monkeypatch):
+    monkeypatch.setenv(HELPER_ENV, str(helper.path))
+    source = power(64, [bits(0.0, 64)], [bits(2.0, 64)])
+    result = source.node("result")
+    sin = replace(result, op="source_f64_sin_unqualified", inputs=("c0",),
+                  attrs=(("numeric_semantics", "source-f64-sin-unqualified-v1"),),
+                  index_maps=pointwise_identity_maps(1, 1))
+    cos = replace(sin, id="cos", op="source_f64_cos_unqualified",
+                  attrs=(("numeric_semantics", "source-f64-cos-unqualified-v1"),))
+    concat = SemanticNode("joined", "concat", ("result", "cos"),
+                          TensorType((2,), "f64", "raw-bit-pattern"), (("axis", 0),))
+    cast = SemanticNode("narrow", "f64_to_f32", ("joined",),
+                        TensorType((2,), "f32", "raw-bit-pattern"),
+                        (("numeric_semantics", "f64-to-f32-rne-v1"),),
+                        index_maps=pointwise_identity_maps(1, 1))
+    source = replace(source, nodes=(*source.nodes[:-1], sin, cos, concat, cast), outputs=("narrow",),
+                     output_storages=("result",))
+    unchanged, _ = prepare_constant_math(source, helper.policy(), helper=helper)
+    assert unchanged == source
+    prepared, receipt = prepare_source(source, constant_math_policy=helper.policy(unary=True))
+    assert prepared.node("narrow").effect == "constant"
+    assert bytes.fromhex(next(c.data_hex for c in prepared.constants if c.node_id == "result")) == bytes(8)
+    assert bytes.fromhex(next(c.data_hex for c in prepared.constants if c.node_id == "cos")) == struct.pack("<d", 1.0)
+    assert bytes.fromhex(next(c.data_hex for c in prepared.constants if c.node_id == "narrow")) == struct.pack("<ff", 0.0, 1.0)
+    assert verify_source_preparation(prepared, receipt).digest() == source.digest()
 
 
 @pytest.mark.parametrize("width", [32, 64])

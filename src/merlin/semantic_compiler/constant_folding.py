@@ -107,8 +107,15 @@ def _binary(left, right, dtype, operation):
 
 def _policy(node, operands):
     shape = node.type.shape
-    if not shape or node.index_maps != pointwise_identity_maps(len(shape), len(operands)):
+    mapped = node.op in _ARITHMETIC and node.index_maps != pointwise_identity_maps(len(shape), len(operands))
+    if not shape or (not mapped and node.index_maps != pointwise_identity_maps(len(shape), len(operands))):
         raise ValueError("constant primitive requires equal-shape identity maps")
+    if mapped and (len(node.index_maps) != len(operands) + 1
+                   or node.index_maps[-1] != pointwise_identity_maps(len(shape), len(operands))[-1]
+                   or any(index_map.loop_rank != len(shape)
+                          or len(index_map.coefficients) != len(operand.type.shape)
+                          for index_map, operand in zip(node.index_maps[:-1], operands, strict=True))):
+        raise ValueError("constant mapped arithmetic has different affine index domains")
     if node.op in PREDICATE_OPERATIONS:
         predicate_widths(node, operands)
         return
@@ -122,9 +129,11 @@ def _policy(node, operands):
         if len(operands) != 2:
             raise ValueError("constant arithmetic has a different arity")
         policy = f"signed-i64-{operation}-wrap-v1" if dtype == "i64" else f"ieee754-{dtype}-{operation}-rne-v1"
-    expected = TensorType(shape, source_dtype, "signed-i64" if source_dtype == "i64" else "raw-bit-pattern")
+    numerical_policy = "signed-i64" if source_dtype == "i64" else "raw-bit-pattern"
+    expected = TensorType(shape, source_dtype, numerical_policy)
     if (
-        any(operand.type != expected for operand in operands)
+        any(operand.type != (TensorType(operand.type.shape, source_dtype, numerical_policy) if mapped else expected)
+            for operand in operands)
         or node.type != TensorType(shape, dtype, "signed-i64" if dtype == "i64" else "raw-bit-pattern")
         or dict(node.attrs) != {"numeric_semantics": policy}
     ):
@@ -150,6 +159,18 @@ def _element(node, arguments):
         a, b = arguments
         return (a + b if operation == "add" else a - b if operation == "sub" else a * b) % (1 << 64)
     return _binary(*arguments, dtype, operation)
+
+
+def _mapped_flat_index(index_map, coordinate, shape):
+    indices = index_map.apply(coordinate)
+    if len(indices) != len(shape):
+        raise ValueError("constant mapped arithmetic reads a different tensor rank")
+    flat = 0
+    for index, extent in zip(indices, shape, strict=True):
+        if not 0 <= index < extent:
+            raise ValueError("constant mapped arithmetic reads outside its source")
+        flat = flat * extent + index
+    return flat
 
 
 def fold_source_constants(
@@ -212,9 +233,23 @@ def fold_source_constants(
                     width = 8 if node.type.dtype == "i64" else _FORMATS[node.type.dtype][0] // 8
                 result = bytearray()
                 for index in range(prod(node.type.shape)):
+                    coordinate = None
+                    if node.op in _ARITHMETIC and node.index_maps != pointwise_identity_maps(
+                        len(node.type.shape), len(operands)
+                    ):
+                        remaining, indices = index, []
+                        for extent in reversed(node.type.shape):
+                            indices.append(remaining % extent)
+                            remaining //= extent
+                        coordinate = tuple(reversed(indices))
                     args = [
-                        int.from_bytes(data[index * w : (index + 1) * w], "little")
-                        for data, w in zip(payloads, widths, strict=True)
+                        int.from_bytes(data[position * w : (position + 1) * w], "little")
+                        for operand, data, w, position in (
+                            (operand, data, w, index if coordinate is None else _mapped_flat_index(
+                                node.index_maps[operand_index], coordinate, operand.type.shape
+                            ))
+                            for operand_index, (operand, data, w) in enumerate(zip(operands, payloads, widths, strict=True))
+                        )
                     ]
                     value = predicate_element(node, args, widths) if predicate else _element(node, args)
                     result.extend(value.to_bytes(width, "little"))

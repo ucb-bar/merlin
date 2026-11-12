@@ -10,6 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 
 POLICY = "positive-power-correct-rne-mpfr-v1"
+UNARY_POLICY = "positive-power-and-constant-unary-correct-rne-mpfr-v1"
 HELPER_ENV = "MERLIN_CONSTANT_MATH_HELPER"
 
 
@@ -27,14 +28,14 @@ def validate_policy(policy):
         not isinstance(policy, dict)
         or set(policy) != keys
         or policy["schema"] != "merlin.constant_math_precision.v1"
-        or policy["policy"] != POLICY
+        or policy["policy"] not in {POLICY, UNARY_POLICY}
         or not isinstance(policy["helper_sha256"], str)
         or len(policy["helper_sha256"]) != 64
         or any(c not in "0123456789abcdef" for c in policy["helper_sha256"])
         or type(policy["max_precision_bits"]) is not int
         or policy["max_precision_bits"] not in {64, 128, 256, 512, 1024, 2048, 4096}
         or type(policy["element_budget"]) is not int
-        or not 1 <= policy["element_budget"] <= 65536
+        or not 1 <= policy["element_budget"] <= 262144
         or type(policy["max_rounds"]) is not int
         or not 1 <= policy["max_rounds"] <= 32
         or not isinstance(policy["dependencies"], list)
@@ -119,11 +120,11 @@ class MathHelper:
             raise ValueError("constant math loaded dependency identity changed")
         return helper
 
-    def policy(self, *, max_precision_bits=1024, element_budget=4096, max_rounds=8):
+    def policy(self, *, max_precision_bits=1024, element_budget=4096, max_rounds=8, unary=False):
         return validate_policy(
             {
                 "schema": "merlin.constant_math_precision.v1",
-                "policy": POLICY,
+                "policy": UNARY_POLICY if unary else POLICY,
                 **self.identity,
                 "max_precision_bits": max_precision_bits,
                 "element_budget": element_budget,
