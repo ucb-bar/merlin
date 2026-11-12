@@ -179,13 +179,20 @@ when its DRAM planner is available.
 A candidate balanced MXU0+VPU slice inside the source expert attention layer
 could process head-0 softmax while projecting independent next-head Q tiles.
 Four M32×N32×K720 Q tiles require 2,949,120 valid MXU0 MACs, with a
-2,880-cycle structural minimum. The head-0 32-query×163-key softmax has at
-least seven elementwise or conversion operations per valid score in the
-current Atlas graph: scale, mask, center, log2 scale, exp2, probability
-multiply and FP8 pack. That is 36,512 valid VPU lane operations, a
-2,282-cycle lower bound at 16 lanes/cycle, before reductions. This ratio
-makes four Q tiles a plausible first scheduler experiment, not evidence of
-70–80% sustained overlap. The current multi-image attention chain separates
+2,880-cycle structural minimum. The same-run head-0 mask has 4,144 unmasked
+scores among the first 32 queries' 5,216 source score positions. Six
+numerical elementwise or conversion operations on those unmasked scores
+(scale, center, log2 scale, exp2, probability multiply and FP8 pack) account
+for 24,864 source-valid lane operations; the mask decision covers all 5,216
+positions, giving 30,080 source-valid elementwise and mask operations in
+this proposed graph. At 16 elementwise lanes/cycle this has a 1,880-cycle
+nominal bound. If all seven operations issue on all score positions, the
+issued count is 36,512 lanes and its nominal bound is 2,282 cycles; the
+masked numerical lanes must stay separate from productive work. Row max and
+sum add at least 8,224 useful reduction operations over unmasked scores,
+whose throughput needs separate VPU operation-class evidence. Thus four Q
+tiles are only a starting scheduler experiment, not evidence of 70–80%
+sustained overlap. The current multi-image attention chain separates
 these operations. A same-run 302-site quantized source fixture now pins
 expert Q [50,960], K/V [50,320], post-RoPE head0 Q/K, V, mask, scores,
 probabilities and PV output; its 2.0 MiB compressed file SHA256 is
