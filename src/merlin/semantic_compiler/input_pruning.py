@@ -75,12 +75,13 @@ def verify_unused_input_pruning(source, record):
             or type(position) is not int
             or type(index) is not int
             or not 0 <= position <= len(nodes)
-            or not 0 <= index <= len(storages)
             or not isinstance(row["storage"], str)
         ):
             raise ValueError("input pruning receipt has an invalid input or position")
         nodes.insert(position, node)
     for row in sorted(record["removed"], key=lambda item: item["storage_position"]):
+        if not 0 <= row["storage_position"] <= len(storages):
+            raise ValueError("input pruning receipt has an invalid boundary position")
         storages.insert(row["storage_position"], (row["node"]["id"], row["storage"]))
     original = replace(source, nodes=tuple(nodes), input_storages=tuple(storages))
     if original.digest() != record["before_digest"]:
