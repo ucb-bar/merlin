@@ -29,6 +29,16 @@ is produced only when every declared `(stage, invocation, phase)` has an
 independently validated receipt in the same backend, memory scenario, and
 configuration. Missing slots remain explicit and the total stays `null`.
 
+[`derive_workload.py`](derive_workload.py) reads a captured SmolVLA
+`session_contract.yaml` and creates the three complete-stage entries with
+source counts 1/10/1. It requires an explicit Atlas quantization ID. By
+default each stage has one `complete` phase, which may be filled only by a
+source-equivalent entire stage run. A JSON `--phase-map` can replace those
+with a proven, ordered compiler phase schedule. A standalone head or MLP
+diagnostic is never a substitute for `flow_denoise.complete`. The derived
+manifest retains the source contract hash, input kind, and `paper_ready`
+status; a synthetic source session remains marked diagnostic.
+
 Each receipt uses `atlas.smolvla.measurement.v1` and includes:
 
 - `stage_id`, zero-based `invocation`, `phase_id`, `backend`,

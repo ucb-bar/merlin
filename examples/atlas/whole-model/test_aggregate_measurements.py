@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from aggregate_measurements import summarize
+from derive_workload import derive
 
 HASH_A = "a" * 64
 HASH_B = "b" * 64
@@ -62,6 +63,46 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
 
 
 class AggregateMeasurementsTest(unittest.TestCase):
+    def test_source_session_derives_all_three_stages_and_ten_flow_steps(self) -> None:
+        contract = {
+            "version": 2,
+            "kind": "action_chunk",
+            "stages": ["prefix_encode", "flow_denoise", "action_decode"],
+            "stage_schedule": [
+                {"name": "prefix_encode", "steps": 1, "execution": "compiled", "timed": True},
+                {"name": "flow_denoise", "steps": 10, "execution": "compiled_recurrent", "timed": True},
+                {"name": "action_decode", "steps": 1, "execution": "compiled", "timed": True},
+            ],
+            "parameters": {
+                "denoise_steps": 10,
+                "prefix_policy": "compiled_in_continuous_session",
+                "action_horizon": 50,
+                "batch": 1,
+            },
+            "provenance": {
+                "checkpoint": "lerobot/smolvla_base",
+                "checkpoint_revision": HASH_A,
+                "full_checkpoint": True,
+            },
+        }
+        workload = derive(contract, contract_sha256=HASH_B, quantization_id="atlas-quantized")
+        self.assertEqual([stage["invocations"] for stage in workload["stages"]], [1, 10, 1])
+        self.assertEqual(workload["source_contract_sha256"], HASH_B)
+        self.assertFalse(workload["source_paper_ready"])
+        with self.assertRaisesRegex(ValueError, "compiled"):
+            derive(
+                {
+                    **contract,
+                    "stage_schedule": [
+                        contract["stage_schedule"][0],
+                        {**contract["stage_schedule"][1], "execution": "host"},
+                        contract["stage_schedule"][2],
+                    ],
+                },
+                contract_sha256=HASH_B,
+                quantization_id="atlas-quantized",
+            )
+
     def test_complete_board_chunk_excludes_restore_from_inference(self) -> None:
         receipts = [receipt(phase, invocation) for invocation in range(2) for phase in ("gate", "down")]
         scenario = summarize(WORKLOAD, receipts)["scenarios"]["board:board_no_dram:sophia-lake-001"]
