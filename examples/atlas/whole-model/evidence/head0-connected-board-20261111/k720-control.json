@@ -1,0 +1,50 @@
+{
+  "schema": "atlas.board_control.v1",
+  "execution_tier": "physical_sophialake_soc",
+  "board_runs": 1,
+  "case": "compiler_gate32_k720_profiled_bulk",
+  "raw_log_sha256": "4d61afb5d81047b7bece197cfaa0bd91ef87588094e3cc14605b585979cf49a6",
+  "program_sha256": "179c2211dc2782edfa8e6ed28cadf342aa62e5bb0ac3e0de47c3bea0c481f023",
+  "program_bytes": 2360,
+  "staged_vmem_window_sha256": "46fe932895b955483751b0eb87949ba4eac2b3b1fafce2da43cbecae8cde38b9",
+  "staged_vmem_bytes": 72704,
+  "expected_vmem_window_sha256": "ad67b3d7c7c74adb2150292f1ec9a9e40398d48442e9078bcae10eb358f249c8",
+  "expected_output_sha256": "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+  "output_validated": true,
+  "window_id": "atlas.dbg1_c00_delta32.v1",
+  "target_cycles": 3575,
+  "instret": 589,
+  "model_target_cycles": 3575,
+  "model_instret": 589,
+  "host_misa": "0x800000000034112d",
+  "target_jtag_khz": 2000,
+  "vmem_backup_sha256": "135bdc4695e473c02839b881c4965c9554012a2e078e4757878a9bad49139188",
+  "imem_backup_sha256": "55aae9f1073699d2fe75c85b845b60b52832746498202bef9a5db40274948503",
+  "vmem_restored_bytes": 72712,
+  "imem_restored_bytes": 2360,
+  "host_resumed": true,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "atlas_clock_reference_hz": 49964000,
+  "atlas_clock_reference_log_sha256": "4372b0595f1622d6964f2d7d4b80556282290f0932fad9e32123b759524e4c09",
+  "atlas_clock_measured_in_this_run": false,
+  "transfer_categories": {
+    "input_window": {
+      "bytes": 72704,
+      "seconds": null
+    },
+    "imem_in": {
+      "bytes": 2360,
+      "seconds": null
+    },
+    "output_verify": {
+      "bytes": 72704,
+      "seconds": null
+    },
+    "restore": {
+      "bytes": 75072,
+      "seconds": null
+    }
+  },
+  "inference_transfer_qualified": false
+}
