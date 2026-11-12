@@ -21,7 +21,6 @@ verification reconstructs the source and replays the pass with the same rules.
 """
 
 from dataclasses import replace
-from itertools import product
 from math import prod
 
 from .model import IndexMap, SemanticNode, pointwise_identity_maps
@@ -82,7 +81,9 @@ _PROBE_BUDGET = 1 << 22
 
 
 def _reader(node, operand):
-    """Coordinate function out -> operand coordinate for one pure movement node, or None."""
+    """Vectorized coordinate function (N x out_rank -> N x operand_rank) for one movement node, or None."""
+    import numpy as np
+
     if (
         node.effect != "pure"
         or len(node.inputs) != 1
@@ -92,36 +93,39 @@ def _reader(node, operand):
         return None
     shape, source = node.type.shape, operand.type.shape
     if node.op == "reshape" and not node.index_maps and prod(shape) == prod(source):
-        strides = [prod(source[i + 1 :]) for i in range(len(source))]
-        out_strides = [prod(shape[i + 1 :]) for i in range(len(shape))]
-
-        def unflatten(point):
-            flat = sum(c * s for c, s in zip(point, out_strides, strict=True))
-            return tuple((flat // stride) % extent for stride, extent in zip(strides, source, strict=True))
-
-        return unflatten
+        strides = np.array([prod(source[i + 1 :]) for i in range(len(source))], dtype=np.int64)
+        extents = np.array(source, dtype=np.int64)
+        out_strides = np.array([prod(shape[i + 1 :]) for i in range(len(shape))], dtype=np.int64)
+        return lambda points: (points @ out_strides)[:, None] // strides[None, :] % extents[None, :]
     if node.op in {"transpose", "gather"} and len(node.index_maps) == 2:
         read, write = node.index_maps
         if write != pointwise_identity_maps(len(shape), 1)[-1] or len(read.coefficients) != len(source):
             return None
-        return read.apply
+        matrix = np.array(read.coefficients, dtype=np.int64).reshape(len(source), len(shape))
+        offsets = np.array(read.offsets, dtype=np.int64)
+        return lambda points: points @ matrix.T + offsets[None, :]
     return None
 
 
 def _affine(function, shape, source_shape):
-    """Probe an index function over its full domain; return an IndexMap if it is affine and in bounds."""
+    """Evaluate an index function over its full domain; return an IndexMap if it is affine and in bounds."""
+    import numpy as np
+
     rank = len(shape)
     if prod(shape) > _PROBE_BUDGET:
         return None
-    origin = function((0,) * rank)
+    points = np.indices(shape, dtype=np.int64).reshape(rank, -1).T
+    values = function(points)
+    origin = function(np.zeros((1, rank), dtype=np.int64))[0]
     columns = []
     for axis in range(rank):
         if shape[axis] > 1:
-            unit = function(tuple(int(i == axis) for i in range(rank)))
-            columns.append(tuple(b - a for a, b in zip(origin, unit, strict=True)))
+            unit = np.zeros((1, rank), dtype=np.int64)
+            unit[0, axis] = 1
+            columns.append(function(unit)[0] - origin)
         else:
-            columns.append((0,) * len(origin))
-    rows = [list(column[d] for column in columns) for d in range(len(origin))]
+            columns.append(np.zeros(len(origin), dtype=np.int64))
+    rows = [[int(column[d]) for column in columns] for d in range(len(origin))]
     # Extent-one axes carry no index; pair zero rows of extent-one source dims
     # with unused extent-one output axes so pure permutations stay recognizable.
     used = {j for row in rows for j, value in enumerate(row) if value}
@@ -129,11 +133,11 @@ def _affine(function, shape, source_shape):
     for d, row in enumerate(rows):
         if not any(row) and source_shape[d] == 1 and origin[d] == 0 and spare:
             row[spare.pop(0)] = 1
-    mapping = IndexMap(rank, tuple(tuple(row) for row in rows), tuple(origin))
-    for point in product(*(range(extent) for extent in shape)):
-        value = function(point)
-        if value != mapping.apply(point) or any(not 0 <= v < n for v, n in zip(value, source_shape, strict=True)):
-            return None
+    mapping = IndexMap(rank, tuple(tuple(row) for row in rows), tuple(int(v) for v in origin))
+    predicted = points @ np.array(rows, dtype=np.int64).reshape(len(origin), rank).T + origin[None, :]
+    bounds = np.array(source_shape, dtype=np.int64)[None, :]
+    if not np.array_equal(values, predicted) or (values < 0).any() or (values >= bounds).any():
+        return None
     return mapping
 
 
