@@ -21,7 +21,10 @@ from pathlib import Path
 VMEM_BYTES = 1048576
 IMEM_LIMIT = 65536
 SEEDS = (317, 719)
-UPLOAD_CATEGORIES = {"weights_in", "activation_in", "unclassified_input"}
+# ``board_staging``: device-computed bytes that a later phase needs after VMEM capacity forced them out.
+# The host restores the model's exact prior output (equal to the board-verified output of the source
+# phase); it is a no-DRAM bringup cost, neither inference work nor inference transfer.
+UPLOAD_CATEGORIES = {"weights_in", "activation_in", "unclassified_input", "board_staging"}
 MODEL_SCHEMA = "merlin.atlas_layer_phase_sequence_model.v1"
 STATE_SCHEMA = "merlin.atlas_layer_phase_sequence_full_vmem_states.v1"
 WINDOW_ID = "atlas.dbg1_c00_delta32.v1_per_phase"
@@ -37,6 +40,8 @@ class Upload:
     byte: int
     raw: bytes
     category: str = "weights_in"
+    # board_staging only: ((offset, bytes, source_phase_index, source_byte), ...) of the prior outputs.
+    source: tuple = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -152,10 +157,7 @@ def _phase_row(name: str, image: bytes, spec: PhaseSpec, prelaunch_sha: str, pos
         "full_vmem_sha256": post_sha,
         "output_sha256": sha(b"".join(value for _, value in spec.writes)),
         "output_regions": [{"byte": address, "bytes": len(value)} for address, value in spec.writes],
-        "uploads": [
-            {"byte": upload.byte, "bytes": len(upload.raw), "sha256": sha(upload.raw), "category": upload.category}
-            for upload in spec.uploads
-        ],
+        "uploads": [_upload_row(upload) for upload in spec.uploads],
         "immutable_upload_bytes": sum(len(upload.raw) for upload in spec.uploads),
         "target_cycles_dbg1": counters["target_cycles_dbg1"],
         "program_cycles": counters["program_cycles"],
@@ -166,6 +168,16 @@ def _phase_row(name: str, image: bytes, spec: PhaseSpec, prelaunch_sha: str, pos
             "mxu_compute_only_vpu_busy_histogram_program_window"
         ],
     }
+
+
+def _upload_row(upload: Upload) -> dict:
+    row = {"byte": upload.byte, "bytes": len(upload.raw), "sha256": sha(upload.raw), "category": upload.category}
+    if upload.source:
+        row["source"] = [
+            {"offset": offset, "bytes": size, "source_phase_index": phase, "source_byte": byte}
+            for offset, size, phase, byte in upload.source
+        ]
+    return row
 
 
 def _validate_specs(names, programs, images, operation_counts, initial, specs) -> None:
@@ -181,6 +193,7 @@ def _validate_specs(names, programs, images, operation_counts, initial, specs) -
                 or not upload.raw
                 or upload.byte <= end
                 or upload.byte + len(upload.raw) > VMEM_BYTES
+                or bool(upload.source) != (upload.category == "board_staging")
             ):
                 raise ValueError(f"phase {index} upload is unaligned, unordered, or outside VMEM")
             end = upload.byte + len(upload.raw) - 1
@@ -267,6 +280,10 @@ def replay_parallel(
         post.append(bytes(state))
         if index and bytearray(post[index - 1]) != _unstage(pre[index], post[index - 1], spec):
             raise AssertionError("phase chain differs from previous output plus uploads")
+        for upload in spec.uploads:
+            for offset, size, phase, byte in upload.source:
+                if not 0 <= phase < index or upload.raw[offset : offset + size] != post[phase][byte : byte + size]:
+                    raise AssertionError(f"phase {index} board staging differs from phase {phase} exact output")
     _PARALLEL.clear()
     _PARALLEL.update(
         {"pre": pre, "post": post, "programs": programs, "names": names, "fill": initial_fill, "max_ticks": max_ticks}

@@ -333,7 +333,11 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
             if (
                 upload["kind"] != ("initial_state" if index == 0 else "immutable_phase_input")
                 or upload.get("category", "initial_state" if index == 0 else "unclassified_input")
-                not in ({"initial_state"} if index == 0 else {"weights_in", "activation_in", "unclassified_input"})
+                not in (
+                    {"initial_state"}
+                    if index == 0
+                    else {"weights_in", "activation_in", "unclassified_input", "board_staging"}
+                )
                 or type(upload["byte"]) is not int
                 or type(upload["bytes"]) is not int
                 or upload["bytes"] <= 0

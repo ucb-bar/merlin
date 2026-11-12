@@ -4,7 +4,8 @@
 The package binds the source phase ABI, compiler manifest and receipts, the
 two-seed npu_model receipt, and the exported seed-317 full-VMEM states. Every
 staged image must equal the preceding exact output plus the declared
-immutable host uploads, so no numerical intermediate is supplied by the host.
+host uploads. A ``board_staging`` upload may carry device-computed bytes only
+when each byte equals a named earlier phase's exact (board-verified) output.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ STATE_SCHEMA = "merlin.atlas_layer_phase_sequence_full_vmem_states.v1"
 MODEL_SCHEMA = "merlin.atlas_layer_phase_sequence_model.v1"
 COMPILER_PASS = "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
-UPLOAD_CATEGORIES = {"weights_in", "activation_in", "unclassified_input"}
+UPLOAD_CATEGORIES = {"weights_in", "activation_in", "unclassified_input", "board_staging"}
 
 
 def sha(data: bytes) -> str:
@@ -36,6 +37,26 @@ def checked(path: Path, digest: str, size: int | None = None) -> bytes:
     if sha(data) != digest or (size is not None and len(data) != size):
         raise ValueError(f"size or SHA-256 differs: {path.name}")
     return data
+
+
+def check_board_staging(out_dir: Path, phases: list[dict], index: int, uploads: list[dict], prelaunch: bytes) -> None:
+    """A board_staging upload must restore, byte for byte, outputs of earlier phases of this package."""
+    for upload in uploads:
+        if (upload["category"] == "board_staging") != ("source" in upload):
+            raise ValueError(f"phase {index} board staging lacks provenance or names it on another category")
+        covered = 0
+        for segment in upload.get("source", []):
+            source = segment["source_phase_index"]
+            offset, size, byte = segment["offset"], segment["bytes"], segment["source_byte"]
+            if not 0 <= source < index or offset != covered or size <= 0:
+                raise ValueError(f"phase {index} board staging segment is out of order or forward")
+            expected = (out_dir / phases[source]["expected_file"]).read_bytes()[byte : byte + size]
+            start = upload["byte"] + offset
+            if expected != prelaunch[start : start + size]:
+                raise ValueError(f"phase {index} board staging differs from phase {source} verified output")
+            covered += size
+        if "source" in upload and covered != upload["bytes"]:
+            raise ValueError(f"phase {index} board staging provenance does not cover the upload")
 
 
 def main() -> None:
@@ -149,6 +170,7 @@ def main() -> None:
                 (upload["byte"], upload["bytes"], "immutable_phase_input", upload["category"], upload["sha256"])
                 for upload in row["uploads"]
             ]
+            check_board_staging(args.out_dir, phases, index, row["uploads"], prelaunch)
         staged = bytearray(prior) if prior is not None else bytearray(VMEM_BYTES)
         uploads = []
         end = -1
@@ -179,6 +201,8 @@ def main() -> None:
                     "file": upload_file,
                 }
             )
+            if index and "source" in row["uploads"][upload_index]:
+                uploads[-1]["source"] = row["uploads"][upload_index]["source"]
         if bytes(staged) != prelaunch:
             raise ValueError(f"phase {index} staged state is not previous output plus immutable uploads")
         program_file = f"program-{index:03d}.bin"
