@@ -107,7 +107,8 @@ def _binary(left, right, dtype, operation):
 
 def _policy(node, operands):
     shape = node.type.shape
-    mapped = node.op in _ARITHMETIC and node.index_maps != pointwise_identity_maps(len(shape), len(operands))
+    mapped = (node.op in _ARITHMETIC or node.op in PREDICATE_OPERATIONS) and node.index_maps != pointwise_identity_maps(
+        len(shape), len(operands))
     if not shape or (not mapped and node.index_maps != pointwise_identity_maps(len(shape), len(operands))):
         raise ValueError("constant primitive requires equal-shape identity maps")
     if mapped and (len(node.index_maps) != len(operands) + 1
@@ -117,7 +118,7 @@ def _policy(node, operands):
                           for index_map, operand in zip(node.index_maps[:-1], operands, strict=True))):
         raise ValueError("constant mapped arithmetic has different affine index domains")
     if node.op in PREDICATE_OPERATIONS:
-        predicate_widths(node, operands)
+        predicate_widths(node, _logical_operands(node, operands))
         return
     if node.op in _CASTS:
         source_dtype, dtype, policy = _CASTS[node.op]
@@ -138,6 +139,13 @@ def _policy(node, operands):
         or dict(node.attrs) != {"numeric_semantics": policy}
     ):
         raise ValueError("constant primitive types or numerical policy differ")
+
+
+def _logical_operands(node, operands):
+    """Mapped predicates read broadcast operands; type checks use the loop shape."""
+    if node.index_maps == pointwise_identity_maps(len(node.type.shape), len(operands)):
+        return operands
+    return tuple(replace(item, type=replace(item.type, shape=node.type.shape)) for item in operands)
 
 
 def _cast_bits(bits, source_dtype, dtype):
@@ -227,14 +235,14 @@ def fold_source_constants(
                 _policy(node, operands)
                 predicate = node.op in PREDICATE_OPERATIONS
                 if predicate:
-                    widths, width = predicate_widths(node, operands)
+                    widths, width = predicate_widths(node, _logical_operands(node, operands))
                 else:
                     widths = [8 if n.type.dtype == "i64" else _FORMATS[n.type.dtype][0] // 8 for n in operands]
                     width = 8 if node.type.dtype == "i64" else _FORMATS[node.type.dtype][0] // 8
                 result = bytearray()
                 for index in range(prod(node.type.shape)):
                     coordinate = None
-                    if node.op in _ARITHMETIC and node.index_maps != pointwise_identity_maps(
+                    if (node.op in _ARITHMETIC or predicate) and node.index_maps != pointwise_identity_maps(
                         len(node.type.shape), len(operands)
                     ):
                         remaining, indices = index, []

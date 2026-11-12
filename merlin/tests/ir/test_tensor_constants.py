@@ -156,3 +156,39 @@ def test_constant_bucketize_with_runtime_values_or_wrong_policy_is_not_folded():
     folded, receipt = fold_source_constants(source, include_tensor_ops=True)
     assert folded.digest() == source.digest()
     assert receipt["deferred"][0]["node"] == "out"
+
+
+def test_broadcast_constant_mask_chain_folds_through_concat():
+    """Causal-style mask: cmpf(ole) of broadcast constants, andi, then concat with a constant."""
+    rows = np.arange(4, dtype="<f4")
+    columns = np.array([0, 1, 1, 3], dtype="<f4")
+    other = np.array([[1, 0, 1, 1]] * 4, dtype=np.uint8).reshape(1, 4, 4)
+    prefix = np.ones((1, 4, 2), dtype=np.uint8)
+    f32 = lambda shape: TensorType(shape, "f32", "raw-bit-pattern")  # noqa: E731
+    i1 = lambda shape: TensorType(shape, "i1", "boolean")  # noqa: E731
+    a = SemanticNode("a", "constant", (), f32((1, 1, 4)), effect="constant")
+    b = SemanticNode("b", "constant", (), f32((1, 4, 1)), effect="constant")
+    m = SemanticNode("m", "constant", (), i1((1, 4, 4)), effect="constant")
+    p = SemanticNode("p", "constant", (), i1((1, 4, 2)), effect="constant")
+    compare = SemanticNode(
+        "cmp", "mask", ("a", "b"), i1((1, 4, 4)), (("operation", "arith.cmpf"), ("predicate", "ole")),
+        index_maps=(IndexMap(3, ((1, 0, 0), (0, 0, 0), (0, 0, 1)), (0, 0, 0)),
+                    IndexMap(3, ((1, 0, 0), (0, 1, 0), (0, 0, 0)), (0, 0, 0)),
+                    IndexMap(3, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0))))
+    both = SemanticNode("and", "mask", ("cmp", "m"), i1((1, 4, 4)), (("operation", "arith.andi"), ("predicate", None)),
+                        index_maps=(IndexMap(3, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0)),) * 3)
+    joined = SemanticNode("cat", "concat", ("p", "and"), i1((1, 4, 6)), (("axis", 2),))
+    out = SemanticNode("out", "input", (), f32((1,)), effect="input")
+    source = KernelRequest(
+        (a, b, m, p, compare, both, joined, out), ("cat", "out"), ("external", "external"), (("out", "external"),),
+        "synthetic", lowering_policy="diagnostic",
+        constants=(ConstantBinding("a", "f32-le-raw", columns.tobytes().hex()),
+                   ConstantBinding("b", "f32-le-raw", rows.tobytes().hex()),
+                   ConstantBinding("m", "i1-raw", other.tobytes().hex()),
+                   ConstantBinding("p", "i1-raw", prefix.tobytes().hex())))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    assert [row["original"]["id"] for row in receipt["folds"]] == ["cmp", "and", "cat"]
+    expected = np.concatenate((prefix, (columns[None, None, :] <= rows[None, :, None]) & other.astype(bool)), axis=2)
+    produced = bytes.fromhex(next(c for c in folded.constants if c.node_id == "cat").data_hex)
+    assert produced == expected.astype(np.uint8).tobytes()
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()
