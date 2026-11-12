@@ -21,6 +21,11 @@ def main() -> None:
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--sparse-backgrounds",
+        action="store_true",
+        help="prove sparse host staging with two distinct nonzero omitted-VMEM fills",
+    )
     args = parser.parse_args()
     if args.out.exists():
         parser.error("model receipt output must be fresh")
@@ -67,24 +72,26 @@ def main() -> None:
         or last > 1048576
     ):
         raise ValueError("source VMEM window differs")
-    full_expected = bytearray(b"\xcd" * 1048576)
-    full_expected[first:last] = expected
     inventory = json.loads((args.atlas_source / "docs/selected-variant-inventory.json").read_text())
     if inventory["selected_sources"]["rtl_revision"] != compiled["selected_rtl_revision"]:
         raise ValueError("selected Atlas RTL differs")
     instructions = [model_instruction(row, inventory, isa) for row in decode_binary(inventory, image)["instructions"]]
     torch.set_num_threads(1)
     samples = []
-    for seed in (317, 719):
+    backgrounds = (0x5A, 0xA7) if args.sparse_backgrounds else (0xCD, 0xCD)
+    for seed, background in zip((317, 719), backgrounds, strict=True):
         config = DefaultHardwareConfig()
         config.arch_state_config = dataclasses.replace(
             config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed
         )
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
         core.load_program(InstantiableProgram(instructions))
-        core.arch_state.vmem.fill_(0xCD)
+        core.arch_state.vmem.fill_(background)
         core.arch_state.write_vmem(first, 0, torch.frombuffer(bytearray(initial), dtype=torch.uint8))
-        prelaunch_full_vmem_sha256 = digest(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
+        prelaunch_full_vmem = core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes()
+        prelaunch_full_vmem_sha256 = digest(prelaunch_full_vmem)
+        expected_full = bytearray(prelaunch_full_vmem)
+        expected_full[first:last] = expected
         core.arch_state.halted = False
         start = core.cycle_count
         while not core.is_finished() and core.cycle_count - start < 100000:
@@ -93,13 +100,13 @@ def main() -> None:
             raise RuntimeError("compiled unit ablation did not halt and drain")
         core.stop()
         observed = core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes()
-        if observed != full_expected:
-            mismatch = next(i for i, (got, want) in enumerate(zip(observed, full_expected, strict=True)) if got != want)
+        if observed != expected_full:
+            mismatch = next(i for i, (got, want) in enumerate(zip(observed, expected_full, strict=True)) if got != want)
             raise ValueError(
                 f"{source['mode']} output or full-VMEM guard differs at {mismatch:#x}: "
-                f"got {observed[mismatch]:02x}, want {full_expected[mismatch]:02x}; "
+                f"got {observed[mismatch]:02x}, want {expected_full[mismatch]:02x}; "
                 f"observed32={observed[mismatch : mismatch + 32].hex()} "
-                f"expected32={full_expected[mismatch : mismatch + 32].hex()}"
+                f"expected32={expected_full[mismatch : mismatch + 32].hex()}"
             )
         busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
         selected = (
@@ -120,6 +127,7 @@ def main() -> None:
         samples.append(
             {
                 "init_seed": seed,
+                "omitted_vmem_fill_byte": background,
                 "device_cycles": cycles,
                 "kernel_cycle_delta32_dbg1": kernel_cycles,
                 "instruction_csr": instret,
@@ -129,8 +137,9 @@ def main() -> None:
                 "checked_window_sha256": digest(observed[first:last]),
             }
         )
-    if {key: value for key, value in samples[0].items() if key != "init_seed"} != {
-        key: value for key, value in samples[1].items() if key != "init_seed"
+    varying = {"init_seed", "omitted_vmem_fill_byte", "prelaunch_full_vmem_sha256", "checked_full_vmem_sha256"}
+    if {key: value for key, value in samples[0].items() if key not in varying} != {
+        key: value for key, value in samples[1].items() if key not in varying
     }:
         raise ValueError("two seeded model replays differ")
     receipt = {
@@ -147,9 +156,13 @@ def main() -> None:
         "samples": samples,
         "valid_mac_count": source["valid_mac_count"],
         "vpu_scale_elements": source.get("vpu_scale_elements", 0),
+        "vpu_valid_lane_ops": source.get("vpu_valid_lane_ops", source.get("vpu_scale_elements", 0)),
+        "vpu_op_class_counts": source.get("vpu_op_class_counts", {}),
         "requires_dram": False,
         "dma_bytes": 0,
         "checked_full_vmem_bytes": 1048576,
+        "sparse_host_staging_verified": args.sparse_backgrounds,
+        "omitted_vmem_backgrounds": list(backgrounds),
     }
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
     print(

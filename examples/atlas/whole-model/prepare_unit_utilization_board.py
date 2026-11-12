@@ -178,7 +178,9 @@ def build(args: argparse.Namespace) -> dict:
         or model["dma_bytes"]
         or model["checked_full_vmem_bytes"] != VMEM_LIMIT
         or len(samples) != 2
-        or samples[0] != samples[1]
+        or [sample.get("init_seed") for sample in samples] != [317, 719]
+        or {key: value for key, value in samples[0].items() if key != "init_seed"}
+        != {key: value for key, value in samples[1].items() if key != "init_seed"}
         or samples[0]["checked_window_sha256"] != sha(expected)
         or samples[0]["unit_busy_cycles"][selected] <= 0
         or samples[0]["unit_busy_cycles"]["DmaExecutionUnit"]
