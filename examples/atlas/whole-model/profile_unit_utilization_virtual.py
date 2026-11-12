@@ -73,13 +73,13 @@ def main() -> None:
     if inventory["selected_sources"]["rtl_revision"] != compiled["selected_rtl_revision"]:
         raise ValueError("selected Atlas RTL differs")
     instructions = [model_instruction(row, inventory, isa) for row in decode_binary(inventory, image)["instructions"]]
-    config = DefaultHardwareConfig()
-    config.arch_state_config = dataclasses.replace(
-        config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=317
-    )
     torch.set_num_threads(1)
     samples = []
-    for _ in range(2):
+    for seed in (317, 719):
+        config = DefaultHardwareConfig()
+        config.arch_state_config = dataclasses.replace(
+            config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed
+        )
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
         core.load_program(InstantiableProgram(instructions))
         core.arch_state.vmem.fill_(0xCD)
@@ -119,6 +119,7 @@ def main() -> None:
             raise ValueError("compiler cycle profile contract failed")
         samples.append(
             {
+                "init_seed": seed,
                 "device_cycles": cycles,
                 "kernel_cycle_delta32_dbg1": kernel_cycles,
                 "instruction_csr": instret,
@@ -128,7 +129,9 @@ def main() -> None:
                 "checked_window_sha256": digest(observed[first:last]),
             }
         )
-    if samples[0] != samples[1]:
+    if {key: value for key, value in samples[0].items() if key != "init_seed"} != {
+        key: value for key, value in samples[1].items() if key != "init_seed"
+    }:
         raise ValueError("two seeded model replays differ")
     receipt = {
         "schema": "merlin.smolvla_unit_util_compiled_model.v1",
