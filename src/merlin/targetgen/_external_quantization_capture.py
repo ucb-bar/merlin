@@ -6,12 +6,32 @@ def unavailable_original_snapshot(reason="selected model2MLIR does not expose fr
     return {"status": "unavailable", "stage": "original", "reason": reason}
 
 
-def external_original_snapshot(exported, selection, config, original_snapshot, *, trace_supported):
+def external_original_snapshot(
+    exported, selection, config, original_snapshot, *, trace_supported, preapplied_identity=None, provenance=None
+):
     """Attest only the explicitly selected external export as the numeric source."""
-    if not trace_supported or exported is None or not all(selection):
+    if preapplied_identity is not None and (not trace_supported or exported is None):
+        raise ValueError("preapplied source identity requires an exact ExportedProgram and frontend tracing")
+    if not trace_supported or exported is None:
+        return original_snapshot
+    from m2m.capture.trace import snapshot_exported_program
+
+    if preapplied_identity is not None:
+        if all(selection):
+            raise ValueError("preapplied export identity cannot replace an external adapter selection")
+        if not isinstance(provenance, dict) or provenance.get("loader_provenance_status") != "declared":
+            raise ValueError("preapplied export requires declared loader provenance")
+        declared = provenance["loader_provenance"]
+        for key in ("quantization_id", "quantization_plan_sha256"):
+            if declared.get(key) != preapplied_identity[key]:
+                raise ValueError(f"preapplied export {key} differs from selected source identity")
+        snapshot = snapshot_exported_program(exported, stage="original")
+        if snapshot["sha256"] != preapplied_identity["source_export_sha256"]:
+            raise ValueError("preapplied export graph differs from selected source SHA-256")
+        return snapshot
+    if not all(selection):
         return original_snapshot
     from m2m.capture.external_quantization import validate_manifest
-    from m2m.capture.trace import snapshot_exported_program
 
     # The selected external export is the numeric source, not an earlier
     # floating-point model. Authenticate it before stamping this exact graph;
@@ -40,8 +60,21 @@ def add_arguments(parser):
     parser.add_argument("--quant-adapter", default="", help="installed external quantization adapter")
     parser.add_argument("--contract", default="", help="selected external contract JSON")
     parser.add_argument("--policy", default="", help="selected external policy JSON")
-    parser.add_argument("--expected-contract-sha256", default="", help="expected contract SHA-256 from the source receipt")
+    parser.add_argument(
+        "--expected-contract-sha256", default="", help="expected contract SHA-256 from the source receipt"
+    )
     parser.add_argument("--expected-policy-sha256", default="", help="expected policy SHA-256 from the source receipt")
+    parser.add_argument(
+        "--source-export-sha256",
+        default="",
+        help="independently selected SHA-256 of the exact preapplied ExportedProgram snapshot",
+    )
+    parser.add_argument(
+        "--quantization-id", default="", help="selected quantization plan identity for a preapplied export"
+    )
+    parser.add_argument(
+        "--quantization-plan-sha256", default="", help="independently selected quantization plan byte SHA-256"
+    )
 
 
 def select_external(args, parser):
@@ -54,7 +87,22 @@ def select_external(args, parser):
     for digest in digests:
         if digest and (len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest)):
             parser.error("expected source digests must be lowercase SHA-256 values")
+    preapplied = preapplied_export_identity(args, parser)
+    if preapplied is not None and all(selection):
+        parser.error("preapplied export identity and external adapter selection are mutually exclusive")
     return selection
+
+
+def preapplied_export_identity(args, parser):
+    keys = ("source_export_sha256", "quantization_id", "quantization_plan_sha256")
+    values = {key: getattr(args, key, "") for key in keys}
+    if not any(values.values()):
+        return None
+    if not args.already_quantized or not all(values.values()):
+        parser.error("preapplied export identity needs all three digests and --already-quantized")
+    if any(len(value) != 64 or any(c not in "0123456789abcdef" for c in value) for value in values.values()):
+        parser.error("preapplied export identity must contain lowercase SHA-256 values")
+    return values
 
 
 def prepared_module(model, *, already_quantized):

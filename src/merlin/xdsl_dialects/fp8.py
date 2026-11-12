@@ -90,8 +90,15 @@ if HAS_XDSL:
         resolves to the matching element type before falling back to the original logic.
         Everything else is delegated unchanged, so no other type parsing is affected.
         """
+        # Recent xDSL releases own these exact builtin types and their IRDL
+        # float constraints. Overriding their parser with our 0.68 fallback
+        # creates lookalike types that fail native arith.truncf verification.
+        from xdsl.dialects import builtin
         from xdsl.parser.attribute_parser import AttrParser
         from xdsl.utils.mlir_lexer import MLIRTokenKind
+
+        if all(hasattr(builtin, name) for name in ("Float8E4M3FNType", "Float8E5M2Type")):
+            return
 
         if getattr(AttrParser, _PATCH_FLAG, False):
             return
