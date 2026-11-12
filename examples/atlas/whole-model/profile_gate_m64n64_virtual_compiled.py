@@ -29,9 +29,12 @@ def main() -> None:
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--export-loader-dir", type=Path)
     args = parser.parse_args()
     if args.out.exists():
         parser.error("receipt output must be fresh")
+    if args.export_loader_dir is not None and args.export_loader_dir.exists():
+        parser.error("loader export directory must be fresh")
 
     import numpy as np
     import torch
@@ -366,6 +369,53 @@ def main() -> None:
         "dma_bytes": 0,
     }
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
+    if args.export_loader_dir is not None:
+        export = args.export_loader_dir
+        export.mkdir(parents=True)
+        activation_bytes = staged_a
+        weight_bytes = b"".join(staged_w)
+        output_bytes = b"".join(outputs)
+        program_bytes = image
+        regions = (
+            ("activation", "activation.bin", slots["activation_0_0"] * 4, activation_bytes),
+            ("weight", "weight.bin", slots["weight_0_0"] * 4, weight_bytes),
+            ("expected_output", "expected-output.bin", slots["gate_output_0_0"] * 4, output_bytes),
+        )
+        if (
+            slots["weight_0_0"] * 4 != slots["activation_0_0"] * 4 + len(activation_bytes)
+            or slots["gate_output_0_0"] * 4 != slots["weight_0_0"] * 4 + len(weight_bytes)
+        ):
+            raise ValueError("loader regions are not contiguous")
+        manifest_regions = []
+        for purpose, filename, at, data in regions:
+            if at % 4 or len(data) % 4:
+                raise ValueError("loader region must be word aligned")
+            (export / filename).write_bytes(data)
+            manifest_regions.append({
+                "purpose": purpose,
+                "file": filename,
+                "vmem_byte_address": at,
+                "word_count": len(data) // 4,
+                "sha256": digest(data),
+            })
+        (export / "program.bin").write_bytes(program_bytes)
+        loader_manifest = {
+            "schema": "merlin.atlas_sparse_resident_loader.v1",
+            "scope": receipt["reference_fp32_scope"],
+            "quantization_id": source.get("quantization_id"),
+            "program_file": "program.bin",
+            "program_sha256": digest(program_bytes),
+            "program_imem_words": len(program_bytes) // 4,
+            "input_regions": manifest_regions[:2],
+            "expected_output_region": manifest_regions[2],
+            "expected_output_tile_sha256": [digest(row) for row in outputs],
+            "model_receipt_sha256": digest(args.out.read_bytes()),
+            "model_prelaunch_full_vmem_sha256": samples[0]["prelaunch_full_vmem_sha256"],
+            "full_vmem_hash_requires_cd_fill": True,
+            "sparse_loader_checks_only_declared_outputs": True,
+            "board_runs": 0,
+        }
+        (export / "manifest.json").write_text(json.dumps(loader_manifest, indent=2) + "\n")
     print(json.dumps({"cycles": cycles, "valid_mac_per_cycle": useful_macs / cycles}))
 
 

@@ -82,3 +82,16 @@ and its prelaunch full-VMEM SHA256 is
 `3093c71bd8bb2b86dcf8075feb15166b9dc243157887f56cc1c3e69652d5b1c1`.
 The prepacked control narrows the gap but remains well below 70–80% and does
 not qualify as a deployable SmolVLA quantization path.
+
+## Sparse host-loader package
+
+`fixtures/gate_quantized_chain_n128_sparse_loader/manifest.json` binds the
+exact profiled program to three contiguous physical VMEM regions. The host
+loader writes BF16 activations at byte address `0x84000` (94,208 bytes) and
+FP8 weights at `0x9b000` (94,208 bytes), then checks the eight BF16 output
+tiles as one 16,384-byte region at `0xb2000`. Each region has a SHA256 and a
+little-endian word count; `program.bin` is 2,856 IMEM words. This sparse
+package was exported during the same exact two-seed model replay and binds
+the committed model receipt SHA. The model prelaunch full-VMEM SHA assumes a
+`0xcd` fill of all 1 MiB; a sparse physical loader checks declared outputs
+without claiming that full-state hash.
