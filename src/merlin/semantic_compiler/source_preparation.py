@@ -7,9 +7,31 @@ from .constant_math_precision import prepare_constant_math, verify_constant_math
 _LEGACY_SCHEMA = "merlin.source_preparation.v1"
 SCHEMA = "merlin.source_preparation.v2"
 _VIEWS_SCHEMA = "merlin.source_preparation.v3"
+_EMBEDDING_SCHEMA = "merlin.source_preparation.v4"
 
 
 def prepare_source(source, *, constant_math_policy=None, include_tensor_constants=True):
+    """Prepare exact indexing, numerical changes, then lookups made constant by folding."""
+    from .constant_embedding import rewrite_constant_embeddings
+
+    source, record = _prepare_indexed_source(
+        source, constant_math_policy=constant_math_policy, include_tensor_constants=include_tensor_constants
+    )
+    before = source
+    source, embeddings = rewrite_constant_embeddings(source)
+    if not embeddings["rewrites"]:
+        return source, record
+    return source, {
+        "schema": _EMBEDDING_SCHEMA,
+        "before_digest": before.digest(),
+        "after_digest": source.digest(),
+        "prepared": record,
+        "embeddings": embeddings,
+        "limits": record.get("limits", []),
+    }
+
+
+def _prepare_indexed_source(source, *, constant_math_policy=None, include_tensor_constants=True):
     """Prepare exact indexing before separately selected numerical changes."""
     from .affine_views import fuse_affine_views
 
@@ -77,6 +99,23 @@ def _prepare_numerical_source(source, *, constant_math_policy=None, include_tens
 
 def verify_source_preparation(source, record):
     """Reconstruct the source and replay stage order, limits and numerical policy."""
+    if isinstance(record, dict) and record.get("schema") == _EMBEDDING_SCHEMA:
+        from .constant_embedding import verify_constant_embeddings
+
+        if (
+            set(record) != {"schema", "before_digest", "after_digest", "prepared", "embeddings", "limits"}
+            or record["after_digest"] != source.digest()
+            or not isinstance(record["prepared"], dict)
+            or record["prepared"].get("schema") == _EMBEDDING_SCHEMA
+            or not isinstance(record["embeddings"], dict)
+            or not record["embeddings"].get("rewrites")
+            or record["limits"] != record["prepared"].get("limits", [])
+        ):
+            raise ValueError("source preparation embedding receipt has invalid fields or identity")
+        prepared = verify_constant_embeddings(source, record["embeddings"])
+        if prepared.digest() != record["before_digest"]:
+            raise ValueError("source preparation embedding input changed")
+        return verify_source_preparation(prepared, record["prepared"])
     if isinstance(record, dict) and record.get("schema") == _VIEWS_SCHEMA:
         from .affine_views import verify_affine_views
 
@@ -131,11 +170,16 @@ def verify_source_preparation(source, record):
 
 
 def preparation_filename(record):
-    composite = record.get("schema") in {SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA}
+    composite = record.get("schema") in {SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA, _EMBEDDING_SCHEMA}
     return "source-preparation.json" if composite else "source-constant-folding.json"
 
 
 def preparation_counts(record):
+    if record.get("schema") == _EMBEDDING_SCHEMA:
+        return {
+            **preparation_counts(record["prepared"]),
+            "source_constant_embedding_rewrites": len(record["embeddings"]["rewrites"]),
+        }
     if record.get("schema") == _VIEWS_SCHEMA:
         return {
             **preparation_counts(record["numerical"]),
