@@ -226,7 +226,9 @@ def main() -> None:
     manifest = {
         "schema": "merlin.atlas_connected_board_episode.v1",
         "workload": (
-            "smolvla_quantized_chain_mlp_m0n0_resident_interleaved"
+            "smolvla_quantized_chain_mlp_m0n0_weight_prefetch"
+            if abi.get("prefetch_up_weight", False)
+            else "smolvla_quantized_chain_mlp_m0n0_resident_interleaved"
             if resident_prepack
             else "smolvla_quantized_chain_mlp_m0n0"
         ),
