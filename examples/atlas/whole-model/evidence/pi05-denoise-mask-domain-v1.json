@@ -1,0 +1,73 @@
+{
+  "action_horizon": 50,
+  "finite_sentinel_f32_bits": "0xff333332",
+  "guaranteed_allowed_suffix_columns_per_row": 50,
+  "mask_shape": [
+    1,
+    1,
+    50,
+    1018
+  ],
+  "model_execution": false,
+  "nonempty_row_reason": "every suffix pad bit is true and suffix cumulative attention markers are all one, so all 50 suffix columns are kept in every suffix row for any prefix pad mask",
+  "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+  "openpi_source_sha256": "dcd7b6f508808ce4b7170a1720a4c62c6da04edae3652d16c94a469dca924e16",
+  "prefix_modes": [
+    {
+      "f32_codes": [
+        "0x00000000",
+        "0xff333332"
+      ],
+      "maximum_allowed_columns_per_suffix_row": 50,
+      "minimum_allowed_columns_per_suffix_row": 50,
+      "prefix_pad_mode": "all_prefix_padded",
+      "suffix_diagonal_allowed": true,
+      "valid_prefix_tokens": 0
+    },
+    {
+      "f32_codes": [
+        "0x00000000"
+      ],
+      "maximum_allowed_columns_per_suffix_row": 1018,
+      "minimum_allowed_columns_per_suffix_row": 1018,
+      "prefix_pad_mode": "all_prefix_valid",
+      "suffix_diagonal_allowed": true,
+      "valid_prefix_tokens": 968
+    },
+    {
+      "f32_codes": [
+        "0x00000000",
+        "0xff333332"
+      ],
+      "maximum_allowed_columns_per_suffix_row": 51,
+      "minimum_allowed_columns_per_suffix_row": 51,
+      "prefix_pad_mode": "one_prefix_valid",
+      "suffix_diagonal_allowed": true,
+      "valid_prefix_tokens": 1
+    },
+    {
+      "f32_codes": [
+        "0x00000000",
+        "0xff333332"
+      ],
+      "maximum_allowed_columns_per_suffix_row": 534,
+      "minimum_allowed_columns_per_suffix_row": 534,
+      "prefix_pad_mode": "alternating_prefix_valid",
+      "suffix_diagonal_allowed": true,
+      "valid_prefix_tokens": 484
+    }
+  ],
+  "prefix_tokens": 968,
+  "schema": "merlin.pi05_denoise_mask_domain.v1",
+  "scope": "pinned mask construction and four variants; no model, NPU, or RTL execution",
+  "source_checks": {
+    "denoise_prefix_concat": true,
+    "denoise_suffix_mask_call": true,
+    "source_diagonal_rule": true,
+    "source_pad_rule": true,
+    "suffix_attention_boundary": true,
+    "suffix_tokens_valid": true
+  },
+  "source_layer_equivalence": false,
+  "torch_version": "2.7.1+cpu"
+}

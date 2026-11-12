@@ -1,0 +1,88 @@
+{
+  "schema": "merlin.attention32_pretrained_vmem_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "source_sha256": "a919d30729a4b90d10fd60694a37094db52e866f99d63c895207b33a9b583d66",
+  "program_sha256": "a4770fe98832306edc05e0796860c74687cfb85001eef0777e13db10764c9037",
+  "program_bytes": 444,
+  "atlas_revision": "8ee175c8614b517f80048886685a3e4029b98520",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "atlas_opt_sha256": "afd8fec8f4e8acd69f8a0c9fd09b5e34dab7b7ec928831884ea6470332935255",
+  "atlas_emit_sha256": "ab8a89de616e55005fa2a17954b7df9fa091be0ca2b0b31cc050b1ef9c7bfc71",
+  "fixture_sha256": "7e33a9bb839937c7b4b61b8c6c1bfb8e492764ccfd988e632f89a454a1a9bca0",
+  "fixture_receipt_sha256": "4c8e2a236f5c5b11dcc3ea44d7f02e2ee656112d2954dbde9bc32c9df4766610",
+  "physical_qk_rhs_sha256": "3c991802e154d85c9d15fb1d666468937b4de0791cee7b3867d70053b9f2b5c0",
+  "physical_pv_rhs_sha256": "33d74e0083bc61925132dd60fd28acda82046ad905c94a40040fd36ef8e05ffe",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "model_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62",
+  "requires_dram": false,
+  "vmem_touched_bytes": 7168,
+  "vmem_guard_bytes": 8,
+  "vmem_snapshot_base": 4092,
+  "initial_vmem_sha256": "5e6a42f8545f4af02c9bea9ebe34ff5eb4f10227671935516b9dcafe5a9a0d60",
+  "model_snapshot_sha256": "756dd68f0d1dfa4ae084c950c826d40f1394bafe4522a7b13df7ce8504469b5a",
+  "model_snapshot_bytes": 7176,
+  "qk_e8m0_output_exponent": -12,
+  "pv_e8m0_output_exponent": -16,
+  "selected_policy": "unmasked 32-key, sqrt(32), BF16 VPU, E8M0-117 FP8 P",
+  "source_equivalence": "none: 32/64 reduction, 32/163 keys, no mask, and different P values",
+  "samples": [
+    {
+      "device_cycles": 3510,
+      "cycle_csr_delta": 3502,
+      "instruction_csr_delta": 1032,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 219,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 796,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 1557
+      },
+      "comparison": {
+        "probability_max_abs_vs_fp32_32key": 0.004367657405337358,
+        "pv_max_abs_vs_fp32_from_observed_p": 0.00012099742889404297,
+        "pv_max_abs_vs_fp32_32key": 0.0005613545008902598,
+        "probability_row_sum_min": 0.9833984375,
+        "probability_row_sum_max": 1.00927734375,
+        "output_min": -0.0262451171875,
+        "output_max": 0.040283203125
+      },
+      "output_sha256": "7ee3637ba369ad8803c4032b76c984435b3c6895722b01302ab13dd8e1b7be5d",
+      "packed_probability_sha256": "bd26fb3e576391dbaebff427944770bbc5a6231b8e2c9e8ad64b9800e13ba88d",
+      "relayout_probability_sha256": "2325b97c774090c83442062b164e13eedb248e5880692961d4b2ce67a8ea22bf"
+    },
+    {
+      "device_cycles": 3510,
+      "cycle_csr_delta": 3502,
+      "instruction_csr_delta": 1032,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 219,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 796,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 1557
+      },
+      "comparison": {
+        "probability_max_abs_vs_fp32_32key": 0.004367657405337358,
+        "pv_max_abs_vs_fp32_from_observed_p": 0.00012099742889404297,
+        "pv_max_abs_vs_fp32_32key": 0.0005613545008902598,
+        "probability_row_sum_min": 0.9833984375,
+        "probability_row_sum_max": 1.00927734375,
+        "output_min": -0.0262451171875,
+        "output_max": 0.040283203125
+      },
+      "output_sha256": "7ee3637ba369ad8803c4032b76c984435b3c6895722b01302ab13dd8e1b7be5d",
+      "packed_probability_sha256": "bd26fb3e576391dbaebff427944770bbc5a6231b8e2c9e8ad64b9800e13ba88d",
+      "relayout_probability_sha256": "2325b97c774090c83442062b164e13eedb248e5880692961d4b2ce67a8ea22bf"
+    }
+  ],
+  "modeled_busy_fraction": {
+    "mxu0": 0.04586894586894587,
+    "mxu1": 0.028774928774928776,
+    "vpu": 0.22678062678062677
+  }
+}

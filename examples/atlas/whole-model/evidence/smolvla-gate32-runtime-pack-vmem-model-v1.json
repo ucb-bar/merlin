@@ -1,0 +1,58 @@
+{
+  "schema": "merlin.gate32_runtime_pack_vmem_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "provenance": "hand_scheduled_machine_mlir_not_merlin_native_binding",
+  "source_sha256": "fe357eb76fa1a4fe41e4bda6d928ccfaa882c3ec83cb5fb1d147761bdab53730",
+  "program_sha256": "9d86504a03f7f543f469467fe424db20d7390ba5b5137652710822b48ec1285c",
+  "program_bytes": 168,
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "expected_bf16_sha256": "afca1cc6549bffc2c72f055dc0063d357d43af873a49a38dbf37fc7ad2ee2adb",
+  "expected_packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+  "source_activation_bf16_sha256": "1ddc3e256fa2d035aee5b9b9189470a60380a631ef45e6d715828056d19458ef",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "vmem_window_bytes": 6144,
+  "vmem_guard_bytes": 8,
+  "requires_dram": false,
+  "correctness": "exact on-device activation FP8 codes, pretrained BF16 output, inputs and guards; no DMA",
+  "samples": [
+    {
+      "device_cycles": 1099,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 17,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 197,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 210
+      },
+      "cycle_csr_delta": 1091,
+      "instruction_csr_delta": 33,
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+      "dma_bytes": 0
+    },
+    {
+      "device_cycles": 1099,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 17,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 197,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 210
+      },
+      "cycle_csr_delta": 1091,
+      "instruction_csr_delta": 33,
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+      "dma_bytes": 0
+    }
+  ]
+}

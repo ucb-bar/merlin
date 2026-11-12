@@ -1,0 +1,13 @@
+{
+  "schema": "merlin.smolvla_quantized_chain_mlp_phase_source.v1",
+  "phase": "prepack_m0_activation",
+  "kind": "device_resident_bf16_to_fp8_activation_prepack",
+  "m_block": 0,
+  "virtual_sha256": "c0a98cd50805d8a68fca59956c38432a7207d2ab92c40848fdf3837bfd9550ea",
+  "source_fixture_sha256": "d567373e2c787915b556a39f13d045c465af795579c7f76a56c047bada956a3f",
+  "source_receipt_sha256": "322493849ae464ba635180756d1554e0199bd3004d1490acf49141a463f07716",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "activation_e8m0_code": 121,
+  "requires_dram": false,
+  "dma_instruction_count": 0
+}

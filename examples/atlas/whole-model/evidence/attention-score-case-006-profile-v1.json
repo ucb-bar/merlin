@@ -1,0 +1,52 @@
+{
+  "checks": {
+    "input_sets": 2,
+    "inputs_and_guards": "unchanged",
+    "output": "exact"
+  },
+  "correctness": "passed",
+  "device_cycles": [
+    78035,
+    78035
+  ],
+  "execution_tier": "npu_model",
+  "host_timing": "unavailable: model instruction execution excludes CPU dispatch",
+  "launch_overhead_ticks": null,
+  "memory_contract": {
+    "backend": "curve",
+    "backend_class": "CurveMemoryBackend",
+    "curve_latency_mode": "unloaded",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096,
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "numerics": "rtl",
+    "parameters": {
+      "curves": "ee290sim_vcs_probe.json"
+    },
+    "vmem_size": 1572864
+  },
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "model_source_check": "complete_git_tree",
+  "model_source_tree": "865b46a9456f47b4360200e64f1d481eee8c1382",
+  "probe_scope": "whole_shape_nonstreamed",
+  "probe_shape": [
+    1,
+    160,
+    255
+  ],
+  "profiler_sha256": "52a8cc76758dfd7cd99beb3a49c2aeabfd15196a37c93415dfae528ccbbe9935",
+  "program_sha256": "0a14af26a936c7f9e5939e96c608dab40ad7cefe8cd1b81117c4842fbcaa0c0b",
+  "reloads": 0,
+  "source_shape": [
+    1,
+    160,
+    255
+  ],
+  "spills": 0,
+  "warm_host_ticks": null
+}

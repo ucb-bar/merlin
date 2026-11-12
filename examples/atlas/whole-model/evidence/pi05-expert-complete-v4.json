@@ -1,0 +1,873 @@
+{
+  "schema": "atlas.complete_projection_profile.v1",
+  "scope": "complete_source_shape",
+  "operand_kind": "deterministic_synthetic_admitted_e4m3; not model accuracy",
+  "numerical_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+  "source_shape": [
+    50,
+    4096,
+    1024
+  ],
+  "operand_shapes": [
+    [
+      50,
+      1024
+    ],
+    [
+      4096,
+      1024
+    ]
+  ],
+  "operand_scales": [
+    1.0,
+    1.0
+  ],
+  "scale_contract": "raw E4M3 input bits; no dynamic scale operands",
+  "body_shape": [
+    50,
+    160,
+    1024
+  ],
+  "launch_counts": [
+    1,
+    26
+  ],
+  "launch_order": [
+    "m",
+    "n"
+  ],
+  "persistent_core": true,
+  "launch_restart": "IFU/S1/PC/dmaBaseReg only; preserve DMA backend, registers, VMEM, DRAM and CSR",
+  "program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+  "execution_plan_sha256": "5b41093f124cdf1c8d7f81926a492f29903dd2a1049135a978c08020d66d7c44",
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "model_source_tree": "865b46a9456f47b4360200e64f1d481eee8c1382",
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "curve_latency_mode": "unloaded",
+    "numerics": "rtl",
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "vmem_size": 1572864,
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096
+  },
+  "cold_setup_seconds": 0.14243933407124132,
+  "samples": [
+    {
+      "variant": 0,
+      "launches": [
+        {
+          "m_panel": 0,
+          "n_panel": 0,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579907,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 1,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 2,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 3,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 4,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 5,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 6,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 7,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 8,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 9,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 10,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 11,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 12,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 13,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 14,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 15,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 16,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 17,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 18,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 19,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 20,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 21,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 22,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 23,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 24,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 25,
+          "valid_shape": [
+            50,
+            96,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        }
+      ],
+      "device_cycles": 15076907,
+      "dma_load_bytes": 17039360,
+      "dma_store_bytes": 532480,
+      "resource_bound_cycles": 11896430,
+      "resource_charges": {
+        "DRAM": 11896430,
+        "MXU0": 524160,
+        "MXU1": 0,
+        "VPU": 0,
+        "XLU": 0,
+        "S1": 358748,
+        "VLOAD": 582400,
+        "VSTORE": 18200
+      },
+      "dma_bytes_by_operand": {
+        "activation_load": 8519680,
+        "weight_load": 8519680,
+        "output_store": 532480
+      },
+      "profile_wall_seconds_including_staging_and_checks": 791.1643635689979,
+      "output_sha256": "f34db243ed47653d3cbf393baedd21492cec3c629e6814c7c1f49ff54f137bb0",
+      "useful_flops": 419430400,
+      "useful_flops_per_cycle": 27.819392929862868,
+      "mxu0_peak_flops_per_cycle": 2048,
+      "mxu0_peak_fraction": 0.013583687954034604,
+      "dma_bytes_per_cycle": 1.1654804264561691,
+      "resource_bound_utilization": 0.7890497699561323
+    },
+    {
+      "variant": 1,
+      "launches": [
+        {
+          "m_panel": 0,
+          "n_panel": 0,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 1,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 2,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 3,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 4,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 5,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 6,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 7,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 8,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 9,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 10,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 11,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 12,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 13,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 14,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 15,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 16,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 17,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 18,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 19,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 20,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 21,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 22,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 23,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 24,
+          "valid_shape": [
+            50,
+            160,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        },
+        {
+          "m_panel": 0,
+          "n_panel": 25,
+          "valid_shape": [
+            50,
+            96,
+            1024
+          ],
+          "device_cycles": 579880,
+          "dma_load_bytes": 655360,
+          "dma_store_bytes": 20480,
+          "resource_bound_cycles": 457555,
+          "bottleneck": "DRAM"
+        }
+      ],
+      "device_cycles": 15076880,
+      "dma_load_bytes": 17039360,
+      "dma_store_bytes": 532480,
+      "resource_bound_cycles": 11896430,
+      "resource_charges": {
+        "DRAM": 11896430,
+        "MXU0": 524160,
+        "MXU1": 0,
+        "VPU": 0,
+        "XLU": 0,
+        "S1": 358748,
+        "VLOAD": 582400,
+        "VSTORE": 18200
+      },
+      "dma_bytes_by_operand": {
+        "activation_load": 8519680,
+        "weight_load": 8519680,
+        "output_store": 532480
+      },
+      "profile_wall_seconds_including_staging_and_checks": 773.9253587319981,
+      "output_sha256": "b4f61aa2216157464aa96ed0b684ba06429438610e7de07f8e7636fa8a3189a8",
+      "useful_flops": 419430400,
+      "useful_flops_per_cycle": 27.819442749428262,
+      "mxu0_peak_flops_per_cycle": 2048,
+      "mxu0_peak_fraction": 0.013583712279994269,
+      "dma_bytes_per_cycle": 1.1654825136235083,
+      "resource_bound_utilization": 0.7890511830033801
+    }
+  ],
+  "rtl_fixture": {
+    "path": ".tmp/pi05-expert-complete-v4-rtl-fixture",
+    "program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+    "input_count": 112,
+    "output_sha256": "d0debcdb8bd8f97de8b76f65a0c1644b2ce1049ffd921ce589697e52938b08c7",
+    "input_sha256": [
+      "62672d68a2b5249982ae5d3a27ca978ea0195c36ce29d8017f0f4e6afc31aa0d",
+      "510219b18eb2e9d9c1c961ded55f1c0eb3ecead10618fe62f72a82f7d794a367"
+    ]
+  },
+  "rtl_status": "unverified",
+  "repeatability": {
+    "cycle_spread": 27,
+    "relative_spread": 1.790821443163307e-06,
+    "criterion": "relative spread <= 1e-5 across complete-shape samples",
+    "passed": true
+  },
+  "correctness": "all panels, complete output, inputs, and surrounding memory exact"
+}

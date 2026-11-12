@@ -1,0 +1,88 @@
+{
+  "schema": "merlin.atlas_source_shape_contracts.v1",
+  "model2mlir_sources": {
+    "workloads/gemma2_2b/loader.py": "10115b5a3d2e5d0de9e8ceb5db104d66c593b0a75259fe7d83ee9f17db2e3243",
+    "workloads/pi05/loader.py": "35691ae6b2a0f6bc0ba2948ec72fe3ad6d4d33a279e0e68e3934c8040c3d28c8",
+    "m2m/capture/causal_session.py": "aec57d84774300e102ee6e88dacc8f257daa892a8c6fdcd1be013e4f0d31fa01",
+    "m2m/capture/torch_mlir_bridge.py": "a5718940a1a4b1b916895f2632d67e4fe86c955131514316b00020d0656b83df",
+    "m2m/ir/decompositions.py": "0534df0aafdf2bc4db683f910f49c30131fa57351961f02b25ab092ef06d5a61"
+  },
+  "openpi_source_sha256": {
+    "models/model.py": "0d74bc1d8f4623ac3d8e543710b8bf75f9b95e588a3ebf6127c659e001385cff",
+    "models/pi0_config.py": "d321858c30b398126035ea2b6da09e1c422eeeebb5ebf8df631daf9dc77647fa",
+    "models/gemma.py": "7e42ada4ae7e9995f0ef3e33a0c224758323c2015e2d9d72ec15726a8a001d2a",
+    "models_pytorch/pi0_pytorch.py": "dcd7b6f508808ce4b7170a1720a4c62c6da04edae3652d16c94a469dca924e16",
+    "models_pytorch/gemma_pytorch.py": "225092e06509da0ae37bb9dca55c00d2804255bb1496f7c8700304b4c52a95eb",
+    "models_pytorch/preprocessing_pytorch.py": "6a44e91be2d7a724c6140d2cc98ed0a631b8d38bbb29f63b380a0a19f903bbf6",
+    "models_pytorch/transformers_replace/models/gemma/modeling_gemma.py": "17eeb54e277939e58cd6f8a92719a275e36baf0c9f463b2754227d42f87aedde",
+    "models_pytorch/transformers_replace/models/siglip/modeling_siglip.py": "ef2e99500f263fdd78db9d4d9a255e29d844eb92f53c25ad640f8056700ef84b",
+    "models_pytorch/transformers_replace/models/paligemma/modeling_paligemma.py": "c945d330b829264f927f3ee5339f977238631772de07a28e855e265bb85fd53c"
+  },
+  "sources": {
+    "model2mlir_commit": "b7a422dde4c69ba9062c6b1a9cadf453a54dd27d",
+    "openpi_commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+    "openpi_gemma_config": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models/gemma.py",
+    "openpi_pi05_config": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models/pi0_config.py",
+    "openpi_pi05_pytorch": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models_pytorch/pi0_pytorch.py",
+    "openpi_pytorch_gemma": "https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/models_pytorch/gemma_pytorch.py",
+    "transformers_pinned_version": "4.53.2",
+    "openpi_torch_version": "2.7.1",
+    "transformers_paligemma_config": "https://github.com/huggingface/transformers/blob/v4.53.2/src/transformers/models/paligemma/configuration_paligemma.py",
+    "transformers_gemma2_model": "https://github.com/huggingface/transformers/blob/v4.53.2/src/transformers/models/gemma2/modeling_gemma2.py",
+    "atlas_kernel_library_pin": "f9be64642907814caad500afd1e6fd6ad4bfcd48",
+    "gemma2_model_id": "google/gemma-2-2b-it",
+    "pi05_checkpoint_id": "gs://openpi-assets/checkpoints/pi05_base"
+  },
+  "assumptions": [
+    "Structural plan from source configs; no torch.export capture or checkpoint weights were read.",
+    "Gemma session uses model2mlir defaults: 128-token prefill, 32 one-token decode steps, 160-slot functional static cache. Decode attention geometry uses the static key extent, not the number of valid keys.",
+    "Gemma prefill lm_head is priced for all 128 logits rows; dead-code elimination may reduce this to the final row.",
+    "pi0.5 uses one prefix and 10 denoising steps, the openpi sample_actions default. The model2mlir loader captures prefix plus one denoise step, not the whole loop.",
+    "The pi0.5 source loader initializes float32 weights randomly; real pi05_base weights and real input observations are absent from this shape-only result.",
+    "Source logical bytes assume float32 operands and count repeated weight extents; they are not quantized memory, DRAM traffic, or a memory requirement.",
+    "Only GEMM, patch convolution, and QK/PV attention matmul FLOPs are priced; elementwise, normalization, masks, cache handling, and preprocessing remain unknown.",
+    "Known no-variant statuses use Nicolas's pinned kernel-library shape limits (attention head dimension 64; RMSNorm width 2048); they do not establish semantic compiler failure."
+  ],
+  "gemma2_2b": {
+    "layers": 26,
+    "hidden": 2304,
+    "ffn": 9216,
+    "query_heads": 8,
+    "kv_heads": 4,
+    "head_dim": 256,
+    "vocab": 256000,
+    "prefill_tokens": 128,
+    "decode_steps": 32
+  },
+  "pi05": {
+    "images": 3,
+    "patches_per_image": 256,
+    "text_tokens": 200,
+    "action_dim": 32,
+    "action_horizon": 50,
+    "steps": 10,
+    "vocab": 257152,
+    "vision": {
+      "layers": 27,
+      "width": 1152,
+      "ffn": 4304,
+      "heads": 16
+    },
+    "vlm": {
+      "layers": 18,
+      "width": 2048,
+      "ffn": 16384,
+      "heads": 8,
+      "kv_heads": 1,
+      "head_dim": 256
+    },
+    "expert": {
+      "layers": 18,
+      "width": 1024,
+      "ffn": 4096,
+      "heads": 8,
+      "kv_heads": 1,
+      "head_dim": 256
+    }
+  }
+}

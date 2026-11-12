@@ -1226,7 +1226,11 @@ def main(argv: list[str] | None = None) -> int:
     from .common.compile_trace import StopAfterStage
     from .compile import command, debug
 
-    ap = command.parser(_RVV_DTYPES, _RUNS, "k1", ("k1", "zephyr", "spike", "verilator"))
+    args = sys.argv[1:] if argv is None else argv
+    ap = command.parser(
+        _RVV_DTYPES, _RUNS, "k1", ("k1", "zephyr", "spike", "verilator"),
+        discover_oot_targets="--atlas-bringup-no-dram" not in args,
+    )
     a = ap.parse_args(argv)
     if a.list_passes:
         return command.list_passes(a)
@@ -1235,7 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
     selection = command.pass_selection(ap, a)
     command.validate(ap, a)
     trace = debug.request_from_args(ap, a, target=a.target, workload=str(a.workload))
-    run = a.run or ("none" if a.model_build else "k1" if a.target == "rvv" else "spike")
+    run = a.run or ("none" if a.model_build or a.bringup_no_dram else "k1" if a.target == "rvv" else "spike")
     try:
         with debug.opened(trace, ["merlin-compile", *(sys.argv[1:] if argv is None else argv)]) as opened:
             res = _dispatch(a, run, selection)
@@ -1271,6 +1275,19 @@ def _dispatch(a, run: str, selection) -> dict:
 
 def _workflow(a, run: str) -> dict:
     """Dispatch to the workflow the arguments select."""
+    if a.bringup_no_dram:
+        from .compile.bringup_adapter import compile_with_adapter
+
+        return compile_with_adapter(
+            target=a.target,
+            workload=a.workload,
+            virtual_ir=a.bringup_virtual_ir,
+            source_receipt=a.bringup_source_receipt,
+            output=a.output,
+            compiler_bin=a.bringup_compiler_bin,
+            compiler_source=a.bringup_compiler_source,
+            profile_kernel_cycles=a.bringup_profile_kernel_cycles,
+        )
     if a.model_build:
         from .compile.baremetal_model import compile_saved_model
 

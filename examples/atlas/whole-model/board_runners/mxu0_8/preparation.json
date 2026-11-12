@@ -1,0 +1,22 @@
+{
+  "schema": "merlin.gate32_reversible_board_preparation.v1",
+  "case": "mxu0_8",
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "fixture_receipt_sha256": "f5429916ff747cc4f4d2214cef0e03a3d471671e8222e7f7a96ada516bd8cb24",
+  "model_receipt_sha256": "bf0d5fe4c23c3f555f82b9f8a3fc9a93734f10056f260c59b5554560df1581d8",
+  "source_sha256": "d61282b4e84e354520353e466ababeac291f92eab0a2414bd33dbfcf9581fca8",
+  "image_sha256": "37356122041741dd9c2c45b76261a716c85ba4269f8ba6dc7a9eede7e2eba3c9",
+  "image_bytes": 464,
+  "output_sha256": "66235295bea543dff8b95c8a957e02f4464def40895282afd18588236a40a00c",
+  "output_words": 4096,
+  "vmem_window_bytes": 18432,
+  "vmem_guard_bytes": 8,
+  "vmem_save_words": 4610,
+  "imem_save_words": 116,
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "model_cycle_csr_delta": 2225,
+  "model_instret_csr_delta": 107,
+  "requires_dram": false,
+  "board_ready": true,
+  "board_executed": false
+}

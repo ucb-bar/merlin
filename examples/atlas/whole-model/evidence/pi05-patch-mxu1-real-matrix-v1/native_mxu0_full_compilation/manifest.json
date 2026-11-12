@@ -1,0 +1,31 @@
+{
+  "artifact_kind": "program",
+  "atlas_emit_sha256": "9c609779a87d799884d2cabd05228f40d87441dc94fa39443397318fd129e1df",
+  "atlas_opt_sha256": "f82304b293192821e8492c9cae95fa10076908ac64c5a0da9df8f97f38864ba4",
+  "binary_sha256": "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f",
+  "binding_source_sha256": "4341aa5bc9b53db7fa9e76cd333a26ade9530311db00bfab172093556b04680b",
+  "compile_mode": "diagnostic",
+  "engine": "merlin_native",
+  "execution_plan_sha256": "c30777d856d130bf84f2c4b94dfa294b0e334c0aa127c05994e1115b2f052d9c",
+  "execution_requires": "streamed_host_dispatch",
+  "io_memory_bytes": 262144,
+  "loop_lowering_source_sha256": "d8ed0a04f2a15e0f55990829c0a97e6fe6e819eed98dd17d9f427f864a36d421",
+  "lowering_pipeline": "mandatory",
+  "native_snapshot_sha256": "6e608b19fac7a7c249ae1bc21e30ee853c23885c38ed1173a162a70a06c1f51f",
+  "qualification_scope": "diagnostic_only",
+  "request_digest": "c38e80a3088abc6e4301561768fd89b938a49288139d4f3d02e8b16c9892110f",
+  "schema": "atlas.native_looped_mnk_compilation.v1",
+  "semantic_qualification_pipeline": "mandatory",
+  "stage_artifacts": {
+    "atlas-machine.mlir": "0fdf8c44e54e06b9d596025a992c6e594703de21385db8fdf0f10beeb6212746",
+    "atlas-virtual.mlir": "af4bdd8b0f00422e49d260188cefc6d912bf7f6c6b51fe1be3e74ffcd98ab5b8",
+    "execution_plan.json": "c30777d856d130bf84f2c4b94dfa294b0e334c0aa127c05994e1115b2f052d9c",
+    "looped-mnk-tiling.json": "f946c96d7b93ee07a8da1c85e46e12dd68502e26d0dcd20f3293c86faf62dd42",
+    "physical-program.json": "7b3061c777c2a0ad89468e8db9833761bb620de2fcf4ce89a0aec744f0b0e5d8",
+    "source-request.json": "f38762c8a1c833a907510509245150f8b888ae740ed4489b9de2cab0400fb818",
+    "tile-body-selection.json": "25fb73979a3a6036943ede22e633b2bc547e9e62b03f84e7930fb88516856dd8"
+  },
+  "target_identity": "atlas-rtl-0079c0541111197741a231c002e3843fa6f545b2:movement-mxu01-vpu-pack-tile-v24",
+  "target_inventory_sha256": "d963f4e5b0a0b2674358f1512380825cddb993ac5aa41736a619bc1f5a6ad3f5",
+  "tile_body_check_fingerprint": "d9e00df2ce84e11bc34424fbdcb72c84bdf169ce1b683832a9cb6e3ca02945bd"
+}

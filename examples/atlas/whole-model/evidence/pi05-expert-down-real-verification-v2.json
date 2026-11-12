@@ -1,0 +1,57 @@
+{
+  "device_cycles": [
+    14561129,
+    14561102
+  ],
+  "dma_bytes_by_operand": {
+    "activation_load": 8388608,
+    "output_store": 131072,
+    "weight_load": 8388608
+  },
+  "dma_load_bytes": 16777216,
+  "dma_store_bytes": 131072,
+  "format_only_vs_source_f32": {
+    "max_abs": 0.519927978515625,
+    "mean_abs": 0.03799792225192959,
+    "rms": 0.05199192636635597
+  },
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_latency_mode": "unloaded",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096,
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "numerics": "rtl",
+    "vmem_size": 1572864
+  },
+  "model_vs_format_only_f32": {
+    "max_abs": 4.991641998291016,
+    "mean_abs": 0.07427011128012964,
+    "rms": 0.14710526538003169
+  },
+  "model_vs_source_f32": {
+    "max_abs": 5.293601989746094,
+    "mean_abs": 0.08692301061564195,
+    "rms": 0.1593680037545844
+  },
+  "operand_manifest_sha256": "91cfaa76f0d26d73cc2b1d6b2a2ae13c9d3c91d612675af6943018f419c0af1b",
+  "output_sha256": "b6edca603e47f28fe303cf7210f3c474cabda311055ba4a5bddebbc1b9d4a03f",
+  "program_sha256": "adf4a0910935dc2c79dec6cd89e2ffc3c208c96b9fb630ec7f51ab5c7e631873",
+  "receipt_sha256": "4a2dd8875b8bfb9330d88c4756382af8b682fdbf979f2e335f38821300b9b15a",
+  "rtl_fma_sampled_mac_checks": 5,
+  "rtl_timing_measured": false,
+  "schema": "merlin.atlas_pi05_real_expert_projection_verification.v1",
+  "scope": "one_complete_expert_down_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation",
+  "source_layer_equivalence_qualified": false,
+  "source_rms_f32": 3.486165223220356,
+  "worst_unrounded_dot_coordinate": [
+    2,
+    735
+  ]
+}

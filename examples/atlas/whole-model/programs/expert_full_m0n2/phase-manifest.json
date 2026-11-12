@@ -1,0 +1,2023 @@
+{
+  "schema": "merlin.expert_full_layer_phase_manifest.v1",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "compiler_pipeline": "registered --atlas-compile",
+  "model_receipt_sha256": "c0f1aaf0f27785036d830e1bfbd11ad8ee8dfa2075e78330da585c7f1257158f",
+  "source_abi_sha256": "3d1d2f966ccf21b5d931bd946248d0974b6d3ae839e344e9c64c8190723b8256",
+  "m_valid_rows": 32,
+  "n_valid_cols": 64,
+  "imem_limit_bytes": 65536,
+  "vmem_bytes": 1048576,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "activation_pack_e8m0_code": 122,
+  "weight_e8m0_code": 116,
+  "initial_memory_fill_byte": 205,
+  "initial_overlays": "A5 sentinels in gate/up scratch, product slots, and full output buffer, then source BF16 activation and immutable weight tile 0",
+  "initial_stages": [
+    {
+      "byte": 540672,
+      "bytes": 47104,
+      "sha256": "81fed94f0ebcbd7e3820fbb24e55152f7e8733388dfdf988110ca3aa0b8d266b",
+      "purpose": "source BF16 activation M block 0"
+    },
+    {
+      "byte": 587776,
+      "bytes": 23552,
+      "sha256": "9600f0fefb1d9813229e35b00ff97bb362bf11b4cebcd0ac22f3e6e3a96120dc",
+      "purpose": "immutable gate weight tile 0"
+    },
+    {
+      "byte": 611328,
+      "bytes": 23552,
+      "sha256": "af7d614ef1f4937f10ceca13d25885d65a6a10a36dd19c9791b21595cb017da8",
+      "purpose": "immutable up weight tile 0"
+    }
+  ],
+  "initial_source_activation_bytes": 47104,
+  "initial_immutable_weight_bytes": 47104,
+  "immutable_weight_upload_bytes_after_initial_stage": 3098624,
+  "program_upload_bytes": 305948,
+  "device_cycles_excluding_uploads": 485542,
+  "physical_upload_transport_qualified": false,
+  "phase_transition": "halt/drain, upload only immutable FP8 weights and next program, reset fetch/control while retaining entire VMEM",
+  "one_flag_compile_example_last_phase": [
+    "/home/agustin/.local/bin/python",
+    "-m",
+    "merlin.compile_cli",
+    "--atlas-bringup-no-dram",
+    "--workload",
+    "smolvla-expert-down_m0_n01_k2048",
+    "--bringup-virtual-ir",
+    "/scratch/agustin/merlin/tasks/smolvla-expert-mlp/.tmp/full-layer-m0n2-v2/down_m0_n01_k2048.mlir",
+    "--bringup-source-receipt",
+    "/scratch/agustin/merlin/tasks/smolvla-expert-mlp/.tmp/full-layer-m0n2-v2/down_m0_n01_k2048.source-receipt.json",
+    "--bringup-compiler-bin",
+    "/scratch/agustin/merlin/tasks/smolvla-expert-mlp/.tmp/atlas-full-build/bin",
+    "--bringup-compiler-source",
+    "/scratch/agustin/merlin/tasks/smolvla-expert-mlp/atlas-mlir",
+    "--output",
+    "/scratch/agustin/merlin/tasks/smolvla-expert-mlp/.tmp/full-layer-cli-all-m0n2/down_m0_n01_k2048",
+    "--run",
+    "none",
+    "--json"
+  ],
+  "one_flag_all_images_recompiled": true,
+  "phases": [
+    {
+      "index": 0,
+      "name": "producer_m0_k00",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 0,
+      "virtual_sha256": "8b3a18cb1d0ab2a177a7b04c7cef3ecff71ab89a1936c0b3b72f26b7840ed174",
+      "program_sha256": "fedd115e3ee88631732a2f4931a92544a5ef0679537c101134875f1a521e6875",
+      "program_bytes": 4588,
+      "immutable_uploads": [],
+      "output_byte": 642048,
+      "output_bytes": 2048,
+      "output_sha256": "370768090c1be95b122bcd4a2eae61f952ab4e16b8a6040c1255e4ec35e0bc4d",
+      "post_phase_full_vmem_sha256": "d75e6860bf7312b7ce2c01e2e12b88abbc1e6e24bd74639171131e0763ff0a54",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 1,
+      "name": "producer_m0_k01",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 1,
+      "virtual_sha256": "a7ed7378cc22f83436aff2409957148b6d1c77c6f81ee738ccedcef38e5cac63",
+      "program_sha256": "3c46ff7f1000646e6b6e5d16ff8a38e36bd0b8d4d77a17ae2031e4438f2fd473",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "741e38b8c8b83149eb51758611c08c7494a947bdda4d8d9a5a8c8daf8258e477",
+          "purpose": "immutable gate tile 1"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "7ce0e3816e3587514a7e7cbeb6dd73d4298fe9ffaf5f900dbecc20af82dab228",
+          "purpose": "immutable up tile 1"
+        }
+      ],
+      "output_byte": 644096,
+      "output_bytes": 2048,
+      "output_sha256": "f2429480a5475b398cf4c70478d05a21f2d5b6e61bd71110185f40f61d3a432c",
+      "post_phase_full_vmem_sha256": "bf064db3f4cbe24e167d132ef1a3387ffaf3714d940af7cf5c0095bded01ebcb",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 2,
+      "name": "producer_m0_k02",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 2,
+      "virtual_sha256": "a4395af0cd21a736eb09ff8ac8ea042d4d736db9a49b7aba4841de9888320044",
+      "program_sha256": "6b0d17735282e46766f1cc5be1e8a3a13abd20806dccec1a4aecb2dd8bb2677b",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "df33e23022f8854efdadefed186f4010e2d23af38e0669506b09483616c27ad0",
+          "purpose": "immutable gate tile 2"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "eaf6ef443b3f05ed6efd872fc18d0450131656baf7d2035a2da9f63fff3f2025",
+          "purpose": "immutable up tile 2"
+        }
+      ],
+      "output_byte": 646144,
+      "output_bytes": 2048,
+      "output_sha256": "aee460abef6b4dc72794d7b20f20a1c9e79f6e2fb9c5e57b355a4a2d8dd20d74",
+      "post_phase_full_vmem_sha256": "fc6fab22844715898e6d5112ba030cf16a6e655adbddb06156adbea10fce2471",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 3,
+      "name": "producer_m0_k03",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 3,
+      "virtual_sha256": "770ad50da1e77a94d45b785cdc86bcdaf216a9e26c2abf881fa1f40fe9dbf9c4",
+      "program_sha256": "f5a23dfe0c809ccec1642411144306267a92ebf17db994576a05b4ec0d5fbf1d",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "562f3766a0a66f68448d178cc8bf05cc3765cb7d61bc9e8d33e8f999ac3c8cfd",
+          "purpose": "immutable gate tile 3"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "e0db5f5c1e63df8129a78aa4b061feaf48d8168509d763ffeeb1c4614a858a24",
+          "purpose": "immutable up tile 3"
+        }
+      ],
+      "output_byte": 648192,
+      "output_bytes": 2048,
+      "output_sha256": "5eee5a27c716e2fd1d908b1c1e48192cadd80ffa6809f346f8ae96750667605d",
+      "post_phase_full_vmem_sha256": "ffb1304c8a2d27a95177076bcbd2fdeaa6836a82530414c7e3ddaf72b4f030c8",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 4,
+      "name": "producer_m0_k04",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 4,
+      "virtual_sha256": "ee9aadcd8725847660ed08cb701680142691344c92d594199ddc55da72e9d3a0",
+      "program_sha256": "48943c95f6b1974049a84a3856851f522d759247c8cbbf273259ee9243d03ae5",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "7cc5da165025370d165d75f671c5a9b0b38f35e5fc04d22b951860c531a664f3",
+          "purpose": "immutable gate tile 4"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "1fef705ebc68eefa54f0d41d913cde806aaaab80e71d14dd32316f661a3ed99c",
+          "purpose": "immutable up tile 4"
+        }
+      ],
+      "output_byte": 650240,
+      "output_bytes": 2048,
+      "output_sha256": "f5e669503c8376a6b290c57637af34d8330b0531d4259e7b740555b8f04aa74f",
+      "post_phase_full_vmem_sha256": "1575287b2236bfbd21ee33953a5df0eb35fca12d270c72f5e3d3503f34b83e93",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 5,
+      "name": "producer_m0_k05",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 5,
+      "virtual_sha256": "a75af62097f196f5c79b1786cdb55b6e7954becf229d0fe68819a78d16c13025",
+      "program_sha256": "4b8ea0b8da2d5ddab59a6d42a9042b3a03c31b91a4517107a92de66b36524feb",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "715a5ab1af36b4aab819bec569230e2cc33025f3fc364bf6955238b98ef638f1",
+          "purpose": "immutable gate tile 5"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "61480305ab89ddbec6bd24202edc5c0716f4ae6463ea222930b43953e7b66f11",
+          "purpose": "immutable up tile 5"
+        }
+      ],
+      "output_byte": 652288,
+      "output_bytes": 2048,
+      "output_sha256": "41d6d695685d85d0321594e6101792d0310463c46e7d2ce74f6ba5c44a99ce3f",
+      "post_phase_full_vmem_sha256": "95b18b90cb030f02e4d85a9f952632f03a1389ca5f1a2aa71be0a97da4f25181",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 6,
+      "name": "producer_m0_k06",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 6,
+      "virtual_sha256": "30d1ae2d1a6b7fcecb358d854bdeb59e6e2221c3b6c5283d341bc9fedda743f7",
+      "program_sha256": "8ea1600c606be269c4164c91efa31e36b5a91c9b1cb842c9b5ce4af5b72b90ec",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "121292fa3451bdbc6c285e9824d575a1e4d8e22d0145fb9611d4c05cb3160ebc",
+          "purpose": "immutable gate tile 6"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "0d5173fd869a6660075c4ea7754632e8827e49a32e3bd5c065f9c182623cf4cd",
+          "purpose": "immutable up tile 6"
+        }
+      ],
+      "output_byte": 654336,
+      "output_bytes": 2048,
+      "output_sha256": "2e92d953b9752305ee33b30b386eede5e4aa911f92af154382e625d44a8991cb",
+      "post_phase_full_vmem_sha256": "f27fe95afb3f7843980f2cbeb1499cd03351430fce05646749248eef2fd37396",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 7,
+      "name": "producer_m0_k07",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 7,
+      "virtual_sha256": "a537a17739886eac016ed0620b6bcca97a5b7b6c6750d60eb1b22b62d6b1b6ba",
+      "program_sha256": "e7c951c64182aeedb98a900a4d730e19ba3c899cf918af839f6785463d6742db",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "59ba8c71e6c982f0790c38526886e6d9b250285ab39dc368a098c151ea438daa",
+          "purpose": "immutable gate tile 7"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "287875783e037dc4b7a95219715e41cb60ebb8eb4d40bacae71e7f44cdcac127",
+          "purpose": "immutable up tile 7"
+        }
+      ],
+      "output_byte": 656384,
+      "output_bytes": 2048,
+      "output_sha256": "8f99a2b11e59c5cb5ac65b70d23a5ad528d3ef1451cc32f946d74d90c18799cd",
+      "post_phase_full_vmem_sha256": "8edc44c27966128e4b7c96a848865264d5ec7b4e62c2a6e5e7dc55c3c57d951b",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 8,
+      "name": "producer_m0_k08",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 8,
+      "virtual_sha256": "637ded3b0e912286dd5f3881b9b8e41c0d1ca56570f2bf42fd6ffdb0977ed6a4",
+      "program_sha256": "9f4110a20512c6b620a0c440f730f42bcc32d92e479ef037c67b073b8d99352e",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "c4851cd010f278bb4ae560c198da0f46943d0ad1d379daaacbba62b288e650c6",
+          "purpose": "immutable gate tile 8"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "7bc3717edd7127f133a2ad0547079261148560537485449ea5c42da3f55dd99f",
+          "purpose": "immutable up tile 8"
+        }
+      ],
+      "output_byte": 658432,
+      "output_bytes": 2048,
+      "output_sha256": "424229a82d815f41b336f09fe2bfde290045d458b66e0dcd3c301df87d8e3621",
+      "post_phase_full_vmem_sha256": "430d1d6482fe07702cfd04d1ff433295eb079c3a4e6e2bb18b0adbdbcfe18da9",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 9,
+      "name": "producer_m0_k09",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 9,
+      "virtual_sha256": "63bb71cf8c8ea618500983dda23d3749275af19e228ba244ae207f85348f0321",
+      "program_sha256": "b35afbbe439e9163daa4c3f1798f234ae348ca69efec82e2747e4f78f33835cb",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "c6d769b7529013b43793bd12db108890a5b0abb1d35ea2295bb33b040078f178",
+          "purpose": "immutable gate tile 9"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "c4c8125f9ca8a9cdaee3a2f8bfad4b8a7d7c86363cc890475bfc94b2a4eb5eb5",
+          "purpose": "immutable up tile 9"
+        }
+      ],
+      "output_byte": 660480,
+      "output_bytes": 2048,
+      "output_sha256": "60c4e7d0d7375560151eedce186f673c38310bc740d24188f01caf3fb9bbc855",
+      "post_phase_full_vmem_sha256": "8ca857327f6b5817a54ac10f7a0c2953b6755409a76de3f34195a66b0264d6bc",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 10,
+      "name": "producer_m0_k10",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 10,
+      "virtual_sha256": "5282a633ca59f7d1146ffec9a3dc04d1058e4ecbe61be7eef5b2a233fe5ff8d6",
+      "program_sha256": "07e8d4e5e6b1cd06c92ab3fa9e068a8e9eacf3c76cf724fdaa44d9209f6f8541",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "e5950d276765b99eb94f9c59240c665607002a724f426317a8339fb49e8fd8dc",
+          "purpose": "immutable gate tile 10"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "96f365f7a625a9c7758a17ed3593831de015c7fe3188625bc2da9007dc26e0c0",
+          "purpose": "immutable up tile 10"
+        }
+      ],
+      "output_byte": 662528,
+      "output_bytes": 2048,
+      "output_sha256": "80cf457f1ec62e7cf9a42014cfffbb3f2701c81117a43a70705ff59290ef82c2",
+      "post_phase_full_vmem_sha256": "37fd6b80d6b3acbe89a1303fca908676d3f835f9be7065d517f8b98032da56e9",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 11,
+      "name": "producer_m0_k11",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 11,
+      "virtual_sha256": "fccb26bfac9eca4489bd8a40def7f99d8570f0e38f4047fa051f2f3a6c021342",
+      "program_sha256": "342b1e308da217aee7cd55d90a88b1e75cfc14d3c628b5125964fc4edbda9458",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "9accbc14be48e6e37941343a19331e750d7fa19eba89c7fd9841506ec8f50700",
+          "purpose": "immutable gate tile 11"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "cc413b1fc5932df8af02e268ee00001c0775bf8bd1b1d38cb64a604ef647b8ac",
+          "purpose": "immutable up tile 11"
+        }
+      ],
+      "output_byte": 664576,
+      "output_bytes": 2048,
+      "output_sha256": "c805d4aa437cf26845c71715e8d4c217453aa72f3ad04baa058bf6390a5b8309",
+      "post_phase_full_vmem_sha256": "627b37e7d57e39a99f95195f600b72fd6ba86bfdad325667e75754e033427d00",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 12,
+      "name": "producer_m0_k12",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 12,
+      "virtual_sha256": "e16e6a045c59794b64e651a4c069b9ac7bbf06ffc78f35d664b7fb4bb1f396c7",
+      "program_sha256": "6260c1b1631713fd207e6cb613b80d0c380255b9c2531267573e2fe7743a571d",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "7eb94c0846e56059581765aeb9f26580f907f327e470ad658417eee9090ea984",
+          "purpose": "immutable gate tile 12"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "75dc3680a4e8552d4079d78a68673cd8e73ca07de32131e60d2bb17b692d379e",
+          "purpose": "immutable up tile 12"
+        }
+      ],
+      "output_byte": 666624,
+      "output_bytes": 2048,
+      "output_sha256": "0814a5b442a23b14b3e865896ed35cf45d4495916706e25b1075c886bf781bfd",
+      "post_phase_full_vmem_sha256": "4da3e073e3de6b42b2c34410dec28b7ce13e516cf584c2bf8ce46f67056f9d70",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 13,
+      "name": "producer_m0_k13",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 13,
+      "virtual_sha256": "593831137151a15fc69194b8585a80115d32bec2a7ad8b5a03bba69f14d3b6b2",
+      "program_sha256": "3827a2a793f48e4f6cd04b1e54898591a533befbef830c215de1d59699161cf9",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "ef8be1c34f37b2fe41ad73a46f694dcee6463aff96d8b8d5eed63f0bb54489d9",
+          "purpose": "immutable gate tile 13"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "2d1802555853437b1e1e146527f511abdaa4e73489f80a72d2b31033f2c54ec1",
+          "purpose": "immutable up tile 13"
+        }
+      ],
+      "output_byte": 668672,
+      "output_bytes": 2048,
+      "output_sha256": "b8086b6121c1ee655d3d53fed8e16e54e3c9405f05594bf427ffd690099a8e31",
+      "post_phase_full_vmem_sha256": "5a5206bdcf8a6415fc484d553f53fbb1911e2e49d2ab6edadeb051c3fe89b09b",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 14,
+      "name": "producer_m0_k14",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 14,
+      "virtual_sha256": "30aaf868be0ea7474c1d9b93f11387ceb55d77bc34c9775064b338f18448dd6f",
+      "program_sha256": "e96210878e2b48518165ef0ac4ec8e0180b7a780e290f5673d029c9cf1696bf6",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "2b3796ea4d394fbdb595a8eb0c95ea1f8aaf551e18918d1b3503a04f61e445a4",
+          "purpose": "immutable gate tile 14"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "5ae234ce49564279ba723bd58a4902f8094fe40844cd920af4d4126e19a0e87c",
+          "purpose": "immutable up tile 14"
+        }
+      ],
+      "output_byte": 670720,
+      "output_bytes": 2048,
+      "output_sha256": "e68391e285ca5ea184417905c5e0d45a8a261e9aec174e5f7f2f25fbbdc5e21e",
+      "post_phase_full_vmem_sha256": "c9c7539a05d2ed15c13667f9c3a46cbefe833f3f655c9236b52a1aa34d3066a5",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 15,
+      "name": "producer_m0_k15",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 15,
+      "virtual_sha256": "fb918d2b9f56359b579d250b5ce277918cfc82cd22ff9f1ba5967f2d9b7d07bb",
+      "program_sha256": "2b617dad9be3a8cb7061d422c6d59d7d9eb52f50a543846b07935b4319073892",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "df1ec78895af4cdb66c6956a06955a507c411ae25233f5e210dc1e5946edfc86",
+          "purpose": "immutable gate tile 15"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "f95ff1bb9dcbd0a5d3e78320920fb50444e148a40d3ae446c24d5e60193679fb",
+          "purpose": "immutable up tile 15"
+        }
+      ],
+      "output_byte": 672768,
+      "output_bytes": 2048,
+      "output_sha256": "75ea2f8d40413e41365b156fda6fbf724aafafa1bc6ce9ba673e8ff3ebed3c7c",
+      "post_phase_full_vmem_sha256": "251629c3adc1404b2d8f3f3cd2b0797a5056180236150d531681f647ad3cf6d9",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 16,
+      "name": "producer_m0_k16",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 16,
+      "virtual_sha256": "7c7161729278f9ddb0bf5af79e03b0f6e99cf10a2b84f06fec7a5ee718209e8f",
+      "program_sha256": "47cb4c9d9f4c04e5b15ba96f307ad8a29a64e06cc37fd0013aaf8b5f423c0cb0",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "87ddb329e759f74b5bbe0d658446983b24a369ffa45850483e6f2f34b211e310",
+          "purpose": "immutable gate tile 16"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "f9eb05461ba724f989a6688780d2e9eb5284c88c40df3c26313872081640780a",
+          "purpose": "immutable up tile 16"
+        }
+      ],
+      "output_byte": 674816,
+      "output_bytes": 2048,
+      "output_sha256": "6303043f52279c38f8e72ebc4074d8a484adb39126e711a83c650942abff29bc",
+      "post_phase_full_vmem_sha256": "7c9a4caf91411e0e7472a849bdf25d3e72f7520f1087b360fb6a906b4ef6bfc0",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 17,
+      "name": "producer_m0_k17",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 17,
+      "virtual_sha256": "1628ea514f3e5c322d822fa2d41ec69e7189f7c4d8077c70011f184081889492",
+      "program_sha256": "ab79ec0aebcd5d6505b53df525498947e924da5b57db416705175032c4cfe189",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "9cd9b15517ea486fe563ee804d6c2a34b2218b9976fa6b1e245689fef61d6ffc",
+          "purpose": "immutable gate tile 17"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "e34954d736ddd1efdabc831199ac809963a61c8210d7652f47443e72af694f21",
+          "purpose": "immutable up tile 17"
+        }
+      ],
+      "output_byte": 676864,
+      "output_bytes": 2048,
+      "output_sha256": "ad4f21be9ac8b5041f3027b5c0d2eba18422a151111d05e5ff890c068524a3cf",
+      "post_phase_full_vmem_sha256": "7cab5321a1d0c5c911213585a76fa1a2e5ff0c3acb7ef2391a6b520fd67fb200",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 18,
+      "name": "producer_m0_k18",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 18,
+      "virtual_sha256": "b6fbc2ff8a3f7be21046944b8c6e3e77c53252a34566adf52693d13d0cdd7d0e",
+      "program_sha256": "75675d75389ed06c2c7c7829d78536c73a69a9a3404356085252f491795da471",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "c1de5886ff867964d17b2b0bd7b890d4c5183b0c410d0459deac4d3eabe1ed62",
+          "purpose": "immutable gate tile 18"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "46905659af7015f5c7392738772f605b88661c1d9711553b803bb04ac8429a15",
+          "purpose": "immutable up tile 18"
+        }
+      ],
+      "output_byte": 678912,
+      "output_bytes": 2048,
+      "output_sha256": "b548185b8915e81f8cffbd927a1035b8b24a6a8e567ed26915d6adec69071d91",
+      "post_phase_full_vmem_sha256": "9558ab28ace58b39d222ecba4455f77528301da588aa2e5a6cbe09f3ef09bd31",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 19,
+      "name": "producer_m0_k19",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 19,
+      "virtual_sha256": "d38dc0b1731dff2ec96c45890f549e158585be849658f1f37d67343071ed74a8",
+      "program_sha256": "7cfcfe6a002825c1afc832ea35669cbd47eca1f757ecaf4bbbcb82cbe80f5370",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "f5d72564dedb9e37fbf4aefaa325b8160c45ff708cfd8fdfbf1babcf522c1036",
+          "purpose": "immutable gate tile 19"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "b432472bb8aa66ca968fbbddde23deb78cccddf545ff62fcff2e8f129ac22e07",
+          "purpose": "immutable up tile 19"
+        }
+      ],
+      "output_byte": 680960,
+      "output_bytes": 2048,
+      "output_sha256": "fa2ef0df49cd7d71b591b0c9d7c5daaf96dc9108b1737adda5d18853fc090546",
+      "post_phase_full_vmem_sha256": "ab6199420a09f55a21202a489248f0a71f6a6b9eb05ea7a88312d05f44136b6a",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 20,
+      "name": "producer_m0_k20",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 20,
+      "virtual_sha256": "5cc2dc679673d14d8f24375bc605d049ab6eee79b7eb609937667462ed1f608c",
+      "program_sha256": "2b5aba6a560aff58b32b1592204573f867e0df39ed72d7681817c228d08c2c3e",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "58378ca013cb1181143a953704bdff3eae4a39a4ad048aa4d40186ddde72dcbf",
+          "purpose": "immutable gate tile 20"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "1c94a039bbfafe7088d0403b4bd1e75147a5dfb0861afbb360903d36d07ea982",
+          "purpose": "immutable up tile 20"
+        }
+      ],
+      "output_byte": 683008,
+      "output_bytes": 2048,
+      "output_sha256": "d702cfbc46c960bc506a840a9320b4eef80f066e15a0ef66942ab09d0ba206ea",
+      "post_phase_full_vmem_sha256": "3de14bc78ea30fdd2d3aa9699419b5f3b91a3149fc1754e02e3137fc80329c61",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 21,
+      "name": "producer_m0_k21",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 21,
+      "virtual_sha256": "ce689ab78e2ae50ab0b6e8ee23c0de54e300d7c40910c9af013a88a24106fda3",
+      "program_sha256": "ba296a3dc663a87d94e02d7ff11e87ed5f97d7ab3465ab8d8b3cb7187e7307ab",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "60170a2a0b13d049aae8c5e1a4f54fd17749a441ff2aae632c70fbc6300e3756",
+          "purpose": "immutable gate tile 21"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "d2a9c47c5aadf0b8eb46e07e3d9cf210a31fb231600d7fef44c92d5eaa054c84",
+          "purpose": "immutable up tile 21"
+        }
+      ],
+      "output_byte": 685056,
+      "output_bytes": 2048,
+      "output_sha256": "c490254403c68969074a3cc781a90a3086667df1c4432751a796f965b601c524",
+      "post_phase_full_vmem_sha256": "0a7f5c9f85fe453f0b240f870cf304945f376ff8fe4e7ea1730676bac8db5c5e",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 22,
+      "name": "producer_m0_k22",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 22,
+      "virtual_sha256": "b9e8a99a24879ab4433f77d09c48adc538cda897a2c92879fdddc7a9aea11eee",
+      "program_sha256": "0b4c34ae6224390f2bba1ea23a0e2510dc66660c52442a60d9d282c9141ae4a9",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "b63577346bd67b741c531a52c13dcd99a0ffabb1524a757d4414d9620bd80379",
+          "purpose": "immutable gate tile 22"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "ade48cfd80fd1de43b28d988ecddab0b9ad4f029b7afc5a184a6a7e4616486ba",
+          "purpose": "immutable up tile 22"
+        }
+      ],
+      "output_byte": 687104,
+      "output_bytes": 2048,
+      "output_sha256": "6118c1265003612ebf86663d95c5df546474d60971800c152b9bac0e51468a40",
+      "post_phase_full_vmem_sha256": "bd6f24e0ee6e4f672aae5e3b8bb59f8bc0287ce847b62b55c7062dd2dcd56c62",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 23,
+      "name": "producer_m0_k23",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 23,
+      "virtual_sha256": "82c476037ac041919ee2285ec6735ba772d9fb7df36e45269306b14b39057ee8",
+      "program_sha256": "7b9d9118b6b7baece84790065b69c2f4ad3e2308528bfa56b5d4909ebefac28f",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "5364078c8b5a17121935116826803658d8d6319c92478e16c5b2bd0043f0f606",
+          "purpose": "immutable gate tile 23"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "b3eee5f146dd67c86ae1b8b3113f627b21eba278b06b309022bcbcedb55fa410",
+          "purpose": "immutable up tile 23"
+        }
+      ],
+      "output_byte": 689152,
+      "output_bytes": 2048,
+      "output_sha256": "42747e1f206ca870fb1dd5dc109f02553b8b3dd9a39aa11a15618a8d98ab905c",
+      "post_phase_full_vmem_sha256": "973abc2da78c5548c6155379bd98290966987fdbf1d3886f8b4168b6e28c356e",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 24,
+      "name": "producer_m0_k24",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 24,
+      "virtual_sha256": "c541b3ffc800992654098fff45069b2af773d14d8ae010137218084f19318118",
+      "program_sha256": "02dd6696a9450fc34b8a5f3744116910af9e4efe31444bf5d22e958014162e9f",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "60cc5745e1e904ffefd21c4963fd572509372c2e7a1772c69a7ea44ae402298a",
+          "purpose": "immutable gate tile 24"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "d279862ca3280f69a6b3b8f0ab778713e2a861eea39f963270f198bc1554ae9b",
+          "purpose": "immutable up tile 24"
+        }
+      ],
+      "output_byte": 691200,
+      "output_bytes": 2048,
+      "output_sha256": "99d05482cda42cb5691c346ca9a0f7c81f01c4e6bce4b9fc15f8297e815f3d9c",
+      "post_phase_full_vmem_sha256": "ec381a6103702de20b900f2580384db923c28cab61ec0acc73b88e2e4afe72c3",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 25,
+      "name": "producer_m0_k25",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 25,
+      "virtual_sha256": "d718d97981ae6521e20b1a1d185a9a9dc7184fc3a384cee61203d412102e4524",
+      "program_sha256": "97eeb264aa15c75c56d5d0466301d4d64991ab33eb8d0fcdd7e36c0f4f480d7e",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "326e7d12fda1831957efee2d5985754bbbd5e7e4f7e3230b37fa0ff464f4fc99",
+          "purpose": "immutable gate tile 25"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "5ca14f1cabc1fbd95d9a17740be0f45725b698df6d65d207d9727afd7c0f2dec",
+          "purpose": "immutable up tile 25"
+        }
+      ],
+      "output_byte": 693248,
+      "output_bytes": 2048,
+      "output_sha256": "22a2df79948aa2626af3a9f4ff0bba59ab56205a27b6f314a7019cb4f4009e75",
+      "post_phase_full_vmem_sha256": "aa00cce979ce6da6684f18bacc9d16b5f0609afdd775414b581de612c9cc3075",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 26,
+      "name": "producer_m0_k26",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 26,
+      "virtual_sha256": "b92d3632c90fc0ae45bde013f06b9f677f1c7fa728b8e3ec11524ce5bed1f723",
+      "program_sha256": "c5feb66be168bd49383b4b2c1c77aadd934d62cceba650a870e6d2daabafa2c1",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "0ddd79e933acdfc968fc493d643f4362be32ce4133095e31357d4174c0a785f5",
+          "purpose": "immutable gate tile 26"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "f1fb2298067634230a3839bef5bee7fd92207171220d51870c22125062b4f0ee",
+          "purpose": "immutable up tile 26"
+        }
+      ],
+      "output_byte": 695296,
+      "output_bytes": 2048,
+      "output_sha256": "1f536f601b03b192ca1d425fe28ffc3cd8f5b8ab52823a2f6907d5912cdbf629",
+      "post_phase_full_vmem_sha256": "b97fef9f625162ddccf71c8988f20592ee47d23249ad3cac469ac4dace7ef4bd",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 27,
+      "name": "producer_m0_k27",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 27,
+      "virtual_sha256": "612fa46daf3bda5a8a5df5ed7b53d1c0ca4dcb4584120278e9588dc0e9a08d73",
+      "program_sha256": "dcfc586994dc062442bd9f172ce54727fcceb6b3958679b0dd34293cbaeb6c2f",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "d5f241b09b0afe4e83be50815fd4ae43d3a8a3c881acf86898dc695424a70090",
+          "purpose": "immutable gate tile 27"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "0391c0e5529783007333e57eb032dd3f1cc627b509e7f81ad4da46f0c48bb368",
+          "purpose": "immutable up tile 27"
+        }
+      ],
+      "output_byte": 697344,
+      "output_bytes": 2048,
+      "output_sha256": "eb68b31626ee04cbc6699d0698d851cb376e1edf78ad205341df7688db7192b9",
+      "post_phase_full_vmem_sha256": "9ca3cb91cc3591f8e5bb65b9bda4f8b13d10f61c3b1b8759e213a75329e08b48",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 28,
+      "name": "producer_m0_k28",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 28,
+      "virtual_sha256": "b966e8d3aee28dd3c910d348ea26ecece8f11eac3280a5f4fdda10dd44c4ddc5",
+      "program_sha256": "2065a9f734d470d3541c53883bf649cd1b73656fea7ee962b67bfc6ed4dd536e",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "95e19895694aeb8d3ecf9112526736a4e27679dbc7b14b6bee55fd2c89daac59",
+          "purpose": "immutable gate tile 28"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "2965520b3cd3ec9f8d3ee22929182d014588315e408646d7e8e0a0239b7117e2",
+          "purpose": "immutable up tile 28"
+        }
+      ],
+      "output_byte": 699392,
+      "output_bytes": 2048,
+      "output_sha256": "963b619c519fa4510c6705bc336cb269b0c120e1190bd99c00a9100fe6dcd124",
+      "post_phase_full_vmem_sha256": "e55c1daca375a5b8560a1304af14035ef383a8d97c9d061b4bf0491ad5d6fe7f",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 29,
+      "name": "producer_m0_k29",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 29,
+      "virtual_sha256": "6cfdfa8b0de0512b267bdf092437e75cdddbf3b527237afc65b2de549b0a3016",
+      "program_sha256": "e3f8cf965895badbea8453f7fccdede1544543d35bb6823679222bd9afce00e9",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "f56409b68e29ce929713c7773783c4a1e298728cf6434779612989812c3da79b",
+          "purpose": "immutable gate tile 29"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "3a45401fa87844c66e8e86e2e2687a5f287e4ed529c76c4edce65cfb9d4e4d51",
+          "purpose": "immutable up tile 29"
+        }
+      ],
+      "output_byte": 701440,
+      "output_bytes": 2048,
+      "output_sha256": "26fd1bef45b34cab84ee336c3f4be8b902e2b22408c9b6a67c65bec9e5a45e79",
+      "post_phase_full_vmem_sha256": "ae3bb204a9cca1a9fb5a0715ad5781b67e40860706d7628520a677cade97d81b",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 30,
+      "name": "producer_m0_k30",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 30,
+      "virtual_sha256": "4f53baa777e9ca07918719cee554c40e90dbe9b1787f01e4fa56cbfaf60a060c",
+      "program_sha256": "6c0beaa13644246a7b69bad80018076e6fc5c1d8974c0dffa3208f5c1a41730b",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "8e10da2567e5b0bc9ce0ce75a921a62932885b6d6ff3ceab9257873f39cea8f9",
+          "purpose": "immutable gate tile 30"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "6d0cd7164ecb72f5711b5efe34d5057604768c9cc350cef4c7cfae9905f4d7c1",
+          "purpose": "immutable up tile 30"
+        }
+      ],
+      "output_byte": 703488,
+      "output_bytes": 2048,
+      "output_sha256": "5cce05ae5cc8537293e3aa06c702853807aca6455f3f7e2af85ea43f45a95ee8",
+      "post_phase_full_vmem_sha256": "e02898cde74082afb7216a00f1b3646a19faeaa97de870fa792071a77368112b",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 31,
+      "name": "producer_m0_k31",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 31,
+      "virtual_sha256": "f504885482cdb33b9553487b6e831c1b8f4e3b1af52e348c4c1db6d2dc40a47a",
+      "program_sha256": "b606961352d3545e0cc271f2b0234de1d5db6c6730a40678628fe7d791869c91",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "8296c0fac5a885720a8fa4993990596ca151f063bd52f493c28300df084b4666",
+          "purpose": "immutable gate tile 31"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "dd21ce03ac3f1a25b70af6a145bd73df8a637a8f210eaffd554dca469bc977da",
+          "purpose": "immutable up tile 31"
+        }
+      ],
+      "output_byte": 705536,
+      "output_bytes": 2048,
+      "output_sha256": "ecc9030985e284c99f6faa81b878fb7f66164d97999ea70ecb23067b18903ca1",
+      "post_phase_full_vmem_sha256": "cf846b91089a975ddc95e4015b4409ccbeebd79e63ed0b33772b873c8ba16f1d",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 32,
+      "name": "producer_m0_k32",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 32,
+      "virtual_sha256": "aea00dd967b254765eb52faffb414d8c4d8cca31621dea76c1b5ed4dab4d973c",
+      "program_sha256": "5311b5783daa8b609b2aadc889603748a380914f0c2b86a7c2479ebc7ebe132a",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "1df89c727fca81793bb01a4737abc9330d3ab5152b8cc3b442a177d831330acc",
+          "purpose": "immutable gate tile 32"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "2c4fa97939c5cb4c6bba537ade97ad8448f1da54e13455dd3a073e091984ec92",
+          "purpose": "immutable up tile 32"
+        }
+      ],
+      "output_byte": 707584,
+      "output_bytes": 2048,
+      "output_sha256": "c8377ae933be71d84711d8b7588f7bf977ba8805a2facbc8ef2534088ab83527",
+      "post_phase_full_vmem_sha256": "6b8c9d227080748ed650b3841611654a42c7b93ace53c22ee2111ce14b7b6845",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 33,
+      "name": "producer_m0_k33",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 33,
+      "virtual_sha256": "3abed68acecd69040f6b8670369c29178edc492d892a27584085970f15ca9450",
+      "program_sha256": "8edd85ab5d885c9e38a776a0b35332ba8df3d88d9dab3ab2ff10a8540683d6d2",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "c2a9b474419569bd6f40407d4b4416d24a9a76955d9442ac6736b51db33736de",
+          "purpose": "immutable gate tile 33"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "89acbac404b3d573b7002a2fd02bad16eb308499e521f7b47b2e1731dfa8a330",
+          "purpose": "immutable up tile 33"
+        }
+      ],
+      "output_byte": 709632,
+      "output_bytes": 2048,
+      "output_sha256": "2270d63a098d77ec4672752b8b22bf33c11376b88304c28d309c0b1ac861d984",
+      "post_phase_full_vmem_sha256": "df8d6f272b1b09e84210d68810e167e37b59c186619e6ac014a3ddda18011ad4",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 34,
+      "name": "producer_m0_k34",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 34,
+      "virtual_sha256": "bbc027a57119caa80a793d55bc1b2f9171e88fe7f8cd3559f6b4bd222ba08c03",
+      "program_sha256": "e84fc9feaf2379076abb77fb54e2e1bfdb11e69bee317174961fe4a92c814506",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "f4b92b3011bd59bc7c909cedde437b73b2b9ea41717f2467d2111fdc928890c3",
+          "purpose": "immutable gate tile 34"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "8ab358378452a97184650ecd6a6129b71ab7bf0d2f64e307c7a7dd18888cfc31",
+          "purpose": "immutable up tile 34"
+        }
+      ],
+      "output_byte": 711680,
+      "output_bytes": 2048,
+      "output_sha256": "52901b7d6fd49c8439e539d5ee0d009d01707a26788a68db58f70a77d3c9c6ce",
+      "post_phase_full_vmem_sha256": "2341de8bd73feb00088f17851db0ef5fc775c125f455ab34416735ffaa518cc6",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 35,
+      "name": "producer_m0_k35",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 35,
+      "virtual_sha256": "5fabd5b0bb1943f8d8ecc2dfe3e043cf050f2d2f08c191762db4d1909688567f",
+      "program_sha256": "46eaf3876f0ffd3d6f6a4facde3656694792e2fd932a670684d1aabe11f3b7ac",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "0d6a8babb3ce7a04ec79409d727eccb55928fce91c8c05b4c3a3d964265312c1",
+          "purpose": "immutable gate tile 35"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "a279539febd457dbd552150889f14c276b2634463688b3a939fb6b34efe738d4",
+          "purpose": "immutable up tile 35"
+        }
+      ],
+      "output_byte": 713728,
+      "output_bytes": 2048,
+      "output_sha256": "99d09eb58c9e018ff3eb87c8b8d23cdfafc59855dd7ced2c02fdb61bb0c0da7a",
+      "post_phase_full_vmem_sha256": "fead865567d4301ca06ce1131e8dead58ecb6be1af8d1a2805c55460ee5c89f8",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 36,
+      "name": "producer_m0_k36",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 36,
+      "virtual_sha256": "54b609423f3434e79a201a52b7c6d1b7f4d4e6000a706f793874a3e204fdf065",
+      "program_sha256": "67186671689d3437898e5c49a9cd9751ede70c84beee10270a9580b11ac898c1",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "942e10e8c17ef1169ede522e1099090825adcdaf9592996443e7dcb6ebeaf80e",
+          "purpose": "immutable gate tile 36"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "ff0e1de36b7e6fd071d787e4a5c883c047427bf42d20fca9c14e6ef7bf5441ff",
+          "purpose": "immutable up tile 36"
+        }
+      ],
+      "output_byte": 715776,
+      "output_bytes": 2048,
+      "output_sha256": "1e870eed7b3c6b3aa241355168c077e3a2fb6fbffd1fabfa78b3f11e279e7e21",
+      "post_phase_full_vmem_sha256": "49018d8c74846bd4f1e54c9ee1d3d805d874e96e71e3adfd6e4b8b02b9dcc4a4",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 37,
+      "name": "producer_m0_k37",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 37,
+      "virtual_sha256": "1e0749c747997d07dcca4313c5ded50713abca6a121acab4bd56d5a2293ff17d",
+      "program_sha256": "8f1c5cbb03c6ab29c30fbd3020170c5e80d30108d3a67cb1d870748ec17fef66",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "fedeb0b83dd15dfc8185f67f5ea00a42716f1b65a5d11cf979804f6288609119",
+          "purpose": "immutable gate tile 37"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "a2d73bc7085156453a7fa63179bc27c8424018aa9046486aa8d44187666060c7",
+          "purpose": "immutable up tile 37"
+        }
+      ],
+      "output_byte": 717824,
+      "output_bytes": 2048,
+      "output_sha256": "03fa73086af8cc30b0f58ac922c5cc4f2812cc349dc17f1ce273174653e44b4f",
+      "post_phase_full_vmem_sha256": "899281135305b3a2e52769ce3511f9000c125b3fd9db13b3d8192f3c4bb58aae",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 38,
+      "name": "producer_m0_k38",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 38,
+      "virtual_sha256": "ee96f0853d757177aa4dafee90f6ed866cea6e969efed13b8f016237f7ef69c3",
+      "program_sha256": "6379ad529ec0a49e8eecc7449b888b0ab72d6f75dbf10bf36f59e8950ad1b7f6",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "9d7684a6408032d6f707328df84a7d87e8d6902b9bfb861874c717b140c53776",
+          "purpose": "immutable gate tile 38"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "24663f19fb6c430ee18e7704f36576d1db8f05d3d3f876d9a89a404d0b39b942",
+          "purpose": "immutable up tile 38"
+        }
+      ],
+      "output_byte": 719872,
+      "output_bytes": 2048,
+      "output_sha256": "24050a4f9f8781b8acf68561794bdcb79726c6cfdd981d5dc2ed0d5813985815",
+      "post_phase_full_vmem_sha256": "23d73de7e1b290bb267251d3d22e60d978d4ff63f1b32e67615002811e568475",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 39,
+      "name": "producer_m0_k39",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 39,
+      "virtual_sha256": "fdaf5f9ecb3889597a27bf33177664abfaf7baad068441cad65bd6c1a3324142",
+      "program_sha256": "cf278cf137b46f2e16a855f0efc35982b8c4d7f862fd572a628e43e9de569487",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "83d7c750757189d1b926f16eda0187d81e9356b62783b9de1d14b2dd76901ec1",
+          "purpose": "immutable gate tile 39"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "c5fa7c730d1af3bf0894d8290ee43b9d4195b31ae248606994d1dc76fb5e32c6",
+          "purpose": "immutable up tile 39"
+        }
+      ],
+      "output_byte": 721920,
+      "output_bytes": 2048,
+      "output_sha256": "e0ef4ad6a5383ff490d17208a08f2584228e6705069e05785c1aab10e68cc0e6",
+      "post_phase_full_vmem_sha256": "3a83ef303043dec930f11ad129d210ec2dbe4cb19db382ab1b8a4e32060902cd",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 40,
+      "name": "producer_m0_k40",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 40,
+      "virtual_sha256": "51c085082ae9ad86a663e7434be64b2bf48bbcb1cab68b812ecb4f5422c0d3c3",
+      "program_sha256": "0464e78e24464358ef743d9989115f2a3c640bb6aaecfc25a73def57cc1b868b",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "370e73efbbd6c4ef6e99da96e144ab65d2e9ab6299a65779a8175e303de409ce",
+          "purpose": "immutable gate tile 40"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "94ad09a4981a2a3f1294ff832ea010f6c359c470234530a7bb138b5c30c27afa",
+          "purpose": "immutable up tile 40"
+        }
+      ],
+      "output_byte": 723968,
+      "output_bytes": 2048,
+      "output_sha256": "078a1afc289a3002a8d093a50a1dddd2395b49f080ca69339055aa0a3fb679b6",
+      "post_phase_full_vmem_sha256": "3a11eb903b6d6348547a662a92e0ca66f9b7a0a40291d2774e3da23ded27c7cc",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 41,
+      "name": "producer_m0_k41",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 41,
+      "virtual_sha256": "4de689935e4b381a823dde86c333ee1cd8cdf05d59081fac889b551d5f2e701c",
+      "program_sha256": "d92773924a54cdbe6e38dd708c2588e024d65a82a5244cfe31fce3af0468e24b",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "b1c0b3ef5491c668775991dd1936c78efa0465a4378a6a7024ad2adc98549097",
+          "purpose": "immutable gate tile 41"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "971652802dfb2ba706a2ea65be8de6c6345b0e65bc6f2b8563dfc69382e1b1b5",
+          "purpose": "immutable up tile 41"
+        }
+      ],
+      "output_byte": 726016,
+      "output_bytes": 2048,
+      "output_sha256": "6a38d5ee15bbd6173cc8dc5401314f63e9936706190c436deef859a375feea9b",
+      "post_phase_full_vmem_sha256": "417f7527b13065b0a800f3803b2dd4e48e6edea24263035ccc7af5ce4c773545",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 42,
+      "name": "producer_m0_k42",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 42,
+      "virtual_sha256": "e0afe385f6cc1cc30a04bf6c6ac5feaf899563e76cbd4b299bbe00da4a9e9dda",
+      "program_sha256": "197b08ac64090c257f886dc750edb787a9888bba9befd427be84558619b6186e",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "ddcf44ff0c959965b2b91bd74ac36861a15cf99b40855955558a00b053eed2ea",
+          "purpose": "immutable gate tile 42"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "b6b4ef1942ea9a0ab63a9cb319971336f257de264a4a89c90749e04879776f89",
+          "purpose": "immutable up tile 42"
+        }
+      ],
+      "output_byte": 728064,
+      "output_bytes": 2048,
+      "output_sha256": "45211e2099aea5c2cf7b2546f30d239e88509a09b4521243c1c15d2ae66feaf9",
+      "post_phase_full_vmem_sha256": "8d801173102359a7bf4bc9c80d5059041897e0b1c85e40bb5d4bd0a7827b3172",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 43,
+      "name": "producer_m0_k43",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 43,
+      "virtual_sha256": "cc75c5fd3ff7d1f40ee8669855b70c277a903ae9590d6d5fbdf8f5e9ef6f55a5",
+      "program_sha256": "def568d401c21537d589c856292c84984ca095f8cbad8d306fc3e96424b5583f",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "af00a9b57322af0f4e7d639913d9cc28c8b13c7254f907f6dbc99d590d152429",
+          "purpose": "immutable gate tile 43"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "cd1ebffe24fd2258130a39d23bdb4815efb13aac148fbc8e9172f2d18910afea",
+          "purpose": "immutable up tile 43"
+        }
+      ],
+      "output_byte": 730112,
+      "output_bytes": 2048,
+      "output_sha256": "4fac538e9fc0d9f3a251978a8136408e241feef26386b77829c91de2bfec1e7e",
+      "post_phase_full_vmem_sha256": "4cb98b12e9a897d438508af1dc24b99965e8f2d6124e2a2507a715a0c969f606",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 44,
+      "name": "producer_m0_k44",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 44,
+      "virtual_sha256": "a3d49afdaeb77305b30d161cda5741b36da8f8438dd0e7bcf0424e629d002291",
+      "program_sha256": "89a1d9a8a98c3acab76ea60ccc62caae84ec863ea372ad752866263a826c4499",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "58fe3450e84f469ef67631f3751fadcf6d5410bca62b1121274dc988e99e1cd2",
+          "purpose": "immutable gate tile 44"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "878460bf0544e1dcfbc105b0114352593832b348da1d6840eb275cb944b626b3",
+          "purpose": "immutable up tile 44"
+        }
+      ],
+      "output_byte": 732160,
+      "output_bytes": 2048,
+      "output_sha256": "fd322e12dd07aab3c03b08fc22b0aa54e29d2d8ea39c188ddf22c5ddf6b5183b",
+      "post_phase_full_vmem_sha256": "9d33b4411235ec9cae6d04faaa92b49a1e421afc3ac4d644622c038ccb767dc4",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 45,
+      "name": "producer_m0_k45",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 45,
+      "virtual_sha256": "60858fb3e9f1fb9bb985007a39082868c875c87d45639b3d283e7dfef74bb1cc",
+      "program_sha256": "d94e7e64bf6c776a7b748482723826f2a916b00a1ec607c0285b24ffa5d884a2",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "026bd169ba230197f4a12bfd9a8b2b5a813b899a731f26f18c54dbaeb2e2b433",
+          "purpose": "immutable gate tile 45"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "6c859702e0523bec7956233f3c2d44f100e59dde573975aa8281bb8267c213db",
+          "purpose": "immutable up tile 45"
+        }
+      ],
+      "output_byte": 734208,
+      "output_bytes": 2048,
+      "output_sha256": "984f353781da2f7491ed6d2e1104ae360ddd2201ea934be53d42506d2ef5580b",
+      "post_phase_full_vmem_sha256": "5f3365c2eb9c353284a302ab8c092698c73162aaadceb55335c4b3034e86b0b7",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 46,
+      "name": "producer_m0_k46",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 46,
+      "virtual_sha256": "de7207c273dd64d3bdd765886377b0202ddd5a548f9ab0833988f71ea300be95",
+      "program_sha256": "e4366cf684ce6d9b0cb53c08478e9b4d86c5c8d4914a83a1b52d31184283cc27",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "2edb191c0ecc138d598aaa799e3fcb967ce9c4d553362b902bbeff61774732e8",
+          "purpose": "immutable gate tile 46"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "dfbbcf6bca361cc7ecff10c6165e2a35516a7411dd0e9b4804ae587005b3c23e",
+          "purpose": "immutable up tile 46"
+        }
+      ],
+      "output_byte": 736256,
+      "output_bytes": 2048,
+      "output_sha256": "be09bee5f688039de1db3154687e6353b162afa3c66896a6d1bf00a2acd4d133",
+      "post_phase_full_vmem_sha256": "b15ab860e869a4df17df8050b46d963353bedb8ff2b7e82d82ef82a9311fae37",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 47,
+      "name": "producer_m0_k47",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 47,
+      "virtual_sha256": "ae77b68842b8bcc6119a51599b90531930c395715ca09eda8e52d12da8fc820d",
+      "program_sha256": "2458f209e741f307cd22f1a52060b009fe7be62ea93deb4eeaa42a4f2deca9e1",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "a8b9d28906a6fe85278d8d32189ebe3207584c8992b13dfaef825f0ee39f37ff",
+          "purpose": "immutable gate tile 47"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "db13f8c57e65c076160960f8ed42d29468f683a9e20c34daed0d180b4479d68d",
+          "purpose": "immutable up tile 47"
+        }
+      ],
+      "output_byte": 738304,
+      "output_bytes": 2048,
+      "output_sha256": "bd4b89439dc593333e054748a9ee5f0f74550a34bcd69a0866617f67a4401b11",
+      "post_phase_full_vmem_sha256": "acc01f253149b3f2a90c12ad427abcc7f1885fce2be3e0bbe077434c46666730",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 48,
+      "name": "producer_m0_k48",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 48,
+      "virtual_sha256": "58c05d19077e98bfa366f6ba5cdff53f0553818fba0327231bed5094e4113b72",
+      "program_sha256": "7015ea3ea7dea05d81525bb7cebc6ad580b60348a7d3146eccaa37693831914a",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "0cd2159db547435fafb4687257e241c42358618c4d4d90d3bfcd07c97b26bbbe",
+          "purpose": "immutable gate tile 48"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "08bb3ba0d7c4e97c680466f8d2b95cc50d890fffba768302a61a59183fe96733",
+          "purpose": "immutable up tile 48"
+        }
+      ],
+      "output_byte": 740352,
+      "output_bytes": 2048,
+      "output_sha256": "3cf0d5c453ed6dd21c41f5465af431ab7f91510c78e16fe7eba2ad10af9d0bcf",
+      "post_phase_full_vmem_sha256": "14470ac25a2d55775ea93831ed2e0908f1a50d74d48a4b3f48a016db7bdaf66f",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 49,
+      "name": "producer_m0_k49",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 49,
+      "virtual_sha256": "ad577c6580a5c9674bbfc7ddd9fcc7aef3f3d25f0a991c9bc74b496c9046bb96",
+      "program_sha256": "c5f86adcadb8daba561079b5133aa8e52401f92905cd96da28c8f0e3f25cd7d6",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "3ff797ff0339c11f9124f58a1585bb3ae8c9c0ef3f9981eb936f3f9205e2ec4b",
+          "purpose": "immutable gate tile 49"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "31b4c1a4740985bae7ed0a8a0ebf72ffd50a9309ae7546cac633afb99e54c172",
+          "purpose": "immutable up tile 49"
+        }
+      ],
+      "output_byte": 742400,
+      "output_bytes": 2048,
+      "output_sha256": "7701d64eeccf4fc0779b387c22e93ee76ed3e2bf0c105156b65955c506fa6618",
+      "post_phase_full_vmem_sha256": "d207ca693453c711573176b16b03c6d87d8c491bad6b1b2bab62842497fb54db",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 50,
+      "name": "producer_m0_k50",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 50,
+      "virtual_sha256": "459e91c4e89d57dd2133b966f6cdf67e5b7799d8c2836566a0c8dfda7976785f",
+      "program_sha256": "9d835925a256e280374b511f5f5202d6b085775f788760e0d812afc4a0af8028",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "9aa89b8a35d9a5a03b19fd0e1ec5cbe6b56376325cba8c61d7f993f68030403c",
+          "purpose": "immutable gate tile 50"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "1d4ae1af5fc91507830945fc686ac47a0702aed87f9ddc3c8a538bcf0a4fd218",
+          "purpose": "immutable up tile 50"
+        }
+      ],
+      "output_byte": 744448,
+      "output_bytes": 2048,
+      "output_sha256": "222815e4cda491af08e9e896639524de34d23f7e73b1f54c4f6eb99449b4be25",
+      "post_phase_full_vmem_sha256": "c96f90acc90f691938aae91dba98a4c1c22f9d1a01e7a502fe5a76e238b4fe7d",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 51,
+      "name": "producer_m0_k51",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 51,
+      "virtual_sha256": "8b1491f4f74ef5181897220a9b208505f9153a710a7dbd6cf5837088f86a525b",
+      "program_sha256": "db3aade61906f3b9759ddbc06e70bb35cf201689df7503e9d1abe7ceae34b1cf",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "638fea05597c90722fe5559aa96521b4c659eab1dca41188c99a666cf9cd7b24",
+          "purpose": "immutable gate tile 51"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "dc28acb9c12583d481c3c2e6af8fc7e3f5d001ce3c1a57c2bf82a8cf4fafa125",
+          "purpose": "immutable up tile 51"
+        }
+      ],
+      "output_byte": 746496,
+      "output_bytes": 2048,
+      "output_sha256": "4cb70d101311fdd84339152e33ddab1394c54b2dd616fcc60a9cdc300f95f73b",
+      "post_phase_full_vmem_sha256": "2431f14ac3ff41bcf3543c2afc9831eb44b53349faff751dde64937611240821",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 52,
+      "name": "producer_m0_k52",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 52,
+      "virtual_sha256": "507bd159357f84510a09f337b313c8242ebf6a0e12c34e4a4ac9f2dd625da733",
+      "program_sha256": "48cadbb2434d3d30c6311184928b935f65b5dbc978ff366da243e4c87a610a89",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "0780c33c9c65b4b6c913a21ef86decbaf0ef8b64c9b931a390bf56d56fb3bbaa",
+          "purpose": "immutable gate tile 52"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "752d8fef24b514651c8b64914b8f3391edca0d41debf5f967fdcc029e577e9a4",
+          "purpose": "immutable up tile 52"
+        }
+      ],
+      "output_byte": 748544,
+      "output_bytes": 2048,
+      "output_sha256": "45be91fb8bcd8a00fac190be3b35ad7f948212f247feef1c525536db4bbdb680",
+      "post_phase_full_vmem_sha256": "09440f32fb415a9d3940c2a6f85ba7ef84d0401c41b93ce944c2f4fd4b758e7f",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 53,
+      "name": "producer_m0_k53",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 53,
+      "virtual_sha256": "e34ca0f967b1787fd7874b143294ce53afb7f7ffa1ceefd5103ff6379e7a2736",
+      "program_sha256": "8df0fbc329fa3cf6b94e566decff363ea73e5b0f8929fde33db24cdd2ff6e8ab",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "ce06eb3c121ff50be0c4422e7e79494aece67e4cd79ffba20ffa9af4ef0dc45f",
+          "purpose": "immutable gate tile 53"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "fad67f3fdb33932ebbd64f57eb3d7fe301b55ba4f97eda5bb2b60eafecebaa07",
+          "purpose": "immutable up tile 53"
+        }
+      ],
+      "output_byte": 750592,
+      "output_bytes": 2048,
+      "output_sha256": "734f32aa95a2100efd1acce18cda934e38c6a549b1d7213afcba932d615ba76f",
+      "post_phase_full_vmem_sha256": "85607dbae4640ae0e3e776b831b65ec47d4589c0b51132bbcef6d777bd04ffc8",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 54,
+      "name": "producer_m0_k54",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 54,
+      "virtual_sha256": "5d572895444ed4dd712601bc4cc5df5a178750dcc7174e8676508baf98b70fff",
+      "program_sha256": "ed6a5f1c9b831326e9235470ba541cbcf95b2e8102681b1b671f49a39d9251b2",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "340a957d8842edd727a8f34738d9d658dc179cc4f2772b904f84983eb244a8c5",
+          "purpose": "immutable gate tile 54"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "2880b821887d77891ba942f3ce31d0c0aae15ba45b47cd6fde4e9563225fe15d",
+          "purpose": "immutable up tile 54"
+        }
+      ],
+      "output_byte": 752640,
+      "output_bytes": 2048,
+      "output_sha256": "7570d63dce2151eb871b9abf5b616e7385be69435c80cd80244255daac8f282d",
+      "post_phase_full_vmem_sha256": "55b4538b37da9647f4359a4acdd14dfb4e2443ad62b90744eef0e32080846521",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 55,
+      "name": "producer_m0_k55",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 55,
+      "virtual_sha256": "ddffc077f154bb80965c9f5914083e7d57b5d5d65715b3024df13624826947b5",
+      "program_sha256": "6dba2e53811a4fea5db6d99dbb2715212f5959dd87feee9a38f65c22c9c08339",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "13b8ca7393b21ff3147bd4fac5ab03eb0a4567e3c38650fa55ea848c5d2db636",
+          "purpose": "immutable gate tile 55"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "f22307119ea89bf03bfb1d2e9629fcad3182945eb1fc479496c6542c62588d2a",
+          "purpose": "immutable up tile 55"
+        }
+      ],
+      "output_byte": 754688,
+      "output_bytes": 2048,
+      "output_sha256": "7f0d7962c79583b21828b287f87e72a71adb9729f41f398cd615ed089f78f524",
+      "post_phase_full_vmem_sha256": "8ea490e0fa70d293ef3b371fbfa629b75b76dfdfcbe0b45e26fdbd78d4922710",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 56,
+      "name": "producer_m0_k56",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 56,
+      "virtual_sha256": "bea0631825d05e5f0c7fb073031cbfe0e649ac581581629121e95281c43f33b7",
+      "program_sha256": "44d69644553c2c398c85793c3a2a3a6129d37987838faf80b945fe7ca8ffc5a1",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "64339a06421f435f0fe40cd4b7ea0b026a6121d775117eefd422a347d6e01156",
+          "purpose": "immutable gate tile 56"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "8244ea09ee427c6f8c1c5f7a54256d09edbadafbf88d73c23623f10d3a956b3f",
+          "purpose": "immutable up tile 56"
+        }
+      ],
+      "output_byte": 756736,
+      "output_bytes": 2048,
+      "output_sha256": "1145242b197d52155f58204cd7711985a7190803d2e3327b0996421432834000",
+      "post_phase_full_vmem_sha256": "032fa0ecb5cc7a98e04d35f9a3db5bc7a6defa66c684bc9ff1ece2d1f361c4b8",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 57,
+      "name": "producer_m0_k57",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 57,
+      "virtual_sha256": "6b9204123d5e3737d192a297501561ff98968496c528e72f0375e842fdbd9e76",
+      "program_sha256": "a57b0792da8738312e9a140fed10e3579b7d0a0ae9df2d88a278e0c863d63910",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "b96f5d8d67977fb1f1a647e460c29a426f332d02f662dcbb7c7adaeab6ce7dbc",
+          "purpose": "immutable gate tile 57"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "0fdc201379cc17c200e39d9f61817b26d369fb5b283c923a8dcbbd40841dfbd3",
+          "purpose": "immutable up tile 57"
+        }
+      ],
+      "output_byte": 758784,
+      "output_bytes": 2048,
+      "output_sha256": "b0eeab596b469f812c92aba712886e3092efdc42deeb276bb274fbb232c84564",
+      "post_phase_full_vmem_sha256": "a4a1229ede56fd99a5a2ab7e158e0a50f3f06e5177a31c1c68f4ef16b9618137",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 58,
+      "name": "producer_m0_k58",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 58,
+      "virtual_sha256": "21a6546481868007f74f1aa1bd45100fdcbea84dfa76e3b87fc868b152e2fbc8",
+      "program_sha256": "bb88de6ac338e4d815ad7a18eddd4f148e0bd1213a1c4e5db138b35a4083b94b",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "78cf08a49cae33a0103003133626671a5fcd9d6a08f527203158a34a8a41e150",
+          "purpose": "immutable gate tile 58"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "b4a61841f4c10c537ce7b6fb54fdc8848c818293a956521999a8abc17b72c4d9",
+          "purpose": "immutable up tile 58"
+        }
+      ],
+      "output_byte": 760832,
+      "output_bytes": 2048,
+      "output_sha256": "ef16d8f806f2907f11cc729ce6fc87223146e803817d8ac74bfc5028c6522f23",
+      "post_phase_full_vmem_sha256": "ba6c2dbf41bd6fb8e5b103276e2881ebd966db03dadec036860d52ca1de9b9d2",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 59,
+      "name": "producer_m0_k59",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 59,
+      "virtual_sha256": "ef70acc5f82cd85d28a2baf108974cb2c579a34c81651400474ebeeba9688aef",
+      "program_sha256": "2dc4e433d897509b558f5cc710de7b2a96a65672a159e82d457313298561f731",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "c83e59f64bef4619ba162371848893dcd9a2bcae274e5d0a6ef70ab21ce22976",
+          "purpose": "immutable gate tile 59"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "baa7dfc2f6634f3c2ce6f87a371ff2798bcd42089be585cd702e7f11d120b8b1",
+          "purpose": "immutable up tile 59"
+        }
+      ],
+      "output_byte": 762880,
+      "output_bytes": 2048,
+      "output_sha256": "0cf19e32db1d653f09835678d0d3959e5d7493d00041a943dbfea175f0618921",
+      "post_phase_full_vmem_sha256": "d1e1329093b7c4c9aa7963bec41122859c26cb4850b065b72309c98328fb9d96",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 60,
+      "name": "producer_m0_k60",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 60,
+      "virtual_sha256": "af5b5719aa969b290f0547f1f116723856f89f56e8481ec77f1d14625a45f480",
+      "program_sha256": "8c16e6b0967bb0183d03b7647e03a26c106e51423af511827976c8c620a1c363",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "3bbbc263cee07b858b6eb98814fe1e3a3ca8b551a00cfdfdffec35bf81986733",
+          "purpose": "immutable gate tile 60"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "3dcc8c9fec18fa8174e923a98c4f49f86fa3ca56057ed1077aaf87ccc52c3462",
+          "purpose": "immutable up tile 60"
+        }
+      ],
+      "output_byte": 764928,
+      "output_bytes": 2048,
+      "output_sha256": "892ae74ab8ba5cae4a298e99fa24f912845c0dce7681086fe66a5fb56ef85b6d",
+      "post_phase_full_vmem_sha256": "616794184d472d2936d55538a108d2c7fd6a3c4a88260df084f8f76f5d5f9ff2",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 61,
+      "name": "producer_m0_k61",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 61,
+      "virtual_sha256": "0300c1f154e264a668ad3f535e935991a72cec17df0cc1403135f070f7b6e093",
+      "program_sha256": "d2323c7f4944083aa31e8afbb4c8561f25692ab4987a2f1dbbf6011360baf0f5",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "db40817baba7759dd6dc43d48b216c569e61930374045d4b79f6a59e0e9cdf81",
+          "purpose": "immutable gate tile 61"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "fa15df04fff5e95623c13389e984d2d28d7faf3fc8962814dcebcb7287adfeb3",
+          "purpose": "immutable up tile 61"
+        }
+      ],
+      "output_byte": 766976,
+      "output_bytes": 2048,
+      "output_sha256": "fd65f29ee0087fcfdbda5ad0c746eb22dbcc49385fc75909b38786430e55a555",
+      "post_phase_full_vmem_sha256": "4a79e8509932d081893d39634b11d0d46a13a1e91fac4a867be13bd89e31245c",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 62,
+      "name": "producer_m0_k62",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 62,
+      "virtual_sha256": "e29a8f1d8bf5107884e65f15f975e3832ad2ea4bc9f980a3ac15984be8b61d70",
+      "program_sha256": "48d7bf8a206cc49ff3b3f5fa0997342b948d0d1dba88efd6a818acc63227f505",
+      "program_bytes": 4584,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "2c82895eefb686eb2cd89840c6daae0afe5a220737635ec801a6c67c1f46ffdb",
+          "purpose": "immutable gate tile 62"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "6ed378149dce2ee16e08df5cdee2ba63109bb0b5f31cc67b922af081f6749843",
+          "purpose": "immutable up tile 62"
+        }
+      ],
+      "output_byte": 769024,
+      "output_bytes": 2048,
+      "output_sha256": "0c84f4247320dac489f2b405433872f12885e54a6f7310cc3a50ce352b14a979",
+      "post_phase_full_vmem_sha256": "69789d389dd8c7195b1e353f3d3ce98325c160006dd56c1ab72d2fb2af1c2cfa",
+      "device_cycles": 7302,
+      "instret": 1145
+    },
+    {
+      "index": 63,
+      "name": "producer_m0_k63",
+      "m_block": 0,
+      "kind": "producer",
+      "tile": 63,
+      "virtual_sha256": "898229bce3d82d5296b7844fbd16a13c36bffd603278774ebbade30f1351b816",
+      "program_sha256": "c5fa20b8c2fd5bbb650d606094754e9705635338c6c95ba531b099766436f83a",
+      "program_bytes": 4588,
+      "immutable_uploads": [
+        {
+          "byte": 587776,
+          "bytes": 23552,
+          "sha256": "5f7304578d8d22bc92c6520248dc195f5432080e57b67ede98a6c116c08776dc",
+          "purpose": "immutable gate tile 63"
+        },
+        {
+          "byte": 611328,
+          "bytes": 23552,
+          "sha256": "26c6c785e336c5783bd8aa315e06304a824f6270f4a7fd9631452db2e6c62a1c",
+          "purpose": "immutable up tile 63"
+        }
+      ],
+      "output_byte": 771072,
+      "output_bytes": 2048,
+      "output_sha256": "99e93bf91a3ab90947d028492083f4cb3c09c1cf69296139f0ad4c36e0d0e8de",
+      "post_phase_full_vmem_sha256": "cf36f49733e07e91bcab53ccc5a0c754643d01950cfa26d03e16e08950382375",
+      "device_cycles": 7302,
+      "instret": 1146
+    },
+    {
+      "index": 64,
+      "name": "down_m0_n00_k2048",
+      "m_block": 0,
+      "kind": "down",
+      "tile": 0,
+      "virtual_sha256": "38a0546e5152c47fbbde792e3503db05173b3dbf3f095ae3564815e0481bcd04",
+      "program_sha256": "b223a5a48ab67186e6f34da4fb12b3c67dc3b995e5eb889b6356c4565a2a7150",
+      "program_bytes": 6172,
+      "immutable_uploads": [
+        {
+          "byte": 540672,
+          "bytes": 65536,
+          "sha256": "fc383846030fe750ab9575c8d3ce93bb9dd2ff4341759a35dad59f2c216369ca",
+          "purpose": "immutable down N tile 0"
+        }
+      ],
+      "output_byte": 786432,
+      "output_bytes": 2048,
+      "output_sha256": "97bedfbaa017bf82f888b6a5403fdfaf160c4dbc706a0f9ae7c4277b123d1d8c",
+      "post_phase_full_vmem_sha256": "c367d8059c3bddf0207f8fd5d08368511aa34c219461a810ff0700d0aa75f1a2",
+      "device_cycles": 9107,
+      "instret": 1542
+    },
+    {
+      "index": 65,
+      "name": "down_m0_n01_k2048",
+      "m_block": 0,
+      "kind": "down",
+      "tile": 1,
+      "virtual_sha256": "70d434ab1388d2234fe7efaa7e1605bf1ac60aeda34aad9af1a51e3c32ac76ba",
+      "program_sha256": "a324bcd25071efce02c0899d9cc8e950265220ba8f207713109e55fc8f0b37d7",
+      "program_bytes": 6176,
+      "immutable_uploads": [
+        {
+          "byte": 540672,
+          "bytes": 65536,
+          "sha256": "64a8faf8a879559ae0147c45fb8885fc232d4c0793fb90181da57794d28dfe0d",
+          "purpose": "immutable down N tile 1"
+        }
+      ],
+      "output_byte": 788480,
+      "output_bytes": 2048,
+      "output_sha256": "904c94ab8aa19c526b7d1fa8f4cb3ff1266b3e6593891102cbfba28634533a23",
+      "post_phase_full_vmem_sha256": "c09c7f933de1c34730504d8b9e08b4168d5c3d8e37ced811678215b502406624",
+      "device_cycles": 9107,
+      "instret": 1543
+    }
+  ]
+}

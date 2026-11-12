@@ -1,0 +1,88 @@
+{
+  "schema": "merlin.patch32_resident_gather_virtual_model.v1",
+  "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
+  "scope": "first source image-strip K32 patch panel, no bias or other K panels",
+  "board_runs": 0,
+  "fixture_sha256": "04e46a5bed9b024c066c3f70bedc5d26865b2d176b2cc431f0d44d5930965170",
+  "source_sha256": "f7367a0959f109f0c26d6fd2ee049340563273aeae2d9c0bdd28541cdb14e6a7",
+  "merlin_emitter_sha256": "85279f65f2d6aa35ff13ccd46fbcf2609b708e9594773b601337213a7b3e54eb",
+  "atlas_source_revision": "f367521fbd453377510240633efd30fd20d3f2a9",
+  "atlas_opt_sha256": "68030703d2debbfad084620ed7fda6fd19091587e094195730750dade5e40547",
+  "atlas_emit_sha256": "08dd31fafed972229a93640d7333d488a7425c1aab4bb5d23846653d74956f2f",
+  "program_sha256": "9b745103c9b8bd77233dbbda03a85055efd7ed037bab622fe71d85c3708b9a7e",
+  "program_bytes": 320,
+  "target_sha256": "c2244c2fdb885a54cf3663050c234070fd785631b7e1d69b3cb78b89ab4e0f30",
+  "target_layout": "gathered BF16[2048] || packed FP8[1024] || partial output BF16[2048]",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536,
+  "resident_slots_bytes": {
+    "strip": [
+      540672,
+      2048
+    ],
+    "panel": [
+      542720,
+      2048
+    ],
+    "weight": [
+      544768,
+      1024
+    ],
+    "packed": [
+      545792,
+      1024
+    ],
+    "output": [
+      546816,
+      2048
+    ]
+  },
+  "pack_scratch_allowed_bytes": [
+    131072,
+    133120
+  ],
+  "requires_dram": false,
+  "registered_pass_pipeline": "Pass Manager with 19 passes:\nbuiltin.module(\n  spill-atlas-mxu-state{max-spills=256},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-boundary-to-dma,\n  schedule-atlas-virtual{random-seed=-1},\n  verify-atlas-virtual-stream,\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-pack-relayout,\n  schedule-atlas-virtual{random-seed=-1},\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-to-machine{allocation-report= program-size-limit-bytes=0 resource-planning-report=},\n  insert-atlas-dma-waits,\n  verify-atlas-machine-stream,\n  verify-atlas-generated-schedule,\n  schedule-atlas-stream{insert-delays=true provider=},\n  verify-atlas-machine-stream,\n  verify-atlas-timing{provider=},\n  verify-atlas-generated-schedule\n)",
+  "samples": [
+    {
+      "cycles": 10414,
+      "cycle_csr_delta": 10414,
+      "instruction_csr_delta": 9791,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 8220,
+        "MatrixExecutionUnitSystolic": 133,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 264,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 3351
+      },
+      "full_vmem_sha256": "3b1f7a09be8cf60de1b87457a6474873df31f1f985a92c5e277db9eacc737abb",
+      "gathered_bf16_sha256": "71adf601c0be454f4d980980b9d6b6c9d14b5562911f5109149bf0bd772c2b56",
+      "packed_fp8_sha256": "908e421a6b381c0a2ed9c8539ba5abf7cdf98cd062f226bf0099880edbadac8b",
+      "partial_output_sha256": "8f22a53ccdb0127c6bcd3bc5a7b7555220c19a9ccc7723b3af664c56418865d5",
+      "pack_scratch_changed_bytes": 0
+    },
+    {
+      "cycles": 10414,
+      "cycle_csr_delta": 10414,
+      "instruction_csr_delta": 9791,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 8220,
+        "MatrixExecutionUnitSystolic": 133,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 264,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 3351
+      },
+      "full_vmem_sha256": "3b1f7a09be8cf60de1b87457a6474873df31f1f985a92c5e277db9eacc737abb",
+      "gathered_bf16_sha256": "71adf601c0be454f4d980980b9d6b6c9d14b5562911f5109149bf0bd772c2b56",
+      "packed_fp8_sha256": "908e421a6b381c0a2ed9c8539ba5abf7cdf98cd062f226bf0099880edbadac8b",
+      "partial_output_sha256": "8f22a53ccdb0127c6bcd3bc5a7b7555220c19a9ccc7723b3af664c56418865d5",
+      "pack_scratch_changed_bytes": 0
+    }
+  ]
+}

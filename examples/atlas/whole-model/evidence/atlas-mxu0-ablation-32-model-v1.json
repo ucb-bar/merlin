@@ -1,0 +1,44 @@
+{
+  "schema": "merlin.atlas_unit_ablation_model_evidence.v1",
+  "case": "independent_synthetic_mxu0_32x32x32",
+  "execution_tier": "npu_model_only",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "model_source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62",
+  "atlas_mlir_revision": "afe008fed22b40287d04ad53ec2049829bf08b9d",
+  "program_sha256": "bba30d324d21bf614e3bd24dd66d2e2826ba54838780602a042385986a648dae",
+  "full_profile_receipt_sha256": "0dd9b0628c852de5f9e1162cee9225d9455711e84d9c5039e940962850e1cf24",
+  "program_bytes": 148,
+  "io_footprint_bytes": 4096,
+  "numerics": "rtl",
+  "memory_backend": "CurveMemoryBackend",
+  "memory_curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+  "correctness": "all panels, complete output, inputs, and surrounding memory exact",
+  "samples": [
+    {
+      "device_cycles": 3271,
+      "mxu0_busy_cycles": 98,
+      "mxu1_busy_cycles": 0,
+      "vpu_busy_cycles": 0,
+      "dma_busy_cycles": 3017,
+      "dma_load_bytes": 2048,
+      "dma_store_bytes": 2048
+    },
+    {
+      "device_cycles": 3243,
+      "mxu0_busy_cycles": 98,
+      "mxu1_busy_cycles": 0,
+      "vpu_busy_cycles": 0,
+      "dma_busy_cycles": 2989,
+      "dma_load_bytes": 2048,
+      "dma_store_bytes": 2048
+    }
+  ],
+  "repeatability": {
+    "cycle_spread": 28,
+    "relative_spread": 0.008633980881899476,
+    "passed": false
+  },
+  "board_runs": 0,
+  "source_model_accuracy": "not_measured",
+  "note": "Synthetic admitted E4M3 witnesses, not the pretrained SmolVLA gate panel. Unit busy fractions use each sample's complete device-cycle interval. DRAM/DMA dominates this diagnostic launch."
+}

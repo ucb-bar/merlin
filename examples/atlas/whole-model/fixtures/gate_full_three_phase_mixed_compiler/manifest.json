@@ -1,0 +1,642 @@
+{
+  "schema": "merlin.smolvla_gate_full_three_phase_mixed_compile.v1",
+  "output_units_per_group": [
+    0,
+    1,
+    0,
+    1
+  ],
+  "source_fixture_sha256": "cf5c9d8dc2a265ace5704213b70304761de7f3f13106aa86fef87bd057bb58f5",
+  "compiler_source_revision": "7896da8066f71efbf2115c8fd60a74b2eb705b00",
+  "compiler_tool_sha256": "6be8e4adf6ca0c7b8c9fedffd09ba96f6cf18defad773b3a8d4560767af1c294",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "vmem_bytes": 1048576,
+  "practical_program_cap_bytes": 65536,
+  "phase_n_tiles": [
+    28,
+    28,
+    8
+  ],
+  "phase_weight_upload_bytes": [
+    659456,
+    659456,
+    188416
+  ],
+  "total_images": 32,
+  "largest_program_bytes": 5700,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "entries": [
+    {
+      "phase": 0,
+      "group": 0,
+      "global_n_tile_start": 0,
+      "source_dir": "p0g00_source",
+      "compiled_dir": "p0g00_compiled",
+      "request_digest": "09e901405eb1f96807e9a7e27cd7ee00f2a6f5dd1dabde49e323f0c3b99c6306",
+      "virtual_sha256": "f3fa3440099a54f4340f9d936c0b331b89a2b3f7413565941c3e106caaa59bd1",
+      "program_sha256": "2aa18a129d2246fbc232e9a8354abd51500a12414f0881d49077d5aba37aca4b",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+        "e3df63973d17d1903d45f62bfeca3045449d29f1a0e0269ffdf80b54c1422a46",
+        "67656d720ae2a884d3b09dabc7d57ba915327c30db90427da9beeda0f320daef",
+        "9019c43e45e03ed3095a5fd2a15027919e0cdf99917fb614de68ffe491b83a00"
+      ],
+      "source_receipt_sha256": "5bc36962ff85ab2fdd3e9b48af841c12b4a108801be125768bc357ead2ce16d5",
+      "source_request_sha256": "d12eb0931863c7563c6db8a78aa5feccbe46dbee65ec4957ab117d60937478cb"
+    },
+    {
+      "phase": 0,
+      "group": 1,
+      "global_n_tile_start": 2,
+      "source_dir": "p0g01_source",
+      "compiled_dir": "p0g01_compiled",
+      "request_digest": "6cf91e0f668bfc08f943b4db7752f0a32b78bbaf576f368dc8f5981b76a4948c",
+      "virtual_sha256": "5d31949856f182eff04e47fa962d12b77a20a99384f9ca9ab34fd1d8eafaca1b",
+      "program_sha256": "904c5ac1a65f42421200693a15076fef5ed9ec13b8dd4b24680ab79d1218fd8b",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "836b8ba578a9e2d5f6f1028a23d70fddce518cd85b80520def0c179a9e90ab5a",
+        "75da1f32b0e68e217231c66d6f1e0a08a99f5124166b5747b440fff3560e6e37",
+        "33c8a24973325b7a5de370fe11e2896c2e368e09a2383aa44e51060585737a52",
+        "b0ce1c3a1b3bac232bc85a5b88ce63baa9a8cc74637ab3c7be51b95d253ec43c"
+      ],
+      "source_receipt_sha256": "6173020243ef4ba26a6ab4151b21bc3a16fc9b6e0a0098d06604cec2af1b6fdc",
+      "source_request_sha256": "4aeacb5ae1fbdb7a3b06dcc98a3e1bbf6051543481a21d8e35f921daec77a125"
+    },
+    {
+      "phase": 0,
+      "group": 2,
+      "global_n_tile_start": 4,
+      "source_dir": "p0g02_source",
+      "compiled_dir": "p0g02_compiled",
+      "request_digest": "7db51bda0be7c58716ef95961e48b86b889222ac48e70342cb97b5698a07cc94",
+      "virtual_sha256": "c5a04e81e1c3b7d6f24e80e292a6f7a152fba02a1a1547192a18b4c224d35700",
+      "program_sha256": "a7406205a4688c06eaded04e30cbe9b44cb5a8c093ee5498e96509c01938b1f4",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "25f3ed86c4f63a135d9807c29219ae65a9cd261e2fbcf2a77bc1888663341e5b",
+        "fcdd1f8a783ed40c56c37a36842dd02ad2def774917218cb98d00d81c69c3083",
+        "c966abdbede0669850e1e9cb9c1945b3f138b3074259c5cb1a1339a3f47dcf12",
+        "9daba929585988f6364caa37173a1dd6fdc7ea1804915c43a9ae2985bd6bc6ec"
+      ],
+      "source_receipt_sha256": "bda5638defd4f2cc43a49fa3f8ce94aae1e32fb1264c9749811daddca8eec450",
+      "source_request_sha256": "331de33b0d1cf985f92fc13e486de111b0374c527eb2a075c58d5e044d6cf420"
+    },
+    {
+      "phase": 0,
+      "group": 3,
+      "global_n_tile_start": 6,
+      "source_dir": "p0g03_source",
+      "compiled_dir": "p0g03_compiled",
+      "request_digest": "fe47cee3b5dffd465ad578c426a8effc22e86b561bc9487eb5d25a8471917a6e",
+      "virtual_sha256": "958058993b8eb34798373837c20483f06780b3dd4ce09759c9584b7bba30a58e",
+      "program_sha256": "5be2801b87e93bb9d6538a4ec0643541112341aa00f40c0ca42b6fa274a298b1",
+      "program_bytes": 5684,
+      "output_oracle_hashes": [
+        "73f32522d22493f292ecfcb0de069d579ab7576af4652ef656c09caae6205659",
+        "f1df846ca93fe2ff8246c5037170d811a98dbd18adaf2573551516c00d900f7f",
+        "1cc193eee3405aa881d24b9c5ce0e00e284f4978c963388484f81418213ed0a3",
+        "08ca270cd24bd523a830a9b5ae668f59998c3da865af3dd1f04dfea9f7e89047"
+      ],
+      "source_receipt_sha256": "f39c3bea570652651d18d732e7ee59b9e8e0974984b61c456377ada329e3c1c5",
+      "source_request_sha256": "b59fc993e3daa91ff52252b840d863c2360fd7d7c24b923df5f99c46937aaf35"
+    },
+    {
+      "phase": 0,
+      "group": 4,
+      "global_n_tile_start": 8,
+      "source_dir": "p0g04_source",
+      "compiled_dir": "p0g04_compiled",
+      "request_digest": "7e62cf3747da26f50497797e29027cfcdb141a7795c655dff5e7cac4c08d269b",
+      "virtual_sha256": "aaba0e1b30e3d04d496c1cd055c0a031c416ad2aded3b1fdd73d0dffc19b8ffc",
+      "program_sha256": "cca605f423687a06b8f0e1dcd78c4fbb37e3991c9b45d7e288754dd745317773",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "f045a4e779b4799092304a0cc661b951ff15cf677db39bd651c2f98411660777",
+        "52a294895cdf2922956e78df31f33fab332125af7d4ee832df3bdc999a04a358",
+        "d57dbe13f66bd3d30ee392c0390603ba92f59c4e57da1df24a1f1c99b070c560",
+        "a84f24a2f2c6f71b9fe92157c79e193308710c39e6df3d5ccd4f491136a47015"
+      ],
+      "source_receipt_sha256": "14323a0a4fac779dfc194d093712a76f3dc50914447cc130caeb51a2eec8efa1",
+      "source_request_sha256": "a84e560c113a67caee4951daf3ef194021ab91a8ca456d915e3997a4fb6992c1"
+    },
+    {
+      "phase": 0,
+      "group": 5,
+      "global_n_tile_start": 10,
+      "source_dir": "p0g05_source",
+      "compiled_dir": "p0g05_compiled",
+      "request_digest": "aefbde769b858f6471d068f13bc04e38ff7e06a2bed0ca271af84552b881ab88",
+      "virtual_sha256": "2c8e10dcd0e5319611698d7d7ba553b1262f9eb9773cc06a6f5a9dc32eed0dca",
+      "program_sha256": "244f5bdc33520d5b9f6ac8c0fd6019d87f96e6b48768472f7011eb483d80eef4",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "ee23c10c756b9bc7f79a2d6290be3913e0dad7323b1ad095c44c9c6eb331a507",
+        "e9f4a5c1fb313ebbc60bf0ff3839b2e6a489fd2dda33fbc85b59ab1101fae65a",
+        "ba5c511175595df1a93dcdf4249605941ab3012c01d7c43ee0295d283ad318a7",
+        "797eded1761ff87426d43a9a39e44e5bcc224b9b25bd49094d05553e27fe8e02"
+      ],
+      "source_receipt_sha256": "3515e26670699bae866c0943be1d129913a1c336c86fee8aba5ba2103b0a80c5",
+      "source_request_sha256": "51b702e955906ef2d87fe482a784400f4a3e303f2c3d12afd9559917ac55b203"
+    },
+    {
+      "phase": 0,
+      "group": 6,
+      "global_n_tile_start": 12,
+      "source_dir": "p0g06_source",
+      "compiled_dir": "p0g06_compiled",
+      "request_digest": "d7938835cb3d9bb08548a6a93fc75d52603b5ed954043da5e9d716ebdd7ea9ae",
+      "virtual_sha256": "e2bc59cbb7eb152ed7ecc9b12b6bf0f32b4b95819d0d3f213ee22921f4b282be",
+      "program_sha256": "8bce751afcb1069385744b6c5c81d894c005633e0fee9297d69f278153d03b72",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "d56025f6db71b89cd9e8c327118d0cc1efd06b2206ac86b275d568c4ae52cd20",
+        "ca2197c8844e110b6399191923f09210837ea3db53de257261b2337571b1b913",
+        "22fb875c2882a682ffafe9313db908f736fb09e9fc42f1641bcc218da828e7a9",
+        "7f9ab89ca028cba6596445893a17e68a2bee309db9b2513fb88dbfaa169e4e77"
+      ],
+      "source_receipt_sha256": "7d76930280a8d65b8c0bdb88b569ce5b50443206551f9052b286c12c8783e1af",
+      "source_request_sha256": "82fd93548d82fc6613049f8f39641d425bbef5eee2175092f505a68c3730f8a2"
+    },
+    {
+      "phase": 0,
+      "group": 7,
+      "global_n_tile_start": 14,
+      "source_dir": "p0g07_source",
+      "compiled_dir": "p0g07_compiled",
+      "request_digest": "a8d235b4677709fb666d0f9d1dc7939755f3b80fe931b3f62cbe5f1916f2355f",
+      "virtual_sha256": "d77625849ce7f3c63ce19cbf65a4f7ef6dd8f333d36a00339da7bf7973cc1627",
+      "program_sha256": "dc384f99b322360994376727abd2ec1667d07111ad039ead90285fd1e545aff6",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "0f36a76eded0d910987fa462f08394825e00db916a7279754479a930e810ce35",
+        "8d34ce84657c9ce439440befb866a2c958e8338d584a262dad7e0dc8dddbe442",
+        "255a6aae8fbbd8e56fa86c6e88f429db016a5375caae612bcd838f820961f58c",
+        "1083a6ad66cfb78c8cbd87967f08ba9cc1d900a1055bc36230859b17d55bba40"
+      ],
+      "source_receipt_sha256": "e15a202753304ae2055a4cf966b54d9a5ed4d025c2c460f292695a359fc19d4f",
+      "source_request_sha256": "d2fde1c29db9d714f0bb3f5349c90f84914a1e7711f5815f590004b93aa2456a"
+    },
+    {
+      "phase": 0,
+      "group": 8,
+      "global_n_tile_start": 16,
+      "source_dir": "p0g08_source",
+      "compiled_dir": "p0g08_compiled",
+      "request_digest": "9d441ebca2dc8e90863ee44b7c404e35a2eb628a7e8bec1c026364cd5608a096",
+      "virtual_sha256": "62a3163f02a01041664570ca5e169861b82599c53e05bd98ffee53063f795d81",
+      "program_sha256": "7e82eb6741350e1c5bcf148cafe482067f72a3f4fddbace2eca7bfeacb308072",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "531edb09fee194559fdd76351883a6ab2f04ad6211d0b02174122e75ec43920e",
+        "bf9dc129b234215207095bdff5b6ace4943b8ccd01d15693c89d1cb6562679eb",
+        "d5788ef6f457afd36e2b3db45faf240868514dbe7f974bbb9a9ec22506f4cb86",
+        "b7f0ff881270621f7e5ac6fb292e86c66d7e6450e3b5b79823de188abbded2d5"
+      ],
+      "source_receipt_sha256": "58ecacbe328cb257eecf49ada2cf33b7592a5659072e9b8a3c39da0356fd083a",
+      "source_request_sha256": "ff723b814a051891826cd15f05714b6c83709573a3c04ba08fdd0930cecee954"
+    },
+    {
+      "phase": 0,
+      "group": 9,
+      "global_n_tile_start": 18,
+      "source_dir": "p0g09_source",
+      "compiled_dir": "p0g09_compiled",
+      "request_digest": "e03c1bb7660a72c98df7aafe10cbac7d51f300a001e4515a35f2f86f00302135",
+      "virtual_sha256": "f95893cf8815f69468cb6bd421ad6bb6626c6fd92a04638407c724e9bf353846",
+      "program_sha256": "c92346d7ee9924c2ff1efe6ce909169698bf135355336c916b6b99b1c6de8e64",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "a82a785490c44d3d4562ce0cadc4d58fd9ec00355ac52554be567a0dd148eb8a",
+        "8eae79ce05bcc62ab8a6b72521238d13bd39ad1650f1a267c8c8234151c88006",
+        "938cd25f365326ef170fa90a67f024ab8e61c87a3fcda52a6d87a12c56c585d8",
+        "bd04a01802e65b7543e4305f49b405485e9f707c0bf4f96399d3943684f6ae98"
+      ],
+      "source_receipt_sha256": "3288442856bd8f1ad69ff2a1cbea92a8cf2ef7a130f438adbab01dd4c4c874ae",
+      "source_request_sha256": "f382893a99b90a5191d7b2dd8d662277439dddf57e4f12b5c5024230d8414401"
+    },
+    {
+      "phase": 0,
+      "group": 10,
+      "global_n_tile_start": 20,
+      "source_dir": "p0g10_source",
+      "compiled_dir": "p0g10_compiled",
+      "request_digest": "98d709af5cf44cc79b0d593ebfb628a812352535232473ed5edec96dbdfda01c",
+      "virtual_sha256": "729cac825a4b49fb7bcf4be1486c6e3afd96934075a0bdca1691f309648a3736",
+      "program_sha256": "c95a766501efb5231f1b490ffb1e09e28631c097db3b477d53340353d609349f",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "b69b389ce4c2141c9bbc26ea038d78a4e68b2114f04e1d5332b244a863ed3e5d",
+        "eb65033afd4eee7008e2fff8ee6241ca8856f6b2331e99da3971ac3a933da462",
+        "9f37a175afb11b13e38c213e4648186cdf8d37e56987280079027800c944c80d",
+        "d2724ed7743eda934656d5dd30a63837b7944bdc906b9011f83be58f90915f5d"
+      ],
+      "source_receipt_sha256": "77ed510d7e376a56ec372f5fc8b8556a5a5076acfd7d45bfa278d23baee59e59",
+      "source_request_sha256": "4db62c83e488df2657e676a100d9342ea6ac8aa0bd9aed17560c0ea7ed90ac17"
+    },
+    {
+      "phase": 0,
+      "group": 11,
+      "global_n_tile_start": 22,
+      "source_dir": "p0g11_source",
+      "compiled_dir": "p0g11_compiled",
+      "request_digest": "05fda7847fe12e718d975ce5f9e574481007b16149809bd7b06d399bf89a5fdb",
+      "virtual_sha256": "1f21177f6c12da22a8f6336447e18f3b6542546738516ed1af534068df8c2b96",
+      "program_sha256": "d322d0368bd11b8bfab37df8647f3b4aace0d158b9432f2c618869fe3ee35f2b",
+      "program_bytes": 5684,
+      "output_oracle_hashes": [
+        "24c9c8a9ed608baf5c5c574db202d7d7eddfebd6664a641d67e6b0567e1cb525",
+        "06e4499c753f43819f931a574d65a4b79d17071bdf4b7b862dcac16321850f6e",
+        "82a03f551af4606db5b285397febb41a77b9915e742c4fd7b6633aaf7c295d4d",
+        "ca5d2f44459ede2f50cd6f191fdf26be9ec8f5ec5a6aeddf665ba509b941fce3"
+      ],
+      "source_receipt_sha256": "c5ec4255a6be306fdb7280b6c6278cca3c9bd412c85428a7e06a6da1f5a1f85d",
+      "source_request_sha256": "5437502b28d6d9ed1a5d584489eb1b643fcaa2f9efb3eba14ac0a8a36a347360"
+    },
+    {
+      "phase": 0,
+      "group": 12,
+      "global_n_tile_start": 24,
+      "source_dir": "p0g12_source",
+      "compiled_dir": "p0g12_compiled",
+      "request_digest": "b657715200cf89f08ae4f35c5061691bdc6c06874b70a8430ba2e46092f559e2",
+      "virtual_sha256": "9409e9017b1cfae36737a2f4805bc0895bed1f983fc558a764c7500315885447",
+      "program_sha256": "5a829fa806dfcf0de0956732cb7515133cd9606950c56511a63f90683301239b",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "affa0231e61e49d6f56119982d868ddc0271110f10ba3cd69f2bb55b5b5b4468",
+        "550c904e009f391efed2ea5964af8a3840d66ad4ece9b74dd8c0c1953ac64884",
+        "3a87509c88107432db5f03c636943e616b168f7194f8d4cb3fcf5dd89c4f5efb",
+        "44f8aae3d2c47af99b75814a61dace7af1da74de50bae9432fcf1cfc67c78e78"
+      ],
+      "source_receipt_sha256": "4e68d55fe5a13dcf4642b77ab4c59742aedafb5093f2adbec70d8ef9c38e199b",
+      "source_request_sha256": "026e64f85560fa03a82b13e172eead3deeea1998bcafe6968d24dcfb3b7624fe"
+    },
+    {
+      "phase": 0,
+      "group": 13,
+      "global_n_tile_start": 26,
+      "source_dir": "p0g13_source",
+      "compiled_dir": "p0g13_compiled",
+      "request_digest": "d82ddf60d1cb3c1c98d5e14a3891bd82667fa9674bbca9fbe1c3b3dc2463954c",
+      "virtual_sha256": "2095ac78955f8cbd4288269f525d4edcc9e7e0e43e598252e5368460350fbe2d",
+      "program_sha256": "d71adf7be70963dff29fac9de63177eac18c769fe7a1f0a32febe5ec89a4cc55",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "3e513235b5e5a57abb2d883b2e49d13c7c5eba0cd76f7788370cea85da22f7a2",
+        "608bfb0e7966a8382b3ecb6fc9f18bceef920c6e819cc0b4d81efeaceb6a1cc3",
+        "12f83e89b19f81febdff2d01433a746eacbf24e88b8d419e941ecbf4a34eebbc",
+        "9894f7d755f1bd2b05b62a30c297f16c8338fe8509a1c645444ab39e9f26ba36"
+      ],
+      "source_receipt_sha256": "7eb7b67a5ec9e80afde9e8c3afcf83ee63822d274597981f7eb63a561dc2f234",
+      "source_request_sha256": "5761c303fb840705e9160ba69821c2338158a3ce5293c87b2180c386e431259d"
+    },
+    {
+      "phase": 1,
+      "group": 0,
+      "global_n_tile_start": 28,
+      "source_dir": "p1g00_source",
+      "compiled_dir": "p1g00_compiled",
+      "request_digest": "d8190b82a110bc82c9265966455db8a3b457ec8a8b407db5299d1465942c41f9",
+      "virtual_sha256": "c1576a7be8cb53b5a57f8a155564a9f852994296642c6b1f710979210a7a7b9d",
+      "program_sha256": "cf897380474bc7134d2ce8a8b816d46284a5c2b5704d058a1234e554407de065",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "2d63bf2042a0718474ea16ec25b3d3a988f47a52a150cee20390c6f8391ecf15",
+        "5771104089977820ad28167e5ebd8e1d2e5a45904ae8c5b2b76aba87cb144e7f",
+        "f32b3909b1df5393f59e678ac8938c5978fae6d49bbf20444d631fe19341857f",
+        "2e3415fcbbe98256956cf75c0bb6be45e09133331cf9ae9c51d2becf96776421"
+      ],
+      "source_receipt_sha256": "4f1a6ab8b9bcef5a13f2aa7b12ed45834388aae2f616265f5915baec6fc90a2b",
+      "source_request_sha256": "12751156a0f45c0659028bd5ce6a8c22fc44aae7cd2a7c4164cc057d7612afc3"
+    },
+    {
+      "phase": 1,
+      "group": 1,
+      "global_n_tile_start": 30,
+      "source_dir": "p1g01_source",
+      "compiled_dir": "p1g01_compiled",
+      "request_digest": "c5d5eb63cb3eb2fa97e68503cead02c55b46dc5f6f397c45ce8ce1ad18811384",
+      "virtual_sha256": "9df98463b60f88b30e35aedb0d8685197cc5a53ac05d48baec4f480b01ddadbe",
+      "program_sha256": "2669125889cd070c1e68a8a8632db2ca5f7d0592160fa5a3fd77d257720c6c3d",
+      "program_bytes": 5684,
+      "output_oracle_hashes": [
+        "2bbb79f97cc1fc826c38ef537dd1a1cbe0549e6ee4fb278e0c1441bfcfe8858e",
+        "d60c98304fb384806bedcd031b6506ef1e9160226404e9007296f46c7f5a4819",
+        "334add21336519e8bec5c66ded9999bd2db9e5a7224801a2257eebecd7c02394",
+        "c147adf4ffb16e21fea6ad2aab7debd052f4ba7cb00ebf43608b9dd67c376652"
+      ],
+      "source_receipt_sha256": "39a1f032f31fde11046a299bd967a52c068e56b1f119a1de106216bbffba32cf",
+      "source_request_sha256": "3f309e159f9cdd489497f20433d052dd2050c9d7f9b7335f74ae235efe932053"
+    },
+    {
+      "phase": 1,
+      "group": 2,
+      "global_n_tile_start": 32,
+      "source_dir": "p1g02_source",
+      "compiled_dir": "p1g02_compiled",
+      "request_digest": "3e55aa4ea25aa13f85ad49c7911b7611de0badd2432f8c06c13e37a2c18ace87",
+      "virtual_sha256": "4613e155a548e7bfc2d0161aaf8a62b160d2f1a3d03cca6bf5856220421d122a",
+      "program_sha256": "36b58c06b1922805d26e6829aef2c5c00729f8be69e7f3d9acecb88922826f62",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "234ea4f8af44e3a9017712089c849d6ea557f90f93d074ec0b7c096f8fcdb321",
+        "1f23248d106bb57528832d2cf25e40dbb218aec2d708d4dd97cb3ee38a56206a",
+        "500c846ee58919b29732c9d4a69d7229ba4b4b565e533eb456c43d691d2da13a",
+        "46f3d38bf5212ad3e2a3705b8ce86f8b682d4159ac434395a75713a19843fcba"
+      ],
+      "source_receipt_sha256": "7b4f137f769a106b18bf437207635659be7e50d017e2667750736da8f145a4ae",
+      "source_request_sha256": "902c18615b37d3937c79311d967a4da281fdd445fd04c003983b1a548be743ed"
+    },
+    {
+      "phase": 1,
+      "group": 3,
+      "global_n_tile_start": 34,
+      "source_dir": "p1g03_source",
+      "compiled_dir": "p1g03_compiled",
+      "request_digest": "95f6e0f2d6d0e816ea20f6b7dbd7596a7eda6aadf86e775d2992d0568c4fd898",
+      "virtual_sha256": "f53ba2659efc3da530b665f82cfa9e4555cac4b008e560ba4c4cf963f2cf80df",
+      "program_sha256": "06b3564fa7919853ea0bff0f86579402a50c4e7dbc17b401a9c3e735cd3d05fa",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "6264bb98d6df1bf825931ca1c06a2be4adf4478dbe1dbca49e022171d94f4492",
+        "0bc63a8b410cacf721fa223a4394155fb678ffbc3f8004cad3f2961cef62b71c",
+        "59234503b40f27754a27256af1feb01a01b7af9ed11d952935252b99363b1201",
+        "61499af375298895ff7c7e2e121b4ec76f19fb2d5888ff3189ca9e89905f4146"
+      ],
+      "source_receipt_sha256": "9d2541003460d2ee48fa7098adcff6838076eba16b069f1c838058b551358542",
+      "source_request_sha256": "014a6872180eb3eb939f8ece5741131e73af4ce420fbad5d122863715e39c78c"
+    },
+    {
+      "phase": 1,
+      "group": 4,
+      "global_n_tile_start": 36,
+      "source_dir": "p1g04_source",
+      "compiled_dir": "p1g04_compiled",
+      "request_digest": "79fed00242f3ce84218062338d010450f77390b0132a0617fe99f277fcbd520a",
+      "virtual_sha256": "5ee2ee0daba17593461e427830e2e73dd2cc613d458230ae91b4e690c504bcf8",
+      "program_sha256": "2413590a5fd3ae8a1089f47348e84b683222e914765cd7833ffb4d992971a527",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "e133092eb26ab4e90a1f70de96bf394b1b37bafce7071ed9a43077e87330f1da",
+        "b0b7e3a16e3c4983348cb7da3522e1db5e6192db43422dfe8fd4c993086c6d68",
+        "a472fa0018738601e9839d8868d540db25cf3932964e1a177c8ac6338f9845ad",
+        "640c8b79fbdaf3270c8e2e9e9e674a38d213ab443f18ae344ba6b1d35f92c1d8"
+      ],
+      "source_receipt_sha256": "e99964ac410ba466e82ffcdbe91ef70cca011b0a1f9ed652398541560b658242",
+      "source_request_sha256": "74d23ed9dcc4cac6adbc5182240d6326d5eb25c6274462c62b586e6549af39a2"
+    },
+    {
+      "phase": 1,
+      "group": 5,
+      "global_n_tile_start": 38,
+      "source_dir": "p1g05_source",
+      "compiled_dir": "p1g05_compiled",
+      "request_digest": "0e96ae602a26dda571bacb99f7aaaebc2a2a27ec1afab598e29eef6f5b4fad77",
+      "virtual_sha256": "c570d29f7483d171aeaccb0ed475aafc7ddcae4aef4560fb8686f8583ed17085",
+      "program_sha256": "f5bba6cd1ca4832d741b15f3da82899c20b802976491a5b6e0eee6d240b2f44d",
+      "program_bytes": 5684,
+      "output_oracle_hashes": [
+        "5b86be54c87b7d9cfb5d46d9cb8cb0d01b59594084981b5401927ab84069344c",
+        "f526eef6854793d7d84c71c6fe77b6505e74c10ed65e0db3522047f37ab9a140",
+        "ffe1abe216e2ba489fe1352ae2f34730968639a005c3a6f39f47eb1f827c8153",
+        "800554283ec4cd2073d6c029e7d2b929c8f2b4d51cf8dcec4629bc468e4e7629"
+      ],
+      "source_receipt_sha256": "44ef870b2c35e305fa65f20f38ce4caee3af6b46a0f5b77974259a6a0e37beba",
+      "source_request_sha256": "7f3732cd0a203cb4bc730eef97926be76ecc075f19e5f2b1e5ffd7a30a0591ad"
+    },
+    {
+      "phase": 1,
+      "group": 6,
+      "global_n_tile_start": 40,
+      "source_dir": "p1g06_source",
+      "compiled_dir": "p1g06_compiled",
+      "request_digest": "9d1429d39be584c249214780e3aa78cf069027efd7838af517685607dfd54b06",
+      "virtual_sha256": "dba9f8e62dfb12b8e1dee4c9145b8f459b6793c983013e6770f897790fc14629",
+      "program_sha256": "b0124b967b690eaf2e54ef4b2e5ebe5f6f296f7e2273026b27e0f15c8b6ba52d",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "829755f51fef80c8a16c496e2ac2a0943cc6ca534e7bc784fed12d0b02acc9e9",
+        "a46428a2742ad7b45099e0200eb273af12db6034c4811629dfebea0fb72ce11b",
+        "472185c1bbc35b23680fe9c0d0c1536ff38c7ae5ab9199851b0ab2970aad9980",
+        "3b2ef2a5d1dd9d6d0c46bea361d4f4641e55a88b3312564a24d7394b540f52aa"
+      ],
+      "source_receipt_sha256": "ba0f68b98d677f734343fd3b1267947750adbfee1da486e8aaaca537628b8e31",
+      "source_request_sha256": "d55b0f3a9fd6bae9ed487005cd0ceec8696195e7116e836e1d76767f2db94dfa"
+    },
+    {
+      "phase": 1,
+      "group": 7,
+      "global_n_tile_start": 42,
+      "source_dir": "p1g07_source",
+      "compiled_dir": "p1g07_compiled",
+      "request_digest": "fda6b64c8be7b94e2e685c62e905e657a0832327df34ce3a0614ec49d3c4e885",
+      "virtual_sha256": "7fdae9fb7631565118f0c6f0a0fa49fb5d5e88bae7842a39e0b032d17bbbacd6",
+      "program_sha256": "a8bd593119b1534c8e3fb4bf631565527741c01a7f146a10c2439bbca33e60e9",
+      "program_bytes": 5700,
+      "output_oracle_hashes": [
+        "b1c453968108e759464e9b4ad720eda1469620903482aec9637a420ccb0f598e",
+        "9d916546045d2df9ce8b94fc9986c691af42f043da1f9b2ca3ec480b7deaa874",
+        "f5b52862c579ce8913a6008bd97c19da8c51bf90fd67717392f6e10ebaee2d8d",
+        "1830c288a277c4f7ee0f96e663155751eb010893844086fccc07a8b56bd6c80e"
+      ],
+      "source_receipt_sha256": "823669423c7ff86377d44d92259742ff16820442da3e1721525c2cd27624a82c",
+      "source_request_sha256": "60acd4a94dd9afc9279acef9a75853af8d07eaa3a618fd80f5a9c9f75e36cd73"
+    },
+    {
+      "phase": 1,
+      "group": 8,
+      "global_n_tile_start": 44,
+      "source_dir": "p1g08_source",
+      "compiled_dir": "p1g08_compiled",
+      "request_digest": "87137ea6ea22abf6abbb24e3533809bdf6f1631727292fe4ec07924fd80103b2",
+      "virtual_sha256": "8c8159532a38738625002ceae50ee2b3b581f2203672b1238798ccd1fbbd8add",
+      "program_sha256": "191042174d49a9525cdd2d03a98d1789dcd7b98f1dc27a82c0bfd04c8852799c",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "fc0f71a1ccd67ae0c4b58f962f0d5fd1cae3a2620caecda64230807141407a8c",
+        "007b2e460ca1f2e1787a2dbe0151d937734d2875168df40ce2387c9f8f4e9003",
+        "c0aad1b42887e5071ffa1f31e3fcd404d40ae5539f118f43ad45cf597a826ded",
+        "1c3435d3e89cf57003fe0ebd7dda11714c8ca6e2652c6ebade019fcaab0e728c"
+      ],
+      "source_receipt_sha256": "9134383f46c9d6789dab1cefca1066869f9c8b2c47df56ae9d27b0ab98e1fc99",
+      "source_request_sha256": "ba4283f9e05fa68f4f178286cbfe81dfc00bbe01cbddb510a82dea21f3c495a8"
+    },
+    {
+      "phase": 1,
+      "group": 9,
+      "global_n_tile_start": 46,
+      "source_dir": "p1g09_source",
+      "compiled_dir": "p1g09_compiled",
+      "request_digest": "3107da2d0723d74c29a7455a998a2f27a0209222eb3a404fc28c8fa4bda56b66",
+      "virtual_sha256": "cc3d6cd8b7f3337e7b490130bbed6890ee3c3a83e0fa80f5fb5d0e031ae556f6",
+      "program_sha256": "c292fbab257f9be00e5b1dd04366e21f124454974a1c09cb10ea3fd569ce0ba8",
+      "program_bytes": 5684,
+      "output_oracle_hashes": [
+        "cdc30af92868e9c3e70fe5c85f2425c11cb6b29b3076105b947da432d2615209",
+        "49af49a1a53b4e33f2a37eb187d2c3b3f97f12517366c8417e85663680cfa855",
+        "2162b68816204f0c2a6c2cbe34c188e0b326c7747663d43f393d016478435c4c",
+        "45873c5a99d085ffdfbc1dd177af826dcb41b4ab41bb9579f98d5db58f50a123"
+      ],
+      "source_receipt_sha256": "a371c617cfd7acfbec1da383a4cfa738037c804fc32306dd873863cd9f78a962",
+      "source_request_sha256": "5478ffc531e8cb5e2517e13454101b3786b2d0ef10ec9f9ade873dbaea5d0391"
+    },
+    {
+      "phase": 1,
+      "group": 10,
+      "global_n_tile_start": 48,
+      "source_dir": "p1g10_source",
+      "compiled_dir": "p1g10_compiled",
+      "request_digest": "fa1a4f541cd07ab698308bf34b83f7739db2c35e78e459d2cdb63f1582730793",
+      "virtual_sha256": "4a715d419032d7da8f36440c8cd949e41b91f5b1696edfd95a4a6239d2fcaf45",
+      "program_sha256": "b271bdf7bd2ab8c1512cdb41abc1246e104db5533183f0212ee8e508021d1dbe",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "934240a47b3e8dd647ee0232d474d3cad2cd8031e04e4f239bf3564cd0b094b5",
+        "0152fb856ac8b8aa5b9d7d116f7aed96dc35814541560731eeb1a769bc345bc1",
+        "96825bfaa41b868a0ac8fd32c008cfc695b7edb0b2e37a4d0e22c956677cbb0b",
+        "660045983d7656ffe48c7af76123040011b946c16abad28c2c81076e84022e2c"
+      ],
+      "source_receipt_sha256": "0259797432782a71a3369f5b9b4ac7ab1c72cecd6c39026655d8deecbdf72028",
+      "source_request_sha256": "60174423732f8466f0d617793706d84c91bd7c1d9ce2cd1f5bdfc95a4aff6627"
+    },
+    {
+      "phase": 1,
+      "group": 11,
+      "global_n_tile_start": 50,
+      "source_dir": "p1g11_source",
+      "compiled_dir": "p1g11_compiled",
+      "request_digest": "ea76a559b0f28b2e4ccb9a3885bf2573c4592b639de21515f804fdedb3f3781c",
+      "virtual_sha256": "0a33591ce3a1723a93acad5cca75037723e31cf6351c6a9182ef6f25ec6155ff",
+      "program_sha256": "bdb14be422dda6952ca0cb0e8714ec185e826c9bbdb4d7dc5173ebf0ef26e22a",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "782f679b13e18993b3ee28c4f8e2dd229deade04e768f1310407fe80910acffc",
+        "0121f082f6db7f980b9ab5710b8608c14c9609c1ea75ca130502750615090100",
+        "08ef7c9f5f45e76ced5f96171f379fd5bd72bf48ffcbfacab0d7b302b0570ca2",
+        "b861fb23a1ed5ea9f890e8cbe02f9b02bc840020b7b7c7925110fa5f8f72b012"
+      ],
+      "source_receipt_sha256": "9ac28558c7283a091a221f68bc7e074a5b3e320d05495ba6375f814c24ec599c",
+      "source_request_sha256": "49b5bc7ee18972db7536dca5b8e2d10858d3247a67276527c0134e946810858c"
+    },
+    {
+      "phase": 1,
+      "group": 12,
+      "global_n_tile_start": 52,
+      "source_dir": "p1g12_source",
+      "compiled_dir": "p1g12_compiled",
+      "request_digest": "3c1578fef2022b74f89e04f4791fa18b8151a5815ff03cc0822cc32b43d9079c",
+      "virtual_sha256": "06d6946a5704b357207652070877a2f4657e5d7fa207b3379df1290ca529ee78",
+      "program_sha256": "27b5a5d08ceeb9aa589fc99d083fb99804b793a96eba07728ace826b409227f7",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "3ba0f473557d7bb1312c910461fea0745bfe147debdaf72cca99deb31b36c331",
+        "6ff1f0d70a5c2685f657c42d44602b32d2aed452972feed5410a929df98f4e68",
+        "3096ebc4af6ca2c137b1d4c178de123d00e77ada477d36fafd335737afca44a6",
+        "337d095e26affde6d7ed9cfca979aac1618f7445920052c87558f83946b3bab5"
+      ],
+      "source_receipt_sha256": "f6ca12a2a2663dda9244c6a83f97e3fb9c04be7cfb315a40b5bc8f9ee3edf923",
+      "source_request_sha256": "59735161a42964c5d659f840729ab5187324de1fc143cbcd3e3e374ee86442c5"
+    },
+    {
+      "phase": 1,
+      "group": 13,
+      "global_n_tile_start": 54,
+      "source_dir": "p1g13_source",
+      "compiled_dir": "p1g13_compiled",
+      "request_digest": "8c2185d87e0cd3a71d5ce27c88f9914b662c924b92aaabb7f58a72b9cd15846e",
+      "virtual_sha256": "fad49df451180552ce28225fe9db339d9291a3fa68e6b95c3e8a347a4f5f368a",
+      "program_sha256": "8857685fef022cf223984a38d0abc11583e0ab5cb30f8fc10735603fae3e091c",
+      "program_bytes": 5684,
+      "output_oracle_hashes": [
+        "2c2ce6711f473a508868516c7ee8b5691df309a859ca7f483ad17ff11757594e",
+        "7ef4732983c89480d1b43ab11954d7b38c99da3867fa269f8bf8ae4d9da1954e",
+        "b06b68a7782bd04969a21007c4f0e01ccdd2c1774ada469c4a302deafbec16a3",
+        "a7e26a096a898e39e4291bd9cc2047e20008419eab628b91ab917559794dc92d"
+      ],
+      "source_receipt_sha256": "bbe309d79df7a6ba82e8e3f3c064499066c4f15c65931fee9a23c78fbbefec6b",
+      "source_request_sha256": "449eafb230096e71be110e2f4628f1801ac2ccc582835324869e969d59f6a254"
+    },
+    {
+      "phase": 2,
+      "group": 0,
+      "global_n_tile_start": 56,
+      "source_dir": "p2g00_source",
+      "compiled_dir": "p2g00_compiled",
+      "request_digest": "8389ee447a47308a98a6214a5033d8a4680a1cba6759595eb56817fc7d33152c",
+      "virtual_sha256": "a37351217dcfc07c5beca889e1be20ab9cb0c06b8ce1f9dacda0075470c9163d",
+      "program_sha256": "5888052253c973dfacf1ddb9bc4b3ad4b7262fc4d385a032472551b4b6f682ad",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "f77f99a8520bea927e64b3181c485c129ba9f38233c7a7ecee61e212d51d3c03",
+        "21f64805c97dfde047a9de3d4f2043ff19812fa50ae7ca240476051f830f16f9",
+        "224a78c7d669d32eb7e7774756b5c4c13f0158884afcfb40e494b4e329aa0d51",
+        "2dd08fda7281ef5cd424320f2d7b32ec353ac85efddd526f3603a2486051c7d8"
+      ],
+      "source_receipt_sha256": "f60c91d9caa6cfac037420339792e764bb9e17c3145ab5a00f34ef656684b0bc",
+      "source_request_sha256": "ecd11d0ec5e2af2e8036edd431444326cd3e36a15a8af95616340f7d5454f29c"
+    },
+    {
+      "phase": 2,
+      "group": 1,
+      "global_n_tile_start": 58,
+      "source_dir": "p2g01_source",
+      "compiled_dir": "p2g01_compiled",
+      "request_digest": "8d11efab1cdb526e584a192654d03f353fe8d3d19f8bb32fa40fd5d217eb2cfe",
+      "virtual_sha256": "f39ad593ed3917924ce65345e0b3ec5caf3e1cf3beae5be67a6f8959a518bd97",
+      "program_sha256": "818bcc0277608fd47850aed64d567af4e955987cef906c6c04602bcb53db9035",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "00ea8a8d580a38ff42735065be51b6c7c31599d8831f08846a0724fa9af0a050",
+        "d6a2fa6b1c4eeac70076767303d20ec2203bdda2aca437f777eb46b4d5af83a2",
+        "b07d2ab43c8b0a44c02c89f607c5d15cf5872b8f2989bfe0febc5102dc38fb0d",
+        "1397b0cadb726d80cb309be12027a2efcd6de7ad5a1fa83dbbe9a36b910c95dc"
+      ],
+      "source_receipt_sha256": "05d87bfccac6ec93b09df15950023b58cce53b23e55e20b84f7e6e0f1989c578",
+      "source_request_sha256": "4b9c99dd1d25eca24e853d430a630115804d91ca53f8856f544be6462f57f236"
+    },
+    {
+      "phase": 2,
+      "group": 2,
+      "global_n_tile_start": 60,
+      "source_dir": "p2g02_source",
+      "compiled_dir": "p2g02_compiled",
+      "request_digest": "a721ba50fa8f3b9d3febb9f6e3c88e28e3c734a438e44f63da6987a5b90847cd",
+      "virtual_sha256": "9df98f2201087c1ba54b216f859473b2153dd4b43ac6e16b7f299fa502b6f6d1",
+      "program_sha256": "d94fff531b52fefb9bb7cf36c56c25e9504ad33d7c02cacc7e535c1619fb73fc",
+      "program_bytes": 5692,
+      "output_oracle_hashes": [
+        "90899fd2cb2d27ba05c20973731096e77af67b8fc9d5e2997de20aee8f3b3192",
+        "6a69366a86f564ad7417d39449431ef942e0c4856904fabb51dae14a33ad7b89",
+        "9a0ec2085f39923418d24f8c1897a248e31029cff0f3eaac5556d3f196c22108",
+        "c37b44df52a9809293977e1e31e4f60872107ace798fa08427dbffd55822378b"
+      ],
+      "source_receipt_sha256": "1362943b2fcc9ee68c465f5aa3e38e0e0d32c693d4fa8223e6a191eb5384cbec",
+      "source_request_sha256": "f1d5959eac12bdfc1e54f796482d63a0f5d187c7f0a39f442e7141cc144dab8c"
+    },
+    {
+      "phase": 2,
+      "group": 3,
+      "global_n_tile_start": 62,
+      "source_dir": "p2g03_source",
+      "compiled_dir": "p2g03_compiled",
+      "request_digest": "f3a193a2b7d2cd4f15917a40a45d6cd8ba9caa1ce666676ee6caefcd899261fd",
+      "virtual_sha256": "65512a434c8191eb3b039aca36392affad38224a82e75535e68eedae1b6644a5",
+      "program_sha256": "9dab04826aed01d19ef23bb1f1fbd0b5c45075516bc4ade52dba0986f96be19d",
+      "program_bytes": 5684,
+      "output_oracle_hashes": [
+        "122ca6bbc61461da98d1eeee0bfb108a1b6c6e975a99660b40b84ce3d9877a9e",
+        "c5091b4099fe3d50ddaa5c72767fe049b5dc5790bf37c1bdcc71d0942fe3f1da",
+        "a9a138ef7ec99f96e3a13c968e60f3967385540182eee65472c380cf6d763cfc",
+        "b57ccfab0150ce079ec2ef2c8669f6f641fb3da232a4a1adbc619d1cbb101892"
+      ],
+      "source_receipt_sha256": "c1f844730eed4b835550f2a61937df814f5495fa55d00a255d8dc96e15c69f5d",
+      "source_request_sha256": "d0b711f8eedcbac4df27f198fb25f9c073eede25d7434c4b1682858d87d5fd9e"
+    }
+  ],
+  "model_verified": false,
+  "board_runs": 0
+}

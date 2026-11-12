@@ -1,0 +1,73 @@
+{
+  "schema": "merlin.smolvla_patch768_raw_strip_compiled_model.v1",
+  "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "31d51f590e5f2078eb10bec1780aa5bf7fe673f1eda465a414ab07537e1078a7",
+  "program_sha256": "72efc46ed94e0770e779d81bc3102554789f47bb4a5e044f2be1e2b2671ba1e2",
+  "request_digest": "e436f68b4abd775045d41924a8f289860e98a4e621172b32f586d2352bcc99b3",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "model_init_seeds": [
+    317,
+    719
+  ],
+  "samples": [
+    {
+      "cycles": 3720,
+      "cycle_csr_delta": 3718,
+      "instruction_csr_delta": 625,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 227,
+        "MatrixExecutionUnitSystolic": 3178,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 3389,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 2660
+      },
+      "output_sha256": "fef6f37a20760f1452da342c617c755f3c160e8bf92d7bf11e01a81ad31dfa26",
+      "full_vmem_sha256": "b4f3f39debdf5a9685231455e8fab8f137cfe409c10d06ddb771fede6b3419c5",
+      "kernel_cycle_delta32_dbg1": 3713,
+      "completion_dbg0": 1
+    },
+    {
+      "cycles": 3720,
+      "cycle_csr_delta": 3718,
+      "instruction_csr_delta": 625,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 227,
+        "MatrixExecutionUnitSystolic": 3178,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 3389,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 2660
+      },
+      "output_sha256": "fef6f37a20760f1452da342c617c755f3c160e8bf92d7bf11e01a81ad31dfa26",
+      "full_vmem_sha256": "b4f3f39debdf5a9685231455e8fab8f137cfe409c10d06ddb771fede6b3419c5",
+      "kernel_cycle_delta32_dbg1": 3713,
+      "completion_dbg0": 1
+    }
+  ],
+  "useful_mac_count": 786432,
+  "useful_mac_per_cycle": 211.40645161290323,
+  "ordinary_rne_reference_difference_words": 291,
+  "target_oracle": "separate scalar MXU0 fma_bits, then RTL BF16 VPU mul/add",
+  "mxu0_engine_busy_fraction": 0.8543010752688172,
+  "vpu_engine_busy_fraction": 0.9110215053763441,
+  "im2col_input": "24 source-proven zero-copy BF16 raw-strip aliases; initial host strip selection/BF16 cast",
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536,
+  "kernel_cycle_profile": {
+    "schema": "atlas.dbg1_c00_delta32.v1",
+    "cycle_counter": "in-program C00 snapshot delta in DBG1/C11",
+    "instret_counter": "C01 after ECALL (model excludes JTAG overhead)",
+    "cycle_width_bits": 32,
+    "board_measured": false
+  }
+}

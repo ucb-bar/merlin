@@ -1,0 +1,59 @@
+{
+  "schema": "merlin.gate32_runtime_pack_mxu1_vmem_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "provenance": "hand_scheduled_machine_mlir_not_merlin_native_binding",
+  "source_sha256": "2cdf366b704dcdfd52733308695a5e9063e7e8b62dc83fb72ea379d01696842b",
+  "program_sha256": "87788057c060dcd31b9fa0ad0940e715da760502e483d127c96fd3116da6a65c",
+  "program_bytes": 168,
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "expected_bf16_sha256": "f06caf344b9f3ad19b753e53646c762b6f9f1eaf68f6e70e709e01b4691b7be6",
+  "matrix_unit": "MXU1",
+  "expected_packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+  "source_activation_bf16_sha256": "1ddc3e256fa2d035aee5b9b9189470a60380a631ef45e6d715828056d19458ef",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "vmem_window_bytes": 6144,
+  "vmem_guard_bytes": 8,
+  "requires_dram": false,
+  "correctness": "exact on-device activation FP8 codes, independent MXU1 BF16 output, inputs and guards; no DMA",
+  "samples": [
+    {
+      "device_cycles": 1099,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 17,
+        "MatrixExecutionUnitSystolic": 0,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 197,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 210
+      },
+      "cycle_csr_delta": 1091,
+      "instruction_csr_delta": 33,
+      "output_sha256": "cd798ea07fb836544c11d1be978a70bc8c736cff4271f07b6927f1f133a9d34a",
+      "packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+      "dma_bytes": 0
+    },
+    {
+      "device_cycles": 1099,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 17,
+        "MatrixExecutionUnitSystolic": 0,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 197,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 210
+      },
+      "cycle_csr_delta": 1091,
+      "instruction_csr_delta": 33,
+      "output_sha256": "cd798ea07fb836544c11d1be978a70bc8c736cff4271f07b6927f1f133a9d34a",
+      "packed_activation_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+      "dma_bytes": 0
+    }
+  ]
+}

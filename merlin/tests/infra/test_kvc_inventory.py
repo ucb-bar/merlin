@@ -13,8 +13,8 @@ could not decompose must be priced from its declared signature, or reported UNKN
 SmolVLA's single opaque op is its patch embedding at ~1.2 GFLOP.
 """
 
+import hashlib
 import importlib.util
-from pathlib import Path
 
 import pytest
 
@@ -32,18 +32,33 @@ def _load():
     return mod
 
 
-_MLIR = """module {
-  func.func private @aten_convolution_default(tensor<1x3x512x512xf32>, tensor<768x3x16x16xf32>, tensor<768xf32>) -> tensor<1x768x32x32xf32>
-  func.func @forward(%a: tensor<4x8xf32>, %b: tensor<8x16xf32>, %img: tensor<1x3x512x512xf32>, %w: tensor<768x3x16x16xf32>, %bi: tensor<768xf32>) -> tensor<4x16xf32> {
-    %e = tensor.empty() : tensor<4x16xf32>
-    %m = linalg.matmul {prov.op = "matmul", prov.family = "contraction"}
-         ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)
-         outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>
-    %c = func.call @aten_convolution_default(%img, %w, %bi) : (tensor<1x3x512x512xf32>, tensor<768x3x16x16xf32>, tensor<768xf32>) -> tensor<1x768x32x32xf32>
-    return %m : tensor<4x16xf32>
-  }
-}
-"""
+_MLIR = "\n".join(
+    (
+        "module {",
+        (
+            "  func.func private @aten_convolution_default(tensor<1x3x512x512xf32>, "
+            "tensor<768x3x16x16xf32>, tensor<768xf32>) -> tensor<1x768x32x32xf32>"
+        ),
+        (
+            "  func.func @forward(%a: tensor<4x8xf32>, %b: tensor<8x16xf32>, "
+            "%img: tensor<1x3x512x512xf32>, %w: tensor<768x3x16x16xf32>, "
+            "%bi: tensor<768xf32>) -> tensor<4x16xf32> {"
+        ),
+        "    %e = tensor.empty() : tensor<4x16xf32>",
+        '    %m = linalg.matmul {prov.op = "matmul", prov.family = "contraction"}',
+        "         ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>)",
+        "         outs(%e : tensor<4x16xf32>) -> tensor<4x16xf32>",
+        (
+            "    %c = func.call @aten_convolution_default(%img, %w, %bi) : "
+            "(tensor<1x3x512x512xf32>, tensor<768x3x16x16xf32>, "
+            "tensor<768xf32>) -> tensor<1x768x32x32xf32>"
+        ),
+        "    return %m : tensor<4x16xf32>",
+        "  }",
+        "}",
+        "",
+    )
+)
 
 
 @pytest.fixture(scope="module")
@@ -78,6 +93,33 @@ def test_matmul_work_is_in_flops(inv):
     and the other FLOPs, an op would be weighted by how well the importer handled it.
     """
     assert inv["work_by_family"]["matmul"] == 4 * 8 * 16 * 2
+
+
+def test_typed_shape_inventory_binds_source_bytes_and_matmul_axes(inv):
+    row = inv["rows"][0]
+    assert row["operand_shapes"][:2] == [[4, 8], [8, 16]]
+    assert row["result_shapes"] == [[4, 16]]
+    assert inv["source_sha256"] == hashlib.sha256(_MLIR.encode()).hexdigest()
+    groups = [group for group in inv["shape_groups"] if group["family"] == "matmul"]
+    assert len(groups) == 1
+    assert groups[0]["count"] == 1
+    assert groups[0]["work"] == 4 * 8 * 16 * 2
+    report = _load().render_shape_report("sample", inv)
+    assert "| matmul |" in report and "4×8 f32, 8×16 f32" in report
+
+
+def test_shape_groups_count_repeated_signatures_and_keep_unknown_work(inv):
+    mod = _load()
+    row = inv["rows"][0]
+    groups = mod.shape_groups(
+        [row, dict(row, region_id="next_layer")],
+        [{"family": "unknown", "arg_shapes": [[4, 4]], "result_shape": [4, 4], "count": 3, "work": None}],
+    )
+    matmul = next(group for group in groups if group["family"] == "matmul")
+    opaque = next(group for group in groups if group["family"] == "opaque:unknown")
+    assert matmul["count"] == 2 and matmul["work"] == 2 * row["work"]
+    assert opaque["count"] == 3 and opaque["work"] is None and opaque["work_complete"] is False
+    assert opaque["bytes"] is None
 
 
 def test_an_opaque_op_is_priced_from_its_signature_not_dropped(inv):

@@ -1,0 +1,170 @@
+# Generated offline for one pinned, model-qualified VMEM gate candidate.
+# OpenOCD config and physical JTAG use are separate from preparation.
+proc readhex {address} {
+  set line [mdw $address 1]
+  if {![regexp {:[[:space:]]*([0-9a-fA-F]+)} $line whole hex]} {
+    error "could not parse mdw at $address: $line"
+  }
+  return [string tolower $hex]
+}
+proc checkhex {label actual expected} {
+  if {$actual ne $expected} { error "$label mismatch: got $actual expected $expected" }
+}
+
+set case_name "@@CASE_NAME@@"
+set activation_words {@@ACTIVATION_WORDS@@}
+set weight_words {@@WEIGHT_WORDS@@}
+set expected_words {@@EXPECTED_WORDS@@}
+set image_words {@@IMAGE_WORDS@@}
+set save_word_count @@SAVE_WORD_COUNT@@
+set output_word_count @@OUTPUT_WORD_COUNT@@
+set fixture_sha256 "@@FIXTURE_SHA256@@"
+set image_sha256 "@@IMAGE_SHA256@@"
+set model_receipt_sha256 "@@MODEL_RECEIPT_SHA256@@"
+set model_cycle_csr @@MODEL_CYCLE_CSR@@
+set model_instret_csr @@MODEL_INSTRET_CSR@@
+set host_may_be_halted 0
+set atlas_may_be_running 0
+set vm_saved 0
+set im_saved 0
+set vm_touched 0
+set im_touched 0
+set original_vm {}
+set original_im {}
+set result [catch {
+  init
+  set host_may_be_halted 1
+  halt
+  set misa_line [reg misa]
+  if {![string match *0x800000000034112d* $misa_line]} {
+    error "unexpected host MISA: $misa_line"
+  }
+  echo "HOST_MISA=$misa_line"
+  mww 0x00040018 0
+  checkhex EXEC_STOP [readhex 0x00040018] 00000000
+  set prior_status [readhex 0x00040008]
+  if {$prior_status ne "00000001" && $prior_status ne "00000005"} {
+    error "unexpected prior Atlas halt status $prior_status"
+  }
+  echo "STATUS_BEFORE=$prior_status"
+  mww 0x00040010 0
+  mww 0x00040014 0
+  mww 0x00040004 0
+  checkhex DBG0_CLEARED [readhex 0x00040010] 00000000
+  checkhex DBG1_CLEARED [readhex 0x00040014] 00000000
+  checkhex INSTRET_CLEARED [readhex 0x00040004] 00000000
+
+  # Save the complete fixture window and one word guard at each end.
+  for {set i 0} {$i < $save_word_count} {incr i} {
+    lappend original_vm [readhex [expr {0x20000ffc + 4*$i}]]
+  }
+  set vm_saved 1
+  echo "VMEM_SAVED=$save_word_count WORDS"
+  for {set i 0} {$i < [llength $image_words]} {incr i} {
+    lappend original_im [readhex [expr {0x00020000 + 4*$i}]]
+  }
+  set im_saved 1
+  echo "IMEM_SAVED=[llength $image_words] WORDS"
+
+  set vm_touched 1
+  for {set i 0} {$i < 256} {incr i} {
+    mww [expr {0x20001000 + 4*$i}] 0x[lindex $activation_words $i]
+    mww [expr {0x20001400 + 4*$i}] 0x[lindex $weight_words $i]
+  }
+  for {set i 0} {$i < $output_word_count} {incr i} {
+    mww [expr {0x20001800 + 4*$i}] 0xa5a5a5a5
+  }
+  for {set i 0} {$i < 256} {incr i} {
+    checkhex ACT_$i [readhex [expr {0x20001000 + 4*$i}]] [lindex $activation_words $i]
+    checkhex WEIGHT_$i [readhex [expr {0x20001400 + 4*$i}]] [lindex $weight_words $i]
+  }
+  echo "OPERANDS_VERIFIED=512 WORDS"
+
+  set im_touched 1
+  for {set i 0} {$i < [llength $image_words]} {incr i} {
+    set address [expr {0x00020000 + 4*$i}]
+    mww $address 0x[lindex $image_words $i]
+    checkhex IMEM_$i [readhex $address] [lindex $image_words $i]
+  }
+  echo "IMEM_VERIFIED=[llength $image_words] FIXTURE_SHA256=$fixture_sha256 IMAGE_SHA256=$image_sha256 MODEL_RECEIPT_SHA256=$model_receipt_sha256"
+
+  set atlas_may_be_running 1
+  mww 0x00040018 1
+  set finished 0
+  for {set attempt 0} {$attempt < 60} {incr attempt} {
+    set status [readhex 0x00040008]
+    if {$status eq "00000005"} { set finished 1; break }
+    if {$status ne "00000000" && $status ne "00000001"} {
+      error "unexpected Atlas status $status"
+    }
+  }
+  if {!$finished} { error "$case_name did not ECALL within 60 bounded status reads" }
+  checkhex STATUS_ECALL $status 00000005
+  checkhex EXEC_AFTER_ECALL [readhex 0x00040018] 00000000
+  scan [readhex 0x00040010] %x delta_cycles
+  scan [readhex 0x00040014] %x delta_insts
+  if {$delta_cycles < 1 || $delta_cycles > 10000000} { error "invalid cycle delta $delta_cycles" }
+  if {$delta_insts < 1 || $delta_insts > 1000} { error "invalid instruction delta $delta_insts" }
+  echo "ATLAS_CYCLES_SAMPLED=$delta_cycles MODEL_CYCLES_SAMPLED=$model_cycle_csr"
+  echo "ATLAS_INSTRET_SAMPLED=$delta_insts MODEL_INSTRET_SAMPLED=$model_instret_csr"
+  for {set i 0} {$i < $output_word_count} {incr i} {
+    checkhex OUT_$i [readhex [expr {0x20001800 + 4*$i}]] [lindex $expected_words $i]
+  }
+  echo "OUTPUT_MATCHED=$output_word_count WORDS"
+  checkhex GUARD_BEFORE [readhex 0x20000ffc] [lindex $original_vm 0]
+  checkhex GUARD_AFTER [readhex [expr {0x20001800 + 4*$output_word_count}]] [lindex $original_vm [expr {$save_word_count - 1}]]
+  echo "GUARDS_MATCHED=2 WORDS"
+  mww 0x00040018 0
+  checkhex EXEC_FINAL [readhex 0x00040018] 00000000
+  set atlas_may_be_running 0
+} failure]
+
+set stop_rc 0
+set stop_failure ""
+if {$atlas_may_be_running} {
+  set stop_rc [catch {
+    mww 0x00040018 0
+    checkhex EXEC_CLEANUP [readhex 0x00040018] 00000000
+  } stop_failure]
+  echo "ATLAS_STOP_CLEANUP_RC=$stop_rc $stop_failure"
+}
+set vm_restore_rc 0
+set vm_restore_failure ""
+if {$vm_touched && $vm_saved && !$stop_rc} {
+  set vm_restore_rc [catch {
+    for {set i 0} {$i < $save_word_count} {incr i} {
+      mww [expr {0x20000ffc + 4*$i}] 0x[lindex $original_vm $i]
+    }
+    for {set i 0} {$i < $save_word_count} {incr i} {
+      checkhex RESTORE_VM_$i [readhex [expr {0x20000ffc + 4*$i}]] [lindex $original_vm $i]
+    }
+    echo "VMEM_RESTORED=$save_word_count WORDS"
+  } vm_restore_failure]
+}
+set im_restore_rc 0
+set im_restore_failure ""
+if {$im_touched && $im_saved && !$stop_rc} {
+  set im_restore_rc [catch {
+    for {set i 0} {$i < [llength $image_words]} {incr i} {
+      mww [expr {0x00020000 + 4*$i}] 0x[lindex $original_im $i]
+    }
+    for {set i 0} {$i < [llength $image_words]} {incr i} {
+      checkhex RESTORE_IM_$i [readhex [expr {0x00020000 + 4*$i}]] [lindex $original_im $i]
+    }
+    echo "IMEM_RESTORED=[llength $image_words] WORDS"
+  } im_restore_failure]
+}
+set resume_rc 0
+set resume_failure ""
+if {$host_may_be_halted && !$stop_rc && !$vm_restore_rc && !$im_restore_rc} {
+  set resume_rc [catch {resume} resume_failure]
+  echo "HOST_RESUME_RC=$resume_rc $resume_failure"
+} elseif {$host_may_be_halted} {
+  echo "HOST_HELD_HALTED_FOR_RECOVERY=1"
+}
+if {$result || $stop_rc || $vm_restore_rc || $im_restore_rc || $resume_rc} {
+  echo "RUN_RESULT=FAIL CASE=$case_name $failure $stop_failure $vm_restore_failure $im_restore_failure"
+} else {
+  echo "RUN_RESULT=PASS CASE=$case_name OUTPUT=$output_word_count VMEM=$save_word_count IMEM=[llength $image_words]"
+}
+shutdown

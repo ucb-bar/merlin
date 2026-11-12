@@ -1,0 +1,110 @@
+{
+  "aggregate_dma_bytes_by_operand": {
+    "activation_load": 5603328,
+    "store": 589824,
+    "weight_load": 5603328
+  },
+  "aggregate_model_cycles": 10085184,
+  "error_vs_format_only_f32": {
+    "max_abs": 0.08829927444458008,
+    "mean_abs": 0.0036277579528321744,
+    "rms": 0.004975401407802417
+  },
+  "error_vs_source_f32": {
+    "max_abs": 0.144162118434906,
+    "mean_abs": 0.012245089603733599,
+    "rms": 0.017594765819257327
+  },
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "dma_beat_bytes": 32,
+    "numerics": "rtl"
+  },
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "operand_manifest_sha256": "4127a50b0dac45527d40fac7d785619265896408b11b84da2376d73b7dc4a57b",
+  "output_bf16_cells_checked": 294912,
+  "output_sha256": "70ed384b0e1fd3d8f4e5db453aff8b7ba1aa45e77c6fd1ac13b4d5979c8d32e1",
+  "panel_rows": [
+    {
+      "m_panel": 0,
+      "n_panel": 0,
+      "rms_vs_format_only_f32": 0.005533493482784761,
+      "rms_vs_source_f32": 0.01883573739630818
+    },
+    {
+      "m_panel": 0,
+      "n_panel": 1,
+      "rms_vs_format_only_f32": 0.005516628140185516,
+      "rms_vs_source_f32": 0.018179368940464947
+    },
+    {
+      "m_panel": 0,
+      "n_panel": 2,
+      "rms_vs_format_only_f32": 0.005053266279673794,
+      "rms_vs_source_f32": 0.01900142428002811
+    },
+    {
+      "m_panel": 0,
+      "n_panel": 3,
+      "rms_vs_format_only_f32": 0.005089507204874162,
+      "rms_vs_source_f32": 0.016296528461605227
+    },
+    {
+      "m_panel": 0,
+      "n_panel": 4,
+      "rms_vs_format_only_f32": 0.0051583614004679715,
+      "rms_vs_source_f32": 0.019727840842024308
+    },
+    {
+      "m_panel": 0,
+      "n_panel": 5,
+      "rms_vs_format_only_f32": 0.005640802892787852,
+      "rms_vs_source_f32": 0.020129177596040385
+    },
+    {
+      "m_panel": 1,
+      "n_panel": 0,
+      "rms_vs_format_only_f32": 0.004629630473666606,
+      "rms_vs_source_f32": 0.01656366439774389
+    },
+    {
+      "m_panel": 1,
+      "n_panel": 1,
+      "rms_vs_format_only_f32": 0.004766370919668262,
+      "rms_vs_source_f32": 0.01592252787518273
+    },
+    {
+      "m_panel": 1,
+      "n_panel": 2,
+      "rms_vs_format_only_f32": 0.004319100193943865,
+      "rms_vs_source_f32": 0.01650842656213187
+    },
+    {
+      "m_panel": 1,
+      "n_panel": 3,
+      "rms_vs_format_only_f32": 0.004452907286171539,
+      "rms_vs_source_f32": 0.014443085775565806
+    },
+    {
+      "m_panel": 1,
+      "n_panel": 4,
+      "rms_vs_format_only_f32": 0.004490971663781355,
+      "rms_vs_source_f32": 0.017135269988326596
+    },
+    {
+      "m_panel": 1,
+      "n_panel": 5,
+      "rms_vs_format_only_f32": 0.004830440376730562,
+      "rms_vs_source_f32": 0.017492920535449808
+    }
+  ],
+  "receipt_sha256": "f98c6939d16c989947f42bc9ebf7336f3096fd895d6d8fc22f7c9f23b08f11c6",
+  "rtl_arithmetic_mirror_cells_checked": 1440,
+  "rtl_arithmetic_mirror_mismatches": 0,
+  "rtl_measured": false,
+  "schema": "merlin.atlas_pi05_real_patch_mxu1_matrix_verification.v1",
+  "status": "verified_complete_model_body_and_sampled_rtl_arithmetic_mirror",
+  "tile_program_sha256": "2a7939f17f6c9f7674a6e18194c2e4ac511d258f692ff1c53f3d77cc761b4d1a",
+  "tiles_checked": 288
+}

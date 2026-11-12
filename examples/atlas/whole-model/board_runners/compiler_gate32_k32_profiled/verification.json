@@ -1,0 +1,51 @@
+{
+  "schema": "merlin.compiler_gate32_k32_board_dryrun.v1",
+  "board_executed": false,
+  "program_sha256": "ed63e3e00061fb15e27f9ccbf2c3fcdf61b9979dbd24db7f1b07538d466bfaf6",
+  "artifact_sha256": {
+    "program.bin": "ed63e3e00061fb15e27f9ccbf2c3fcdf61b9979dbd24db7f1b07538d466bfaf6",
+    "run.openocd.tcl": "f2fd3b1c91be5b068cdc466e67a0301f48e7b756b3e01ebb64260a4baea846e1"
+  },
+  "scenarios": {
+    "pass": {
+      "result": "PASS",
+      "log_sha256": "b019252f378883e42fe56a1fe0134703a22e2590db7a41b7c808e04369f8fbe5"
+    },
+    "wrong_misa": {
+      "result": "FAIL",
+      "log_sha256": "1f0ab806fa7b94b0e8bf9c94de243636b2cc88e0ba9c829083c4deda6e108b7b"
+    },
+    "wrong_status": {
+      "result": "FAIL",
+      "log_sha256": "eda2113c639833113e02db5625fa0cd4b8b6321bde1e37be4c8510fc89ef005e"
+    },
+    "counter_zero": {
+      "result": "FAIL",
+      "log_sha256": "eca67bbb76b8d6f6b9ef027dba147e8e95c954c2462f607e2d468c91c794896e"
+    },
+    "cycle_zero": {
+      "result": "FAIL",
+      "log_sha256": "06ab21b97e513f7301125536546d3942d8096706d6083188a95e274593c61a70"
+    },
+    "corrupt": {
+      "result": "FAIL",
+      "log_sha256": "40a938ff9b23ee85291c3ea4110dd5be8f73576db97510a96342639e38c422ba"
+    },
+    "timeout": {
+      "result": "FAIL",
+      "log_sha256": "f41f6db63e19783490cf62c90e7450157d0e36e0cac1bd72f563aecb25cf0de4"
+    },
+    "stop_failure": {
+      "result": "FAIL",
+      "log_sha256": "c21bf5f413d48876327972c67cf475c9f7a994e6e550963f7f2538ffdecc2d8c"
+    },
+    "vm_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "5debf093e43b7e27fbc9bf97ba583101e8ca00ba6a640cd0a7ebcd2b994df125"
+    },
+    "im_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "2740df94186bd9aec5bbadddc0376605c93e012d37c14071e794c42c9939ca48"
+    }
+  }
+}

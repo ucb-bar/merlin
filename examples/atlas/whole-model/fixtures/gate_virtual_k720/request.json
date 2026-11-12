@@ -1,0 +1,1756 @@
+{
+  "schema": "merlin.semantic_kernel.v2",
+  "nodes": [
+    {
+      "id": "activation_0",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_0",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_0",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_0"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_0",
+      "op": "atlas_mxu0_reset",
+      "inputs": [
+        "packed_0",
+        "weight_0"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_1",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_1",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_1",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_1"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_1",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_1",
+        "weight_1",
+        "acc_0"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_2",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_2",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_2",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_2"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_2",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_2",
+        "weight_2",
+        "acc_1"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_3",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_3",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_3",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_3"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_3",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_3",
+        "weight_3",
+        "acc_2"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_4",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_4",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_4",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_4"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_4",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_4",
+        "weight_4",
+        "acc_3"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_5",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_5",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_5",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_5"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_5",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_5",
+        "weight_5",
+        "acc_4"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_6",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_6",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_6",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_6"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_6",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_6",
+        "weight_6",
+        "acc_5"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_7",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_7",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_7",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_7"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_7",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_7",
+        "weight_7",
+        "acc_6"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_8",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_8",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_8",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_8"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_8",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_8",
+        "weight_8",
+        "acc_7"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_9",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_9",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_9",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_9"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_9",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_9",
+        "weight_9",
+        "acc_8"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_10",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_10",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_10",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_10"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_10",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_10",
+        "weight_10",
+        "acc_9"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_11",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_11",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_11",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_11"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_11",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_11",
+        "weight_11",
+        "acc_10"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_12",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_12",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_12",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_12"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_12",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_12",
+        "weight_12",
+        "acc_11"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_13",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_13",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_13",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_13"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_13",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_13",
+        "weight_13",
+        "acc_12"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_14",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_14",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_14",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_14"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_14",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_14",
+        "weight_14",
+        "acc_13"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_15",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_15",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_15",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_15"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_15",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_15",
+        "weight_15",
+        "acc_14"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_16",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_16",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_16",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_16"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_16",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_16",
+        "weight_16",
+        "acc_15"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_17",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_17",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_17",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_17"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_17",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_17",
+        "weight_17",
+        "acc_16"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_18",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_18",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_18",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_18"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_18",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_18",
+        "weight_18",
+        "acc_17"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_19",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_19",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_19",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_19"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_19",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_19",
+        "weight_19",
+        "acc_18"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_20",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_20",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_20",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_20"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_20",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_20",
+        "weight_20",
+        "acc_19"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_21",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_21",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_21",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_21"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_21",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_21",
+        "weight_21",
+        "acc_20"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "activation_22",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_22",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "packed_22",
+      "op": "atlas_bf16_to_fp8_e8m0",
+      "inputs": [
+        "activation_22"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {
+        "scale_code": 122
+      },
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_22",
+      "op": "atlas_mxu0_accumulate",
+      "inputs": [
+        "packed_22",
+        "weight_22",
+        "acc_21"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "raw_result",
+      "op": "atlas_mxu0_readout_bf16",
+      "inputs": [
+        "acc_22"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "gate_output",
+      "op": "atlas_vpu_scale_bf16",
+      "inputs": [
+        "raw_result"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {
+        "bits": 14208
+      },
+      "effect": "pure",
+      "index_maps": []
+    }
+  ],
+  "outputs": [
+    "gate_output"
+  ],
+  "output_storages": [
+    "vmem_bf16_tile"
+  ],
+  "input_storages": {
+    "activation_0": "vmem_bf16_tile",
+    "activation_1": "vmem_bf16_tile",
+    "activation_10": "vmem_bf16_tile",
+    "activation_11": "vmem_bf16_tile",
+    "activation_12": "vmem_bf16_tile",
+    "activation_13": "vmem_bf16_tile",
+    "activation_14": "vmem_bf16_tile",
+    "activation_15": "vmem_bf16_tile",
+    "activation_16": "vmem_bf16_tile",
+    "activation_17": "vmem_bf16_tile",
+    "activation_18": "vmem_bf16_tile",
+    "activation_19": "vmem_bf16_tile",
+    "activation_2": "vmem_bf16_tile",
+    "activation_20": "vmem_bf16_tile",
+    "activation_21": "vmem_bf16_tile",
+    "activation_22": "vmem_bf16_tile",
+    "activation_3": "vmem_bf16_tile",
+    "activation_4": "vmem_bf16_tile",
+    "activation_5": "vmem_bf16_tile",
+    "activation_6": "vmem_bf16_tile",
+    "activation_7": "vmem_bf16_tile",
+    "activation_8": "vmem_bf16_tile",
+    "activation_9": "vmem_bf16_tile",
+    "weight_0": "vmem_fp8_tile",
+    "weight_1": "vmem_fp8_tile",
+    "weight_10": "vmem_fp8_tile",
+    "weight_11": "vmem_fp8_tile",
+    "weight_12": "vmem_fp8_tile",
+    "weight_13": "vmem_fp8_tile",
+    "weight_14": "vmem_fp8_tile",
+    "weight_15": "vmem_fp8_tile",
+    "weight_16": "vmem_fp8_tile",
+    "weight_17": "vmem_fp8_tile",
+    "weight_18": "vmem_fp8_tile",
+    "weight_19": "vmem_fp8_tile",
+    "weight_2": "vmem_fp8_tile",
+    "weight_20": "vmem_fp8_tile",
+    "weight_21": "vmem_fp8_tile",
+    "weight_22": "vmem_fp8_tile",
+    "weight_3": "vmem_fp8_tile",
+    "weight_4": "vmem_fp8_tile",
+    "weight_5": "vmem_fp8_tile",
+    "weight_6": "vmem_fp8_tile",
+    "weight_7": "vmem_fp8_tile",
+    "weight_8": "vmem_fp8_tile",
+    "weight_9": "vmem_fp8_tile"
+  },
+  "target_identity": "atlas-npu-0079c0541111197741a231c002e3843fa6f545b2",
+  "lowering_policy": "strict-native",
+  "source_identity": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205:vlm_with_expert.lm_expert.layers.0.mlp.gate_proj:6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb:K736",
+  "constants": []
+}

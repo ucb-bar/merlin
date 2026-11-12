@@ -1,0 +1,19 @@
+{
+  "schema": "merlin.smolvla_quantized_chain_mlp_phase_source.v1",
+  "phase": "producer_m0_k07",
+  "kind": "gate_up_silu_product",
+  "resident_activation_prepack": true,
+  "interleave_gate_up": true,
+  "prefetch_up_weight": true,
+  "m_block": 0,
+  "hidden_tile": 7,
+  "virtual_sha256": "698e74f56e0660d49debab3e451071a98a763149847a035df82e9324b3ee7990",
+  "source_fixture_sha256": "d567373e2c787915b556a39f13d045c465af795579c7f76a56c047bada956a3f",
+  "source_receipt_sha256": "322493849ae464ba635180756d1554e0199bd3004d1490acf49141a463f07716",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "activation_e8m0_code": 121,
+  "weight_e8m0_code": 115,
+  "output_scale_bits": 13952,
+  "requires_dram": false,
+  "dma_instruction_count": 0
+}

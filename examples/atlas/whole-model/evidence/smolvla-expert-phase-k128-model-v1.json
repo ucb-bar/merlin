@@ -1,0 +1,368 @@
+{
+  "schema": "merlin.expert_full_phased_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "output_scope": "M32/N32 partial down K128 of K2048",
+  "tiles": 4,
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_fixtures": {
+    "gate_up": "6cea272cca0bea4ac94c38a6d91c641377afd6d5ce40972f6998d394bc867af8",
+    "down": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb"
+  },
+  "abi_sha256": "9bd2edf90eb012b8b6f204cdf7e281bc4cebb30c64875e135f7c55b6e8647818",
+  "virtual_sha256": {
+    "producer_00.mlir": "8b3a18cb1d0ab2a177a7b04c7cef3ecff71ab89a1936c0b3b72f26b7840ed174",
+    "producer_01.mlir": "a7ed7378cc22f83436aff2409957148b6d1c77c6f81ee738ccedcef38e5cac63",
+    "producer_02.mlir": "a4395af0cd21a736eb09ff8ac8ea042d4d736db9a49b7aba4841de9888320044",
+    "producer_03.mlir": "770ad50da1e77a94d45b785cdc86bcdaf216a9e26c2abf881fa1f40fe9dbf9c4",
+    "down_k128.mlir": "aeb62d90b12706419d42d104c570fc6b30b2b4dc3db2e9c44293cef8179872d5"
+  },
+  "machine_source_sha256": [
+    "1325dc0079f6ae0adf4d3ade9108c91e269c7e5c361fac27d4ba77b3591be0a7",
+    "e1e885c99bdf267ab1e62642441ca0cf9ed0ccd300d37205c077fa178bcdbb81",
+    "99cddc93dc81bbd529c0db6a3cced0c330ba0e652a488417c925bf3e487adf0c",
+    "a4092a6c1f6a2d91b672a654de3de5ac3076a2ea0ad6af47e9407a05b7712d59",
+    "e87da50899ce9b06a3994c23914b795c62f057cf163a21bb99713578f7a6e03a"
+  ],
+  "program_sha256": [
+    "fedd115e3ee88631732a2f4931a92544a5ef0679537c101134875f1a521e6875",
+    "3c46ff7f1000646e6b6e5d16ff8a38e36bd0b8d4d77a17ae2031e4438f2fd473",
+    "6b0d17735282e46766f1cc5be1e8a3a13abd20806dccec1a4aecb2dd8bb2677b",
+    "f5a23dfe0c809ccec1642411144306267a92ebf17db994576a05b4ec0d5fbf1d",
+    "4c30b5e3e78926031e140f996e6186c502fcfc234df5b711f567a0b07219f3fc"
+  ],
+  "program_bytes": [
+    4588,
+    4588,
+    4588,
+    4588,
+    460
+  ],
+  "operation_counts": [
+    {
+      "atlas.alu_imm": 135,
+      "atlas.csr": 1,
+      "atlas.delay": 296,
+      "atlas.mxu_matmul": 46,
+      "atlas.mxu_pop": 48,
+      "atlas.mxu_push": 92,
+      "atlas.scalar_load": 138,
+      "atlas.trap": 1,
+      "atlas.upper": 144,
+      "atlas.vli": 3,
+      "atlas.vload": 138,
+      "atlas.vpu_binary": 6,
+      "atlas.vpu_pack": 92,
+      "atlas.vpu_unary": 1,
+      "atlas.vstore": 6
+    },
+    {
+      "atlas.alu_imm": 135,
+      "atlas.csr": 1,
+      "atlas.delay": 296,
+      "atlas.mxu_matmul": 46,
+      "atlas.mxu_pop": 48,
+      "atlas.mxu_push": 92,
+      "atlas.scalar_load": 138,
+      "atlas.trap": 1,
+      "atlas.upper": 144,
+      "atlas.vli": 3,
+      "atlas.vload": 138,
+      "atlas.vpu_binary": 6,
+      "atlas.vpu_pack": 92,
+      "atlas.vpu_unary": 1,
+      "atlas.vstore": 6
+    },
+    {
+      "atlas.alu_imm": 135,
+      "atlas.csr": 1,
+      "atlas.delay": 296,
+      "atlas.mxu_matmul": 46,
+      "atlas.mxu_pop": 48,
+      "atlas.mxu_push": 92,
+      "atlas.scalar_load": 138,
+      "atlas.trap": 1,
+      "atlas.upper": 144,
+      "atlas.vli": 3,
+      "atlas.vload": 138,
+      "atlas.vpu_binary": 6,
+      "atlas.vpu_pack": 92,
+      "atlas.vpu_unary": 1,
+      "atlas.vstore": 6
+    },
+    {
+      "atlas.alu_imm": 135,
+      "atlas.csr": 1,
+      "atlas.delay": 296,
+      "atlas.mxu_matmul": 46,
+      "atlas.mxu_pop": 48,
+      "atlas.mxu_push": 92,
+      "atlas.scalar_load": 138,
+      "atlas.trap": 1,
+      "atlas.upper": 144,
+      "atlas.vli": 3,
+      "atlas.vload": 138,
+      "atlas.vpu_binary": 6,
+      "atlas.vpu_pack": 92,
+      "atlas.vpu_unary": 1,
+      "atlas.vstore": 6
+    },
+    {
+      "atlas.alu_imm": 14,
+      "atlas.csr": 1,
+      "atlas.delay": 32,
+      "atlas.mxu_matmul": 4,
+      "atlas.mxu_pop": 5,
+      "atlas.mxu_push": 8,
+      "atlas.scalar_load": 12,
+      "atlas.trap": 1,
+      "atlas.upper": 14,
+      "atlas.vli": 1,
+      "atlas.vload": 12,
+      "atlas.vpu_binary": 1,
+      "atlas.vpu_pack": 8,
+      "atlas.vstore": 2
+    }
+  ],
+  "atlas_compiler_revision": "f367521fbd453377510240633efd30fd20d3f2a9",
+  "atlas_opt_sha256": "68030703d2debbfad084620ed7fda6fd19091587e094195730750dade5e40547",
+  "atlas_emit_sha256": "08dd31fafed972229a93640d7333d488a7425c1aab4bb5d23846653d74956f2f",
+  "selected_variant_inventory_sha256": "d963f4e5b0a0b2674358f1512380825cddb993ac5aa41736a619bc1f5a6ad3f5",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "random_init_seeds": [
+    317,
+    719
+  ],
+  "vmem_capacity_bytes": 1048576,
+  "vmem_highest_touched_exclusive": 650240,
+  "imem_capacity_bytes": 65536,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "host_numerical_intermediate_bytes": 0,
+  "physical_upload_transport_qualified": false,
+  "phase_transition": "same model Core; halt/drain; host writes only immutable FP8 weights; replace IMEM; reset fetch/control without resetting VMEM",
+  "memory_check": "every byte of 1 MiB VMEM checked after each upload and each executed phase",
+  "oracle": "ordered selected RTL BF16 fma_bits for complete gate/up K720 per channel tile and final down K, selected VPU BF16 tanh/mul and independent FP8 lane pack",
+  "product_sha256": [
+    "ebf948cb60a083dccc4c2577317a0633215f961ae5f097e5a8f42d6a677f23a8",
+    "c7a941a01bed595f67747e94e3be79b5e330021c6cc85fba4f129f8c2571983e",
+    "235c88aa185383a1d11f412aa29ecba5d61484c23600b0b5c8292a551bd691b5",
+    "d7f3d5e9cb08f88f3a2fac8c864e2cc8ff62d28ec630e7a730670d17f2448954"
+  ],
+  "down_output_sha256": "faddd229b0b20eca6e232a6f063c176952095db8960f8a2a689cd29334824405",
+  "device_cycles_excluding_uploads": 30095,
+  "useful_final_macs": 6029312,
+  "useful_final_macs_per_device_cycle": 200.34264828044525,
+  "aggregate_mxu0_busy_duty": 0.8285097192224622,
+  "aggregate_vpu_busy_duty": 0.9052334274796477,
+  "runs": [
+    [
+      {
+        "phase": 0,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 0,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "ebf948cb60a083dccc4c2577317a0633215f961ae5f097e5a8f42d6a677f23a8",
+        "vmem_sha256": "cc1335ff18440d7767ded7ba8393089979f220128cc6421bdc4484101ee031ca"
+      },
+      {
+        "phase": 1,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 47104,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "c7a941a01bed595f67747e94e3be79b5e330021c6cc85fba4f129f8c2571983e",
+        "vmem_sha256": "755e5c7f6d4732121beff5c068fc68fe93e06a43fd729870d436c446a758d6af"
+      },
+      {
+        "phase": 2,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 47104,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "235c88aa185383a1d11f412aa29ecba5d61484c23600b0b5c8292a551bd691b5",
+        "vmem_sha256": "255ce09e99c02e676fbbd78d452a5296817a5dc81ce192a32f14cae9efa3ae4c"
+      },
+      {
+        "phase": 3,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 47104,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "d7f3d5e9cb08f88f3a2fac8c864e2cc8ff62d28ec630e7a730670d17f2448954",
+        "vmem_sha256": "f3d4d4493e2900f744f42a84fe5e8859274cf874285ae00e7702c7587e475be3"
+      },
+      {
+        "phase": 4,
+        "cycles": 887,
+        "cycle_csr_delta": 887,
+        "instruction_csr_delta": 114,
+        "immutable_upload_bytes": 4096,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 41,
+          "MatrixExecutionUnitSystolic": 558,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 663,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 490
+        },
+        "mxu0_busy_duty": 0.629086809470124,
+        "vpu_busy_duty": 0.7474633596392334,
+        "output_sha256": "faddd229b0b20eca6e232a6f063c176952095db8960f8a2a689cd29334824405",
+        "vmem_sha256": "8aae868adfbbcd7ee1035dbaad6f74649b9c168cb8fb6dfe0535c542ebbd9a43"
+      }
+    ],
+    [
+      {
+        "phase": 0,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 0,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "ebf948cb60a083dccc4c2577317a0633215f961ae5f097e5a8f42d6a677f23a8",
+        "vmem_sha256": "cc1335ff18440d7767ded7ba8393089979f220128cc6421bdc4484101ee031ca"
+      },
+      {
+        "phase": 1,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 47104,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "c7a941a01bed595f67747e94e3be79b5e330021c6cc85fba4f129f8c2571983e",
+        "vmem_sha256": "755e5c7f6d4732121beff5c068fc68fe93e06a43fd729870d436c446a758d6af"
+      },
+      {
+        "phase": 2,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 47104,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "235c88aa185383a1d11f412aa29ecba5d61484c23600b0b5c8292a551bd691b5",
+        "vmem_sha256": "255ce09e99c02e676fbbd78d452a5296817a5dc81ce192a32f14cae9efa3ae4c"
+      },
+      {
+        "phase": 3,
+        "cycles": 7302,
+        "cycle_csr_delta": 7302,
+        "instruction_csr_delta": 1146,
+        "immutable_upload_bytes": 47104,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 418,
+          "MatrixExecutionUnitSystolic": 6094,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 6645,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 5039
+        },
+        "mxu0_busy_duty": 0.8345658723637359,
+        "vpu_busy_duty": 0.910024650780608,
+        "output_sha256": "d7f3d5e9cb08f88f3a2fac8c864e2cc8ff62d28ec630e7a730670d17f2448954",
+        "vmem_sha256": "f3d4d4493e2900f744f42a84fe5e8859274cf874285ae00e7702c7587e475be3"
+      },
+      {
+        "phase": 4,
+        "cycles": 887,
+        "cycle_csr_delta": 887,
+        "instruction_csr_delta": 114,
+        "immutable_upload_bytes": 4096,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 41,
+          "MatrixExecutionUnitSystolic": 558,
+          "MatrixExecutionUnitInner": 0,
+          "VectorExecutionUnit": 663,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 490
+        },
+        "mxu0_busy_duty": 0.629086809470124,
+        "vpu_busy_duty": 0.7474633596392334,
+        "output_sha256": "faddd229b0b20eca6e232a6f063c176952095db8960f8a2a689cd29334824405",
+        "vmem_sha256": "8aae868adfbbcd7ee1035dbaad6f74649b9c168cb8fb6dfe0535c542ebbd9a43"
+      }
+    ]
+  ]
+}

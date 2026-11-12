@@ -1,0 +1,39 @@
+{
+  "admitted_mask_f32_codes": [
+    "0x00000000",
+    "0xff333332"
+  ],
+  "artifact_sha256": {
+    "application-c.json": "5ff915f3e204c6b9e282cf73ecd78088c23b46077ed67f2b3edd740881370ba2",
+    "c-package/combined/full_model_probe_combined.c": "66f30d484421e19b7ce5861181916b5e35413a318c7282b4a733f77e8c807eff",
+    "dispatch-c.json": "4d08478abb3709212625636bae2fc4498457fdeaa123993d7aada220e1f97e5a",
+    "manifest.json": "fc23e6637b6f9478f8c7e1c0baa87d6c67c0c9dee670dcc707c4cbf0413ac4ac",
+    "program.json": "c4e78047f12d2f8ae2eb6b865eb2a08d8d68508ba8cf24945c81b834662f0651",
+    "segments/region_117/program.bin": "f5af8fcca078087ed0d134ce6e690e67ee174c027f9068c87d5a0d214a2ce14c",
+    "selected-plan.json": "5b87cc900d9e24ad4fae289105ffe7432ebb1ead138e80c3faf42d83d9b9d64b"
+  },
+  "compiled_device_regions": 48,
+  "declared_source_input_bytes": 96792288,
+  "device_io_window_bytes": 67108864,
+  "device_io_window_platform_mapping_qualified": false,
+  "finite_additive_softmax_region": "region_117",
+  "fully_excluded_row_policy": "reject_before_device_io",
+  "host_application_arena_bytes": 8589934592,
+  "host_mask_c_has_required_checks": true,
+  "invalid_mask_policy": "reject_before_device_io",
+  "model": "pi0.5 expert decoder layer 0, Meta tensors and synthetic zero scale exponents",
+  "model_execution": false,
+  "numerical_qualification": false,
+  "policy_sha256": "e07d83aa20209423faba15fd59ec2f33323e83f483ee1cde1f5d21df42deabc4",
+  "qemu_execution": false,
+  "rtl_execution": false,
+  "schema": "atlas.pi05_one_expert_layer_finite_mask_emit.v1",
+  "score_domain": "selected bounded BF16 softmax input domain; dynamic scores checked at host conversion",
+  "selected_host_regions": 131,
+  "selected_regions": 179,
+  "semantic_request_digest": "2fcde3224c85c97e6b1fc0b21270984071b19b27eae1f5bcb45667c20644aa35",
+  "snapshot_profile_sha256": "746af143bc29b9a78eca9f8c171b0fdb3a14c627b028e6de0c866c2d5dd37e50",
+  "source_layer_equivalence": false,
+  "source_linalg_sha256": "a39072c25eafb2fd01626bb7b2409bac4b1305c1874b1744d09376a51292240c",
+  "status": "emitted_diagnostic"
+}

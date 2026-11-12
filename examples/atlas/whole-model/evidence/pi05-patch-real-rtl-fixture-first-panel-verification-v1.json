@@ -1,0 +1,76 @@
+{
+  "device_cycles": [
+    840669,
+    840669
+  ],
+  "error_ideal_vs_format_only_f32": {
+    "max_abs": 2.384185791015625e-07,
+    "mean_abs": 1.5692156315102086e-08,
+    "rms": 3.7861529855412946e-08
+  },
+  "error_vs_format_only_f32": {
+    "max_abs": 1.4387874603271484,
+    "mean_abs": 0.02651230703361307,
+    "rms": 0.0844073763678957
+  },
+  "error_vs_source_f32": {
+    "max_abs": 1.4559826850891113,
+    "mean_abs": 0.031226336405661453,
+    "rms": 0.08732031853196737
+  },
+  "error_vs_unrounded_fp8_dot_raw": {
+    "max_abs": 377169.5,
+    "mean_abs": 6950.042277336121,
+    "rms": 22126.88737303426
+  },
+  "format_only_vs_source_f32": {
+    "max_abs": 0.10970020294189453,
+    "mean_abs": 0.012142254530672858,
+    "rms": 0.017945211180036665
+  },
+  "measured_launch_counts": [
+    1,
+    1
+  ],
+  "measured_shape": [
+    128,
+    192,
+    588
+  ],
+  "operand_manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7",
+  "output_sha256": "0f7b0c30fd21ba64b12fa1fd6d870ef5ba7e1ff79f4b0d0dfba4e6c6326cdada",
+  "panel_rows": [
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 1.4387874603271484,
+        "mean_abs": 0.02651230703361307,
+        "rms": 0.0844073763678957
+      },
+      "error_vs_source_f32": {
+        "max_abs": 1.4559826850891113,
+        "mean_abs": 0.031226336405661453,
+        "rms": 0.08732031853196737
+      },
+      "m_panel": 0,
+      "n_panel": 0
+    }
+  ],
+  "program_sha256": "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f",
+  "receipt_sha256": "e0cf8bbc68820ce18c596ad2e2b03d5b7055d22d88d87ae72e1fef663fea4fc0",
+  "rtl_fma_sampled_mac_checks": 6,
+  "schema": "atlas.real_patch_matrix_verification.v1",
+  "scope": "real dense matrix body only; no full convolution or representative calibration",
+  "source_rms_f32": 1.0513920811745436,
+  "source_shape": [
+    256,
+    1152,
+    588
+  ],
+  "worst_unrounded_dot_coordinate": [
+    94,
+    191
+  ]
+}

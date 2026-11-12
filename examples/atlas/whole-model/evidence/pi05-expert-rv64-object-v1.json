@@ -1,0 +1,26 @@
+{
+  "atlas_device_executed": false,
+  "combined_c_sha256": "66f30d484421e19b7ce5861181916b5e35413a318c7282b4a733f77e8c807eff",
+  "compiled": true,
+  "compiler": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "header_sha256": {
+    "math.h": "5f6aa6412645dbc9313506df8b5b2340871029daddbd80df8ed15341ad362ed1",
+    "string.h": "7de1e8bbe82ab6c7fe04e0db538ada035a31a8cd4297218f8c27a3e40ab2bc81"
+  },
+  "host_isa_executed": false,
+  "linked": false,
+  "mabi": "lp64d",
+  "march": "rv64gc",
+  "next_gate": "bind_and_hash_RV64_math_archive_and_libc_symbols_then_link_platform_contexts",
+  "object_bytes": 6072168,
+  "object_sha256": "0e83b30c5a51cc6fa7621999bc0ffa561bd5422c96c4e162f2e0b9aa88151b10",
+  "schema": "merlin.atlas_rv64_generated_application_object_probe.v1",
+  "source_equivalence_qualified": false,
+  "target": "riscv64-unknown-elf",
+  "unresolved_symbols": [
+    "cosf",
+    "memcpy",
+    "memset",
+    "sinf"
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "compiled_manifest_sha256": "dc9bda3f0f96fb4bbf130f13d9868a2f3c1e1fd45dc5e701f831c3dba2f7ef86",
+  "composed_layer_executed": false,
+  "device_model_cycles": 7073477,
+  "device_region_executed": true,
+  "dma_load_bytes": 5724160,
+  "dma_store_bytes": 3407872,
+  "dram_port_cycles": 6514236.273498777,
+  "error_vs_bf16_score_proxy": {
+    "max_abs": 0.029417574405670166,
+    "rms": 0.00038035731367110195
+  },
+  "error_vs_source_f32": {
+    "max_abs": 0.031990885734558105,
+    "rms": 0.0003900377521914534
+  },
+  "execution_plan_sha256": "a7cfc7e7059d19f803c1d5880cdb91dfef20f63fe400136db9a19231cae8c83c",
+  "groups": 13,
+  "host_isa_executed": false,
+  "host_prepare_sha256": "cfcf0861791b9b6542a30a04f8916673cda380b57b942a62ba92ccdb6109d062",
+  "input_image_bytes": 2769024,
+  "input_image_sha256": "9bf448c9e497fc961f30c61a835eadb4a6881b24a53cb41e85e06ff2dc3328e2",
+  "issued_instructions": {
+    "DMA:dma.config": 1,
+    "DMA:dma.load": 2795,
+    "DMA:dma.store": 1664,
+    "DMA:dma.wait": 4459,
+    "LSU:vload": 5590,
+    "LSU:vstore": 3328,
+    "SCALAR:add": 4498,
+    "SCALAR:addi": 16988,
+    "SCALAR:bne": 14,
+    "SCALAR:csrrw": 1,
+    "SCALAR:delay": 11622,
+    "SCALAR:jal": 457,
+    "SCALAR:lui": 22297,
+    "SCALAR:sltu": 14,
+    "VECTOR:vadd.bf16": 403,
+    "VECTOR:vexp.bf16": 416,
+    "VECTOR:vmaximum.bf16": 403,
+    "VECTOR:vmul.bf16": 832,
+    "VECTOR:vrecip.bf16": 13,
+    "VECTOR:vredmax.row.bf16": 416,
+    "VECTOR:vredsum.row.bf16": 416,
+    "VECTOR:vsub.bf16": 416
+  },
+  "memory_backend": "CurveMemoryBackend",
+  "memory_curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "model_source_tree": "865b46a9456f47b4360200e64f1d481eee8c1382",
+  "numerics": "rtl",
+  "output_bytes": 814400,
+  "output_physical_bytes": 851968,
+  "output_physical_sha256": "4b6c2343da00748ddc33e0aeb85a69ea0227fca0b9a7a6a5974b9562998a59bd",
+  "output_range": [
+    0.0,
+    0.73828125
+  ],
+  "output_row_sums_range": [
+    1.0148937702178955,
+    1.0715246200561523
+  ],
+  "output_sha256": "8f1075fd7a8b0fcd3e6954ff6c827887579c0cda6b7ff0779c8459e75d153bc6",
+  "packed_keep_bytes": 851968,
+  "packed_score_bytes": 851968,
+  "program_sha256": "f5af8fcca078087ed0d134ce6e690e67ee174c027f9068c87d5a0d214a2ce14c",
+  "rtl_executed": false,
+  "schema": "merlin.atlas_pi05_expert_real_softmax_profile.v1",
+  "scope": "one_source_derived_expert_layer_0_attention_softmax_device_region",
+  "score_shape": [
+    1,
+    8,
+    50,
+    1018
+  ]
+}

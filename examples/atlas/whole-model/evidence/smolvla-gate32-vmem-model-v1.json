@@ -1,0 +1,54 @@
+{
+  "schema": "merlin.gate32_vmem_hand_scheduled_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "provenance": "hand_scheduled_machine_mlir_not_merlin_native_binding",
+  "source_sha256": "715b3dabffba8e9e47924e7caaa16637e703f609d2eeb4ad3b5353f82ce24720",
+  "program_sha256": "9b78eca90eb5cce65bcde529eca3e43b0981c332c3bde478ea41cea4c7eda53d",
+  "program_bytes": 124,
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "expected_bf16_sha256": "afca1cc6549bffc2c72f055dc0063d357d43af873a49a38dbf37fc7ad2ee2adb",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "vmem_window_bytes": 4096,
+  "vmem_guard_bytes": 8,
+  "requires_dram": false,
+  "correctness": "exact pretrained BF16 output, inputs and guards; no DMA",
+  "samples": [
+    {
+      "device_cycles": 832,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 12,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 131,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 140
+      },
+      "cycle_csr_delta": 824,
+      "instruction_csr_delta": 22,
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "dma_bytes": 0
+    },
+    {
+      "device_cycles": 832,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 12,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 131,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 140
+      },
+      "cycle_csr_delta": 824,
+      "instruction_csr_delta": 22,
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "dma_bytes": 0
+    }
+  ]
+}

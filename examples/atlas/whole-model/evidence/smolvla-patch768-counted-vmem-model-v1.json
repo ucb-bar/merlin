@@ -1,0 +1,87 @@
+{
+  "schema": "merlin.smolvla_patch768_vmem_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_module": "vlm_with_expert.vlm.model.vision_model.embeddings.patch_embedding",
+  "fixture_sha256": "cb996a05e27dc7acd8f509a63a9059e191482504138f1c4c95329ab1eb45ddca",
+  "source_sha256": "3e638ae300385c3f40ccd5aeac069841396f5a7df2b7a3eaa251b45bdd9eaf8c",
+  "program_sha256": "c04806d1f783b3424272d81478612c66c901213210075aa57e80e8e0b3cf9a00",
+  "program_bytes": 740,
+  "imem_capacity_bytes": 65536,
+  "vmem_address_end_exclusive": 100352,
+  "vmem_capacity_bytes": 1048576,
+  "vmem_staged_bytes": 79872,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "full_tile_mnk": [
+    32,
+    32,
+    768
+  ],
+  "source_full_conv_mnk": [
+    1024,
+    768,
+    768
+  ],
+  "bias_policy": "BF16 source bias broadcast; VPU add after K768 MXU0 pop and E8M0 restoration",
+  "numerical_oracle": "separate scalar RTL fma_bits over all 768 K updates, then RTL BF16 VPU mul/add",
+  "ordinary_rne_reference_difference_words": 291,
+  "full_tile_drift_from_source": {
+    "mean_absolute": 0.0059999809600412846,
+    "max_absolute": 0.05036860704421997,
+    "source_max_absolute": 0.7532565593719482
+  },
+  "rtl_full_tile_drift_from_source": {
+    "mean_absolute": 0.006020344328135252,
+    "max_absolute": 0.04841548204421997,
+    "source_max_absolute": 0.7532565593719482
+  },
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "samples": [
+    {
+      "cycles": 104946,
+      "cycle_csr_delta": 104938,
+      "instruction_csr_delta": 42024,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 4864,
+        "MatrixExecutionUnitSystolic": 3105,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 1781,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 64868
+      },
+      "mxu0_busy_duty": 0.02958664456005946,
+      "vpu_busy_duty": 0.016970632515770016,
+      "useful_macs": 786432,
+      "useful_macs_per_cycle": 7.493682465267852,
+      "output_sha256": "fef6f37a20760f1452da342c617c755f3c160e8bf92d7bf11e01a81ad31dfa26",
+      "dma_bytes": 0
+    },
+    {
+      "cycles": 104946,
+      "cycle_csr_delta": 104938,
+      "instruction_csr_delta": 42024,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 4864,
+        "MatrixExecutionUnitSystolic": 3105,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 1781,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 64868
+      },
+      "mxu0_busy_duty": 0.02958664456005946,
+      "vpu_busy_duty": 0.016970632515770016,
+      "useful_macs": 786432,
+      "useful_macs_per_cycle": 7.493682465267852,
+      "output_sha256": "fef6f37a20760f1452da342c617c755f3c160e8bf92d7bf11e01a81ad31dfa26",
+      "dma_bytes": 0
+    }
+  ]
+}

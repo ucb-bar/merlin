@@ -1,0 +1,84 @@
+{
+  "schema": "merlin.attention_fullkeys_32q_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "scope": "first 32 queries, full 64 reduction, all 163 masked keys, first 32 value columns",
+  "source_equivalence": "partial: 32/50 queries and 32/64 value columns, quantized target arithmetic",
+  "source_sha256": "a47e78ca75e5ab929ed1f1e1c9c027f9f3f5aeee72b19da7abeb38c19a453dd8",
+  "program_sha256": "2e54c363d377d8b9b2e512d0bdcb73556fa07bf9899ca15a1d32bab84744f9c5",
+  "program_bytes": 3484,
+  "fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "fixture_receipt_sha256": "3c53bcbf90719129321475cce3ada85cafffc0015b82324975f4d31ce6257a41",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "snapshot_sha256": "52a12c67f2c2a181a6f962733db3fe053dc92bf969428ff57be7d9a26147ee71",
+  "snapshot_bytes": 75784,
+  "vmem_touched_bytes": 75776,
+  "requires_dram": false,
+  "source_mask_valid_pairs": 4144,
+  "issued_macs": 589824,
+  "mask_useful_macs": 397824,
+  "issued_macs_per_cycle": 21.864768683274022,
+  "mask_useful_macs_per_cycle": 14.747330960854093,
+  "samples": [
+    {
+      "device_cycles": 26976,
+      "cycle_csr_delta": 26968,
+      "instruction_csr_delta": 6442,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 1402,
+        "MatrixExecutionUnitSystolic": 1734,
+        "MatrixExecutionUnitInner": 441,
+        "VectorExecutionUnit": 4526,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 11372
+      },
+      "diagnostics": {
+        "p_max_abs_vs_quantized_fp32": 0.012562378644990435,
+        "output_max_abs_vs_quantized_fp32": 0.0032527207156281546,
+        "output_max_abs_vs_observed_p_fp32": 0.0006249547004699707,
+        "p_max_abs_vs_source_fp32": 0.017806276679039,
+        "output_max_abs_vs_source_fp32": 0.01429910957813263,
+        "p_row_sum_min": 0.9864044189453125,
+        "p_row_sum_max": 1.0173187255859375,
+        "masked_p_nonzero": 0,
+        "padded_p_nonzero": 0
+      },
+      "probability_sha256": "e042e5438de22bb200449ef79af2f933039afb9aa0ac969921f8a66d2901d97f",
+      "output_sha256": "24f038152516dd205c804011e0482e74229b5e55f4648add44cc2464f4a422b5"
+    },
+    {
+      "device_cycles": 26976,
+      "cycle_csr_delta": 26968,
+      "instruction_csr_delta": 6442,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 1402,
+        "MatrixExecutionUnitSystolic": 1734,
+        "MatrixExecutionUnitInner": 441,
+        "VectorExecutionUnit": 4526,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 11372
+      },
+      "diagnostics": {
+        "p_max_abs_vs_quantized_fp32": 0.012562378644990435,
+        "output_max_abs_vs_quantized_fp32": 0.0032527207156281546,
+        "output_max_abs_vs_observed_p_fp32": 0.0006249547004699707,
+        "p_max_abs_vs_source_fp32": 0.017806276679039,
+        "output_max_abs_vs_source_fp32": 0.01429910957813263,
+        "p_row_sum_min": 0.9864044189453125,
+        "p_row_sum_max": 1.0173187255859375,
+        "masked_p_nonzero": 0,
+        "padded_p_nonzero": 0
+      },
+      "probability_sha256": "e042e5438de22bb200449ef79af2f933039afb9aa0ac969921f8a66d2901d97f",
+      "output_sha256": "24f038152516dd205c804011e0482e74229b5e55f4648add44cc2464f4a422b5"
+    }
+  ],
+  "modeled_busy_fraction": {
+    "mxu0": 0.06427935943060498,
+    "mxu1": 0.016347864768683273,
+    "vpu": 0.16777876631079477
+  }
+}

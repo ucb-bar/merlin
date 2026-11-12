@@ -1,0 +1,35 @@
+{
+  "analytic_ordered_bf16_reference_first_lane": 1.52587890625e-05,
+  "captured_signatures": {
+    "bf16_to_f32_extension": true,
+    "f32_dequantization": true,
+    "f32_to_bf16_round": true,
+    "f32_to_fp8_cast": true,
+    "module_quantization": true,
+    "module_scale_codes": true,
+    "no_op_domain": true,
+    "no_op_policy": true,
+    "no_op_scale": true,
+    "one_f32_matmul": true
+  },
+  "f32_source_output_first_lane": 1.537799835205078e-05,
+  "fp8_codes_first_three": [
+    56,
+    24,
+    24
+  ],
+  "merlin_rejection": "BF16-to-FP8 truncation needs policy, domain, and scale code",
+  "mlir_sha256": "b3c2a1fd3d8c5a5bc743697c6cd467400a3bc52b9b80ad5b434c608166393200",
+  "npu_model_qemu_spike_or_board_executed": false,
+  "scale_codes": {
+    "activation": 122,
+    "weight": 116
+  },
+  "shape": [
+    32,
+    32
+  ],
+  "source_ordered_bf16_reference_first_lane_equal": false,
+  "status": "compiler_refusal_confirmed",
+  "torchao_fp8_bytes_equal_rtl_pack": true
+}

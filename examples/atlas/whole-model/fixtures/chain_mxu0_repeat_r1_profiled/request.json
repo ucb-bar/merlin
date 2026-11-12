@@ -1,0 +1,144 @@
+{
+  "schema": "merlin.semantic_kernel.v2",
+  "nodes": [
+    {
+      "id": "activation_0",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "activation_1",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "weight_0",
+      "op": "input",
+      "inputs": [],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "fp8_e4m3fn",
+        "numerical_policy": "atlas_e8m0"
+      },
+      "attrs": {},
+      "effect": "input",
+      "index_maps": []
+    },
+    {
+      "id": "acc_0_0",
+      "op": "atlas_mxu0_reset",
+      "inputs": [
+        "activation_0",
+        "weight_0"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "acc_1_0",
+      "op": "atlas_mxu0_reset",
+      "inputs": [
+        "activation_1",
+        "weight_0"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "atlas_mxu0_acc",
+        "numerical_policy": "atlas_ordered_bf16_fma"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "raw_result_0",
+      "op": "atlas_mxu0_readout_bf16",
+      "inputs": [
+        "acc_0_0"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    },
+    {
+      "id": "raw_result_1",
+      "op": "atlas_mxu0_readout_bf16",
+      "inputs": [
+        "acc_1_0"
+      ],
+      "type": {
+        "shape": [
+          32,
+          32
+        ],
+        "dtype": "bf16",
+        "numerical_policy": "atlas_rtl_bf16"
+      },
+      "attrs": {},
+      "effect": "pure",
+      "index_maps": []
+    }
+  ],
+  "outputs": [
+    "raw_result_0",
+    "raw_result_1"
+  ],
+  "output_storages": [
+    "vmem_bf16_tile",
+    "vmem_bf16_tile"
+  ],
+  "input_storages": {
+    "activation_0": "vmem_fp8_tile",
+    "activation_1": "vmem_fp8_tile",
+    "weight_0": "vmem_fp8_tile"
+  },
+  "target_identity": "atlas-npu-0079c0541111197741a231c002e3843fa6f545b2",
+  "lowering_policy": "strict-native",
+  "source_identity": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205:vlm_with_expert.lm_expert.layers.0.mlp.gate_proj:d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6:04c30189cd2c9cff668228d45d39e75e7313c2e93e9559c3f3d989e1dd69c679:K32-panel0-repeat1-two-M-streams-diagnostic",
+  "constants": []
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "merlin.atlas_resident_virtual_compile.v1",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "workload": "smolvla-head0-retain",
+  "selected_target": "Sophia Lake Atlas",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "vmem_bytes": 1048576,
+  "imem_bytes": 65536,
+  "compiler_pass": "--atlas-compile=program-size-limit-bytes=65536",
+  "compiler_source_revision": "e0fb6b648ef44dffd30b3c1c3879b4e6829c91a8",
+  "compiler_tool_sha256": "3933237678df942ee6ab1fbc0c1f5810e657be31abda17ff7a1628e91fd14144",
+  "virtual_sha256": "f4e9987f893806435037f4137a7269fa28410a867231d5afd167162a404d2e6f",
+  "source_receipt_sha256": "255870daaef0194666917a1527cdd66204633673362030a9cf608e52fa7796e6",
+  "source_receipt": {
+    "schema": "merlin.smolvla_head0_resident_virtual_source.v1",
+    "role": "retain",
+    "virtual_sha256": "f4e9987f893806435037f4137a7269fa28410a867231d5afd167162a404d2e6f",
+    "builder_sha256": "f795e6d0e3c1e12d9b9c539338c8fa5162de748d2cd9a27a0e6c2105ca3d2fa2",
+    "full_head_fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33"
+  },
+  "compiled_ir_sha256": "c96f9c6c342bf0de4e1d2c8c48345d2257cbb1cd65e79def00c74b3e914604b2",
+  "program_sha256": "683adf165d5b0ebccefd0c95c817331d0bf9ef3dca94779fbc8f210ebef885c2",
+  "program_bytes": 124,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "model_verified": false,
+  "board_runs": 0
+}

@@ -1,0 +1,274 @@
+{
+  "schema": "merlin.attention_fullkeys_q0_n64_virtual_model.v1",
+  "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
+  "scope": "first 32 queries, full K64, all 163 masked keys, all 64 value columns",
+  "board_runs": 0,
+  "fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "source_sha256": "71979b2e57168defd282b037b16b246f4cd5bb1b09499b61bdb11167e2dd8072",
+  "generator_sha256": "70e8b7b1d4ed5bcf5e701d1edae182f37b262d1f2046bbf63e71dab70ffec498",
+  "independent_mxu1_oracle_sha256": "7e51be2f471918fc3fb441d3fb9cb55af8399f7abffab6e6ad931a1f878a5e37",
+  "atlas_opt_sha256": "91f202c99d94d57698f33c1f71cf8af5f3d528900ef639db4b09683b6452721f",
+  "atlas_emit_sha256": "16d5a9d50b2a0a8bf9dde1b221458fda09c9464ebfc9a43b47bea55ea9c4b4d4",
+  "program_sha256": "9947e601d50674d99d197b47b01c624ab7bb0d66ae0a126325c03ae66196da4d",
+  "program_bytes": 3228,
+  "target_sha256": "a2dd1b1dc6cc7d499c3abf7154e6442e2609f93376b0b0f7c949722db129a0ed",
+  "target_layout": "6 x (P FP8[1024] || P BF16[2048]) || PV0 BF16[2048] || PV1 BF16[2048]",
+  "independent_hand_snapshot_sha256": "52a12c67f2c2a181a6f962733db3fe053dc92bf969428ff57be7d9a26147ee71",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536,
+  "compiler_word_policy_limit": 2048,
+  "resident_slots_bytes": {
+    "q0": [
+      540672,
+      2048
+    ],
+    "q1": [
+      542720,
+      2048
+    ],
+    "k0_0": [
+      544768,
+      1024
+    ],
+    "k0_1": [
+      545792,
+      1024
+    ],
+    "mask0": [
+      546816,
+      2048
+    ],
+    "p0": [
+      548864,
+      1024
+    ],
+    "p_bf16_0": [
+      549888,
+      2048
+    ],
+    "v0_0": [
+      551936,
+      1024
+    ],
+    "v1_0": [
+      552960,
+      1024
+    ],
+    "k1_0": [
+      553984,
+      1024
+    ],
+    "k1_1": [
+      555008,
+      1024
+    ],
+    "mask1": [
+      556032,
+      2048
+    ],
+    "p1": [
+      558080,
+      1024
+    ],
+    "p_bf16_1": [
+      559104,
+      2048
+    ],
+    "v0_1": [
+      561152,
+      1024
+    ],
+    "v1_1": [
+      562176,
+      1024
+    ],
+    "k2_0": [
+      563200,
+      1024
+    ],
+    "k2_1": [
+      564224,
+      1024
+    ],
+    "mask2": [
+      565248,
+      2048
+    ],
+    "p2": [
+      567296,
+      1024
+    ],
+    "p_bf16_2": [
+      568320,
+      2048
+    ],
+    "v0_2": [
+      570368,
+      1024
+    ],
+    "v1_2": [
+      571392,
+      1024
+    ],
+    "k3_0": [
+      572416,
+      1024
+    ],
+    "k3_1": [
+      573440,
+      1024
+    ],
+    "mask3": [
+      574464,
+      2048
+    ],
+    "p3": [
+      576512,
+      1024
+    ],
+    "p_bf16_3": [
+      577536,
+      2048
+    ],
+    "v0_3": [
+      579584,
+      1024
+    ],
+    "v1_3": [
+      580608,
+      1024
+    ],
+    "k4_0": [
+      581632,
+      1024
+    ],
+    "k4_1": [
+      582656,
+      1024
+    ],
+    "mask4": [
+      583680,
+      2048
+    ],
+    "p4": [
+      585728,
+      1024
+    ],
+    "p_bf16_4": [
+      586752,
+      2048
+    ],
+    "v0_4": [
+      588800,
+      1024
+    ],
+    "v1_4": [
+      589824,
+      1024
+    ],
+    "k5_0": [
+      590848,
+      1024
+    ],
+    "k5_1": [
+      591872,
+      1024
+    ],
+    "mask5": [
+      592896,
+      2048
+    ],
+    "p5": [
+      594944,
+      1024
+    ],
+    "p_bf16_5": [
+      595968,
+      2048
+    ],
+    "v0_5": [
+      598016,
+      1024
+    ],
+    "v1_5": [
+      599040,
+      1024
+    ],
+    "out0": [
+      600064,
+      2048
+    ],
+    "out1": [
+      602112,
+      2048
+    ]
+  },
+  "requires_dram": false,
+  "registered_pass_pipeline": "Pass Manager with 19 passes:\nbuiltin.module(\n  spill-atlas-mxu-state{max-spills=256},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-boundary-to-dma,\n  schedule-atlas-virtual{random-seed=-1},\n  verify-atlas-virtual-stream,\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-pack-relayout,\n  schedule-atlas-virtual{random-seed=-1},\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-to-machine{allocation-report=},\n  insert-atlas-dma-waits,\n  verify-atlas-machine-stream,\n  verify-atlas-generated-schedule,\n  schedule-atlas-stream{insert-delays=true provider=},\n  verify-atlas-machine-stream,\n  verify-atlas-timing{provider=},\n  verify-atlas-generated-schedule\n)",
+  "samples": [
+    {
+      "cycles": 13553,
+      "cycle_csr_delta": 13553,
+      "instruction_csr_delta": 7750,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 1490,
+        "MatrixExecutionUnitSystolic": 1001,
+        "MatrixExecutionUnitInner": 849,
+        "VectorExecutionUnit": 4368,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 9640
+      },
+      "diagnostics": {
+        "masked_p_nonzero": 0,
+        "padded_p_nonzero": 0,
+        "p_max_abs_vs_quantized_fp32": 0.012562378644990435,
+        "out_max_abs_vs_quantized_fp32": 0.004001751763854977,
+        "p_max_abs_vs_source_fp32": 0.017806276679039,
+        "out_max_abs_vs_source_fp32": 0.01429910957813263,
+        "p_row_sum_min": 0.9864044189453125,
+        "p_row_sum_max": 1.0173187255859375
+      },
+      "probability_sha256": "535026339bcc360a9f2102bf74229e00d2f5a7ddae2be776d6cbf33bc1529f46",
+      "output_sha256": "7401e2be5de18b53e504f1e7171fe423def5f215f76a02645cc101b09603c285",
+      "full_vmem_sha256": "15ed1282026a7347b500dcd6485c893b774e94937b5ee7d303b709f059475dde",
+      "independent_p_pack_exact": true,
+      "independent_pv_scale_exact": true,
+      "independent_mxu1_pv_both_tiles_exact": true,
+      "independent_hand_stream_p_pv_first_tile_exact": true
+    },
+    {
+      "cycles": 13553,
+      "cycle_csr_delta": 13553,
+      "instruction_csr_delta": 7750,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 1490,
+        "MatrixExecutionUnitSystolic": 1001,
+        "MatrixExecutionUnitInner": 849,
+        "VectorExecutionUnit": 4368,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 9640
+      },
+      "diagnostics": {
+        "masked_p_nonzero": 0,
+        "padded_p_nonzero": 0,
+        "p_max_abs_vs_quantized_fp32": 0.012562378644990435,
+        "out_max_abs_vs_quantized_fp32": 0.004001751763854977,
+        "p_max_abs_vs_source_fp32": 0.017806276679039,
+        "out_max_abs_vs_source_fp32": 0.01429910957813263,
+        "p_row_sum_min": 0.9864044189453125,
+        "p_row_sum_max": 1.0173187255859375
+      },
+      "probability_sha256": "535026339bcc360a9f2102bf74229e00d2f5a7ddae2be776d6cbf33bc1529f46",
+      "output_sha256": "7401e2be5de18b53e504f1e7171fe423def5f215f76a02645cc101b09603c285",
+      "full_vmem_sha256": "15ed1282026a7347b500dcd6485c893b774e94937b5ee7d303b709f059475dde",
+      "independent_p_pack_exact": true,
+      "independent_pv_scale_exact": true,
+      "independent_mxu1_pv_both_tiles_exact": true,
+      "independent_hand_stream_p_pv_first_tile_exact": true
+    }
+  ]
+}

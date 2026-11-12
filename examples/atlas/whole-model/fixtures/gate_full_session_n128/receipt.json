@@ -1,0 +1,74 @@
+{
+  "schema": "smolvla.atlas_full_session_gate_fixture.v1",
+  "evidence": "source_hook_torchao_pack_and_independent_byte_check_not_atlas_execution",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+  "flow_step": 0,
+  "full_mnk": [
+    50,
+    2048,
+    720
+  ],
+  "fixture_mnk": [
+    50,
+    128,
+    720
+  ],
+  "activation_e8m0_code": 121,
+  "weight_e8m0_code": 115,
+  "arrays": {
+    "activation_fp8": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "uint8",
+      "sha256": "b4886c6629e499f4d54cf06144b7001598c89924840e27885bb0e2ef07a82f95"
+    },
+    "weight_fp8": {
+      "shape": [
+        128,
+        720
+      ],
+      "dtype": "uint8",
+      "sha256": "afac87e3ecf03644bb3581ce184f0e1a8915d1b88394ecdec69a108b31266ad2"
+    },
+    "source_activation_bf16_words": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "uint16",
+      "sha256": "f078e770e2435ce8b6a1c1c32f478d0dfaf0d39b3c956aa52be81a27a84bbc2c"
+    },
+    "source_weight_bf16_words": {
+      "shape": [
+        128,
+        720
+      ],
+      "dtype": "uint16",
+      "sha256": "a0921d54ba3a9a3f7094d1f72bd6adacdd0ff72ba671459f29caa306c2a98f0b"
+    },
+    "source_output_fp32": {
+      "shape": [
+        50,
+        128
+      ],
+      "dtype": "float32",
+      "sha256": "5a32fb960bb38b5a28d55c82e9384d94ddc635e0ae7c91b74f90d00315c84f92"
+    },
+    "torchao_output_fp32": {
+      "shape": [
+        50,
+        128
+      ],
+      "dtype": "float32",
+      "sha256": "5bfbf5301655ea5ba9bdf15b5e41c1c80bbdc235ca18c02997d594643407d702"
+    }
+  },
+  "torchao_vs_source_rmse": 0.020092068998168917,
+  "fixture_sha256": "9074f1e2f7a63077a5d98b419e4d87ca6c95ecc859be54ba9b9436386a396a43",
+  "host_fallback": "none in this projection; on-device VPU pack required",
+  "ready_for_board": false
+}

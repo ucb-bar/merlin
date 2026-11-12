@@ -1,0 +1,59 @@
+{
+  "schema": "merlin.smolvla_gate_virtual_compiled_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "fd4e1b71af901dae658ce4cabd649ad275beed91a13bab89807cf4148679b6f1",
+  "program_sha256": "cb377d8e3d7a73ea560cad3040b9c7afdf61862449ebc49b3eb6d9b777faf0f3",
+  "request_digest": "ebdc78b9c107cce758cdf90ed4cb59ed6107a2728fe9610a5513f79995824577",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "samples": [
+    {
+      "device_cycles": 3576,
+      "cycle_csr": 3576,
+      "instruction_csr": 583,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 208,
+        "MatrixExecutionUnitSystolic": 3057,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 3125,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 2485
+      },
+      "output_sha256": "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+      "checked_full_vmem_sha256": "15368802864e1087b2407aef8b1727fc4d10a9e1aa8164132f8b8133c833ccfd"
+    },
+    {
+      "device_cycles": 3576,
+      "cycle_csr": 3576,
+      "instruction_csr": 583,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 208,
+        "MatrixExecutionUnitSystolic": 3057,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 3125,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 2485
+      },
+      "output_sha256": "214a6d94fa68972b22309ae53d99745e6072509a962310ad748a155c39ecf8cf",
+      "checked_full_vmem_sha256": "15368802864e1087b2407aef8b1727fc4d10a9e1aa8164132f8b8133c833ccfd"
+    }
+  ],
+  "valid_useful_mac_count": 737280,
+  "valid_useful_mac_per_cycle": 206.1744966442953,
+  "mxu0_engine_busy_fraction": 0.8548657718120806,
+  "vpu_engine_busy_fraction": 0.8738814317673378,
+  "engine_busy_note": "includes in-flight pack, MXU relay, weight, readout, and VPU commands",
+  "exact_target_oracle": true,
+  "checked_vmem_start": 0,
+  "checked_vmem_end": 1048576,
+  "staged_window_start": 540668,
+  "staged_window_end": 613380,
+  "requires_dram": false,
+  "dma_bytes": 0
+}

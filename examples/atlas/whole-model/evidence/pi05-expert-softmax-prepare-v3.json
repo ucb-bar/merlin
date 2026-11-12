@@ -1,0 +1,59 @@
+{
+  "allowed_per_row": [
+    534
+  ],
+  "application_fixture_sha256": "c273b87fe4a521cf100f455483ddeca3afdd46cd7dad98e868edf1619d4785f7",
+  "checked_score_cells": 407200,
+  "combined_c_sha256": "66f30d484421e19b7ce5861181916b5e35413a318c7282b4a733f77e8c807eff",
+  "composed_layer_executed": false,
+  "device_region_executed": false,
+  "encoded_keep_sha256": "79e252cf31f6553f20d46604236ec6e5d45ac7bb580ef5725548cc023d247476",
+  "encoded_scores_sha256": "6c70ade184f9b97d396e17df78eb7802e437f3d136631588c0e575ee59591f49",
+  "extracted_c_sha256": "e50b232828050e08725902d193580087f61bba07b0a67a63c5cee86105dbcf11",
+  "files": {
+    "encoded-keep-bf16.bin": {
+      "bytes": 814400,
+      "sha256": "79e252cf31f6553f20d46604236ec6e5d45ac7bb580ef5725548cc023d247476"
+    },
+    "encoded-scores-bf16.bin": {
+      "bytes": 814400,
+      "sha256": "6c70ade184f9b97d396e17df78eb7802e437f3d136631588c0e575ee59591f49"
+    },
+    "source-mask-f32.bin": {
+      "bytes": 203600,
+      "sha256": "42f6667c9a800426c665a9f589f84ecb4169ac1b62ff913e05a96a3d5b46bf3c"
+    },
+    "source-scores-f32.bin": {
+      "bytes": 1628800,
+      "sha256": "f236c2c7c78fe043bde36d8339d3dfc0df70750350b8a88aac6c375fc0de9822"
+    }
+  },
+  "generated_host_prepare_accepted": true,
+  "projection_fixture_sha256": "897bd834ac333594abf6000ab7bf165b55ac9ab6dacdf790bfa8055e44bae6ab",
+  "rejected_mutations": {
+    "fully_excluded_row": true,
+    "invalid_mask_value": true,
+    "nan_score": true
+  },
+  "rtl_executed": false,
+  "schema": "merlin.atlas_pi05_expert_softmax_host_prepare_probe.v1",
+  "scope": "generated_region_117_host_admission_and_bf16_packing_only",
+  "score_range_f32": [
+    -23.05386734008789,
+    13.77780532836914
+  ],
+  "scores_shape": [
+    1,
+    8,
+    50,
+    1018
+  ],
+  "source_bf16_score_rounding_max_abs": 0.062496185302734375,
+  "source_mask_codes": [
+    "0x00000000",
+    "0xff333332"
+  ],
+  "source_report_sha256": "50cb6f98d9177aae57e2e2f470f4090b8d8201dd7b2470e107ad1dd0b507a85d",
+  "source_vs_bf16_masked_softmax_proxy_max_abs": 0.009137392044067383,
+  "source_vs_bf16_masked_softmax_proxy_rms": 0.00011211083619855344
+}

@@ -16,7 +16,8 @@ from pathlib import Path
 
 
 def parser(
-    rvv_dtypes: Sequence[str], runs: Sequence[str], rvv_run: str, sustained: Sequence[str]
+    rvv_dtypes: Sequence[str], runs: Sequence[str], rvv_run: str, sustained: Sequence[str],
+    *, discover_oot_targets: bool = True,
 ) -> argparse.ArgumentParser:
     """Every ``merlin-compile`` argument. The vocabularies are the dispatcher's (``compile_cli``): the whole-model
     lane's datatypes, where a result can run, the whole-model lane's default, and the sustained-mode runs."""
@@ -34,17 +35,20 @@ def parser(
     # --target choices = rvv (whole-model) + every registered OOT target, auto-discovered via the
     # target registry (in-tree references + MERLIN_TARGET_PATH). Registering a dialect package makes
     # `--target=<name>` work with no code change here.
-    try:
-        from ..targetgen.target_registry import all_targets
-
-        _oot_targets = sorted(all_targets())
-    except Exception as exc:  # noqa: BLE001 — an unreadable registry offers no OOT target, and says so
-        print(
-            f"[merlin-compile] target registry unreadable ({type(exc).__name__}: {exc}); only "
-            f"--target rvv is available",
-            file=sys.stderr,
-        )
+    if not discover_oot_targets:
         _oot_targets = []
+    else:
+        try:
+            from ..targetgen.target_registry import all_targets
+
+            _oot_targets = sorted(all_targets())
+        except Exception as exc:  # noqa: BLE001 — an unreadable registry offers no OOT target, and says so
+            print(
+                f"[merlin-compile] target registry unreadable ({type(exc).__name__}: {exc}); only "
+                f"--target rvv is available",
+                file=sys.stderr,
+            )
+            _oot_targets = []
     ap.add_argument(
         "--target",
         choices=["rvv", *_oot_targets],
@@ -88,6 +92,25 @@ def parser(
         help="rvv: do NOT auto-capture a missing bundle (fail with the capture command instead)",
     )
     ap.add_argument("--package", default=None, help="override the codegen/OOT package dir")
+    ap.add_argument(
+        "--atlas-bringup-no-dram",  # target-ok: explicit user-facing switch for the selected bringup target
+        dest="bringup_no_dram",
+        action="store_true",
+        help="compile through the selected target's resident virtual IR without DRAM",
+    )
+    ap.add_argument(
+        "--bringup-profile-kernel-cycles",
+        action="store_true",
+        help="instrument an Atlas no-DRAM image to publish its in-program cycle delta in DBG1",
+    )
+    ap.add_argument(
+        "--bringup-compiler-bin",
+        type=Path,
+        help="directory containing the selected target compiler tools",
+    )
+    ap.add_argument("--bringup-compiler-source", type=Path, help="clean target compiler source checkout")
+    ap.add_argument("--bringup-virtual-ir", type=Path, help="resident virtual input for bringup compilation")
+    ap.add_argument("--bringup-source-receipt", type=Path, help="optional source receipt binding the virtual IR")
     ap.add_argument(
         "--board",
         help="board name for RVV execution or an explicitly selected bare-metal --model-build",
@@ -163,6 +186,26 @@ def list_passes(a: argparse.Namespace) -> int:
 
 def validate(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Refuse the argument combinations no workflow accepts (``ap.error`` exits)."""
+    if a.bringup_no_dram:
+        if a.target != "rvv":
+            ap.error("the bringup mode selects its target; omit --target")
+        if not a.workload:
+            ap.error("bringup mode requires --workload")
+        if a.bringup_source_receipt is not None and a.bringup_virtual_ir is None:
+            ap.error("--bringup-source-receipt requires --bringup-virtual-ir")
+        if a.run not in (None, "none") or a.model_build or a.model_preflight:
+            ap.error("bringup mode is compile-only; use --run none")
+        if not a.output or a.package or a.capture_bundle or a.board or a.rtl_facts:
+            ap.error("bringup mode needs --output and no host package, board, capture, or RTL override")
+        a.target = "atlas"  # target-ok: the single requested mode selects this pinned bringup target
+        return
+    if a.bringup_profile_kernel_cycles:
+        ap.error("--bringup-profile-kernel-cycles requires --atlas-bringup-no-dram")
+    if any(
+        value is not None
+        for value in (a.bringup_compiler_bin, a.bringup_compiler_source, a.bringup_virtual_ir, a.bringup_source_receipt)
+    ):
+        ap.error("bringup inputs require the explicit bringup mode switch")
     if a.model_build and a.model_preflight:
         ap.error("--model-build and --model-preflight are separate workflows")
     if a.corpus_descriptor is not None and (a.target == "rvv" or a.model_preflight or a.model_build):

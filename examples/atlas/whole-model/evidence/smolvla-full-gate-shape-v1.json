@@ -1,0 +1,37 @@
+{
+  "schema": "merlin.smolvla_gate_shape_compile.v1",
+  "first_cases_sha256": "48e79d41d71ce4744e73ecfc3795a0cb50a881c91e0832a955bf270468c0dddf",
+  "first_case": "expert_gate_projection",
+  "scope": "shape-only diagnostic; no pretrained quantized execution or board admission",
+  "case": {
+    "shape": [
+      50,
+      2048,
+      720
+    ],
+    "origin": "pretrained_smolvla_expert_gate_projection_shape",
+    "calls": 1,
+    "weighted_flops": 147456000,
+    "source_roles": [
+      "flow_denoise:vlm_with_expert.lm_expert.layers.0.mlp.gate_proj"
+    ],
+    "status": "compiled_diagnostic",
+    "compile_ms": 1032.398,
+    "request_digest": "42e0be67b486866ecdf2c354fdc9efa97a87af0e9c4b51fcc6cde7cf72f9371c",
+    "program_bytes": [
+      584
+    ],
+    "binary_sha256": [
+      "f16f554db2fd4cbe3fcbf643f8145d501e9d942e803d934174a40a5c1cf2375f"
+    ],
+    "device_window_bytes": 262144,
+    "per_launch_footprint_bytes": 241664,
+    "source_operand_and_output_bytes": 1715360,
+    "launch_count": 10,
+    "weighted_device_launches": 10,
+    "machine_stream_checked": true,
+    "numeric_status": "not_run",
+    "model_cycles": null,
+    "artifact": "case-000"
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "blockers": [
+    "bridge_model_pin_differs",
+    "bridge_has_no_vmem_mmio_or_staging_path",
+    "bundle_admits_dram_dma_contract_only",
+    "missing_atlas_kernels_submodule",
+    "bridge_host_layout_header_missing",
+    "qemu_system_riscv64_not_on_path"
+  ],
+  "board_executed": false,
+  "bridge_host_layout_header_exists": false,
+  "bridge_import": {
+    "last_line": "ImportError: atlas-kernels submodule is missing; run: git submodule update --init third_party/atlas-kernels",
+    "returncode": 1,
+    "status": "missing_atlas_kernels_submodule"
+  },
+  "bridge_model_pin": "9e6313bddecb8ba936206eb347f5cd4e5335282c",
+  "bridge_revision": "7d6f09f13254e58e244e61ceed2b5a4c61cd9b99",
+  "bridge_source_sha256": {
+    "atlas_host_layout.py": "a00c9624b9768b74b2a5c93b695962b0fb20cf929bf186f35744bc6abb6f1bd0",
+    "block_bundle.py": "56e8ba814419bb8bf4e1bbc8eea37dc81d73e3ed39600e856b9454eaf2b89774",
+    "model_device.py": "b39eefa9cdb52a3e5309d1173f5de039fad3565bc0ddfc6ecac3e7f7d3a64fed",
+    "run_model_tile.py": "8dd114bccda37c04f1954592c20deadd3f6681681f02c16f4fcaa4996590360e"
+  },
+  "device_launch": "DRAM input/output and requested DMA counters required",
+  "execution_tier": "read_only_source_and_import_probe",
+  "gate_model_receipt_sha256": "5f79bd9bdd701c3970c301da214668fa1481dc89e9ef85e03921bb67661a90c5",
+  "gate_program_bytes": 168,
+  "gate_program_sha256": "9d86504a03f7f543f469467fe424db20d7390ba5b5137652710822b48ec1285c",
+  "gate_source_sha256": "fe357eb76fa1a4fe41e4bda6d928ccfaa882c3ec83cb5fb1d147761bdab53730",
+  "gate_vmem_window_bytes": 6144,
+  "mmio_dispatch": "IMEM and CSR only; VMEM address 0x20001000 has no read/write case",
+  "model_pin_matches": false,
+  "npu_model_executed": false,
+  "qemu_executed": false,
+  "qemu_system_riscv64_on_path": null,
+  "requested_model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "schema": "merlin.atlas_host_iss_vmem_compatibility.v1",
+  "smallest_vmem_only_migration": [
+    "Restore atlas-kernels and the host layout header in a managed task.",
+    "Port the bridge to the admitted 74982e7 model revision and pin its API and source tree.",
+    "Add VMEM MMIO read/write and a VMEM-only bundle/output contract; reject DRAM and DMA for this case.",
+    "Build an RV64 QEMU host ELF for the exact image, VMEM fixture, output, guards and counters.",
+    "Run the migrated bridge twice and compare bytes with the direct model receipt."
+  ],
+  "status": "blocked_for_vmem_only_gate"
+}
