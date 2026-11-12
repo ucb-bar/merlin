@@ -4,6 +4,12 @@ Recorded 2026-11-11 (America/Los_Angeles). This ledger fixes the workload,
 denominator, measurement window, compiler route, and evidence behind each
 percentage. It is a checkpoint, not a claim of full SmolVLA execution.
 
+The primary MXU metric is **useful MAC utilization**. The previously named
+"source-useful nominal fraction" is that same metric. VPU uses per-operation
+throughput and qualified lane/service utilization instead. The equations,
+counting rules, peak versus realistic targets, overlap and DMA treatment
+are defined in [the measurement contract](UTILIZATION_METHOD.md).
+
 ## The near-80% result
 
 The measured **78.57%** is `npu_model` **broad MXU0 busy duty** for the
@@ -164,13 +170,17 @@ DDR3 throughput result.
 For the **near-80% full gate**, the existing bitstream can measure an
 equivalent eight-bin RTL histogram once 32 source-bound images are rebuilt
 with the compiler's `profile-kernel-cycles=true` C00 markers. The currently
-packaged full-gate images have **zero C00 reads**; the 15-event AutoCounter
+packaged mixed-MXU full-gate images have **zero C00 reads**; the 15-event AutoCounter
 has no ROI without those markers. The profiled recompile must first pass
 the same 32-launch exact output and retained-VMEM model proof. A physical
 host loader must then stage the initial 94,208-byte activation, upload
 immutable FP8 weights at the three phase boundaries, reload each IMEM after
 halt while retaining VMEM, and validate all outputs. The one-MiB VMEM and
 largest 5,700–5,772-byte program fit the existing bitstream's budget.
+The all-MXU0 78.57% variant has a compile manifest and model proof but its
+32 binaries are absent from the current local worktree; regenerate them
+from the pinned source before the physical comparison. The mixed 75.23%
+MXU0-busy variant has all 32 packaged images available.
 The 78.57% npu_model **broad busy** is a test hypothesis, not a
 numerical forecast for RTL `computeBusy`: these event definitions differ and
 this full gate has not run physically. The direct comparison to save is
