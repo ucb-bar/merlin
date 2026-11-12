@@ -42,6 +42,7 @@ def main() -> None:
     parser.add_argument(
         "--export-state-dir", type=Path, help="Write seed-317 exact 1 MiB VMEM pre/post images for each phase"
     )
+    parser.add_argument("--sparse-zero-init", action="store_true")
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     args = parser.parse_args()
     if args.out.exists():
@@ -213,7 +214,7 @@ def main() -> None:
     down_delta = down.float().numpy() - reference_down
     if not np.isfinite(down_delta).all():
         raise ValueError("connected source/model down output is nonfinite")
-    initial = bytearray(b"\xcd" * 1048576)
+    initial = bytearray(1048576) if args.sparse_zero_init else bytearray(b"\xcd" * 1048576)
     for k in range(23):
         initial[A_BASE * 4 + k * 2048 : A_BASE * 4 + (k + 1) * 2048] = _physical_bf16(bf16_from_words(panels[k]))
         initial[G_BASE * 4 + k * 1024 : G_BASE * 4 + (k + 1) * 1024] = gate_weights[0, k].tobytes()
@@ -233,7 +234,7 @@ def main() -> None:
             config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed
         )
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
-        core.arch_state.vmem.fill_(0xCD)
+        core.arch_state.vmem.fill_(0 if args.sparse_zero_init else 0xCD)
         core.arch_state.write_vmem(0, 0, torch.frombuffer(bytearray(initial), dtype=torch.uint8))
         expected = bytearray(initial)
         phases = []
@@ -379,7 +380,9 @@ def main() -> None:
         "workload_scope": "diagnostic",
         "diagnostic_kind": "connected_source_tile",
         "resident_activation_prepack": resident_prepack,
+        "initial_vmem_fill_byte": 0 if args.sparse_zero_init else 0xCD,
         "interleave_gate_up": abi.get("interleave_gate_up", False),
+        "prefetch_up_weight": abi.get("prefetch_up_weight", False),
         "quantization_id": abi["quantization_id"],
         "source_fixture_sha256": fixture_receipt["fixture_sha256"],
         "source_abi_sha256": sha((args.phase_dir / "abi.json").read_bytes()),
