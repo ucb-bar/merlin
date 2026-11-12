@@ -12,12 +12,14 @@ The source activation/weight scale codes are `[121,115]`. The common source
 fixture and original 65-phase compiled baseline are in
 `fixtures/quantized_chain_mlp_layer0/`.
 
-| Compiler-generated schedule | Phases | Summed DBG1 cycles | Cycle reduction vs. original | Source-useful MAC/cycle | MXU0 useful / nominal peak | VPU PACK instructions |
+| Generator-planned, compiler-lowered schedule | Phases | Summed DBG1 cycles | Cycle reduction vs. original | Source-useful MAC/cycle | MXU0 useful / nominal peak | VPU PACK instructions |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Original BF16 pack in each producer | 65 | 476,370 | 0% | 202.5 | 19.78% | 6,016 |
 | One on-device resident activation prepack | 66 | 275,610 | 42.14% | 350.0 | 34.18% | 174 |
 | Prepack plus interleaved gate/up K panels | 66 | 251,098 | 47.29% | 384.2 | 37.52% | 174 |
-| Interleave plus two live MXU0 weight slots | 66 | **211,674** | **55.57%** | **455.7** | **44.51%** | 174 |
+| Interleave plus generator-chosen two MXU0 weight slots | 66 | 211,674 | 55.57% | 455.7 | 44.51% | 174 |
+| Same interleaved source, compiler precise resident slots | 66 | 245,100 | 48.55% | 393.6 | 38.44% | 174 |
+| Same interleaved source, compiler precise slots and next-weight prefetch | 66 | **206,572** | **56.64%** | **467.0** | **45.61%** | 174 |
 
 The 96,468,992 source-useful MAC count includes the full gate and up M32×N2048×K720
 work and the complete down M32×N32×K2048 work. The peak denominator is the
@@ -46,6 +48,53 @@ Prefetching the up weight into the second MXU0 weight slot before the gate
 matmul then lowers producer time to 196,992 cycles. This reuses the same
 69 VLOADs and 46 matmuls per producer, and introduces no accumulator spills.
 The machine verifier and no-DRAM admission pass unchanged.
+
+The phase partition and on-device prepack in every row are selected by the
+source generator `generate_quantized_chain_mlp_phases.py`. It also selects
+gate/up interleaving and two-weight-slot prefetch in the rows above the
+compiler-pass ablations. Atlas-MLIR lowers, allocates,
+schedules within each image, inserts timing delays, and verifies each image
+through its registered pipeline. Therefore the 44.51% result measures a
+**generator-assisted connected tile**, not a schedule inferred from the
+captured quantized graph by the compiler. A reusable graph-level planner is
+still needed to choose 1 MiB residency, immutable weight upload boundaries,
+phase partitioning, activation reuse, and legal output tiles before the
+single-image Atlas-MLIR pipeline runs. It must preserve the TorchAO scale
+codes and source-site hashes and admit each 64 KiB image before execution.
+
+The final two rows are a compiler-pass ablation on the **same byte-identical
+interleaved virtual source**. Merlin's single `--atlas-bringup-no-dram` mode
+now enables Atlas-MLIR's `precise-resident-slots` and
+`prefetch-resident-weights` scheduling options within the registered pipeline.
+The first option proves disjoint pinned VMEM spans and allows their restore
+and save operations to move across unrelated work, while bounding live
+resident restores. It reduces the prepack image from 5,576 to 3,290 DBG1
+cycles and each producer from 3,694 to 3,636; the down image stays at 9,106.
+The second option preloads the next pinned weight only when the next same-unit
+contraction uses the exact same FP8 activation, the graph admits the order,
+two hardware weight slots exist, and register pressure does not grow. It
+reduces each producer again to 3,034 cycles and uses both MXU0 weight slots
+for 23 pushes each. The complete 66-phase reduction from 251,098 to 206,572
+cycles is **17.7325%**, or **1.21555×** speedup; it is **2.4103%** below the
+generator-prefetch cycle count. These are model DBG1 intervals, excluding
+host uploads and image changes.
+
+Both pass ablations preserve the exact BF16 down-tile SHA above on model
+initialization seeds 317 and 719 and compare all 1 MiB VMEM bytes after every
+phase. The compiler-prefetch receipt reports 163,712 model compute-only MXU0
+cycles and 169,095 all-operation busy cycles over the **program windows**;
+neither count is a matched RTL DBG1 busy measurement or a productive-MAC
+fraction. The directly source-useful 45.61% figure uses 96,468,992 MACs and
+the structural nominal 1,024 MAC/cycle denominator. All 66 images remain at
+most 6,196 bytes, require no DRAM, and contain no DMA. The evidence is in the
+existing interleaved fixture as `compiler_precise_{manifest,model_receipt}.json`,
+`compiler_prefetch_{manifest,model_receipt}.json`, and one profiled producer
+binary/compile receipt. `compiler_schedule_ablation.json` binds the unchanged
+source SHA, the three schedule-stage IR hashes and leading virtual operation
+orders, full receipts, compiler revisions and cycle ablation. All other images
+can be reproduced from the pinned
+source ABI with `compile_quantized_chain_mlp_phases.py` and the current
+single-flag adapter.
 
 The model's all-operation MXU0 busy counts are 398,434, 224,519, 211,143,
 and 169,927 cycles across these schedules. Its compute-only live-op counts
