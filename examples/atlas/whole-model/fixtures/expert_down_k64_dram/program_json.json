@@ -1,0 +1,1809 @@
+{
+  "entry_word_index": 0,
+  "instructions": [
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "address": 3072,
+        "atlas.kernel_cycle_profile": true,
+        "atlas.virtual_cfg_block": 0,
+        "dst": 30,
+        "kind": "rrs",
+        "source": 0
+      },
+      "operation": "atlas.csr",
+      "word_hex": "c0002f73",
+      "word_index": 0,
+      "word_u32": 3221237619
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "address": 3089,
+        "atlas.kernel_cycle_profile": true,
+        "atlas.virtual_cfg_block": 0,
+        "dst": 0,
+        "kind": "rrw",
+        "source": 30
+      },
+      "operation": "atlas.csr",
+      "word_hex": "c11f1073",
+      "word_index": 1,
+      "word_u32": 3240038515
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "dst": 9,
+        "immediate": 1,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "000014b7",
+      "word_index": 2,
+      "word_u32": 5303
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "base_reg": 0,
+        "channel": 0
+      },
+      "operation": "atlas.dma_config",
+      "word_hex": "0000007f",
+      "word_index": 3,
+      "word_u32": 127
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "dst": 7,
+        "immediate": 589824,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "900003b7",
+      "word_index": 4,
+      "word_u32": 2415920055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "dst": 9,
+        "immediate": -2048,
+        "kind": "addi",
+        "src": 9
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "80048493",
+      "word_index": 5,
+      "word_u32": 2147779731
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 6,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 3,
+        "atlas.virtual_cfg_source": 3,
+        "atlas.virtual_dma_transfer": 0,
+        "atlas.virtual_tile_command": 0,
+        "channel": 0,
+        "direction": "load",
+        "dram": 7,
+        "reg": 4,
+        "size": 9
+      },
+      "operation": "atlas.dma",
+      "word_hex": "0093827b",
+      "word_index": 7,
+      "word_u32": 9667195
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 9,
+        "immediate": 1,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "000014b7",
+      "word_index": 8,
+      "word_u32": 5303
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 9,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 7,
+        "immediate": 589825,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "900013b7",
+      "word_index": 10,
+      "word_u32": 2415924151
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 9,
+        "immediate": -2048,
+        "kind": "addi",
+        "src": 9
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "80048493",
+      "word_index": 11,
+      "word_u32": 2147779731
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 4,
+        "immediate": 512,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "20020213",
+      "word_index": 12,
+      "word_u32": 537002515
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 6,
+        "atlas.virtual_cfg_source": 6,
+        "atlas.virtual_dma_transfer": 1,
+        "atlas.virtual_tile_command": 4,
+        "channel": 1,
+        "direction": "load",
+        "dram": 7,
+        "reg": 4,
+        "size": 9
+      },
+      "operation": "atlas.dma",
+      "word_hex": "0093927b",
+      "word_index": 13,
+      "word_u32": 9671291
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "dst": 7,
+        "immediate": 589825,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "900013b7",
+      "word_index": 14,
+      "word_u32": 2415924151
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 15,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "dst": 7,
+        "immediate": -2048,
+        "kind": "addi",
+        "src": 7
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "80038393",
+      "word_index": 16,
+      "word_u32": 2147713939
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "dst": 9,
+        "immediate": 1024,
+        "kind": "addi",
+        "src": 0
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "40000493",
+      "word_index": 17,
+      "word_u32": 1073742995
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "dst": 4,
+        "immediate": 1024,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "40020213",
+      "word_index": 18,
+      "word_u32": 1073873427
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 9,
+        "atlas.virtual_cfg_source": 9,
+        "atlas.virtual_dma_transfer": 2,
+        "atlas.virtual_tile_command": 8,
+        "channel": 2,
+        "direction": "load",
+        "dram": 7,
+        "reg": 4,
+        "size": 9
+      },
+      "operation": "atlas.dma",
+      "word_hex": "0093a27b",
+      "word_index": 19,
+      "word_u32": 9675387
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "dst": 7,
+        "immediate": 589826,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "900023b7",
+      "word_index": 20,
+      "word_u32": 2415928247
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 21,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "dst": 7,
+        "immediate": -2048,
+        "kind": "addi",
+        "src": 7
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "80038393",
+      "word_index": 22,
+      "word_u32": 2147713939
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "dst": 9,
+        "immediate": 1024,
+        "kind": "addi",
+        "src": 0
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "40000493",
+      "word_index": 23,
+      "word_u32": 1073742995
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "dst": 4,
+        "immediate": 1536,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "60020213",
+      "word_index": 24,
+      "word_u32": 1610744339
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 12,
+        "atlas.virtual_cfg_source": 12,
+        "atlas.virtual_dma_transfer": 3,
+        "atlas.virtual_tile_command": 11,
+        "channel": 3,
+        "direction": "load",
+        "dram": 7,
+        "reg": 4,
+        "size": 9
+      },
+      "operation": "atlas.dma",
+      "word_hex": "0093b27b",
+      "word_index": 25,
+      "word_u32": 9679483
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 26,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 16,
+        "base": 0,
+        "dst": 3,
+        "kind": "seli",
+        "offset": 122
+      },
+      "operation": "atlas.scalar_load",
+      "word_hex": "07a07183",
+      "word_index": 27,
+      "word_u32": 127955331
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 13,
+        "atlas.virtual_cfg_source": 13,
+        "atlas.virtual_tensor_result": 4,
+        "dst": 32,
+        "immediate": 14208,
+        "mode": "all"
+      },
+      "operation": "atlas.vli",
+      "word_hex": "3780105f",
+      "word_index": 28,
+      "word_u32": 931139679
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "dst": 9,
+        "immediate": 1,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "000014b7",
+      "word_index": 29,
+      "word_u32": 5303
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "dst": 7,
+        "immediate": 589888,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "900403b7",
+      "word_index": 30,
+      "word_u32": 2416182199
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "dst": 9,
+        "immediate": -2048,
+        "kind": "addi",
+        "src": 9
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "80048493",
+      "word_index": 31,
+      "word_u32": 2147779731
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "dst": 2,
+        "immediate": 1024,
+        "kind": "addi",
+        "src": 0
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "40000113",
+      "word_index": 32,
+      "word_u32": 1073742099
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "dst": 1,
+        "immediate": 1,
+        "kind": "addi",
+        "src": 0
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "00100093",
+      "word_index": 33,
+      "word_u32": 1048723
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "atlas.virtual_dma_transfer": 0,
+        "atlas.virtual_tile_command": 1,
+        "channel": 0
+      },
+      "operation": "atlas.dma_wait",
+      "word_hex": "0200007f",
+      "word_index": 34,
+      "word_u32": 33554559
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "atlas.virtual_tile_command": 2,
+        "base": 4,
+        "dst": 34,
+        "format": "raw",
+        "offset": 0
+      },
+      "operation": "atlas.vload",
+      "word_hex": "00021107",
+      "word_index": 35,
+      "word_u32": 135431
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 36,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "dst": 4,
+        "immediate": 256,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "10020213",
+      "word_index": 37,
+      "word_u32": 268567059
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 31,
+      "fields": {
+        "atlas.reason": "VLOAD path 0 busy",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 31
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01f01067",
+      "word_index": 38,
+      "word_u32": 32510055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 3,
+        "atlas.virtual_tensor_result": 0,
+        "atlas.virtual_tile_command": 3,
+        "base": 4,
+        "dst": 35,
+        "format": "raw",
+        "offset": 0
+      },
+      "operation": "atlas.vload",
+      "word_hex": "00021187",
+      "word_index": 39,
+      "word_u32": 135559
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 40,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 4,
+        "immediate": 512,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "20020213",
+      "word_index": 41,
+      "word_u32": 537002515
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 31,
+      "fields": {
+        "atlas.reason": "m35 reserved for writing until age 34 after atlas.vload",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 31
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01f01067",
+      "word_index": 42,
+      "word_u32": 32510055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 16,
+        "direction": "bf16_to_fp8",
+        "dst": 62,
+        "scale_reg": 3,
+        "src": 34
+      },
+      "operation": "atlas.vpu_pack",
+      "word_hex": "89107f57",
+      "word_index": 43,
+      "word_u32": 2299559767
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 16,
+        "base": 0,
+        "dst": 3,
+        "kind": "seli",
+        "offset": 127
+      },
+      "operation": "atlas.scalar_load",
+      "word_hex": "07f07183",
+      "word_index": 44,
+      "word_u32": 133198211
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 63,
+      "fields": {
+        "atlas.reason": "m62 reserved for writing until age 65 after atlas.vpu_pack",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 63
+      },
+      "operation": "atlas.delay",
+      "word_hex": "03f01067",
+      "word_index": 45,
+      "word_u32": 66064487
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 16,
+        "atlas.virtual_cfg_source": 16,
+        "atlas.virtual_tensor_result": 5,
+        "direction": "fp8_to_bf16",
+        "dst": 36,
+        "scale_reg": 3,
+        "src": 62
+      },
+      "operation": "atlas.vpu_pack",
+      "word_hex": "8bf07257",
+      "word_index": 46,
+      "word_u32": 2347790935
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 19,
+        "base": 0,
+        "dst": 3,
+        "kind": "seli",
+        "offset": 127
+      },
+      "operation": "atlas.scalar_load",
+      "word_hex": "07f07183",
+      "word_index": 47,
+      "word_u32": 133198211
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 64,
+      "fields": {
+        "atlas.reason": "m36 reserved for writing until age 66 after atlas.vpu_pack",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 64
+      },
+      "operation": "atlas.delay",
+      "word_hex": "04001067",
+      "word_index": 48,
+      "word_u32": 67113063
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 18,
+        "atlas.virtual_cfg_source": 18,
+        "atlas.virtual_mxu_command": 0,
+        "kind": "acc_bf16",
+        "slot": 0,
+        "src": 36,
+        "unit": 0
+      },
+      "operation": "atlas.mxu_push",
+      "word_hex": "08048077",
+      "word_index": 49,
+      "word_u32": 134512759
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 0,
+      "fields": {
+        "atlas.reason": "RAW on mxu0.acc0 after atlas.mxu_push",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 0
+      },
+      "operation": "atlas.delay",
+      "word_hex": "00001067",
+      "word_index": 50,
+      "word_u32": 4199
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 19,
+        "atlas.virtual_cfg_source": 19,
+        "atlas.virtual_mxu_command": 1,
+        "atlas.virtual_tensor_result": 6,
+        "dst": 2,
+        "format": "fp8",
+        "scale_reg": 3,
+        "slot": 0,
+        "unit": 0
+      },
+      "operation": "atlas.mxu_pop",
+      "word_hex": "0c006177",
+      "word_index": 51,
+      "word_u32": 201351543
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 20,
+        "base": 0,
+        "dst": 3,
+        "kind": "seli",
+        "offset": 122
+      },
+      "operation": "atlas.scalar_load",
+      "word_hex": "07a07183",
+      "word_index": 52,
+      "word_u32": 127955331
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 26,
+      "fields": {
+        "atlas.reason": "dma.wait issues just before its user",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 26
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01a01067",
+      "word_index": 53,
+      "word_u32": 27267175
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "atlas.virtual_dma_transfer": 1,
+        "atlas.virtual_tile_command": 5,
+        "channel": 1
+      },
+      "operation": "atlas.dma_wait",
+      "word_hex": "0200107f",
+      "word_index": 54,
+      "word_u32": 33558655
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "atlas.virtual_tile_command": 6,
+        "base": 4,
+        "dst": 34,
+        "format": "raw",
+        "offset": 0
+      },
+      "operation": "atlas.vload",
+      "word_hex": "00021107",
+      "word_index": 55,
+      "word_u32": 135431
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 56,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "dst": 4,
+        "immediate": 768,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "30020213",
+      "word_index": 57,
+      "word_u32": 805437971
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 31,
+      "fields": {
+        "atlas.reason": "VLOAD path 0 busy",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 31
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01f01067",
+      "word_index": 58,
+      "word_u32": 32510055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 6,
+        "atlas.virtual_tensor_result": 1,
+        "atlas.virtual_tile_command": 7,
+        "base": 4,
+        "dst": 35,
+        "format": "raw",
+        "offset": 0
+      },
+      "operation": "atlas.vload",
+      "word_hex": "00021187",
+      "word_index": 59,
+      "word_u32": 135559
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 60,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "dst": 4,
+        "immediate": 1024,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "40020213",
+      "word_index": 61,
+      "word_u32": 1073873427
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 31,
+      "fields": {
+        "atlas.reason": "m35 reserved for writing until age 34 after atlas.vload",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 31
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01f01067",
+      "word_index": 62,
+      "word_u32": 32510055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 20,
+        "direction": "bf16_to_fp8",
+        "dst": 62,
+        "scale_reg": 3,
+        "src": 34
+      },
+      "operation": "atlas.vpu_pack",
+      "word_hex": "89107f57",
+      "word_index": 63,
+      "word_u32": 2299559767
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 20,
+        "base": 0,
+        "dst": 3,
+        "kind": "seli",
+        "offset": 127
+      },
+      "operation": "atlas.scalar_load",
+      "word_hex": "07f07183",
+      "word_index": 64,
+      "word_u32": 133198211
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 63,
+      "fields": {
+        "atlas.reason": "m62 reserved for writing until age 65 after atlas.vpu_pack",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 63
+      },
+      "operation": "atlas.delay",
+      "word_hex": "03f01067",
+      "word_index": 65,
+      "word_u32": 66064487
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 20,
+        "atlas.virtual_cfg_source": 20,
+        "atlas.virtual_tensor_result": 7,
+        "direction": "fp8_to_bf16",
+        "dst": 36,
+        "scale_reg": 3,
+        "src": 62
+      },
+      "operation": "atlas.vpu_pack",
+      "word_hex": "8bf07257",
+      "word_index": 66,
+      "word_u32": 2347790935
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 23,
+        "base": 0,
+        "dst": 3,
+        "kind": "seli",
+        "offset": 127
+      },
+      "operation": "atlas.scalar_load",
+      "word_hex": "07f07183",
+      "word_index": 67,
+      "word_u32": 133198211
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 64,
+      "fields": {
+        "atlas.reason": "m36 reserved for writing until age 66 after atlas.vpu_pack",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 64
+      },
+      "operation": "atlas.delay",
+      "word_hex": "04001067",
+      "word_index": 68,
+      "word_u32": 67113063
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 22,
+        "atlas.virtual_cfg_source": 22,
+        "atlas.virtual_mxu_command": 2,
+        "kind": "acc_bf16",
+        "slot": 0,
+        "src": 36,
+        "unit": 0
+      },
+      "operation": "atlas.mxu_push",
+      "word_hex": "08048077",
+      "word_index": 69,
+      "word_u32": 134512759
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 0,
+      "fields": {
+        "atlas.reason": "RAW on mxu0.acc0 after atlas.mxu_push",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 0
+      },
+      "operation": "atlas.delay",
+      "word_hex": "00001067",
+      "word_index": 70,
+      "word_u32": 4199
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 23,
+        "atlas.virtual_cfg_source": 23,
+        "atlas.virtual_mxu_command": 3,
+        "atlas.virtual_tensor_result": 8,
+        "dst": 0,
+        "format": "fp8",
+        "scale_reg": 3,
+        "slot": 0,
+        "unit": 0
+      },
+      "operation": "atlas.mxu_pop",
+      "word_hex": "0c006077",
+      "word_index": 71,
+      "word_u32": 201351287
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "atlas.virtual_dma_transfer": 2,
+        "atlas.virtual_tile_command": 9,
+        "channel": 2
+      },
+      "operation": "atlas.dma_wait",
+      "word_hex": "0200207f",
+      "word_index": 72,
+      "word_u32": 33562751
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 9,
+        "atlas.virtual_tensor_result": 2,
+        "atlas.virtual_tile_command": 10,
+        "base": 4,
+        "dst": 1,
+        "format": "raw",
+        "offset": 0
+      },
+      "operation": "atlas.vload",
+      "word_hex": "00020087",
+      "word_index": 73,
+      "word_u32": 131207
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 74,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "dst": 4,
+        "immediate": 1536,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "60020213",
+      "word_index": 75,
+      "word_u32": 1610744339
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 31,
+      "fields": {
+        "atlas.reason": "m1 reserved for writing until age 34 after atlas.vload",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 31
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01f01067",
+      "word_index": 76,
+      "word_u32": 32510055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 24,
+        "atlas.virtual_cfg_source": 24,
+        "atlas.virtual_mxu_command": 4,
+        "kind": "weight_fp8",
+        "slot": 0,
+        "src": 1,
+        "unit": 0
+      },
+      "operation": "atlas.mxu_push",
+      "word_hex": "00002077",
+      "word_index": 77,
+      "word_u32": 8311
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "acc_slot": 0,
+        "accumulate": false,
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 25,
+        "atlas.virtual_cfg_source": 25,
+        "atlas.virtual_mxu_command": 5,
+        "src": 2,
+        "unit": 0,
+        "weight_slot": 0
+      },
+      "operation": "atlas.mxu_matmul",
+      "word_hex": "14004077",
+      "word_index": 78,
+      "word_u32": 335560823
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "atlas.virtual_dma_transfer": 3,
+        "atlas.virtual_tile_command": 12,
+        "channel": 3
+      },
+      "operation": "atlas.dma_wait",
+      "word_hex": "0200307f",
+      "word_index": 79,
+      "word_u32": 33566847
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 25,
+      "fields": {
+        "atlas.reason": "same-row read/write on m1",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 25
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01901067",
+      "word_index": 80,
+      "word_u32": 26218599
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 12,
+        "atlas.virtual_tensor_result": 3,
+        "atlas.virtual_tile_command": 13,
+        "base": 4,
+        "dst": 1,
+        "format": "raw",
+        "offset": 0
+      },
+      "operation": "atlas.vload",
+      "word_hex": "00020087",
+      "word_index": 81,
+      "word_u32": 131207
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 82,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 32,
+      "fields": {
+        "atlas.reason": "MXU0: weight slot still feeding the systolic array after atlas.mxu_matmul",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 32
+      },
+      "operation": "atlas.delay",
+      "word_hex": "02001067",
+      "word_index": 83,
+      "word_u32": 33558631
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 26,
+        "atlas.virtual_cfg_source": 26,
+        "atlas.virtual_mxu_command": 6,
+        "kind": "weight_fp8",
+        "slot": 0,
+        "src": 1,
+        "unit": 0
+      },
+      "operation": "atlas.mxu_push",
+      "word_hex": "00002077",
+      "word_index": 84,
+      "word_u32": 8311
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "acc_slot": 0,
+        "accumulate": true,
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 27,
+        "atlas.virtual_cfg_source": 27,
+        "atlas.virtual_mxu_command": 7,
+        "src": 0,
+        "unit": 0,
+        "weight_slot": 0
+      },
+      "operation": "atlas.mxu_matmul",
+      "word_hex": "18000077",
+      "word_index": 85,
+      "word_u32": 402653303
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 62,
+      "fields": {
+        "atlas.reason": "RAW on mxu0.acc0 after atlas.mxu_matmul",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 62
+      },
+      "operation": "atlas.delay",
+      "word_hex": "03e01067",
+      "word_index": 86,
+      "word_u32": 65015911
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 28,
+        "atlas.virtual_cfg_source": 28,
+        "atlas.virtual_mxu_command": 8,
+        "atlas.virtual_tensor_result": 9,
+        "dst": 34,
+        "format": "bf16",
+        "scale_reg": 0,
+        "slot": 0,
+        "unit": 0
+      },
+      "operation": "atlas.mxu_pop",
+      "word_hex": "10001177",
+      "word_index": 87,
+      "word_u32": 268439927
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 31,
+      "fields": {
+        "atlas.reason": "m34 reserved for writing until age 32 after atlas.mxu_pop",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 31
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01f01067",
+      "word_index": 88,
+      "word_u32": 32510055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 29,
+        "atlas.virtual_cfg_source": 29,
+        "atlas.virtual_tensor_result": 10,
+        "dst": 36,
+        "kind": "mul",
+        "lhs": 34,
+        "rhs": 32
+      },
+      "operation": "atlas.vpu_binary",
+      "word_hex": "07045257",
+      "word_index": 89,
+      "word_u32": 117723735
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 64,
+      "fields": {
+        "atlas.reason": "m36 reserved for writing until age 65 after atlas.vpu_binary",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 64
+      },
+      "operation": "atlas.delay",
+      "word_hex": "04001067",
+      "word_index": 90,
+      "word_u32": 67113063
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "atlas.virtual_tile_command": 14,
+        "base": 4,
+        "format": "raw",
+        "offset": 0,
+        "src": 36
+      },
+      "operation": "atlas.vstore",
+      "word_hex": "00023207",
+      "word_index": 91,
+      "word_u32": 143879
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 92,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "dst": 4,
+        "immediate": 256,
+        "kind": "addi",
+        "src": 4
+      },
+      "operation": "atlas.alu_imm",
+      "word_hex": "10020213",
+      "word_index": 93,
+      "word_u32": 268567059
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 31,
+      "fields": {
+        "atlas.reason": "VSTORE path 0 busy",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 31
+      },
+      "operation": "atlas.delay",
+      "word_hex": "01f01067",
+      "word_index": 94,
+      "word_u32": 32510055
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "atlas.virtual_tile_command": 15,
+        "base": 4,
+        "format": "raw",
+        "offset": 0,
+        "src": 37
+      },
+      "operation": "atlas.vstore",
+      "word_hex": "00023287",
+      "word_index": 95,
+      "word_u32": 144007
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "dst": 4,
+        "immediate": 32,
+        "kind": "lui"
+      },
+      "operation": "atlas.upper",
+      "word_hex": "00020237",
+      "word_index": 96,
+      "word_u32": 131639
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "explicit_delay_cycles": 32,
+      "fields": {
+        "atlas.reason": "RAW on VMEM 0x80400 after atlas.vstore",
+        "atlas.virtual_cfg_block": 0,
+        "cycles": 32
+      },
+      "operation": "atlas.delay",
+      "word_hex": "02001067",
+      "word_index": 97,
+      "word_u32": 33558631
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_operation": 30,
+        "atlas.virtual_cfg_source": 30,
+        "atlas.virtual_dma_transfer": 4,
+        "atlas.virtual_tile_command": 16,
+        "channel": 1,
+        "direction": "store",
+        "dram": 7,
+        "reg": 4,
+        "size": 9
+      },
+      "operation": "atlas.dma",
+      "word_hex": "029213fb",
+      "word_index": 98,
+      "word_u32": 43127803
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "atlas.virtual_cfg_source": 30,
+        "atlas.virtual_dma_transfer": 4,
+        "atlas.virtual_tile_command": 17,
+        "channel": 1
+      },
+      "operation": "atlas.dma_wait",
+      "word_hex": "0200107f",
+      "word_index": 99,
+      "word_u32": 33558655
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "address": 3088,
+        "atlas.complete": true,
+        "atlas.virtual_cfg_block": 0,
+        "dst": 0,
+        "kind": "rrw",
+        "source": 1
+      },
+      "operation": "atlas.csr",
+      "word_hex": "c1009073",
+      "word_index": 100,
+      "word_u32": 3238039667
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "address": 3072,
+        "atlas.kernel_cycle_profile": true,
+        "atlas.virtual_cfg_block": 0,
+        "dst": 30,
+        "kind": "rrs",
+        "source": 0
+      },
+      "operation": "atlas.csr",
+      "word_hex": "c0002f73",
+      "word_index": 101,
+      "word_u32": 3221237619
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "address": 3089,
+        "atlas.kernel_cycle_profile": true,
+        "atlas.virtual_cfg_block": 0,
+        "dst": 31,
+        "kind": "rrs",
+        "source": 0
+      },
+      "operation": "atlas.csr",
+      "word_hex": "c1102ff3",
+      "word_index": 102,
+      "word_u32": 3239063539
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "atlas.kernel_cycle_profile": true,
+        "atlas.virtual_cfg_block": 0,
+        "dst": 30,
+        "kind": "sub",
+        "lhs": 30,
+        "rhs": 31
+      },
+      "operation": "atlas.alu_reg",
+      "word_hex": "41ff0f33",
+      "word_index": 103,
+      "word_u32": 1107234611
+    },
+    {
+      "control": {
+        "kind": "sequential"
+      },
+      "fields": {
+        "address": 3089,
+        "atlas.kernel_cycle_profile": true,
+        "atlas.virtual_cfg_block": 0,
+        "dst": 0,
+        "kind": "rrw",
+        "source": 30
+      },
+      "operation": "atlas.csr",
+      "word_hex": "c11f1073",
+      "word_index": 104,
+      "word_u32": 3240038515
+    },
+    {
+      "control": {
+        "kind": "trap"
+      },
+      "fields": {
+        "atlas.virtual_cfg_block": 0,
+        "kind": "ecall"
+      },
+      "operation": "atlas.trap",
+      "word_hex": "00000073",
+      "word_index": 105,
+      "word_u32": 115
+    }
+  ],
+  "pc_unit": "instruction_word",
+  "schema": "atlas.physical_program.v1",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "spill_reloads": 0,
+  "spill_stores": 0,
+  "timing_provider": "npu-model-rtl-match-v1",
+  "timing_scope": "explicit_delay_only; other availability unqualified",
+  "timing_state": "timed",
+  "word_count": 106,
+  "word_endianness": "little"
+}

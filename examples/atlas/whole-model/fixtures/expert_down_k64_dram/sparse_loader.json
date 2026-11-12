@@ -1,0 +1,68 @@
+{
+  "schema": "merlin.atlas_sparse_dram_loader.v1",
+  "workload_scope": "diagnostic",
+  "diagnostic_kind": "pretrained_down_only_k64_older_quantization",
+  "memory_path_id": "firesim.serialtl_chiptop1_axi_fased_ddr3.v1",
+  "source_fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
+  "virtual_source_sha256": "2227b9ca041513bc364bd6c8ab3574048ba091d77883b38b0cad1febad587848",
+  "model_receipt_path": "model_receipt.json",
+  "model_receipt_sha256": "2bde45bef8c1a0d64d25bd1c06dee2ec3182a39ce4eefd5f198e2112bdac48d0",
+  "program": {
+    "path": "program.bin",
+    "bytes": 424,
+    "sha256": "8c7160ab7757e2293ad200620c17484725c15a6b39a9875eddcf2d898839b999",
+    "imem_limit_bytes": 65536
+  },
+  "dram_write_regions": [
+    {
+      "name": "activation_panel_0",
+      "physical_address": 2415919104,
+      "bytes": 2048,
+      "sha256": "6e2a042964f178bbd7f5b048585d020ba0f3b722ce8e36ded9ed335c1933633c",
+      "path": "activation_panel_0.bin"
+    },
+    {
+      "name": "weight_panel_0",
+      "physical_address": 2415921152,
+      "bytes": 1024,
+      "sha256": "61c725817c5366d73f666b423e0b6fa0668a56b87aad27f6a8aaaa3e0cd069ee",
+      "path": "weight_panel_0.bin"
+    },
+    {
+      "name": "activation_panel_1",
+      "physical_address": 2415923200,
+      "bytes": 2048,
+      "sha256": "333edba5d23db3a97961fe59011035f6644f0f29c486b6fb3657b99ab911187d",
+      "path": "activation_panel_1.bin"
+    },
+    {
+      "name": "weight_panel_1",
+      "physical_address": 2415925248,
+      "bytes": 1024,
+      "sha256": "0fc059945097ea2e1b3162c5948aeace148d23c90c0a1ff8680cb4c27d4354d6",
+      "path": "weight_panel_1.bin"
+    },
+    {
+      "name": "output_prefill",
+      "physical_address": 2416181248,
+      "bytes": 2048,
+      "sha256": "9c9b3365a5704fb1bbd5dbac227ecc2e878dedce86338eca2ec1278e21ac1a9e",
+      "path": "output_prefill.bin"
+    }
+  ],
+  "expected_output": {
+    "physical_address": 2416181248,
+    "path": "expected_output.bin",
+    "bytes": 2048,
+    "sha256": "c0925900e4c72124ff290b6d379a6d18da3aab371de4f6b16dad3a61c2f0ca68"
+  },
+  "model_reference": {
+    "window_id": "atlas.dbg1_c00_delta32.v1",
+    "target_cycles_dbg1": 6280,
+    "instret_c01": 105,
+    "dma_load_bytes": 6144,
+    "dma_store_bytes": 2048
+  },
+  "host_elf_nonoverlap": "checked by FireSim host builder for its actual ELF",
+  "dram_background_scope": "four replay backgrounds prove output/DBG1 invariant; only sparse declared writes required by compiled source-memory contract"
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "merlin.smolvla_expert_down_virtual_abi.v1",
+  "mode": "dram",
+  "fixture_sha256": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb",
+  "source_sha256": "2227b9ca041513bc364bd6c8ab3574048ba091d77883b38b0cad1febad587848",
+  "virtual_sha256": "2227b9ca041513bc364bd6c8ab3574048ba091d77883b38b0cad1febad587848",
+  "panel_count": 2,
+  "tile_mnk": [
+    32,
+    32,
+    64
+  ],
+  "e8m0_codes": [
+    122,
+    116
+  ],
+  "vmem_capacity_bytes": 1048576,
+  "vmem_input_layout": "BF16 pair halves in a pinned 2 KiB slot per panel; FP8 weights row-major in a pinned 1 KiB slot per panel",
+  "input_panels": [
+    {
+      "panel": 0,
+      "activation_byte": 540672,
+      "weight_byte": 671744,
+      "activation_physical_sha256": "6e2a042964f178bbd7f5b048585d020ba0f3b722ce8e36ded9ed335c1933633c",
+      "weight_sha256": "61c725817c5366d73f666b423e0b6fa0668a56b87aad27f6a8aaaa3e0cd069ee"
+    },
+    {
+      "panel": 1,
+      "activation_byte": 542720,
+      "weight_byte": 672768,
+      "activation_physical_sha256": "333edba5d23db3a97961fe59011035f6644f0f29c486b6fb3657b99ab911187d",
+      "weight_sha256": "0fc059945097ea2e1b3162c5948aeace148d23c90c0a1ff8680cb4c27d4354d6"
+    }
+  ],
+  "output_byte": 737280,
+  "output_bytes": 2048,
+  "vmem_staged_bytes": 8192,
+  "vmem_address_end_exclusive": 739328,
+  "compiler_status": "current pipeline lowers boundaries to DRAM/DMA; not VMEM admitted"
+}
