@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Capture the expert layer-0 glue between the attention and MLP halves.
+"""Capture the layer-0 glue between the attention and MLP halves.
 
-The same pinned 302-site TorchAO first-flow-step run as the attention and MLP
-fixtures records post_attention_layernorm (input, weight, epsilon and FP32
-output) and the layer-0 output after the MLP residual add, observed as the
-input of expert layer 1's input_layernorm. Every tensor is cross-checked
-against the committed attention-half and MLP fixtures, so the three fixtures
-form one provenance chain. The capture is source evidence only.
+``--layer expert`` uses the action expert in the first flow step; ``--layer
+lm`` uses SmolLM2 (VLM text) layer 0 in a re-run of only the prefix program.
+The same pinned 302-site TorchAO run as the attention and MLP fixtures
+records post_attention_layernorm (input, weight, epsilon and FP32 output) and
+the layer-0 output after the MLP residual add, observed as the input of layer
+1's input_layernorm. Every tensor is cross-checked against the committed
+attention-half and MLP fixtures, so the three fixtures form one provenance
+chain. The capture is source evidence only.
 """
 
 from __future__ import annotations
@@ -23,8 +25,28 @@ from export_atlas_gate_panel import bf16_words
 from loader import _MODEL_ID, _MODEL_REVISION, get_model_and_inputs
 from m2m.capture.torchao_pipeline import QuantizationConfig, apply_quantization
 
-LAYER = "vlm_with_expert.lm_expert.layers"
-QUERIES, HIDDEN = 50, 720
+LAYERS = {
+    "expert": {
+        "layer": "vlm_with_expert.lm_expert.layers",
+        "rows": 50,
+        "hidden": 720,
+        "program": 1,
+        "kind": "expert",
+        "schema": "smolvla.atlas_quantized_chain_expert_layer_glue_fixture.v1",
+        "evidence": "first_flow_expert_layer0_post_attention_norm_and_mlp_residual_not_atlas_execution",
+        "invocation": {"flow_step": 0},
+    },
+    "lm": {
+        "layer": "vlm_with_expert.vlm.model.text_model.layers",
+        "rows": 113,
+        "hidden": 960,
+        "program": 0,
+        "kind": "lm",
+        "schema": "smolvla.atlas_quantized_chain_lm_layer_glue_fixture.v1",
+        "evidence": "prefix_vlm_text_layer0_post_attention_norm_and_mlp_residual_not_atlas_execution",
+        "invocation": {"source_program": "prefix_encode"},
+    },
+}
 
 
 def sha(raw: bytes) -> str:
@@ -43,17 +65,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("plan", "attention-fixture", "attention-receipt", "mlp-fixture", "mlp-receipt", "out-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--layer", choices=sorted(LAYERS), default="expert")
     parser.add_argument("--threads", type=int, default=8)
     args = parser.parse_args()
+    spec = LAYERS[args.layer]
+    layers, rows, hidden = spec["layer"], spec["rows"], spec["hidden"]
     if args.out_dir.exists():
         parser.error("capture output directory must be fresh")
     if os.environ.get("M2M_SMOLVLA_PRETRAINED") != "1" or os.environ.get("M2M_SMOLVLA_SESSION") != "e2e":
         raise ValueError("set pinned pretrained three-stage SmolVLA environment")
     plan = json.loads(args.plan.read_text())
     attention_receipt, attention = load(
-        args.attention_fixture, args.attention_receipt, "smolvla.atlas_quantized_chain_expert_attention_fixture.v1"
+        args.attention_fixture,
+        args.attention_receipt,
+        f"smolvla.atlas_quantized_chain_{spec['kind']}_attention_fixture.v1",
     )
-    mlp_receipt, mlp = load(args.mlp_fixture, args.mlp_receipt, "smolvla.atlas_quantized_chain_expert_mlp_fixture.v1")
+    mlp_receipt, mlp = load(
+        args.mlp_fixture, args.mlp_receipt, f"smolvla.atlas_quantized_chain_{spec['kind']}_mlp_fixture.v1"
+    )
     if not (
         plan["quantization_id"] == attention_receipt["quantization_id"] == mlp_receipt["quantization_id"]
         and attention_receipt["prefix_cache_sha256"] == mlp_receipt["prefix_cache_sha256"]
@@ -77,28 +106,28 @@ def main() -> None:
         ),
     )
     modules = dict(capture.model.named_modules())
-    post_norm = modules[f"{LAYER}.0.post_attention_layernorm"]
-    flow = capture.external_runtime_session().programs[1]
+    post_norm = modules[f"{layers}.0.post_attention_layernorm"]
+    program = capture.external_runtime_session().programs[spec["program"]]
     observed: dict[str, list[torch.Tensor]] = {"post_in": [], "post_out": [], "mlp_out": [], "layer_out": []}
     handles = [
         post_norm.register_forward_pre_hook(lambda _m, inputs: observed["post_in"].append(inputs[0].detach().clone())),
         post_norm.register_forward_hook(lambda _m, _i, output: observed["post_out"].append(output.detach().clone())),
-        modules[f"{LAYER}.0.mlp"].register_forward_hook(
+        modules[f"{layers}.0.mlp"].register_forward_hook(
             lambda _m, _i, output: observed["mlp_out"].append(output.detach().clone())
         ),
-        modules[f"{LAYER}.1.input_layernorm"].register_forward_pre_hook(
+        modules[f"{layers}.1.input_layernorm"].register_forward_pre_hook(
             lambda _m, inputs: observed["layer_out"].append(inputs[0].detach().clone())
         ),
     ]
     try:
         with torch.inference_mode():
-            flow.module(*flow.inputs)
+            program.module(*program.inputs)
     finally:
         for handle in handles:
             handle.remove()
-    if any(len(values) != 1 or tuple(values[0].shape) != (1, QUERIES, HIDDEN) for values in observed.values()):
-        raise ValueError("expert layer-0 glue call count or shape changed")
-    post_in, post_out, mlp_out, layer_out = (observed[name][0].reshape(QUERIES, HIDDEN).float() for name in observed)
+    if any(len(values) != 1 or tuple(values[0].shape) != (1, rows, hidden) for values in observed.values()):
+        raise ValueError(f"{args.layer} layer-0 glue call count or shape changed")
+    post_in, post_out, mlp_out, layer_out = (observed[name][0].reshape(rows, hidden).float() for name in observed)
     eps = float(post_norm.variance_epsilon)
     weight = post_norm.weight.detach().float()
     if not torch.equal(weight * (post_in * torch.rsqrt(post_in.pow(2).mean(-1, keepdim=True) + eps)), post_out):
@@ -123,15 +152,15 @@ def main() -> None:
     fixture = args.out_dir / "glue.npz"
     np.savez_compressed(fixture, **arrays)
     receipt = {
-        "schema": "smolvla.atlas_quantized_chain_expert_layer_glue_fixture.v1",
-        "evidence": "first_flow_expert_layer0_post_attention_norm_and_mlp_residual_not_atlas_execution",
+        "schema": spec["schema"],
+        "evidence": spec["evidence"],
         "checkpoint": f"{_MODEL_ID}@{_MODEL_REVISION}",
         "quantization_id": plan["quantization_id"],
         "source_modules": {
-            "post_attention_layernorm": f"{LAYER}.0.post_attention_layernorm",
-            "mlp_residual_observed_at": f"{LAYER}.1.input_layernorm (forward pre-hook input)",
+            "post_attention_layernorm": f"{layers}.0.post_attention_layernorm",
+            "mlp_residual_observed_at": f"{layers}.1.input_layernorm (forward pre-hook input)",
         },
-        "flow_step": 0,
+        **spec["invocation"],
         "rms_norm_eps": eps,
         "attention_fixture_sha256": attention_receipt["fixture_sha256"],
         "mlp_fixture_sha256": mlp_receipt["fixture_sha256"],
