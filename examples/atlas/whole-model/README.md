@@ -63,7 +63,9 @@ steps, and one action decode, all timed. The synthetic input and
 `source_paper_ready: false` status are preserved. The `complete` phase names
 are required coverage slots, not claims that a complete stage fits or has run
 on Atlas. One attention head, expert MLP, or gate projection may be compared
-as a diagnostic but cannot fill those slots.
+as a diagnostic but cannot fill those slots. Diagnostic manifests use
+`workload_scope: "diagnostic"` and never emit `full_chunk_*` totals, even
+when every diagnostic phase passes.
 
 The policy ID is
 `d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6`.

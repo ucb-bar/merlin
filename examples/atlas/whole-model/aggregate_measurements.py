@@ -70,6 +70,10 @@ def validate_workload(workload: dict[str, Any]) -> dict[str, Any]:
     _require(
         isinstance(workload.get("quantization_id"), str) and workload["quantization_id"], "quantization_id required"
     )
+    scope = workload.get("workload_scope", "diagnostic")
+    _require(scope in ("diagnostic", "action_chunk"), "workload_scope must be diagnostic or action_chunk")
+    if scope == "action_chunk":
+        _sha(workload.get("source_contract_sha256"), "source_contract_sha256")
     stages = workload.get("stages")
     _require(isinstance(stages, list) and stages, "stages must be nonempty")
     seen: set[str] = set()
@@ -90,6 +94,12 @@ def validate_workload(workload: dict[str, Any]) -> dict[str, Any]:
             f"{stage_id}: phases required",
         )
         _require(len(set(phases)) == len(phases), f"{stage_id}: duplicate phase")
+    if scope == "action_chunk":
+        _require(
+            [(stage["id"], stage["invocations"]) for stage in stages]
+            == [("prefix_encode", 1), ("flow_denoise", 10), ("action_decode", 1)],
+            "action_chunk must cover the pinned prefix, ten flow steps, and action decode",
+        )
     return workload
 
 
@@ -262,6 +272,7 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
         "source_contract_sha256": workload.get("source_contract_sha256"),
         "source_paper_ready": workload.get("source_paper_ready") is True,
         "source_input_kind": workload.get("source_input_kind", "unknown"),
+        "workload_scope": workload.get("workload_scope", "diagnostic"),
         "expected_phase_invocations": len(expected),
         "scenarios": {},
     }
@@ -286,7 +297,10 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
             "observed_subset_target_cycles": total_cycles,
             "observed_subset_instret": sum(receipt["instret"] for receipt in slots.values()),
             "transfers": transfer_totals,
-            "full_chunk_target_cycles": total_cycles if not missing else None,
+            "complete_workload_target_cycles": total_cycles if not missing else None,
+            "full_chunk_target_cycles": (
+                total_cycles if not missing and result["workload_scope"] == "action_chunk" else None
+            ),
         }
         if all(receipt["occupancy"] is not None for receipt in slots.values()):
             bins = [sum(receipt["occupancy"]["bins"][index] for receipt in slots.values()) for index in range(8)]
@@ -344,7 +358,9 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 else None
             )
             scenario["full_chunk_inference_seconds"] = (
-                scenario["observed_subset_inference_seconds"] if not missing else None
+                scenario["observed_subset_inference_seconds"]
+                if not missing and result["workload_scope"] == "action_chunk"
+                else None
             )
         result["scenarios"][f"{backend}:{memory_scenario}:{configuration_id}:{memory_path_id}:{window_id}"] = scenario
     comparisons: list[dict[str, Any]] = []

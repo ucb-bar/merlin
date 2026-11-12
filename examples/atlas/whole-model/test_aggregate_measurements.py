@@ -20,6 +20,7 @@ WORKLOAD = {
     "schema": "atlas.smolvla.workload.v1",
     "model_revision": "pinned-smolvla",
     "quantization_id": "atlas-e4m3-e8m0",
+    "workload_scope": "diagnostic",
     "stages": [{"id": "expert.0.mlp", "invocations": 2, "phases": ["gate", "down"]}],
 }
 BOARD_SCENARIO = "board:board_no_dram:sophia-lake-001:atlas-no-dram-vmem-only:atlas.dbg1_c00_delta32.v1"
@@ -91,6 +92,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
         workload = derive(contract, contract_sha256=HASH_B, quantization_id="atlas-quantized")
         self.assertEqual([stage["invocations"] for stage in workload["stages"]], [1, 10, 1])
         self.assertEqual(workload["source_contract_sha256"], HASH_B)
+        self.assertEqual(workload["workload_scope"], "action_chunk")
         self.assertFalse(workload["source_paper_ready"])
         empty_coverage = summarize(workload, [])
         self.assertEqual(empty_coverage["expected_phase_invocations"], 12)
@@ -109,14 +111,41 @@ class AggregateMeasurementsTest(unittest.TestCase):
                 quantization_id="atlas-quantized",
             )
 
-    def test_complete_board_chunk_excludes_restore_from_inference(self) -> None:
+    def test_complete_diagnostic_excludes_restore_and_full_chunk_claim(self) -> None:
         receipts = [receipt(phase, invocation) for invocation in range(2) for phase in ("gate", "down")]
         scenario = summarize(WORKLOAD, receipts)["scenarios"][BOARD_SCENARIO]
-        self.assertEqual(scenario["full_chunk_target_cycles"], 400)
-        self.assertAlmostEqual(scenario["full_chunk_inference_seconds"], 0.080008)
+        self.assertEqual(scenario["complete_workload_target_cycles"], 400)
+        self.assertIsNone(scenario["full_chunk_target_cycles"])
+        self.assertAlmostEqual(scenario["observed_subset_inference_seconds"], 0.080008)
+        self.assertIsNone(scenario["full_chunk_inference_seconds"])
         self.assertEqual(scenario["transfers"]["restore"]["seconds"], 0.4)
         self.assertEqual(scenario["productive_utilization"]["mxu0"]["fraction"], 0.25)
         self.assertEqual(scenario["productive_utilization"]["mxu0"]["peak_basis"], "structural_nominal")
+
+    def test_complete_pinned_action_chunk_can_claim_full_chunk_cycles(self) -> None:
+        workload = {
+            **WORKLOAD,
+            "workload_scope": "action_chunk",
+            "source_contract_sha256": HASH_A,
+            "stages": [
+                {"id": "prefix_encode", "invocations": 1, "phases": ["complete"]},
+                {"id": "flow_denoise", "invocations": 10, "phases": ["complete"]},
+                {"id": "action_decode", "invocations": 1, "phases": ["complete"]},
+            ],
+        }
+        receipts = [
+            receipt("complete", invocation, stage_id=stage_id)
+            for stage_id, count in (("prefix_encode", 1), ("flow_denoise", 10), ("action_decode", 1))
+            for invocation in range(count)
+        ]
+        scenario = summarize(workload, receipts)["scenarios"][BOARD_SCENARIO]
+        self.assertEqual(scenario["complete_workload_target_cycles"], 1200)
+        self.assertEqual(scenario["full_chunk_target_cycles"], 1200)
+        self.assertAlmostEqual(scenario["full_chunk_inference_seconds"], 0.240024)
+
+        invalid = {**workload, "stages": WORKLOAD["stages"]}
+        with self.assertRaisesRegex(ValueError, "pinned prefix"):
+            summarize(invalid, [])
 
     def test_missing_phase_never_claims_full_chunk(self) -> None:
         scenario = summarize(WORKLOAD, [receipt("gate")])["scenarios"][BOARD_SCENARIO]

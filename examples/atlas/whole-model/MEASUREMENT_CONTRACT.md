@@ -16,6 +16,7 @@ cannot be used as the complete workload manifest.
   "schema": "atlas.smolvla.workload.v1",
   "model_revision": "lerobot/smolvla_base@<pinned-commit>",
   "quantization_id": "<hash-or-version-of-supported-Atlas-quantization>",
+  "workload_scope": "diagnostic",
   "stages": [
     {"id": "expert.0.mlp", "invocations": 10, "phases": ["gate.0", "down.0"]}
   ]
@@ -24,10 +25,14 @@ cannot be used as the complete workload manifest.
 
 The example phase list is illustrative. The actual 174-image MLP needs all
 174 phase IDs in their execution order. `invocations` counts actual source
-calls, not an assumed repetition of one measurement. A complete-chunk total
-is produced only when every declared `(stage, invocation, phase)` has an
-independently validated receipt in the same backend, memory scenario, and
-configuration. Missing slots remain explicit and the total stays `null`.
+calls, not an assumed repetition of one measurement. A diagnostic can report
+`complete_workload_target_cycles` when every declared slot is measured, but
+its `full_chunk_*` fields stay `null`. The `action_chunk` scope requires the
+pinned source contract hash and complete 1/10/1 prefix, flow, and action
+schedule. A complete-chunk total is produced only when every declared
+`(stage, invocation, phase)` has an independently validated receipt in the
+same backend, memory scenario, and configuration. Missing slots remain
+explicit and the total stays `null`.
 
 [`derive_workload.py`](derive_workload.py) reads a captured SmolVLA
 `session_contract.yaml` and creates the three complete-stage entries with
@@ -38,7 +43,9 @@ with a proven, ordered compiler phase schedule. A standalone head or MLP
 diagnostic is never a substitute for `flow_denoise.complete`. The derived
 manifest retains the source contract hash, input kind, and `paper_ready`
 status. The summary repeats these fields, so a synthetic source session
-remains marked diagnostic even if every declared phase eventually runs.
+remains marked as synthetic even if every declared phase eventually runs.
+The derived workload has `workload_scope: "action_chunk"`; standalone head,
+gate, and MLP manifests use `workload_scope: "diagnostic"`.
 
 Each receipt uses `atlas.smolvla.measurement.v1` and includes:
 

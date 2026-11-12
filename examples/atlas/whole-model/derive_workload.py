@@ -59,6 +59,7 @@ def derive(
         "schema": WORKLOAD_SCHEMA,
         "model_revision": f"{provenance['checkpoint']}@{provenance['checkpoint_revision']}",
         "quantization_id": quantization_id,
+        "workload_scope": "action_chunk",
         "source_contract_sha256": contract_sha256,
         "source_paper_ready": contract.get("paper_ready") is True,
         "source_input_kind": provenance.get("input_source", "unknown"),
