@@ -1,0 +1,222 @@
+{
+  "compiler_pipeline": "registered --atlas-compile=profile-kernel-cycles=true from immutable native semantic application virtual IR",
+  "compiler_program_bytes": 3992,
+  "compiler_program_sha256": "f9a1018181a9f2d8d60abd342b1b30e9a0e5e519665075a2781471b4acb16025",
+  "compiler_virtual_ir_sha256": "2dc0110de5a05fb8bacd7e828f3e01d8a73f3a3450f0abfcd76ccabba71da45f",
+  "dram_address_bounds_exclusive": [
+    2415919104,
+    2418874368
+  ],
+  "dram_model_calibrated_to_firesim": false,
+  "dram_transfer_scope": "Atlas-generated DMA bytes/commands inside one kernel launch, excluding host ELF PT_LOAD source staging",
+  "dram_windows": [
+    {
+      "address": 2415919104,
+      "bytes": 786432,
+      "name": "activation-fp8-packed.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "6841c0f977862935d52551bbc0a7e0aff7b25c148291fe81833438d97bd78197",
+      "stage_before_launch": true
+    },
+    {
+      "address": 2416705536,
+      "bytes": 589824,
+      "name": "weight-fp8-packed.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "bf7a47fb507e6d843dff7d2b3a6baa0ced08648fd8f50118b7cccf717d6ec60d",
+      "stage_before_launch": true
+    },
+    {
+      "address": 2417295360,
+      "bytes": 2048,
+      "name": "activation-exp-page.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "914caa6d88e8ebd0471aef25cc6ecb679a9a4774497ec230586b84b0cc79e757",
+      "stage_before_launch": true
+    },
+    {
+      "address": 2417297408,
+      "bytes": 2048,
+      "name": "weight-exp-page.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "5c402a6150a6be7547445a05ba8d279d85568ff27d8fdc4740b1358c7789e271",
+      "stage_before_launch": true
+    }
+  ],
+  "expected_output": {
+    "address": 2417299456,
+    "bytes": 1572864,
+    "check_all_words": true,
+    "dense_name": "expected-output-dense-bf16.bin",
+    "dense_sha256": "e64b0662f3badcb36372e75f76b13e64a9e9a1d824e77cf54806e79aa35a10a2",
+    "initial_sentinel_byte": 165,
+    "name": "expected-output-pair-halves.bin",
+    "sha256": "2e4ef668531c0faf6cb2fb5d34192121aa79954ae0d481ac50e88642f7fd7b32"
+  },
+  "model_proof_receipt": "model2mlir/workloads/smolvla/fixtures/full_session_seed0/vision_qproj_mxu1_oracle_receipt.json",
+  "model_proof_scope": "two distinct randomized seeds, 1MiB VMEM, same pinned source FP8 and full independent 786432-word BF16 oracle; modeled DRAM uncalibrated to U250",
+  "profile_markers": [
+    {
+      "csr_address": 3072,
+      "dst": 30,
+      "kind": "rrs",
+      "word_index": 0
+    },
+    {
+      "csr_address": 3089,
+      "dst": 0,
+      "kind": "rrw",
+      "word_index": 1
+    },
+    {
+      "csr_address": 3072,
+      "dst": 30,
+      "kind": "rrs",
+      "word_index": 92
+    },
+    {
+      "csr_address": 3089,
+      "dst": 31,
+      "kind": "rrs",
+      "word_index": 93
+    },
+    {
+      "csr_address": 3089,
+      "dst": 0,
+      "kind": "rrw",
+      "word_index": 95
+    }
+  ],
+  "profile_markers_both_variants": [
+    {
+      "csr_address": 3072,
+      "dst": 30,
+      "kind": "rrs",
+      "word_index": 0
+    },
+    {
+      "csr_address": 3089,
+      "dst": 0,
+      "kind": "rrw",
+      "word_index": 1
+    },
+    {
+      "csr_address": 3072,
+      "dst": 30,
+      "kind": "rrs",
+      "word_index": 92
+    },
+    {
+      "csr_address": 3089,
+      "dst": 31,
+      "kind": "rrs",
+      "word_index": 93
+    },
+    {
+      "csr_address": 3089,
+      "dst": 0,
+      "kind": "rrw",
+      "word_index": 95
+    }
+  ],
+  "program": "program.bin",
+  "qualification_status": "TWO_SEED_EXACT_NPU_MODEL",
+  "roi_contract": "C00 first marker through second C00 marker; DBG1/C01 read at end; 8-bin RTL histogram must cover same window",
+  "schema": "atlas.vision_qproj_profiled_firesim_handoff.v1",
+  "scope": "pinned TorchAO FP8 source-value bias-free MXU1 contraction with signed exponent restoration; runtime BF16-to-FP8 quantizer, bias, and full application excluded",
+  "shape_mnk": [
+    1024,
+    768,
+    768
+  ],
+  "site": "model.vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj",
+  "source_capture_fixture_sha256": "30770ba381cff1defa9d0ce2504790762ff897acae01bc5a8e97dcc7b764376c",
+  "source_padded_issued_macs": 603979776,
+  "source_quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_valid_macs": 603979776,
+  "speedup_model_ordered_over_resident_a": 1.7087043444223167,
+  "status_word": {
+    "address": 2418872320,
+    "bytes": 4,
+    "expected_u32": 0
+  },
+  "structural_nominal_mxu1_products_per_cycle": 1024,
+  "variants": {
+    "ordered": {
+      "compiler_machine_ir_sha256": "ee4e8cd6d4fdd58e0bbf70537edb4b61aed090cee606c6dece339e755690224b",
+      "compiler_virtual_ir_sha256": "34c0ba7f6b328f5813532ed8309f32de3916bcc209cce178679549ee9ffa4bd2",
+      "generated_atlas_dma": {
+        "activation_1k_loads": 18432,
+        "exponent_2k_loads": 1536,
+        "output_2k_stores": 768,
+        "transfer_bytes": 42467328,
+        "transfer_commands": 39168,
+        "weight_1k_loads": 18432
+      },
+      "model_two_seed_receipts": {
+        "317": {
+          "cycles": 32752450,
+          "dma_busy_cycles": 31232925,
+          "dma_instructions": 39170,
+          "mxu1_busy_cycles": 1400064,
+          "name": "ordered-model-seed317.json",
+          "retired_instructions": 696444,
+          "sha256": "7e52f10fb1cf0d98ad6526359cb259149ca5315b8a123807803f42bcb97a4c50"
+        },
+        "719": {
+          "cycles": 32752450,
+          "dma_busy_cycles": 31232925,
+          "dma_instructions": 39170,
+          "mxu1_busy_cycles": 1400064,
+          "name": "ordered-model-seed719.json",
+          "retired_instructions": 696444,
+          "sha256": "7489fd717c58fbdc122720ab99952122d8cab364ebd38bece465d08a4b0234bb"
+        }
+      },
+      "program": "ordered-program.bin",
+      "program_bytes": 3096,
+      "program_sha256": "68d723bece4d3a2faf2620482307216822a9d8a5f81043c41add5c7bee9b36df",
+      "source_useful_mac_fraction_nominal": 0.01800854592557198
+    },
+    "resident-a": {
+      "compiler_machine_ir_sha256": "9efce548240f4671c041d405cec1b195891d28b759b4d0515d79dc6b9f77b1b2",
+      "compiler_virtual_ir_sha256": "2dc0110de5a05fb8bacd7e828f3e01d8a73f3a3450f0abfcd76ccabba71da45f",
+      "generated_atlas_dma": {
+        "activation_1k_loads": 768,
+        "exponent_2k_loads": 1536,
+        "output_2k_stores": 768,
+        "transfer_bytes": 24379392,
+        "transfer_commands": 21504,
+        "weight_1k_loads": 18432
+      },
+      "model_two_seed_receipts": {
+        "317": {
+          "cycles": 19168003,
+          "dma_busy_cycles": 17985822,
+          "dma_instructions": 21506,
+          "mxu1_busy_cycles": 1284864,
+          "name": "resident-a-model-seed317.json",
+          "retired_instructions": 486300,
+          "sha256": "3ce15dfd93a0176571d0e359605078e602ef4d2b05d60bdc8ca331c10d61f8af"
+        },
+        "719": {
+          "cycles": 19168003,
+          "dma_busy_cycles": 17985822,
+          "dma_instructions": 21506,
+          "mxu1_busy_cycles": 1284864,
+          "name": "resident-a-model-seed719.json",
+          "retired_instructions": 486300,
+          "sha256": "60a336711d9447b542d5fb3b1fe387069b30898daac102aaed8cbd3104e55c44"
+        }
+      },
+      "program": "program.bin",
+      "program_bytes": 3992,
+      "program_sha256": "f9a1018181a9f2d8d60abd342b1b30e9a0e5e519665075a2781471b4acb16025",
+      "source_useful_mac_fraction_nominal": 0.030771280659753653
+    }
+  }
+}

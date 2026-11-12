@@ -1,0 +1,96 @@
+{
+  "schema": "atlas.vision_full_region_model.v1",
+  "execution_tier": "npu_model_dram_region_only",
+  "pipeline": "atlas-compile",
+  "program_sha256": "68d723bece4d3a2faf2620482307216822a9d8a5f81043c41add5c7bee9b36df",
+  "source_fixture_sha256": "30770ba381cff1defa9d0ce2504790762ff897acae01bc5a8e97dcc7b764376c",
+  "source_activation_fp8_sha256": "843824c163ed8a1de70e2819534f176baee8d03e0f4785934d77970e13b8f6bd",
+  "source_weight_fp8_sha256": "1cf376c0d0cc3b7f0f827bc690d259db59d37efc3cb1d8d5cc67d6ed272892c0",
+  "source_quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "numerics": "rtl",
+  "seed": 719,
+  "vmem_bytes": 1048576,
+  "modeled_dram": true,
+  "full_shape": [
+    1024,
+    768,
+    768
+  ],
+  "input_preserved": true,
+  "status_u32": 0,
+  "halted": true,
+  "runtime_errors": "0",
+  "cycles": 32752450,
+  "total_instructions": 696444,
+  "model_exu_stats": {
+    "Scalar0": {
+      "instructions": 514922,
+      "busy_cycles": 428123,
+      "utilization": 0.013071480148813295
+    },
+    "Matrix0": {
+      "instructions": 0,
+      "busy_cycles": 0,
+      "utilization": 0.0
+    },
+    "Matrix1": {
+      "instructions": 42240,
+      "busy_cycles": 1400064,
+      "utilization": 0.042746847945726196
+    },
+    "Vector0": {
+      "instructions": 5379,
+      "busy_cycles": 408772,
+      "utilization": 0.012480654119004838
+    },
+    "XLU": {
+      "instructions": 0,
+      "busy_cycles": 0,
+      "utilization": 0.0
+    },
+    "DMA0": {
+      "instructions": 39170,
+      "busy_cycles": 31232925,
+      "utilization": 0.9536057607904141
+    },
+    "LSU": {
+      "instructions": 55564,
+      "busy_cycles": 1821087,
+      "utilization": 0.05560155041836565
+    }
+  },
+  "useful_source_macs": 603979776,
+  "mxu1_structural_nominal_macs_per_cycle": 1024,
+  "productive_mxu1_fraction": 0.01800854592557198,
+  "wall_seconds": 933.285,
+  "output_tiled_sha256": "2e4ef668531c0faf6cb2fb5d34192121aa79954ae0d481ac50e88642f7fd7b32",
+  "output_dense_sha256": "e64b0662f3badcb36372e75f76b13e64a9e9a1d824e77cf54806e79aa35a10a2",
+  "output_nonzero": 786431,
+  "output_first8": [
+    16204,
+    15816,
+    48619,
+    16319,
+    48911,
+    16373,
+    49011,
+    48980
+  ],
+  "output_last8": [
+    48909,
+    16043,
+    16268,
+    16210,
+    48729,
+    49013,
+    16017,
+    16358
+  ],
+  "sampled_independent_oracle": {
+    "samples": 64,
+    "mismatches": [],
+    "policy": "mxu1_cap448_lane+signed_exponent_bf16_restore"
+  },
+  "caveat": "bias and activation quantizer excluded; no whole application or full exact oracle claim"
+}
