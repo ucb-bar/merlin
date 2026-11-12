@@ -1283,7 +1283,11 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
 
         nl_census = NL.install(mdl)
     trace_options = {"capture_trace": True, "original_frontend_snapshot": original_snapshot} if trace_supported else {}
-    trace_options.update(EQ.normalization_options(loader, external_selection))
+    trace_options.update(EQ.normalization_options(
+        loader, external_selection,
+        preapplied_identity=EQ.preapplied_export_identity(a, ap),
+        manifest_sha256=a.normalization_manifest_sha256,
+    ))
     res = m2m.convert(
         selected_export if selected_export is not None else mdl,
         inputs,

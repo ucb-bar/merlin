@@ -1,5 +1,8 @@
 """Shared capture source identity and preapplied selection helpers."""
 
+import hashlib
+import json
+
 
 def unavailable_original_snapshot(reason="selected model2MLIR does not expose frontend capture tracing"):
     """Keep unavailable source identity explicit through capture failure paths."""
@@ -75,6 +78,10 @@ def add_arguments(parser):
     parser.add_argument(
         "--quantization-plan-sha256", default="", help="independently selected quantization plan byte SHA-256"
     )
+    parser.add_argument(
+        "--normalization-manifest-sha256", default="",
+        help="selected source-bound manifest SHA-256 for an opt-in preapplied native normalization",
+    )
 
 
 def select_external(args, parser):
@@ -90,6 +97,9 @@ def select_external(args, parser):
     preapplied = preapplied_export_identity(args, parser)
     if preapplied is not None and all(selection):
         parser.error("preapplied export identity and external adapter selection are mutually exclusive")
+    normalizer_digest = getattr(args, "normalization_manifest_sha256", "")
+    if normalizer_digest and (preapplied is None or not _sha256(normalizer_digest)):
+        parser.error("preapplied normalization needs selected export identity and a lowercase manifest SHA-256")
     return selection
 
 
@@ -118,13 +128,31 @@ def prepared_module(model, *, already_quantized):
     return None, model
 
 
-def normalization_options(loader, selection):
-    if not all(selection):
+def _sha256(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def normalization_options(loader, selection, *, preapplied_identity=None, manifest_sha256=""):
+    if not all(selection) and not manifest_sha256:
         return {}
     normalize = getattr(loader, "normalize_capture", None)
     if not callable(normalize):
-        raise ValueError("external already-quantized loader must expose normalize_capture(module, manifest)")
-    return {"normalize": normalize}
+        raise ValueError("selected loader must expose normalize_capture(module, manifest)")
+    if all(selection):
+        return {"normalize": normalize}
+    manifest_fn = getattr(loader, "get_normalization_manifest", None)
+    if preapplied_identity is None or not callable(manifest_fn):
+        raise ValueError("preapplied normalization requires selected identity and loader manifest")
+    manifest = manifest_fn()
+    if not isinstance(manifest, dict):
+        raise ValueError("preapplied normalization manifest is missing")
+    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if hashlib.sha256(raw).hexdigest() != manifest_sha256:
+        raise ValueError("preapplied normalization manifest differs from selected SHA-256")
+    for key in ("source_export_sha256", "quantization_id", "quantization_plan_sha256"):
+        if manifest.get(key) != preapplied_identity[key]:
+            raise ValueError(f"preapplied normalization manifest {key} differs from selected identity")
+    return {"normalize": normalize, "normalization_manifest": manifest}
 
 
 def quantization(args, selection, *, recipe, quant_for):

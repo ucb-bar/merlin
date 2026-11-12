@@ -361,3 +361,38 @@ def test_runpy_import_finds_owned_helper_from_an_unrelated_directory(tmp_path, m
     del sys.modules[helper_name]
     loaded = runpy.run_path(str(script), run_name="capture_worker_import_control")
     assert Path(loaded["EQ"].__file__).resolve() == script.with_name(helper_name + ".py")
+
+
+def test_preapplied_native_normalization_requires_selected_manifest_and_source_identity():
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    from merlin.targetgen import _external_quantization_capture as capture
+
+    identity = {"source_export_sha256": "1" * 64,
+                "quantization_id": "2" * 64,
+                "quantization_plan_sha256": "3" * 64}
+    manifest = {**identity, "schema": "m2m.quantization_manifest.v2"}
+    digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    seen = []
+    loader = SimpleNamespace(
+        get_normalization_manifest=lambda: manifest,
+        normalize_capture=lambda module, selected: seen.append(selected) or module,
+    )
+    selected = capture.normalization_options(
+        loader, ("", "", ""), preapplied_identity=identity, manifest_sha256=digest,
+    )
+    sentinel = object()
+    assert selected["normalization_manifest"] == manifest
+    assert selected["normalize"](sentinel, selected["normalization_manifest"]) is sentinel
+    assert seen == [manifest]
+    with pytest.raises(ValueError, match="manifest differs"):
+        capture.normalization_options(
+            loader, ("", "", ""), preapplied_identity=identity, manifest_sha256="0" * 64,
+        )
+    with pytest.raises(ValueError, match="quantization_id differs"):
+        capture.normalization_options(
+            loader, ("", "", ""),
+            preapplied_identity={**identity, "quantization_id": "0" * 64}, manifest_sha256=digest,
+        )
