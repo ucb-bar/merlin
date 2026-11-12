@@ -398,7 +398,7 @@ def _compile_semantic_application(
     segments.mkdir()
     (destination / "source-request.json").write_bytes(_json(source.record()))
     if source_folding is not None:
-        verify_source_preparation(source, source_folding)
+        verify_source_preparation(source, source_folding, getattr(adapter, "layout_propagation_rules", None))
         (destination / preparation_filename(source_folding)).write_bytes(_json(source_folding))
     plan = application_plan(source, adapter)
     outlined = outline_semantic_regions(source, entry=name, plan=plan)
@@ -567,7 +567,7 @@ def _verify_semantic_application(
         receipt = artifact / preparation_filename(source_folding)
         if not receipt.is_file() or json.loads(receipt.read_bytes()) != source_folding:
             raise ValueError("application constant folding differs from source intake")
-        verify_source_preparation(source, source_folding)
+        verify_source_preparation(source, source_folding, getattr(adapter, "layout_propagation_rules", None))
     elif any((artifact / name).exists() for name in ("source-constant-folding.json", "source-preparation.json")):
         raise ValueError("application verification needs its source constant-folding receipt")
     if manifest.get("native_snapshot_sha256") != _sha((snapshot.root / "manifest.json").read_bytes()):

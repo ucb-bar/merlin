@@ -1,0 +1,273 @@
+"""Propagate pure dimension permutations to their consumers instead of moving data.
+
+A permutation is a ``transpose`` or ``gather`` whose read map is a complete
+dimension permutation (no offsets, no broadcast). The pass
+
+1. composes chains of permutations into one and removes identity compositions;
+2. sinks a permutation below layout-agnostic consumers: unary pointwise
+   operations (identity maps, any dtype change) and target-declared
+   equivariant operations; target-declared invariant consumers read the
+   unpermuted value directly;
+3. lets target-declared consumers absorb the permutation into their operand
+   access (for example a contraction operand storage order).
+
+A permutation moves only when every consumer can take it; otherwise it is
+materialized once where it stands. Element values are never read or changed:
+every rewrite is a pure index remapping. Target knowledge enters only through
+``rules`` (``equivariant(node)``, ``invariant(node)``, ``absorb(node, index,
+read_map, operand)``); without rules only generic pointwise sinking and chain
+composition apply. The receipt keeps original node records and order so
+verification reconstructs the source and replays the pass with the same rules.
+"""
+
+from dataclasses import replace
+
+from .model import IndexMap, SemanticNode, pointwise_identity_maps
+
+SCHEMA = "merlin.layout_propagation.v1"
+
+
+def permutation_map(node, operand):
+    """Read map of a pure dimension permutation, or None."""
+    if (
+        node.effect != "pure"
+        or node.op not in {"transpose", "gather"}
+        or len(node.inputs) != 1
+        or node.attrs
+        or len(node.index_maps) != 2
+    ):
+        return None
+    read, write = node.index_maps
+    rank = len(node.type.shape)
+    if (
+        write != pointwise_identity_maps(rank, 1)[-1]
+        or read.loop_rank != rank
+        or any(read.offsets)
+        or len(read.coefficients) != rank
+        or len(operand.type.shape) != rank
+        or (operand.type.dtype, operand.type.numerical_policy) != (node.type.dtype, node.type.numerical_policy)
+    ):
+        return None
+    columns = []
+    for row in read.coefficients:
+        if set(row) - {0, 1} or sum(row) != 1:
+            return None
+        columns.append(row.index(1))
+    if sorted(columns) != list(range(rank)) or any(
+        operand.type.shape[i] != node.type.shape[j] for i, j in enumerate(columns)
+    ):
+        return None
+    return read
+
+
+def compose(first, second):
+    """Read map of ``second`` applied to the output of ``first`` (first reads X)."""
+    rank = second.loop_rank
+    rows = tuple(
+        tuple(sum(a * second.coefficients[k][j] for k, a in enumerate(row)) for j in range(rank))
+        for row in first.coefficients
+    )
+    return IndexMap(rank, rows, (0,) * len(rows))
+
+
+def _identity(read):
+    return read == IndexMap(
+        read.loop_rank, pointwise_identity_maps(read.loop_rank, 1)[0].coefficients, (0,) * read.loop_rank
+    )
+
+
+def _pointwise_unary(node):
+    rank = len(node.type.shape)
+    return (
+        node.effect == "pure"
+        and len(node.inputs) == 1
+        and rank > 0
+        and node.index_maps == pointwise_identity_maps(rank, 1)
+    )
+
+
+class _Graph:
+    def __init__(self, source):
+        self.order = [node.id for node in source.nodes]
+        self.nodes = {node.id: node for node in source.nodes}
+        self.outputs = set(source.outputs)
+        self.serial = 0
+
+    def users(self, key):
+        return [self.nodes[item] for item in self.order if key in self.nodes[item].inputs]
+
+    def fresh(self, base):
+        while True:
+            self.serial += 1
+            key = f"{base}_lp{self.serial}"
+            if key not in self.nodes:
+                return key
+
+    def insert_before(self, anchor, node):
+        self.order.insert(self.order.index(anchor), node.id)
+        self.nodes[node.id] = node
+
+    def remove(self, key):
+        self.order.remove(key)
+        del self.nodes[key]
+
+    def replace_uses(self, old, new):
+        for key in self.order:
+            node = self.nodes[key]
+            if old in node.inputs:
+                self.nodes[key] = replace(node, inputs=tuple(new if item == old else item for item in node.inputs))
+        if old in self.outputs:
+            raise ValueError("layout propagation cannot alias an ordered output")
+
+
+def _compose_chains(graph):
+    changed = False
+    for key in list(graph.order):
+        node = graph.nodes.get(key)
+        if node is None or not node.inputs:
+            continue
+        operand = graph.nodes[node.inputs[0]]
+        read = permutation_map(node, operand)
+        if read is None:
+            continue
+        inner = permutation_map(operand, graph.nodes[operand.inputs[0]]) if operand.inputs else None
+        if inner is None:
+            continue
+        root = graph.nodes[operand.inputs[0]]
+        combined = compose(inner, read)
+        if _identity(combined) and root.type == node.type and key not in graph.outputs:
+            graph.replace_uses(key, root.id)
+            graph.remove(key)
+        else:
+            graph.nodes[key] = replace(
+                node, op="transpose", inputs=(root.id,), index_maps=(combined, node.index_maps[1])
+            )
+        # The skipped inner permutation is removed once nothing reads it.
+        if operand.id in graph.nodes and operand.id not in graph.outputs and not graph.users(operand.id):
+            graph.remove(operand.id)
+        changed = True
+    return changed
+
+
+def _plan(graph, key, read, operand, rules):
+    """Actions moving permutation ``key`` (of ``operand``) into every consumer, or None.
+
+    A permutation moves only if every transitive consumer finally absorbs it
+    or is invariant to it, so it is never duplicated or materialized later.
+    """
+    users = graph.users(key)
+    if key in graph.outputs or not users:
+        return None
+    actions = []
+    for user in users:
+        positions = [i for i, item in enumerate(user.inputs) if item == key]
+        if len(positions) != 1:
+            return None
+        if len(user.inputs) == 1 and (_pointwise_unary(user) or rules is not None and rules.equivariant(user)):
+            rank = len(operand.type.shape)
+            lifted = replace(
+                user,
+                id=graph.fresh(user.id),
+                inputs=(operand.id,),
+                type=replace(user.type, shape=operand.type.shape),
+                index_maps=pointwise_identity_maps(rank, 1) if user.index_maps else (),
+            )
+            below = _plan(graph, user.id, read, lifted, rules)
+            if below is None:
+                return None
+            actions.append(("sink", user, lifted, below))
+        elif len(user.inputs) == 1 and rules is not None and rules.invariant(user):
+            actions.append(("invariant", user, replace(user, inputs=(operand.id,)), None))
+        else:
+            absorbed = rules.absorb(user, positions[0], read, operand) if rules is not None else None
+            if absorbed is None or absorbed.id != user.id or absorbed.inputs[positions[0]] != operand.id:
+                return None
+            actions.append(("absorb", user, absorbed, None))
+    return actions
+
+
+def _apply(graph, key, actions):
+    for kind, user, rewritten, below in actions:
+        if kind == "sink":
+            graph.insert_before(user.id, rewritten)
+            _apply(graph, user.id, below)
+        else:
+            graph.nodes[user.id] = rewritten
+    graph.remove(key)
+
+
+def _sink(graph, rules):
+    for key in list(graph.order):
+        node = graph.nodes.get(key)
+        if node is None or not node.inputs:
+            continue
+        root = graph.nodes[node.inputs[0]]
+        read = permutation_map(node, root)
+        if read is None:
+            continue
+        actions = _plan(graph, key, read, root, rules)
+        if actions is not None:
+            _apply(graph, key, actions)
+            return True
+    return False
+
+
+def propagate_layouts(source, rules=None, *, max_steps=100000):
+    """Return (rewritten source, receipt); unchanged when nothing applies."""
+    if source.physical_extents or source.boundary_layouts or source.output_layouts:
+        raise ValueError("layout propagation requires logical source values")
+    graph = _Graph(source)
+    steps = 0
+    while steps < max_steps and (_compose_chains(graph) or _sink(graph, rules)):
+        steps += 1
+    if steps >= max_steps:
+        raise ValueError("layout propagation did not reach a fixed point")
+    nodes = tuple(graph.nodes[key] for key in graph.order)
+    result = replace(source, nodes=nodes) if nodes != source.nodes else source
+    originals = {node.id: node for node in source.nodes}
+    changed = [
+        originals[key].record() for key in originals if key not in graph.nodes or graph.nodes[key] != originals[key]
+    ]
+    return result, {
+        "schema": SCHEMA,
+        "rules": getattr(rules, "identity", None),
+        "before_digest": source.digest(),
+        "after_digest": result.digest(),
+        "original_order": [node.id for node in source.nodes] if changed else [],
+        "original_nodes": changed,
+        "steps": steps,
+    }
+
+
+def verify_layout_propagation(source, record, rules=None):
+    """Reconstruct the original source and replay the propagation."""
+    if (
+        not isinstance(record, dict)
+        or set(record)
+        != {"schema", "rules", "before_digest", "after_digest", "original_order", "original_nodes", "steps"}
+        or record["schema"] != SCHEMA
+        or record["after_digest"] != source.digest()
+        or record["rules"] != getattr(rules, "identity", None)
+    ):
+        raise ValueError("layout propagation receipt has invalid fields, rules or result identity")
+    originals = {}
+    for row in record["original_nodes"]:
+        node = SemanticNode.from_record(row)
+        if node.id in originals:
+            raise ValueError("layout propagation receipt repeats a node")
+        originals[node.id] = node
+    current = {node.id: node for node in source.nodes}
+    if record["original_order"]:
+        try:
+            nodes = tuple(originals[key] if key in originals else current[key] for key in record["original_order"])
+        except KeyError as error:
+            raise ValueError("layout propagation receipt refers to a missing node") from error
+        original = replace(source, nodes=nodes)
+    else:
+        original = source
+    if original.digest() != record["before_digest"]:
+        raise ValueError("layout propagation original source changed")
+    replayed, expected = propagate_layouts(original, rules)
+    if replayed.digest() != source.digest() or expected != record:
+        raise ValueError("layout propagation differs from replay")
+    return original

@@ -1,71 +1,164 @@
-"""Permutation propagation preserves broadcast coordinates and scalar order."""
+"""Pure permutations compose, cancel, sink and are absorbed without moving data."""
 
-from xdsl.ir.affine import AffineExpr, AffineMap
+from dataclasses import replace
 
-from merlin.common.mlir_query import parse
-from merlin.llvmlower.layout_propagation import rewrite_module
+import numpy as np
+import pytest
 
-BASE = """builtin.module {
- func.func @f(%x: tensor<1x2x3x4xf32>, %bias: tensor<4xf32>) -> tensor<1x2x3x4xf32> {
-  %e = tensor.empty() : tensor<1x4x2x3xf32>
-  %t = linalg.transpose ins(%x:tensor<1x2x3x4xf32>) outs(%e:tensor<1x4x2x3xf32>) permutation = [0, 3, 1, 2]
-  %o = tensor.empty() : tensor<1x4x2x3xf32>
-  %a = linalg.generic {indexing_maps = [affine_map<(d0,d1,d2,d3)->(d0,d1,d2,d3)>, affine_map<(d0,d1,d2,d3)->(d1)>, affine_map<(d0,d1,d2,d3)->(d0,d1,d2,d3)>], iterator_types = ["parallel","parallel","parallel","parallel"]} ins(%t,%bias:tensor<1x4x2x3xf32>,tensor<4xf32>) outs(%o:tensor<1x4x2x3xf32>) {
-  ^bb0(%v:f32,%b:f32,%init:f32):
-    %sum = arith.addf %v,%b : f32
-    %r = math.roundeven %sum : f32
-    linalg.yield %r : f32
-  } -> tensor<1x4x2x3xf32>
-  %e2 = tensor.empty() : tensor<1x2x3x4xf32>
-  %r = linalg.transpose ins(%a:tensor<1x4x2x3xf32>) outs(%e2:tensor<1x2x3x4xf32>) permutation = [0, 2, 3, 1]
-  func.return %r : tensor<1x2x3x4xf32>
- }
-}"""
+from merlin.semantic_compiler.layout_propagation import (
+    permutation_map,
+    propagate_layouts,
+    verify_layout_propagation,
+)
+from merlin.semantic_compiler.model import IndexMap, KernelRequest, SemanticNode, TensorType, pointwise_identity_maps
+from merlin.semantic_compiler.reference import TensorValue, evaluate_graph
+
+F32 = "raw-bit-pattern"
 
 
-def result_op(module):
-    return next(op for op in module.walk() if op.name == "func.return").operands[0].owner
-
-
-def test_broadcast_channel_axis_changes_and_scalar_order_stays_exact():
-    m = parse(BASE)
-    report = rewrite_module(m)
-    m.verify()
-    op = result_op(m)
-    assert op.name == "linalg.generic"
-    assert op.operands[0] is next(x for x in m.walk() if x.name == "func.func").body.block.args[0]
-    assert op.properties["indexing_maps"].data[1].data == AffineMap(4, 0, (AffineExpr.dimension(3),))
-    assert [x.name for x in op.regions[0].block.ops] == ["arith.addf", "math.roundeven", "linalg.yield"]
-    assert report.canceled == 1 and report.scalar_regions == 1
-
-
-def test_static_padding_offsets_sizes_and_destination_follow_axes():
-    source = BASE.replace(
-        "  %e2 = tensor.empty()",
-        """  %zero = arith.constant -7.250000e+00 : f32
-  %pad = tensor.splat %zero : tensor<1x4x4x5xf32>
-  %padded = "tensor.insert_slice"(%a,%pad) <{static_offsets = array<i64: 0,0,1,1>, static_sizes = array<i64: 1,4,2,3>, static_strides = array<i64: 1,1,1,1>, operandSegmentSizes = array<i32: 1,1,0,0,0>}> : (tensor<1x4x2x3xf32>,tensor<1x4x4x5xf32>) -> tensor<1x4x4x5xf32>
-  %e2 = tensor.empty()""",
+def _perm(node_id, operand, shape, columns, dtype="f32", policy=F32):
+    """out[o] = operand[i] with input dim i read from output dim columns[i]."""
+    rank = len(shape)
+    read = IndexMap(rank, tuple(tuple(int(j == c) for j in range(rank)) for c in columns), (0,) * rank)
+    out_shape = [0] * rank
+    for i, c in enumerate(columns):
+        out_shape[c] = shape[i]
+    return SemanticNode(
+        node_id,
+        "transpose",
+        (operand,),
+        TensorType(tuple(out_shape), dtype, policy),
+        index_maps=(read, pointwise_identity_maps(rank, 1)[-1]),
     )
-    source = source.replace("%a:tensor<1x4x2x3xf32>) outs(%e2", "%padded:tensor<1x4x4x5xf32>) outs(%e2")
-    source = source.replace("tensor<1x2x3x4xf32>", "tensor<1x4x5x4xf32>")
-    # Keep the input tensor shape independent of the padded result.
-    source = source.replace("%x: tensor<1x4x5x4xf32>", "%x: tensor<1x2x3x4xf32>")
-    source = source.replace("%x:tensor<1x4x5x4xf32>", "%x:tensor<1x2x3x4xf32>")
-    m = parse(source)
-    rewrite_module(m)
-    op = result_op(m)
-    assert op.name == "tensor.insert_slice"
-    assert list(op.properties["static_offsets"].get_values()) == [0, 1, 1, 0]
-    assert list(op.properties["static_sizes"].get_values()) == [1, 2, 3, 4]
-    assert op.operands[1].owner.name == "tensor.splat"
-    assert op.operands[1].type.get_shape() == (1, 4, 5, 4)
 
 
-def test_index_observing_region_keeps_explicit_boundary_transpose():
-    source = BASE.replace("    %sum = arith.addf", "    %idx = linalg.index 1 : index\n    %sum = arith.addf")
-    m = parse(source)
-    report = rewrite_module(m)
-    assert result_op(m).name == "linalg.transpose"
-    assert report.scalar_regions == 0
-    assert report.boundary_transposes == 2
+def _convert(node_id, operand, shape):
+    return SemanticNode(
+        node_id,
+        "f32_to_bf16",
+        (operand,),
+        TensorType(shape, "bf16", F32),
+        (("numeric_semantics", "f32-to-bf16-rne-v1"),),
+        index_maps=pointwise_identity_maps(len(shape), 1),
+    )
+
+
+class Rules:
+    """Test target: 'quant' is per-tensor unless attrs say per_axis; 'scale' is invariant; 'mm' absorbs."""
+
+    identity = "test-rules-v1"
+
+    def equivariant(self, node):
+        return node.op == "quant" and dict(node.attrs).get("reduce") == "tensor"
+
+    def invariant(self, node):
+        return node.op == "scale"
+
+    def absorb(self, node, index, read, operand):
+        if node.op != "mm" or index != 1:
+            return None
+        columns = tuple(row.index(1) for row in read.coefficients)
+        inputs = list(node.inputs)
+        inputs[index] = operand.id
+        return replace(node, inputs=tuple(inputs), attrs=(("rhs_permutation", ",".join(map(str, columns))),))
+
+
+def _request(nodes, outputs, inputs):
+    return KernelRequest(
+        tuple(nodes),
+        tuple(outputs),
+        ("external",) * len(outputs),
+        tuple((key, "external") for key in inputs),
+        "synthetic",
+        lowering_policy="diagnostic",
+    )
+
+
+def _value(node, data):
+    return TensorValue(node.type, tuple(int(x) for x in np.asarray(data, dtype="<f4").view("<u4").ravel()))
+
+
+def test_inverse_pair_cancels_and_non_identity_chain_composes_bit_exactly():
+    x = SemanticNode("x", "input", (), TensorType((1, 3, 5, 4), "f32", F32), effect="input")
+    a = _perm("a", "x", (1, 3, 5, 4), (0, 1, 3, 2))
+    b = _perm("b", "a", (1, 3, 4, 5), (0, 1, 3, 2))
+    c = _perm("c", "b", (1, 3, 5, 4), (0, 2, 1, 3))
+    y = SemanticNode(
+        "y",
+        "f32_add",
+        ("b", "c"),
+        TensorType((1, 3, 5, 4), "f32", F32),
+        (("numeric_semantics", "ieee754-f32-add-rne-v1"),),
+        index_maps=(),
+    )
+    source = _request((x, a, b, c), ("b", "c"), ("x",))
+    source = replace(source, outputs=("c",), output_storages=("external",))
+    rewritten, receipt = propagate_layouts(source)
+    assert [node.id for node in rewritten.nodes] == ["x", "c"]
+    assert rewritten.node("c").inputs == ("x",) and permutation_map(rewritten.node("c"), x) is not None
+    data = np.random.default_rng(3).standard_normal((1, 3, 5, 4)).astype("<f4")
+    before = evaluate_graph(source, {"x": _value(x, data)})
+    after = evaluate_graph(rewritten, {"x": _value(x, data)})
+    assert before == after
+    assert verify_layout_propagation(rewritten, receipt).digest() == source.digest()
+    with pytest.raises(ValueError):
+        verify_layout_propagation(rewritten, dict(receipt, steps=receipt["steps"] + 1))
+    del y
+
+
+def _attention(per_axis=False, extra_consumer=False):
+    """v [1,2,7,4] -> transpose -> f32_to_bf16 -> {quant codes, scale} -> mm rhs (NT order)."""
+    v = SemanticNode("v", "input", (), TensorType((1, 2, 7, 4), "f32", F32), effect="input")
+    p = SemanticNode("p", "input", (), TensorType((1, 2, 3, 7), "i8", "raw-bit-pattern"), effect="input")
+    t = _perm("t", "v", (1, 2, 7, 4), (0, 1, 3, 2))
+    conv = _convert("conv", "t", (1, 2, 4, 7))
+    codes = SemanticNode(
+        "codes",
+        "quant",
+        ("conv",),
+        TensorType((1, 2, 4, 7), "i8", "raw-bit-pattern"),
+        (("reduce", "axis" if per_axis else "tensor"),),
+    )
+    scale = SemanticNode("scale", "scale", ("conv",), TensorType((), "i32", "signed-i32"))
+    mm = SemanticNode("mm", "mm", ("p", "codes", "scale"), TensorType((1, 2, 3, 4), "f32", F32))
+    nodes, outputs = [v, p, t, conv, codes, scale, mm], ["mm"]
+    if extra_consumer:
+        nodes.append(SemanticNode("other", "copy", ("t",), t.type, index_maps=()))
+        outputs.append("other")
+    return _request(nodes, outputs, ("v", "p"))
+
+
+def test_permutation_sinks_through_convert_and_per_tensor_quantizer_into_contraction():
+    source = _attention()
+    rewritten, receipt = propagate_layouts(source, Rules())
+    ops = [node.op for node in rewritten.nodes]
+    assert "transpose" not in ops
+    mm = rewritten.node("mm")
+    assert dict(mm.attrs)["rhs_permutation"] == "0,1,3,2"
+    codes = rewritten.node(mm.inputs[1])
+    assert codes.op == "quant" and codes.type.shape == (1, 2, 7, 4)
+    convert = rewritten.node(codes.inputs[0])
+    assert convert.op == "f32_to_bf16" and convert.inputs == ("v",) and convert.type.shape == (1, 2, 7, 4)
+    assert rewritten.node(mm.inputs[2]).inputs == (convert.id,)
+    assert verify_layout_propagation(rewritten, receipt, Rules()).digest() == source.digest()
+    with pytest.raises(ValueError, match="rules"):
+        verify_layout_propagation(rewritten, receipt)
+
+
+def test_per_axis_quantizer_blocks_and_mixed_consumers_materialize_once():
+    for source in (_attention(per_axis=True), _attention(extra_consumer=True)):
+        rewritten, receipt = propagate_layouts(source, Rules())
+        assert rewritten.digest() == source.digest() and not receipt["original_nodes"]
+        assert [node.op for node in rewritten.nodes].count("transpose") == 1
+
+
+def test_offset_or_broadcast_gathers_are_not_permutations():
+    x = SemanticNode("x", "input", (), TensorType((4, 6), "f32", F32), effect="input")
+    sliced = SemanticNode(
+        "s",
+        "gather",
+        ("x",),
+        TensorType((4, 3), "f32", F32),
+        index_maps=(IndexMap(2, ((1, 0), (0, 1)), (0, 3)), pointwise_identity_maps(2, 1)[-1]),
+    )
+    assert permutation_map(sliced, x) is None

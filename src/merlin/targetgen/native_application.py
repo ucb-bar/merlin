@@ -119,6 +119,7 @@ def _source(args, binding, target_identity):
                 f"arg{index}" for index, row in enumerate(staged.argument_bindings) if row["kind"] == "param"
             ) if reachable else (),
             input_schedules=tuple((f"arg{index}", values) for index, values, _ in scheduled),
+            layout_rules=getattr(adapter, "layout_propagation_rules", None),
         )
     except MathUnavailable as error:
         raise NativeCompilationError(error.status, str(error)) from error
