@@ -53,7 +53,7 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
         "transfers": {
             "activation_in": {"bytes": 0, "seconds": 0.0},
             "weights_in": {"bytes": 200, "seconds": 0.02},
-            "imem_in": {"bytes": 512, "seconds": 0.0},
+            "imem_in": {"bytes": 0, "seconds": 0.0},
             "output_out": {"bytes": 0, "seconds": 0.0},
             "control": {"bytes": 0, "seconds": 0.0},
             "restore": {"bytes": 1024, "seconds": 0.1},
@@ -139,6 +139,19 @@ class AggregateMeasurementsTest(unittest.TestCase):
                         transfers={
                             **receipt("gate")["transfers"],
                             "unclassified_input": {"bytes": 10, "seconds": 0.5},
+                        },
+                    )
+                ],
+            )
+        with self.assertRaisesRegex(ValueError, "bytes need measured wall time"):
+            summarize(
+                WORKLOAD,
+                [
+                    receipt(
+                        "gate",
+                        transfers={
+                            **receipt("gate")["transfers"],
+                            "imem_in": {"bytes": 512, "seconds": 0.0},
                         },
                     )
                 ],

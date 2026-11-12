@@ -115,6 +115,11 @@ def _validate_transfers(receipt: dict[str, Any]) -> dict[str, dict[str, int | fl
             normalized["unclassified_input"]["bytes"] == 0,
             "qualified board inference cannot contain unclassified input",
         )
+        for kind in INFERENCE_TRANSFER_KINDS:
+            _require(
+                normalized[kind]["bytes"] == 0 or normalized[kind]["seconds"] > 0,
+                f"qualified board {kind} bytes need measured wall time",
+            )
     return normalized
 
 

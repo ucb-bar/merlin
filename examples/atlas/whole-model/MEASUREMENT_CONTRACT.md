@@ -99,7 +99,8 @@ debug until their purposes are tagged. Every board receipt must state
 `inference_transfer_qualified`. It may be `true` only when the measured
 logical activation, weight, IMEM, output, and control transfer times represent
 the intended runtime path; all five categories must then be present and
-`unclassified_input.bytes` must be zero. Otherwise the aggregator reports
+`unclassified_input.bytes` must be zero. Any category with bytes transferred
+must have positive measured wall time. Otherwise the aggregator reports
 accounted debug seconds but leaves inference seconds `null`.
 
 JTAG or UART transfer measurements are not a proxy for future DRAM latency.
