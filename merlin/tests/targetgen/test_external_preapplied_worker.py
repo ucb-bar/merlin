@@ -270,8 +270,12 @@ def test_selected_preapplied_export_stages_only_with_matching_source_identity(tm
     from merlin.targetgen.cli import main as targetgen_main
 
     class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("packed", torch.tensor([1.0, 2.0, 3.0]).to(torch.float8_e4m3fn))
+
         def forward(self, x):
-            return x + x
+            return x + self.packed.float()
 
     inputs = (torch.ones(2, 3),)
     exported = torch.export.export(Model(), inputs)

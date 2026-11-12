@@ -30,6 +30,8 @@ _SOURCE = "model.mlir"
 _STAGED_REQUIRED = frozenset({"program.mlir", "signature.json", *_COPIED})
 _STAGED_OPTIONAL = frozenset({"precision-policy.json", "input_order.json", CONSTANT_FILE})
 _WEIGHT_DTYPES = {
+    "float8_e4m3fn": ("f8E4M3FN", "F8_E4M3", 1),
+    "float8_e5m2": ("f8E5M2", "F8_E5M2", 1),
     "float32": ("f32", "F32", 4),
     "float16": ("f16", "F16", 2),
     "bfloat16": ("bf16", "BF16", 2),
@@ -72,7 +74,11 @@ class _ArchiveInfo:
 
 
 def _archive_info(
-    directory: Path, name: str, *, expected_sha256: str | None = None, typed: bool = True,
+    directory: Path,
+    name: str,
+    *,
+    expected_sha256: str | None = None,
+    typed: bool = True,
 ) -> _ArchiveInfo:
     """Read bounded tensor metadata and, when requested, hash without copying payloads."""
     member = directory / name
@@ -91,7 +97,9 @@ def _archive_info(
                 raise ValueError(f"compiler input member differs from manifest: {name}")
         after = os.fstat(stream.fileno())
         if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-            after.st_size, after.st_mtime_ns, after.st_ctime_ns
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
         ):
             raise ValueError("tensor archive changed while checking its metadata")
     return _ArchiveInfo(header, start, before.st_size, checked_sha256)
@@ -164,10 +172,7 @@ def _selected_precision_policy(path: Path, source: Path, source_sha256: str) -> 
 
 
 def _entry_type(module, entry: str):
-    functions = [
-        op for op in module.walk()
-        if op.name == "func.func" and op.sym_name.data == entry
-    ]
+    functions = [op for op in module.walk() if op.name == "func.func" and op.sym_name.data == entry]
     if len(functions) != 1:
         raise ValueError("compiler input signature does not name exactly one parsed function")
     return functions[0].function_type
@@ -185,13 +190,19 @@ def _weight_header(raw: bytes | _ArchiveInfo) -> dict:
 
 
 def _payload_bytes(raw: bytes | _ArchiveInfo) -> int:
-    return raw.file_bytes - raw.payload_start if isinstance(raw, _ArchiveInfo) else (
-        len(raw) - 8 - int.from_bytes(raw[:8], "little")
+    return (
+        raw.file_bytes - raw.payload_start
+        if isinstance(raw, _ArchiveInfo)
+        else (len(raw) - 8 - int.from_bytes(raw[:8], "little"))
     )
 
 
 def _argument_bindings(
-    function_type, runtime_inputs: list, members: dict[str, bytes | _ArchiveInfo], *, materialized: bool = False,
+    function_type,
+    runtime_inputs: list,
+    members: dict[str, bytes | _ArchiveInfo],
+    *,
+    materialized: bool = False,
 ) -> list[dict]:
     """Join captured argument indices to runtime inputs or exact weight tensors."""
     manifest = json.loads(members["weights.safetensors.manifest.json"])
@@ -242,12 +253,17 @@ def _argument_bindings(
         dtype_name = row.get("dtype")
         dtype = _WEIGHT_DTYPES.get(dtype_name) if isinstance(dtype_name, str) else None
         if (
-            not isinstance(kind, str) or kind not in roles or set(row) != expected_fields
-            or not isinstance(file, str) or file not in files
-            or kind == "param" and file != "weights.safetensors"
-            or archived_constant and (not isinstance(placeholder, str)
-                                      or not placeholder.isidentifier())
-            or not isinstance(name, str) or not name
+            not isinstance(kind, str)
+            or kind not in roles
+            or set(row) != expected_fields
+            or not isinstance(file, str)
+            or file not in files
+            or kind == "param"
+            and file != "weights.safetensors"
+            or archived_constant
+            and (not isinstance(placeholder, str) or not placeholder.isidentifier())
+            or not isinstance(name, str)
+            or not name
             or dtype is None
             or not isinstance(row.get("shape"), list)
             or any(type(extent) is not int or extent < 0 for extent in row["shape"])
@@ -263,18 +279,26 @@ def _argument_bindings(
         for extent in actual["shape"]:
             elements *= extent
         if (
-            not isinstance(offsets, list) or len(offsets) != 2
+            not isinstance(offsets, list)
+            or len(offsets) != 2
             or any(type(offset) is not int for offset in offsets)
-            or offsets[0] < 0 or offsets[1] - offsets[0] != elements * dtype[2]
+            or offsets[0] < 0
+            or offsets[1] - offsets[0] != elements * dtype[2]
             or offsets[1] > payload_lengths[file]
         ):
             raise ValueError("weight safetensors payload differs from declared shape")
         if name not in used_weights[file]:
             ranges[file].append((offsets[0], offsets[1]))
         used_weights[file].add(name)
-        bindings.append({"kind": row["kind"], "weight": name, **actual,
-                         **({"name": placeholder} if archived_constant else {}),
-                         **({"file": file} if materialized else {})})
+        bindings.append(
+            {
+                "kind": row["kind"],
+                "weight": name,
+                **actual,
+                **({"name": placeholder} if archived_constant else {}),
+                **({"file": file} if materialized else {}),
+            }
+        )
     if used_inputs != set(range(len(runtime_inputs))) or any(
         used_weights[file] != set(headers[file]) for file in files
     ):
@@ -298,7 +322,9 @@ def _check_signature(module, signature: dict, members: dict[str, bytes]) -> None
     a staged directory because its manifest is caller-owned data.
     """
     if not isinstance(signature, dict) or signature.get("schema") not in {
-        "merlin.compile-signature.v1", "merlin.compile-signature.v2", "merlin.compile-signature.v3",
+        "merlin.compile-signature.v1",
+        "merlin.compile-signature.v2",
+        "merlin.compile-signature.v3",
     }:
         raise ValueError("compiler input signature has an unsupported schema")
     entry = signature.get("entry")
@@ -310,7 +336,10 @@ def _check_signature(module, signature: dict, members: dict[str, bytes]) -> None
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError("compiler input signature has invalid runtime inputs")
         expected = _argument_bindings(
-            function_type, rows, members, materialized=signature["schema"] == "merlin.compile-signature.v3",
+            function_type,
+            rows,
+            members,
+            materialized=signature["schema"] == "merlin.compile-signature.v3",
         )
         if signature.get("arguments") != expected:
             raise ValueError("compiler input signature arguments differ from parsed function")
@@ -379,7 +408,10 @@ def stage_compile_inputs(
         raise ValueError("capture receipt lacks weights.safetensors identity")
     try:
         weights = _archive_info(
-            source, "weights.safetensors", expected_sha256=entry["sha256"], typed=bool(weight_manifest),
+            source,
+            "weights.safetensors",
+            expected_sha256=entry["sha256"],
+            typed=bool(weight_manifest),
         )
     except ValueError as error:
         raise ValueError("capture archive invalid or differs from receipt: " + str(error)) from error
@@ -442,14 +474,22 @@ def stage_compile_inputs(
         weight_manifest, copied[CONSTANT_FILE], materialization = materialize_arguments(
             weight_manifest,
             [_tensor_abi(type_) for type_ in _entry_type(parsed, signature["entry"]).inputs.data],
-            receipt, _checked_member(source, receipt, "extra.npz"), _WEIGHT_DTYPES,
+            receipt,
+            _checked_member(source, receipt, "extra.npz"),
+            _WEIGHT_DTYPES,
         )
         copied["weights.safetensors.manifest.json"] = json.dumps(weight_manifest, sort_keys=True).encode()
         signature["schema"] = "merlin.compile-signature.v3"
     readonly = metadata.get("read_only_buffer_arguments", [])
-    if (not isinstance(readonly, list) or any(type(index) is not int for index in readonly)
-            or len(set(readonly)) != len(readonly)
-            or any(str(index) not in weight_manifest or weight_manifest[str(index)].get("kind") != "buffer" for index in readonly)):
+    if (
+        not isinstance(readonly, list)
+        or any(type(index) is not int for index in readonly)
+        or len(set(readonly)) != len(readonly)
+        or any(
+            str(index) not in weight_manifest or weight_manifest[str(index)].get("kind") != "buffer"
+            for index in readonly
+        )
+    ):
         raise ValueError("capture read-only buffer declaration differs from its argument manifest")
     if readonly:
         for index in readonly:
@@ -459,7 +499,10 @@ def stage_compile_inputs(
         materialization = {**(materialization or {}), "read_only_buffer_arguments": readonly}
     if weight_manifest:
         signature["arguments"] = _argument_bindings(
-            _entry_type(parsed, signature["entry"]), signature["inputs"], copied, materialized=materialized,
+            _entry_type(parsed, signature["entry"]),
+            signature["inputs"],
+            copied,
+            materialized=materialized,
         )
     _check_signature(parsed, signature, copied)
     signature_raw = (json.dumps(signature, sort_keys=True, indent=2) + "\n").encode()
@@ -510,16 +553,16 @@ def load_compile_inputs(directory: str | Path) -> StagedCompileInputs:
     if not isinstance(manifest, dict) or manifest.get("schema") != "merlin.compile-inputs.v1":
         raise ValueError("unsupported compiler input manifest")
     members = manifest.get("members")
-    if not isinstance(members, dict) or not _STAGED_REQUIRED <= set(members) <= (
-        _STAGED_REQUIRED | _STAGED_OPTIONAL
-    ):
+    if not isinstance(members, dict) or not _STAGED_REQUIRED <= set(members) <= (_STAGED_REQUIRED | _STAGED_OPTIONAL):
         raise ValueError("compiler input manifest has missing or unknown members")
     if {member.name for member in root.iterdir()} != {"compile-inputs.json", *members}:
         raise ValueError("compiler input directory has missing or undeclared members")
     raw_members = {}
     for name, expected in members.items():
-        if not isinstance(expected, str) or len(expected) != 64 or any(
-            char not in "0123456789abcdef" for char in expected
+        if (
+            not isinstance(expected, str)
+            or len(expected) != 64
+            or any(char not in "0123456789abcdef" for char in expected)
         ):
             raise ValueError(f"compiler input member has invalid digest: {name}")
         if name in {"weights.safetensors", CONSTANT_FILE}:
@@ -534,7 +577,10 @@ def load_compile_inputs(directory: str | Path) -> StagedCompileInputs:
     # member identity check without inventing a tensor-archive requirement.
     for name in sorted({"weights.safetensors", CONSTANT_FILE} & set(members)):
         raw_members[name] = _archive_info(
-            root, name, expected_sha256=members[name], typed=signature.get("schema") != "merlin.compile-signature.v1",
+            root,
+            name,
+            expected_sha256=members[name],
+            typed=signature.get("schema") != "merlin.compile-signature.v1",
         )
     _check_signature(parse_mlir_text(raw_members["program.mlir"].decode("utf-8")), signature, raw_members)
     policy = None
@@ -573,7 +619,10 @@ def load_compile_inputs(directory: str | Path) -> StagedCompileInputs:
 
 
 def load_lifted_argument_bytes(
-    directory: str | Path, staged: StagedCompileInputs, *, kinds: tuple[str, ...] | None = None,
+    directory: str | Path,
+    staged: StagedCompileInputs,
+    *,
+    kinds: tuple[str, ...] | None = None,
     max_bytes: int | None = None,
 ) -> dict[int, bytes]:
     """Read exact declared parameter bytes for a previously checked stage.
@@ -588,7 +637,8 @@ def load_lifted_argument_bytes(
     """
     roles = {"param", "buffer", "constant"}
     if kinds is not None and (
-        not isinstance(kinds, tuple) or any(not isinstance(kind, str) or kind not in roles for kind in kinds)
+        not isinstance(kinds, tuple)
+        or any(not isinstance(kind, str) or kind not in roles for kind in kinds)
         or len(set(kinds)) != len(kinds)
     ):
         raise ValueError("lifted argument selection needs distinct declared roles")
@@ -642,12 +692,12 @@ def load_lifted_argument_bytes(
             while chunk := stream.read(1024 * 1024):
                 hasher.update(chunk)
                 if position < info.payload_start:
-                    header_parts.append(chunk[:info.payload_start - position])
+                    header_parts.append(chunk[: info.payload_start - position])
                 for key, parts in portions.items():
                     start, end = ranges[key]
                     a, b = max(start, position), min(end, position + len(chunk))
                     if a < b:
-                        parts.append(chunk[a - position:b - position])
+                        parts.append(chunk[a - position : b - position])
                 position += len(chunk)
         if hasher.hexdigest() != digest or position != info.file_bytes:
             role = "weights" if file == "weights.safetensors" else "constants"
