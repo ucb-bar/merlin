@@ -68,6 +68,19 @@ def compile_resident_virtual(
                 "gate_quantized_chain_n128",
                 ("--n-tiles", "4", "--mixed-units", "--n-group-tiles", "2"),
             ),
+            "smolvla-chain-gate-m50n128-mxu0-group2-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_quantized_chain_n128",
+                ("--n-tiles", "4", "--n-group-tiles", "2"),
+            ),
+            "smolvla-chain-gate-m50n128-mixed-group2-prepacked-weight-reuse-k720": (
+                "emit_gate_m64n64_virtual.py",
+                "gate_quantized_chain_n128",
+                (
+                    "--n-tiles", "4", "--mixed-units", "--n-group-tiles", "2",
+                    "--prepacked-activation", "--weight-reuse-across-m",
+                ),
+            ),
             "smolvla-gate-m50n128-mixed-group2-prepacked-k720": (
                 "emit_gate_m64n64_virtual.py",
                 "gate_full_m50n2048",

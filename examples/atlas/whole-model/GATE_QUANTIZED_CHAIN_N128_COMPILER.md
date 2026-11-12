@@ -57,3 +57,28 @@ Atlas. In particular, the prefix KV alone exceeds 1 MiB even at one byte per
 element; full action-chunk execution requires a streaming plan and transfer
 accounting. This gate slice does not meet the requested 70–80% productive
 utilization target.
+
+## Bounded scheduling controls
+
+Two additional compiler-generated, profile-enabled controls use the same
+quantized-chain gate fixture and full 1 MiB VMEM guard. Both passed two seeded
+RTL-numeric model replays with exact independent output oracles. The model
+receipts include program, input-state, and output hashes for a later paired
+board run. Their results are model predictions for the VMEM-only path.
+
+| Control | DBG1 cycles | Retired instructions | Valid MACs / cycle | Nominal useful peak fraction | Interpretation |
+| --- | ---: | ---: | ---: | ---: | --- |
+| On-device BF16 pack, mixed MXU0/MXU1, grouped N2 | 20,116 | 2,855 | 229.07 combined | 11.185% per MXU | Representative slice |
+| On-device BF16 pack, MXU0 only, grouped N2 | 22,888 | 2,891 | 201.33 | 19.66% MXU0 | Slower than mixed and numerically different because accumulation order changes |
+| Host-prepacked FP8, mixed, grouped N2 with weight reuse | 9,219 | 1,242 | 499.84 combined | 24.406% per MXU | Diagnostic ceiling; host FP8 staging is not a valid no-ping-pong model path |
+
+The MXU0-only program SHA256 is
+`20eb579e42846cb2e0b7e3b91e59b811b160f3e1505444c4584308c8a33a0bd3`
+and its prelaunch full-VMEM SHA256 is the representative
+`a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef`.
+The prepacked program SHA256 is
+`284b72aac11f5deb0e3f1abff1f03a72ea2c533d00dec44ebff7a789e06c40d4`
+and its prelaunch full-VMEM SHA256 is
+`3093c71bd8bb2b86dcf8075feb15166b9dc243157887f56cc1c3e69652d5b1c1`.
+The prepacked control narrows the gap but remains well below 70–80% and does
+not qualify as a deployable SmolVLA quantization path.
