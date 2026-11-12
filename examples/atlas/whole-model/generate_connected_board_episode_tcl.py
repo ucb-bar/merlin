@@ -53,6 +53,7 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
     model = json.loads(model_receipt)
     expert_model = model.get("schema") == "merlin.expert_full_layer_bounded_model.v1"
     gate_model = model.get("schema") == "merlin.smolvla_gate_m64n128_mixed_virtual_compiled_model.v1"
+    mlp_model = model.get("schema") == "merlin.smolvla_quantized_chain_mlp_connected_tile_model.v1"
     if expert_model:
         runs = model.get("runs")
         if (
@@ -110,6 +111,46 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
             or sparse.get("board_runs") != 0
         ):
             raise ValueError("paired state or sparse compiler inputs differ from gate model")
+    elif mlp_model:
+        abi = json.loads(asset(package, "source_abi.json", manifest["source_abi_bytes"], manifest["source_abi_sha256"]))
+        compiled_manifest = json.loads(
+            asset(
+                package,
+                "compiled_manifest.json",
+                manifest["compiled_manifest_bytes"],
+                manifest["compiled_manifest_sha256"],
+            )
+        )
+        state_manifest = json.loads(
+            asset(package, "state_manifest.json", manifest["state_manifest_bytes"], manifest["state_manifest_sha256"])
+        )
+        runs = model.get("runs", [])
+        if (
+            model.get("model_source", {}).get("revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
+            or model.get("measurement_window_id") != "atlas.dbg1_c00_delta32.v1_per_phase"
+            or model.get("random_init_seeds") != [317, 719]
+            or len(runs) != 2
+            or runs[0] != runs[1]
+            or len(runs[0]) != manifest["phase_count"]
+            or model.get("board_runs") != 0
+            or model.get("requires_dram") is not False
+            or model.get("dma_instruction_count") != 0
+            or model.get("quantization_id") != manifest.get("quantization_id")
+            or model.get("source_abi_sha256") != manifest["source_abi_sha256"]
+            or model.get("compiled_manifest_sha256") != manifest["compiled_manifest_sha256"]
+            or abi.get("schema") != "merlin.smolvla_quantized_chain_mlp_connected_tile.v1"
+            or compiled_manifest.get("schema") != "merlin.smolvla_quantized_chain_mlp_compiled_tile.v1"
+            or state_manifest.get("schema") != "merlin.smolvla_quantized_chain_mlp_full_vmem_states.v1"
+            or state_manifest.get("seed") != 317
+            or state_manifest.get("vmem_bytes_per_image") != VMEM_BYTES
+            or state_manifest.get("source_abi_sha256") != manifest["source_abi_sha256"]
+            or state_manifest.get("compiled_manifest_sha256") != manifest["compiled_manifest_sha256"]
+            or abi.get("phase_names") != compiled_manifest.get("phase_names")
+            or len(abi.get("phase_names", [])) != manifest["phase_count"]
+            or len(state_manifest.get("phase_states", [])) != manifest["phase_count"]
+            or len(model.get("program_sha256", [])) != manifest["phase_count"]
+        ):
+            raise ValueError("model receipt is not the pinned connected true-chain MLP tile")
     elif (
         model.get("model_revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
         or model.get("mode_flag") != "--atlas-bringup-no-dram"
@@ -207,6 +248,56 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
                 != output_region["sha256"]
             ):
                 raise ValueError(f"phase {index} differs from gate model, paired state, or compiler receipt")
+        if mlp_model:
+            modeled = model["runs"][0][index]
+            image = compiled_manifest["images"][phase["name"]]
+            state = state_manifest["phase_states"][index]
+            compile_raw = asset(
+                package,
+                phase["compiler_receipt_file"],
+                phase["compiler_receipt_bytes"],
+                phase["compiler_receipt_sha256"],
+            )
+            source_raw = asset(
+                package,
+                phase["source_receipt_file"],
+                phase["source_receipt_bytes"],
+                phase["source_receipt_sha256"],
+            )
+            compiled = json.loads(compile_raw)
+            source = json.loads(source_raw)
+            if (
+                phase["name"] != abi["phase_names"][index]
+                or phase["name"] != modeled["phase"]
+                or phase["name"] != state["phase"]
+                or phase["program_sha256"] != modeled["program_sha256"]
+                or phase["program_sha256"] != model["program_sha256"][index]
+                or phase["program_sha256"] != image["program_sha256"]
+                or phase["program_bytes"] != image["program_bytes"]
+                or phase["compiler_receipt_sha256"] != image["compile_receipt_sha256"]
+                or phase["source_receipt_sha256"] != abi["source_receipt_sha256_by_phase"][phase["name"]]
+                or phase["staged_vmem_sha256"] != modeled["prelaunch_full_vmem_sha256"]
+                or phase["staged_vmem_sha256"] != state["prelaunch_sha256"]
+                or phase["expected_sha256"] != modeled["full_vmem_sha256"]
+                or phase["expected_sha256"] != state["postlaunch_sha256"]
+                or phase["model_profile_cycles"] != modeled["target_cycles_dbg1"]
+                or phase["model_cycles"] != modeled["program_cycles"]
+                or phase["model_instret"] != modeled["instret"]
+                or modeled["immutable_upload_bytes"]
+                != sum(upload["bytes"] for upload in phase["uploads"] if upload["kind"] != "initial_state")
+                or compiled.get("program_sha256") != phase["program_sha256"]
+                or compiled.get("program_bytes") != phase["program_bytes"]
+                or compiled.get("source_receipt_sha256") != phase["source_receipt_sha256"]
+                or compiled.get("virtual_sha256") != source.get("virtual_sha256")
+                or compiled.get("virtual_sha256") != abi["sources_sha256"][phase["name"] + ".mlir"]
+                or compiled.get("mode_flag") != "--atlas-bringup-no-dram"
+                or compiled.get("compiler_pass")
+                != "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
+                or compiled.get("requires_dram") is not False
+                or compiled.get("dma_instruction_count") != 0
+                or compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
+            ):
+                raise ValueError(f"phase {index} differs from MLP source, compiler, or model receipt")
         if not (0 < phase["model_profile_cycles"] <= phase["model_cycles"] and phase["model_instret"] > 0):
             raise ValueError(f"phase {index} has invalid model counters")
         if index == 0 and len(phase["uploads"]) != 1:
@@ -272,6 +363,17 @@ def render(package: Path, manifest: dict, phases: list[dict]) -> str:
         f"  check_asset [file join $asset_dir manifest.json] {len(manifest_bytes)} {sha(manifest_bytes)}",
         f"  check_asset [file join $asset_dir model_receipt.json] {len((package / 'model_receipt.json').read_bytes())} {manifest['model_receipt_sha256']}",
     ]
+    for name, key in (
+        ("paired_manifest.json", "paired_manifest"),
+        ("sparse_manifest.json", "sparse_manifest"),
+        ("source_abi.json", "source_abi"),
+        ("compiled_manifest.json", "compiled_manifest"),
+        ("state_manifest.json", "state_manifest"),
+    ):
+        if f"{key}_sha256" in manifest and f"{key}_bytes" in manifest:
+            rows.append(
+                f"  check_asset [file join $asset_dir {name}] {manifest[f'{key}_bytes']} {manifest[f'{key}_sha256']}"
+            )
     for phase in phases:
         rows.append(
             f"  check_asset [file join $asset_dir {phase['program_file']}] "
@@ -281,6 +383,11 @@ def render(package: Path, manifest: dict, phases: list[dict]) -> str:
             rows.append(
                 f"  check_asset [file join $asset_dir {phase['compiler_receipt_file']}] "
                 f"{phase['compiler_receipt_bytes']} {phase['compiler_receipt_sha256']}"
+            )
+        if "source_receipt_file" in phase:
+            rows.append(
+                f"  check_asset [file join $asset_dir {phase['source_receipt_file']}] "
+                f"{phase['source_receipt_bytes']} {phase['source_receipt_sha256']}"
             )
         rows.append(
             f"  check_asset [file join $asset_dir {phase['expected_file']}] {VMEM_BYTES} {phase['expected_sha256']}"
