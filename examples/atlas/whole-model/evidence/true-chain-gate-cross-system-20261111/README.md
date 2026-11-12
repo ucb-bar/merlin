@@ -15,6 +15,8 @@ Every board run checked its full 1 MiB output state and restored the original
 VMEM/IMEM before resuming the host. Both board variants used the same full
 VMEM input and produced the same full VMEM output. FireSim clean and profiled
 runs each checked 4,096 output words and the on-target DBG1/C01 values.
+The independent two-seed `npu_model` replays predicted both exact board
+states and the same 20,116/18,948 DBG1 and 2,855/2,947 C01 pairs.
 The two FireSim variants used the same sparse host-staged input and produced
 the same validated output. Their program hashes differ, so each speedup is a
 compiler scheduling comparison. The [aggregate](aggregate.json) validates
