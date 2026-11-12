@@ -220,13 +220,16 @@ utilization for the SiLU isolate. Current full-size DRAM vision MXU1 reaches
 11.87% MAC utilization per MXU and 66.46% VPU activity. These are distinct
 workloads and measurement types, not a single combined peak result.
 
-A practical next compiler target is 50-60% useful MXU0 for resident connected
-tiles and 70-80% nominal useful VPU throughput for a qualified elementwise
+A practical next compiler target is 50-55% useful MXU0 for the current
+resident connected tile and 70-80% nominal useful VPU throughput for a qualified elementwise
 mix. These are engineering targets based on the current 45.61%/68.16%
 measurements, not promised hardware outcomes. The current connected MLP's
-VLOAD/decomposition analysis puts its attainable fraction around the low
-60s even before remaining overhead; 70-80% useful MAC requires changing
-reuse/tiling. No defensible numerical full-model or physical DRAM target
+corrected VLOAD/decomposition analysis gives a conservative upper bound
+of 57.19% with current prepack/down binaries and the same 69 loads/producer;
+70-80% useful MAC requires changing reuse/tiling. The previous 32-cycle
+load-interval assumption overstated the bound; RTL/compiler issue interval
+is 35 cycles. See [the connected MLP analysis](CONNECTED_MLP_ROOFLINE.md).
+No defensible numerical full-model or physical DRAM target
 exists until the complete graph and actual memory path are measured.
 
 Every headline result should include: useful MAC utilization for each MXU

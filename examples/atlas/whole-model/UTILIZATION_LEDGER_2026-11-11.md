@@ -10,6 +10,17 @@ throughput and qualified lane/service utilization instead. The equations,
 counting rules, peak versus realistic targets, overlap and DMA treatment
 are defined in [the measurement contract](UTILIZATION_METHOD.md).
 
+Subsequent update: the full 32-image all-MXU0 gate has now passed physical
+U250 queue 4055, with DBG1 365,280, useful MAC utilization 19.71%, RTL
+MXU0/VPU duties 69.47%/55.09% and overlap 37.70%. Chipyard receipt commit
+`33a2a0a0` supersedes the pending full-gate status below. The distinct
+45.61% connected MLP remains model-qualified; its exact FPGA packet is being
+prepared. Provenance and corrected RTL bounds are in
+[the connected MLP analysis](CONNECTED_MLP_ROOFLINE.md). Its previous
+32-cycle VLOAD initiation assumption is superseded by the legal 35-cycle
+interval. The vision A-resident 19,167,997-cycle result has also passed both
+model seeds, receipt in model2MLIR commit `f54e7e8`.
+
 ## The near-80% result
 
 The measured **78.57%** is `npu_model` **broad MXU0 busy duty** for the
