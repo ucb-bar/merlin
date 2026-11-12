@@ -290,7 +290,7 @@ def compile_resident_virtual(
     # for every slot outside the verified full-resident input/output ABI.
     compiler_pass = (
         f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES} "
-        "precise-resident-slots=true"
+        "precise-resident-slots=true prefetch-resident-weights=true"
     )
     if profile_kernel_cycles:
         compiler_pass += " profile-kernel-cycles=true"
