@@ -157,3 +157,56 @@ PYTHONPATH="$NPU_MODEL_ROOT:$ATLAS_SOURCE:$ATLAS_SOURCE/python:src" \
   --model-git-dir "$NPU_MODEL_GIT_DIR" \
   --out ../.tmp/gate-full-three-phase-same-core-model.json
 ```
+
+## Profiled same-Core replay and FireSim packet
+
+The same 32 source subgroups can be recompiled through Merlin's registered
+`--atlas-bringup-no-dram` path with `--profile-kernel-cycles` on
+`prepare_gate_full_three_phase.py`. That option passes
+`--bringup-profile-kernel-cycles` to Merlin, so Atlas-MLIR inserts in-program
+C00 snapshots and publishes their delta to DBG1/C11 after completion. The
+compiler receipt must report `atlas.dbg1_c00_delta32.v1` for every image.
+This is the all-MXU0 gate variant; MXU1 model busy from packing is not useful
+gate MAC work.
+
+Run `profile_gate_full_three_phase_same_core.py` with
+`--expect-kernel-profile --distinct-backgrounds --host-packet-dir <fresh-dir>`.
+It checks C00/C01/DBG1 for each halted launch, all four independent BF16
+output tiles per subgroup, and every VMEM byte outside private PACK scratch.
+The two complete runs use seeds 317 and 719 with separate 0xCD and 0x5A
+background fills for unstaged VMEM. The packet contains the staged activation,
+three immutable phase weight uploads, output sentinel and expected full output,
+portable program binaries, and four output tile addresses and hashes per image.
+It stages only known source and output windows; the two uniform background
+checks do not prove behavior for every arbitrary memory pattern.
+
+This diagnostic excludes host upload and IMEM reload time. For useful work,
+count only the pretrained gate's 50×2048×720 = 73,728,000 source-valid MACs.
+The structural MXU0 denominator is 1,024 scalar FP8 FMAs per cycle of the
+compiler ROI. Report model engine busy separately: its busy definition includes
+non-compute weight push/pop and differs from RTL `computeBusy`. FireSim's RTL
+C00-gated occupancy bins are required before making an FPGA utilization claim.
+The 32 subgroup boundaries and weight-bank uploads are source-planned; Atlas
+passes optimize and schedule each subgroup but do not plan the whole layer.
+
+The profiled all-MXU0 qualification passed all 32 images under both backgrounds.
+Its two-seed same-Core receipt SHA-256 is
+`97611c6abfd873386a83c700975eed9b5423e72d0b7db9b80e400e6e2b09f2bb`;
+the portable sparse host packet manifest SHA-256 is
+`64ef01aa67a18befe8c535989bac70b041bb3ff4f7e13e968a10d0d529a23d37`.
+Both artifacts are in the managed task's `.tmp/` folder. Every program is at
+most 5,796 bytes, reports zero DMA, and produced four exact output tiles.
+Each image measured **11,415 DBG1 kernel cycles**, **11,420 C00 delta cycles**,
+**1,446 C01 retired instructions**, and 11,422 full model cycles. Across the
+32 images, DBG1 sums to **365,280 cycles**, C01 to **46,260 instructions**,
+and full model cycles to 365,504. The final output region SHA-256 is
+`01d17e81b3a5ebf1bbeb4613ead8b26c0f3bb6f023701532be838651cbe2debb`
+in both backgrounds.
+
+The **source-valid productive MXU0 fraction** is
+73,728,000 / (1,024 × 365,280) = **19.711%** of structural nominal peak over
+DBG1. Model broad MXU0 busy is 287,040 / 365,504 = **78.53%** and broad VPU
+busy is 204,224 / 365,504 = **55.87%**. The broad duty values count engine
+activity, including operations outside source-valid matrix arithmetic, and
+are not hardware utilization or a calibrated attainable peak. FireSim RTL
+occupancy for the same C00-gated program window is pending.

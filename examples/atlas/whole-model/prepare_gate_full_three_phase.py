@@ -26,6 +26,7 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--mixed-units", action="store_true")
+    parser.add_argument("--profile-kernel-cycles", action="store_true")
     args = parser.parse_args()
     if args.out_dir.exists():
         parser.error("output directory must be fresh")
@@ -74,6 +75,7 @@ def main() -> None:
                 "-m",
                 "merlin.compile_cli",
                 "--atlas-bringup-no-dram",
+                *(["--bringup-profile-kernel-cycles"] if args.profile_kernel_cycles else []),
                 "--workload",
                 "smolvla-gate-full-phase-n64-mixed" if args.mixed_units else "smolvla-gate-full-phase-n64",
                 "--bringup-virtual-ir",
@@ -117,6 +119,11 @@ def main() -> None:
                 else "merlin.smolvla_gate_full_phase_n64_virtual_source.v1"
             )
             or source.get("output_units") != ([0, 1, 0, 1] if args.mixed_units else None)
+            or (
+                compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
+                if args.profile_kernel_cycles
+                else compiled.get("kernel_cycle_profile") is not None
+            )
         ):
             raise ValueError(f"{stem} violates pinned bringup compilation contract")
         return {
@@ -129,6 +136,7 @@ def main() -> None:
             "virtual_sha256": source["virtual_sha256"],
             "program_sha256": compiled["program_sha256"],
             "program_bytes": len(image),
+            "kernel_cycle_profile": compiled.get("kernel_cycle_profile"),
             "output_oracle_hashes": source["target_oracle_vmem_bytes_sha256"],
             **(
                 {
@@ -173,6 +181,7 @@ def main() -> None:
         "compiler_tool_sha256": first["compiler_tool_sha256"],
         "selected_rtl_revision": SELECTED_RTL,
         "mode_flag": "--atlas-bringup-no-dram",
+        "profile_flag": "--bringup-profile-kernel-cycles" if args.profile_kernel_cycles else None,
         "vmem_bytes": 1048576,
         "practical_program_cap_bytes": 65536,
         "phase_n_tiles": list(PHASE_N_TILES),

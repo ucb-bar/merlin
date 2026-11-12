@@ -25,10 +25,17 @@ def main() -> None:
     parser.add_argument("--model-git-dir", type=Path, required=True)
     parser.add_argument("--model-revision", default="74982e7c68bd28ba6505b4df37290f198102ccce")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--host-packet-dir", type=Path)
     parser.add_argument("--mixed-units", action="store_true")
+    parser.add_argument("--expect-kernel-profile", action="store_true")
+    parser.add_argument("--distinct-backgrounds", action="store_true")
     args = parser.parse_args()
     if args.out.exists():
         parser.error("model receipt output must be fresh")
+    if args.host_packet_dir is not None and args.host_packet_dir.exists():
+        parser.error("host packet directory must be fresh")
+    if args.host_packet_dir is not None and (not args.expect_kernel_profile or not args.distinct_backgrounds):
+        parser.error("host packet requires profiled images and distinct omitted-byte backgrounds")
     from npu_model.configs import isa_definition as isa
     from npu_model.configs.hardware.default import DefaultHardwareConfig
     from npu_model.hardware import Core
@@ -52,6 +59,7 @@ def main() -> None:
         or manifest["requires_dram"]
         or manifest["dma_instruction_count"]
         or manifest["largest_program_bytes"] > 65536
+        or bool(manifest.get("profile_flag")) != args.expect_kernel_profile
     ):
         raise ValueError("not the complete no-DRAM three-phase compiled gate manifest")
     if digest(args.fixture_npz.read_bytes()) != manifest["source_fixture_sha256"]:
@@ -122,14 +130,17 @@ def main() -> None:
             or source["weight_staging_sha256"] != [digest(w_fp8[n].tobytes()) for n in (n0, n0 + 1)]
             or source["target_oracle_vmem_bytes_sha256"]
             != [digest(oracle_bytes[m, n]) for m in range(2) for n in (n0, n0 + 1)]
+            or (
+                compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
+                if args.expect_kernel_profile
+                else compiled.get("kernel_cycle_profile") is not None
+            )
+            or compiled.get("kernel_cycle_profile") != entry.get("kernel_cycle_profile")
         ):
             raise ValueError(f"phase {entry['phase']} group {entry['group']} source or image differs")
         decoded = decode_binary(inventory, image)["instructions"]
         matmuls = {
-            unit: sum(
-                row["operation"] == "atlas.mxu_matmul" and row["fields"]["unit"] == unit
-                for row in decoded
-            )
+            unit: sum(row["operation"] == "atlas.mxu_matmul" and row["fields"]["unit"] == unit for row in decoded)
             for unit in (0, 1)
         }
         if matmuls != ({0: 46, 1: 46} if args.mixed_units else {0: 92, 1: 0}):
@@ -145,8 +156,9 @@ def main() -> None:
     for run in range(2):
         config.arch_state_config = dataclasses.replace(config.arch_state_config, init_seed=317 + 402 * run)
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
-        core.arch_state.vmem.fill_(0xCD)
-        expected = bytearray(b"\xcd" * 1048576)
+        background = (0xCD, 0x5A)[run] if args.distinct_backgrounds else 0xCD
+        core.arch_state.vmem.fill_(background)
+        expected = bytearray(bytes([background]) * 1048576)
         core.arch_state.write_vmem(0, 0x1000, torch.frombuffer(bytearray(staged_a), dtype=torch.uint8))
         expected[0x1000:0x18000] = staged_a
         core.arch_state.write_vmem(0, 0xB9000, torch.frombuffer(bytearray(b"\xa5" * 262144), dtype=torch.uint8))
@@ -199,8 +211,13 @@ def main() -> None:
                 cycles = core.cycle_count - start
                 instret = (core.arch_state.read_csrf(0xC01) - instret_before) & 0xFFFFFFFF
                 cycle_delta = (core.arch_state.read_csrf(0xC00) - cycle_before) & 0xFFFFFFFF
-                if cycle_delta != cycles or instret <= 0:
+                if cycles - cycle_delta != (2 if args.expect_kernel_profile else 0) or instret <= 0:
                     raise ValueError("cycle CSR and interval differ")
+                kernel_cycles = core.arch_state.read_csrf(0xC11) if args.expect_kernel_profile else None
+                if args.expect_kernel_profile and (
+                    core.arch_state.read_csrf(0xC10) != 1 or not cycles - 16 <= kernel_cycles <= cycles
+                ):
+                    raise ValueError(f"run {run} phase {phase} group {group} DBG1 profile differs")
                 total_cycles += cycles
                 total_instret += instret
                 for name, value in busy.items():
@@ -210,7 +227,10 @@ def main() -> None:
                         "group": group,
                         "program_sha256": entry["program_sha256"],
                         "cycles": cycles,
+                        "cycle_delta32_c00": cycle_delta,
                         "instret": instret,
+                        "kernel_cycles_dbg1": kernel_cycles,
+                        "output_tile_sha256": [digest(oracle_bytes[m, n]) for m in range(2) for n in (n0, n0 + 1)],
                         "full_vmem_sha256": digest(observed),
                     }
                 )
@@ -228,7 +248,13 @@ def main() -> None:
             raise ValueError("full persistent output region differs")
         samples.append(
             {
+                "omitted_vmem_background_byte": background,
                 "compute_cycles": total_cycles,
+                "kernel_cycles_dbg1_sum": (
+                    sum(group["kernel_cycles_dbg1"] for phase in phase_samples for group in phase["groups"])
+                    if args.expect_kernel_profile
+                    else None
+                ),
                 "instret_sum": total_instret,
                 "unit_busy_cycles_sum": total_busy,
                 "full_vmem_sha256": digest(observed),
@@ -236,7 +262,28 @@ def main() -> None:
                 "phase_samples": phase_samples,
             }
         )
-    if samples[0] != samples[1]:
+    if args.distinct_backgrounds:
+        for key in (
+            "compute_cycles",
+            "kernel_cycles_dbg1_sum",
+            "instret_sum",
+            "unit_busy_cycles_sum",
+            "output_region_sha256",
+        ):
+            if samples[0][key] != samples[1][key]:
+                raise ValueError(f"two backgrounds differ in {key}")
+        for phase0, phase1 in zip(samples[0]["phase_samples"], samples[1]["phase_samples"], strict=True):
+            if (phase0["phase"], phase0["immutable_weight_upload_sha256"]) != (
+                phase1["phase"],
+                phase1["immutable_weight_upload_sha256"],
+            ):
+                raise ValueError("two backgrounds differ in phase upload")
+            for group0, group1 in zip(phase0["groups"], phase1["groups"], strict=True):
+                if {k: v for k, v in group0.items() if k != "full_vmem_sha256"} != {
+                    k: v for k, v in group1.items() if k != "full_vmem_sha256"
+                }:
+                    raise ValueError("two backgrounds differ in image output or counters")
+    elif samples[0] != samples[1]:
         raise ValueError("two complete three-phase model runs differ")
     cycles = samples[0]["compute_cycles"]
     busy = samples[0]["unit_busy_cycles_sum"]
@@ -251,12 +298,18 @@ def main() -> None:
         "execution_tier": "npu_model_only",
         "board_runs": 0,
         "one_core_per_complete_run": True,
+        "distinct_omitted_vmem_backgrounds": args.distinct_backgrounds,
         "vmem_rehydrated_between_launches": False,
         "host_writes_between_launches": "immutable_prequantized_weights_only",
         "model_source": model_source_identity(args),
         "compile_manifest_sha256": digest(manifest_path.read_bytes()),
         "selected_rtl_revision": manifest["selected_rtl_revision"],
         "total_images": 32,
+        "kernel_cycle_profile": (
+            {"schema": "atlas.dbg1_c00_delta32.v1", "cycle_register": "DBG1/C11"}
+            if args.expect_kernel_profile
+            else None
+        ),
         **(
             {
                 "logical_output_elements": 50 * 2048,
@@ -281,6 +334,9 @@ def main() -> None:
         "vpu_engine_busy_fraction": busy["VectorExecutionUnit"] / cycles,
         "valid_useful_macs": valid_macs,
         "valid_useful_mac_per_compute_cycle": valid_macs / cycles,
+        "valid_useful_mac_per_kernel_cycle_dbg1": (
+            valid_macs / samples[0]["kernel_cycles_dbg1_sum"] if args.expect_kernel_profile else None
+        ),
         "source_fp32_mean_absolute_error": float(delta.mean()),
         "source_fp32_max_absolute_error": float(delta.max()),
         "exact_target_oracle": True,
@@ -292,6 +348,93 @@ def main() -> None:
         "samples": samples,
     }
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
+    if args.host_packet_dir is not None:
+        packet_dir = args.host_packet_dir.resolve()
+        packet_dir.mkdir(parents=True)
+        (packet_dir / "activation_bf16_physical.bin").write_bytes(staged_a)
+        (packet_dir / "output_sentinel.bin").write_bytes(b"\xa5" * 262144)
+        output_region = bytearray(262144)
+        for m in range(2):
+            for n in range(64):
+                start = (m * 64 + n) * 2048
+                output_region[start : start + 2048] = oracle_bytes[m, n]
+        (packet_dir / "expected_output_region.bin").write_bytes(output_region)
+        uploads = []
+        for phase, count in enumerate(PHASE_N_TILES):
+            first_n = sum(PHASE_N_TILES[:phase])
+            raw = w_fp8[first_n : first_n + count].tobytes()
+            name = f"phase{phase}_weights_fp8.bin"
+            (packet_dir / name).write_bytes(raw)
+            uploads.append(
+                {"phase": phase, "vmem_byte": 0x18000, "file": name, "bytes": len(raw), "sha256": digest(raw)}
+            )
+        for entry in entries:
+            raw = (args.compiled_root / entry["compiled_dir"] / "program.bin").read_bytes()
+            if len(raw) != entry["program_bytes"] or digest(raw) != entry["program_sha256"]:
+                raise ValueError("program changed during host packet export")
+            (packet_dir / f"program_p{entry['phase']}g{entry['group']:02d}.bin").write_bytes(raw)
+        packet = {
+            "schema": "merlin.smolvla_gate_full_three_phase_profiled_host_packet.v1",
+            "source_fixture_sha256": manifest["source_fixture_sha256"],
+            "compile_manifest_sha256": digest(manifest_path.read_bytes()),
+            "model_receipt_sha256": digest(args.out.read_bytes()),
+            "mode_flag": "--atlas-bringup-no-dram",
+            "profile_flag": manifest.get("profile_flag"),
+            "mixed_units": args.mixed_units,
+            "selected_rtl_revision": manifest["selected_rtl_revision"],
+            "vmem_limit_bytes": 1048576,
+            "imem_limit_bytes": 65536,
+            "initial_omitted_vmem_bytes": "not staged; two uniform backgrounds qualified, arbitrary values not exhaustively proven",
+            "omitted_vmem_tested_backgrounds": [0xCD, 0x5A],
+            "activation": {
+                "vmem_byte": 0x1000,
+                "file": "activation_bf16_physical.bin",
+                "bytes": len(staged_a),
+                "sha256": digest(staged_a),
+            },
+            "output_initial": {
+                "vmem_byte": 0xB9000,
+                "file": "output_sentinel.bin",
+                "bytes": 262144,
+                "sha256": digest(b"\xa5" * 262144),
+            },
+            "output_expected": {
+                "vmem_byte": 0xB9000,
+                "file": "expected_output_region.bin",
+                "bytes": len(output_region),
+                "sha256": digest(output_region),
+            },
+            "phase_uploads": uploads,
+            "entries": [
+                {
+                    "phase": entry["phase"],
+                    "group": entry["group"],
+                    "program_file": f"program_p{entry['phase']}g{entry['group']:02d}.bin",
+                    "program_bytes": entry["program_bytes"],
+                    "program_sha256": entry["program_sha256"],
+                    "kernel_cycles_dbg1_model": samples[0]["phase_samples"][entry["phase"]]["groups"][entry["group"]][
+                        "kernel_cycles_dbg1"
+                    ],
+                    "cycle_delta32_c00_model": samples[0]["phase_samples"][entry["phase"]]["groups"][entry["group"]][
+                        "cycle_delta32_c00"
+                    ],
+                    "instret_delta32_c01_model": samples[0]["phase_samples"][entry["phase"]]["groups"][entry["group"]][
+                        "instret"
+                    ],
+                    "output_tiles": [
+                        {
+                            "vmem_byte": 0xB9000 + (m * 64 + n) * 2048,
+                            "bytes": 2048,
+                            "sha256": digest(oracle_bytes[m, n]),
+                        }
+                        for m in range(2)
+                        for n in (entry["global_n_tile_start"], entry["global_n_tile_start"] + 1)
+                    ],
+                }
+                for entry in entries
+            ],
+        }
+        (packet_dir / "manifest.json").write_text(json.dumps(packet, indent=2) + "\n")
     print(json.dumps({"compute_cycles": cycles, "valid_mac_per_cycle": valid_macs / cycles}))
 
 
