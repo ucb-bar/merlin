@@ -51,7 +51,25 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
     if sha(model_receipt) != manifest["model_receipt_sha256"]:
         raise ValueError("model receipt differs from episode manifest")
     model = json.loads(model_receipt)
-    if (
+    expert_model = model.get("schema") == "merlin.expert_full_layer_bounded_model.v1"
+    if expert_model:
+        runs = model.get("runs")
+        if (
+            model.get("model_source", {}).get("revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
+            or model.get("measurement_window_id") != "atlas.dbg1_c00_delta32.v1"
+            or model.get("random_init_seeds") != [317, 719]
+            or not isinstance(runs, list)
+            or len(runs) != 2
+            or runs[0] != runs[1]
+            or len(runs[0]) != manifest["phase_count"]
+            or model.get("board_runs") != 0
+            or model.get("requires_dram") is not False
+            or model.get("dma_instruction_count") != 0
+            or model.get("abi_sha256") != manifest.get("source_abi_sha256")
+            or len(model.get("program_sha256", [])) != manifest["phase_count"]
+        ):
+            raise ValueError("model receipt is not the profiled pinned expert chain")
+    elif (
         model.get("model_revision") != "74982e7c68bd28ba6505b4df37290f198102ccce"
         or model.get("mode_flag") != "--atlas-bringup-no-dram"
         or model.get("compiler_pass") != "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
@@ -69,6 +87,35 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
             raise ValueError(f"phase {index} index or IMEM limit differs")
         asset(package, phase["program_file"], phase["program_bytes"], phase["program_sha256"])
         expected = asset(package, phase["expected_file"], VMEM_BYTES, phase["expected_sha256"])
+        if expert_model:
+            modeled = model["runs"][0][index]
+            receipt_raw = asset(
+                package,
+                phase["compiler_receipt_file"],
+                phase["compiler_receipt_bytes"],
+                phase["compiler_receipt_sha256"],
+            )
+            compiled = json.loads(receipt_raw)
+            if (
+                phase["program_sha256"] != model["program_sha256"][index]
+                or phase["program_bytes"] != model["program_bytes"][index]
+                or phase["name"] != modeled["phase"]
+                or phase["expected_sha256"] != modeled["full_vmem_sha256"]
+                or phase["staged_vmem_sha256"] != modeled["prelaunch_full_vmem_sha256"]
+                or phase["model_profile_cycles"] != modeled["kernel_cycle_delta32_dbg1"]
+                or phase["model_instret"] != modeled["instret"]
+                or compiled.get("mode_flag") != "--atlas-bringup-no-dram"
+                or compiled.get("compiler_pass")
+                != "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
+                or compiled.get("compiler_source_revision") != model["atlas_compiler_revision"]
+                or compiled.get("program_sha256") != phase["program_sha256"]
+                or compiled.get("program_bytes") != phase["program_bytes"]
+                or compiled.get("virtual_sha256") != model["virtual_sha256"][phase["name"] + ".mlir"]
+                or compiled.get("requires_dram") is not False
+                or compiled.get("dma_instruction_count") != 0
+                or compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
+            ):
+                raise ValueError(f"phase {index} differs from expert model or compiler receipt")
         if not (0 < phase["model_profile_cycles"] <= phase["model_cycles"] and phase["model_instret"] > 0):
             raise ValueError(f"phase {index} has invalid model counters")
         if index == 0 and len(phase["uploads"]) != 1:
@@ -80,6 +127,8 @@ def validate(package: Path, count: int) -> tuple[dict, list[dict]]:
         for upload in phase["uploads"]:
             if (
                 upload["kind"] != ("initial_state" if index == 0 else "immutable_phase_input")
+                or upload.get("category", "initial_state" if index == 0 else "unclassified_input")
+                not in ({"initial_state"} if index == 0 else {"weights_in", "unclassified_input"})
                 or type(upload["byte"]) is not int
                 or type(upload["bytes"]) is not int
                 or upload["bytes"] <= 0
@@ -137,6 +186,11 @@ def render(package: Path, manifest: dict, phases: list[dict]) -> str:
             f"  check_asset [file join $asset_dir {phase['program_file']}] "
             f"{phase['program_bytes']} {phase['program_sha256']}"
         )
+        if "compiler_receipt_file" in phase:
+            rows.append(
+                f"  check_asset [file join $asset_dir {phase['compiler_receipt_file']}] "
+                f"{phase['compiler_receipt_bytes']} {phase['compiler_receipt_sha256']}"
+            )
         rows.append(
             f"  check_asset [file join $asset_dir {phase['expected_file']}] {VMEM_BYTES} {phase['expected_sha256']}"
         )

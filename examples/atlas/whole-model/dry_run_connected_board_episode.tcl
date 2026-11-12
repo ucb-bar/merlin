@@ -92,7 +92,11 @@ proc mww {address value} {
   }
   incr ::phase
   if {$::scenario eq "timeout" && $::phase == 1} { set ::mmio(262152) 1; return }
-  set expected [file_bytes [file join $::expected_dir [format "expected-%02d.bin" $::phase]]]
+  set expected_file [file join $::expected_dir [format "expected-%02d.bin" $::phase]]
+  if {![file isfile $expected_file]} {
+    set expected_file [file join $::expected_dir [format "expected-%03d.bin" $::phase]]
+  }
+  set expected [file_bytes $expected_file]
   if {[string length $expected] != $::vm_bytes} { error "stub expected image size differs" }
   set ::vm_data $expected
   if {$::scenario eq "output_corrupt" && $::phase == 1} {
@@ -117,7 +121,7 @@ proc load_image {path address type} {
   if {$::scenario eq "im_restore_failure" && [file tail $path] eq "imem-before.bin"} {
     error "simulated IMEM restore failure"
   }
-  if {$::scenario eq "stage_partial" && [file tail $path] eq "initial-vmem.bin"} {
+  if {$::scenario eq "stage_partial" && [file tail $path] in {"initial-vmem.bin" "upload-000-000.bin"}} {
     write_target $address [string range $bytes 0 511]
     error "simulated partial VMEM staging failure"
   }

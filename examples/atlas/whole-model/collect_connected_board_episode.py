@@ -128,13 +128,17 @@ def main() -> None:
             raise ValueError(f"phase {index} result differs from package")
         initial_bytes = sum(u["bytes"] for u in phase["uploads"] if u["kind"] == "initial_state")
         immutable_bytes = sum(u["bytes"] for u in phase["uploads"] if u["kind"] != "initial_state")
+        weight_bytes = sum(u["bytes"] for u in phase["uploads"] if u.get("category") == "weights_in")
+        unclassified_bytes = immutable_bytes - weight_bytes
+        if weight_bytes and unclassified_bytes:
+            raise ValueError(f"phase {index} combines timed weight and unclassified uploads")
         if number(upload, "ACTIVATION_BYTES") != initial_bytes or number(upload, "IMMUTABLE_BYTES") != immutable_bytes:
             raise ValueError(f"phase {index} upload bytes differ from package")
         transfers = {
             "initial_state": transfer(initial_bytes, number(upload, "WALL_MS") if initial_bytes else 0),
-            "unclassified_input": transfer(immutable_bytes, number(upload, "WALL_MS") if immutable_bytes else 0),
+            "unclassified_input": transfer(unclassified_bytes, number(upload, "WALL_MS") if unclassified_bytes else 0),
             "activation_in": transfer(0, 0),
-            "weights_in": transfer(0, 0),
+            "weights_in": transfer(weight_bytes, number(upload, "WALL_MS") if weight_bytes else 0),
             "imem_in": transfer(phase["program_bytes"], number(image, "WALL_MS")),
             "output_out": transfer(1048576, number(output, "WALL_MS")),
             "control": transfer(0, number(control, "WALL_MS")),
@@ -173,8 +177,9 @@ def main() -> None:
         }
         receipts.append(receipt)
     args.out_dir.mkdir(parents=True)
+    phase_digits = max(2, len(str(count - 1)))
     for index, receipt in enumerate(receipts):
-        (args.out_dir / f"phase-{index:02d}.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        (args.out_dir / f"phase-{index:0{phase_digits}d}.json").write_text(json.dumps(receipt, indent=2) + "\n")
     (args.out_dir / "receipts.json").write_text(json.dumps(receipts, indent=2) + "\n")
     (args.out_dir / "episode.json").write_text(
         json.dumps(
