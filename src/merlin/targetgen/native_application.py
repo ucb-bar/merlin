@@ -65,7 +65,9 @@ def _source(args, binding, target_identity):
         raise NativeCompilationError(
             "unsupported_semantics", "application needs an explicit state interface for lifted buffers"
         )
-    external = getattr(args, "application_parameters", "embedded") == "external"
+    parameter_mode = getattr(args, "application_parameters", "embedded")
+    external = parameter_mode in ("external", "external-reachable")
+    reachable = parameter_mode == "external-reachable"
     parameters = load_lifted_argument_bytes(
         directory, staged,
         **({"kinds": ("constant", "buffer"), "max_bytes": 64 * 1024 * 1024} if external else {}),
@@ -89,6 +91,9 @@ def _source(args, binding, target_identity):
     state = None
     if external:
         source = replace(source, source_identity=parameter_source_identity(source.source_identity, staged))
+    if reachable:
+        source = replace(source, source_identity=sha256(
+            (source.source_identity + ":reachable-parameters").encode()).hexdigest())
     if specializations:
         source = replace(source, source_identity=sha256(
             (source.source_identity + ":specialization:" + ":".join(row[2] for row in specializations)).encode()
@@ -102,7 +107,10 @@ def _source(args, binding, target_identity):
         )
     try:
         source, folding = prepare_source(
-            source, constant_math_policy=(staged.precision_policy or {}).get("source_constant_math")
+            source, constant_math_policy=(staged.precision_policy or {}).get("source_constant_math"),
+            removable_inputs=tuple(
+                f"arg{index}" for index, row in enumerate(staged.argument_bindings) if row["kind"] == "param"
+            ) if reachable else (),
         )
     except MathUnavailable as error:
         raise NativeCompilationError(error.status, str(error)) from error
@@ -110,7 +118,8 @@ def _source(args, binding, target_identity):
         raise NativeCompilationError("resource_limit", json.dumps(folding["limits"], sort_keys=True))
     if declaration is not None:
         state = declaration.bind(source, parameters)
-    model_parameters = bind_application_parameters(directory, staged, source) if external else None
+    model_parameters = (bind_application_parameters(directory, staged, source, reachable_only=reachable)
+                        if external else None)
     return staged, source, adapter, state, folding, model_parameters
 
 

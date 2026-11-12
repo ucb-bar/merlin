@@ -8,9 +8,37 @@ _LEGACY_SCHEMA = "merlin.source_preparation.v1"
 SCHEMA = "merlin.source_preparation.v2"
 _VIEWS_SCHEMA = "merlin.source_preparation.v3"
 _EMBEDDING_SCHEMA = "merlin.source_preparation.v4"
+_PRUNED_SCHEMA = "merlin.source_preparation.v5"
 
 
-def prepare_source(source, *, constant_math_policy=None, include_tensor_constants=True):
+def prepare_source(source, *, constant_math_policy=None, include_tensor_constants=True, removable_inputs=()):
+    """Prepare the source, then drop caller-named inputs nothing reads any more.
+
+    ``removable_inputs`` names boundary inputs the caller binds outside the
+    invocation ABI (immutable parameters); empty keeps every declared input.
+    """
+    source, record = _prepare_embedded_source(
+        source, constant_math_policy=constant_math_policy, include_tensor_constants=include_tensor_constants
+    )
+    if not removable_inputs:
+        return source, record
+    from .input_pruning import prune_unused_inputs
+
+    before = source
+    source, pruned = prune_unused_inputs(source, removable_inputs)
+    if not pruned["removed"]:
+        return source, record
+    return source, {
+        "schema": _PRUNED_SCHEMA,
+        "before_digest": before.digest(),
+        "after_digest": source.digest(),
+        "prepared": record,
+        "pruned_inputs": pruned,
+        "limits": record.get("limits", []),
+    }
+
+
+def _prepare_embedded_source(source, *, constant_math_policy=None, include_tensor_constants=True):
     """Prepare exact indexing, numerical changes, then lookups made constant by folding."""
     from .constant_embedding import rewrite_constant_embeddings
 
@@ -99,6 +127,23 @@ def _prepare_numerical_source(source, *, constant_math_policy=None, include_tens
 
 def verify_source_preparation(source, record):
     """Reconstruct the source and replay stage order, limits and numerical policy."""
+    if isinstance(record, dict) and record.get("schema") == _PRUNED_SCHEMA:
+        from .input_pruning import verify_unused_input_pruning
+
+        if (
+            set(record) != {"schema", "before_digest", "after_digest", "prepared", "pruned_inputs", "limits"}
+            or record["after_digest"] != source.digest()
+            or not isinstance(record["prepared"], dict)
+            or record["prepared"].get("schema") == _PRUNED_SCHEMA
+            or not isinstance(record["pruned_inputs"], dict)
+            or not record["pruned_inputs"].get("removed")
+            or record["limits"] != record["prepared"].get("limits", [])
+        ):
+            raise ValueError("source preparation input pruning receipt has invalid fields or identity")
+        prepared = verify_unused_input_pruning(source, record["pruned_inputs"])
+        if prepared.digest() != record["before_digest"]:
+            raise ValueError("source preparation pruning input changed")
+        return verify_source_preparation(prepared, record["prepared"])
     if isinstance(record, dict) and record.get("schema") == _EMBEDDING_SCHEMA:
         from .constant_embedding import verify_constant_embeddings
 
@@ -170,11 +215,16 @@ def verify_source_preparation(source, record):
 
 
 def preparation_filename(record):
-    composite = record.get("schema") in {SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA, _EMBEDDING_SCHEMA}
+    composite = record.get("schema") in {SCHEMA, _LEGACY_SCHEMA, _VIEWS_SCHEMA, _EMBEDDING_SCHEMA, _PRUNED_SCHEMA}
     return "source-preparation.json" if composite else "source-constant-folding.json"
 
 
 def preparation_counts(record):
+    if record.get("schema") == _PRUNED_SCHEMA:
+        return {
+            **preparation_counts(record["prepared"]),
+            "source_pruned_inputs": len(record["pruned_inputs"]["removed"]),
+        }
     if record.get("schema") == _EMBEDDING_SCHEMA:
         return {
             **preparation_counts(record["prepared"]),

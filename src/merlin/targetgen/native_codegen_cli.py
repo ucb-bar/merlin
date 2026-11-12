@@ -119,9 +119,10 @@ def add_native_codegen_commands(sub, handlers):
     native_compile.add_argument("--application-name", default="application", help="C application namespace")
     native_compile.add_argument(
         "--application-parameters",
-        choices=("embedded", "external"),
+        choices=("embedded", "external", "external-reachable"),
         default="embedded",
-        help="embed small model parameters or bind a checked external weight blob",
+        help="embed small model parameters, bind the checked external weight blob, or bind a "
+        "compacted blob of only parameters the compiled source still reads",
     )
     native_compile.add_argument(
         "--application-memory-bytes", type=int, help="application tensor arena and output-staging budget"
@@ -257,7 +258,7 @@ def add_native_codegen_commands(sub, handlers):
     )
     native_verify.add_argument(
         "--application-parameters",
-        choices=("embedded", "external"),
+        choices=("embedded", "external", "external-reachable"),
         default="embedded",
         help="same model parameter storage used during application compilation",
     )
