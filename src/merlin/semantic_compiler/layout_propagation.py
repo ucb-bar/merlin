@@ -21,6 +21,8 @@ verification reconstructs the source and replays the pass with the same rules.
 """
 
 from dataclasses import replace
+from itertools import product
+from math import prod
 
 from .model import IndexMap, SemanticNode, pointwise_identity_maps
 
@@ -76,6 +78,65 @@ def _identity(read):
     )
 
 
+_PROBE_BUDGET = 1 << 22
+
+
+def _reader(node, operand):
+    """Coordinate function out -> operand coordinate for one pure movement node, or None."""
+    if (
+        node.effect != "pure"
+        or len(node.inputs) != 1
+        or node.attrs
+        or (operand.type.dtype, operand.type.numerical_policy) != (node.type.dtype, node.type.numerical_policy)
+    ):
+        return None
+    shape, source = node.type.shape, operand.type.shape
+    if node.op == "reshape" and not node.index_maps and prod(shape) == prod(source):
+        strides = [prod(source[i + 1 :]) for i in range(len(source))]
+        out_strides = [prod(shape[i + 1 :]) for i in range(len(shape))]
+
+        def unflatten(point):
+            flat = sum(c * s for c, s in zip(point, out_strides, strict=True))
+            return tuple((flat // stride) % extent for stride, extent in zip(strides, source, strict=True))
+
+        return unflatten
+    if node.op in {"transpose", "gather"} and len(node.index_maps) == 2:
+        read, write = node.index_maps
+        if write != pointwise_identity_maps(len(shape), 1)[-1] or len(read.coefficients) != len(source):
+            return None
+        return read.apply
+    return None
+
+
+def _affine(function, shape, source_shape):
+    """Probe an index function over its full domain; return an IndexMap if it is affine and in bounds."""
+    rank = len(shape)
+    if prod(shape) > _PROBE_BUDGET:
+        return None
+    origin = function((0,) * rank)
+    columns = []
+    for axis in range(rank):
+        if shape[axis] > 1:
+            unit = function(tuple(int(i == axis) for i in range(rank)))
+            columns.append(tuple(b - a for a, b in zip(origin, unit, strict=True)))
+        else:
+            columns.append((0,) * len(origin))
+    rows = [list(column[d] for column in columns) for d in range(len(origin))]
+    # Extent-one axes carry no index; pair zero rows of extent-one source dims
+    # with unused extent-one output axes so pure permutations stay recognizable.
+    used = {j for row in rows for j, value in enumerate(row) if value}
+    spare = [j for j in range(rank) if shape[j] == 1 and j not in used]
+    for d, row in enumerate(rows):
+        if not any(row) and source_shape[d] == 1 and origin[d] == 0 and spare:
+            row[spare.pop(0)] = 1
+    mapping = IndexMap(rank, tuple(tuple(row) for row in rows), tuple(origin))
+    for point in product(*(range(extent) for extent in shape)):
+        value = function(point)
+        if value != mapping.apply(point) or any(not 0 <= v < n for v, n in zip(value, source_shape, strict=True)):
+            return None
+    return mapping
+
+
 def _pointwise_unary(node):
     rank = len(node.type.shape)
     return (
@@ -120,6 +181,39 @@ class _Graph:
             raise ValueError("layout propagation cannot alias an ordered output")
 
 
+def _compose_movement(graph, key, node, operand):
+    """Compose a movement node with its movement operand when the result is one affine read.
+
+    Reshape-split coordinates are probed over the complete output domain, so a
+    composition is admitted only when it is exactly affine and in bounds.
+    Identity results alias the root; other results become one gather.
+    """
+    if not operand.inputs or (node.op == "reshape" and operand.op == "reshape"):
+        return False
+    root = graph.nodes[operand.inputs[0]]
+    outer, inner = _reader(node, operand), _reader(operand, root)
+    if outer is None or inner is None or (node.op != "reshape" and operand.op != "reshape"):
+        return False
+    mapping = _affine(lambda point: inner(outer(point)), node.type.shape, root.type.shape)
+    if mapping is None:
+        return False
+    rank = len(node.type.shape)
+    if (
+        node.type == root.type
+        and mapping == IndexMap(rank, pointwise_identity_maps(rank, 1)[0].coefficients, (0,) * rank)
+        and key not in graph.outputs
+    ):
+        graph.replace_uses(key, root.id)
+        graph.remove(key)
+    else:
+        graph.nodes[key] = replace(
+            node, op="gather", inputs=(root.id,), attrs=(), index_maps=(mapping, pointwise_identity_maps(rank, 1)[-1])
+        )
+    if operand.id in graph.nodes and operand.id not in graph.outputs and not graph.users(operand.id):
+        graph.remove(operand.id)
+    return True
+
+
 def _compose_chains(graph):
     changed = False
     for key in list(graph.order):
@@ -128,10 +222,10 @@ def _compose_chains(graph):
             continue
         operand = graph.nodes[node.inputs[0]]
         read = permutation_map(node, operand)
-        if read is None:
-            continue
         inner = permutation_map(operand, graph.nodes[operand.inputs[0]]) if operand.inputs else None
-        if inner is None:
+        if read is None or inner is None:
+            if _compose_movement(graph, key, node, operand):
+                changed = True
             continue
         root = graph.nodes[operand.inputs[0]]
         combined = compose(inner, read)

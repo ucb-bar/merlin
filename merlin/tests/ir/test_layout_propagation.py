@@ -162,3 +162,36 @@ def test_offset_or_broadcast_gathers_are_not_permutations():
         index_maps=(IndexMap(2, ((1, 0), (0, 1)), (0, 3)), pointwise_identity_maps(2, 1)[-1]),
     )
     assert permutation_map(sliced, x) is None
+
+
+def test_unpatchify_flatten_transpose_round_trip_cancels_through_reshapes():
+    """[1,4,6] -> reshape [1,2,2,6] -> transpose NCHW [1,6,2,2] -> reshape [1,6,4] -> transpose [1,4,6] == x."""
+    x = SemanticNode("x", "input", (), TensorType((1, 4, 6), "f32", F32), effect="input")
+    split = SemanticNode("split", "reshape", ("x",), TensorType((1, 2, 2, 6), "f32", F32))
+    nchw = _perm("nchw", "split", (1, 2, 2, 6), (0, 2, 3, 1))
+    flat = SemanticNode("flat", "reshape", ("nchw",), TensorType((1, 6, 4), "f32", F32))
+    back = _perm("back", "flat", (1, 6, 4), (0, 2, 1))
+    out = SemanticNode(
+        "out",
+        "f32_add",
+        ("back", "x"),
+        TensorType((1, 4, 6), "f32", F32),
+        (("numeric_semantics", "ieee754-f32-add-rne-v1"),),
+        index_maps=pointwise_identity_maps(3, 2),
+    )
+    source = _request((x, split, nchw, flat, back, out), ("out",), ("x",))
+    rewritten, receipt = propagate_layouts(source)
+    assert [node.id for node in rewritten.nodes] == ["x", "out"]
+    assert rewritten.node("out").inputs == ("x", "x")
+    data = np.random.default_rng(5).standard_normal((1, 4, 6)).astype("<f4")
+    assert evaluate_graph(source, {"x": _value(x, data)}) == evaluate_graph(rewritten, {"x": _value(x, data)})
+    assert verify_layout_propagation(rewritten, receipt).digest() == source.digest()
+
+
+def test_non_affine_movement_composition_is_left_alone():
+    x = SemanticNode("x", "input", (), TensorType((2, 3), "f32", F32), effect="input")
+    t = _perm("t", "x", (2, 3), (1, 0))
+    flat = SemanticNode("flat", "reshape", ("t",), TensorType((6,), "f32", F32))
+    source = _request((x, t, flat), ("flat",), ("x",))
+    rewritten, _ = propagate_layouts(source)
+    assert rewritten.digest() == source.digest()
