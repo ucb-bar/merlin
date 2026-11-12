@@ -1,0 +1,115 @@
+{
+  "schema": "merlin.smolvla_quantized_chain_mlp_sparse_loader.v1",
+  "workload_scope": "diagnostic",
+  "diagnostic_kind": "connected_source_prefix",
+  "complete_connected_tile": false,
+  "initial_vmem_fill_byte": 0,
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536,
+  "source_fixture_sha256": "d567373e2c787915b556a39f13d045c465af795579c7f76a56c047bada956a3f",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_abi_sha256": "9d5245fd09b93c4ec1ed28bc49e7a004819f617ce4b2ad2959d1b4cd2441f82b",
+  "compiled_manifest_sha256": "158dd062ea2caf85ac0a5d33566800a3067d91298a56d633f52fea610e757bfa",
+  "model_receipt_sha256": "4c2ac1391198c8c14af672c2091f2998058a6a01e4e2b0e2b51de6f2b0db318a",
+  "measurement_window_id": "atlas.dbg1_c00_delta32.v1_per_phase",
+  "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
+  "target_cycles_sum_dbg1_model_excluding_uploads": 8654,
+  "source_useful_mac_count": 1474560,
+  "peak_basis": "structural_nominal",
+  "source_useful_mxu0_peak_fraction_model": 0.16639704183036746,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "phases": [
+    {
+      "phase": "prepack_m0_activation",
+      "program": "programs/000_prepack_m0_activation.bin",
+      "program_sha256": "6eb5edf1409c3217bc1d7e67111f3bf4adbf8270d8878ece09b3c906c80e85a4",
+      "program_bytes": 2048,
+      "writes": [
+        {
+          "label": "activation_bf16",
+          "physical_address": 540672,
+          "bytes": 47104,
+          "file": "writes/000_prepack_m0_activation_activation_bf16.bin",
+          "sha256": "50065384523e1523eaf362d0c6fe4dca61ac03bd9c334d648fdbd9a08d11f30a"
+        },
+        {
+          "label": "gate_weights_fp8",
+          "physical_address": 587776,
+          "bytes": 23552,
+          "file": "writes/000_prepack_m0_activation_gate_weights_fp8.bin",
+          "sha256": "4e3c84a87ae43ded4bcc013f411e2bed3af01f14577166df15de78d289942495"
+        },
+        {
+          "label": "up_weights_fp8",
+          "physical_address": 611328,
+          "bytes": 23552,
+          "file": "writes/000_prepack_m0_activation_up_weights_fp8.bin",
+          "sha256": "adb9d0b53da8b32af631a45563057b6fb1eeb3ed6f2f1f9d5bf46c18704b820f"
+        },
+        {
+          "label": "gate_output_sentinel",
+          "physical_address": 637952,
+          "bytes": 2048,
+          "file": "writes/000_prepack_m0_activation_gate_output_sentinel.bin",
+          "sha256": "9c9b3365a5704fb1bbd5dbac227ecc2e878dedce86338eca2ec1278e21ac1a9e"
+        },
+        {
+          "label": "up_output_sentinel",
+          "physical_address": 640000,
+          "bytes": 2048,
+          "file": "writes/000_prepack_m0_activation_up_output_sentinel.bin",
+          "sha256": "9c9b3365a5704fb1bbd5dbac227ecc2e878dedce86338eca2ec1278e21ac1a9e"
+        },
+        {
+          "label": "product_sentinel",
+          "physical_address": 642048,
+          "bytes": 131072,
+          "file": "writes/000_prepack_m0_activation_product_sentinel.bin",
+          "sha256": "3f2d4db28a65f20104b452d76d08e6bb4fcb8626487add9210e55162d62c37f4"
+        },
+        {
+          "label": "down_output_sentinel",
+          "physical_address": 786432,
+          "bytes": 2048,
+          "file": "writes/000_prepack_m0_activation_down_output_sentinel.bin",
+          "sha256": "9c9b3365a5704fb1bbd5dbac227ecc2e878dedce86338eca2ec1278e21ac1a9e"
+        },
+        {
+          "label": "resident_activation_cache_sentinel",
+          "physical_address": 788480,
+          "bytes": 23552,
+          "file": "writes/000_prepack_m0_activation_resident_activation_cache_sentinel.bin",
+          "sha256": "a3f901c04d06f11c67ea3a27ec4216fea91abf003ee4822dffbf70c0371ecd11"
+        }
+      ],
+      "prelaunch_full_vmem_sha256": "52dae0e7da75c3659968d15bfffe0b4c80a24f35e65aa0764f3d21215bff5191",
+      "target_cycles_dbg1_model": 5576,
+      "instret_model": 511,
+      "expected_output": {
+        "physical_address": 788480,
+        "bytes": 23552,
+        "file": "expected/000_prepack_m0_activation.bin",
+        "sha256": "b0411fd28816bac81dd078e27ac59faddc229f0a1b856a026a397c9affd294b1"
+      },
+      "postlaunch_full_vmem_sha256": "88bb6d19fc5be8b898c31cf2253591ea470b9398c60873f457527b31031b66da"
+    },
+    {
+      "phase": "producer_m0_k00",
+      "program": "programs/001_producer_m0_k00.bin",
+      "program_sha256": "7579cbcc3a4572c8512ad52ef15fed9ed399d86bb8036e7fd359c89f8173282e",
+      "program_bytes": 1676,
+      "writes": [],
+      "prelaunch_full_vmem_sha256": "88bb6d19fc5be8b898c31cf2253591ea470b9398c60873f457527b31031b66da",
+      "target_cycles_dbg1_model": 3078,
+      "instret_model": 418,
+      "expected_output": {
+        "physical_address": 642048,
+        "bytes": 2048,
+        "file": "expected/001_producer_m0_k00.bin",
+        "sha256": "d4ffffb12746530cda17d9fd8b404634f6e57d0347cb38afc7fd22a42b075095"
+      },
+      "postlaunch_full_vmem_sha256": "a1bbac31fe0ba8bf061ecc7e588aa0cdd48e670533edf1279995ee1df57cd2c5"
+    }
+  ]
+}
