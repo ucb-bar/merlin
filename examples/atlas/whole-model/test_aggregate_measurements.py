@@ -228,6 +228,8 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertEqual(summary["comparisons"][0]["target_cycle_delta"], 0)
         self.assertTrue(summary["comparisons"][0]["same_binary_input_output"])
         self.assertEqual(summary["scenarios"][FIRESIM_SCENARIO]["engine_duty"]["mxu0"], 0.47)
+        self.assertEqual(summary["scenarios"][FIRESIM_SCENARIO]["engine_duty"]["mxu0_mxu1_overlap"], 0.22)
+        self.assertEqual(summary["scenarios"][FIRESIM_SCENARIO]["engine_duty"]["any_unit_busy"], 0.8)
         with self.assertRaisesRegex(ValueError, "sum to target_cycles"):
             summarize(WORKLOAD, [dict(one, occupancy={"bins": [0] * 8})])
         with self.assertRaisesRegex(ValueError, "exceeds declared peak"):

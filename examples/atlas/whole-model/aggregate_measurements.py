@@ -318,9 +318,11 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 "mxu0": sum(value for index, value in enumerate(bins) if index & 1) / total_cycles,
                 "mxu1": sum(value for index, value in enumerate(bins) if index & 2) / total_cycles,
                 "vpu": sum(value for index, value in enumerate(bins) if index & 4) / total_cycles,
+                "mxu0_mxu1_overlap": (bins[3] + bins[7]) / total_cycles,
                 "mxu0_vpu_overlap": (bins[5] + bins[7]) / total_cycles,
                 "mxu1_vpu_overlap": (bins[6] + bins[7]) / total_cycles,
                 "triple_overlap": bins[7] / total_cycles,
+                "any_unit_busy": 1 - bins[0] / total_cycles,
             }
         else:
             scenario["occupancy_bins"] = None

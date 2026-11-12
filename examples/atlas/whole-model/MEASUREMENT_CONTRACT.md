@@ -75,7 +75,8 @@ Each receipt uses `atlas.smolvla.measurement.v1` and includes:
 The histogram index is
 `(MXU0 computeBusy ? 1 : 0) + (MXU1 computeBusy ? 2 : 0) +
 (VPU busy ? 4 : 0)`. All bins must be measured over the same Atlas execution
-window and sum exactly to `target_cycles`. The busy fractions describe engine
+window and sum exactly to `target_cycles`. The summary reports each unit,
+pairwise overlap, triple overlap, and any-unit duty. The busy fractions describe engine
 duty, including stalls. Report **useful MACs per target cycle** and valid VPU
 lane work separately, with peaks taken from the elaborated unit geometry.
 The aggregator computes productive utilization as work divided by

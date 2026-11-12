@@ -256,7 +256,9 @@
       "complete_workload_target_cycles": 20116,
       "configuration_id": "ee290-pinned-firesim-metasim-baseline",
       "engine_duty": {
+        "any_unit_busy": 0.788029429310002,
         "mxu0": 0.42990654205607476,
+        "mxu0_mxu1_overlap": 0.1379996023066216,
         "mxu0_vpu_overlap": 0.2712268840723802,
         "mxu1": 0.15549811095645258,
         "mxu1_vpu_overlap": 0.14456154305030822,
@@ -344,7 +346,9 @@
       "complete_workload_target_cycles": 18948,
       "configuration_id": "ee290-pinned-firesim-metasim-lookahead",
       "engine_duty": {
+        "any_unit_busy": 0.8237280979522905,
         "mxu0": 0.45640700865526707,
+        "mxu0_mxu1_overlap": 0.14186193793540217,
         "mxu0_vpu_overlap": 0.29955668144395187,
         "mxu1": 0.16508338610935192,
         "mxu1_vpu_overlap": 0.15558370276546338,
