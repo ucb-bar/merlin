@@ -267,7 +267,8 @@ def main() -> None:
     result = {
         "schema": "merlin.smolvla_quantized_chain_mlp_connected_tile_model.v1",
         "scope": "first_flow_step_expert_layer0_m0_down_n0_full_k2048",
-        "workload_scope": "diagnostic_connected_source_tile",
+        "workload_scope": "diagnostic",
+        "diagnostic_kind": "connected_source_tile",
         "quantization_id": abi["quantization_id"],
         "source_fixture_sha256": fixture_receipt["fixture_sha256"],
         "source_abi_sha256": sha((args.phase_dir / "abi.json").read_bytes()),

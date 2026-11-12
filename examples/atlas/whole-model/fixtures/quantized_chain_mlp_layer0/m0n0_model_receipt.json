@@ -4085,11 +4085,12 @@
   "dma_instruction_count": 0,
   "board_runs": 0,
   "physical_upload_transport_qualified": false,
-  "workload_scope": "diagnostic_connected_source_tile",
+  "workload_scope": "diagnostic",
   "source_unique_activation_pack_elements": 23040,
   "issued_producer_activation_pack_elements_including_padding": 3014656,
   "issued_down_product_pack_elements": 65536,
   "issued_vpu_pack_instructions": 6016,
   "aggregate_mxu0_all_operation_busy_cycles": 398434,
-  "aggregate_vpu_all_operation_busy_cycles": 433923
+  "aggregate_vpu_all_operation_busy_cycles": 433923,
+  "diagnostic_kind": "connected_source_tile"
 }
