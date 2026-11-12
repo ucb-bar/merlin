@@ -39,8 +39,9 @@ Each receipt uses `atlas.smolvla.measurement.v1` and includes:
   `program_sha256`, `input_sha256`, and `output_sha256`;
 - `output_validated: true`, `target_cycles`, `instret`,
   `vmem_high_water_bytes`, `imem_bytes`, `dram_bytes`, and `dma_bytes`;
-- optional `transfers` categories `activation_in`, `weights_in`, `imem_in`,
-  `output_out`, `control`, and `restore`, each with `bytes` and `seconds`;
+- optional `transfers` categories `initial_state`, `activation_in`,
+  `weights_in`, `imem_in`, `output_out`, `control`, and `restore`, each with
+  `bytes` and `seconds`;
 - for FireSim or model profiling, optional `occupancy.bins` of eight
   nonnegative target-cycle counts;
 - optional `work.mxu0` and `work.mxu1` with `useful_macs` and the elaborated
@@ -80,8 +81,14 @@ convert physical board cycles to kernel seconds. FireSim's 50/25/15 MHz FPGA
 clocks affect simulation throughput and must not be used as Atlas clock rates.
 
 For physical board time, transfers are measured by category. `restore` is
-experimental recovery overhead and is excluded from inference time. JTAG or
-UART transfer measurements are not a proxy for future DRAM latency. The
+experimental recovery overhead; a deterministic full-VMEM debug fill belongs
+to `initial_state`. Neither is charged to inference. Every board receipt must
+state `inference_transfer_qualified`. It may be `true` only when the measured
+logical activation, weight, IMEM, output, and control transfer times represent
+the intended runtime path; all five categories must then be present. If it is
+`false`, the aggregator reports measured debug-episode seconds but leaves
+inference seconds `null`. JTAG or UART transfer measurements are not a proxy
+for future DRAM latency. The
 aggregator reports observed subset totals for each backend and configuration,
 but never silently combines board no-DRAM with FireSim DDR3 cycles. It reports
 cross-system cycle deltas only when the binary, input, and output hashes match;

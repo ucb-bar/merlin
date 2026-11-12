@@ -26,6 +26,7 @@ MEMORY_SCENARIOS = {
 }
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 TRANSFER_KINDS = (
+    "initial_state",
     "activation_in",
     "weights_in",
     "imem_in",
@@ -33,6 +34,7 @@ TRANSFER_KINDS = (
     "control",
     "restore",
 )
+INFERENCE_TRANSFER_KINDS = tuple(kind for kind in TRANSFER_KINDS if kind not in ("initial_state", "restore"))
 WORK_UNITS = {
     "mxu0": ("useful_macs", "peak_macs_per_cycle"),
     "mxu1": ("useful_macs", "peak_macs_per_cycle"),
@@ -92,6 +94,11 @@ def _validate_transfers(receipt: dict[str, Any]) -> dict[str, dict[str, int | fl
     transfers = receipt.get("transfers", {})
     _require(isinstance(transfers, dict), "transfers must be an object")
     _require(not (set(transfers) - set(TRANSFER_KINDS)), "unknown transfer category")
+    if receipt["backend"] == "board" and receipt["inference_transfer_qualified"]:
+        _require(
+            set(INFERENCE_TRANSFER_KINDS) <= set(transfers),
+            "qualified board inference requires all logical transfer categories",
+        )
     normalized: dict[str, dict[str, int | float]] = {}
     for kind in TRANSFER_KINDS:
         item = transfers.get(kind, {"bytes": 0, "seconds": 0.0})
@@ -187,6 +194,7 @@ def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[
         _sha(proof.get("evidence_sha256"), "memory_path_proof.evidence_sha256")
     if receipt["backend"] == "board":
         _require(receipt.get("occupancy") is None, "board has no physical per-unit occupancy counters")
+        _require(type(receipt.get("inference_transfer_qualified")) is bool, "board transfer qualification required")
     receipt["transfers"] = _validate_transfers(receipt)
     receipt["occupancy"] = _validate_histogram(receipt)
     receipt["work"] = _validate_work(receipt)
@@ -275,12 +283,17 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
                 )
                 else None
             )
-            infer_transfer_seconds = sum(
-                transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS if kind != "restore"
+            scenario["observed_subset_debug_episode_seconds"] = (
+                kernel_seconds + sum(transfer_totals[kind]["seconds"] for kind in TRANSFER_KINDS)
+                if scenario["observed_subset_kernel_seconds"] is not None
+                else None
             )
+            infer_transfer_seconds = sum(transfer_totals[kind]["seconds"] for kind in INFERENCE_TRANSFER_KINDS)
+            qualified = all(receipt["inference_transfer_qualified"] for receipt in slots.values())
+            scenario["inference_transfer_qualified"] = qualified
             scenario["observed_subset_inference_seconds"] = (
                 kernel_seconds + infer_transfer_seconds
-                if scenario["observed_subset_kernel_seconds"] is not None
+                if qualified and scenario["observed_subset_kernel_seconds"] is not None
                 else None
             )
             scenario["full_chunk_inference_seconds"] = (

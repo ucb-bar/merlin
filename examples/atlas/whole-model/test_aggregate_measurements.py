@@ -46,9 +46,14 @@ def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, obj
         "dram_bytes": 0,
         "dma_bytes": 0,
         "measured_atlas_hz": 50_000_000,
+        "inference_transfer_qualified": True,
         "work": {"mxu0": {"useful_macs": 50, "peak_macs_per_cycle": 2}},
         "transfers": {
+            "activation_in": {"bytes": 0, "seconds": 0.0},
             "weights_in": {"bytes": 200, "seconds": 0.02},
+            "imem_in": {"bytes": 512, "seconds": 0.0},
+            "output_out": {"bytes": 0, "seconds": 0.0},
+            "control": {"bytes": 0, "seconds": 0.0},
             "restore": {"bytes": 1024, "seconds": 0.1},
         },
     }
@@ -70,6 +75,16 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertEqual(len(scenario["missing"]), 3)
         self.assertIsNone(scenario["full_chunk_target_cycles"])
         self.assertIsNone(scenario["full_chunk_inference_seconds"])
+
+    def test_debug_state_fill_is_experimental_overhead(self) -> None:
+        unqualified = receipt(
+            "gate",
+            inference_transfer_qualified=False,
+            transfers={"initial_state": {"bytes": 1 << 20, "seconds": 1.0}},
+        )
+        scenario = summarize(WORKLOAD, [unqualified])["scenarios"]["board:board_no_dram:sophia-lake-001"]
+        self.assertIsNone(scenario["observed_subset_inference_seconds"])
+        self.assertAlmostEqual(scenario["observed_subset_debug_episode_seconds"], 1.000002)
 
     def test_firesim_frequencies_are_separate_and_histogram_is_checked(self) -> None:
         base = receipt(
