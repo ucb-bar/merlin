@@ -22,6 +22,8 @@ WORKLOAD = {
     "quantization_id": "atlas-e4m3-e8m0",
     "stages": [{"id": "expert.0.mlp", "invocations": 2, "phases": ["gate", "down"]}],
 }
+BOARD_SCENARIO = "board:board_no_dram:sophia-lake-001:atlas-no-dram-vmem-only:atlas.dbg1_c00_delta32.v1"
+FIRESIM_SCENARIO = "firesim:firesim_ddr3:u250-50mhz:tethered-serialtl-fased-ddr3:atlas.dbg1_c00_delta32.v1"
 
 
 def receipt(phase: str, invocation: int = 0, **changes: object) -> dict[str, object]:
@@ -109,17 +111,28 @@ class AggregateMeasurementsTest(unittest.TestCase):
 
     def test_complete_board_chunk_excludes_restore_from_inference(self) -> None:
         receipts = [receipt(phase, invocation) for invocation in range(2) for phase in ("gate", "down")]
-        scenario = summarize(WORKLOAD, receipts)["scenarios"]["board:board_no_dram:sophia-lake-001"]
+        scenario = summarize(WORKLOAD, receipts)["scenarios"][BOARD_SCENARIO]
         self.assertEqual(scenario["full_chunk_target_cycles"], 400)
         self.assertAlmostEqual(scenario["full_chunk_inference_seconds"], 0.080008)
         self.assertEqual(scenario["transfers"]["restore"]["seconds"], 0.4)
         self.assertEqual(scenario["productive_utilization"]["mxu0"]["fraction"], 0.25)
 
     def test_missing_phase_never_claims_full_chunk(self) -> None:
-        scenario = summarize(WORKLOAD, [receipt("gate")])["scenarios"]["board:board_no_dram:sophia-lake-001"]
+        scenario = summarize(WORKLOAD, [receipt("gate")])["scenarios"][BOARD_SCENARIO]
         self.assertEqual(len(scenario["missing"]), 3)
         self.assertIsNone(scenario["full_chunk_target_cycles"])
         self.assertIsNone(scenario["full_chunk_inference_seconds"])
+
+    def test_distinct_cycle_windows_cannot_complete_one_scenario(self) -> None:
+        receipts = [
+            receipt("gate", window_id="atlas.dbg1_c00_delta32.v1"),
+            receipt("down", window_id="npu_model.program_start_to_drained_ecall.v1"),
+        ]
+        summary = summarize(WORKLOAD, receipts)
+        self.assertEqual(len(summary["scenarios"]), 2)
+        for scenario in summary["scenarios"].values():
+            self.assertEqual(scenario["measured_phase_invocations"], 1)
+            self.assertIsNone(scenario["full_chunk_target_cycles"])
 
     def test_debug_state_fill_is_experimental_overhead(self) -> None:
         unqualified = receipt(
@@ -130,7 +143,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
                 "unclassified_input": {"bytes": 10, "seconds": 0.5},
             },
         )
-        scenario = summarize(WORKLOAD, [unqualified])["scenarios"]["board:board_no_dram:sophia-lake-001"]
+        scenario = summarize(WORKLOAD, [unqualified])["scenarios"][BOARD_SCENARIO]
         self.assertIsNone(scenario["observed_subset_inference_seconds"])
         self.assertAlmostEqual(scenario["observed_subset_accounted_debug_seconds"], 1.500002)
         with self.assertRaisesRegex(ValueError, "unclassified input"):
@@ -175,7 +188,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
         self.assertEqual(len(summary["scenarios"]), 2)
         self.assertEqual(summary["comparisons"][0]["target_cycle_delta"], 0)
         self.assertTrue(summary["comparisons"][0]["same_binary_input_output"])
-        self.assertEqual(summary["scenarios"]["firesim:firesim_ddr3:u250-50mhz"]["engine_duty"]["mxu0"], 0.47)
+        self.assertEqual(summary["scenarios"][FIRESIM_SCENARIO]["engine_duty"]["mxu0"], 0.47)
         with self.assertRaisesRegex(ValueError, "sum to target_cycles"):
             summarize(WORKLOAD, [dict(one, occupancy={"bins": [0] * 8})])
         with self.assertRaisesRegex(ValueError, "exceeds declared peak"):

@@ -217,10 +217,16 @@ def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[
 
 def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[str, Any]:
     validate_workload(workload)
-    groups: dict[tuple[str, str, str], dict[tuple[str, int, str], dict[str, Any]]] = defaultdict(dict)
+    groups: dict[tuple[str, str, str, str, str], dict[tuple[str, int, str], dict[str, Any]]] = defaultdict(dict)
     for original in receipts:
         receipt = validate_receipt(dict(original), workload)
-        group = (receipt["backend"], receipt["memory_scenario"], receipt["configuration_id"])
+        group = (
+            receipt["backend"],
+            receipt["memory_scenario"],
+            receipt["configuration_id"],
+            receipt["memory_path_id"],
+            receipt["window_id"],
+        )
         slot = (receipt["stage_id"], receipt["invocation"], receipt["phase_id"])
         _require(slot not in groups[group], f"duplicate receipt for {group} {slot}")
         groups[group][slot] = receipt
@@ -241,7 +247,7 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
         "expected_phase_invocations": len(expected),
         "scenarios": {},
     }
-    for (backend, memory_scenario, configuration_id), slots in sorted(groups.items()):
+    for (backend, memory_scenario, configuration_id, memory_path_id, window_id), slots in sorted(groups.items()):
         missing = [dict(stage_id=s, invocation=i, phase_id=p) for s, i, p in expected if (s, i, p) not in slots]
         transfer_totals = {
             kind: {
@@ -255,6 +261,8 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
             "backend": backend,
             "memory_scenario": memory_scenario,
             "configuration_id": configuration_id,
+            "memory_path_id": memory_path_id,
+            "window_id": window_id,
             "measured_phase_invocations": len(slots),
             "missing": missing,
             "observed_subset_target_cycles": total_cycles,
@@ -316,7 +324,7 @@ def summarize(workload: dict[str, Any], receipts: list[dict[str, Any]]) -> dict[
             scenario["full_chunk_inference_seconds"] = (
                 scenario["observed_subset_inference_seconds"] if not missing else None
             )
-        result["scenarios"][f"{backend}:{memory_scenario}:{configuration_id}"] = scenario
+        result["scenarios"][f"{backend}:{memory_scenario}:{configuration_id}:{memory_path_id}:{window_id}"] = scenario
     comparisons: list[dict[str, Any]] = []
     group_items = sorted(groups.items())
     for left_index, (left_key, left_slots) in enumerate(group_items):

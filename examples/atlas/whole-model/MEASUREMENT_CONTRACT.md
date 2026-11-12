@@ -78,7 +78,9 @@ The current physical profiler uses `atlas.dbg1_c00_delta32.v1`: the two
 in-program C00 snapshots bracket kernel work and exclude the profile
 epilogue and ECALL. An `execRun`-wide FireSim count must use a different
 `window_id`; the aggregator will not calculate a cross-system cycle delta
-between unequal windows.
+between unequal windows. It also groups phase receipts by both `window_id`
+and `memory_path_id`, so a whole-chunk sum cannot silently combine unlike
+counter boundaries or memory routes under one configuration label.
 
 The four allowed memory scenarios are `board_no_dram`, `firesim_ddr3`,
 `npu_model_no_dram`, and `npu_model_ddr3`. A `firesim_ddr3` receipt requires
