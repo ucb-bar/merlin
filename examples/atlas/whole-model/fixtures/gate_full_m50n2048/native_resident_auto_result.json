@@ -1,0 +1,127 @@
+{
+  "schema": "smolvla.mxu0_native_resident_auto_full_gate_result.v1",
+  "scope": "source-derived alternate cap240 E8M0 quantization of pretrained first-flow expert layer0 gate, bias-free raw MXU0 contraction; not the pinned 302-site [121,115] quantization, no source FP32 restoration, no whole layer/application",
+  "source_module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "source_fixture_sha256": "cf5c9d8dc2a265ace5704213b70304761de7f3f13106aa86fef87bd057bb58f5",
+  "source_scale_codes": [
+    122,
+    116
+  ],
+  "shape_mnk": [
+    50,
+    2048,
+    720
+  ],
+  "source_valid_macs": 73728000,
+  "padded_issued_macs": 96468992,
+  "nominal_mxu0_macs_per_cycle": 1024,
+  "compiler_pipeline": "native semantic AtlasNativeBinding.compile with registered optimized --atlas-compile and full physical/resource verification",
+  "atlas_mlir_commits": [
+    "c9cf811c7f8b2c01b66cf240f6df00a90d7c5111",
+    "624fe1d1d2407bcf06bfb1b56a08d1a885ca9465"
+  ],
+  "automatic_policy": "N output tiles >=8 and K panels <=24, then existing 24-A-panel resident MXU0 emitter; otherwise ordered",
+  "compiler_auto_selected": "resident-a",
+  "compiler_auto_binary_same_as_explicit_resident": true,
+  "compiler_program_sha256": {
+    "ordered": "37fa374a1b0f6695aaa9942d97dd8ab605ca6251c2cb575084479f31572682aa",
+    "resident-auto": "6e0e1b09638e4fac08090a93d66cbaed214b324cf00114282582df8f9b507680"
+  },
+  "compiler_program_bytes": {
+    "ordered": 556,
+    "resident-auto": 2808
+  },
+  "independent_c_oracle_source_sha256": "5403c782866e3a748d9bd303b6222f3120c53d582796063aa740a9f40c7d7361",
+  "independent_c_oracle_random_fma_differential_samples": 2000,
+  "independent_full_physical_oracle_sha256": "77b00d5074c7ef32623799e46fbe321a8f9f671f42a7cf72b8ba309f5660bca8",
+  "full_physical_output_bytes": 262144,
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "model_numerics": "rtl",
+  "model_vmem_bytes": 1048576,
+  "modeled_dram": true,
+  "two_seed_proofs": {
+    "ordered": [
+      {
+        "seed": 317,
+        "receipt_sha256": "16c04194cf106328a3a589af05eb882996b544e96cb4a6a6aa7eebb37d82ca25",
+        "cycles": 5184483,
+        "instret": 117958,
+        "dma_instructions": 6017,
+        "dma_busy_cycles": 4673819,
+        "mxu0_broad_busy_cycles": 475648,
+        "full_output_sha256": "77b00d5074c7ef32623799e46fbe321a8f9f671f42a7cf72b8ba309f5660bca8",
+        "input_preserved": true,
+        "halted": true,
+        "runtime_errors": 0
+      },
+      {
+        "seed": 719,
+        "receipt_sha256": "2c01ecb7d80eedd53f48d08c23a0849b57eea48ebecf0639fb67e8d96141fb74",
+        "cycles": 5184483,
+        "instret": 117958,
+        "dma_instructions": 6017,
+        "dma_busy_cycles": 4673819,
+        "mxu0_broad_busy_cycles": 475648,
+        "full_output_sha256": "77b00d5074c7ef32623799e46fbe321a8f9f671f42a7cf72b8ba309f5660bca8",
+        "input_preserved": true,
+        "halted": true,
+        "runtime_errors": 0
+      }
+    ],
+    "resident-a": [
+      {
+        "seed": 317,
+        "receipt_sha256": "46f0df109c4ca0eeb32d2780dddff93f6bd574db0cf39fce6e78b9cde5487dde",
+        "cycles": 2496533,
+        "instret": 49025,
+        "dma_instructions": 3119,
+        "dma_busy_cycles": 2445894,
+        "mxu0_broad_busy_cycles": 282880,
+        "full_output_sha256": "77b00d5074c7ef32623799e46fbe321a8f9f671f42a7cf72b8ba309f5660bca8",
+        "input_preserved": true,
+        "halted": true,
+        "runtime_errors": 0
+      },
+      {
+        "seed": 719,
+        "receipt_sha256": "4e14da4ceaa2cc60f1dc42977fe5058084688d8caa7e26cc5c8320a182abdafa",
+        "cycles": 2496533,
+        "instret": 49025,
+        "dma_instructions": 3119,
+        "dma_busy_cycles": 2445894,
+        "mxu0_broad_busy_cycles": 282880,
+        "full_output_sha256": "77b00d5074c7ef32623799e46fbe321a8f9f671f42a7cf72b8ba309f5660bca8",
+        "input_preserved": true,
+        "halted": true,
+        "runtime_errors": 0
+      }
+    ]
+  },
+  "generated_atlas_dma": {
+    "ordered": {
+      "load_commands": 5888,
+      "store_commands": 128,
+      "config_commands": 1,
+      "total_commands": 6017,
+      "bytes": 6291456
+    },
+    "resident_auto": {
+      "load_commands": 2990,
+      "store_commands": 128,
+      "config_commands": 1,
+      "total_commands": 3119,
+      "bytes": 3323904
+    }
+  },
+  "cycle_speedup_ordered_over_resident": 2.076673130297096,
+  "source_useful_nominal_mxu0_fraction": {
+    "ordered": 0.013887594963663687,
+    "resident-auto": 0.028839995305489655
+  },
+  "physical_board_runs": 0,
+  "model_dram_timing_calibrated_to_u250": false,
+  "proof_archive": "native_resident_auto_proof.tar.gz",
+  "proof_archive_sha256": "1e53951c19ea2bcf5617e3e326c052c23141856c076a4e606e6bffb3adfec5d6",
+  "proof_archive_members": 23
+}
