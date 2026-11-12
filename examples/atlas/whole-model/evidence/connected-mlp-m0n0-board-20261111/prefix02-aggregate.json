@@ -1,0 +1,407 @@
+{
+  "comparisons": [],
+  "expected_phase_invocations": 65,
+  "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "scenarios": {
+    "board:board_no_dram:atlas-sophialake-bringup-mlp-m0n0-baseline:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1": {
+      "backend": "board",
+      "complete_workload_target_cycles": null,
+      "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+      "engine_duty": null,
+      "full_chunk_inference_seconds": null,
+      "full_chunk_target_cycles": null,
+      "inference_transfer_qualified": false,
+      "measured_phase_invocations": 2,
+      "memory_path_id": "sophialake_soc_jtag_vmem",
+      "memory_scenario": "board_no_dram",
+      "missing": [
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k02",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k03",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k04",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k05",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k06",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k07",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k08",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k09",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k10",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k11",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k12",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k13",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k14",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k15",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k16",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k17",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k18",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k19",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k20",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k21",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k22",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k23",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k24",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k25",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k26",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k27",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k28",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k29",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k30",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k31",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k32",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k33",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k34",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k35",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k36",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k37",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k38",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k39",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k40",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k41",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k42",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k43",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k44",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k45",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k46",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k47",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k48",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k49",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k50",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k51",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k52",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k53",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k54",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k55",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k56",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k57",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k58",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k59",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k60",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k61",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k62",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "producer_m0_k63",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        },
+        {
+          "invocation": 0,
+          "phase_id": "down_m0_n00_k2048",
+          "stage_id": "expert.0.mlp.m0n0_connected_quantized_chain"
+        }
+      ],
+      "observed_subset_accounted_debug_seconds": null,
+      "observed_subset_debug_transfer_seconds": 139.574,
+      "observed_subset_inference_seconds": null,
+      "observed_subset_instret": 2304,
+      "observed_subset_kernel_seconds": null,
+      "observed_subset_target_cycles": 14602,
+      "occupancy_bins": null,
+      "productive_utilization": {
+        "mxu0": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "mxu1": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "vpu": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_lane_ops_per_cycle": null,
+          "valid_lane_ops": null
+        }
+      },
+      "transfers": {
+        "activation_in": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "control": {
+          "bytes": 0,
+          "seconds": 0.6499999999999999
+        },
+        "imem_in": {
+          "bytes": 9224,
+          "seconds": 0.9319999999999999
+        },
+        "initial_state": {
+          "bytes": 1048576,
+          "seconds": 47.731
+        },
+        "output_out": {
+          "bytes": 2097152,
+          "seconds": 48.051
+        },
+        "restore": {
+          "bytes": 1053188,
+          "seconds": 39.99
+        },
+        "unclassified_input": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "weights_in": {
+          "bytes": 47104,
+          "seconds": 2.22
+        }
+      },
+      "window_id": "atlas.dbg1_c00_delta32.v1"
+    }
+  },
+  "schema": "atlas.smolvla.coverage.v1",
+  "source_contract_sha256": null,
+  "source_input_kind": "true_torchao_quantized_chain_first_flow_expert_layer0",
+  "source_paper_ready": false,
+  "workload_scope": "diagnostic"
+}
