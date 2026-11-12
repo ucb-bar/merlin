@@ -9,6 +9,12 @@ from aggregate_measurements import summarize
 HASH_A = "a" * 64
 HASH_B = "b" * 64
 HASH_C = "c" * 64
+DDR3_PROOF = {
+    "model": "FASED_DDR3",
+    "fased_bridge_present": True,
+    "traffic_reaches_bridge": True,
+    "evidence_sha256": HASH_C,
+}
 WORKLOAD = {
     "schema": "atlas.smolvla.workload.v1",
     "model_revision": "pinned-smolvla",
@@ -67,7 +73,11 @@ class AggregateMeasurementsTest(unittest.TestCase):
 
     def test_firesim_frequencies_are_separate_and_histogram_is_checked(self) -> None:
         base = receipt(
-            "gate", backend="firesim", memory_scenario="firesim_ddr3", occupancy={"bins": [20, 20, 20, 20, 10, 5, 3, 2]}
+            "gate",
+            backend="firesim",
+            memory_scenario="firesim_ddr3",
+            occupancy={"bins": [20, 20, 20, 20, 10, 5, 3, 2]},
+            memory_path_proof=DDR3_PROOF,
         )
         one = dict(base, configuration_id="u250-50mhz")
         two = dict(base, configuration_id="u250-25mhz")
@@ -102,6 +112,7 @@ class AggregateMeasurementsTest(unittest.TestCase):
             backend="firesim",
             memory_scenario="firesim_ddr3",
             configuration_id="u250-ddr3",
+            memory_path_proof=DDR3_PROOF,
         )
         comparison = summarize(WORKLOAD, [one, ddr3])["comparisons"][0]
         self.assertTrue(comparison["same_binary_input_output"])
@@ -118,6 +129,9 @@ class AggregateMeasurementsTest(unittest.TestCase):
         comparison = summarize(WORKLOAD, [one, different_window])["comparisons"][0]
         self.assertFalse(comparison["same_window"])
         self.assertIsNone(comparison["target_cycle_delta"])
+
+        with self.assertRaisesRegex(ValueError, "memory_path_proof required"):
+            summarize(WORKLOAD, [dict(ddr3, memory_path_proof=None)])
 
 
 if __name__ == "__main__":

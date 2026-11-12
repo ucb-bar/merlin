@@ -174,10 +174,17 @@ def validate_receipt(receipt: dict[str, Any], workload: dict[str, Any]) -> dict[
     for key in ("target_cycles", "instret", "vmem_high_water_bytes", "imem_bytes", "dram_bytes", "dma_bytes"):
         _nonnegative_int(receipt.get(key), key)
     _require(receipt["target_cycles"] > 0, "target_cycles must be positive")
-    if receipt["memory_scenario"] == "board_no_dram":
-        _require(receipt["vmem_high_water_bytes"] <= 1 << 20, "board VMEM admission exceeded")
-        _require(receipt["imem_bytes"] <= 1 << 16, "board IMEM admission exceeded")
-        _require(receipt["dram_bytes"] == receipt["dma_bytes"] == 0, "board receipt used DRAM or DMA")
+    if _memory_class(receipt["memory_scenario"]) == "no_dram":
+        _require(receipt["vmem_high_water_bytes"] <= 1 << 20, "no-DRAM VMEM admission exceeded")
+        _require(receipt["imem_bytes"] <= 1 << 16, "no-DRAM IMEM admission exceeded")
+        _require(receipt["dram_bytes"] == receipt["dma_bytes"] == 0, "no-DRAM receipt used DRAM or DMA")
+    if receipt["memory_scenario"] == "firesim_ddr3":
+        proof = receipt.get("memory_path_proof")
+        _require(isinstance(proof, dict), "FireSim DDR3 memory_path_proof required")
+        _require(proof.get("model") == "FASED_DDR3", "FireSim DDR3 model must be FASED")
+        _require(proof.get("fased_bridge_present") is True, "FireSim DDR3 bridge must be present")
+        _require(proof.get("traffic_reaches_bridge") is True, "FireSim DDR3 traffic path must be proven")
+        _sha(proof.get("evidence_sha256"), "memory_path_proof.evidence_sha256")
     if receipt["backend"] == "board":
         _require(receipt.get("occupancy") is None, "board has no physical per-unit occupancy counters")
     receipt["transfers"] = _validate_transfers(receipt)

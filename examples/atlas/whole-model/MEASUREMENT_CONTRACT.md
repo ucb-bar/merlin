@@ -71,8 +71,11 @@ The four allowed memory scenarios are `board_no_dram`, `firesim_ddr3`,
 `npu_model_no_dram`, and `npu_model_ddr3`. A `firesim_ddr3` receipt requires
 a connected, timed DDR3 model on the actual memory path; selecting a DDR3
 platform class while traffic goes to untimed SerialRAM does not qualify. The
-physical board receipt must remain within the safe 1 MiB VMEM and 64 KiB IMEM
-limits and must use zero target DRAM and DMA bytes. `measured_atlas_hz` may
+receipt therefore includes `memory_path_proof` with `model: "FASED_DDR3"`,
+`fased_bridge_present: true`, `traffic_reaches_bridge: true`, and the
+SHA-256 of the bridge/traffic evidence. Board and no-DRAM model receipts
+must remain within the safe 1 MiB VMEM and 64 KiB IMEM limits and use zero
+target DRAM and DMA bytes. `measured_atlas_hz` may
 convert physical board cycles to kernel seconds. FireSim's 50/25/15 MHz FPGA
 clocks affect simulation throughput and must not be used as Atlas clock rates.
 
