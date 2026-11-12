@@ -175,6 +175,7 @@ class _Graph:
         self.outputs = set(source.outputs)
         self.serial = 0
         self.refused = {}
+        self.materialized = set()
 
     def users(self, key):
         if self.readers is None:
@@ -333,10 +334,40 @@ def _plan(graph, key, read, operand, rules):
             actions.append(("invariant", user, replace(user, inputs=(operand.id,)), None))
         else:
             absorbed = rules.absorb(user, positions[0], read, operand) if rules is not None else None
+            residual = None
+            if isinstance(absorbed, tuple):
+                # Partial absorption: the consumer takes part of the permutation and
+                # the residual (a target-preferred layout) is materialized once.
+                absorbed, residual = absorbed
+                if residual is not None and _identity(residual):
+                    residual = None
             if absorbed is None or absorbed.id != user.id or absorbed.inputs[positions[0]] != operand.id:
                 return None
+            if residual is not None:
+                if permutation_map(_materialized(operand, residual, "probe"), operand) is None:
+                    return None
+                node = _materialized(operand, residual, graph.fresh(operand.id))
+                inputs = list(absorbed.inputs)
+                inputs[positions[0]] = node.id
+                actions.append(("absorb_residual", user, replace(absorbed, inputs=tuple(inputs)), node))
+                continue
             actions.append(("absorb", user, absorbed, None))
     return actions
+
+
+def _materialized(operand, read, key):
+    """Pure permutation of ``operand`` with read map ``read`` (operand dim i <- output dim)."""
+    rank = len(operand.type.shape)
+    shape = [0] * rank
+    for i, row in enumerate(read.coefficients):
+        shape[row.index(1)] = operand.type.shape[i]
+    return SemanticNode(
+        key,
+        "transpose",
+        (operand.id,),
+        replace(operand.type, shape=tuple(shape)),
+        index_maps=(read, pointwise_identity_maps(rank, 1)[-1]),
+    )
 
 
 def _apply(graph, key, actions):
@@ -344,6 +375,10 @@ def _apply(graph, key, actions):
         if kind == "sink":
             graph.insert_before(user.id, rewritten)
             _apply(graph, user.id, below)
+        elif kind == "absorb_residual":
+            graph.insert_before(user.id, below)
+            graph.materialized.add(below.id)
+            graph.nodes[user.id] = rewritten
         else:
             graph.nodes[user.id] = rewritten
     graph.remove(key)
@@ -352,7 +387,7 @@ def _apply(graph, key, actions):
 def _sink(graph, rules):
     for key in list(graph.order):
         node = graph.nodes.get(key)
-        if node is None or not node.inputs:
+        if node is None or not node.inputs or key in graph.materialized:
             continue
         root = graph.nodes[node.inputs[0]]
         read = permutation_map(node, root)
