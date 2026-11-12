@@ -1,0 +1,175 @@
+{
+  "baseline_packets": {
+    "hoisted": {
+      "hoisted_cycles": 16616930,
+      "manifest_sha256": "e9a8022987810a8ba3feade5718c98f3399890f4b3d7b9457162a642aa8d9c11",
+      "path": ".tmp/vision-qproj-hoisted-profiled-packet/manifest.json"
+    },
+    "paired": {
+      "manifest_sha256": "b0cd8ca7d977f9ea5f54631b35374a0cad530f9f31f64a1b65b0d8438b00adcc",
+      "ordered_cycles": 32752450,
+      "path": ".tmp/vision-qproj-profiled-packet/manifest.json",
+      "resident_a_cycles": 19168003
+    }
+  },
+  "compiler_machine_ir_sha256": "d557bd6db34c908eae5aa44fd9511c9fb16c8d381d13eaacfebde1f2e2c8fc1c",
+  "compiler_pipeline": "registered --atlas-compile=profile-kernel-cycles=true program-size-limit-bytes=65536 with Atlas-MLIR de9a495 (factor hoist + inline stores) operand_reuse=blocked-a-vmem rows=8 (native-route default); --verify-atlas-timing passed",
+  "compiler_program_bytes": 17612,
+  "compiler_program_sha256": "47eb756d48eb8b050237316c00314c4f80776cb575a8103521085e1846db6ed4",
+  "compiler_virtual_ir_sha256": "d4724f9ff78369f44e2822977af3be8d1e36fc4e042c7cb125de714449891e02",
+  "dram_address_bounds_exclusive": [
+    2415919104,
+    2418874368
+  ],
+  "dram_model_calibrated_to_firesim": false,
+  "dram_transfer_scope": "Atlas-generated DMA bytes/commands inside one kernel launch, excluding host ELF PT_LOAD source staging",
+  "dram_windows": [
+    {
+      "address": 2415919104,
+      "bytes": 786432,
+      "name": "activation-fp8-packed.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "6841c0f977862935d52551bbc0a7e0aff7b25c148291fe81833438d97bd78197",
+      "stage_before_launch": true
+    },
+    {
+      "address": 2416705536,
+      "bytes": 589824,
+      "name": "weight-fp8-packed.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "bf7a47fb507e6d843dff7d2b3a6baa0ced08648fd8f50118b7cccf717d6ec60d",
+      "stage_before_launch": true
+    },
+    {
+      "address": 2417295360,
+      "bytes": 2048,
+      "name": "activation-exp-page.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "914caa6d88e8ebd0471aef25cc6ecb679a9a4774497ec230586b84b0cc79e757",
+      "stage_before_launch": true
+    },
+    {
+      "address": 2417297408,
+      "bytes": 2048,
+      "name": "weight-exp-page.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "5c402a6150a6be7547445a05ba8d279d85568ff27d8fdc4740b1358c7789e271",
+      "stage_before_launch": true
+    }
+  ],
+  "expected_output": {
+    "address": 2417299456,
+    "bytes": 1572864,
+    "check_all_words": true,
+    "dense_name": "expected-output-dense-bf16.bin",
+    "dense_sha256": "e64b0662f3badcb36372e75f76b13e64a9e9a1d824e77cf54806e79aa35a10a2",
+    "initial_sentinel_byte": 165,
+    "name": "expected-output-pair-halves.bin",
+    "sha256": "2e4ef668531c0faf6cb2fb5d34192121aa79954ae0d481ac50e88642f7fd7b32"
+  },
+  "model_proof_receipt": "model2mlir/workloads/smolvla/fixtures/full_session_seed0/vision_qproj_mxu1_oracle_receipt.json",
+  "model_proof_scope": "two distinct randomized seeds 317/719, 1MiB VMEM, same pinned source FP8, full 786432-word BF16 output equals independent dense oracle; modeled DRAM uncalibrated to U250",
+  "profile_markers": [
+    {
+      "csr_address": 3072,
+      "dst": 30,
+      "kind": "rrs",
+      "word_index": 0
+    },
+    {
+      "csr_address": 3089,
+      "dst": 0,
+      "kind": "rrw",
+      "word_index": 1
+    },
+    {
+      "csr_address": 3072,
+      "dst": 30,
+      "kind": "rrs",
+      "word_index": 294
+    },
+    {
+      "csr_address": 3089,
+      "dst": 31,
+      "kind": "rrs",
+      "word_index": 295
+    },
+    {
+      "csr_address": 3089,
+      "dst": 0,
+      "kind": "rrw",
+      "word_index": 297
+    }
+  ],
+  "program": "program.bin",
+  "qualification_status": "TWO_SEED_EXACT_NPU_MODEL",
+  "roi_contract": "C00 first marker through second C00 marker; DBG1/C01 read at end; 8-bin RTL histogram must cover same window",
+  "schema": "atlas.vision_qproj_profiled_firesim_handoff.v1",
+  "scope": "pinned TorchAO FP8 source-value bias-free MXU1 contraction with signed exponent restoration; runtime BF16-to-FP8 quantizer, bias, and full application excluded",
+  "shape_mnk": [
+    1024,
+    768,
+    768
+  ],
+  "site": "model.vlm_with_expert.vlm.model.vision_model.encoder.layers.0.self_attn.q_proj",
+  "source_capture_fixture_sha256": "30770ba381cff1defa9d0ce2504790762ff897acae01bc5a8e97dcc7b764376c",
+  "source_padded_issued_macs": 603979776,
+  "source_quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_valid_macs": 603979776,
+  "speedup_model_hoisted_over_blocked": 4.243720903624966,
+  "speedup_model_ordered_over_blocked": 8.364496733748743,
+  "speedup_model_resident_a_over_blocked": 4.89522763903116,
+  "status_word": {
+    "address": 2418872320,
+    "bytes": 4,
+    "expected_u32": 0
+  },
+  "structural_nominal_mxu1_products_per_cycle": 1024,
+  "variants": {
+    "blocked-a-vmem-8-inline-stores": {
+      "compiler_machine_ir_sha256": "d557bd6db34c908eae5aa44fd9511c9fb16c8d381d13eaacfebde1f2e2c8fc1c",
+      "compiler_virtual_ir_sha256": "d4724f9ff78369f44e2822977af3be8d1e36fc4e042c7cb125de714449891e02",
+      "generated_atlas_dma": {
+        "activation_1k_loads": 768,
+        "exponent_2k_loads": 2,
+        "output_2k_stores": 768,
+        "transfer_bytes": 4722688,
+        "transfer_commands": 3842,
+        "weight_1k_loads": 2304
+      },
+      "model_two_seed_receipts": {
+        "317": {
+          "cycles": 3915651,
+          "dma_busy_cycles": 3416042,
+          "dma_instructions": 3844,
+          "lsu_busy_cycles": 848340,
+          "mxu1_busy_cycles": 921120,
+          "name": "blocked8-inline-model-seed317.json",
+          "retired_instructions": 166961,
+          "sha256": "8968aa2e949221e4a205e2ed72fd299969b5dedad4192ca5c3a7e6332ea97c19",
+          "vpu_busy_cycles": 101591
+        },
+        "719": {
+          "cycles": 3915651,
+          "dma_busy_cycles": 3416042,
+          "dma_instructions": 3844,
+          "lsu_busy_cycles": 848340,
+          "mxu1_busy_cycles": 921120,
+          "name": "blocked8-inline-model-seed719.json",
+          "retired_instructions": 166961,
+          "sha256": "7ce20f567593e3c920bbe68890cd2f9bed69626f27a58cf6ca7dd21bdcbe9484",
+          "vpu_busy_cycles": 101591
+        }
+      },
+      "program": "program.bin",
+      "program_bytes": 17612,
+      "program_sha256": "47eb756d48eb8b050237316c00314c4f80776cb575a8103521085e1846db6ed4",
+      "source_useful_mac_fraction_nominal": 0.15063242357401108
+    }
+  },
+  "vmem_physical_end_bytes_exclusive": 773120
+}
