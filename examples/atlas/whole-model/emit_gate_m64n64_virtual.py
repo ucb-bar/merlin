@@ -41,6 +41,7 @@ def source_request(
     n_group_tiles: int | None = None,
     prepacked_activation: bool = False,
     weight_reuse_across_m: bool = False,
+    resident_pack_cache: bool = False,
 ) -> KernelRequest:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
@@ -48,6 +49,8 @@ def source_request(
         n_group_tiles = n_tiles
     if n_group_tiles not in (1, 2, 4) or n_tiles % n_group_tiles:
         raise ValueError("N groups must contain one, two or four complete tiles")
+    if resident_pack_cache and (prepacked_activation or weight_reuse_across_m or n_group_tiles == n_tiles):
+        raise ValueError("resident pack cache requires BF16 inputs, separate M blocks, and multiple N groups")
     _power, output_scale_bits = _output_scale(capture)
     bf16 = TensorType((32, 32), "bf16", "atlas_rtl_bf16")
     fp8 = TensorType((32, 32), "fp8_e4m3fn", "atlas_e8m0")
@@ -131,6 +134,7 @@ def source_request(
             + (f":n-group{n_group_tiles}" if n_group_tiles < n_tiles else "")
             + (":prepacked-fp8-diagnostic" if prepacked_activation else "")
             + (":weight-reuse-across-m" if weight_reuse_across_m else "")
+            + (":resident-pack-cache" if resident_pack_cache else "")
         ),
     )
 
@@ -143,6 +147,7 @@ def emit_virtual(
     n_group_tiles: int | None = None,
     prepacked_activation: bool = False,
     weight_reuse_across_m: bool = False,
+    resident_pack_cache: bool = False,
 ) -> tuple[str, dict[str, int]]:
     if n_tiles not in (2, 4):
         raise ValueError("only bounded N64/N128 slices are admitted")
@@ -150,6 +155,8 @@ def emit_virtual(
         n_group_tiles = n_tiles
     if n_group_tiles not in (1, 2, 4) or n_tiles % n_group_tiles:
         raise ValueError("N groups must contain one, two or four complete tiles")
+    if resident_pack_cache and (prepacked_activation or weight_reuse_across_m or n_group_tiles == n_tiles):
+        raise ValueError("resident pack cache requires BF16 inputs, separate M blocks, and multiple N groups")
     if request.outputs != tuple(f"gate_output_{m}_{n}" for m in range(M_BLOCKS) for n in range(n_tiles)):
         raise ValueError("request does not expose every M/N output tile")
     output_scale_bits = dict(request.node("gate_output_0_0").attrs)["bits"]
@@ -191,6 +198,9 @@ def emit_virtual(
     for m in range(M_BLOCKS):
         for n in range(n_tiles):
             slot(f"gate_output_{m}_{n}", "bf16", 512, "output")
+    if resident_pack_cache:
+        for panel in range(K_PANELS):
+            slot(f"packed_cache_{panel}", "fp8", 256, "scratch")
     if word > FRAME_END_WORD:
         raise ValueError("M64 gate slice exceeds resident bank2 compiler frame")
 
@@ -305,6 +315,27 @@ def emit_virtual(
         lines.extend((f"    return %s{state} : !atlas.virtual_state", "  }", "}"))
         return "\n".join(lines) + "\n", slots
     for m in range(M_BLOCKS):
+        if resident_pack_cache:
+            for panel in range(K_PANELS):
+                activation = f"activation_{m}_{panel}"
+                cache_name = f"packed_cache_{panel}"
+                state += 1
+                lines.append(
+                    f'    %s{state}, %{activation}_cache = "atlas.virtual_restore"'
+                    f'(%s{state - 1}, %{activation}_slot) '
+                    ': (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)'
+                )
+                lines.append(
+                    f'    %{cache_name}_m{m}_value = "atlas.virtual_pack_fp8"(%{activation}_cache) '
+                    f'{{scale_code = {activation_scale_code} : i32}} '
+                    ': (!atlas.virtual_bf16) -> !atlas.virtual_fp8'
+                )
+                state += 1
+                lines.append(
+                    f'    %s{state} = "atlas.virtual_save"(%s{state - 1}, %{cache_name}_slot, '
+                    f'%{cache_name}_m{m}_value) '
+                    ': (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_fp8) -> !atlas.virtual_state'
+                )
         for group_start in range(0, n_tiles, n_group_tiles):
             suffix = f"_group{group_start}" if group_start else ""
             for panel in range(K_PANELS):
@@ -316,13 +347,16 @@ def emit_virtual(
                 ):
                     raise ValueError("semantic activation pack changed")
                 state += 1
-                restored_type = "!atlas.virtual_fp8" if prepacked_activation else "!atlas.virtual_bf16"
+                restored_type = "!atlas.virtual_fp8" if prepacked_activation or resident_pack_cache else "!atlas.virtual_bf16"
+                restored_slot = f"packed_cache_{panel}" if resident_pack_cache else activation
+                restored_name = packed if resident_pack_cache else f"{activation}{suffix}"
                 lines.append(
-                    f'    %s{state}, %{activation}{suffix} = "atlas.virtual_restore"(%s{state - 1}, %{activation}_slot) '
+                    f'    %s{state}, %{restored_name} = "atlas.virtual_restore"'
+                    f'(%s{state - 1}, %{restored_slot}_slot) '
                     f": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, {restored_type})"
                 )
-                packed_value = f"{activation}{suffix}" if prepacked_activation else packed
-                if not prepacked_activation:
+                packed_value = restored_name if resident_pack_cache or prepacked_activation else packed
+                if not prepacked_activation and not resident_pack_cache:
                     lines.append(
                         f'    %{packed} = "atlas.virtual_pack_fp8"(%{activation}{suffix}) '
                         f"{{scale_code = {activation_scale_code} : i32}} "
@@ -407,6 +441,7 @@ def main() -> None:
     parser.add_argument("--n-tiles", type=int, choices=(2, 4), default=2)
     parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--prepacked-activation", action="store_true", help="diagnostic: stage captured FP8 activation")
+    parser.add_argument("--resident-pack-cache", action="store_true", help="pack BF16 once into resident FP8 scratch per M block")
     parser.add_argument(
         "--weight-reuse-across-m", action="store_true", help="reuse one source weight tile across both M blocks"
     )
@@ -495,6 +530,7 @@ def main() -> None:
             n_group_tiles=n_group_tiles,
             prepacked_activation=args.prepacked_activation,
             weight_reuse_across_m=args.weight_reuse_across_m,
+            resident_pack_cache=args.resident_pack_cache,
         ).record()
     )
     virtual, slots = emit_virtual(
@@ -504,6 +540,7 @@ def main() -> None:
         n_group_tiles=n_group_tiles,
         prepacked_activation=args.prepacked_activation,
         weight_reuse_across_m=args.weight_reuse_across_m,
+        resident_pack_cache=args.resident_pack_cache,
     )
     staged_a = (
         a_fp8.astype("u1")
@@ -564,6 +601,7 @@ def main() -> None:
                 "n_group_tiles": n_group_tiles,
                 "prepacked_activation": args.prepacked_activation,
                 "weight_reuse_across_m": args.weight_reuse_across_m,
+                "resident_pack_cache": args.resident_pack_cache,
                 "k": 720,
                 "slots_word": slots,
                 "input_staging_sha256": digest(staged_a.tobytes()),

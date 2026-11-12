@@ -22,6 +22,7 @@ def main() -> None:
     parser.add_argument("--mixed-units", action="store_true")
     parser.add_argument("--n-group-tiles", type=int, choices=(1, 2, 4))
     parser.add_argument("--prepacked-activation", action="store_true")
+    parser.add_argument("--resident-pack-cache", action="store_true")
     parser.add_argument("--program-json", type=Path)
     parser.add_argument("--fixture-npz", type=Path, required=True)
     parser.add_argument("--atlas-source", type=Path, required=True)
@@ -62,6 +63,7 @@ def main() -> None:
         or (source["logical_m"], source["padded_m"], source["n"], source["k"]) != (50, 64, args.n_tiles * 32, 720)
         or source.get("n_group_tiles", args.n_tiles) != (args.n_group_tiles or args.n_tiles)
         or source.get("prepacked_activation", False) != args.prepacked_activation
+        or source.get("resident_pack_cache", False) != args.resident_pack_cache
         or compiled["virtual_sha256"] != source["virtual_sha256"]
         or compiled["requires_dram"]
         or compiled["dma_instruction_count"]
@@ -183,6 +185,11 @@ def main() -> None:
             expected[at : at + 2048] = outputs[m * args.n_tiles + n]
     full_expected = bytearray(b"\xcd" * 1048576)
     full_expected[first:last] = expected
+    cache_begin = slots["packed_cache_0"] * 4 if args.resident_pack_cache else None
+    cache_end = (slots["packed_cache_22"] + 256) * 4 if args.resident_pack_cache else None
+    expected_cache = a_fp8[1].astype("u1").tobytes() if args.resident_pack_cache else None
+    if args.resident_pack_cache and cache_end - cache_begin != len(expected_cache):
+        raise ValueError("resident FP8 cache extent differs")
 
     inventory = json.loads((args.atlas_source / "docs/selected-variant-inventory.json").read_text())
     if inventory["selected_sources"]["rtl_revision"] != compiled["selected_rtl_revision"]:
@@ -242,6 +249,8 @@ def main() -> None:
             if observed[begin:end] != full_expected[begin:end]:
                 mismatch = next(i for i in range(begin, end) if observed[i] != full_expected[i])
                 raise ValueError(f"compiled M64/N output, input or VMEM guard differs at {mismatch:#x}")
+        if args.resident_pack_cache and observed[cache_begin:cache_end] != expected_cache:
+            raise ValueError("resident FP8 pack cache differs from captured Atlas FP8 bytes")
         busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
         if busy["DmaExecutionUnit"]:
             raise ValueError("DMA was active")
@@ -274,6 +283,8 @@ def main() -> None:
                 "full_vmem_sha256": digest(observed),
                 "pack_scratch_sha256": digest(observed[pack_scratch_begin:pack_scratch_end]),
                 "private_spill_sha256": digest(observed[external_end:spill_end]),
+                "resident_pack_cache_sha256": digest(observed[cache_begin:cache_end])
+                if args.resident_pack_cache else None,
                 "mxu0_mxu1_concurrent_busy_cycles": overlap01,
                 "mxu0_vpu_concurrent_busy_cycles": overlap0v,
                 "mxu1_vpu_concurrent_busy_cycles": overlap1v,
@@ -336,12 +347,14 @@ def main() -> None:
             unit: count / (32 * 32 * target_cycles) for unit, count in useful_macs_by_unit.items()
         },
         "nominal_mxu_peak_macs_per_cycle_by_unit": {"0": 1024, "1": 1024},
+        "peak_basis": "structural_nominal",
         "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
         "source_unique_vpu_pack_elements": 0 if args.prepacked_activation else 50 * 720,
         "issued_valid_vpu_pack_elements": 0
         if args.prepacked_activation
-        else 50 * 720 * (args.n_tiles // n_group_tiles),
+        else 50 * 720 * (1 if args.resident_pack_cache else args.n_tiles // n_group_tiles),
         "prepacked_activation_diagnostic": args.prepacked_activation,
+        "resident_pack_cache": args.resident_pack_cache,
         "valid_vpu_scale_elements": 50 * args.n_tiles * 32,
         "memory_model": "bringup_no_dram_vmem_only",
         "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
