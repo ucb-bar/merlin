@@ -285,7 +285,13 @@ def compile_resident_virtual(
     output.mkdir(parents=True, exist_ok=True)
     (output / "virtual.mlir").write_text(source)
     compiled = output / "compiled.mlir"
-    compiler_pass = f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES}"
+    # The single no-DRAM mode enables exact pinned-slot dependencies inside
+    # Atlas's registered virtual schedule. The pass itself retains barriers
+    # for every slot outside the verified full-resident input/output ABI.
+    compiler_pass = (
+        f"--atlas-compile=program-size-limit-bytes={IMEM_BYTES} "
+        "precise-resident-slots=true"
+    )
     if profile_kernel_cycles:
         compiler_pass += " profile-kernel-cycles=true"
     process = subprocess.run(
