@@ -111,15 +111,20 @@ For physical evidence, use Chipyard task receipts
 `docs/atlas-firesim-u250-evidence/u250-physical-k32/receipt.json`
 (commit `3e001893`) and
 `docs/atlas-firesim-u250-evidence/u250-physical-k64-dram/receipt.json`
-(commit `ed7b6489`); N128 queues 4052/4053 raw/receipts are in that managed
-task under `.tmp/physical-u250/4052/` and `4053/`, with compact tracked
-receipts pending an agent commit.
+(commit `ed7b6489`). The N128 baseline and lookahead compact receipts are
+tracked in that task at
+`docs/atlas-firesim-u250-evidence/u250-physical-n128-baseline/receipt.json`
+and `docs/atlas-firesim-u250-evidence/u250-physical-n128-lookahead/receipt.json`
+(Chipyard commit `0ac6daa4`); raw logs are under `.tmp/physical-u250/4052/`
+and `4053/`. The pinned parser
+`scripts/atlas-firesim-u250-n128-receipt.py` validates output words,
+DBG1/C01, C00 markers, bin correction and bound source-work hashes.
 The two N128 **metasim** receipts and output proofs are in this branch under
 `evidence/true-chain-gate-cross-system-20261111/`. Metasim is a Verilator
 execution of the FireSim-generated design; it is not the physical U250.
-The physical K32/K64 queue manager completed while the target HTIF process
-later timed out after validated UART and counters, so they are qualified
-kernel results rather than clean full software exits.
+The physical K32/K64/N128 queue jobs emitted validated UART output and
+counters, but their post-UART HTIF software exits timed out. They qualify
+the bounded Atlas kernel ROIs, not clean full host-program completion.
 
 Managed evidence roots at this checkpoint:
 
