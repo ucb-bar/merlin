@@ -94,7 +94,9 @@ def prepare_source(
         from .session_hoisting import split_session
 
         before = source
-        source, session = split_session(source, session_invariant_inputs, removable_inputs, session_part)
+        source, session = split_session(
+            source, session_invariant_inputs, removable_inputs, session_part, value_rules
+        )
         record = {
             "schema": _SESSION_SCHEMA,
             "before_digest": before.digest(),
@@ -255,7 +257,7 @@ def verify_source_preparation(source, record, layout_rules=None, representation_
             or record["limits"] != record["prepared"].get("limits", [])
         ):
             raise ValueError("source preparation session receipt has invalid fields or identity")
-        prepared = verify_session_hoisting(source, record["session"])
+        prepared = verify_session_hoisting(source, record["session"], value_rules)
         if prepared.digest() != record["before_digest"]:
             raise ValueError("source preparation session input changed")
         return verify_source_preparation(prepared, record["prepared"], layout_rules, representation_rules, value_rules)

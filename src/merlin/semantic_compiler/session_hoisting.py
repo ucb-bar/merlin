@@ -56,24 +56,210 @@ def _classify(source, invariant, static):
     return hoisted, frontier
 
 
-def split_session(source, invariant_inputs, static_inputs, part):
+def _prod(values):
+    result = 1
+    for value in values:
+        result *= value
+    return result
+
+
+def _reshape_axis(before, after, axis):
+    """The axis of ``after`` carrying ``before[axis]`` unchanged under a row-major reshape, else None."""
+    head, tail = _prod(before[:axis]), _prod(before[axis + 1 :])
+    for index, extent in enumerate(after):
+        if extent == before[axis] and _prod(after[:index]) == head and _prod(after[index + 1 :]) == tail:
+            return index
+    return None
+
+
+def _mapped_axis(node, axis):
+    """Output axis of an affine single-input movement that reads input ``axis`` one-to-one, else None."""
+    if len(node.inputs) != 1 or len(node.index_maps) != 2:
+        return None
+    read, write = node.index_maps
+    rank = len(node.type.shape)
+    if write.coefficients != tuple(tuple(int(i == j) for j in range(rank)) for i in range(rank)) or any(write.offsets):
+        return None
+    row = read.coefficients[axis]
+    if read.offsets[axis] or sorted(row) != [0] * (rank - 1) + [1]:
+        return None
+    column = row.index(1)
+    if any(other[column] for index, other in enumerate(read.coefficients) if index != axis):
+        return None
+    return column
+
+
+def sink_concats(source, invariant, static, rules):
+    """Distribute concats of invariant and per-step operands through their single-reader chains.
+
+    For v = concat(x_0..x_n, axis) whose operands differ in session variance, each
+    single-reader successor that is a row-major reshape keeping the axis, an affine
+    movement reading the axis one-to-one, or a target-declared elementwise operation
+    (``rules.distributive``) is cloned per operand on its slice; one concat of the
+    clones replaces the last node of the chain. A companion read of a distributed
+    node whose value does not depend on its operand's data (``rules.data_independent``,
+    such as a static quantizer's exponent) reads operand 0's clone. Nothing else changes.
+    """
+    if rules is None or not hasattr(rules, "distributive"):
+        return source, []
+    session, variant = {}, {}
+    for node in source.nodes:
+        if node.effect == "input":
+            session[node.id] = node.id in invariant
+            variant[node.id] = node.id not in invariant and node.id not in static
+        else:
+            session[node.id] = any(session[key] for key in node.inputs)
+            variant[node.id] = any(variant[key] for key in node.inputs)
+    readers = {}
+    for node in source.nodes:
+        for key in node.inputs:
+            readers.setdefault(key, []).append(node)
+    outputs = set(source.outputs)
+    nodes = {node.id: node for node in source.nodes}
+    plans, claimed = [], set()
+    for node in source.nodes:
+        attrs = dict(node.attrs)
+        if node.op != "concat" or node.index_maps or set(attrs) != {"axis"} or node.id in claimed:
+            continue
+        hoistable = [session[key] and not variant[key] for key in node.inputs]
+        if all(hoistable) or not any(hoistable):
+            continue
+        axis, chain, companions, current = attrs["axis"], [], [], node
+        while current.id not in outputs:
+            followers = readers.get(current.id, [])
+            main = [r for r in followers if not (chain and rules.data_independent(r))]
+            if len(main) != 1 or main[0].inputs != (current.id,):
+                break
+            nxt = main[0]
+            if nxt.op == "reshape" and not nxt.index_maps and not nxt.attrs:
+                moved = _reshape_axis(current.type.shape, nxt.type.shape, axis)
+            elif nxt.op in {"gather", "transpose", "copy"} and not nxt.attrs:
+                moved = _mapped_axis(nxt, axis)
+            elif (
+                rules.distributive(nxt)
+                and nxt.type.shape == current.type.shape
+                and (not nxt.index_maps or _mapped_axis(nxt, axis) == axis)
+            ):
+                moved = axis
+            else:
+                moved = None
+            if moved is None and nxt.op == "reshape" and not nxt.index_maps and not nxt.attrs:
+                # A flattening reshape followed by a reshape is one reshape; test the composite.
+                after = readers.get(nxt.id, [])
+                if (
+                    len(after) == 1
+                    and after[0].op == "reshape"
+                    and not after[0].index_maps
+                    and not after[0].attrs
+                    and after[0].inputs == (nxt.id,)
+                    and nxt.id not in outputs
+                ):
+                    composite = _reshape_axis(current.type.shape, after[0].type.shape, axis)
+                    if composite is not None:
+                        companions.extend((r, current.id) for r in followers if r is not nxt)
+                        chain.extend(((nxt, None), (after[0], composite)))
+                        axis, current = composite, after[0]
+                        continue
+            if moved is None:
+                break
+            companions.extend((r, current.id) for r in followers if r is not nxt)
+            chain.append((nxt, moved))
+            axis, current = moved, nxt
+        if chain:
+            plans.append((node, chain, companions))
+            claimed.update(n.id for n, _ in chain)
+    if not plans:
+        return source, []
+    replaced, added, rewired, sunk, clones = {}, {}, {}, [], {}
+    for concat, chain, companions in plans:
+        axis = dict(concat.attrs)["axis"]
+        tails = []
+        for index, operand in enumerate(concat.inputs):
+            extent = nodes[operand].type.shape[axis]
+            previous, inserted = operand, []
+            for step, (original, moved) in enumerate(chain):
+                if moved is None:
+                    continue  # absorbed into the following composite reshape
+                shape = list(original.type.shape)
+                shape[moved] = extent
+                clone = replace(
+                    original,
+                    id=f"{original.id}_cat{index}",
+                    inputs=(previous,),
+                    type=replace(original.type, shape=tuple(shape)),
+                )
+                inserted.append(clone)
+                clones[(original.id, index)] = clone.id
+                if index == 0:
+                    rewired[original.id] = clone.id
+                previous = clone.id
+            for reader, read in companions:
+                if index:
+                    # Each operand's slice keeps a complete (codes, exponent) pair.
+                    inserted.append(
+                        replace(
+                            reader,
+                            id=f"{reader.id}_cat{index}",
+                            inputs=tuple(clones[(key, index)] if key == read else key for key in reader.inputs),
+                        )
+                    )
+            added.setdefault(chain[-1][0].id, []).extend(inserted)
+            tails.append(previous)
+        last, moved = chain[-1]
+        replaced[last.id] = SemanticNode(last.id, "concat", tuple(tails), last.type, (("axis", moved),))
+        for reader, read in companions:
+            replaced[reader.id] = replace(
+                reader, inputs=tuple(rewired[key] if key == read else key for key in reader.inputs)
+            )
+        sunk.append(
+            {"concat": concat.id, "chain": [n.id for n, _ in chain], "companions": [r.id for r, _ in companions]}
+        )
+    removed = {n.id for _, chain, _ in plans for n, _ in chain[:-1]} | {concat.id for concat, _, _ in plans}
+    result = []
+    for node in source.nodes:
+        if node.id in removed:
+            continue
+        result.extend(added.get(node.id, ()))
+        result.append(replaced.get(node.id, node))
+    # Companions read clones inserted before the chain tail; restore topological order.
+    ordered, placed, pending = [], set(), list(result)
+    while pending:
+        progress = []
+        for node in pending:
+            if all(key in placed for key in node.inputs):
+                ordered.append(node)
+                placed.add(node.id)
+            else:
+                progress.append(node)
+        if len(progress) == len(pending):
+            raise ValueError("concat sinking produced a cyclic graph")
+        pending = progress
+    return replace(source, nodes=tuple(ordered)), sunk
+
+
+def split_session(source, invariant_inputs, static_inputs, part, rules=None):
     """Return (part source, receipt); the receipt is empty when nothing is invariant."""
     if part not in PARTS:
         raise ValueError(f"session part must be one of {PARTS}")
     if source.physical_extents or source.boundary_layouts or source.output_layouts:
         raise ValueError("session hoisting requires logical boundary values")
     invariant, static = sorted(set(invariant_inputs)), sorted(set(static_inputs))
+    _classify(source, invariant, static)  # validates the declaration on the original request
+    original_source = source
+    source, sunk = sink_concats(source, set(invariant), set(static), rules)
     hoisted, frontier = _classify(source, invariant, static)
     receipt = {
         "schema": SCHEMA,
         "part": part,
         "invariant_inputs": invariant,
         "static_inputs": static,
-        "before_digest": source.digest(),
+        "rules": getattr(rules, "identity", None),
+        "before_digest": original_source.digest(),
+        "sunk_concats": sunk,
         "frontier": frontier,
     }
     if not frontier:
-        return source, {**receipt, "after_digest": source.digest(), "original": None}
+        return original_source, {**receipt, "after_digest": original_source.digest(), "original": None}
     nodes = {node.id: node for node in source.nodes}
     if part == "preamble":
         keep, pending = set(), list(frontier)
@@ -110,17 +296,17 @@ def split_session(source, invariant_inputs, static_inputs, part):
     current = {node.id: node for node in result.nodes}
     present = {binding.node_id for binding in result.constants}
     original = {
-        "order": [node.id for node in source.nodes],
-        "nodes": [node.record() for node in source.nodes if current.get(node.id) != node],
+        "order": [node.id for node in original_source.nodes],
+        "nodes": [node.record() for node in original_source.nodes if current.get(node.id) != node],
         "constants": [
             {"node_id": b.node_id, "encoding": b.encoding, "data_hex": b.data_hex}
-            for b in source.constants
+            for b in original_source.constants
             if b.node_id not in present
         ],
-        "constant_order": [b.node_id for b in source.constants],
-        "input_storages": [list(row) for row in source.input_storages],
-        "outputs": list(source.outputs),
-        "output_storages": list(source.output_storages),
+        "constant_order": [b.node_id for b in original_source.constants],
+        "input_storages": [list(row) for row in original_source.input_storages],
+        "outputs": list(original_source.outputs),
+        "output_storages": list(original_source.output_storages),
     }
     return result, {**receipt, "after_digest": result.digest(), "original": original}
 
@@ -131,13 +317,15 @@ def frontier_types(source, record):
     return [(key, nodes[key].type.record()) for key in record["frontier"]]
 
 
-def verify_session_hoisting(source, record):
+def verify_session_hoisting(source, record, rules=None):
     """Rebuild the original request from a part and its receipt and replay the split."""
     fields = {
         "schema",
         "part",
         "invariant_inputs",
         "static_inputs",
+        "rules",
+        "sunk_concats",
         "before_digest",
         "frontier",
         "after_digest",
@@ -187,7 +375,9 @@ def verify_session_hoisting(source, record):
             raise ValueError("session hoisting receipt does not rebuild a valid original request") from error
     if original.digest() != record["before_digest"]:
         raise ValueError("session hoisting original source changed")
-    replayed, expected = split_session(original, record["invariant_inputs"], record["static_inputs"], record["part"])
+    replayed, expected = split_session(
+        original, record["invariant_inputs"], record["static_inputs"], record["part"], rules
+    )
     if replayed.digest() != source.digest() or expected != record:
         raise ValueError("session hoisting differs from replay")
     return original

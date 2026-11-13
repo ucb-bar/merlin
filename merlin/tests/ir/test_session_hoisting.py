@@ -82,3 +82,53 @@ def test_source_preparation_wraps_session_receipts_for_both_parts():
         prepared, record = prepare_source(_source(), session_invariant_inputs=("kv",), session_part=part)
         assert record["schema"] == "merlin.source_preparation.v10"
         verify_source_preparation(prepared, record)
+
+
+class SinkRules:
+    identity = "test.sink_rules.v1"
+
+    def distributive(self, node):
+        return node.op == "f32_to_bf16"
+
+    def data_independent(self, node):
+        return False
+
+
+def _sink_source(tail_shape=(6, 2, 4)):
+    def t(shape, dtype="f32"):
+        return TensorType(shape, dtype, "raw-bit-pattern")
+
+    nodes = (
+        SemanticNode("kv", "input", (), t((4, 8)), effect="input"),
+        SemanticNode("x", "input", (), t((2, 8)), effect="input"),
+        SemanticNode("cat", "concat", ("kv", "x"), t((6, 8)), (("axis", 0),)),
+        SemanticNode("flat", "reshape", ("cat",), t((48,))),
+        SemanticNode("rows", "reshape", ("flat",), t(tail_shape)),
+        SemanticNode("conv", "f32_to_bf16", ("rows",), t(tail_shape, "bf16")),
+        SemanticNode("use", "consume", ("conv",), t(tail_shape, "bf16")),
+    )
+    return KernelRequest(
+        nodes, ("use",), ("external",), (("kv", "external"), ("x", "external")), "test-target", "diagnostic"
+    )
+
+
+def test_concat_sinks_through_composite_reshapes_and_conversions_into_the_preamble():
+    source = _sink_source()
+    preamble, record = split_session(source, ("kv",), (), "preamble", SinkRules())
+    assert record["sunk_concats"] == [{"concat": "cat", "chain": ["flat", "rows", "conv"], "companions": []}]
+    assert record["frontier"] == ["conv_cat0"]
+    assert [n.type.shape for n in preamble.nodes if n.id == "conv_cat0"] == [(4, 2, 4)]
+    step, step_record = split_session(source, ("kv",), (), "step", SinkRules())
+    nodes = {n.id: n for n in step.nodes}
+    assert nodes["conv"].op == "concat" and nodes["conv"].inputs == ("conv_cat0", "conv_cat1")
+    assert nodes["conv_cat0"].op == "input" and nodes["conv_cat1"].type.shape == (2, 2, 4)
+    for part, receipt in ((preamble, record), (step, step_record)):
+        assert verify_session_hoisting(part, receipt, SinkRules()).digest() == source.digest()
+    with pytest.raises(ValueError):
+        verify_session_hoisting(step, step_record, None)  # rules identity is part of the receipt
+
+
+def test_concat_does_not_sink_through_a_reshape_that_mixes_the_axis():
+    source = _sink_source(tail_shape=(4, 3, 4))  # rows of 12 straddle the concat boundary
+    _, record = split_session(source, ("kv",), (), "step", SinkRules())
+    assert record["sunk_concats"] == []
