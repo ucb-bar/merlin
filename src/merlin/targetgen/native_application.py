@@ -121,6 +121,7 @@ def _source(args, binding, target_identity):
             input_schedules=tuple((f"arg{index}", values) for index, values, _ in scheduled),
             layout_rules=getattr(adapter, "layout_propagation_rules", None),
             representation_rules=getattr(adapter, "representation_rules", None),
+            value_rules=getattr(adapter, "value_numbering_rules", None),
         )
     except MathUnavailable as error:
         raise NativeCompilationError(error.status, str(error)) from error
