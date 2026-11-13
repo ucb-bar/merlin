@@ -340,6 +340,17 @@ original-model accuracy or execution on an integrated SoC or FPGA.
     return outlined, summaries, interface, link_sources, files
 
 
+def _declare_parameters(adapter, parameters):
+    """Tell an adapter which application inputs are immutable bound parameters.
+
+    Optional provider hook ``declare_application_parameters(node_ids)``: a
+    target may place their device encoding once at parameter binding.
+    """
+    declare = getattr(adapter, "declare_application_parameters", None)
+    if declare is not None:
+        declare(tuple(parameters.node_ids) if parameters is not None else ())
+
+
 def _region_materialization_contract(adapter, region, alternative):
     identity_hook = getattr(adapter, "materialization_identity", None)
     if identity_hook is None:
@@ -483,6 +494,7 @@ def _compile_semantic_application(
     if source_folding is not None:
         verify_source_preparation(source, source_folding)
         (destination / preparation_filename(source_folding)).write_bytes(_json(source_folding))
+    _declare_parameters(adapter, parameters)
     plan = application_plan(source, adapter)
     outlined = outline_semantic_regions(source, entry=name, plan=plan)
     (destination / "selected-plan.json").write_bytes(_json(plan.to_dict()))
@@ -728,6 +740,7 @@ def _verify_semantic_application(
     )
     if parameters is not None and digest_file(artifact / "handoff/parameters.bin")[0] != parameters.payload_sha256:
         raise ValueError("model parameter blob differs from the staged weights")
+    _declare_parameters(adapter, parameters)
     plan = application_plan(source, adapter)
     outlined = outline_semantic_regions(source, entry=manifest["application_name"], plan=plan)
     selected = {item.id: item for item in plan.selected}
