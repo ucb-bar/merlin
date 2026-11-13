@@ -7,7 +7,7 @@ explicit state interface and cannot become static constants through this API.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import prod
 from pathlib import Path
@@ -44,6 +44,12 @@ class ApplicationParameters:
     payload_bytes: int
     entries: tuple[WeightEntry, ...]
     archive_path: Path = field(compare=False, repr=False)
+    # Reachable-only payload: (source payload offset, bytes, payload offset)
+    # ranges copied from the archive payload. Empty means the whole payload.
+    source_ranges: tuple[tuple[int, int, int], ...] = ()
+    source_payload_sha256: str | None = None
+    source_payload_bytes: int | None = None
+    pruned_arg_indices: tuple[int, ...] = ()
 
     @property
     def node_ids(self):
@@ -82,7 +88,16 @@ class ApplicationParameters:
                         raise ValueError("model parameter spans overlap without an identical stored tensor")
 
     def record(self):
+        selection = {} if not self.source_ranges else {"selection": {
+            "schema": REACHABLE_PAYLOAD_SCHEMA,
+            "source_payload_sha256": self.source_payload_sha256,
+            "source_payload_bytes": self.source_payload_bytes,
+            "alignment": PAYLOAD_ALIGNMENT,
+            "ranges": [list(row) for row in self.source_ranges],
+            "pruned_arg_indices": list(self.pruned_arg_indices),
+        }}
         return {
+            **selection,
             "schema": "merlin.application_parameters.v1",
             "source_request_digest": self.source_request_digest,
             "staged_program_sha256": self.staged_program_sha256,
@@ -97,6 +112,22 @@ class ApplicationParameters:
         }
 
     def write_payload(self, destination):
+        if self.source_ranges:
+            info = checked_payload(self.archive_path, archive_sha256=self.archive_sha256)
+            if (info["payload_sha256"], info["payload_bytes"]) != (self.source_payload_sha256,
+                                                                   self.source_payload_bytes):
+                raise ValueError("model parameter archive payload changed during publication")
+            target = Path(destination)
+            try:
+                with self.archive_path.open("rb") as source, target.open("xb") as output:
+                    digest = _copy_ranges(source, info["payload_offset"], self.source_ranges,
+                                          self.payload_bytes, output)
+                if digest != self.payload_sha256:
+                    raise ValueError("reachable model parameter payload changed during publication")
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+            return
         info = checked_payload(self.archive_path, archive_sha256=self.archive_sha256, out_blob=destination)
         if (info["payload_sha256"], info["payload_bytes"]) != (self.payload_sha256, self.payload_bytes):
             raise ValueError("model parameter payload changed during publication")
@@ -144,9 +175,67 @@ int {name}_parameters_bind({name}_parameters *p,const void *data,size_t bytes) {
         return declarations, implementation, {"parameter_sha256.h": checksum}
 
 
-def bind_application_parameters(directory, staged, source):
-    """Bind all declared parameters to the existing safetensors weight table."""
+REACHABLE_PAYLOAD_SCHEMA = "merlin.reachable_parameter_payload.v1"
+PAYLOAD_ALIGNMENT = 64
+
+
+def _copy_ranges(stream, payload_offset, ranges, total, output=None):
+    """Hash (and optionally write) the compacted payload; gaps are zero bytes."""
+    digest, position = sha256(), 0
+    for source_offset, size, offset in ranges:
+        if offset < position:
+            raise ValueError("reachable parameter ranges overlap")
+        gap = bytes(offset - position)
+        digest.update(gap)
+        if output is not None:
+            output.write(gap)
+        stream.seek(payload_offset + source_offset)
+        remaining = size
+        while remaining:
+            chunk = stream.read(min(remaining, 1 << 20))
+            if not chunk:
+                raise ValueError("model parameter archive ended inside a selected tensor")
+            digest.update(chunk)
+            if output is not None:
+                output.write(chunk)
+            remaining -= len(chunk)
+        position = offset + size
+    tail = bytes(total - position)
+    digest.update(tail)
+    if output is not None:
+        output.write(tail)
+    return digest.hexdigest()
+
+
+def _compact(entries, payload_bytes):
+    """Pack distinct source tensors in source order at aligned offsets; shared ports stay shared."""
+    placement, ranges, offset = {}, [], 0
+    for entry in sorted(entries, key=lambda item: (item.offset, item.nbytes)):
+        key = (entry.offset, entry.nbytes)
+        if key in placement:
+            continue
+        if entry.offset < 0 or entry.offset + entry.nbytes > payload_bytes:
+            raise ValueError("model parameter lies outside its archive payload")
+        offset = (offset + PAYLOAD_ALIGNMENT - 1) // PAYLOAD_ALIGNMENT * PAYLOAD_ALIGNMENT
+        placement[key] = offset
+        ranges.append((entry.offset, entry.nbytes, offset))
+        offset += entry.nbytes
+    moved = tuple(replace(entry, offset=placement[(entry.offset, entry.nbytes)]) for entry in entries)
+    return moved, tuple(ranges), offset
+
+
+def bind_application_parameters(directory, staged, source, *, reachable_only=False):
+    """Bind declared parameters to the existing safetensors weight table.
+
+    ``reachable_only`` binds only parameters that remain source inputs (after
+    unused-input pruning) and publishes a compacted payload of their bytes.
+    """
     declared = {i: row for i, row in enumerate(staged.argument_bindings) if row["kind"] == "param"}
+    pruned = ()
+    if reachable_only:
+        present = {node.id for node in source.nodes if node.effect == "input"}
+        pruned = tuple(sorted(i for i in declared if f"arg{i}" not in present))
+        declared = {i: row for i, row in declared.items() if f"arg{i}" in present}
     if not declared:
         return None
     root = Path(directory)
@@ -160,9 +249,19 @@ def bind_application_parameters(directory, staged, source):
                 or source.node(f"arg{entry.arg_index}").type.dtype != row["dtype"]):
             raise ValueError("weight argument table differs from the staged parameter signature")
     info = checked_payload(root / "weights.safetensors", archive_sha256=staged.weights_sha256)
+    if not reachable_only:
+        result = ApplicationParameters(source.digest(), staged.program_sha256, staged.weights_sha256,
+                                       info["payload_sha256"], info["payload_bytes"], entries,
+                                       root / "weights.safetensors")
+        result.check(source)
+        return result
+    moved, ranges, total = _compact(entries, info["payload_bytes"])
+    with (root / "weights.safetensors").open("rb") as stream:
+        digest = _copy_ranges(stream, info["payload_offset"], ranges, total)
     result = ApplicationParameters(source.digest(), staged.program_sha256, staged.weights_sha256,
-                                   info["payload_sha256"], info["payload_bytes"], entries,
-                                   root / "weights.safetensors")
+                                   digest, total, moved, root / "weights.safetensors",
+                                   source_ranges=ranges, source_payload_sha256=info["payload_sha256"],
+                                   source_payload_bytes=info["payload_bytes"], pruned_arg_indices=pruned)
     result.check(source)
     return result
 

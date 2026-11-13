@@ -3,6 +3,7 @@
 import copy
 import itertools
 import random
+import struct
 from dataclasses import replace
 
 import pytest
@@ -50,6 +51,96 @@ def evaluate(source, arguments=None):
         for c in source.constants
     }
     return evaluate_graph(source, arguments or {}, constants=constants)
+
+
+def test_exact_constant_i64_mask_reduction_replays_and_rejects_axis_drift():
+    source_type = TensorType((2, 3), "i64", "signed-i64")
+    output_type = TensorType((2,), "i64", "signed-i64")
+    values = SemanticNode("values", "constant", (), source_type, effect="constant")
+    initial = SemanticNode("initial", "constant", (), output_type, effect="constant")
+    result = SemanticNode(
+        "result", "i64_reduce_add", ("values", "initial"), output_type,
+        (("axis", 1), ("minimum_index_bits", 2),
+         ("numeric_semantics", "i64-add-modulo-2pow64-v1")),
+        index_maps=(IndexMap(2, ((1, 0), (0, 1)), (0, 0)),
+                    IndexMap(2, ((1, 0),), (0,)),
+                    IndexMap(2, ((1, 0),), (0,))),
+    )
+    def raw(words):
+        return b"".join(word.to_bytes(8, "little") for word in words).hex()
+    source = KernelRequest(
+        (values, initial, result), ("result",), ("external",), (), "synthetic",
+        constants=(ConstantBinding("values", "i64-le", raw([1, 2, 3, 4, 5, 6])),
+                   ConstantBinding("initial", "i64-le", raw([7, 8]))),
+    )
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    assert bytes.fromhex(next(c.data_hex for c in folded.constants if c.node_id == "result")) == bytes.fromhex(raw([13, 23]))
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()
+    changed = replace(source, nodes=(values, initial, replace(result, attrs=(("axis", 0),
+        ("minimum_index_bits", 2), ("numeric_semantics", "i64-add-modulo-2pow64-v1")))))
+    unchanged, rejected = fold_source_constants(changed, include_tensor_ops=True)
+    assert unchanged == changed and rejected["deferred"]
+
+
+def test_exact_constant_i64_cumsum_replays_with_wrap():
+    type_ = TensorType((1, 3), "i64", "signed-i64")
+    values = SemanticNode("values", "constant", (), type_, effect="constant")
+    result = SemanticNode("result", "i64_cumsum", ("values",), type_,
+                          (("axis", 1), ("minimum_index_bits", 2),
+                           ("numeric_semantics", "signed-i64-prefix-sum-wrap-v1")))
+    words = [(1 << 64) - 1, 2, 3]
+    data = b"".join(word.to_bytes(8, "little") for word in words)
+    source = KernelRequest((values, result), ("result",), ("external",), (), "synthetic",
+                           constants=(ConstantBinding("values", "i64-le", data.hex()),))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    output = bytes.fromhex(next(c.data_hex for c in folded.constants if c.node_id == "result"))
+    assert [int.from_bytes(output[i:i + 8], "little") for i in (0, 8, 16)] == [(1 << 64) - 1, 1, 4]
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()
+    boolean = replace(values, type=TensorType((1, 3), "i1", "boolean"))
+    boolean_source = replace(source, nodes=(boolean, result),
+                             constants=(ConstantBinding("values", "i1-raw", "010001"),))
+    folded_bool, receipt_bool = fold_source_constants(boolean_source, include_tensor_ops=True)
+    output_bool = bytes.fromhex(next(c.data_hex for c in folded_bool.constants if c.node_id == "result"))
+    assert [int.from_bytes(output_bool[i:i + 8], "little") for i in (0, 8, 16)] == [1, 1, 2]
+    assert verify_constant_folding(folded_bool, receipt_bool).digest() == boolean_source.digest()
+
+
+def test_exact_constant_broadcast_division_replays_without_runtime_math():
+    left_type = TensorType((1, 2, 1), "f32", "raw-bit-pattern")
+    right_type = TensorType((1, 1, 2), "f32", "raw-bit-pattern")
+    output_type = TensorType((1, 2, 2), "f32", "raw-bit-pattern")
+    left = SemanticNode("left", "constant", (), left_type, effect="constant")
+    right = SemanticNode("right", "constant", (), right_type, effect="constant")
+    result = SemanticNode("result", "f32_div", ("left", "right"), output_type,
+                          (("numeric_semantics", "ieee754-f32-div-rne-v1"),),
+                          index_maps=(
+                              IndexMap(3, ((1, 0, 0), (0, 1, 0), (0, 0, 0)), (0, 0, 0)),
+                              IndexMap(3, ((1, 0, 0), (0, 0, 0), (0, 0, 1)), (0, 0, 0)),
+                              pointwise_identity_maps(3, 2)[-1],
+                          ))
+    source = KernelRequest((left, right, result), ("result",), ("external",), (), "synthetic",
+                           constants=(ConstantBinding("left", "f32-le-raw", struct.pack("<ff", 2, 4).hex()),
+                                      ConstantBinding("right", "f32-le-raw", struct.pack("<ff", 2, 4).hex())))
+    folded, receipt = fold_source_constants(source)
+    output = bytes.fromhex(next(c.data_hex for c in folded.constants if c.node_id == "result"))
+    assert output == struct.pack("<ffff", 1, .5, 2, 1)
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()
+
+
+def test_exact_constant_signed_minimum_replays():
+    input_type = TensorType((1, 3), "i64", "signed-i64")
+    output_type = TensorType((1,), "i64", "signed-i64")
+    values = SemanticNode("values", "constant", (), input_type, effect="constant")
+    result = SemanticNode("result", "i64_min_value", ("values",), output_type,
+                          (("axis", 1), ("minimum_index_bits", 2),
+                           ("numeric_semantics", "signed-i64-min-first-index-v1")))
+    data = b"".join(word.to_bytes(8, "little", signed=True) for word in (3, -2, -2))
+    source = KernelRequest((values, result), ("result",), ("external",), (), "synthetic",
+                           constants=(ConstantBinding("values", "i64-le", data.hex()),))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    output = bytes.fromhex(next(c.data_hex for c in folded.constants if c.node_id == "result"))
+    assert output == (-2).to_bytes(8, "little", signed=True)
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()
 
 
 @pytest.mark.parametrize("dtype,width,fraction", [("bf16", 16, 7), ("f32", 32, 23), ("f64", 64, 52)])

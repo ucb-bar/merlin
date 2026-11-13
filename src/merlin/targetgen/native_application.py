@@ -15,6 +15,7 @@ from merlin.semantic_compiler.constant_math_backend import MathUnavailable
 from merlin.semantic_compiler.linalg_bridge import translate_linalg_text
 from merlin.semantic_compiler.source_preparation import preparation_counts, prepare_source
 from merlin.semantic_compiler.target_binding import NativeCompilationError
+from merlin.targetgen.native_input_specialization import load_input_schedule, load_input_specialization
 
 
 def _source(args, binding, target_identity):
@@ -64,23 +65,46 @@ def _source(args, binding, target_identity):
         raise NativeCompilationError(
             "unsupported_semantics", "application needs an explicit state interface for lifted buffers"
         )
-    external = getattr(args, "application_parameters", "embedded") == "external"
+    parameter_mode = getattr(args, "application_parameters", "embedded")
+    external = parameter_mode in ("external", "external-reachable")
+    reachable = parameter_mode == "external-reachable"
     parameters = load_lifted_argument_bytes(
         directory, staged,
         **({"kinds": ("constant", "buffer"), "max_bytes": 64 * 1024 * 1024} if external else {}),
     )
     state_arguments = {port.argument_index for port in declaration.ports} if declaration else set()
+    selected = getattr(args, "application_input_specialization", None) or ()
+    specializations = tuple(sorted((load_input_specialization(path, staged) for path in selected), key=lambda row: row[0]))
+    scheduled = tuple(sorted((load_input_schedule(path, staged)
+                              for path in getattr(args, "application_input_schedule", None) or ()),
+                             key=lambda row: row[0]))
+    if (len({row[0] for row in (*specializations, *scheduled)}) != len(specializations) + len(scheduled)
+            or any(row[0] in parameters or row[0] in state_arguments for row in (*specializations, *scheduled))):
+        raise NativeCompilationError("unsupported_semantics", "selected input overlaps lifted parameters or state")
+    argument_constants = {index: payload for index, payload in parameters.items() if index not in state_arguments}
+    argument_constants.update((index, value) for index, value, _ in specializations)
     source = translate_linalg_text(
         staged.program,
         entry=staged.entry,
         target_identity=target_identity,
         lowering_policy=args.mode,
-        argument_constants={index: payload for index, payload in parameters.items() if index not in state_arguments},
+        argument_constants=argument_constants,
         source_operation_translators=source_translators,
     ).request
     state = None
     if external:
         source = replace(source, source_identity=parameter_source_identity(source.source_identity, staged))
+    if reachable:
+        source = replace(source, source_identity=sha256(
+            (source.source_identity + ":reachable-parameters").encode()).hexdigest())
+    if specializations:
+        source = replace(source, source_identity=sha256(
+            (source.source_identity + ":specialization:" + ":".join(row[2] for row in specializations)).encode()
+        ).hexdigest())
+    if scheduled:
+        source = replace(source, source_identity=sha256(
+            (source.source_identity + ":schedule:" + ":".join(row[2] for row in scheduled)).encode()
+        ).hexdigest())
     if declaration is not None:
         source = replace(
             source,
@@ -90,7 +114,13 @@ def _source(args, binding, target_identity):
         )
     try:
         source, folding = prepare_source(
-            source, constant_math_policy=(staged.precision_policy or {}).get("source_constant_math")
+            source, constant_math_policy=(staged.precision_policy or {}).get("source_constant_math"),
+            removable_inputs=tuple(
+                f"arg{index}" for index, row in enumerate(staged.argument_bindings) if row["kind"] == "param"
+            ) if reachable else (),
+            input_schedules=tuple((f"arg{index}", values) for index, values, _ in scheduled),
+            layout_rules=getattr(adapter, "layout_propagation_rules", None),
+            representation_rules=getattr(adapter, "representation_rules", None),
         )
     except MathUnavailable as error:
         raise NativeCompilationError(error.status, str(error)) from error
@@ -98,7 +128,8 @@ def _source(args, binding, target_identity):
         raise NativeCompilationError("resource_limit", json.dumps(folding["limits"], sort_keys=True))
     if declaration is not None:
         state = declaration.bind(source, parameters)
-    model_parameters = bind_application_parameters(directory, staged, source) if external else None
+    model_parameters = (bind_application_parameters(directory, staged, source, reachable_only=reachable)
+                        if external else None)
     return staged, source, adapter, state, folding, model_parameters
 
 

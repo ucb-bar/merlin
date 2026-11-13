@@ -115,3 +115,80 @@ def test_scan_signed_zero_subnormal_and_output_overflow():
     values = _evaluate(folded)[0].elements
     assert values[0] == 0 and values[1] == 1 and values[4] == 0x7F800000 and values[5] == 0x7F7FFFFF
     assert verify_constant_folding(folded, record).digest() == source.digest()
+
+
+@pytest.mark.parametrize("right", [False, True])
+def test_constant_bucketize_folds_to_the_exact_source_boundary_count(right):
+    from merlin.tests.runtime.test_bucketize_c import request_for
+
+    boundaries = np.array([-np.inf, -1.0, -0.0, 0.0, 0.25, 0.25, 1.0, np.inf], dtype="<f4")
+    bits = np.array([0, 0x80000000, 0x3E800000, 0x3F800000, 0xBF800000, 0x7F800000, 0xFF800000,
+                     0x7FC12345, 0xFFC00001, 0x3E7FFFFF, 0x3E800001, 0x40000000], dtype="<u4")
+    values = bits.view("<f4")
+    request = request_for(right, len(boundaries), (len(values),), limits=boundaries)
+    value_node = replace(request.nodes[0], op="constant", effect="constant")
+    source = replace(request, nodes=(value_node, *request.nodes[1:]), input_storages=(),
+                     constants=(*request.constants, ConstantBinding("values", "f32-le-raw", values.tobytes().hex())))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    assert [row["original"]["id"] for row in receipt["folds"]] == ["out"]
+    with np.errstate(invalid="ignore"):
+        expected = np.searchsorted(boundaries, values, side="right" if right else "left").astype("<i8")
+    # Unordered predicates count every boundary for a NaN query.
+    expected[np.isnan(values)] = len(boundaries)
+    out = next(c for c in folded.constants if c.node_id == "out")
+    assert bytes.fromhex(out.data_hex) == expected.tobytes()
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()
+    unchanged, receipt = fold_source_constants(source, include_tensor_ops=False)
+    assert unchanged.digest() == source.digest() and not receipt["folds"]
+
+
+def test_constant_bucketize_with_runtime_values_or_wrong_policy_is_not_folded():
+    from merlin.tests.runtime.test_bucketize_c import request_for
+
+    boundaries = np.array([0.0, 1.0], dtype="<f4")
+    runtime = request_for(True, 2, (3,), limits=boundaries)
+    folded, receipt = fold_source_constants(runtime, include_tensor_ops=True)
+    assert folded.digest() == runtime.digest() and not receipt["folds"]
+    value_node = replace(runtime.nodes[0], op="constant", effect="constant")
+    wrong = replace(runtime.nodes[2], attrs=(("numeric_semantics", "other"), ("right", True), ("boundary_count", 2)))
+    source = replace(runtime, nodes=(value_node, runtime.nodes[1], wrong), input_storages=(),
+                     constants=(*runtime.constants, ConstantBinding("values", "f32-le-raw", bytes(12).hex())))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    assert folded.digest() == source.digest()
+    assert receipt["deferred"][0]["node"] == "out"
+
+
+def test_broadcast_constant_mask_chain_folds_through_concat():
+    """Causal-style mask: cmpf(ole) of broadcast constants, andi, then concat with a constant."""
+    rows = np.arange(4, dtype="<f4")
+    columns = np.array([0, 1, 1, 3], dtype="<f4")
+    other = np.array([[1, 0, 1, 1]] * 4, dtype=np.uint8).reshape(1, 4, 4)
+    prefix = np.ones((1, 4, 2), dtype=np.uint8)
+    f32 = lambda shape: TensorType(shape, "f32", "raw-bit-pattern")  # noqa: E731
+    i1 = lambda shape: TensorType(shape, "i1", "boolean")  # noqa: E731
+    a = SemanticNode("a", "constant", (), f32((1, 1, 4)), effect="constant")
+    b = SemanticNode("b", "constant", (), f32((1, 4, 1)), effect="constant")
+    m = SemanticNode("m", "constant", (), i1((1, 4, 4)), effect="constant")
+    p = SemanticNode("p", "constant", (), i1((1, 4, 2)), effect="constant")
+    compare = SemanticNode(
+        "cmp", "mask", ("a", "b"), i1((1, 4, 4)), (("operation", "arith.cmpf"), ("predicate", "ole")),
+        index_maps=(IndexMap(3, ((1, 0, 0), (0, 0, 0), (0, 0, 1)), (0, 0, 0)),
+                    IndexMap(3, ((1, 0, 0), (0, 1, 0), (0, 0, 0)), (0, 0, 0)),
+                    IndexMap(3, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0))))
+    both = SemanticNode("and", "mask", ("cmp", "m"), i1((1, 4, 4)), (("operation", "arith.andi"), ("predicate", None)),
+                        index_maps=(IndexMap(3, ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0)),) * 3)
+    joined = SemanticNode("cat", "concat", ("p", "and"), i1((1, 4, 6)), (("axis", 2),))
+    out = SemanticNode("out", "input", (), f32((1,)), effect="input")
+    source = KernelRequest(
+        (a, b, m, p, compare, both, joined, out), ("cat", "out"), ("external", "external"), (("out", "external"),),
+        "synthetic", lowering_policy="diagnostic",
+        constants=(ConstantBinding("a", "f32-le-raw", columns.tobytes().hex()),
+                   ConstantBinding("b", "f32-le-raw", rows.tobytes().hex()),
+                   ConstantBinding("m", "i1-raw", other.tobytes().hex()),
+                   ConstantBinding("p", "i1-raw", prefix.tobytes().hex())))
+    folded, receipt = fold_source_constants(source, include_tensor_ops=True)
+    assert [row["original"]["id"] for row in receipt["folds"]] == ["cmp", "and", "cat"]
+    expected = np.concatenate((prefix, (columns[None, None, :] <= rows[None, :, None]) & other.astype(bool)), axis=2)
+    produced = bytes.fromhex(next(c for c in folded.constants if c.node_id == "cat").data_hex)
+    assert produced == expected.astype(np.uint8).tobytes()
+    assert verify_constant_folding(folded, receipt).digest() == source.digest()

@@ -21,6 +21,20 @@ def add_io_memory_argument(parser):
     )
 
 
+def add_profile_argument(parser):
+    """Profiled images are separately identified; replay must name the same choice."""
+    parser.add_argument(
+        "--profile-kernel-cycles",
+        action="store_true",
+        help="instrument every emitted image with the target's in-program kernel cycle profile",
+    )
+    parser.add_argument(
+        "--kernel-cycle-markers",
+        choices=("dbg1-c00-delta32-v1", "c00-pair-v1"),
+        help="profiled marker form; c00-pair-v1 reads C00 at entry and exit and writes no CSR",
+    )
+
+
 def add_native_codegen_commands(sub, handlers):
     """Keep parser construction separate from lazy compiler dependencies."""
     from merlin.semantic_compiler.constant_math_backend import build_command
@@ -102,13 +116,23 @@ def add_native_codegen_commands(sub, handlers):
     native_compile.add_argument(
         "--application-state", help="source-bound JSON mapping state inputs, updates and initialization"
     )
+    native_compile.add_argument(
+        "--application-input-specialization", action="append",
+        help="source-bound exact input schedule and selected step JSON; repeat for independent inputs"
+    )
+    native_compile.add_argument(
+        "--application-input-schedule", action="append",
+        help="source-bound exact input schedule JSON whose constant closure is lifted per step; "
+        "one application then serves every step",
+    )
     native_compile.add_argument("--already-quantized", action="store_true", help="preserve authored codes and exponent data through the selected application provider")
     native_compile.add_argument("--application-name", default="application", help="C application namespace")
     native_compile.add_argument(
         "--application-parameters",
-        choices=("embedded", "external"),
+        choices=("embedded", "external", "external-reachable"),
         default="embedded",
-        help="embed small model parameters or bind a checked external weight blob",
+        help="embed small model parameters, bind the checked external weight blob, or bind a "
+        "compacted blob of only parameters the compiled source still reads",
     )
     native_compile.add_argument(
         "--application-memory-bytes", type=int, help="application tensor arena and output-staging budget"
@@ -150,6 +174,7 @@ def add_native_codegen_commands(sub, handlers):
     native_compile.add_argument("--tuning-profile", help="measured profile for this exact compilation")
     native_compile.add_argument("--program-size-limit-bytes", type=int, help="optional smaller device code budget")
     add_io_memory_argument(native_compile)
+    add_profile_argument(native_compile)
     native_compile.add_argument("--target-source", required=True, help="selected target source checkout")
     native_compile.add_argument("--mode", choices=("strict-native", "hybrid", "diagnostic"), required=True)
     native_compile.add_argument("--out", required=True, help="fresh compilation output directory")
@@ -238,8 +263,16 @@ def add_native_codegen_commands(sub, handlers):
         "--application-state", help="same explicit state interface used during application compilation"
     )
     native_verify.add_argument(
+        "--application-input-specialization", action="append",
+        help="same source-bound exact input schedule and selected step JSON; repeat for independent inputs"
+    )
+    native_verify.add_argument(
+        "--application-input-schedule", action="append",
+        help="same lifted source-bound exact input schedules used during application compilation",
+    )
+    native_verify.add_argument(
         "--application-parameters",
-        choices=("embedded", "external"),
+        choices=("embedded", "external", "external-reachable"),
         default="embedded",
         help="same model parameter storage used during application compilation",
     )
@@ -271,4 +304,5 @@ def add_native_codegen_commands(sub, handlers):
     native_verify.add_argument("--artifact", required=True, help="published native compilation directory")
     native_verify.add_argument("--out", required=True, help="verification status JSON outside the artifact")
     add_io_memory_argument(native_verify)
+    add_profile_argument(native_verify)
     native_verify.set_defaults(func=handlers["native_verify"])

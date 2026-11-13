@@ -139,13 +139,17 @@ def fuse_affine_views(source):
         nodes.append(node)
         seen[node.id] = node
         if (
-            node.op == "gather"
+            node.op in {"gather", "identity"}
             and node.effect == "pure"
             and len(node.inputs) == 1
             and not node.attrs
             and node.type.shape
             and node.type == seen[node.inputs[0]].type
-            and node.index_maps == pointwise_identity_maps(len(node.type.shape), 1)
+            and (node.op != "identity" or seen[node.inputs[0]].effect != "constant")
+            and (
+                node.index_maps == pointwise_identity_maps(len(node.type.shape), 1)
+                if node.op == "gather" else not node.index_maps
+            )
         ):
             aliases[node.id] = node.inputs[0]
     result = replace(source, nodes=tuple(nodes)) if rewrites else source

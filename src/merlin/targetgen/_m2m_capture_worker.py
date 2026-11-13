@@ -1076,7 +1076,13 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
             raise ValueError("selected quantization recipe digest does not match its content")
     q, quant_stats = EQ.quantization(a, external_selection, recipe=recipe, quant_for=_quant_for)
     original_snapshot = EQ.external_original_snapshot(
-        selected_export, external_selection, q, original_snapshot, trace_supported=trace_supported
+        selected_export,
+        external_selection,
+        q,
+        original_snapshot,
+        trace_supported=trace_supported,
+        preapplied_identity=EQ.preapplied_export_identity(a, ap),
+        provenance=provenance,
     )
     agreement = None
     if recipe is not None:
@@ -1277,7 +1283,11 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
 
         nl_census = NL.install(mdl)
     trace_options = {"capture_trace": True, "original_frontend_snapshot": original_snapshot} if trace_supported else {}
-    trace_options.update(EQ.normalization_options(loader, external_selection))
+    trace_options.update(EQ.normalization_options(
+        loader, external_selection,
+        preapplied_identity=EQ.preapplied_export_identity(a, ap),
+        manifest_sha256=a.normalization_manifest_sha256,
+    ))
     res = m2m.convert(
         selected_export if selected_export is not None else mdl,
         inputs,
@@ -1471,7 +1481,8 @@ def main(argv=None, *, prepared_program=None, completed=None) -> int:
         from m2m.capture.bundle import write_bundle
 
         # Reuse the actual typed conversion and its prepared ExportedProgram.
-        # A second export can reorder lifted constants or sever source lineage.
+        # The bundle writer executes this exact export; conversion_result
+        # keeps the trace and weights without a second export.
         write_bundle(
             selected_export if selected_export is not None else mdl,
             tuple(inputs),
