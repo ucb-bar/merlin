@@ -237,6 +237,67 @@ def sink_concats(source, invariant, static, rules):
     return replace(source, nodes=tuple(ordered)), sunk
 
 
+def materialize_operand_storage(source, invariant, static, rules):
+    """Publish invariant operands in the storage order their per-step readers natively expect.
+
+    A per-step node may read an invariant value through a declared operand storage
+    permutation (``rules.operand_storage(node)`` -> {input index: perm}, storage dim j
+    holding logical dim perm[j]). The permutation is then materialized once, by an exact
+    transpose to logical order next to the invariant value, and the reader reads that
+    transpose without the permutation (``rules.without_operand_storage(node, index)``).
+    The transpose is invariant, so it runs in the preamble.
+    """
+    if rules is None or not hasattr(rules, "operand_storage"):
+        return source, []
+    from .model import IndexMap, pointwise_identity_maps
+
+    hoisted, _ = _classify(source, invariant, static)
+    nodes = {node.id: node for node in source.nodes}
+    added, replaced, records = {}, {}, []
+    for node in source.nodes:
+        if node.id in hoisted:
+            continue
+        current = node
+        for index, perm in sorted(rules.operand_storage(node).items()):
+            key = node.inputs[index]
+            if key not in hoisted or tuple(perm) == tuple(range(len(perm))):
+                continue
+            stored = nodes[key]
+            rank = len(stored.type.shape)
+            shape = [0] * rank
+            for position, dimension in enumerate(perm):
+                shape[dimension] = stored.type.shape[position]
+            name = f"{key}_storage_" + "".join(map(str, perm))
+            if name not in added:
+                read = IndexMap(
+                    rank,
+                    tuple(tuple(int(column == perm[row]) for column in range(rank)) for row in range(rank)),
+                    (0,) * rank,
+                )
+                added[name] = SemanticNode(
+                    name,
+                    "transpose",
+                    (key,),
+                    replace(stored.type, shape=tuple(shape)),
+                    index_maps=(read, pointwise_identity_maps(rank, 1)[-1]),
+                )
+            current = rules.without_operand_storage(current, index)
+            current = replace(current, inputs=tuple(name if i == index else k for i, k in enumerate(current.inputs)))
+            records.append({"reader": node.id, "input": index, "value": key, "perm": list(perm), "node": name})
+        if current is not node:
+            replaced[node.id] = current
+    if not records:
+        return source, []
+    after = {}
+    for transposed in added.values():
+        after.setdefault(transposed.inputs[0], []).append(transposed)
+    result = []
+    for node in source.nodes:
+        result.append(replaced.get(node.id, node))
+        result.extend(after.get(node.id, ()))
+    return replace(source, nodes=tuple(result)), records
+
+
 def split_session(source, invariant_inputs, static_inputs, part, rules=None):
     """Return (part source, receipt); the receipt is empty when nothing is invariant."""
     if part not in PARTS:
@@ -247,6 +308,7 @@ def split_session(source, invariant_inputs, static_inputs, part, rules=None):
     _classify(source, invariant, static)  # validates the declaration on the original request
     original_source = source
     source, sunk = sink_concats(source, set(invariant), set(static), rules)
+    source, materialized = materialize_operand_storage(source, invariant, static, rules)
     hoisted, frontier = _classify(source, invariant, static)
     receipt = {
         "schema": SCHEMA,
@@ -256,6 +318,7 @@ def split_session(source, invariant_inputs, static_inputs, part, rules=None):
         "rules": getattr(rules, "identity", None),
         "before_digest": original_source.digest(),
         "sunk_concats": sunk,
+        "materialized_storage": materialized,
         "frontier": frontier,
     }
     if not frontier:
@@ -326,6 +389,7 @@ def verify_session_hoisting(source, record, rules=None):
         "static_inputs",
         "rules",
         "sunk_concats",
+        "materialized_storage",
         "before_digest",
         "frontier",
         "after_digest",

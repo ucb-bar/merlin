@@ -132,3 +132,39 @@ def test_concat_does_not_sink_through_a_reshape_that_mixes_the_axis():
     source = _sink_source(tail_shape=(4, 3, 4))  # rows of 12 straddle the concat boundary
     _, record = split_session(source, ("kv",), (), "step", SinkRules())
     assert record["sunk_concats"] == []
+
+
+class StorageRules:
+    identity = "test.storage_rules.v1"
+
+    def operand_storage(self, node):
+        return {1: (1, 0)} if node.op == "contract" and dict(node.attrs).get("rhs_perm") == "1,0" else {}
+
+    def without_operand_storage(self, node, index):
+        return SemanticNode(node.id, node.op, node.inputs, node.type, ())
+
+
+def test_invariant_operand_storage_is_materialized_once_in_the_preamble():
+    def t(shape):
+        return TensorType(shape, "f32", "raw-bit-pattern")
+
+    nodes = (
+        SemanticNode("kv", "input", (), t((4, 3)), effect="input"),
+        SemanticNode("x", "input", (), t((2, 3)), effect="input"),
+        SemanticNode("v", "copy", ("kv",), t((4, 3))),
+        SemanticNode("y", "contract", ("x", "v"), t((2, 4)), (("rhs_perm", "1,0"),)),
+    )
+    source = KernelRequest(
+        nodes, ("y",), ("external",), (("kv", "external"), ("x", "external")), "test-target", "diagnostic"
+    )
+    preamble, record = split_session(source, ("kv",), (), "preamble", StorageRules())
+    assert record["materialized_storage"] == [
+        {"reader": "y", "input": 1, "value": "v", "perm": [1, 0], "node": "v_storage_10"}
+    ]
+    assert preamble.outputs == ("v_storage_10",)
+    assert {n.id: n.type.shape for n in preamble.nodes}["v_storage_10"] == (3, 4)
+    step, step_record = split_session(source, ("kv",), (), "step", StorageRules())
+    y = {n.id: n for n in step.nodes}["y"]
+    assert y.inputs == ("x", "v_storage_10") and y.attrs == ()
+    for part, receipt in ((preamble, record), (step, step_record)):
+        assert verify_session_hoisting(part, receipt, StorageRules()).digest() == source.digest()
