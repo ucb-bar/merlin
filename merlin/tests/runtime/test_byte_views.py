@@ -219,3 +219,23 @@ def test_arena_refuses_invalid_external_views(external, message):
         plan_bounded_arena(
             program, requirements(program, external=external + ((("e", "a", 64),) if external[0][0] == "m" else ()))
         )
+
+
+def test_parameter_declaration_hook_is_optional_and_receives_bound_ids():
+    from merlin.compile.semantic_application import _declare_parameters
+
+    class Adapter:
+        declared = None
+
+        def declare_application_parameters(self, node_ids):
+            self.declared = node_ids
+
+    class Parameters:
+        node_ids = ("arg3", "arg7")
+
+    adapter = Adapter()
+    _declare_parameters(adapter, Parameters())
+    assert adapter.declared == ("arg3", "arg7")
+    _declare_parameters(adapter, None)
+    assert adapter.declared == ()
+    _declare_parameters(object(), Parameters())  # adapters without the hook are unchanged
