@@ -105,6 +105,15 @@ def _source(args, binding, target_identity):
         source = replace(source, source_identity=sha256(
             (source.source_identity + ":schedule:" + ":".join(row[2] for row in scheduled)).encode()
         ).hexdigest())
+    session_part = getattr(args, "application_session_part", None)
+    session_inputs = tuple(sorted(getattr(args, "application_session_invariant", None) or ()))
+    if bool(session_part) != bool(session_inputs):
+        raise NativeCompilationError(
+            "unsupported_semantics", "session hoisting needs both invariant inputs and a selected part")
+    if session_part:
+        source = replace(source, source_identity=sha256(
+            (source.source_identity + ":session:" + session_part + ":" + ",".join(session_inputs)).encode()
+        ).hexdigest())
     if declaration is not None:
         source = replace(
             source,
@@ -122,6 +131,8 @@ def _source(args, binding, target_identity):
             layout_rules=getattr(adapter, "layout_propagation_rules", None),
             representation_rules=getattr(adapter, "representation_rules", None),
             value_rules=getattr(adapter, "value_numbering_rules", None),
+            session_invariant_inputs=session_inputs,
+            session_part=session_part,
         )
     except MathUnavailable as error:
         raise NativeCompilationError(error.status, str(error)) from error

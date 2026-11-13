@@ -17,6 +17,7 @@ _SCHEDULE_SCHEMA = "merlin.source_preparation.v6"
 _LAYOUT_SCHEMA = "merlin.source_preparation.v7"
 _REPRESENTATION_SCHEMA = "merlin.source_preparation.v8"
 _VALUE_SCHEMA = "merlin.source_preparation.v9"
+_SESSION_SCHEMA = "merlin.source_preparation.v10"
 
 
 def prepare_source(
@@ -29,6 +30,8 @@ def prepare_source(
     layout_rules=None,
     representation_rules=None,
     value_rules=None,
+    session_invariant_inputs=(),
+    session_part=None,
 ):
     """Prepare the source, lift finite input schedules, then drop unread caller-named inputs.
 
@@ -87,6 +90,19 @@ def prepare_source(
         source, record = _lift_schedules(
             source, record, input_schedules, constant_math_policy, include_tensor_constants
         )
+    if session_part is not None:
+        from .session_hoisting import split_session
+
+        before = source
+        source, session = split_session(source, session_invariant_inputs, removable_inputs, session_part)
+        record = {
+            "schema": _SESSION_SCHEMA,
+            "before_digest": before.digest(),
+            "after_digest": source.digest(),
+            "prepared": record,
+            "session": session,
+            "limits": record.get("limits", []),
+        }
     if not removable_inputs:
         return source, record
     from .input_pruning import prune_unused_inputs
@@ -228,6 +244,21 @@ def _prepare_numerical_source(source, *, constant_math_policy=None, include_tens
 
 def verify_source_preparation(source, record, layout_rules=None, representation_rules=None, value_rules=None):
     """Reconstruct the source and replay stage order, limits and numerical policy."""
+    if isinstance(record, dict) and record.get("schema") == _SESSION_SCHEMA:
+        from .session_hoisting import verify_session_hoisting
+
+        if (
+            set(record) != {"schema", "before_digest", "after_digest", "prepared", "session", "limits"}
+            or record["after_digest"] != source.digest()
+            or not isinstance(record["prepared"], dict)
+            or record["prepared"].get("schema") in {_SESSION_SCHEMA, _PRUNED_SCHEMA}
+            or record["limits"] != record["prepared"].get("limits", [])
+        ):
+            raise ValueError("source preparation session receipt has invalid fields or identity")
+        prepared = verify_session_hoisting(source, record["session"])
+        if prepared.digest() != record["before_digest"]:
+            raise ValueError("source preparation session input changed")
+        return verify_source_preparation(prepared, record["prepared"], layout_rules, representation_rules, value_rules)
     if isinstance(record, dict) and record.get("schema") == _VALUE_SCHEMA:
         from .value_numbering import verify_value_numbering
 
@@ -235,7 +266,7 @@ def verify_source_preparation(source, record, layout_rules=None, representation_
             set(record) != {"schema", "before_digest", "after_digest", "prepared", "values", "limits"}
             or record["after_digest"] != source.digest()
             or not isinstance(record["prepared"], dict)
-            or record["prepared"].get("schema") in {_VALUE_SCHEMA, _SCHEDULE_SCHEMA, _PRUNED_SCHEMA}
+            or record["prepared"].get("schema") in {_VALUE_SCHEMA, _SCHEDULE_SCHEMA, _PRUNED_SCHEMA, _SESSION_SCHEMA}
             or record["limits"] != record["prepared"].get("limits", [])
         ):
             raise ValueError("source preparation value numbering receipt has invalid fields or identity")
@@ -250,7 +281,7 @@ def verify_source_preparation(source, record, layout_rules=None, representation_
             set(record) != {"schema", "before_digest", "after_digest", "prepared", "representations", "limits"}
             or record["after_digest"] != source.digest()
             or not isinstance(record["prepared"], dict)
-            or record["prepared"].get("schema") in {_REPRESENTATION_SCHEMA, _SCHEDULE_SCHEMA, _PRUNED_SCHEMA}
+            or record["prepared"].get("schema") in {_REPRESENTATION_SCHEMA, _SCHEDULE_SCHEMA, _PRUNED_SCHEMA, _SESSION_SCHEMA}
             or record["limits"] != record["prepared"].get("limits", [])
         ):
             raise ValueError("source preparation representation receipt has invalid fields or identity")
@@ -265,7 +296,7 @@ def verify_source_preparation(source, record, layout_rules=None, representation_
             set(record) != {"schema", "before_digest", "after_digest", "prepared", "layouts", "limits"}
             or record["after_digest"] != source.digest()
             or not isinstance(record["prepared"], dict)
-            or record["prepared"].get("schema") in {_LAYOUT_SCHEMA, _SCHEDULE_SCHEMA, _PRUNED_SCHEMA}
+            or record["prepared"].get("schema") in {_LAYOUT_SCHEMA, _SCHEDULE_SCHEMA, _PRUNED_SCHEMA, _SESSION_SCHEMA}
             or record["limits"] != record["prepared"].get("limits", [])
         ):
             raise ValueError("source preparation layout receipt has invalid fields or identity")
@@ -299,7 +330,7 @@ def verify_source_preparation(source, record, layout_rules=None, representation_
             set(record) != fields
             or record["after_digest"] != source.digest()
             or not isinstance(record["prepared"], dict)
-            or record["prepared"].get("schema") in {_SCHEDULE_SCHEMA, _PRUNED_SCHEMA}
+            or record["prepared"].get("schema") in {_SCHEDULE_SCHEMA, _PRUNED_SCHEMA, _SESSION_SCHEMA}
             or not isinstance(record["schedules"], list)
             or not record["schedules"]
             or not isinstance(closure, dict)
@@ -396,11 +427,17 @@ def preparation_filename(record):
         _LAYOUT_SCHEMA,
         _REPRESENTATION_SCHEMA,
         _VALUE_SCHEMA,
+        _SESSION_SCHEMA,
     }
     return "source-preparation.json" if composite else "source-constant-folding.json"
 
 
 def preparation_counts(record):
+    if record.get("schema") == _SESSION_SCHEMA:
+        return {
+            **preparation_counts(record["prepared"]),
+            "source_session_frontier_values": len(record["session"]["frontier"]),
+        }
     if record.get("schema") == _VALUE_SCHEMA:
         return {
             **preparation_counts(record["prepared"]),

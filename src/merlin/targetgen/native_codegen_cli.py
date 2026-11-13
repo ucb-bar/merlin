@@ -121,6 +121,15 @@ def add_native_codegen_commands(sub, handlers):
         help="source-bound exact input schedule and selected step JSON; repeat for independent inputs"
     )
     native_compile.add_argument(
+        "--application-session-invariant", action="append",
+        help="runtime input node id (for example arg808) fixed across the steps of one inference; "
+        "with --application-session-part, invariant work is hoisted into a once-per-inference preamble",
+    )
+    native_compile.add_argument(
+        "--application-session-part", choices=("preamble", "step"),
+        help="publish the once-per-inference preamble (invariant frontier outputs) or the per-step remainder",
+    )
+    native_compile.add_argument(
         "--application-input-schedule", action="append",
         help="source-bound exact input schedule JSON whose constant closure is lifted per step; "
         "one application then serves every step",
@@ -265,6 +274,15 @@ def add_native_codegen_commands(sub, handlers):
     native_verify.add_argument(
         "--application-input-specialization", action="append",
         help="same source-bound exact input schedule and selected step JSON; repeat for independent inputs"
+    )
+    native_verify.add_argument(
+        "--application-session-invariant", action="append",
+        help="runtime input node id (for example arg808) fixed across the steps of one inference; "
+        "with --application-session-part, invariant work is hoisted into a once-per-inference preamble",
+    )
+    native_verify.add_argument(
+        "--application-session-part", choices=("preamble", "step"),
+        help="publish the once-per-inference preamble (invariant frontier outputs) or the per-step remainder",
     )
     native_verify.add_argument(
         "--application-input-schedule", action="append",
