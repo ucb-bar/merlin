@@ -248,9 +248,17 @@ def semantic_staging_buffers(
     for key in request.outputs:
         ends[key] = len(regions) + 1
     return tuple(
-        Buffer(key, storage, extents[key], births[key], ends[key], fixed_start=fixed.get(key),
-               persistent=source[key].effect in {"input", "constant"})
-        for key in source if key in births
+        Buffer(
+            key,
+            storage,
+            extents[key],
+            births[key],
+            ends[key],
+            fixed_start=fixed.get(key),
+            persistent=source[key].effect in {"input", "constant"},
+        )
+        for key in source
+        if key in births
     )
 
 
@@ -316,14 +324,20 @@ def outline_semantic_regions(
         key = min(ready, key=lambda key: (selected[key].nodes, key))
         ordered.append(key)
         pending.remove(key)
+    from merlin.compile.byte_views import BYTE_VIEW, checked_view_offset
+
     calls, receipts = [], []
     kept = {key for key, buffer in logical.buffers.items() if buffer.kind in {"arg", "const"}} | set(request.outputs)
     for key in ordered:
         inputs, outputs = boundaries[key]
         kept.update((*inputs, *outputs))
+        if selected[key].placement == BYTE_VIEW:
+            # A proven byte view copies nothing: the arena binds its result
+            # inside the operand. Re-prove the provider's claim here.
+            checked_view_offset(slices[key], selected[key])
         calls.append(
             Node(
-                "dispatch",
+                "view" if selected[key].placement == BYTE_VIEW else "dispatch",
                 selected[key].implementation,
                 list(inputs),
                 list(outputs),

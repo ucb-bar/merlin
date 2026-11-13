@@ -63,9 +63,13 @@ def _loop_authority(program, calls):
 
 def prepare_dispatch_loop(program, calls, *, offset, period, trip_count):
     """Capture current source, selected plan, memory and ordered call bindings."""
-    if (any(type(v) is not int for v in (offset, period, trip_count))
-            or offset < 0 or period < 1 or trip_count < 2
-            or offset + period * trip_count > len(program.dispatch.nodes)):
+    if (
+        any(type(v) is not int for v in (offset, period, trip_count))
+        or offset < 0
+        or period < 1
+        or trip_count < 2
+        or offset + period * trip_count > len(program.dispatch.nodes)
+    ):
         raise ValueError("invalid dispatch loop bounds")
     return DispatchLoop(offset, period, trip_count, _loop_authority(program, calls))
 
@@ -78,20 +82,27 @@ def prepare_dispatch_loop_from_plan(program, calls, record, *, requests, source_
     """
     from .region_loop import expand_region_loop
 
-    if (not isinstance(record, dict)
-            or record.get("schema") != "merlin.application_loop_plan.v1"
-            or record.get("source_request_digest") != source_request_digest):
+    if (
+        not isinstance(record, dict)
+        or record.get("schema") != "merlin.application_loop_plan.v1"
+        or record.get("source_request_digest") != source_request_digest
+    ):
         raise ValueError("application loop plan differs from current source")
     region_loop = record.get("region_loop")
-    if (not isinstance(region_loop, dict)
-            or region_loop.get("schema") != "merlin.region_loop.v1"
-            or region_loop.get("mode") != "analysis_only"):
+    if (
+        not isinstance(region_loop, dict)
+        or region_loop.get("schema") != "merlin.region_loop.v1"
+        or region_loop.get("mode") != "analysis_only"
+    ):
         raise ValueError("application loop plan has no repeated region")
     requests = list(requests)
     if expand_region_loop(region_loop) != requests or len(requests) != len(program.dispatch.nodes):
         raise ValueError("application loop plan differs from current region requests")
     return prepare_dispatch_loop(
-        program, calls, offset=region_loop["offset"], period=region_loop["period"],
+        program,
+        calls,
+        offset=region_loop["offset"],
+        period=region_loop["period"],
         trip_count=region_loop["trip_count"],
     )
 
@@ -214,9 +225,14 @@ def emit_program_c(
         ):
             raise ValueError("dispatch loop differs from current source, plan or bindings")
 
+    external_views = {name: (parent, offset) for name, parent, offset in requirements.external_views}
+
     def pointer(key):
         if key in slots:
             return f"buffers[{slots[key]}].data"
+        if key in external_views:
+            parent, offset = external_views[key]
+            return f"((unsigned char *){pointer(parent)} + {offset}u)"
         return f"((unsigned char *)arena + {memory.offsets[key]}u)"
 
     upper = name.upper()
@@ -444,8 +460,12 @@ int {name}_run_loop({name}_state *state, void *arena, size_t arena_bytes,
     if read_only_inputs:
         description["read_only_inputs"] = list(read_only_inputs)
     if loop is not None:
-        description["loop"] = dict(schema="merlin.dispatch_loop.v1", **vars(loop),
-                                   entry=name + "_run_loop", admission="target_hook_before_execution")
+        description["loop"] = dict(
+            schema="merlin.dispatch_loop.v1",
+            **vars(loop),
+            entry=name + "_run_loop",
+            admission="target_hook_before_execution",
+        )
     # Validate JSON serializability before returning any generated source.
     json.dumps(description, sort_keys=True)
     return description, files

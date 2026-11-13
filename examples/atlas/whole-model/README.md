@@ -707,3 +707,49 @@ saved facts; it does not download a model or silently select a reference backend
 The [unchanged quantized FX route](unchanged_fx/README.md) preserves original TinyLlama parameter bytes through regional compilation, execution, and cache phases.
 
 Follow the [layer-0 and whole-model run guide](unchanged_fx/README.md#live-capture-and-the-standard-application-compiler) for source regeneration, adapter setup, phase-specific compiler flags, and test entry points.
+
+## Pinned SmolVLA quantized action measurement
+
+[`smolvla_quantized_full_seed0_workload.json`](smolvla_quantized_full_seed0_workload.json)
+is derived from the full pretrained model2MLIR three-stage session captured
+with the Atlas TorchAO E8M0/FP8 policy. It declares one prefix, ten flow
+steps, and one action decode, all timed. The synthetic input and
+`source_paper_ready: false` status are preserved. The `complete` phase names
+are required coverage slots, not claims that a complete stage fits or has run
+on Atlas. One attention head, expert MLP, or gate projection may be compared
+as a diagnostic but cannot fill those slots. Diagnostic manifests use
+`workload_scope: "diagnostic"` and never emit `full_chunk_*` totals, even
+when every diagnostic phase passes.
+
+The policy ID is
+`d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6`.
+Its source plan, numerical receipt, and M50×N128×K720 gate fixture are in the
+sibling model2MLIR task's `workloads/smolvla/fixtures/full_session_seed0`.
+The three-stage source capture is 705 MiB of packed weights per neural stage,
+and its source prefix KV cache is 4,628,480 bytes. The physical no-DRAM board
+must therefore use compiler-generated streamed phases with explicit state
+and transfer accounting. The [measurement contract](MEASUREMENT_CONTRACT.md)
+keeps those board receipts separate from DDR3 FireSim timing and refuses
+whole-chunk totals until every declared phase has qualified receipts.
+
+## Native application work census
+
+`profile_application_work.py` binds dense source contractions to the
+compiler-selected output buffers and verifies their machine program hashes
+and MXU unit fields. It handles batch broadcasting and RHS orientation,
+excludes dead source nodes, and leaves mixed-unit or hidden fused work
+unassigned rather than inventing a split. Source op ordinals must not be
+used as region IDs: constant folding and fusion change that correspondence.
+
+```sh
+python examples/atlas/whole-model/profile_application_work.py \
+  --application "$APPLICATION_DIR" --stage flow_denoise --invocation 0 \
+  --out "$TMPDIR/flow0-static-work.json"
+```
+
+This is static accounting, not an execution receipt. `execution_qualified`
+is false and runtime cycles/utilization stay null. The per-operation shape
+census is not a universal VPU lane count: dtype conversion, reductions,
+masking and compiler decomposition need the operation-class rules in
+[`UTILIZATION_METHOD.md`](UTILIZATION_METHOD.md). Only measured execution
+can fill the stage/invocation coverage slots above.

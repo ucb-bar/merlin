@@ -17,19 +17,24 @@ from typing import Protocol
 
 from merlin.common.content_store import digest_file
 from merlin.runtime.program import build_program
-from merlin.semantic_compiler.model import KernelRequest
 from merlin.semantic_compiler.codegen import current_codegen_options
 from merlin.semantic_compiler.materialization import (
-    MaterializationCache, canonical_request, materialization_key, materialization_region, materialization_session,
+    MaterializationCache,
+    canonical_request,
+    materialization_key,
+    materialization_region,
+    materialization_session,
 )
+from merlin.semantic_compiler.model import KernelRequest
 from merlin.semantic_compiler.source_preparation import preparation_filename, verify_source_preparation
 from merlin.semantic_compiler.target_binding import NativeCompilationError, verify_native_publication
-from merlin.xdsl_dialects.lowering.arena_plan import ArenaPlanError, ArenaRequirements, MemoryPlan
-from merlin.xdsl_dialects.lowering.global_plan import GlobalPlan
+from merlin.xdsl_dialects.lowering.arena_plan import ArenaPlanError, ArenaRequirements, MemoryPlan, _buf_bytes
+from merlin.xdsl_dialects.lowering.global_plan import GlobalPlan, representation_physical_sizes
 from merlin.xdsl_dialects.lowering.global_plan_emission import dispatch_digest
 
 from .application_c import emit_application_c
 from .application_plan import application_plan
+from .byte_views import BYTE_VIEW, byte_view_region, view_storage
 from .c_sources import c_source_pair
 from .dispatch_c import DispatchCall, emit_program_c, prepare_dispatch_loop_from_plan
 from .semantic_regions import outline_semantic_regions
@@ -75,25 +80,50 @@ def _sha(data):
 
 
 def _render(
-    source, adapter, name, capacity, compiled, *, memory_plan=None, state=None, parameters=None, native_root=None,
+    source,
+    adapter,
+    name,
+    capacity,
+    compiled,
+    *,
+    memory_plan=None,
+    state=None,
+    parameters=None,
+    native_root=None,
     emit_region_loop=False,
 ):
     if type(emit_region_loop) is not bool:
         raise TypeError("region loop emission needs an explicit Boolean")
     plan = application_plan(source, adapter)
     outlined = outline_semantic_regions(source, entry=name, plan=plan)
+    # Selected representations may store a buffer in more than its dense
+    # logical bytes (for example padded target tiles); size the arena by them.
+    physical_sizes = representation_physical_sizes(plan)
+
+    def requirements(graph):
+        aliases, external_views = view_storage(graph, plan)
+        return ArenaRequirements(
+            capacity,
+            tuple(2 * i for i in range(len(graph.nodes))),
+            tuple(2 * i + 1 for i in range(len(graph.nodes))),
+            aliases=aliases,
+            external_views=external_views,
+            dispatch_digest=dispatch_digest(graph),
+            # Keep at least the dense logical extent so arena checks stay uniform.
+            physical_sizes=tuple(
+                (key, max(size, _buf_bytes(graph.buffers[key].shape, graph.buffers[key].dtype)))
+                for key, size in physical_sizes
+                if key in graph.buffers
+            ),
+        )
+
     try:
         program = build_program(
             outlined.logical,
             global_plan=plan,
             global_plan_emitter=outlined,
             memory_plan=memory_plan,
-            memory_requirements=lambda graph: ArenaRequirements(
-                capacity,
-                tuple(2 * i for i in range(len(graph.nodes))),
-                tuple(2 * i + 1 for i in range(len(graph.nodes))),
-                dispatch_digest=dispatch_digest(graph),
-            ),
+            memory_requirements=requirements,
         )
     except ArenaPlanError as error:
         raise NativeCompilationError("resource_limit", "application buffer placement: " + str(error)) from error
@@ -137,7 +167,9 @@ def _render(
   return {lowered.symbol}(context,ordered_inputs,ordered_outputs);
 }}
 """)
-        calls[index] = DispatchCall(symbol, placements[key], context_index=index)
+        calls[index] = DispatchCall(
+            symbol, placements[key], alias_safe=placements[key] == BYTE_VIEW, context_index=index
+        )
         summaries.append(
             {
                 "id": key,
@@ -169,16 +201,26 @@ def _render(
         files["application-loop-plan.json"] = _json(loop_plan)
     if emit_region_loop:
         dispatch_loop = prepare_dispatch_loop_from_plan(
-            program, calls, loop_plan, requests=[region.record() for _, region in outlined.regions],
+            program,
+            calls,
+            loop_plan,
+            requests=[region.record() for _, region in outlined.regions],
             source_request_digest=source.digest(),
         )
     driver, driver_files = emit_program_c(
-        program, name + "_driver", calls,
+        program,
+        name + "_driver",
+        calls,
         read_only_inputs=parameters.node_ids if parameters is not None else (),
         loop=dispatch_loop,
     )
     interface, interface_files = emit_application_c(
-        source, driver, driver_files, name, capacity=capacity, parameters=parameters,
+        source,
+        driver,
+        driver_files,
+        name,
+        capacity=capacity,
+        parameters=parameters,
     )
     from merlin.targetgen.host_linkage_contract import merge_linkage_requirements
 
@@ -201,9 +243,14 @@ def _render(
         initialization, state_files = state.emit_initializers(name, input_order=interface["inputs"])
         state_record = {**state.record(), **initialization}
         if parameters is not None:
-            state_record["ports"] = [{**row, "source_input_index": row["input_index"],
-                                      "input_index": interface["inputs"].index(row["node_id"])}
-                                     for row in state_record["ports"]]
+            state_record["ports"] = [
+                {
+                    **row,
+                    "source_input_index": row["input_index"],
+                    "input_index": interface["inputs"].index(row["node_id"]),
+                }
+                for row in state_record["ports"]
+            ]
         interface["model_state"] = state_record
         files["application-state.json"] = _json(state_record)
         for filename, text in state_files.items():
@@ -293,6 +340,17 @@ original-model accuracy or execution on an integrated SoC or FPGA.
     return outlined, summaries, interface, link_sources, files
 
 
+def _declare_parameters(adapter, parameters):
+    """Tell an adapter which application inputs are immutable bound parameters.
+
+    Optional provider hook ``declare_application_parameters(node_ids)``: a
+    target may place their device encoding once at parameter binding.
+    """
+    declare = getattr(adapter, "declare_application_parameters", None)
+    if declare is not None:
+        declare(tuple(parameters.node_ids) if parameters is not None else ())
+
+
 def _region_materialization_contract(adapter, region, alternative):
     identity_hook = getattr(adapter, "materialization_identity", None)
     if identity_hook is None:
@@ -309,7 +367,9 @@ def _region_materialization_contract(adapter, region, alternative):
     else:
         contract = identity_hook(region, alternative)
     if not isinstance(contract, dict) or set(contract) != {
-        "target_choice", "compilation_identity", "source_identity_policy"
+        "target_choice",
+        "compilation_identity",
+        "source_identity_policy",
     }:
         raise ValueError("provider materialization identity contract differs")
     # Snapshot the JSON contract so later provider callbacks cannot change
@@ -321,7 +381,9 @@ def _region_materialization_key(adapter, snapshot, region, alternative, target_s
     if contract is None:
         contract = _region_materialization_contract(adapter, region, alternative)
     return materialization_key(
-        region, target_choice=contract["target_choice"], options=current_codegen_options(),
+        region,
+        target_choice=contract["target_choice"],
+        options=current_codegen_options(),
         source_identity_policy=contract["source_identity_policy"],
         compilation_identity={
             "provider": contract["compilation_identity"],
@@ -334,9 +396,24 @@ def _region_materialization_key(adapter, snapshot, region, alternative, target_s
 
 
 def compile_semantic_application(
-    source, *, adapter, snapshot, target_source, destination, limits, name, capacity, state=None, source_folding=None,
-    parameters=None, allow_host_only=False, reuse_materializations=False, materialization_stats=None,
-    reuse_region_materializations=False, emit_region_loop=False, deterministic_receipts=False,
+    source,
+    *,
+    adapter,
+    snapshot,
+    target_source,
+    destination,
+    limits,
+    name,
+    capacity,
+    state=None,
+    source_folding=None,
+    parameters=None,
+    allow_host_only=False,
+    reuse_materializations=False,
+    materialization_stats=None,
+    reuse_region_materializations=False,
+    emit_region_loop=False,
+    deterministic_receipts=False,
 ):
     """Compile and authenticate every original publication in one cache session.
 
@@ -352,8 +429,11 @@ def compile_semantic_application(
     publication_options = getattr(adapter, "publication_options", None)
     if deterministic_receipts and publication_options is None:
         raise ValueError("target does not support deterministic receipts")
-    publication_scope = (publication_options(deterministic_receipts=deterministic_receipts)
-                         if publication_options is not None else nullcontext())
+    publication_scope = (
+        publication_options(deterministic_receipts=deterministic_receipts)
+        if publication_options is not None
+        else nullcontext()
+    )
     if type(reuse_materializations) is not bool:
         raise TypeError("materialization reuse needs an explicit Boolean")
     if type(reuse_region_materializations) is not bool:
@@ -370,9 +450,23 @@ def compile_semantic_application(
 
 
 def _compile_semantic_application(
-    source, *, adapter, snapshot, target_source, destination, limits, name, capacity, state=None, source_folding=None,
-    parameters=None, allow_host_only=False, reuse_materializations=False, _stats=None,
-    reuse_region_materializations=False, emit_region_loop=False,
+    source,
+    *,
+    adapter,
+    snapshot,
+    target_source,
+    destination,
+    limits,
+    name,
+    capacity,
+    state=None,
+    source_folding=None,
+    parameters=None,
+    allow_host_only=False,
+    reuse_materializations=False,
+    _stats=None,
+    reuse_region_materializations=False,
+    emit_region_loop=False,
 ):
     """Compile selected regions and replay every original publication.
 
@@ -402,6 +496,7 @@ def _compile_semantic_application(
             source, source_folding, getattr(adapter, "layout_propagation_rules", None),
             getattr(adapter, "representation_rules", None))
         (destination / preparation_filename(source_folding)).write_bytes(_json(source_folding))
+    _declare_parameters(adapter, parameters)
     plan = application_plan(source, adapter)
     outlined = outline_semantic_regions(source, entry=name, plan=plan)
     (destination / "selected-plan.json").write_bytes(_json(plan.to_dict()))
@@ -416,22 +511,35 @@ def _compile_semantic_application(
         for i, (key, region) in enumerate(outlined.regions):
             alternative = selected[key]
             _stats["region_calls"] += 1
+            if alternative.placement == BYTE_VIEW:
+                lowered.append(byte_view_region(region, alternative, f"region_{i:03d}"))
+                continue
             contract = _region_materialization_contract(adapter, region, alternative)
             region_key = _region_materialization_key(
-                adapter, snapshot, region, alternative, target_source, limits, contract=contract)
+                adapter, snapshot, region, alternative, target_source, limits, contract=contract
+            )
             with materialization_region(region_key):
                 supports = getattr(adapter, "supports_region_materialization", None)
-                if (reuse_region_materializations
-                        and getattr(adapter, "supports_materialization_cache", False) is True and supports is not None
-                        and supports(region, alternative)):
+                if (
+                    reuse_region_materializations
+                    and getattr(adapter, "supports_materialization_cache", False) is True
+                    and supports is not None
+                    and supports(region, alternative)
+                ):
                     materialized = cache.get(region_key)
                     if materialized is None:
                         canonical = canonical_request(region, source_identity_policy=contract["source_identity_policy"])
                         _stats["region_compiles"] += 1
                         _stats["region_materializations"] += 1
                         materialized = adapter.materialize_region(
-                            snapshot, canonical, alternative, f"canonical_{i:03d}",
-                            canonical_root, target_source, limits)
+                            snapshot,
+                            canonical,
+                            alternative,
+                            f"canonical_{i:03d}",
+                            canonical_root,
+                            target_source,
+                            limits,
+                        )
                         if materialized is None:
                             # A target may find a construction it cannot bind
                             # after checking the canonical materialization.
@@ -442,17 +550,33 @@ def _compile_semantic_application(
                         _stats["region_hits"] += 1
                     if materialized is declined:
                         _stats["region_compiles"] += 1
-                        lowered.append(adapter.compile_region(
-                            snapshot, region, alternative, f"region_{i:03d}", segments, target_source, limits))
+                        lowered.append(
+                            adapter.compile_region(
+                                snapshot, region, alternative, f"region_{i:03d}", segments, target_source, limits
+                            )
+                        )
                     else:
-                        lowered.append(adapter.bind_materialization(
-                            materialized, region, alternative, f"region_{i:03d}", segments, target_source))
+                        lowered.append(
+                            adapter.bind_materialization(
+                                materialized, region, alternative, f"region_{i:03d}", segments, target_source
+                            )
+                        )
                 else:
                     _stats["region_compiles"] += 1
-                    lowered.append(adapter.compile_region(
-                        snapshot, region, alternative, f"region_{i:03d}", segments, target_source, limits))
+                    lowered.append(
+                        adapter.compile_region(
+                            snapshot, region, alternative, f"region_{i:03d}", segments, target_source, limits
+                        )
+                    )
     _, summaries, interface, links, files = _render(
-        source, adapter, name, capacity, lowered, state=state, parameters=parameters, native_root=destination,
+        source,
+        adapter,
+        name,
+        capacity,
+        lowered,
+        state=state,
+        parameters=parameters,
+        native_root=destination,
         emit_region_loop=emit_region_loop,
     )
     if parameters is not None:
@@ -477,8 +601,11 @@ def _compile_semantic_application(
                     "binary_sha256": manifest["binary_sha256"],
                 }
             )
-    if not rows and (not allow_host_only or not summaries
-            or any(row["placement"] != "host" or row["native_programs"] for row in summaries)):
+    if not rows and (
+        not allow_host_only
+        or not summaries
+        or any(row["placement"] != "host" or row["native_programs"] for row in summaries)
+    ):
         raise ValueError("native application has no accelerator program")
     manifest = {
         "schema": "merlin.semantic_application.v1",
@@ -531,8 +658,19 @@ def _compile_semantic_application(
 
 
 def verify_semantic_application(
-    source, *, adapter, snapshot, target_source, artifact, state=None, source_folding=None, parameters=None,
-    allow_host_only=False, limits=None, reuse_materializations=False, materialization_stats=None,
+    source,
+    *,
+    adapter,
+    snapshot,
+    target_source,
+    artifact,
+    state=None,
+    source_folding=None,
+    parameters=None,
+    allow_host_only=False,
+    limits=None,
+    reuse_materializations=False,
+    materialization_stats=None,
 ):
     """Authenticate original exports with fresh tools in an independent session.
 
@@ -553,8 +691,19 @@ def verify_semantic_application(
 
 
 def _verify_semantic_application(
-    source, *, adapter, snapshot, target_source, artifact, state=None, source_folding=None, parameters=None,
-    allow_host_only=False, limits=None, reuse_materializations=False, _stats=None,
+    source,
+    *,
+    adapter,
+    snapshot,
+    target_source,
+    artifact,
+    state=None,
+    source_folding=None,
+    parameters=None,
+    allow_host_only=False,
+    limits=None,
+    reuse_materializations=False,
+    _stats=None,
 ):
     """Replay source partitioning, region exports, buffer planning and C generation."""
     manifest = json.loads((artifact / "manifest.json").read_bytes())
@@ -596,18 +745,22 @@ def _verify_semantic_application(
     )
     if parameters is not None and digest_file(artifact / "handoff/parameters.bin")[0] != parameters.payload_sha256:
         raise ValueError("model parameter blob differs from the staged weights")
+    _declare_parameters(adapter, parameters)
     plan = application_plan(source, adapter)
     outlined = outline_semantic_regions(source, entry=manifest["application_name"], plan=plan)
     selected = {item.id: item for item in plan.selected}
     compiled = []
     for i, (key, region) in enumerate(outlined.regions):
         alternative = selected[key]
-        region_key = _region_materialization_key(
-            adapter, snapshot, region, alternative, target_source, limits)
+        if alternative.placement == BYTE_VIEW:
+            compiled.append(byte_view_region(region, alternative, f"region_{i:03d}"))
+            continue
+        region_key = _region_materialization_key(adapter, snapshot, region, alternative, target_source, limits)
         with materialization_region(region_key):
             _stats["region_replays"] += 1
-            compiled.append(adapter.export_region(
-                region, alternative, f"region_{i:03d}", artifact / "segments", target_source))
+            compiled.append(
+                adapter.export_region(region, alternative, f"region_{i:03d}", artifact / "segments", target_source)
+            )
     _, summaries, interface, links, files = _render(
         source,
         adapter,

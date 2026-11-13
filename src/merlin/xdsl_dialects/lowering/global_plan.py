@@ -24,6 +24,12 @@ from .dispatch_program import DispatchProgram
 
 GLOBAL_PLAN_SCHEMA = "global_plan_v1"
 
+# Placement vocabulary for buffer representations. ``host_memory`` buffers are
+# addressed by the host program; ``device_dram`` buffers live in an accelerator
+# DMA arena and are never touched by the host between launches.
+HOST_MEMORY = "host_memory"
+DEVICE_DRAM = "device_dram"
+
 
 @dataclass(frozen=True)
 class CycleInterval:
@@ -369,4 +375,121 @@ def verify_global_plan(program: DispatchProgram, plan: GlobalPlan) -> list[str]:
             problems.append(f"arena offset names absent buffer {buffer!r}")
         if offset < 0 or offset > plan.arena_bytes:
             problems.append(f"arena offset for {buffer!r} is outside the arena")
+    return problems
+
+
+def representation_physical_sizes(plan: GlobalPlan) -> tuple[tuple[str, int], ...]:
+    """Physical bytes of produced buffers whose representation declares them.
+
+    A representation may carry a ``physical_bytes`` attribute when its storage
+    differs from the dense logical size (for example padded device tiles).
+    """
+
+    sizes: dict[str, int] = {}
+    for alternative in plan.selected:
+        for item in alternative.outputs:
+            attributes = dict(item.representation.attributes)
+            if "physical_bytes" in attributes:
+                size = int(attributes["physical_bytes"])
+                if size <= 0:
+                    raise ValueError(f"buffer {item.buffer!r} declares non-positive physical bytes")
+                sizes[item.buffer] = size
+    return tuple(sorted(sizes.items()))
+
+
+def verify_representation_flow(
+    program: DispatchProgram,
+    plan: GlobalPlan,
+    *,
+    device_placements: tuple[str, ...] = (DEVICE_DRAM,),
+) -> list[str]:
+    """Return every producer/consumer edge whose representations do not connect.
+
+    A value read by a selected region must arrive in exactly the representation
+    that region declares: either its producer's declared output representation,
+    or the destination of one explicit transition from that producer to that
+    consumer whose source is the producer's representation. Application inputs,
+    constants and results cross the application boundary: a value in one of
+    ``device_placements`` there needs an explicit boundary transition (producer
+    or consumer ``None``) from or to a host-addressable placement. Unused transitions are refused: a plan
+    cannot price work that no edge performs.
+    """
+
+    problems: list[str] = []
+    producers: dict[str, tuple[str, ValueRepresentation]] = {}
+    for alternative in plan.selected:
+        for item in alternative.outputs:
+            if item.buffer in producers:
+                problems.append(f"buffer {item.buffer!r} has more than one producing alternative")
+            producers[item.buffer] = (alternative.id, item.representation)
+    transitions: dict[tuple[str, str | None, str | None], list[TransitionAlternative]] = {}
+    for transition in plan.transitions:
+        transitions.setdefault((transition.buffer, transition.producer, transition.consumer), []).append(transition)
+    used: set[str] = set()
+
+    def connect(buffer, producer, source, consumer, destination, where):
+        if source == destination:
+            return
+        candidates = transitions.get((buffer, producer, consumer), [])
+        matching = [item for item in candidates if item.source == source and item.destination == destination]
+        if len(matching) != 1:
+            problems.append(
+                f"{where} reads {buffer!r} as {destination.to_dict()} but it is provided as {source.to_dict()}"
+                + (" with no connecting transition" if not matching else " with ambiguous transitions")
+            )
+            return
+        used.add(matching[0].id)
+
+    for alternative in plan.selected:
+        for item in alternative.inputs:
+            buffer = program.buffers.get(item.buffer)
+            if item.buffer in producers:
+                producer, source = producers[item.buffer]
+                connect(
+                    item.buffer,
+                    producer,
+                    source,
+                    alternative.id,
+                    item.representation,
+                    f"alternative {alternative.id!r}",
+                )
+            elif buffer is not None and buffer.kind in ("arg", "const"):
+                if item.representation.placement not in device_placements:
+                    continue
+                boundary = [
+                    transition
+                    for transition in transitions.get((item.buffer, None, alternative.id), [])
+                    if transition.destination == item.representation
+                    and transition.source.placement not in device_placements
+                ]
+                if len(boundary) != 1:
+                    problems.append(
+                        f"alternative {alternative.id!r} reads application value {item.buffer!r} in "
+                        f"{item.representation.placement!r} placement without one boundary transition"
+                    )
+                else:
+                    used.add(boundary[0].id)
+            else:
+                problems.append(f"alternative {alternative.id!r} reads {item.buffer!r}, which nothing produces")
+    for key in dict.fromkeys(program.results):
+        if key not in producers:
+            continue
+        producer, source = producers[key]
+        if source.placement not in device_placements:
+            continue
+        boundary = [
+            transition
+            for transition in transitions.get((key, producer, None), [])
+            if transition.source == source and transition.destination.placement not in device_placements
+        ]
+        if len(boundary) != 1:
+            problems.append(
+                f"application result {key!r} leaves {producer!r} in {source.placement!r} placement "
+                "without one boundary transition"
+            )
+        else:
+            used.add(boundary[0].id)
+    for transition in plan.transitions:
+        if transition.id not in used:
+            problems.append(f"transition {transition.id!r} connects no selected edge")
     return problems
