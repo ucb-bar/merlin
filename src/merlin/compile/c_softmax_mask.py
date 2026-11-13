@@ -1,8 +1,8 @@
 """Render checked affine additive or Boolean masks for a selected softmax policy."""
 
-from math import prod
 import math
 import struct
+from math import prod
 
 from merlin.compile.c_conversions import render_f32_array_c
 from merlin.semantic_compiler.guarded_softmax_source import (
@@ -11,26 +11,49 @@ from merlin.semantic_compiler.guarded_softmax_source import (
 )
 
 
-def render_bf16_row_span_preflight(rows, columns, prefix, *, maximum_lower_bound,
-                                   maximum_upper_bound, maximum_span, masked=False, empty_rows_zero=False):
+def render_bf16_row_span_preflight(
+    rows,
+    columns,
+    prefix,
+    *,
+    maximum_lower_bound,
+    maximum_upper_bound,
+    maximum_span,
+    masked=False,
+    empty_rows_zero=False,
+):
     """Check exact row extrema and span before device I/O on encoded BF16.
 
     Integer limbs represent finite BF16 magnitudes in units of 2^-149.
     Their exact difference is compared to the provider's binary32 span,
     including tiny contributions that host float subtraction could discard.
     Numerical bounds are supplied by the selected provider, never inferred.
+    maximum_span=None selects a provider domain with maxima bounds only
+    (for example a device-clamped tail); no span comparison is emitted.
     """
+    unlimited = maximum_span is None
+    if unlimited:
+        maximum_span = 1.0
     bounds = (maximum_lower_bound, maximum_upper_bound, maximum_span)
-    if (type(rows) is not int or type(columns) is not int or rows <= 0 or columns <= 0
-            or not prefix.isascii() or not prefix.isidentifier() or not prefix[0].isalpha()
-            or not all(math.isfinite(x) and struct.unpack('<f', struct.pack('<f', x))[0] == x for x in bounds)
-            or maximum_lower_bound > maximum_upper_bound or maximum_span <= 0
-            or empty_rows_zero and not masked):
+    if (
+        type(rows) is not int
+        or type(columns) is not int
+        or rows <= 0
+        or columns <= 0
+        or not prefix.isascii()
+        or not prefix.isidentifier()
+        or not prefix[0].isalpha()
+        or not all(math.isfinite(x) and struct.unpack("<f", struct.pack("<f", x))[0] == x for x in bounds)
+        or maximum_lower_bound > maximum_upper_bound
+        or maximum_span <= 0
+        or empty_rows_zero
+        and not masked
+    ):
         raise ValueError("BF16 row-span preflight needs finite binary32 bounds and nonempty shape")
-    low, high = (float(x).hex() + 'f' for x in bounds[:2])
+    low, high = (float(x).hex() + "f" for x in bounds[:2])
     numerator, denominator = float(maximum_span).as_integer_ratio()
     span = numerator * (1 << 149) // denominator
-    limbs = ','.join(f'{(span >> (64*i)) & ((1 << 64)-1)}ULL' for i in range(5))
+    limbs = ",".join(f"{(span >> (64 * i)) & ((1 << 64) - 1)}ULL" for i in range(5))
     return f"""
 #include <float.h>
 _Static_assert(sizeof(float)==4 && FLT_RADIX==2 && FLT_MANT_DIG==24 && FLT_MAX_EXP==128,
@@ -79,7 +102,7 @@ static int {prefix}_row_span(const uint8_t *in,const uint8_t *keep) {{
     }}
     if (!any) {{ if ({int(empty_rows_zero)}u) continue; return 1; }}
     if (maximum<{low} || maximum>{high}) return 1;
-    if ({prefix}_span_exceeded(max_code,min_code)) return 1;
+    if ({0 if unlimited else 1}u && {prefix}_span_exceeded(max_code,min_code)) return 1;
   }}
   return 0;
 }}
@@ -121,24 +144,34 @@ def render_masked_softmax_inputs(region, mask_shape, spec, pad_element, prefix, 
     high = offset + sum(max(0, c * (n - 1)) for c, n in zip(coefficients, shape, strict=True))
     if low < 0 or high >= prod(mask_shape):
         raise ValueError("masked softmax affine map leaves its source")
-    mask_domain = ("bits>1u" if guarded else
-                   "bits!=0u && bits!=0xff333332u" if finite_additive else
-                   "bits!=0u && bits!=0xff800000u")
+    mask_domain = (
+        "bits>1u"
+        if guarded
+        else "bits!=0u && bits!=0xff333332u"
+        if finite_additive
+        else "bits!=0u && bits!=0xff800000u"
+    )
     score_preflight = ""
     if finite_sentinel_bits is not None:
-        if guarded or type(finite_sentinel_bits) is not int or not 0 <= finite_sentinel_bits <= 0xffffffff:
+        if guarded or type(finite_sentinel_bits) is not int or not 0 <= finite_sentinel_bits <= 0xFFFFFFFF:
             raise ValueError("finite additive sentinel needs an explicit binary32 bit pattern")
         sentinel = struct.unpack("<f", struct.pack("<I", finite_sentinel_bits))[0]
         ranges = spec.admitted_code_ranges
         if not ranges or any(lo // 0x8000 != hi // 0x8000 for lo, hi in ranges):
             raise ValueError("finite additive sentinel needs bounded score encodings")
-        largest = max(value & 0x7fff for pair in ranges for value in pair)
+        largest = max(value & 0x7FFF for pair in ranges for value in pair)
         bound = struct.unpack("<f", struct.pack("<I", largest << 16))[0]
         half_ulp = math.ldexp(1.0, ((finite_sentinel_bits >> 23) & 255) - 127 - 24)
         # Every admitted score and row maximum must leave the addend unchanged
         # under binary32 RNE. Its exponential then rounds to zero in binary32.
-        if (not math.isfinite(sentinel) or sentinel >= 0 or not math.isfinite(bound) or bound <= 0
-                or 2 * bound >= half_ulp or sentinel + bound >= -128):
+        if (
+            not math.isfinite(sentinel)
+            or sentinel >= 0
+            or not math.isfinite(bound)
+            or bound <= 0
+            or 2 * bound >= half_ulp
+            or sentinel + bound >= -128
+        ):
             raise ValueError("finite additive sentinel lacks exact addition and exponential-underflow proof")
         bound_bits = struct.unpack("<I", struct.pack("<f", bound))[0]
         mask_domain = f"bits!=0u && bits!={finite_sentinel_bits}u"

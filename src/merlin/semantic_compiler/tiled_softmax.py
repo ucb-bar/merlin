@@ -47,6 +47,7 @@ class RowSoftmaxTiling:
     descriptor_records: tuple[tuple[str, str], ...]
     empty_rows_zero: bool = False
     sum_order: str = "left_to_right"
+    difference_floor: bytes | None = None
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -93,6 +94,11 @@ class RowSoftmaxTiling:
                 all_masked_rows="positive-zero",
                 denominator_floor="one-before-reciprocal",
             )
+        if self.difference_floor is not None:
+            record.update(
+                difference_floor_hex=self.difference_floor.hex(),
+                difference_floor_application="max(score-row_max,floor)-before-exp",
+            )
         return record
 
 
@@ -105,12 +111,18 @@ def decompose_row_softmax(
     pad_element: bytes,
     empty_rows_zero: bool = False,
     sum_order: str = "left_to_right",
+    difference_floor: bytes | None = None,
 ) -> RowSoftmaxTiling:
     """Use one global maximum and denominator for every row, including N tails.
 
     The provider qualifies pad_element as no greater than any valid score.
     Masks are explicit constants after exponentiation, so padded lanes cannot
     contribute to the denominator. Invalid output lanes are trimmed separately.
+
+    An explicitly selected difference_floor encoding f inserts one
+    elementwise combine_max(score-row_max, f) before every exponential.
+    The provider states and proves what this clamp means numerically; it is
+    the identity whenever every shifted lane is already at least f.
     """
     masked = source.nodes[-1].op == "masked_softmax"
     if type(empty_rows_zero) is not bool or empty_rows_zero and not masked:
@@ -156,6 +168,8 @@ def decompose_row_softmax(
     width = storage_bits(tile_type.dtype) // 8
     if type(pad_element) is not bytes or len(pad_element) != width:
         raise ValueError("row softmax padding differs from the element width")
+    if difference_floor is not None and (type(difference_floor) is not bytes or len(difference_floor) != width):
+        raise ValueError("row softmax difference floor differs from the element width")
     _, mantissa_bits, bias, _ = float_format_params(tile_type.dtype)
     mask_zero = bytes(width)
     mask_one = (bias << mantissa_bits).to_bytes(width, "little")
@@ -214,6 +228,13 @@ def decompose_row_softmax(
                     SemanticNode(name, "input", (), tile_type, (operations["multiply"].required_attrs[0],), "input")
                 )
                 masks.append(name)
+        floor = None
+        if difference_floor is not None:
+            floor = "difference_floor"
+            nodes.append(
+                SemanticNode(floor, "constant", (), tile_type, operations["combine_max"].required_attrs[:1], "constant")
+            )
+            constants.append(ConstantBinding(floor, tile_type.dtype + "-le-raw", (difference_floor * (tm * tn)).hex()))
         maxima = [operation("row_max", (value,)) for value in inputs]
         maximum = maxima[0]
         for partial in maxima[1:]:
@@ -221,6 +242,8 @@ def decompose_row_softmax(
         exponentials, sums = [], []
         for col, value in enumerate(inputs):
             shifted = operation("subtract", (value, maximum))
+            if floor is not None:
+                shifted = operation("combine_max", (shifted, floor))
             exponential = operation("exp", (shifted,))
             if masked:
                 exponential = operation("multiply", (exponential, masks[col]))
@@ -263,7 +286,13 @@ def decompose_row_softmax(
         outputs = tuple(operation("multiply", (exponential, reciprocal)) for exponential in exponentials)
         identity = sha256(
             json.dumps(
-                {"source": source.digest(), "row": row_start, "descriptors": descriptor_records}, sort_keys=True
+                {
+                    "source": source.digest(),
+                    "row": row_start,
+                    "descriptors": descriptor_records,
+                    **({"difference_floor": difference_floor.hex()} if difference_floor is not None else {}),
+                },
+                sort_keys=True,
             ).encode()
         ).hexdigest()
         request = KernelRequest(
@@ -278,7 +307,15 @@ def decompose_row_softmax(
         )
         regions.append(RowSoftmaxRegion(row_start, min(tm, m - row_start), request))
     return RowSoftmaxTiling(
-        source, tile_type, tuple(regions), pad_element, policy, descriptor_records, empty_rows_zero, sum_order
+        source,
+        tile_type,
+        tuple(regions),
+        pad_element,
+        policy,
+        descriptor_records,
+        empty_rows_zero,
+        sum_order,
+        difference_floor,
     )
 
 
