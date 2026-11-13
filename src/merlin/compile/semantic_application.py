@@ -34,6 +34,7 @@ from merlin.xdsl_dialects.lowering.global_plan_emission import dispatch_digest
 
 from .application_c import emit_application_c
 from .application_plan import application_plan
+from .byte_views import BYTE_VIEW, byte_view_region, view_storage
 from .c_sources import c_source_pair
 from .dispatch_c import DispatchCall, emit_program_c, prepare_dispatch_loop_from_plan
 from .semantic_regions import outline_semantic_regions
@@ -98,24 +99,31 @@ def _render(
     # Selected representations may store a buffer in more than its dense
     # logical bytes (for example padded target tiles); size the arena by them.
     physical_sizes = representation_physical_sizes(plan)
+
+    def requirements(graph):
+        aliases, external_views = view_storage(graph, plan)
+        return ArenaRequirements(
+            capacity,
+            tuple(2 * i for i in range(len(graph.nodes))),
+            tuple(2 * i + 1 for i in range(len(graph.nodes))),
+            aliases=aliases,
+            external_views=external_views,
+            dispatch_digest=dispatch_digest(graph),
+            # Keep at least the dense logical extent so arena checks stay uniform.
+            physical_sizes=tuple(
+                (key, max(size, _buf_bytes(graph.buffers[key].shape, graph.buffers[key].dtype)))
+                for key, size in physical_sizes
+                if key in graph.buffers
+            ),
+        )
+
     try:
         program = build_program(
             outlined.logical,
             global_plan=plan,
             global_plan_emitter=outlined,
             memory_plan=memory_plan,
-            memory_requirements=lambda graph: ArenaRequirements(
-                capacity,
-                tuple(2 * i for i in range(len(graph.nodes))),
-                tuple(2 * i + 1 for i in range(len(graph.nodes))),
-                dispatch_digest=dispatch_digest(graph),
-                # Keep at least the dense logical extent so arena checks stay uniform.
-                physical_sizes=tuple(
-                    (key, max(size, _buf_bytes(graph.buffers[key].shape, graph.buffers[key].dtype)))
-                    for key, size in physical_sizes
-                    if key in graph.buffers
-                ),
-            ),
+            memory_requirements=requirements,
         )
     except ArenaPlanError as error:
         raise NativeCompilationError("resource_limit", "application buffer placement: " + str(error)) from error
@@ -159,7 +167,9 @@ def _render(
   return {lowered.symbol}(context,ordered_inputs,ordered_outputs);
 }}
 """)
-        calls[index] = DispatchCall(symbol, placements[key], context_index=index)
+        calls[index] = DispatchCall(
+            symbol, placements[key], alias_safe=placements[key] == BYTE_VIEW, context_index=index
+        )
         summaries.append(
             {
                 "id": key,
@@ -487,6 +497,9 @@ def _compile_semantic_application(
         for i, (key, region) in enumerate(outlined.regions):
             alternative = selected[key]
             _stats["region_calls"] += 1
+            if alternative.placement == BYTE_VIEW:
+                lowered.append(byte_view_region(region, alternative, f"region_{i:03d}"))
+                continue
             contract = _region_materialization_contract(adapter, region, alternative)
             region_key = _region_materialization_key(
                 adapter, snapshot, region, alternative, target_source, limits, contract=contract
@@ -721,6 +734,9 @@ def _verify_semantic_application(
     compiled = []
     for i, (key, region) in enumerate(outlined.regions):
         alternative = selected[key]
+        if alternative.placement == BYTE_VIEW:
+            compiled.append(byte_view_region(region, alternative, f"region_{i:03d}"))
+            continue
         region_key = _region_materialization_key(adapter, snapshot, region, alternative, target_source, limits)
         with materialization_region(region_key):
             _stats["region_replays"] += 1

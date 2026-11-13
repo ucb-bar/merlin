@@ -325,6 +325,9 @@ class ArenaRequirements:
     reserved: tuple[tuple[int, int], ...] = ()
     dispatch_digest: str = ""
     physical_sizes: tuple[tuple[str, int], ...] = ()
+    # Views of caller-owned storage (application inputs and constants): the
+    # view buffer occupies no arena bytes; it addresses ``parent + offset``.
+    external_views: tuple[tuple[str, str, int], ...] = ()
 
 
 def _bounded_arena_inputs(prog: DispatchProgram, requirements: ArenaRequirements):
@@ -378,6 +381,21 @@ def _bounded_arena_inputs(prog: DispatchProgram, requirements: ArenaRequirements
         or not set(requirements.persistent) <= owned
     ):
         raise ArenaPlanError("arena aliases and persistent buffers must name owned intermediates")
+    external_views = {name: (parent, offset) for name, parent, offset in requirements.external_views}
+    if (
+        len(external_views) != len(requirements.external_views)
+        or not set(external_views) <= owned
+        or set(external_views) & (set(aliases) | set(requirements.persistent))
+        or any(
+            parent not in prog.buffers
+            or not (prog.buffers[parent].kind in ("arg", "const") or parent in prog.results)
+            or type(offset) is not int
+            or offset < 0
+            or offset + sizes[name] > sizes[parent]
+            for name, (parent, offset) in external_views.items()
+        )
+    ):
+        raise ArenaPlanError("external views must be in-bounds views of caller-owned buffers")
     first, last, ready, producers = {}, {}, {}, {}
     for index, node in enumerate(prog.nodes):
         for name in node.inputs:
@@ -394,9 +412,13 @@ def _bounded_arena_inputs(prog: DispatchProgram, requirements: ArenaRequirements
         producer = producers.get(name)
         if producer is None or producer.kind != "view" or parent not in producer.inputs:
             raise ArenaPlanError("declared alias must be a view of its source input")
+    for name in external_views:
+        producer = producers.get(name)
+        if producer is None or producer.kind != "view":
+            raise ArenaPlanError("external view must be produced by a view node")
     requests = []
     for name, buffer in prog.buffers.items():
-        if name not in owned:
+        if name not in owned or name in external_views:
             continue
         if name not in first:
             raise ArenaPlanError("intermediate has no producing dispatch")
@@ -440,7 +462,7 @@ def _bounded_arena_stats(prog, requirements, requests, arena_bytes):
         "dispatch_digest": requirements.dispatch_digest,
         "physical_sizes": dict(requirements.physical_sizes),
         "execution_scope": "placement only; target lowering and runtime binding remain required",
-    }
+    } | ({"external_views": [list(row) for row in requirements.external_views]} if requirements.external_views else {})
 
 
 def check_bounded_arena(prog: DispatchProgram, requirements: ArenaRequirements, memory: MemoryPlan) -> None:
@@ -474,23 +496,37 @@ def plan_bounded_arena(prog: DispatchProgram, requirements: ArenaRequirements) -
     # its witness against the completion-aware constraints before accepting it.
     # A failed heuristic is inconclusive; the finite-domain solver still runs.
     if not reservations and all(
-        item.view_of is None and item.fixed_start is None and ARENA_ALIGN % item.alignment == 0 for item in requests
+        item.fixed_start is None and (item.view_of is not None or ARENA_ALIGN % item.alignment == 0)
+        for item in requests
     ):
+        # Views live inside their root: pack roots with the root lifetimes
+        # extended over every view, then place each view at root + offset.
+        from merlin.semantic_compiler.buffer_allocation import _normalize
+
+        _, _, view_roots, lifetimes = _normalize(requests, banks)
+        roots = [item for item in requests if item.view_of is None]
         conflicts = {
             item.name: {
                 other.name
-                for other in requests
+                for other in roots
                 if item.name != other.name
                 and (
-                    item.persistent
-                    or other.persistent
-                    or item.first_event <= other.last_event
-                    and other.first_event <= item.last_event
+                    lifetimes[item.name][2]
+                    or lifetimes[other.name][2]
+                    or lifetimes[item.name][0] <= lifetimes[other.name][1]
+                    and lifetimes[other.name][0] <= lifetimes[item.name][1]
                 )
             }
-            for item in requests
+            for item in roots
         }
-        offsets, _ = pack_disjoint([(item.name, item.extent) for item in requests], conflicts)
+        offsets, _ = pack_disjoint([(item.name, item.extent) for item in roots], conflicts)
+        offsets.update(
+            {
+                item.name: offsets[view_roots[item.name][0]] + view_roots[item.name][1]
+                for item in requests
+                if item.view_of is not None
+            }
+        )
         try:
             check_buffer_allocation(requests, banks, offsets, reservations=reservations)
         except ValueError:
