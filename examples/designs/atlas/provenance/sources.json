@@ -24,7 +24,7 @@
       "source_path": "examples/designs/atlas/spec/isa.py",
       "differs_from_source_commit": false,
       "reference_sha256": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
-      "sha256": "430725bc93aad124e90dd332f0b363870f2adc46f75b4e861a8e6535ef479986"
+      "sha256": "6838d007eb53f6900f4b7e398f969060c00bcdf91a871ad8754aa0b6525c900b"
     },
     {
       "path": "spec/app.py",
@@ -40,5 +40,9 @@
     "licenses/RocketChip-SiFive.txt"
   ],
   "public_format": "merlin.design.v1",
-  "derived_instruction_catalog_sha256": "166e1bb1a3afcdb68214e111a94047680a060ea6974e782f129580b7736277f7"
+  "derived_instruction_catalog_sha256": "166e1bb1a3afcdb68214e111a94047680a060ea6974e782f129580b7736277f7",
+  "public_isa_sha256": "44655ed68392cde5bfe2cae34d5a4e1d07c32a7ddcb9bb314c4d6231d6e225cc",
+  "migration_sources": {
+    "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12."
+  }
 }

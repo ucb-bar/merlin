@@ -110,6 +110,7 @@ DMA_STORE_ANY_WORD_FIELDS = fields([
 ])
 
 DMA_CONFIG_ANY_WORD_FIELDS = fields([
+    ('channel', 12, 3, {'unit': 'dma_channel'}),
     ('host_base_register', 15, 5, {'unit': 'scalar_register'}),
 ])
 

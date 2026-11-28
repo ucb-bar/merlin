@@ -1,0 +1,72 @@
+# Deriving compiler artifacts from the four design views
+
+The design author supplies typed arithmetic in `nums.py`, a primitive with its index maps and physical controls in `sw.py`, the wire layouts in `isa.py`, and workload bindings and quality criteria in `app.py`. The existing declaration reader still handles v1. Gemmini uses additive v2 software and numerical views. The reader validates the field widths, scale grouping and selector values against the ISA inventory.
+
+## Machine dialects
+
+Generate into a fresh directory. Both emitters consume one descriptor and use unsigned encoded field values. The instruction word and each source-register payload have separate namespaces. Config selectors have singleton domains. Emitting a disabled config encoding demonstrates representation only.
+
+```sh
+spec=examples/designs/gemmini/spec
+merlin design machine "$spec" --out "$TMPDIR/gemmini-machine"
+cd "$TMPDIR/gemmini-machine"
+cmake -G Ninja -S dialect/isa -B build -DMLIR_DIR="$MLIR_DIR"
+cmake --build build
+build/machine-opt --encode tests/machine/all.mlir
+MACHINE_OPT="$PWD/build/machine-opt" python -m pytest tests/machine
+```
+
+The native tool parses native MLIR and emits decimal words. The registered xDSL operations supply `encoded()`. Tests compare both encoders at the field boundaries and require both verifiers to reject invalid inputs. The Atlas integration test also accepts `ATLAS_HAND_REPO`, `ATLAS_EMIT`, and the generated Atlas `MACHINE_OPT`. It compares the 99 decoder masks and two sets of hand-assembled instructions against the generated encodings.
+
+## From Python calls to device candidates
+
+```sh
+merlin design workload "$spec" --case partial_tiles --scaled --out "$TMPDIR/scaled"
+m2m capture "$TMPDIR/scaled" --format as_authored --out "$TMPDIR/bundle"
+m2m coverage "$TMPDIR/bundle" > "$TMPDIR/aten.json"
+merlin design coverage "$spec" "$TMPDIR/aten.json" "$TMPDIR/bundle"
+merlin design candidates "$spec" "$TMPDIR/bundle/programs/forward/model.mlir"
+```
+
+Install model2MLIR in the capture environment and Merlin in the analysis environment. The bundle is the boundary between them. `as_authored` preserves an explicitly programmed mixed-integer workload without applying a separate quantizer. Use the default for raw accumulator output. Use `--batched` for two independent products expressed with standard `torch.bmm` and signed widening.
+
+The registry report counts overloads in the installed PyTorch build. For a captured call, it records argument dtypes, shapes, strides, scalar arguments and FX ancestry. Merlin joins this information to verified MLIR and reports the original sites in each matched region. PT2E can replace a framework node by a different graph. The coverage report counts original matches and deployed matches separately. Hardware execution is a further test. Pass the independent Spike grader’s `device-witness.json` to `design coverage --execution` to attach its result to the exact bundle, prepared program and region. For exploration beyond observed sites, install model2MLIR's `coverage` extra and use `m2m probe-aten mm bmm addmm --limit 2 --out DIR` to evaluate the upstream sample inputs.
+
+The shared rules inspect index maps, SSA uses and scalar equations. A raw product requires a zero initializer, signed widening, a bounded inner reduction and sufficient storage. The scaled readout accepts an ordered binary32 multiply by a uniform scalar with a proven finite binary32 product, round-to-nearest-even, signed saturation and a cast. Scalar expressions are composed across single-use, identity-indexed maps. A broadcast i32 bias can preload the accumulator. A positive multiplier lets the readout implement a preceding integer ReLU. A second use keeps a live intermediate outside that fusion. Equal immutable tile operands also allow examination of adjacent shared-tile dispatches. The report lists the supported rules, the partitions and whether enumeration exhausted its bound. Scheduling and measured performance require independent evidence.
+
+Gemmini's `tests/design/test_raw_matmul.py` generates each matrix case with raw, fused and batched products, captures through model2MLIR, calls the OOT conversion on prepared MLIR and builds a RISC-V object. It checks the object's command classes and compares the Spike outputs with widened integer arithmetic. The simulator fixture takes `MERLIN_DESIGN_SPEC`, `GEMMINI_HEADERS` (the gemmini-rocc-tests root), `RISCV_TOOLS` (GCC, Spike, Gemmini extension and pk), and `ATEN_CPU_CAPABILITY=default`. This conversion currently realizes single complete matrix regions.
+
+## Capture and regression
+
+```sh
+merlin design recipe "$spec" --mapping matmul --workload tiny_llama
+merlin design capture "$spec" --mapping matmul --workload resnet50 \
+  --m2m-python "$M2M_PYTHON" --set calibration="$CALIBRATION_IMAGES" --out "$TMPDIR/study"
+merlin design regress "$spec" --workload resnet50 --selection evaluation.json
+```
+
+The capture command derives a `quant_recipe_v1`, runs the ordinary TorchAO PT2E producer, checks the application phase roster, prepares the bundle, and records candidates and input identities. It also accepts a layer workload bound through the same application declarations. Stored-weight recipes derive signed W8A8 contracts, accumulator bias and RNE readout. Runtime activation contractions use per-head calibration only for applications that explicitly supply plane counts and site-quality bounds. Historical release recipes remain separate numerical profiles.
+
+For regression, `evaluation.json` binds `design_sha256`, `workload`, `split`, the pinned `evaluation_manifest`, and a `samples` object. Every file pin contains `path` relative to the selection and `sha256`. Each sample has its frozen `input` ID, `input_file`, and ordered `invocations`. Supply a distinct `noise_seed` for each required noise draw. Every invocation supplies `phase` and the complete `actual` and `deployed` NPZ outputs. Judged invocations also supply `fp32` and `baseline` NPZ files using the same output keys. Optional `layers` bind a layer name to its actual and deployed tensor archives. TinyLlama samples bind a `prefill_input` NPZ containing the actual prompt under `tokens`. The grader verifies it against the frozen corpus and reads the subsequent target IDs directly from that corpus. An optional `continuation` archive must match those IDs.
+
+Integer/bool values, output dtypes, shapes, and all deployed outputs are checked exactly. Layer comparisons default to exact and accept explicit floating tolerances in the numerical view. Quality checks use the application's cohort and metric direction. TinyLlama perplexity scores the final prefill distribution and all but the last decode distribution. It remains report-only in the Gemmini application. This comparator checks supplied arrays. The producer of those arrays owns execution and recurrent-state binding evidence.
+
+## Interpreting ATen coverage
+
+An overload is a starting point for finding examples. The unit of a support claim is a call with operand restrictions. For example, an i8 input to a PyTorch matmul can have a different result width from a matmul on inputs explicitly widened to i32. The original overload alone cannot determine whether either call implements the accelerator equation.
+
+1. Snapshot the installed registry with its overload schemas. Record observed calls before decomposition, including shapes, strides, promotions and scalar constants. A registry entry with zero observations is an open coverage question.
+2. Use the upstream decomposition and frontend arithmetic to expose products, broadcasts and scalar operations. For example, the frontend moves an identity-indexed signed extension into the multiply body of a widened bmm. A plain i32 product has different operand semantics and does not pass the signed-byte guard.
+3. Match the reduction equation, index order, zero initializer, signed widths, tile capacities and accumulation bound. A rank-three product with a shared outer index becomes a sequence of independent two-dimensional products. Check each live consumer against the declared exits. Preserve the intermediate when it has another user. A shared immutable RHS permits an additional two-product candidate when both results fit.
+4. Enumerate compatible regions with the host choice at each contraction. An entry under `regions` means a subexpression matched. A `partition` describes a joint choice. The limit controls the number of partitions, and `complete_for_rules` reports exhaustion of this rule set. The current rules cover static matrix products, a uniform scaled exit, column bias, ReLU and adjacent tile reuse. They do not enumerate arbitrary affine rewrites or every mathematical equivalence.
+5. Compile and grade a Python witness on the target. The execution receipt binds a specific device region, program and output comparison. A matched region inside a composite operator provides evidence for that region. Claim whole-operator lowering only when every live operation in the operator has a legal realization and the assembled result passes. The same requirement applies to a complete model, including recurrent state and host work.
+
+To grow coverage, take an unobserved overload from the registry or an observed operand pattern with no matching region. Probe the upstream samples, inspect their verified MLIR, and add an equivalence to the shared library only when its shape, numerical and memory preconditions can be expressed. Pair each new equivalence with a positive execution and a nearby negative case, such as a different rounding mode. A new hardware fact belongs in the target views only when the current declarations cannot distinguish the legal case from the illegal one.
+
+## Relationship to the paper backend
+
+The complete-model donor study selects Gemmini commit `7cd030e13360fd0961bd83fa288bd9009ba813df` on `paper/refinement/exo-kernels-4plus4h`. Its `experiment/protocol.json` specifies 89 benchmark case IDs and completed-call target cycles on FireSim. Its `compiler/tuning.json` selects, among other decisions, capacity-based dense scheduling, grouped-column RHS prefetch, RHS amortization, ready readout and resident compute epochs. Those are selected schedules for that experiment. This reconstruction enumerates a smaller set of legal dispatches and assigns no timing rank. The old interface-level numerical tests remain independent references for backend arithmetic.
+
+The recipe donor is the full-model repository at `e7df771e8d21a51d4a21a6eeaa50c1baa17a0006`, under `examples/gemmini/protocol/recipes`. Its native-speed profiles include grouped W8A8 readouts and workload-specific activation policies. The current generated recipe obtains weight grouping and accumulator exits from the software and numerical views. Calibration counts, runtime-product precision choices and explicit quality bounds come from the application. Additional historical schedule and recipe variations can be evaluated as distinct conditions.
+
+The matching package versions for the commands above are model2MLIR `102a67d8dbfd8f53cca895ce8e81cdbaec9b76b4` and the Gemmini OOT backend `4de2a58b1ff81906021e1a4fdb2a6880df0cca89`. The Atlas comparison uses handwritten commit `4ecd6947edc5dfe7724fc69b1ec7f395fe01d5ae` and checks machine words. The virtual SSA dialect, DMA scheduling and hardware issue timing need information beyond instruction field layouts.

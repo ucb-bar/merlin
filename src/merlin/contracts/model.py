@@ -56,9 +56,15 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
-            if not isinstance(view, dict) or set(view) != required[key] | {"schema", "target", "unresolved"}:
+            schema = view.get("schema") if isinstance(view, dict) else None
+            extra = {"sw": {"readout_bindings"}, "nums": {"readouts", "regression"}}.get(key, set())
+            version2 = bool(extra and schema == f"merlin.design.{key}.v2")
+            fields = set(view) if isinstance(view, dict) else set()
+            if version2 and key == "nums":
+                fields.add("regression")  # absent budgets select exact comparison
+            if fields != required[key] | (extra if version2 else set()) | {"schema", "target", "unresolved"}:
                 raise ValueError(f"{key}: invalid view fields")
-            if view["schema"] != f"merlin.design.{key}.v1":
+            if not version2 and view["schema"] != f"merlin.design.{key}.v1":
                 raise ValueError(f"{key}: unsupported schema")
             if not isinstance(view["target"], str) or not view["target"].isidentifier():
                 raise ValueError(f"{key}: invalid target name")
@@ -139,11 +145,23 @@ class Design:
             elif not isinstance(reduction["unsupported"], str) or not reduction["unsupported"]:
                 raise ValueError("unsupported arithmetic requires an explanation")
         for name, mapping in self.software["mappings"].items():
-            if set(mapping) != {"operation", "tile", "reduction", "operand_storage", "result_storage", "stages",
+            extra = {"indexing", "retained_inputs"} if self.software["schema"] == "merlin.design.sw.v2" else set()
+            if set(mapping) != extra | {"operation", "tile", "reduction", "operand_storage", "result_storage", "stages",
                                 "transpose_weights", "weight_slots", "result"}:
                 raise ValueError(f"{name}: invalid mapping fields")
             if len(mapping["tile"]) != 3 or mapping["operation"] != "matmul":
                 raise ValueError("this format version admits matrix-product mappings")
+            if extra:
+                maps = mapping["indexing"]
+                if not isinstance(maps, dict) or set(maps) != {"loops","reduce","lhs","rhs","out"}:
+                    raise ValueError("matrix mapping needs its input, result and reduction indices")
+                loops = maps["loops"]
+                if len(loops) != 3 or len(set(loops)) != 3 or not all(isinstance(i,str) and i.isidentifier() for i in loops):
+                    raise ValueError("invalid iteration domain")
+                m,n,k = loops
+                if (maps["reduce"] != k or maps["out"] != [m,n] or maps["lhs"] != [m,k]
+                        or maps["rhs"] != [k,n] or not set(mapping["retained_inputs"]) <= {"lhs","rhs"}):
+                    raise ValueError("unsupported matrix-product index mapping")
             for extent in mapping["tile"]:
                 _positive(extent, "tile extent")
             if mapping["weight_slots"] is not None:
@@ -179,6 +197,8 @@ class Design:
                             raise ValueError("stage control constant does not fit its field")
                     elif not isinstance(control["selector"], str) or not control["selector"]:
                         raise ValueError("stage selector must name a scheduling parameter")
+        from .readout import validate_readouts
+        validate_readouts(self)
         seen = set()
         for case in self.application["matmuls"]:
             if set(case) != {"name", "mapping", "m", "k", "n", "input_bound", "seed"}:
