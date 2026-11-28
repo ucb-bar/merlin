@@ -59,19 +59,22 @@ def _unknown_roots(lifted: dict) -> set[str]:
 
 
 def test_every_atlas_program_runs_to_its_halt_or_to_data_the_emulator_cannot_know(tmp_path):
-    """MERLIN_ATLAS_PROGRAMS: a directory of `<name>.hex` files; MERLIN_ATLAS_SOURCES: directories of
+    """MERLIN_ATLAS_PROGRAMS: directories of `<name>.hex` files separated by ':' (assembled programs, and
+    atlas-mlir kernels compiled with atlas-opt and atlas-emit); MERLIN_ATLAS_SOURCES: directories of
     `<name>.S` separated by ':' (atlas-npu baremetal/assembly and atlas-mlir test/examples)."""
-    facts, programs = _env("MERLIN_ATLAS_FACTS", "MERLIN_ATLAS_PROGRAMS")
+    (facts,) = _env("MERLIN_ATLAS_FACTS")
+    _env("MERLIN_ATLAS_PROGRAMS")
+    programs = [Path(d) for d in os.environ["MERLIN_ATLAS_PROGRAMS"].split(":") if d]
     dirs = [Path(d) for d in os.environ.get("MERLIN_ATLAS_SOURCES", "").split(":") if d]
-    hexes = sorted(programs.glob("*.hex"))
+    hexes = sorted(h for d in programs for h in d.glob("*.hex"))
     assert hexes
     allowed = {"memory the program did not write", "control and status register"}
     for words in hexes:
         source = next((d / f"{words.stem}.S" for d in dirs if (d / f"{words.stem}.S").exists()), None)
-        lifted = api.lift(target=DESIGNS / "atlas" / "cca.json", facts=facts, out=tmp_path / words.stem,
+        lifted = api.lift(target=DESIGNS / "atlas" / "cca.json", facts=facts, out=tmp_path / words.parent.name / words.stem,
                           words=words, source=source)
         reason = lifted["status"]["reason"]
-        assert reason in ("ecall", "ebreak") or (reason.startswith("branch on an unknown value")
+        assert reason in ("ecall", "ebreak", "ran past the last instruction") or (reason.startswith("branch on an unknown value")
                                                 and _unknown_roots(lifted) <= allowed), (words.stem, reason)
         assert all(s["role"] for s in lifted["sites"]), words.stem
 
