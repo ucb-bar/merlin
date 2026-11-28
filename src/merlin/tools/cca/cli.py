@@ -1,0 +1,57 @@
+"""``merlin cca lift``, ``merlin cca show`` and ``merlin cca compare``."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from merlin.tools.cca import api
+
+
+def _register(text: str) -> tuple[str, int]:
+    name, _, value = text.partition("=")
+    return name, int(value, 0)
+
+
+def register(commands) -> None:
+    p = commands.add_parser("lift", help="recover accelerator commands and their operands from a program")
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument("--elf", type=Path, help="linked RISC-V executable")
+    given.add_argument("--words", type=Path, help="one hexadecimal instruction word per line")
+    p.add_argument("--source", type=Path, help="assembly the words were assembled from")
+    p.add_argument("--target", type=Path, required=True, help="design description (cca.json)")
+    p.add_argument("--facts", type=Path, required=True, help="directory written by merlin circt extract")
+    p.add_argument("--entry", help="entry symbol (default main for ELF files, the first word otherwise)")
+    p.add_argument("--set", type=_register, action="append", default=[], metavar="REG=VALUE",
+                   help="initial register value, e.g. a0=0x90000000 (repeatable)")
+    p.add_argument("--budget", type=int, default=50_000_000, help="maximum scalar instructions")
+    p.add_argument("--max-events", type=int, default=5_000, help="commands kept individually")
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=_lift)
+
+    p = commands.add_parser("show", help="print a lifted program, or one command with its provenance")
+    p.add_argument("out", type=Path)
+    p.add_argument("--event", type=int)
+    p.set_defaults(func=lambda a: print(api.show(a.out, a.event)))
+
+    p = commands.add_parser("compare", help="differences between two lifted implementations")
+    p.add_argument("a", type=Path)
+    p.add_argument("b", type=Path)
+    p.add_argument("--out", type=Path)
+    p.set_defaults(func=_compare)
+
+
+def _lift(args) -> int:
+    lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
+                      source=args.source, entry=args.entry, registers=dict(args.set), budget=args.budget,
+                      max_events=args.max_events)
+    st = lifted["status"]
+    print(f"{st['commands']} commands in {st['steps']} instructions; stopped: {st['reason']}")
+    print(f"wrote {args.out / 'lifted.json'} and {args.out / 'report.html'}")
+    return 0
+
+
+def _compare(args) -> int:
+    result = api.compare(args.a, args.b, args.out)
+    for d in result["differences"]:
+        print(f"{d['axis']:<8} {d['key']:<40} {str(d['a'])[:40]:<42} {str(d['b'])[:40]}")
+    return 0

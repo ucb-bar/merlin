@@ -1,0 +1,76 @@
+import struct
+
+import pytest
+
+from merlin.tools.cca import fp
+from merlin.tools.cca.riscv import Machine, State, decode, execute, expand_compressed
+
+RV64 = Machine(64, "byte", 0, "imafdc")
+
+# (compressed, expanded) encodings from llvm-mc for rv64 +c / -c.
+COMPRESSED = [(0x4515, 0x00500513), (0x1141, 0xFF010113), (0x8082, 0x00008067), (0xE406, 0x00113423),
+              (0x60A2, 0x00813083), (0x6508, 0x00853503), (0xC501, 0x00050463), (0xBFF5, 0xFFDFF06F),
+              (0x2505, 0x0015051B), (0x6585, 0x000015B7)]
+
+
+@pytest.mark.parametrize("half,full", COMPRESSED)
+def test_compressed_expansion_matches_the_assembler(half, full):
+    assert expand_compressed(half, RV64) == full
+
+
+def run(words, machine=RV64, regs=None):
+    state = State(machine, regs=[0] + [None] * 31, reg_ids=[0] * 32)
+    for r, v in (regs or {}).items():
+        state.set_reg(r, v, state.new_write(0, (), v, "given"))
+    pc, steps = 0, []
+    for word in words:
+        steps.append(execute(state, pc, decode(word, machine)))
+        pc += 4
+    return state, steps
+
+
+def test_alu_values_and_provenance():
+    # lui a1, 1; addi a1, a1, 16; slli a1, a1, 4
+    state, _ = run([0x000015B7, 0x01058593, 0x00459593])
+    assert state.regs[11] == 0x10100
+    chain = [state.log[state.reg_ids[11]]]
+    while chain[-1].sources:
+        chain.append(state.log[chain[-1].sources[0]])
+    assert [w.pc for w in chain] == [8, 4, 0]
+
+
+def test_unknown_values_propagate_and_branches_report_them():
+    # add a0, a1, a2 with a1 unknown; beq a0, zero, 8
+    state, steps = run([0x00C58533, 0x00050463], regs={12: 1})
+    assert state.regs[10] is None and steps[1].unknown_branch
+
+
+def test_word_addressed_branch_offsets_are_halved():
+    word_machine = Machine(32, "word", 1, "")
+    state = State(word_machine, regs=[0] * 32, reg_ids=[0] * 32)
+    step = execute(state, 10, decode(0x00000463, word_machine))  # beq x0, x0, +8 bytes = 4 words
+    assert step.taken and step.next_pc == 14
+
+
+def test_memory_keeps_the_stored_value_and_its_origin():
+    # addi a0, zero, 77; sd a0, 0(sp); ld a1, 0(sp)
+    state, _ = run([0x04D00513, 0x00A13023, 0x00013583], regs={2: 0x1000})
+    assert state.regs[11] == 77
+    load = state.log[state.reg_ids[11]]
+    store = state.log[load.sources[0]]
+    assert store.note == "store" and state.log[store.sources[0]].pc == 0
+
+
+def bits32(x):
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def test_float_rounding_modes_and_conversions():
+    third = fp.arith("div", 0, bits32(1.0), bits32(3.0), fp.RNE)
+    assert third == bits32(1.0 / 3.0)
+    assert fp.arith("div", 0, bits32(1.0), bits32(3.0), fp.RTZ) == third - 1  # 1/3 rounds up to nearest
+    assert fp.to_int(0, bits32(-2.5), True, 32, fp.RNE) == -2
+    assert fp.to_int(0, bits32(-2.5), True, 32, fp.RMM) == -3
+    assert fp.to_int(0, bits32(float("nan")), True, 32, fp.RTZ) == 2**31 - 1
+    assert fp.from_int(0, 16777217, fp.RNE) == bits32(16777216.0)
+    assert fp.arith("sub", 1, 0x3FF0000000000000, 0x3FF0000000000000, fp.RDN) == 1 << 63  # -0 when rounding down

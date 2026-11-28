@@ -12,6 +12,7 @@ import importlib
 GROUPS = {
     "frontend": "merlin.compiler.frontend.cli",
     "circt": "merlin.tools.circt.cli",
+    "cca": "merlin.tools.cca.cli",
 }
 
 

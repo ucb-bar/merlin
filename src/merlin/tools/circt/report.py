@@ -43,7 +43,7 @@ def listing(facts: FactSet) -> str:
 
 # ---- HTML -----------------------------------------------------------------------------------
 
-_CSS = """
+CSS = """
 :root{--bg:#fbfbf9;--fg:#1d1d1b;--muted:#6b6b66;--card:#fff;--line:#e4e3de;--hl:#fff3c4;--code:#f4f3ef;--accent:#2f5d8a}
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#e8e6e1;--muted:#9a978f;--card:#1f1f1d;--line:#34332f;--hl:#4a3f12;--code:#262523;--accent:#8db5e0}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
@@ -58,7 +58,7 @@ ul.tree{list-style:none;padding-left:18px;margin:0}ul.tree li{margin:1px 0}
 input#filter{width:100%;max-width:420px;padding:6px;margin:8px 0;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:4px}
 """
 
-_JS = """
+SCRIPT = """
 document.getElementById('filter').addEventListener('input',e=>{const q=e.target.value.toLowerCase();
 document.querySelectorAll('details.fact').forEach(d=>{d.style.display=d.textContent.toLowerCase().includes(q)?'':'none'})});
 """
@@ -82,7 +82,7 @@ def _value(value) -> str:
     return "" if value is None else f"<code>{_e(value)}</code>"
 
 
-def _excerpt(sources: Sources, ref: SourceRef) -> str:
+def excerpt_html(sources: Sources, ref: SourceRef) -> str:
     if ref.generated or not sources.path(ref):
         return f'<div class="muted">{_e(_ref_text(sources, ref))}</div>'
     lines = "".join(
@@ -94,7 +94,7 @@ def _excerpt(sources: Sources, ref: SourceRef) -> str:
 def _evidence(sources: Sources, fact: Fact) -> str:
     parts = []
     for ev in fact.evidence:
-        refs = "".join(_excerpt(sources, r) for r in ev.rtl) or '<div class="muted">no source location</div>'
+        refs = "".join(excerpt_html(sources, r) for r in ev.rtl) or '<div class="muted">no source location</div>'
         parts.append(f'<div class="ev"><div class="muted">{_e(ev.instance or ev.module)}</div>'
                      f"<pre>{_e(ev.ir)}</pre>{refs}</div>")
     return "".join(parts)
@@ -129,8 +129,8 @@ def render(facts: FactSet, sources: Sources) -> str:
     return (
         f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>RTL facts: {_e(facts.design)}</title>"
-        f"<style>{_CSS}</style></head><body><header><h1>RTL facts: {_e(facts.design)} (top <code>{_e(facts.top)}</code>)</h1>"
+        f"<style>{CSS}</style></head><body><header><h1>RTL facts: {_e(facts.design)} (top <code>{_e(facts.top)}</code>)</h1>"
         f"<p class=\"muted\">Each fact lists the CIRCT operations that establish it and the source lines they were "
         f"lowered from. Highlighted lines are the cited locations.</p><nav>{''.join(nav)}</nav>"
         f"<input id=\"filter\" placeholder=\"Filter facts…\"><details><summary>Inputs and tools</summary>{inputs}</details>"
-        f"</header><main>{''.join(sections)}</main><script>{_JS}</script></body></html>\n")
+        f"</header><main>{''.join(sections)}</main><script>{SCRIPT}</script></body></html>\n")

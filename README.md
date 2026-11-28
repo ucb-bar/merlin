@@ -36,10 +36,16 @@ Use an existing repository or a task-managed editable checkout. Fetch the named 
 
 `merlin circt` (`src/merlin/tools/circt`) lowers elaborated FIRRTL with CIRCT and extracts hardware facts: command decode tables, operand fields, memories, compute arrays and the instance hierarchy. Every fact cites the CIRCT operations that establish it and the Chisel source lines they came from. `report.html` shows them side by side, and `merlin circt show` prints them in a terminal. The design READMEs under `examples/designs/` give the commands for Gemmini and Atlas.
 
+## Kernel lifting (CCA)
+
+`merlin cca` (`src/merlin/tools/cca`) recovers accelerator commands and their operands from machine code. A program runs on an exact RISC-V scalar emulator. Every other word is classified using the command catalog extracted from the RTL. Each command is reported with its operand values, the instructions that produced them, its fields linked to the RTL slices reading them, its role, and its loops. `merlin cca compare` lists the differences between two implementations. Each design's `cca.json` declares what the RTL cannot provide: payload layouts, roles and machine conventions.
+
 ```sh
 pip install -e '.[test]'
 pytest tests/unit
 ```
+
+`tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables.
 
 ## Migrate a component
 
