@@ -1,0 +1,33 @@
+{
+ "schema": "m2m.quant_recipe.v1",
+ "activation": {
+  "dtype": "int8",
+  "granularity": "tensor",
+  "symmetric": true,
+  "observer": "histogram",
+  "quant_min": -128,
+  "quant_max": 127
+ },
+ "weight": {
+  "dtype": "int8",
+  "granularity": "channel",
+  "symmetric": true,
+  "observer": "minmax",
+  "quant_min": -127,
+  "quant_max": 127
+ },
+ "families": [
+  "contraction"
+ ],
+ "bias": "float",
+ "select": {
+  "include": [
+   "*"
+  ],
+  "exclude": []
+ },
+ "calibration": {
+  "samples": 8,
+  "observer_epsilon": 0.000244140625
+ }
+}

@@ -1,0 +1,182 @@
+"""The MLIR a capture bundle carries: parsing, printing, recognition and census.
+
+Text is parsed exactly as received with upstream xDSL dialects. There is no repair
+path: a program that does not parse is refused. ``quant_ext`` ops are not registered;
+they parse as ``builtin.unregistered`` and are admitted by ``frontend.quant``.
+"""
+
+from __future__ import annotations
+
+import io
+from collections import Counter
+from typing import Any
+
+from xdsl.context import Context
+from xdsl.dialects.arith import Arith
+from xdsl.dialects.builtin import Builtin, ModuleOp, TensorType
+from xdsl.dialects.cf import Cf
+from xdsl.dialects.func import Func
+from xdsl.dialects.linalg import Linalg
+from xdsl.dialects.math import Math
+from xdsl.dialects.scf import Scf
+from xdsl.dialects.tensor import Tensor
+from xdsl.parser import Parser
+from xdsl.printer import Printer
+
+
+def context() -> Context:
+    ctx = Context(allow_unregistered=True)
+    for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf):
+        ctx.load_dialect(dialect)
+    return ctx
+
+
+def parse(text: str) -> ModuleOp:
+    return Parser(context(), text).parse_module()
+
+
+def print_generic(module: ModuleOp) -> str:
+    stream = io.StringIO()
+    Printer(stream=stream, print_generic_format=True).print_op(module)
+    return stream.getvalue()
+
+
+def print_custom(op: Any) -> str:
+    stream = io.StringIO()
+    Printer(stream=stream).print_op(op)
+    return stream.getvalue()
+
+
+def op_name(op: Any) -> str:
+    """The op's name, with unregistered ops under their own name (e.g. ``quant_ext.*``)."""
+    if op.name == "builtin.unregistered":
+        return op.op_name.data
+    return op.name
+
+
+def entry_function(module: ModuleOp) -> Any:
+    functions = [op for op in module.ops if op.name == "func.func" and op.body.blocks]
+    if len(functions) != 1:
+        raise ValueError(f"expected one function with a body, found {len(functions)}")
+    return functions[0]
+
+
+def element_type(value_type: Any) -> str | None:
+    return str(value_type.element_type) if isinstance(value_type, TensorType) else None
+
+
+def _maps(op: Any) -> list[str]:
+    return [str(m.data) for m in op.indexing_maps.data]
+
+
+def _iterators(op: Any) -> list[str]:
+    return [str(i.data) for i in op.iterator_types.data]
+
+
+_MATMUL_MAPS = (
+    ["(d0, d1, d2) -> (d0, d2)", "(d0, d1, d2) -> (d2, d1)", "(d0, d1, d2) -> (d0, d1)"],
+    ["(d0, d1, d2, d3) -> (d0, d1, d3)", "(d0, d1, d2, d3) -> (d0, d3, d2)", "(d0, d1, d2, d3) -> (d0, d1, d2)"],
+)
+
+
+def is_zero_splat(value: Any) -> bool:
+    """``value`` is ``tensor.splat`` (or ``linalg.fill``) of an integer or float constant 0."""
+    owner = getattr(value, "owner", None)
+    if getattr(owner, "name", None) not in ("tensor.splat", "linalg.fill"):
+        return False
+    scalar = getattr(owner.operands[0], "owner", None)
+    if getattr(scalar, "name", None) != "arith.constant":
+        return False
+    attribute = scalar.properties["value"]
+    return getattr(getattr(attribute, "value", None), "data", None) in (0, 0.0)
+
+
+def integer_contraction(op: Any) -> bool:
+    """A signed ``i8 x i8 -> i32`` (batched) matmul: canonical maps, ``extsi, extsi, muli,
+    addi`` body and a zero-splat accumulator."""
+    if op.name != "linalg.generic" or len(op.inputs) != 2 or len(op.outputs) != 1:
+        return False
+    if [element_type(v.type) for v in (*op.inputs, op.outputs[0])] != ["i8", "i8", "i32"]:
+        return False
+    rank = len(_iterators(op))
+    if _maps(op) not in _MATMUL_MAPS or _iterators(op) != ["parallel"] * (rank - 1) + ["reduction"]:
+        return False
+    block = op.body.block
+    lhs, rhs, acc = block.args
+    body = list(block.ops)
+    if [o.name for o in body] != ["arith.extsi", "arith.extsi", "arith.muli", "arith.addi", "linalg.yield"]:
+        return False
+    wide_lhs, wide_rhs, product, total, yielded = body
+    return (wide_lhs.operands[0] is lhs and wide_rhs.operands[0] is rhs
+            and list(product.operands) == [wide_lhs.results[0], wide_rhs.results[0]]
+            and set(map(id, total.operands)) == {id(acc), id(product.results[0])}
+            and yielded.operands[0] is total.results[0] and is_zero_splat(op.outputs[0]))
+
+
+def float_contraction(op: Any) -> bool:
+    """A floating multiply-accumulate: a named matmul or a reduction generic of ``mulf``/``addf``."""
+    if op.name in ("linalg.matmul", "linalg.batch_matmul"):
+        return element_type(op.results[0].type) in ("f16", "bf16", "f32", "f64")
+    if op.name != "linalg.generic" or "reduction" not in _iterators(op):
+        return False
+    names = {o.name for o in op.body.block.ops}
+    return {"arith.mulf", "arith.addf"} <= names
+
+
+def integer_reduction(op: Any) -> bool:
+    """A reduction generic accumulating with integer multiplication (must be a contraction)."""
+    if op.name != "linalg.generic" or "reduction" not in _iterators(op):
+        return False
+    return "arith.muli" in {o.name for o in op.body.block.ops}
+
+
+def census(module: ModuleOp) -> dict[str, Any]:
+    """Counts over a parsed program; every count comes from the IR, not from text."""
+    ops: Counter[str] = Counter()
+    types: Counter[str] = Counter()
+    families: Counter[str] = Counter()
+    contractions: Counter[str] = Counter()
+    shapes: Counter[str] = Counter()
+    top_level = with_prov = 0
+    function = entry_function(module)
+    for op in module.walk():
+        if op is module:
+            continue
+        name = op_name(op)
+        ops[name] += 1
+        for result in op.results:
+            if (element := element_type(result.type)) is not None:
+                types[element] += 1
+        if "prov.family" in op.attributes:
+            families[op.attributes["prov.family"].data] += 1
+        if integer_contraction(op):
+            contractions["integer"] += 1
+            lhs, rhs = (v.type.get_shape() for v in op.inputs)
+            shapes["x".join(map(str, (*lhs[:-1], rhs[-1], lhs[-1])))] += 1  # [b x] m x n x k
+        elif float_contraction(op):
+            contractions["float"] += 1
+        if op.parent_op() is function and op.name != "func.return":
+            top_level += 1
+            with_prov += any(key.startswith("prov.") for key in op.attributes)
+    dialects: Counter[str] = Counter()
+    for name, count in ops.items():
+        dialects[name.split(".")[0]] += count
+    return {
+        "ops": sum(ops.values()),
+        "dialects": dict(sorted(dialects.items())),
+        "op_counts": dict(sorted(ops.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "element_types": dict(sorted(types.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "families": dict(sorted(families.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "integer_contractions": contractions["integer"],
+        "integer_contraction_shapes": dict(sorted(shapes.items())),
+        "float_contractions": contractions["float"],
+        "quantize_ops": ops["quant_ext.quantize_per_tensor"],
+        "func_calls": ops["func.call"],
+        "prov_coverage": round(with_prov / top_level, 4) if top_level else 1.0,
+        "arguments": len(function.args),
+        "results": len(function.function_type.outputs.data),
+    }
+
+
+__all__ = ["census", "context", "element_type", "entry_function", "float_contraction", "integer_contraction",
+           "integer_reduction", "is_zero_splat", "op_name", "parse", "print_custom", "print_generic"]
