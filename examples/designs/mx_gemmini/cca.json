@@ -1,0 +1,95 @@
+{
+ "schema": "merlin.cca_target.v1",
+ "about": "Gemmini-MX 573c801c with MxGen 646707ec (chipyard 1.14.0 classes, MxGemminiRocketConfig). Command names, operand bit slices and their source lines come from `merlin circt extract` facts of that elaboration. The host register width, the RoCC custom-3 opcode, the registers each command reads and writes, and the payload fields come from spec/isa.py, joined by encoding; the RTL never decodes the described MX_READ_SMEM (funct 28). Declared here: the RTL ports the register values arrive on, the roles, and the calls to skip or stop at.",
+ "spec": {
+  "path": "spec",
+  "host_registers": "host_gpr"
+ },
+ "machine": {
+  "pc_unit": "byte",
+  "delay_slots": 0,
+  "extensions": "imafdc"
+ },
+ "commands": {
+  "catalog": "command.io_cmd_bits_inst_funct",
+  "field": [
+   25,
+   7
+  ]
+ },
+ "sources": {
+  "rs1": "io_cmd_bits_rs1",
+  "rs2": "io_cmd_bits_rs2"
+ },
+ "roles": {
+  "load": [
+   "LOAD_CMD",
+   "LOAD2_CMD",
+   "LOAD3_CMD",
+   "MX_LOAD_SCALES",
+   "MX_LOAD_LUT"
+  ],
+  "store": [
+   "STORE_CMD"
+  ],
+  "move": [
+   "PRELOAD_CMD",
+   "STORE_SPAD_CMD"
+  ],
+  "compute": [
+   "COMPUTE_AND_FLIP_CMD",
+   "COMPUTE_AND_STAY_CMD",
+   "LOOP_WS",
+   "LOOP_CONV_WS",
+   "VPU_EXEC",
+   "SPAD_REQUANT"
+  ],
+  "config": [
+   "CONFIG_CMD",
+   "CONFIG_SCALE_MEM",
+   "MX_SCALE_FMT",
+   "MX_LUT_DISABLE",
+   "LOOP_WS_CONFIG_BOUNDS",
+   "LOOP_WS_CONFIG_ADDRS_AB",
+   "LOOP_WS_CONFIG_ADDRS_DC",
+   "LOOP_WS_CONFIG_STRIDES_AB",
+   "LOOP_WS_CONFIG_STRIDES_DC",
+   "LOOP_WS_CONFIG_SPAD_AB",
+   "LOOP_WS_CONFIG_SPAD_C",
+   "LOOP_WS_CONFIG_SCALES",
+   "LOOP_WS_CONFIG_SCALE_STRIDES",
+   "LOOP_WS_CONFIG_LUTS",
+   "LOOP_WS_CONFIG_KMIX",
+   "LOOP_WS_CONFIG_KMASK",
+   "LOOP_WS_CONFIG_KMIX_A",
+   "LOOP_CONV_WS_CONFIG_1",
+   "LOOP_CONV_WS_CONFIG_2",
+   "LOOP_CONV_WS_CONFIG_3",
+   "LOOP_CONV_WS_CONFIG_4",
+   "LOOP_CONV_WS_CONFIG_5",
+   "LOOP_CONV_WS_CONFIG_6"
+  ],
+  "sync": [
+   "QUEUE_FREE"
+  ],
+  "control": [
+   "FLUSH_CMD",
+   "CLKGATE_EN",
+   "COUNTER_OP"
+  ]
+ },
+ "skip_calls": [
+  "printf",
+  "putchar",
+  "printMatrix",
+  "printhex",
+  "printstr",
+  "sprintf",
+  "vprintfmt"
+ ],
+ "stop_calls": [
+  "exit",
+  "abort",
+  "tohost_exit"
+ ]
+}

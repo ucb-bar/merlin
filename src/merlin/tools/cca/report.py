@@ -123,6 +123,7 @@ def render(lifted: dict) -> str:
     head = _table([[f"<code>{_e(k)}</code>", _e(v)] for k, v in [
         ("program", lifted["program"]["path"]), ("entry", lifted["program"]["entry"]),
         ("given registers", lifted["program"]["registers"] or "none"), ("design", lifted["target"]["design"]),
+        ("described by", _described(lifted["target"].get("spec"))),
         ("machine", lifted["target"]["machine"]), ("stopped", f"{st['reason']} at {_hex(st['pc'])}"),
         ("scalar instructions", st["steps"]), ("commands", st["commands"]),
         ("events kept", f"{st['events_kept']}" + (" (truncated; totals below are exact)" if st["truncated"] else "")),
@@ -136,7 +137,8 @@ def render(lifted: dict) -> str:
             f"<td>{_slices(rtl, f['rtl'])}</td></tr>"
             for f in info["fields"])
         fields = f"<table><tr><th>field</th><th>bits</th><th>RTL slices reading these bits</th></tr>{fields}</table>" if fields else ""
-        commands.append(f'<details class="fact"><summary><code>{_e(name)}</code> — role {_e(info["role"])}, '
+        described = f" (described as <code>{_e(info['described_as'])}</code>)" if info.get("described_as") not in (None, name) else ""
+        commands.append(f'<details class="fact"><summary><code>{_e(name)}</code>{described} — role {_e(info["role"])}, '
                         f'{summary["by_name"].get(name, 0)} issued, {_e(info["pattern"] or "native")}</summary>'
                         f"{rtl.name_html(name, info)}{fields}</details>")
 
@@ -157,8 +159,7 @@ def render(lifted: dict) -> str:
 
     events = []
     for ev in lifted["events"]:
-        names = [f["name"] for f in lifted["commands"].get(ev["name"], {}).get("fields", [])]
-        fields = ", ".join(f"{n}={_hex(v)}" for n, v in zip(names, ev["fields"]))
+        fields = ", ".join(f"{n}={_hex(v)}" for n, v in ev["fields"].items())
         ops = ", ".join(f"{k}({o['register']})={_hex(o['value'])}" for k, o in ev["operands"].items())
         prov = ""
         if ev["seq"] < PROVENANCE_EVENTS:
@@ -214,13 +215,31 @@ def render_comparison(result: dict) -> str:
     return _page("Kernel comparison", f"A = {result['a']}   B = {result['b']}", body)
 
 
+def _described(spec: dict | None) -> str:
+    if not spec:
+        return "the target description only"
+    parts = [f"{spec['path']} ({spec['target']}, sha256 {spec['sha256'][:12]})"]
+    if spec["described_not_decoded"]:
+        parts.append("described but not decoded by the RTL: " + ", ".join(spec["described_not_decoded"]))
+    if spec["decoded_not_described"]:
+        parts.append("decoded by the RTL but not described: " + ", ".join(spec["decoded_not_described"]))
+    return "; ".join(parts)
+
+
 def show_event(lifted: dict, seq: int) -> str:
     ev = lifted["events"][seq]
     info = lifted["commands"].get(ev["name"], {})
     out = [f"#{seq} {_hex(ev['pc'])} {ev['name']} (role {info.get('role')}, {info.get('pattern') or 'native'})"]
     if info.get("defined_at"):
         out.append(f"  defined at {info['defined_at']}")
-    for f, v in zip(info.get("fields", []), ev["fields"]):
+    if info.get("described_as") and info["described_as"] != ev["name"]:
+        out.append(f"  described as {info['described_as']}")
+    if ev.get("form"):
+        out.append(f"  payload form {ev['form']}")
+    for f in info.get("fields", []):
+        if f["name"] not in ev["fields"]:
+            continue
+        v = ev["fields"][f["name"]]
         slices = ", ".join(s["id"] for s in f["rtl"][:3]) + (f" (+{len(f['rtl']) - 3} narrower)" if len(f["rtl"]) > 3 else "")
         slices = slices or "no RTL slice"
         out.append(f"  field {f['name']:<16} = {_hex(v):<20} [{f['from']}{f['bits'] or ''}]  RTL: {slices}")
