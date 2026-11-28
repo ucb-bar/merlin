@@ -138,6 +138,26 @@ def score(design, workload_id, manifest):
         or selection.get("workload") != workload_id
     ):
         raise ValueError("selection does not match the workload and design")
+    from merlin.verification.reference import storage_dtype
+
+    bundle = json.loads(_pinned(manifest.parent, selection["capture_manifest"]))
+    captured_phases = [
+        workload.get("capture_phases", {}).get(phase, phase)
+        for phase in workload["phases"]
+    ]
+    if (
+        bundle.get("schema") != "m2m.bundle.v1"
+        or bundle["workload"]["name"] != workload.get("capture")
+        or [p["name"] for p in bundle["programs"]] != captured_phases
+    ):
+        raise ValueError("capture interface differs from the application")
+    interfaces = {
+        phase: {
+            r["key"]: (tuple(r["shape"]), np.dtype(storage_dtype(r["dtype"])))
+            for r in program["results"]
+        }
+        for phase, program in zip(workload["phases"], bundle["programs"], strict=True)
+    }
     pin = selection["evaluation_manifest"]
     if pin["sha256"] != workload["dataset"].get("manifest_sha256"):
         raise ValueError("evaluation roster does not match the design")
@@ -195,7 +215,14 @@ def score(design, workload_id, manifest):
             actual, expected = (
                 _load(manifest.parent, inv[key]) for key in ("actual", "deployed")
             )
-            if not expected or set(actual) != set(expected):
+            signatures = {
+                key: (value.shape, value.dtype) for key, value in expected.items()
+            }
+            if (
+                not expected
+                or set(actual) != set(expected)
+                or signatures != interfaces[inv["phase"]]
+            ):
                 raise ValueError("all deployed output arrays are required")
             for key, ref in expected.items():
                 a = actual[key]

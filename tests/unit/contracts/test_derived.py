@@ -175,7 +175,23 @@ def test_pinned_quality_cohort(design, tmp_path):
     ]
     invocation = {k: pin(outputs) for k in ("baseline", "fp32", "deployed", "actual")}
     invocation["phase"] = "model"
+    capture = tmp_path / "bundle.json"
+    capture.write_text(
+        json.dumps(
+            {
+                "schema": "m2m.bundle.v1",
+                "workload": {"name": "resnet50_v1_5"},
+                "programs": [
+                    {
+                        "name": "forward",
+                        "results": [{"key": "out0", "shape": [1, 8], "dtype": "f32"}],
+                    }
+                ],
+            }
+        )
+    )
     selection = {
+        "capture_manifest": pin(capture),
         "design_sha256": app.sha256,
         "workload": "resnet50",
         "split": "visible",
@@ -191,6 +207,13 @@ def test_pinned_quality_cohort(design, tmp_path):
     manifest = tmp_path / "selection.json"
     manifest.write_text(json.dumps(selection))
     assert score(app, "resnet50", manifest)["ok"]
+    extra = json.loads(capture.read_text())
+    extra["programs"][0]["results"].append({"key": "out1", "shape": [8], "dtype": "i32"})
+    incomplete = tmp_path / "two-results.json"
+    incomplete.write_text(json.dumps(extra))
+    manifest.write_text(json.dumps(dict(selection, capture_manifest=pin(incomplete))))
+    with pytest.raises(ValueError, match="all deployed output arrays"):
+        score(app, "resnet50", manifest)
     changed = tmp_path / "changed.npz"
     np.savez(changed, out0=np.zeros((1, 8), np.float32) + 0.25)
     invocation["actual"] = pin(changed)
