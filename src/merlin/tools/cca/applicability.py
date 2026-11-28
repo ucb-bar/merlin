@@ -86,7 +86,7 @@ def applicability(a: dict, b: dict) -> dict:
             continue  # a command one side never issues is covered by the role comparison
         low, width = spec.get("bits") or [0, target.machine.xlen]
         readers = [{"slice": s["id"], "bits": s["width"], "names": s["names"]}
-                   for s in rtl_slices(target, spec.get("from", "word"), low, width) if s["low"] == low]
+                   for s in rtl_slices(target, name, spec["from"], low, width) if s["low"] == low]
         fields.append({"command": name, "field": field, "a": va, "b": vb, "declared_bits": width,
                        "rtl_readers": readers})
     return {"design": target.design, "roles": roles, "fields": fields}

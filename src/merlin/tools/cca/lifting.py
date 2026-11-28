@@ -44,6 +44,24 @@ class Pattern:
     defined_at: str | None
 
 
+@dataclass(frozen=True)
+class Layout:
+    """Where one command carries its operands.
+
+    ``registers`` are the host registers the command reads, as the bits of their index in the word
+    and the word bit that enables each (``None`` when always read); ``writes`` are the host registers
+    it writes. ``fields`` are named bit ranges of the word or of a register value. A field with a
+    ``form`` belongs to one payload form; ``forms`` lists the forms in order with the field value
+    that selects each (``None`` for a form without a selector).
+    """
+
+    registers: dict[str, tuple[int, int, int | None]] = field(default_factory=dict)
+    writes: tuple[tuple[int, int, int | None], ...] = ()
+    fields: tuple[dict, ...] = ()
+    forms: tuple[tuple[str, tuple | None], ...] = ()
+    spec: str | None = None
+
+
 @dataclass
 class Target:
     """A design's machine, command catalog, operand layouts and roles."""
@@ -51,20 +69,23 @@ class Target:
     design: str
     machine: Machine
     patterns: list[Pattern]
-    registers: dict[str, tuple[int, int]]  # operand register name -> its index field in the word
+    layouts: dict[str, Layout]  # command name -> where its operands are
     sources: dict[str, str]  # "word" or a register name -> the RTL command source it arrives on
-    formats: dict[str, list[dict]]  # command name -> operand fields
     roles: dict[str, str]
-    writes_rd_bit: int | None
     skip_calls: tuple[str, ...]
     stop_calls: tuple[str, ...]
     slices: dict[str, list[dict]]  # RTL source port -> operand facts
     description: str
     facts_dir: str
+    spec: dict | None = None  # the design description the layouts came from, and where it and the RTL differ
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
         return max(hits, key=lambda p: bin(p.mask).count("1")) if hits else None
+
+    @property
+    def formats(self) -> dict[str, list[dict]]:
+        return {name: list(layout.fields) for name, layout in self.layouts.items() if layout.fields}
 
 
 def _pattern_bits(pattern: str) -> tuple[int, int]:
@@ -76,19 +97,114 @@ def _pattern_bits(pattern: str) -> tuple[int, int]:
     return mask, match
 
 
+def _declared_layouts(doc: dict, names: set[str], catalog: str) -> dict[str, Layout]:
+    """Layouts written in the target description: one register set for every command."""
+    registers = {k: (v[0], v[1], None) for k, v in doc.get("registers", {}).items()}
+    bit = doc["commands"].get("writes_rd_bit")
+    writes = ((7, 5, bit),) if bit is not None else ()
+    formats: dict[str, list[dict]] = {}
+    for fmt in doc.get("formats", []):
+        for name in fmt["names"]:
+            if name not in names:
+                raise LiftError(f"format names {name!r}, which the RTL catalog {catalog} does not decode")
+            formats[name] = [{"name": f["name"], "form": None, "from": f.get("from", "word"), "bits": f.get("bits")}
+                             for f in fmt["fields"]]
+    layouts = {}
+    for name in names:
+        fields = formats.get(name, [])
+        used = {f["from"] for f in fields} - {"word"}
+        layouts[name] = Layout({r: b for r, b in registers.items() if not fields or r in used}, writes, tuple(fields))
+    return layouts
+
+
+def _spec_layout(instruction: dict, host: str) -> Layout:
+    """A layout from one instruction of a design description (``merlin.contracts``)."""
+    registers, writes, own = {}, [], set()
+    for ro in instruction.get("register_operands", ()):
+        if ro["register_file"] != host:
+            continue
+        own.add(ro["field"])
+        enable = ro["enable"]["offset"] if ro.get("enable") else None
+        if "read" in ro["access"]:
+            registers[ro["field"]] = (ro["offset"], ro["width"], enable)
+        if "write" in ro["access"]:
+            writes.append((ro["offset"], ro["width"], enable))
+    enables = {ro["enable"]["field"] for ro in instruction.get("register_operands", ()) if ro.get("enable")}
+    fields = [{"name": o["name"], "form": None, "from": "word", "bits": [o["offset"], o["width"]]}
+              for o in instruction["operands"] if o["name"] not in own | enables]
+    payloads = instruction.get("payloads", ())
+    forms = []
+    for payload in payloads:
+        prefix = payload["name"] + "." if len(payloads) > 1 else ""
+        for register in payload["registers"]:
+            if register["register"] not in registers:
+                raise LiftError(f"{instruction['id']}: payload {payload['name']!r} reads {register['register']!r}, "
+                                f"which is not a {host} operand of the instruction")
+            fields += [{"name": prefix + f["name"], "form": payload["name"], "from": register["register"],
+                        "bits": [f["offset"], f["width"]]} for f in register["fields"]]
+        selector = payload.get("selector")
+        if selector:
+            reg = next(r for r in payload["registers"] if r["register"] == selector["register"])
+            f = next(f for f in reg["fields"] if f["name"] == selector["field"])
+            selector = (selector["register"], f["offset"], f["width"], selector["value"])
+        forms.append((payload["name"], selector))
+    return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"])
+
+
+def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int):
+    """Layouts, the word bits outside the RTL catalog, and the host register width, from a description.
+
+    A description's instruction joins the RTL commands with the same mask and match once the bits
+    the RTL catalog does not cover are fixed; those bits must be the same in every instruction.
+    """
+    from merlin.contracts.io import load_design
+
+    design = load_design(description.parent / spec["path"])
+    instructions = design.isa["instructions"]
+    fixed = ~field_mask & 0xFFFF_FFFF
+    for ins in instructions:
+        fixed &= ins["mask"]
+    matches = {ins["match"] & fixed for ins in instructions}
+    if len(matches) != 1:
+        raise LiftError(f"{spec['path']}: instructions differ in the bits the RTL catalog leaves out (mask 0x{fixed:x})")
+    fixed_match = matches.pop()
+    patterns = [replace(p, mask=p.mask | fixed, match=p.match | fixed_match) for p in patterns]
+    by_bits = defaultdict(list)
+    for ins in instructions:
+        by_bits[(ins["mask"], ins["match"])].append(ins)
+    layouts, joined = {}, set()
+    for p in patterns:
+        for ins in by_bits.get((p.mask, p.match), ()):
+            if p.name in layouts:
+                raise LiftError(f"{p.name}: the description gives two instructions with its encoding")
+            layouts[p.name] = _spec_layout(ins, spec["host_registers"])
+            joined.add(ins["id"])
+    info = {"path": str(description.parent / spec["path"]), "target": design.name, "sha256": design.sha256,
+            "host_registers": spec["host_registers"],
+            "described_not_decoded": [i["id"] for i in instructions if i["id"] not in joined],
+            "decoded_not_described": sorted({p.name for p in patterns} - set(layouts)),
+            "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
+    for p in patterns:
+        layouts.setdefault(p.name, Layout())
+    return layouts, patterns, design.isa["xlen"], info
+
+
 def load_target(description: Path, facts_dir: Path) -> Target:
-    doc = json.loads(Path(description).read_text())
+    """A design's target description, joined with its RTL facts and, when it names one, its design description.
+
+    With ``spec``, the description's instructions give the host register width, the word bits the RTL
+    catalog leaves out (such as Gemmini's RoCC opcode, decoded outside the accelerator), the registers
+    each command reads and writes, and its operand fields and payload forms.
+    """
+    description = Path(description)
+    doc = json.loads(description.read_text())
     if doc.get("schema") != "merlin.cca_target.v1":
         raise LiftError(f"{description}: expected schema merlin.cca_target.v1")
     facts = FactSet.read(Path(facts_dir) / "facts.json")
     m = doc["machine"]
-    csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
-                                                             for r in m.get("csr_storage", ())))
-    machine = Machine(m["xlen"], m.get("pc_unit", "byte"), m.get("delay_slots", 0), m.get("extensions", ""),
-                      m.get("reset_zero", False), csrs)
     cmd = doc["commands"]
     catalog = facts.get(cmd["catalog"])
-    low = cmd["field"][0]
+    low, width = cmd["field"]
     fixed_mask = fixed_match = 0
     if cmd.get("opcode") is not None:
         fixed_mask, fixed_match = 0x7F, cmd["opcode"]
@@ -102,22 +218,40 @@ def load_target(description: Path, facts_dir: Path) -> Target:
         mask, match = _pattern_bits(entry["pattern"])
         patterns.append(Pattern(entry["name"], (mask << low) | fixed_mask, (match << low) | fixed_match,
                                 catalog.id, entry["defined_at"]))
+    # values the RTL accepts only through a range compare, such as Gemmini's LOOP_WS_CONFIG_SPAD_C
+    field_mask = ((1 << catalog.value.get("field_width", width)) - 1) << low
+    where = {e["name"].split()[-1]: e["defined_at"] for e in catalog.value["entries"] if e["name"]}
+    for row in catalog.value.get("accepted", ()):
+        word = row["value"] << low
+        modules = {how.rpartition(" in ")[2] for how in row["how"]}
+        if (not row["name"] or (decoded_in and not decoded_in & modules)
+                or any(word & p.mask & field_mask == p.match & field_mask for p in patterns)):
+            continue
+        patterns.append(Pattern(row["name"], field_mask | fixed_mask, word | fixed_match, catalog.id, where.get(row["name"])))
+    names = {p.name for p in patterns}
+    spec_info, xlen = None, m.get("xlen")
+    if "spec" in doc:
+        if "formats" in doc or "registers" in doc or cmd.get("opcode") is not None or "writes_rd_bit" in cmd:
+            raise LiftError(f"{description}: with a spec, formats, registers, opcode and writes_rd_bit come from it")
+        layouts, patterns, spec_xlen, spec_info = _spec_layouts(doc["spec"], description, patterns,
+                                                                ((1 << width) - 1) << low)
+        if xlen is not None and xlen != spec_xlen:
+            raise LiftError(f"{description}: machine xlen {xlen} differs from the description's {spec_xlen}")
+        xlen = spec_xlen
+    else:
+        layouts = _declared_layouts(doc, names, catalog.id)
+    csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
+                                                             for r in m.get("csr_storage", ())))
+    machine = Machine(xlen, m.get("pc_unit", "byte"), m.get("delay_slots", 0), m.get("extensions", ""),
+                      m.get("reset_zero", False), csrs)
     slices: dict[str, list[dict]] = {}
     for fact in facts.of_kind("operand"):
         port = fact.value["source"].rpartition(":")[2]
         slices.setdefault(port, []).append({"id": fact.id, "low": fact.value["low"], "width": fact.value["width"],
                                             "names": fact.value["names"]})
-    names = {p.name for p in patterns}
-    formats: dict[str, list[dict]] = {}
-    for fmt in doc.get("formats", []):
-        for name in fmt["names"]:
-            if name not in names:
-                raise LiftError(f"format names {name!r}, which the RTL catalog {catalog.id} does not decode")
-            formats[name] = fmt["fields"]
-    return Target(facts.design, machine, patterns, {k: tuple(v) for k, v in doc.get("registers", {}).items()},
-                  doc.get("sources", {}), formats, bind_roles(doc.get("roles", {}), names),
-                  cmd.get("writes_rd_bit"), tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
-                  str(Path(description)), str(Path(facts_dir)))
+    return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
+                  tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
+                  str(description), str(Path(facts_dir)), spec_info)
 
 
 # ---- programs ---------------------------------------------------------------------------------
@@ -278,14 +412,15 @@ def _chain(state: State, roots, limit: int = 40) -> list[int]:
     return order
 
 
-def rtl_slices(target: Target, source: str, low: int, width: int) -> list[dict]:
-    """RTL operand slices reading bits inside a field, the exact range first, then the widest.
+def rtl_slices(target: Target, name: str, source: str, low: int, width: int) -> list[dict]:
+    """RTL operand slices reading bits inside a field of command ``name``, the exact range first, then the widest.
 
     A whole-register field arrives on its own RTL port when the design names one; otherwise the
     RTL reads the register's index bits from the instruction word.
     """
-    if source not in target.sources and source in target.registers and "word" in target.sources:
-        source, (low, width) = "word", target.registers[source]
+    registers = target.layouts.get(name, Layout()).registers
+    if source not in target.sources and source in registers and "word" in target.sources:
+        source, (low, width) = "word", registers[source][:2]
     port = target.sources.get(source)
     inside = [s for s in target.slices.get(port, ()) if low <= s["low"] and s["low"] + s["width"] <= low + width]
     return sorted(inside, key=lambda s: (s["low"] != low or s["width"] != width, -s["width"], s["low"]))
@@ -400,8 +535,10 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 stop = {"reason": f"word 0x{word:08x} is neither a scalar instruction nor a decoded command", "pc": pc}
                 break
             _record(state, target, program, pc, word, pattern, asm, inst is not None, sites, events, max_events)
-            if inst is None and target.writes_rd_bit is not None and (word >> target.writes_rd_bit) & 1:
-                state.set_reg((word >> 7) & 31, None, state.new_write(pc, (), None, "accelerator response"))
+            if inst is None and pattern is not None:
+                for low, width, enable in target.layouts[pattern.name].writes:
+                    if enable is None or (word >> enable) & 1:
+                        state.set_reg(field_of(word, low, width), None, state.new_write(pc, (), None, "accelerator response"))
             to = nxt
         else:
             if inst.kind == "jal" and inst.rd != 0:
@@ -456,7 +593,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         inner = [lp for lp in loops if site["pc"] in lp["body"]]
         site_rows.append({**site, "text": texts[site["pc"]], "source": program.lines.get(site["pc"], (None,))[0],
                           "operands": {k: {"register": v[0], **v[1].to_json()} for k, v in site["operands"].items()},
-                          "fields": [{"name": n, **st.to_json()} for n, st in site["fields"]],
+                          "forms": dict(site["forms"]),
+                          "fields": [{"name": f["name"], "form": f["form"], **st.to_json()} for f, st in site["fields"] if st.count],
                           "loops": [lp["id"] for lp in sorted(inner, key=lambda lp: len(lp["body"]))]})
     return {
         "schema": SCHEMA,
@@ -464,6 +602,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     "entry": program.symbol_at(entry_pc) or entry_pc,
                     "registers": {k: f"0x{v:x}" for k, v in (registers or {}).items()}},
         "target": {"design": target.design, "description": target.description, "facts": target.facts_dir,
+                   "spec": target.spec,
                    "machine": {"xlen": m.xlen, "pc_unit": m.pc_unit, "delay_slots": m.delay_slots,
                                "extensions": m.extensions, "reset_zero": m.reset_zero,
                                "csr_storage": [f"0x{lo:x}-0x{hi:x}" for lo, hi in m.csr_storage]}},
@@ -483,50 +622,71 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
 
 
 def _command_table(target: Target, sites: dict) -> dict:
-    """Static facts per command name: role, RTL catalog entry, and each field's RTL slices."""
+    """Static facts per command name: role, RTL catalog entry, described instruction, and each field's RTL slices."""
     table = {}
     for name in sorted({s["name"] for s in sites.values()}):
         pattern = next((p for p in target.patterns if p.name == name), None)
-        fields = [{"name": f["name"], "from": f.get("from", "word"), "bits": f.get("bits"),
-                   "rtl": rtl_slices(target, f.get("from", "word"), *(f.get("bits") or [0, target.machine.xlen]))}
-                  for f in target.formats.get(name, [])]
+        layout = target.layouts.get(name, Layout())
+        fields = [{"name": f["name"], "form": f["form"], "from": f["from"], "bits": f["bits"],
+                   "rtl": rtl_slices(target, name, f["from"], *(f["bits"] or [0, target.machine.xlen]))}
+                  for f in layout.fields]
         table[name] = {"role": target.roles.get(name) or ("sync" if pattern is None else None),
                        "catalog": pattern.fact if pattern else None,
                        "pattern": f"mask 0x{pattern.mask:x} match 0x{pattern.match:x}" if pattern else None,
-                       "defined_at": pattern.defined_at if pattern else None, "fields": fields}
+                       "defined_at": pattern.defined_at if pattern else None,
+                       "described_as": layout.spec,
+                       "registers": {r: {"bits": [lo, w], "enable": e} for r, (lo, w, e) in layout.registers.items()},
+                       "forms": [f for f, _ in layout.forms], "fields": fields}
     return table
+
+
+def _form(layout: Layout, word: int, values: dict) -> str | None:
+    """The payload form a command takes, or ``None`` when its selector value is unknown or none matches."""
+    for name, selector in layout.forms:
+        if selector is None:
+            return name
+        source, low, width, value = selector
+        whole = word if source == "word" else values.get(source, (None,))[0]
+        if whole is None:
+            return None
+        if field_of(whole, low, width) == value:
+            return name
+    return None
 
 
 def _record(state, target, program, pc, word, pattern, asm, native, sites, events, max_events) -> None:
     """Account one command execution at its site, and keep it as an event while under the limit."""
     name = pattern.name if pattern else asm.split()[0]
     site = sites.get(pc)
-    specs = target.formats.get(name, [])
-    used = {f.get("from", "word") for f in specs} - {"word"}
-    registers = {} if native else {r: b for r, b in target.registers.items() if not specs or r in used}
+    layout = target.layouts.get(name, Layout())
+    registers = {} if native else {r: b[:2] for r, b in layout.registers.items() if b[2] is None or (word >> b[2]) & 1}
     if site is None:
         site = sites[pc] = {"pc": pc, "name": name, "role": target.roles.get(name) or ("sync" if native else None),
-                            "word": f"0x{word:08x}", "count": 0,
+                            "word": f"0x{word:08x}", "count": 0, "forms": defaultdict(int),
                             "operands": {r: (_reg_name(target, field_of(word, *b)), Stats()) for r, b in registers.items()},
-                            "fields": [(f["name"], Stats()) for f in specs]}
+                            "fields": [(f, Stats()) for f in layout.fields]}
     site["count"] += 1
     values = {}
     for r, bits in registers.items():
         index = field_of(word, *bits)
         values[r] = (state.regs[index], state.reg_ids[index], _reg_name(target, index))
         site["operands"][r][1].add(state.regs[index])
-    field_values = []
-    for spec, (_, stats) in zip(specs, site["fields"]):
-        source = spec.get("from", "word")
-        low, width = spec.get("bits") or [0, target.machine.xlen]
-        whole = word if source == "word" else values.get(source, (None,))[0]
+    form = _form(layout, word, values)
+    if layout.forms:
+        site["forms"][form or "unknown"] += 1
+    field_values = {}
+    for spec, stats in site["fields"]:
+        if spec["form"] is not None and spec["form"] != form:
+            continue
+        low, width = spec["bits"] or [0, target.machine.xlen]
+        whole = word if spec["from"] == "word" else values.get(spec["from"], (None,))[0]
         value = None if whole is None else field_of(whole, low, width)
         stats.add(value)
-        field_values.append(value)
+        field_values[spec["name"]] = value
     if len(events) < max_events:
         for _, wid, _ in values.values():
             state.pinned.add(wid)
-        events.append({"seq": len(events), "pc": pc, "name": name,
+        events.append({"seq": len(events), "pc": pc, "name": name, "form": form,
                        "operands": {r: {"register": n, "value": v, "write": w} for r, (v, w, n) in values.items()},
                        "fields": field_values})
 

@@ -131,7 +131,7 @@ def test_a_skipped_call_changes_only_registers_its_code_can_write(tmp_path):
         i_type(0, 1, 0, 0, 0x67),      # 6: jalr x0, 0(ra)
     ]
     program = Program("fn.hex", "", "words", [], {"fn": 5}, words)
-    target = Target("t", Machine(32, "word", 0, "", reset_zero=True), [], {}, {}, {}, {}, None, ("fn",), (), {}, "", "")
+    target = Target("t", Machine(32, "word", 0, "", reset_zero=True), [], {}, {}, {}, ("fn",), (), {}, "", "")
     lifted = lift(program, target)
     assert lifted["status"]["skipped_calls"] == {"fn": 1}
     assert lifted["status"]["registers"].get("x6") == 7 and "x10" not in lifted["status"]["registers"]
@@ -154,3 +154,45 @@ def test_applicability_names_rtl_capabilities_one_implementation_lacks(setup):
     assert candidate["for"] == "a" and candidate["adopt"]["command"] == "ODD"
     assert candidate["adopt"]["defined_at"] == "src/acc/ISA.scala:7:7" and candidate["adopt"]["decoded_in"] == ["Ctrl"]
     assert "Applicable hardware capabilities" in (tmp / "cmp" / "compare.html").read_text()
+
+
+def test_a_design_description_gives_opcode_registers_payload_forms_and_responses(setup):
+    """The Gemmini description joins the fixture's LOAD_CMD (funct 2) as MVIN and CONFIG (funct 0) by encoding."""
+    from pathlib import Path
+    tmp, facts, _, target = setup
+    spec = Path(__file__).resolve().parents[4] / "examples" / "designs" / "gemmini" / "spec"
+    doc = {k: v for k, v in TARGET.items() if k not in ("formats", "registers")}
+    doc["commands"] = {"catalog": "command.io_cmd_funct", "field": [25, 7]}
+    doc["machine"] = {"pc_unit": "word", "delay_slots": 0, "extensions": "", "reset_zero": True}
+    doc["spec"] = {"path": str(spec), "host_registers": "host_gpr"}
+    target.write_text(json.dumps(doc))
+    loaded = load_target(target, facts)
+    assert loaded.machine.xlen == 64 and loaded.layouts["LOAD_CMD"].spec == "MVIN"
+    assert {p.name: hex(p.match) for p in loaded.patterns}["LOAD_CMD"] == hex((2 << 25) | 0x7B)
+    words = [
+        i_type(0x40, 0, 0, 5, 0x13),          # addi x5, x0, 0x40
+        command(2, 0, 5),                     # LOAD_CMD rs1 = x0, rs2 = x5
+        command(2, 0, 5) | (1 << 14) | (9 << 7),  # LOAD_CMD with xd: the response overwrites x9
+        0x00000073,
+    ]
+    program = tmp / "spec.hex"
+    program.write_text("".join(f"{w:08x}\n" for w in words))
+    lifted = api.lift(target=target, facts=facts, out=tmp / "spec", words=program, registers={"x9": 5})
+    load, _ = lifted["events"]
+    assert load["form"] == "move_in" and load["operands"]["rs2"]["value"] == 0x40
+    assert load["fields"]["host_address"] == 0 and load["fields"]["destination_row"] == 0x40
+    assert lifted["commands"]["LOAD_CMD"]["described_as"] == "MVIN"
+    assert "x9" not in lifted["status"]["registers"]
+    doc["formats"] = TARGET["formats"]
+    target.write_text(json.dumps(doc))
+    with pytest.raises(LiftError, match="come from it"):
+        load_target(target, facts)
+
+
+def test_a_payload_form_is_chosen_by_its_selector_and_unknown_when_the_selector_is():
+    from merlin.tools.cca.lifting import Layout, _form
+    layout = Layout(forms=(("execute", ("rs1", 0, 2, 0)), ("load", ("rs1", 0, 2, 1))))
+    assert _form(layout, 0, {"rs1": (0x41, 1, "t1")}) == "load"
+    assert _form(layout, 0, {"rs1": (0x40, 1, "t1")}) == "execute"
+    assert _form(layout, 0, {"rs1": (None, 1, "t1")}) is None
+    assert _form(layout, 0, {"rs1": (3, 1, "t1")}) is None
