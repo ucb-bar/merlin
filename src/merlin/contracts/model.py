@@ -1,0 +1,208 @@
+"""Validation and queries for four public, target-independent design views."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+
+from .arithmetic import validate_scalar
+from .isa import validate_modes
+
+SCHEMA = "merlin.design.v1"
+VIEWS = {"sw": "SOFTWARE", "nums": "NUMERICS", "isa": "ISA", "app": "APPLICATION"}
+
+
+def canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _positive(value, label):
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{label}: expected a positive integer")
+
+
+@dataclass(frozen=True)
+class Design:
+    """An explicit selected description, not an execution or correctness verdict."""
+
+    software: dict
+    numerics: dict
+    isa: dict
+    application: dict
+    source_hashes: dict
+
+    def __post_init__(self):
+        self.validate()
+
+    @property
+    def name(self):
+        return self.software["target"]
+
+    @property
+    def sha256(self):
+        return hashlib.sha256(canonical(self.record())).hexdigest()
+
+    def record(self):
+        return {"schema": SCHEMA, "sw": self.software, "nums": self.numerics,
+                "isa": self.isa, "app": self.application}
+
+    def validate(self):
+        targets = set()
+        required = {
+            "sw": {"configuration", "memories", "address_spaces", "mappings", "programming"},
+            "nums": {"formats", "functions", "reductions", "policy"},
+            "isa": {"xlen", "instructions"},
+            "app": {"matmuls", "workloads", "acceptance"},
+        }
+        for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
+            if not isinstance(view, dict) or set(view) != required[key] | {"schema", "target", "unresolved"}:
+                raise ValueError(f"{key}: invalid view fields")
+            if view["schema"] != f"merlin.design.{key}.v1":
+                raise ValueError(f"{key}: unsupported schema")
+            if not isinstance(view["target"], str) or not view["target"].isidentifier():
+                raise ValueError(f"{key}: invalid target name")
+            targets.add(view["target"])
+            if not isinstance(view["unresolved"], (list, tuple)) or any(not isinstance(x, str) or not x for x in view["unresolved"]):
+                raise ValueError(f"{key}: unresolved requirements must be explicit strings")
+        if len(targets) != 1:
+            raise ValueError("the four views describe different targets")
+        if not isinstance(self.software["configuration"], dict) or not self.software["configuration"]:
+            raise ValueError("selected hardware configuration is missing")
+        for name, fmt in self.numerics["formats"].items():
+            if not isinstance(name, str) or not name or not isinstance(fmt, dict):
+                raise ValueError("invalid numerical format")
+            _positive(fmt["bits"], "format width")
+            if fmt["bits"] > 64 or fmt["kind"] not in ("signed_integer", "floating"):
+                raise ValueError("unsupported numerical format")
+        for name, equation in self.numerics["functions"].items():
+            validate_scalar(equation)
+            if name != equation["name"]:
+                raise ValueError("scalar function name differs from its dictionary key")
+        memories = self.software["memories"]
+        for name, address in self.software["address_spaces"].items():
+            if set(address) != {"unit", "bytes_per_unit"} or not isinstance(address["unit"], str) or not address["unit"]:
+                raise ValueError(f"{name}: address spaces require a named unit and its size")
+            _positive(address["bytes_per_unit"], "address-unit size")
+        for name, memory in memories.items():
+            if set(memory) != {"bytes", "banks", "row_elements", "format", "address_unit"}:
+                raise ValueError(f"{name}: invalid memory fields")
+            for field in ("bytes", "banks", "row_elements"):
+                _positive(memory[field], name + "." + field)
+            fmt = self.numerics["formats"].get(memory["format"])
+            if fmt is None or fmt["bits"] % 8:
+                raise ValueError(f"{name}: memory elements need a known byte-addressable format")
+            row_bytes = memory["row_elements"] * fmt["bits"] // 8
+            unit = memory["address_unit"]
+            if not isinstance(unit, dict) or set(unit) != {"kind", "bytes"} or unit["kind"] not in ("byte", "word", "line", "local_row"):
+                raise ValueError(f"{name}: an address unit needs an explicit kind and byte size")
+            _positive(unit["bytes"], "memory address-unit size")
+            if (memory["bytes"] % (row_bytes * memory["banks"]) or memory["bytes"] % unit["bytes"]
+                    or unit["kind"] == "byte" and unit["bytes"] != 1
+                    or unit["kind"] == "local_row" and unit["bytes"] != row_bytes):
+                raise ValueError(f"{name}: inconsistent bank/row geometry")
+        _positive(self.isa["xlen"], "host register width")
+        if self.isa["xlen"] > 64:
+            raise ValueError("host register width exceeds the supported domain")
+        validate_modes(self.isa["instructions"])
+        instructions = {row["id"]: row for row in self.isa["instructions"]}
+        for name, reduction in self.numerics["reductions"].items():
+            if set(reduction) != {"operand", "partial_sum", "accumulator", "result", "mac", "add", "readout", "unsupported"}:
+                raise ValueError(f"{name}: invalid reduction fields")
+            for role in ("operand", "partial_sum", "accumulator", "result"):
+                if reduction[role] not in self.numerics["formats"]:
+                    raise ValueError(f"{name}: unknown numerical format")
+            if reduction["unsupported"] is None:
+                for function in ("mac", "add", "readout"):
+                    if reduction[function] not in self.numerics["functions"]:
+                        raise ValueError(f"{name}: missing scalar equation {function}")
+                formats = self.numerics["formats"]
+                ports = {key: [formats[reduction[key]]["bits"], True]
+                         for key in ("operand", "partial_sum", "accumulator", "result")}
+                if any(formats[reduction[key]]["kind"] != "signed_integer" for key in ports):
+                    raise ValueError("executable scalar reductions require signed integer formats")
+                signatures = {
+                    "mac": ([ports["operand"], ports["operand"], ports["partial_sum"]], ports["partial_sum"]),
+                    "add": ([ports["accumulator"], ports["accumulator"]], ports["accumulator"]),
+                    "readout": ([ports["accumulator"]], ports["result"]),
+                }
+                for role, (arguments, result) in signatures.items():
+                    function = self.numerics["functions"][reduction[role]]
+                    if [arg[1:] for arg in function["arguments"]] != arguments or function["result"] != result:
+                        raise ValueError(f"{name}: {role} equation types differ from the reduction formats")
+            elif not isinstance(reduction["unsupported"], str) or not reduction["unsupported"]:
+                raise ValueError("unsupported arithmetic requires an explanation")
+        for name, mapping in self.software["mappings"].items():
+            if set(mapping) != {"operation", "tile", "reduction", "operand_storage", "result_storage", "stages",
+                                "transpose_weights", "weight_slots", "result"}:
+                raise ValueError(f"{name}: invalid mapping fields")
+            if len(mapping["tile"]) != 3 or mapping["operation"] != "matmul":
+                raise ValueError("this format version admits matrix-product mappings")
+            for extent in mapping["tile"]:
+                _positive(extent, "tile extent")
+            _positive(mapping["weight_slots"], "weight slots")
+            if type(mapping["transpose_weights"]) is not bool:
+                raise ValueError("weight orientation must be explicit")
+            if mapping["reduction"] not in self.numerics["reductions"]:
+                raise ValueError(f"{name}: unknown arithmetic mapping")
+            if mapping["operand_storage"] not in memories or mapping["result_storage"] not in memories:
+                raise ValueError(f"{name}: unknown physical storage")
+            for stage in mapping["stages"]:
+                if stage["instruction"] not in instructions:
+                    raise ValueError(f"{name}: stage references an unknown instruction")
+                for control in stage["controls"]:
+                    if (set(control) - {"field", "constant", "selector", "payload", "register"}
+                            or ("constant" in control) == ("selector" in control)):
+                        raise ValueError("a stage control requires one constant or selector")
+                    instruction = instructions[stage["instruction"]]
+                    candidates = instruction["operands"]
+                    if control.get("payload"):
+                        form = next((p for p in instruction.get("payloads", ()) if p["name"] == control["payload"]), None)
+                        register = next((r for r in form["registers"] if r["register"] == control.get("register")), None) if form else None
+                        candidates = register["fields"] if register else []
+                    field = next((f for f in candidates if f["name"] == control["field"]), None)
+                    if field is None:
+                        raise ValueError("stage control refers to an unknown instruction field")
+                    if "constant" in control:
+                        value = control["constant"]
+                        if (type(value) is not int or not field.get("minimum", 0) <= value <= field.get("maximum", (1 << field["width"]) - 1)
+                                or value % field.get("step", 1)):
+                            raise ValueError("stage control constant does not fit its field")
+                    elif not isinstance(control["selector"], str) or not control["selector"]:
+                        raise ValueError("stage selector must name a scheduling parameter")
+        seen = set()
+        for case in self.application["matmuls"]:
+            if set(case) != {"name", "mapping", "m", "k", "n", "input_bound", "seed"}:
+                raise ValueError("invalid matrix-product case fields")
+            if not isinstance(case["name"], str) or not case["name"] or case["name"] in seen:
+                raise ValueError("duplicate or missing case name")
+            seen.add(case["name"])
+            if case["mapping"] not in self.software["mappings"]:
+                raise ValueError("test references an unknown mapping")
+            for axis in ("m", "k", "n"):
+                _positive(case[axis], "case extent")
+            if case["input_bound"] is not None and (type(case["input_bound"]) is not int or case["input_bound"] < 0):
+                raise ValueError("test input bound must be a nonnegative integer")
+            if type(case["seed"]) is not int or case["seed"] < 0:
+                raise ValueError("test seed must be a nonnegative integer")
+        canonical(self.record())
+
+    def memory(self, name):
+        memory = self.software["memories"][name]
+        bits = self.numerics["formats"][memory["format"]]["bits"]
+        row_bytes = memory["row_elements"] * bits // 8
+        return {**memory, "row_bytes": row_bytes, "rows": memory["bytes"] // row_bytes}
+
+    def tile_storage(self, mapping):
+        """Minimum two input tiles plus one accumulator tile, without overlap."""
+        self.validate()
+        row = self.software["mappings"][mapping]
+        reduction = self.numerics["reductions"][row["reduction"]]
+        formats = self.numerics["formats"]
+        m, n, k = row["tile"]
+        operand = ((m * k + k * n) * formats[reduction["operand"]]["bits"] + 7) // 8
+        result = (m * n * formats[reduction["accumulator"]]["bits"] + 7) // 8
+        capacity = {}
+        for storage, size in ((row["operand_storage"], operand), (row["result_storage"], result)):
+            capacity[storage] = capacity.get(storage, 0) + size
+        return {"bytes": capacity, "fits": all(size <= self.memory(name)["bytes"] for name, size in capacity.items())}

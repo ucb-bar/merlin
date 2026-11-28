@@ -1,10 +1,10 @@
-# Atlas specification references
+# Atlas design description
 
-The four files in `spec/` describe the software interface (`sw.py`), numerical behavior (`nums.py`), instructions (`isa.py`), and application requirements (`app.py`). They are copied unchanged from the current specification working copy.
+The four files in `spec/` use the same [public format](../../../docs/design-format.md) as Gemmini: software resources, numerical policy, instructions and application requirements. No private specIR import is required. The instruction catalog contains all 99 selected encodings, and the matrix mapping records the MXU0 path and its controls.
 
-These files retain imports of specification libraries and other design modules that are not included here. They are reference inputs for the public-contract migration, not a standalone executable specification. No private specification implementation, hardware blocks, or dependencies have been copied.
+`merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The FP8/BF16 matrix reference is not implemented by Merlin's public integer evaluator, so test generation refuses it explicitly. MXU1 arithmetic, MREG allocation, software dependency rules and platform memory visibility remain separate obligations. An instruction encoding round-trip does not qualify a schedule or a hardware implementation.
 
-`provenance/sources.json` records the source commit, exact file hashes, and whether each working-copy file differs from that commit. Applicable source and dependency notices are retained under `provenance/`.
+`provenance/sources.json` records the source identities and current description hashes. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
 
 ## RTL facts
 

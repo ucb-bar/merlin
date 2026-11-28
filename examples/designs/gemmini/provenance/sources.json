@@ -1,36 +1,42 @@
 {
   "schema_version": 1,
   "source_project": "SpecIR",
-  "source_commit": "250777721b830172caa6c82e5a7f8cd4cdd7ed86",
-  "source_selection": "working-copy files, including uncommitted changes",
-  "status": "Unmodified reference files. Private specification and hardware dependencies are not included.",
+  "source_commit": "adec55144393418abbcf6191513d768d58c58f9f",
+  "source_selection": "Derived from current specification declarations and the assembled instruction export, including uncommitted source changes.",
+  "status": "Shared public four-view format. Raw integer matrix testing is implemented for Gemmini. Unsupported execution and private hardware bindings are explicit.",
   "files": [
     {
       "path": "spec/sw.py",
       "source_path": "examples/designs/gemmini/spec/sw.py",
-      "sha256": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
-      "differs_from_source_commit": true
+      "differs_from_source_commit": true,
+      "reference_sha256": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
+      "sha256": "cdb6ccea8c433434314bc869720560d01b1def776515b6ab2ebd4a67e568bc97"
     },
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/gemmini/spec/nums.py",
-      "sha256": "a34afc2a2c01ba3230fcc644d66d53a7c9b834f01af79455d7e2e7b4536d3b5f",
-      "differs_from_source_commit": true
+      "differs_from_source_commit": true,
+      "reference_sha256": "a34afc2a2c01ba3230fcc644d66d53a7c9b834f01af79455d7e2e7b4536d3b5f",
+      "sha256": "2101bd8d1c55eb132d22fea1c64dee0261c9e8aebc8c4f4482b46783407fbcc6"
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/gemmini/spec/isa.py",
-      "sha256": "a2497665d94402594e1703a11489d37e54ec6e6ab65fecb33dba4fed4bd82372",
-      "differs_from_source_commit": false
+      "differs_from_source_commit": false,
+      "reference_sha256": "a2497665d94402594e1703a11489d37e54ec6e6ab65fecb33dba4fed4bd82372",
+      "sha256": "b2f83f7f38e1ea641681329a482cc7687e1b1eeff12654db26e6f62b1e0c9ea0"
     },
     {
       "path": "spec/app.py",
       "source_path": "examples/designs/gemmini/spec/app.py",
-      "sha256": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
-      "differs_from_source_commit": true
+      "differs_from_source_commit": true,
+      "reference_sha256": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
+      "sha256": "83c5bd7bd5983e6b9c1fa63c94ff6748e720fc17c649584f528d14f5644edc96"
     }
   ],
   "notices": [
     "LICENSE"
-  ]
+  ],
+  "public_format": "merlin.design.v1",
+  "derived_instruction_catalog_sha256": "595d0d1504a7149fc982df6b902af820f9185f5682ce02aa29b0532dbf1cee4f"
 }
