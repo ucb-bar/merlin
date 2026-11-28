@@ -195,8 +195,8 @@ def _anchored_check(bundle_dir: Path, program: str, prepared_text: str, workdir:
             flipped.append({"index": k, "kind": kind, "mismatches": int(differs.sum()),
                             "max_code_difference": int(np.abs(computed[differs].astype(np.int64)
                                                               - golden[differs].astype(np.int64)).max()),
-                            "max_tie_distance": float(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5).max())
-                            if scaled is not None else None})
+                            "max_tie_distance": float(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5).max()
+                                                      / data.refinement[k]) if scaled is not None else None})
     rows = [compare(a, e, policy) for a, e in zip(results, data.goldens, strict=True)]
     ties_only = all(f["max_code_difference"] == 1 and f["max_tie_distance"] is not None
                     and f["max_tie_distance"] <= TIE_DISTANCE for f in flipped)
