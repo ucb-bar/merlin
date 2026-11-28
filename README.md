@@ -65,19 +65,21 @@ model2MLIR or torch:
 - `src/merlin/verification`: an independent numpy interpreter and numerical checks
   (bit-exact rewrite equivalence, agreement with the capture's goldens, int8 checks
   anchored to every captured quantize, and session binding consistency); it never
-  imports `merlin.compiler`.
+  imports `merlin.compiler`. `merlin.verification.native` compiles each prepared program
+  for the host CPU with upstream MLIR/LLVM only, runs it on the bundle's arguments, checks
+  it against the goldens (anchored for int8) and times it.
 
 ```sh
 m2m capture tiny_llama --format int8 --set 'programs=["prefill","decode"]' --out B
 merlin frontend inspect B --verify          # out/frontend/tiny_llama/int8/REPORT.md
 merlin frontend prepare B -o prepared/      # prepared MLIR per program
-merlin verify B                             # numerical checks of every program and binding
+merlin verify B [--native]                  # numerical checks; --native also runs each program on the host CPU
 python examples/compilation/frontend_fixture.py
 ```
 
 The same steps are `merlin.api.load_bundle`, `prepare`, `verify` and `inspect` in Python.
 
-`merlin frontend inspect` writes `out/frontend/<workload>/<format>/`: the received,
+`merlin frontend inspect [--verify] [--native]` writes `out/frontend/<workload>/<format>/`: the received,
 validated and prepared stages of every program, censuses, contraction shapes, rule
 findings, a snippet per op family, an optional diff against a previous MLIR file
 (`--baseline PROGRAM=FILE`) and the contraction shapes of the previous pipeline's

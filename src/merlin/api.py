@@ -29,14 +29,28 @@ def prepare(bundle: Bundle | str | Path) -> list[FrontendProgram]:
     return _prepare(_bundle(bundle))
 
 
-def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3) -> dict[str, Any]:
-    """Prepare and run the independent numerical checks of every program and binding."""
+def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3,
+           native: bool = False, workdir: str | Path | None = None) -> dict[str, Any]:
+    """Prepare and run the independent numerical checks of every program and binding.
+
+    With ``native``, each program is also compiled for the host CPU with upstream MLIR/LLVM
+    (into ``workdir``, default ``out/native/<workload>/<format>``), executed, timed and checked.
+    """
     from merlin.verification.numerical import FloatPolicy, binding_consistency, verify_program
 
     bundle = _bundle(bundle)
     policy = FloatPolicy(min_cosine=min_cosine, max_rel_l2=max_rel_l2)
+    prepared = _prepare(bundle)
     programs = {p.name: verify_program(bundle.path, p.name, p.received_text, p.prepared_text, policy=policy)
-                for p in _prepare(bundle)}
+                for p in prepared}
+    if native:
+        from merlin.verification.native import native_check
+
+        root = Path(workdir) if workdir is not None else Path("out") / "native" / bundle.workload / bundle.format
+        for p in prepared:
+            programs[p.name]["native"] = native_check(bundle.path, p.name, p.prepared_text, root / p.name,
+                                                      policy=policy)
+            programs[p.name]["ok"] = programs[p.name]["ok"] and programs[p.name]["native"]["ok"]
     session = binding_consistency(bundle.path)
     return {"ok": all(r["ok"] for r in programs.values()) and all(r["ok"] for r in session),
             "programs": programs, "session": session}

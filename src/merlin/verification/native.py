@@ -1,0 +1,202 @@
+"""Execute a prepared program natively on the host CPU and time it.
+
+The program is compiled with upstream MLIR and LLVM only (``mlir-opt``, ``mlir-translate``,
+``clang``) and called through its C interface on the bundle's own arguments. This is a
+second execution engine, independent of the numpy reference and of Merlin's compiler:
+it checks the prepared program against the capture's goldens with a different
+implementation of every operation, and it measures the program's execution time on
+this machine's CPU.
+
+Tools come from ``merlin.infra.toolchains`` (``MERLIN_MLIR_OPT``, ``MERLIN_MLIR_TRANSLATE``,
+``MERLIN_CLANG`` or ``PATH``).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import statistics
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from merlin.infra.processes import run
+from merlin.infra.toolchains import resolve
+from merlin.verification import reference
+
+#: Upstream lowering to the LLVM dialect: bufferize with identity layouts, return results
+#: through caller-owned buffers, free temporaries, and lower every dialect to LLVM.
+PIPELINE = ("builtin.module(func.func(linalg-generalize-named-ops),"
+            "one-shot-bufferize{bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map},"
+            "buffer-results-to-out-params{modify-public-functions hoist-static-allocs},buffer-deallocation-pipeline,"
+            "func.func(convert-linalg-to-loops),convert-scf-to-cf,expand-strided-metadata,lower-affine,"
+            "convert-math-to-llvm,convert-math-to-libm,finalize-memref-to-llvm,convert-arith-to-llvm,"
+            "convert-index-to-llvm,convert-cf-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts)")
+
+
+def _is_quantize(op: Any) -> bool:
+    transform = op.attributes.get("prov.transform")
+    return transform is not None and transform.data == "quantize_per_tensor"
+
+
+def _anchor(module: Any) -> int:
+    """Feed every lowered quantize's consumers from a new trailing argument (the captured
+    value) and return, per quantize, its computed value, its f32 input and its inverse
+    scale. Returns the number of quantizes anchored."""
+    from xdsl.dialects.builtin import FunctionType
+
+    function = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
+    block = function.body.block
+    terminator = block.last_op
+    quantizes = [op for op in block.ops if _is_quantize(op)]
+    extra = []
+    for op in quantizes:
+        computed = op.results[0]
+        anchored = block.insert_arg(computed.type, len(block.args))
+        for use in list(computed.uses):
+            use.operation.operands[use.index] = anchored
+        extra += [computed, op.inputs[0], op.inputs[1]]
+    terminator.operands = [*terminator.operands, *extra]
+    function.function_type = FunctionType.from_lists([a.type for a in block.args],
+                                                     [v.type for v in terminator.operands])
+    return len(quantizes)
+
+
+def _with_c_interface(prepared_text: str, *, anchor: bool = False
+                      ) -> tuple[str, list[str], list[tuple[str, tuple[int, ...]]]]:
+    """The program with ``llvm.emit_c_interface`` on its function (anchored when asked),
+    its argument element types, and its result element types and shapes."""
+    from xdsl.dialects.builtin import UnitAttr
+    from xdsl.printer import Printer
+
+    module = reference.parse(prepared_text)
+    if anchor:
+        _anchor(module)
+    function = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
+    function.attributes["llvm.emit_c_interface"] = UnitAttr()
+    arguments = [str(t.element_type) for t in function.function_type.inputs.data]
+    results = [(str(t.element_type), tuple(t.get_shape())) for t in function.function_type.outputs.data]
+    stream = io.StringIO()
+    Printer(stream=stream, print_generic_format=True).print_op(module)
+    return stream.getvalue(), arguments, results
+
+
+def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "program",
+                    anchor: bool = False) -> dict[str, Any]:
+    """Compile to ``<workdir>/<name>.so``; returns the library path, signature and tool identities."""
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    text, arguments, results = _with_c_interface(prepared_text, anchor=anchor)
+    source, lowered, llvm_ir, library = (workdir / f"{name}{suffix}" for suffix in
+                                         (".mlir", ".llvm.mlir", ".ll", ".so"))
+    source.write_text(text)
+    tools = {tool: resolve(tool) for tool in ("mlir-opt", "mlir-translate", "clang")}
+    started = time.perf_counter()
+    run([tools["mlir-opt"].path, source, f"--pass-pipeline={PIPELINE}", "-o", lowered],
+        log=workdir / f"{name}.mlir-opt.log")
+    run([tools["mlir-translate"].path, "--mlir-to-llvmir", lowered, "-o", llvm_ir],
+        log=workdir / f"{name}.mlir-translate.log")
+    # Strided memref copies call MLIR's C runner utilities, from the same toolchain as mlir-opt.
+    runtime = tools["mlir-opt"].path.resolve().parent.parent / "lib"
+    if not (runtime / "libmlir_c_runner_utils.so").is_file():
+        raise FileNotFoundError(f"libmlir_c_runner_utils.so is not in {runtime}")
+    run([tools["clang"].path, "-O2", "-shared", "-fPIC", "-Wno-override-module", llvm_ir, "-o", library,
+         f"-L{runtime}", "-lmlir_c_runner_utils", f"-Wl,-rpath,{runtime}", "-lm"],
+        log=workdir / f"{name}.clang.log")
+    return {"library": library, "arguments": arguments, "results": results,
+            "compile_s": round(time.perf_counter() - started, 3),
+            "tools": {tool: str(t.path) for tool, t in tools.items()}}
+
+
+def _descriptor(array: np.ndarray) -> ctypes.Structure:
+    """An MLIR ``StridedMemRef`` descriptor viewing ``array`` (C-contiguous)."""
+    rank = array.ndim
+    fields = [("allocated", ctypes.c_void_p), ("aligned", ctypes.c_void_p), ("offset", ctypes.c_int64)]
+    if rank:
+        fields += [("sizes", ctypes.c_int64 * rank), ("strides", ctypes.c_int64 * rank)]
+    descriptor = type(f"MemRef{rank}", (ctypes.Structure,), {"_fields_": fields})()
+    pointer = array.ctypes.data
+    descriptor.allocated = descriptor.aligned = pointer
+    descriptor.offset = 0
+    if rank:
+        descriptor.sizes[:] = list(array.shape)
+        descriptor.strides[:] = [s // array.itemsize for s in array.strides]
+    return descriptor
+
+
+def execute(compiled: dict[str, Any], arguments: list[np.ndarray], *,
+            repeats: int = 3) -> tuple[list[np.ndarray], list[float]]:
+    """Call the compiled program ``repeats`` times; returns its outputs and each call's seconds."""
+    library = ctypes.CDLL(str(compiled["library"]))
+    entry = library._mlir_ciface_forward
+    entry.restype = None
+    inputs = []
+    for value, element in zip(arguments, compiled["arguments"], strict=True):
+        array = np.ascontiguousarray(value, dtype=reference.storage_dtype(element))
+        inputs.append(array)
+    outputs = [np.zeros(shape, dtype=reference.storage_dtype(element)) for element, shape in compiled["results"]]
+    descriptors = [_descriptor(a) for a in (*inputs, *outputs)]
+    seconds = []
+    for _ in range(repeats):
+        started = time.perf_counter()
+        entry(*(ctypes.byref(d) for d in descriptors))
+        seconds.append(time.perf_counter() - started)
+    return [o.copy() for o in outputs], seconds
+
+
+def _anchored_check(bundle_dir: Path, program: str, prepared_text: str, workdir: Path, data: Any,
+                    policy: Any) -> dict[str, Any]:
+    """Native run with every quantize anchored to its captured value (see ``numerical``)."""
+    from merlin.verification.numerical import TIE_DISTANCE, compare
+
+    compiled = compile_program(prepared_text, workdir, name=f"{program}.anchored", anchor=True)
+    goldens = list(data.quantize_goldens)
+    outputs, _ = execute(compiled, [*data.arguments, *goldens], repeats=1)
+    count = len(data.goldens)
+    results, extras = outputs[:count], outputs[count:]
+    flipped = []
+    for k, golden in enumerate(goldens):
+        computed, value, inverse = extras[3 * k:3 * k + 3]
+        differs = computed != golden
+        if differs.any():
+            scaled = (value.astype(np.float32) * inverse.astype(np.float32))[differs].astype(np.float64)
+            flipped.append({"index": k, "mismatches": int(differs.sum()),
+                            "max_code_difference": int(np.abs(computed[differs].astype(np.int64)
+                                                              - golden[differs].astype(np.int64)).max()),
+                            "max_tie_distance": float(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5).max())})
+    rows = [compare(a, e, policy) for a, e in zip(results, data.goldens, strict=True)]
+    ties_only = all(f["max_code_difference"] == 1 and f["max_tie_distance"] <= TIE_DISTANCE for f in flipped)
+    return {"ok": ties_only and all(r["ok"] for r in rows), "quantizes": len(goldens),
+            "mismatched_elements": sum(f["mismatches"] for f in flipped),
+            "max_tie_distance": max((f["max_tie_distance"] for f in flipped), default=0.0),
+            "flipped": flipped[:20], "outputs": rows}
+
+
+def native_check(bundle_dir: str | Path, program: str, prepared_text: str, workdir: str | Path, *,
+                 policy: Any = None, repeats: int = 3) -> dict[str, Any]:
+    """Compile, execute and time ``program``; compare its outputs with the capture's goldens.
+
+    For an int8 program the outputs are also checked with every quantize anchored to its
+    captured value, which then decides, as in ``numerical.verify_program``.
+    """
+    from merlin.verification.numerical import FloatPolicy, compare, load_program
+
+    policy = policy or FloatPolicy()
+    workdir = Path(workdir)
+    data = load_program(bundle_dir, program)
+    compiled = compile_program(prepared_text, workdir, name=program)
+    outputs, seconds = execute(compiled, data.arguments, repeats=repeats)
+    rows = [compare(a, e, policy) for a, e in zip(outputs, data.goldens, strict=True)]
+    report = {"ok": all(row["ok"] for row in rows), "outputs": rows, "compile_s": compiled["compile_s"],
+              "execution_s": {"median": round(statistics.median(seconds), 6), "min": round(min(seconds), 6),
+                              "runs": len(seconds)},
+              "tools": compiled["tools"]}
+    if data.quantize_goldens:
+        report["anchored"] = _anchored_check(Path(bundle_dir), program, prepared_text, workdir, data, policy)
+        report["ok"] = report["anchored"]["ok"]
+    return report
+
+
+__all__ = ["PIPELINE", "compile_program", "execute", "native_check"]

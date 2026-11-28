@@ -21,7 +21,7 @@ def _inspect(args: argparse.Namespace) -> int:
     from merlin.api import inspect
 
     root = inspect(args.bundle, out=args.out, baselines=_program_paths(args.baseline),
-                          interfaces=_program_paths(args.interfaces), verify=args.verify,
+                          interfaces=_program_paths(args.interfaces), verify=args.verify, native=args.native,
                           snapshots=not args.no_snapshots)
     print(root / "REPORT.md")
     return 0
@@ -47,7 +47,7 @@ def _prepare(args: argparse.Namespace) -> int:
 def _verify(args: argparse.Namespace) -> int:
     from merlin.compiler.frontend.verify_command import _run
 
-    args.json = None
+    args.json, args.native, args.workdir = None, False, None
     return _run(args)
 
 
@@ -60,6 +60,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     inspect.add_argument("--interfaces", action="append", default=[], metavar="PROGRAM=DIR",
                          help="directory of merlin_iface modules whose contraction shapes to compare")
     inspect.add_argument("--verify", action="store_true", help="run the independent numerical checks")
+    inspect.add_argument("--native", action="store_true",
+                         help="also compile each program for the host CPU with upstream MLIR/LLVM, run and time it")
     inspect.add_argument("--no-snapshots", action="store_true", help="omit the received and prepared MLIR copies")
     inspect.set_defaults(func=_inspect)
 

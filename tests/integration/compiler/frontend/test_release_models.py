@@ -7,7 +7,8 @@ The bundles live outside the repository. Point ``MERLIN_TEST_BUNDLES`` at a JSON
       "interfaces": {"forward": "/path/to/merlin_iface/modules"},
       "same_interface_shapes": true}]
 
-Each entry is inspected with verification; the test fails on any refusal or numerical failure.
+Each entry is inspected with the numpy verification and native execution on the host CPU;
+the test fails on any refusal or numerical failure.
 """
 
 import json
@@ -26,7 +27,7 @@ ENTRIES = json.loads(Path(CONFIG).read_text()) if CONFIG else []
 @pytest.mark.parametrize("entry", ENTRIES, ids=[Path(e["bundle"]).parent.name + "/" + Path(e["bundle"]).name
                                                 for e in ENTRIES])
 def test_release_bundle(entry, tmp_path):
-    root = inspect_bundle(entry["bundle"], out=tmp_path / "inspect", verify=True, snapshots=False,
+    root = inspect_bundle(entry["bundle"], out=tmp_path / "inspect", verify=True, native=True, snapshots=False,
                           baselines={k: Path(v) for k, v in entry.get("baselines", {}).items()},
                           interfaces={k: Path(v) for k, v in entry.get("interfaces", {}).items()})
     summary = json.loads((root / "inspect.json").read_text())
@@ -35,6 +36,7 @@ def test_release_bundle(entry, tmp_path):
         assert "refused" not in program, program.get("refused")
         assert not [f for f in program["findings"] if f[1] == "E"]
         assert program["verify"]["ok"], name
+        assert program["native"]["ok"], (name, program["native"])
         prepared = program["census"]["prepared"]
         assert prepared["func_calls"] == 0 and prepared["quantize_ops"] == 0
         if summary["format"] == "int8" and program["capture"]["annotated"]:
