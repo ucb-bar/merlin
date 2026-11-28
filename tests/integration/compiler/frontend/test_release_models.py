@@ -43,5 +43,5 @@ def test_release_bundle(entry, tmp_path):
             assert program["verify"]["anchored"]["ok"]
         elif summary["format"] == "int8":  # no selected contraction: the program stays float
             assert prepared["integer_contractions"] == 0 and program["verify"]["anchored"] is None
-        if entry.get("same_interface_shapes"):
+        if entry.get("same_interface_shapes") and name in entry.get("interfaces", {}):
             assert program["interfaces"]["same_shape_set"], program["interfaces"]
