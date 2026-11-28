@@ -23,7 +23,7 @@ def register(commands) -> None:
     p.add_argument("--entry", help="entry symbol (default main for ELF files, the first word otherwise)")
     p.add_argument("--set", type=_register, action="append", default=[], metavar="REG=VALUE",
                    help="initial register value, e.g. a0=0x90000000 (repeatable)")
-    p.add_argument("--budget", type=int, default=50_000_000, help="maximum scalar instructions")
+    p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
     p.add_argument("--max-events", type=int, default=5_000, help="commands kept individually")
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_lift)

@@ -32,7 +32,7 @@ def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
 
 def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words: Path | None = None,
          source: Path | None = None, entry: str | None = None, registers: dict[str, int] | None = None,
-         budget: int = 50_000_000, max_events: int = 5_000) -> dict:
+         budget: int = 1_000_000_000, max_events: int = 5_000) -> dict:
     """Write ``lifted.json`` and ``report.html`` to ``out``.
 
     ``elf`` is a linked RISC-V executable. ``words`` is one hexadecimal instruction word per line

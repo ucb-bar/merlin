@@ -30,12 +30,15 @@ Open `out/tools/circt/gemmini/report.html` to browse every fact beside its sourc
 ```sh
 export MERLIN_LLVM_OBJDUMP=/path/to/llvm-objdump   # optional, adds its disassembly to the report
 merlin cca lift --elf $CHIPYARD/generators/gemmini/software/gemmini-rocc-tests/build/bareMetalC/matmul_ws-baremetal \
+  --set a0=0 --set a1=0 \
   --target examples/designs/gemmini/cca.json --facts out/tools/circt/gemmini --out out/tools/cca/gemmini/matmul_ws
 merlin cca show out/tools/cca/gemmini/matmul_ws            # sites, counts and loops
 merlin cca show out/tools/cca/gemmini/matmul_ws --event 3  # one command: fields, RTL slices, provenance
 ```
 
-Lifting stops at a return from the entry, a halt, a call listed in `stop_calls` (for example `exit`), or a branch on a value the emulator cannot know. Accelerator results are not simulated, so a test that checks them stops when its check fails. The commands issued before that point are complete.
+The bare-metal runtime calls `main(0, 0)`, hence `--set a0=0 --set a1=0`. Calls listed in `skip_calls` (printing, which would wait on the host) are not executed. Only the caller-saved registers their reachable code can write become unknown, which matches what the compiler assumes across the call.
+
+Lifting stops at a return from the entry, a halt, a call listed in `stop_calls` (for example `exit`), or a branch on a value the emulator cannot know. The emulator computes scalar code only; accelerator results are not part of the lift. Most test programs therefore end at their own result check, either by calling `exit` or by branching on memory only the accelerator wrote. Every command they issue before that point is recovered. Across all 56 bare-metal tests in this build, each run ends at a return, at `exit`, or at a branch whose value traces to accelerator-written memory or an accelerator response (`tests/integration/tools/cca`). Each value's recorded history is cut after 48 writes, so loop-carried values such as a random seed stay bounded.
 
 Two implementations of one convolution (a Merlin-compiled `kernel_entry`, as a loop-FSM version and as im2col plus a primitive weight-stationary matmul) can be lifted and compared once linked. The pointer arguments are given explicitly:
 

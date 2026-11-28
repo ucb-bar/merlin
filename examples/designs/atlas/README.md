@@ -31,4 +31,6 @@ merlin cca show out/tools/cca/atlas/mxu0_k2 --event 1
 merlin cca compare out/tools/cca/atlas/mxu0_k2 out/tools/cca/atlas/mxu1_k2
 ```
 
+Programs run from reset: scalar registers start at zero. The debug CSRs (0xC10–0xC11) and the scale CSRs (0x860–0x87F) are storage; the cycle counter and status read as unknown. All 155 Atlas programs here (atlas-npu `baremetal/assembly` and atlas-mlir `test/examples`) lift to their halt, or to a branch on data the emulator cannot know. That data is either from memory the program did not write (filled by DMA or an engine) or from the cycle counter.
+
 Each register operand of a command (for example the local address, host address and size of `DMA_LOAD_ANY`) is linked to the RTL slices reading its register index, such as `io_instr[19:15]`.

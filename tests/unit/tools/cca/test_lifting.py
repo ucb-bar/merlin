@@ -111,3 +111,27 @@ def test_roles_must_name_decoded_commands(setup):
     target.write_text(json.dumps(doc))
     with pytest.raises(LiftError, match="does not decode"):
         load_target(target, facts)
+
+
+def test_a_skipped_call_changes_only_registers_its_code_can_write(tmp_path):
+    from merlin.tools.cca.lifting import Program, Target, lift
+    from merlin.tools.cca.riscv import Machine
+
+    def jal(offset_words, rd):
+        imm = (offset_words * 2) & 0x1FFFFF
+        return ((imm >> 20 & 1) << 31) | ((imm >> 1 & 0x3FF) << 21) | ((imm >> 11 & 1) << 20) | ((imm >> 12 & 0xFF) << 12) | (rd << 7) | 0x6F
+
+    words = [
+        i_type(7, 0, 0, 6, 0x13),      # 0: addi x6, x0, 7      t1 survives the call
+        i_type(9, 0, 0, 10, 0x13),     # 1: addi x10, x0, 9     a0 is written by the callee
+        jal(3, 1),                     # 2: jal ra, fn (word 5)
+        0x00000073,                    # 3: ecall
+        0x00000013,                    # 4: nop
+        i_type(1, 0, 0, 10, 0x13),     # 5: fn: addi x10, x0, 1
+        i_type(0, 1, 0, 0, 0x67),      # 6: jalr x0, 0(ra)
+    ]
+    program = Program("fn.hex", "", "words", [], {"fn": 5}, words)
+    target = Target("t", Machine(32, "word", 0, "", reset_zero=True), [], {}, {}, {}, {}, None, ("fn",), (), {}, "", "")
+    lifted = lift(program, target)
+    assert lifted["status"]["skipped_calls"] == {"fn": 1}
+    assert lifted["status"]["registers"].get("x6") == 7 and "x10" not in lifted["status"]["registers"]

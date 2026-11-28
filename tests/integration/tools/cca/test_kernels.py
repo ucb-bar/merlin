@@ -46,3 +46,52 @@ def test_atlas_mxu0_k2_commands_match_the_assembly(tmp_path):
     assert {"VMATPUSH_W_MXU0", "VMATMUL_MXU0", "VMATMUL_ACC_MXU0", "VMATPOP_BF16_MXU0", "DMA_STORE_ANY"} <= set(names)
     roles = {s["name"]: s["role"] for s in lifted["sites"]}
     assert (roles["DMA_LOAD_ANY"], roles["VMATMUL_MXU0"], roles["DMA_WAIT_ANY"]) == ("load", "compute", "sync")
+
+
+def _unknown_roots(lifted: dict) -> set[str]:
+    """Why the values behind a stopping branch are unknown."""
+    roots = set()
+    for wid in lifted["status"].get("writes", []):
+        w = lifted["writes"][str(wid)]
+        if w["value"] is None and not w["sources"]:
+            roots.add(w["note"])
+    return roots
+
+
+def test_every_atlas_program_runs_to_its_halt_or_to_data_the_emulator_cannot_know(tmp_path):
+    """MERLIN_ATLAS_PROGRAMS: a directory of `<name>.hex` files; MERLIN_ATLAS_SOURCES: directories of
+    `<name>.S` separated by ':' (atlas-npu baremetal/assembly and atlas-mlir test/examples)."""
+    facts, programs = _env("MERLIN_ATLAS_FACTS", "MERLIN_ATLAS_PROGRAMS")
+    dirs = [Path(d) for d in os.environ.get("MERLIN_ATLAS_SOURCES", "").split(":") if d]
+    hexes = sorted(programs.glob("*.hex"))
+    assert hexes
+    allowed = {"memory the program did not write", "control and status register"}
+    for words in hexes:
+        source = next((d / f"{words.stem}.S" for d in dirs if (d / f"{words.stem}.S").exists()), None)
+        lifted = api.lift(target=DESIGNS / "atlas" / "cca.json", facts=facts, out=tmp_path / words.stem,
+                          words=words, source=source)
+        reason = lifted["status"]["reason"]
+        assert reason in ("ecall", "ebreak") or (reason.startswith("branch on an unknown value")
+                                                and _unknown_roots(lifted) <= allowed), (words.stem, reason)
+        assert all(s["role"] for s in lifted["sites"]), words.stem
+
+
+def _gemmini_programs():
+    programs = os.environ.get("MERLIN_GEMMINI_PROGRAMS")
+    return sorted(Path(programs).glob("*-baremetal")) if programs else []
+
+
+@pytest.mark.parametrize("elf", _gemmini_programs(), ids=lambda p: p.name)
+def test_every_gemmini_baremetal_test_lifts_to_its_end_or_to_accelerator_results(elf, tmp_path):
+    """MERLIN_GEMMINI_PROGRAMS: gemmini-rocc-tests build/bareMetalC. The runtime calls main(0, 0).
+    MERLIN_CCA_BUDGET bounds the scalar instructions per program (default one billion)."""
+    (facts,) = _env("MERLIN_GEMMINI_FACTS")
+    allowed = {"memory the program did not write", "accelerator response"}
+    budget = int(os.environ.get("MERLIN_CCA_BUDGET", 1_000_000_000))
+    lifted = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path, elf=elf,
+                      registers={"a0": 0, "a1": 0}, budget=budget, max_events=100)
+    reason = lifted["status"]["reason"]
+    ended = reason in ("returned from the entry", "the program called exit")
+    assert ended or (reason.startswith("branch on an unknown value") and _unknown_roots(lifted) <= allowed), \
+        (reason, _unknown_roots(lifted))
+    assert all(s["role"] for s in lifted["sites"])
