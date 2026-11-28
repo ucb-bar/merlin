@@ -7,16 +7,17 @@ stored files, not from the frontend's binding. Programs are executed with
 Checks per program:
 
 * ``rewrite``: the received and prepared programs agree bit for bit on every output,
-  every quantize result and every integer contraction result (int8 programs);
+  every int8 conversion and every integer contraction result (int8 programs);
 * ``capture``: the prepared program reproduces the capture's golden outputs: integer
   and boolean outputs exactly, floating outputs within the caller's policy;
-* ``anchored`` (int8): the prepared program is run with every quantize result replaced
-  by the capture's value for that quantize. Each computed quantize may differ from it
-  only by one code at a rounding tie (a different floating-point summation order
-  upstream, e.g. in a normalization), and the outputs must meet the float policy. An
-  int8 program is discontinuous at quantization ties, so without anchoring a one-ulp
-  difference early on can flip codes that compound through later layers; ``capture``
-  is then reported but the anchored check decides;
+* ``anchored`` (int8): the prepared program is run with every float -> int8 conversion
+  (each op marked ``prov.int8_conversion = k``: a quantize, or an attention plane's
+  rounded grid) replaced by the capture's value ``c<k>``. Each computed conversion may
+  differ from it only by one code at a rounding tie (a different floating-point summation
+  order upstream, e.g. in a normalization), and the outputs must meet the float policy.
+  An int8 program is discontinuous at those ties, so without anchoring a one-ulp
+  difference early on can flip codes that compound through later layers; ``capture`` is
+  then reported but the anchored check decides;
 * ``quality`` (int8, reported, never a pass/fail check): outputs against the float
   program's outputs.
 """
@@ -74,7 +75,7 @@ class ProgramData:
     arguments: list[np.ndarray]
     goldens: list[np.ndarray]
     reference_fp32: list[np.ndarray] | None
-    quantize_goldens: list[np.ndarray] | None
+    int8_conversions: list[np.ndarray] | None
 
 
 def load_program(bundle_dir: str | Path, program: str) -> ProgramData:
@@ -93,13 +94,13 @@ def load_program(bundle_dir: str | Path, program: str) -> ProgramData:
 
     arguments = [tensor(row["source"], row["key"]) for row in record["arguments"]]
     goldens = [tensor(row["golden"], row["key"]) for row in record["results"]]
-    reference_fp32 = quantize_goldens = None
+    reference_fp32 = conversions = None
     if "reference_fp32.npz" in record["files"]:
         reference_fp32 = [tensor("reference_fp32.npz", row["key"]) for row in record["results"]]
-    if "quantize_goldens.npz" in record["files"]:
-        recorded = read_npz(directory / "quantize_goldens.npz")
-        quantize_goldens = [recorded[f"q{i}"] for i in range(len(recorded))]
-    return ProgramData(arguments, goldens, reference_fp32, quantize_goldens)
+    if "int8_conversions.npz" in record["files"]:
+        recorded = read_npz(directory / "int8_conversions.npz")
+        conversions = [recorded[f"c{i}"] for i in range(len(recorded))]
+    return ProgramData(arguments, goldens, reference_fp32, conversions)
 
 
 def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> dict[str, Any]:
@@ -128,24 +129,22 @@ def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> di
     return row
 
 
+def conversion_index(op) -> int | None:
+    """``k`` of an op marked ``prov.int8_conversion = k`` (a recorded float -> int8 conversion)."""
+    mark = op.attributes.get("prov.int8_conversion")
+    return None if mark is None else int(mark.value.data)
+
+
 def _observed_values(module, arguments) -> tuple[list[np.ndarray], dict[tuple, np.ndarray]]:
-    """Outputs, and every quantize and integer contraction result keyed by kind, region and occurrence."""
+    """Outputs, every int8 conversion by index, and every integer contraction result by region and occurrence."""
     values: dict[tuple, np.ndarray] = {}
     seen: defaultdict[tuple, int] = defaultdict(int)
 
-    def kind(op) -> str | None:
-        if op.name == "builtin.unregistered" and op.op_name.data == reference.QUANTIZE:
-            return "quantize"
-        transform = op.attributes.get("prov.transform")
-        if transform is not None and transform.data == "quantize_per_tensor":
-            return "quantize"
-        integer = op.name == "linalg.generic" and [str(v.type.element_type) for v in op.operands] == ["i8", "i8", "i32"]
-        return "integer_contraction" if integer else None
-
     def observe(op, _index, results):
-        if (found := kind(op)) is not None:
-            region = op.attributes.get("prov.region_id")
-            key = (found, getattr(region, "data", None))
+        if (k := conversion_index(op)) is not None:
+            values[("int8_conversion", k)] = np.array(results[0], copy=True)
+        elif op.name == "linalg.generic" and [str(v.type.element_type) for v in op.operands] == ["i8", "i8", "i32"]:
+            key = ("integer_contraction", getattr(op.attributes.get("prov.region_id"), "data", None))
             values[(*key, seen[key])] = np.array(results[0], copy=True)
             seen[key] += 1
 
@@ -174,7 +173,11 @@ def rewrite_equivalence(received_text: str, prepared_text: str,
 
 
 def binding_consistency(bundle_dir: str | Path) -> list[dict[str, Any]]:
-    """Each input bound to an earlier program holds exactly that program's recorded result."""
+    """Each input bound to an earlier program holds exactly that program's floating-point result.
+
+    A stage is captured on the model's own state at that point: the producer's float
+    reference (``reference_fp32.npz``) for a quantized producer, else its golden outputs.
+    """
     bundle_dir = Path(bundle_dir)
     manifest = json.loads((bundle_dir / "bundle.json").read_text())
     records = {p["name"]: p for p in manifest["programs"]}
@@ -188,7 +191,8 @@ def binding_consistency(bundle_dir: str | Path) -> list[dict[str, Any]]:
         producer, consumer = records[source["program"]], records[target["program"]]
         result = producer["results"][source["result"]]
         argument = [a for a in consumer["arguments"] if a["kind"] == "input"][target["input"]]
-        produced = read_npz(bundle_dir / producer["dir"] / result["golden"])[result["key"]]
+        source_file = "reference_fp32.npz" if "reference_fp32.npz" in producer["files"] else result["golden"]
+        produced = read_npz(bundle_dir / producer["dir"] / source_file)[result["key"]]
         consumed = read_npz(bundle_dir / consumer["dir"] / argument["source"])[argument["key"]]
         rows.append({**row, "ok": bool(produced.dtype == consumed.dtype and np.array_equal(produced, consumed))})
     return rows
@@ -198,27 +202,67 @@ def binding_consistency(bundle_dir: str | Path) -> list[dict[str, Any]]:
 TIE_DISTANCE = 1e-2
 
 
-def _is_quantize(op) -> bool:
+def is_quantize(op) -> bool:
     if op.name == "builtin.unregistered" and op.op_name.data == reference.QUANTIZE:
         return True
     transform = op.attributes.get("prov.transform")
     return transform is not None and transform.data == "quantize_per_tensor"
 
 
+def rounded_operand(op) -> Any:
+    """The value a non-quantize int8 conversion's rounding received: walking back through
+    single-input elementwise ``linalg.generic`` steps (a clamp) to the one whose body rounds."""
+    from xdsl.ir import Operation
+
+    value = op.operands[0]
+    for _ in range(4):
+        producer = value.owner
+        if not isinstance(producer, Operation) or producer.name != "linalg.generic":
+            return None
+        if any(inner.name == "math.roundeven" for inner in producer.body.walk()):
+            return producer.operands[0]
+        value = producer.operands[0]
+    return None
+
+
+def _pre_rounding(op, env) -> np.ndarray | None:
+    """The values a conversion rounds, in codes (``x / scale`` of a quantize)."""
+    if is_quantize(op):
+        value, scale = np.asarray(env[id(op.operands[0])], np.float32), np.asarray(env[id(op.operands[1])], np.float32)
+        inverse = np.float32(1.0) / scale if op.name == "builtin.unregistered" else scale  # received: the scale
+        return value * inverse
+    source = rounded_operand(op)
+    return None if source is None else np.asarray(env[id(source)], np.float32)
+
+
 def anchored_check(prepared_text: str, data: ProgramData, policy: FloatPolicy) -> dict[str, Any]:
-    """Run with every quantize anchored to its captured value; see the module docstring."""
+    """Run with every int8 conversion anchored to its captured value; see the module docstring."""
     module = reference.parse(prepared_text)
-    goldens = list(data.quantize_goldens or [])
+    goldens = list(data.int8_conversions or [])
     seen: list[dict[str, Any]] = []
+    # A quantize is anchored at its int8 result. A cast of a rounded float grid is anchored at
+    # that grid (the captured code as f32, exact), which also feeds the next residual plane.
+    anchors: dict[int, tuple[int, Any]] = {}
+    rounded: dict[int, Any] = {}  # id(pre-rounding value) -> its value, kept for the tie check
+    for op in module.walk():
+        if (k := conversion_index(op)) is not None:
+            grid = op if is_quantize(op) else op.operands[0].owner
+            anchors[id(grid)] = (k, op)
+            if not is_quantize(op) and (source := rounded_operand(op)) is not None:
+                rounded[id(source)] = None
 
     def substitute(op, _index, results, env):
-        if not _is_quantize(op):
+        for result, value in zip(op.results, results):
+            if id(result) in rounded:
+                rounded[id(result)] = np.asarray(value, np.float32)
+        if id(op) not in anchors:
             return None
-        k = len(seen)
+        k, conversion = anchors[id(op)]
         if k >= len(goldens):
-            seen.append({"error": "more quantize ops than recorded goldens"})
+            seen.append({"index": k, "error": "no recorded value"})
             return None
-        golden, computed = goldens[k], np.asarray(results[0])
+        computed = np.asarray(results[0])
+        golden = goldens[k] if op is conversion else goldens[k].astype(computed.dtype)
         row: dict[str, Any] = {"index": k, "elements": int(golden.size)}
         if golden.shape != computed.shape or golden.dtype != computed.dtype:
             row["error"] = f"golden {golden.dtype}{list(golden.shape)}, computed {computed.dtype}{list(computed.shape)}"
@@ -227,25 +271,26 @@ def anchored_check(prepared_text: str, data: ProgramData, policy: FloatPolicy) -
         differs = computed != golden
         row["mismatches"] = int(np.count_nonzero(differs))
         if row["mismatches"]:
-            value, inverse = np.asarray(env[id(op.operands[0])], np.float32), np.asarray(env[id(op.operands[1])], np.float32)
-            if op.name == "builtin.unregistered":  # received form: operand 1 is the scale itself
-                inverse = np.float32(1.0) / inverse
-            scaled = (value * inverse)[differs].astype(np.float64)
             row["max_code_difference"] = int(np.max(np.abs(computed[differs].astype(np.int64)
                                                            - golden[differs].astype(np.int64))))
-            row["max_tie_distance"] = float(np.max(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5)))
+            codes = _pre_rounding(conversion, env) if op is conversion else \
+                (None if (source := rounded_operand(conversion)) is None else rounded.get(id(source)))
+            scaled = codes[differs].astype(np.float64) if codes is not None else None
+            row["max_tie_distance"] = float(np.max(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5))) \
+                if scaled is not None else None
         seen.append(row)
         return [golden]
 
     outputs = reference.evaluate(module, data.arguments, substitute=substitute)
     rows = [compare(a, e, policy) for a, e in zip(outputs, data.goldens, strict=True)]
     flipped = [r for r in seen if r.get("mismatches")]
-    ties_only = all(r.get("max_code_difference") == 1 and r["max_tie_distance"] <= TIE_DISTANCE for r in flipped)
-    complete = len(seen) == len(goldens) and not any("error" in r for r in seen)
+    ties_only = all(r.get("max_code_difference") == 1 and r["max_tie_distance"] is not None
+                    and r["max_tie_distance"] <= TIE_DISTANCE for r in flipped)
+    complete = sorted(r["index"] for r in seen) == list(range(len(goldens))) and not any("error" in r for r in seen)
     return {"ok": complete and ties_only and all(r["ok"] for r in rows),
-            "quantizes": len(seen), "recorded": len(goldens),
+            "conversions": len(seen), "recorded": len(goldens),
             "mismatched_elements": sum(r.get("mismatches", 0) for r in seen),
-            "max_tie_distance": max((r["max_tie_distance"] for r in flipped), default=0.0),
+            "max_tie_distance": max((r["max_tie_distance"] or 0.0 for r in flipped), default=0.0),
             "flipped": flipped[:20], "outputs": rows}
 
 
@@ -260,7 +305,7 @@ def verify_program(bundle_dir: str | Path, program: str, received_text: str, pre
         report["rewrite"], outputs = rewrite_equivalence(received_text, prepared_text, data.arguments)
     report["capture"] = [compare(a, e, policy) for a, e in zip(outputs, data.goldens, strict=True)]
     capture_ok = all(row["ok"] for row in report["capture"])
-    if data.quantize_goldens is not None:
+    if data.int8_conversions is not None:
         report["anchored"] = anchored_check(prepared_text, data, policy)
         capture_ok = report["anchored"]["ok"]
     if data.reference_fp32 is not None:
@@ -269,5 +314,6 @@ def verify_program(bundle_dir: str | Path, program: str, received_text: str, pre
     return report
 
 
-__all__ = ["FloatPolicy", "ProgramData", "TIE_DISTANCE", "anchored_check", "binding_consistency", "compare", "load_program", "read_npz", "read_safetensors",
-           "rewrite_equivalence", "verify_program"]
+__all__ = ["FloatPolicy", "ProgramData", "TIE_DISTANCE", "anchored_check", "binding_consistency", "compare",
+           "conversion_index", "is_quantize", "load_program", "read_npz", "read_safetensors", "rewrite_equivalence",
+           "rounded_operand", "verify_program"]

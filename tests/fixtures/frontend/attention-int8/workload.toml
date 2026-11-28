@@ -1,0 +1,10 @@
+schema = "m2m.workload.v1"
+name = "merlin_attention_fixture"
+description = "One attention block for the static per-head attention path of Merlin's frontend tests"
+entry = "model:build"
+seed = 13
+
+[params]
+
+[environment]
+cpu_capability = "default"

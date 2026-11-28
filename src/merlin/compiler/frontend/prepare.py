@@ -17,7 +17,8 @@ Rules (E: refuse, W: report):
     C09 E  every integer multiply-accumulate is a canonical i8 x i8 -> i32 contraction
     C10 E  integer contractions match the capture (int8: integerized count; fp32: none)
     C11 W  integer contraction operands come from a quantize or an i8 weight argument
-    C12 E  quantization is admitted, and each lowered quantize has the canonical body
+    C12 E  quantization is admitted, each lowered quantize has the canonical body, and the
+           int8 conversions marked prov.int8_conversion are 0..n-1 for the n recorded
     C13 E  the parsed text is byte-identical to the bundle's recorded model.mlir
     C14 E  no torch or aten dialect ops; W: named linalg contractions
     C15 E  no i1 sitofp or fptosi
@@ -240,6 +241,11 @@ def prepare_program(program: Program, numerics: str) -> FrontendProgram:
                    "quantization outside the admitted form")
     if numerics == "fp32":
         received.check("C12", "E", quantizes, "quantize ops in an fp32 program")
+    marks = sorted(int(op.attributes["prov.int8_conversion"].value.data) for op in module.walk()
+                   if "prov.int8_conversion" in op.attributes)
+    recorded = (program.record.get("quantization") or {}).get("int8_conversions") or 0
+    received.check("C12", "E", [f"marks {marks[:5]}... ({len(marks)}) for {recorded} recorded conversions"]
+                   if marks != list(range(recorded)) else [], "int8 conversion marks")
     _contraction_rules(module, program, numerics, received)
     if any(f.severity == "E" for f in received.findings):
         raise FrontendRefusal(program.name, received.findings)

@@ -39,9 +39,10 @@ def test_release_bundle(entry, tmp_path):
         assert program["native"]["ok"], (name, program["native"])
         prepared = program["census"]["prepared"]
         assert prepared["func_calls"] == 0 and prepared["quantize_ops"] == 0
-        if summary["format"] == "int8" and program["capture"]["annotated"]:
+        if summary["format"] == "int8" and program["capture"]["integer_contractions"]:
             capture = program["capture"]
-            assert prepared["integer_contractions"] == capture.get("integer_contractions", capture["integerized"]) > 0
+            assert prepared["integer_contractions"] == capture["integer_contractions"] > 0
+            assert prepared["int8_conversions"] == capture["int8_conversions"] > 0
             assert program["verify"]["anchored"]["ok"]
         elif summary["format"] == "int8":  # no selected contraction: the program stays float
             assert prepared["integer_contractions"] == 0 and program["verify"]["anchored"] is None

@@ -1,33 +1,33 @@
 {
- "schema": "m2m.quant_recipe.v1",
+ "accumulator_dtype": "int32",
  "activation": {
+  "block": null,
   "dtype": "int8",
   "granularity": "tensor",
-  "symmetric": true,
+  "mode": "static",
   "observer": "histogram",
+  "quant_max": 127,
   "quant_min": -128,
-  "quant_max": 127
+  "symmetric": true
  },
- "weight": {
-  "dtype": "int8",
-  "granularity": "channel",
-  "symmetric": true,
-  "observer": "minmax",
-  "quant_min": -127,
-  "quant_max": 127
- },
+ "bias_domain": "accumulator",
  "families": [
   "contraction"
  ],
- "bias": "float",
- "select": {
-  "include": [
-   "*"
-  ],
-  "exclude": []
- },
- "calibration": {
-  "samples": 8,
+ "framework_capture_policy": {
+  "calibration_count": 8,
   "observer_epsilon": 0.000244140625
+ },
+ "schema": "quant_recipe_v1",
+ "status": "derived",
+ "weight": {
+  "block": null,
+  "dtype": "int8",
+  "granularity": "channel",
+  "mode": "static",
+  "observer": "minmax",
+  "quant_max": 127,
+  "quant_min": -127,
+  "symmetric": true
  }
 }

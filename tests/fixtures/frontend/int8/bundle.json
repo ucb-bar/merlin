@@ -1,10 +1,14 @@
 {
  "bindings": [],
  "environment": {
-  "numpy": "2.2.6",
-  "torch": "2.10.0",
-  "torchao": "0.16.0",
-  "xdsl": "0.72.0"
+  "cpu_capability": "default",
+  "packages": {
+   "numpy": "2.2.6",
+   "torch": "2.10.0",
+   "torchao": "0.16.0",
+   "xdsl": "0.72.0"
+  },
+  "threads": 1
  },
  "format": "int8",
  "ir": {
@@ -13,7 +17,7 @@
   "quant_dialect": "quant_ext (m2m.ir.quant)"
  },
  "m2m": {
-  "git_commit": "abc23b1f2a16ec762399c38b28738a3d8625ffa5",
+  "git_commit": "c7b3419eb3607131c488bf8a22f783e46672dd48",
   "version": "0.1.0"
  },
  "programs": [
@@ -206,6 +210,7 @@
    },
    "census": {
     "float_contractions": 0,
+    "int8_conversions": 3,
     "integer_contractions": 3,
     "opaque_calls": {},
     "ops": 282,
@@ -216,46 +221,54 @@
    "files": {
     "inputs.npz": {
      "bytes": 952,
-     "sha256": "8d58fbfe750d0b1d7bd41ad22db48363a3f8d76dfa3e2a514b6e8c316f890d31"
+     "sha256": "e398b7ca30d75bf38c73789eea4d7714115486803f8d40d67bc27b4092e88334"
+    },
+    "int8_conversions.npz": {
+     "bytes": 966,
+     "sha256": "09557a148e6bf0aeecb0821be9426422e2b61f16445735fe9d8d5c69fcf134e8"
     },
     "model.mlir": {
-     "bytes": 71690,
-     "sha256": "1e838e7481179c72aaa691b1adac1a33588dda383e32fd780afd43f6cb02c008"
+     "bytes": 71786,
+     "sha256": "7b721d0b071a027a41d5803b21db430f2578ddffbac17d1b2577dae509ed3935"
     },
     "outputs.npz": {
      "bytes": 270,
-     "sha256": "299f38d1332743f3dd164c945238959c999a5bd823f4d567ba0b97821e9d10fa"
-    },
-    "quantize_goldens.npz": {
-     "bytes": 966,
-     "sha256": "70a234c84b8ffac3f2193924f25d817846e61db7ee74347e0bd1294cb4a551cf"
+     "sha256": "2e787b5697e649415852dd68c922bec8052c24bb9be3b4766f507c87a3308e48"
     },
     "reference_fp32.npz": {
      "bytes": 270,
-     "sha256": "d6e1c8233a569ab3a7e4f09e2c0be36cb1dcb70fb8c2017a00f774782934ec77"
+     "sha256": "686b3f17fbb5a7dc7e0fe6e78652947490fb1f8c25c6ee3a6bb0785e7f8eea55"
     },
     "weights.safetensors": {
      "bytes": 996,
-     "sha256": "3203aa7d7955bbef195c267049c44d826df5ae5b357c7268f22d8abf105437e6"
+     "sha256": "49d9a60ad3c61e35dfcdede55a0b7d990059c181df7d39b7470db37088096fe5"
     }
    },
    "name": "forward",
    "quantization": {
     "agreement": {
-     "cosine": 0.9997396310804804,
-     "max_abs": 0.0016134828329086304,
-     "rel_rmse": 0.02302316975185415
+     "cosine": 0.9997390685421523,
+     "max_abs": 0.0016159899532794952,
+     "rel_rmse": 0.023050952008075495
     },
     "annotated": {
-     "conv2d": 1,
-     "linear": 2
+     "contraction": 3,
+     "operand_sum": 0,
+     "window_mean": 0
     },
+    "applied": true,
     "attention_kept_fused": [],
     "attention_spelled": 0,
-    "bias_grid": null,
-    "calibration_samples": 8,
+    "bias_grid": {
+     "channels": 10,
+     "max_change_in_steps": 0.4780817844868871,
+     "sites": 3
+    },
+    "calibration_samples": 4,
     "conv2d_padding_normalizations": 0,
-    "excluded": [],
+    "epilogue": null,
+    "float_island": null,
+    "int8_conversions": 3,
     "integer_contractions": 3,
     "integer_reference": {
      "contractions": 3,
@@ -263,7 +276,14 @@
     },
     "integerized": 3,
     "pruned_state_tensors": 3,
-    "quantize_goldens": 3
+    "refused_by_placement": 0,
+    "static_heads": {
+     "integer_contractions": 0,
+     "kept": [],
+     "rewritten": 0,
+     "sites": []
+    },
+    "sums_and_means_left_in_float": 0
    },
    "results": [
     {
@@ -282,16 +302,16 @@
  "quantization": {
   "recipe": {
    "path": "recipe.json",
-   "schema": "m2m.quant_recipe.v1",
-   "sha256": "8468f6eff6ed4738a0bc7a73c5cbaa68a14931f48b8ce6275fc9dc247d663adb"
+   "schema": "quant_recipe_v1",
+   "sha256": "8ba5f6dd8b0db29ec287417cc64a3ff0713f86142f9eacf4f81e42f2b631ac2e"
   }
  },
  "schema": "m2m.bundle.v1",
  "timing": {
-  "build_s": 0.002,
+  "build_s": 0.001,
   "forward": {
-   "convert_s": 0.635,
-   "reference_and_quantize_s": 0.446,
+   "convert_s": 0.638,
+   "reference_and_quantize_s": 0.455,
    "write_s": 0.003
   }
  },

@@ -61,4 +61,4 @@ def test_session_report_lists_bindings(tmp_path):
     root = inspect_bundle(SESSION, out=tmp_path / "x", verify=True)
     report = (root / "REPORT.md").read_text()
     assert "## Session" in report and "| step result 0 | head input 0 | True |" in report
-    assert json.loads((root / "inspect.json").read_text())["programs"]["head"]["capture"]["annotated"] == {}
+    assert json.loads((root / "inspect.json").read_text())["programs"]["head"]["capture"]["integer_contractions"] == 0

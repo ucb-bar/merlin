@@ -1,11 +1,11 @@
 "builtin.module"() ({
   "func.func"() <{sym_name = "forward", function_type = (tensor<8xf32>, tensor<8xf32>, tensor<8x8xi8>, tensor<2x8xf32>) -> tensor<2x8xf32>}> ({
   ^bb0(%0: tensor<8xf32>, %1: tensor<8xf32>, %2: tensor<8x8xi8>, %3: tensor<2x8xf32>):
-    %4 = "arith.constant"() <{value = 0.0226635113 : f32}> {prov._pattern_hint = "quantize_per_tensor", prov.op = "quantize_per_tensor", prov.family = "quantize", prov.aten = "quantized_decomposed.quantize_per_tensor.default", prov.orig_dtype = "int8"} : () -> f32
+    %4 = "arith.constant"() <{value = 0.0205905698 : f32}> {prov._pattern_hint = "quantize_per_tensor", prov.op = "quantize_per_tensor", prov.family = "quantize", prov.aten = "quantized_decomposed.quantize_per_tensor.default", prov.orig_dtype = "int8"} : () -> f32
     %5 = "tensor.splat"(%4) {prov._pattern_hint = "quantize_per_tensor", prov.op = "quantize_per_tensor", prov.family = "quantize", prov.aten = "quantized_decomposed.quantize_per_tensor.default", prov.orig_dtype = "int8"} : (f32) -> tensor<f32>
     %6 = "arith.constant"() <{value = 0 : i64}> {prov._pattern_hint = "quantize_per_tensor", prov.op = "quantize_per_tensor", prov.family = "quantize", prov.aten = "quantized_decomposed.quantize_per_tensor.default", prov.orig_dtype = "int8"} : () -> i64
     %7 = "tensor.splat"(%6) {prov._pattern_hint = "quantize_per_tensor", prov.op = "quantize_per_tensor", prov.family = "quantize", prov.aten = "quantized_decomposed.quantize_per_tensor.default", prov.orig_dtype = "int8"} : (i64) -> tensor<i64>
-    %8 = "quant_ext.quantize_per_tensor"(%3, %5, %7) <{quant_min = -128 : i64, quant_max = 127 : i64, output_dtype = "int8"}> {prov.region_id = "quantize_0", prov._pattern_hint = "quantize_per_tensor", prov.op = "quantize_per_tensor", prov.family = "quantize", prov.aten = "quantized_decomposed.quantize_per_tensor.default", prov.orig_dtype = "int8"} : (tensor<2x8xf32>, tensor<f32>, tensor<i64>) -> tensor<2x8xi8>
+    %8 = "quant_ext.quantize_per_tensor"(%3, %5, %7) <{quant_min = -128 : i64, quant_max = 127 : i64, output_dtype = "int8"}> {prov.region_id = "quantize_0", prov._pattern_hint = "quantize_per_tensor", prov.op = "quantize_per_tensor", prov.family = "quantize", prov.aten = "quantized_decomposed.quantize_per_tensor.default", prov.orig_dtype = "int8", prov.int8_conversion = 0 : i64} : (tensor<2x8xf32>, tensor<f32>, tensor<i64>) -> tensor<2x8xi8>
     %9 = "tensor.empty"() {prov._pattern_hint = "permute", prov.op = "permute", prov.family = "layout", prov.aten = "aten.permute.default", prov.orig_dtype = "int8"} : () -> tensor<8x8xi8>
     %10 = "linalg.transpose"(%2, %9) <{permutation = array<i64: 1, 0>}> ({
     ^bb0(%11: i8, %12: i8):
@@ -27,7 +27,7 @@
       %27 = "arith.sitofp"(%25) : (i32) -> f32
       "linalg.yield"(%27) : (f32) -> ()
     }) {prov.region_id = "dtype_cast_0", prov._pattern_hint = "dtype_cast", prov.op = "dtype_cast", prov.family = "cast", prov.aten = "aten._to_copy.default", prov.orig_dtype = "float32"} : (tensor<2x8xi32>, tensor<2x8xf32>) -> tensor<2x8xf32>
-    %28 = "arith.constant"() <{value = 0.0226635113 : f32}> {prov.region_id = "mul_0", prov._pattern_hint = "mul", prov.op = "mul", prov.family = "elementwise", prov.aten = "aten.mul.Tensor", prov.orig_dtype = "float32"} : () -> f32
+    %28 = "arith.constant"() <{value = 0.0205905698 : f32}> {prov.region_id = "mul_0", prov._pattern_hint = "mul", prov.op = "mul", prov.family = "elementwise", prov.aten = "aten.mul.Tensor", prov.orig_dtype = "float32"} : () -> f32
     %29 = "tensor.splat"(%28) {prov.region_id = "mul_0", prov._pattern_hint = "mul", prov.op = "mul", prov.family = "elementwise", prov.aten = "aten.mul.Tensor", prov.orig_dtype = "float32"} : (f32) -> tensor<2x8xf32>
     %30 = "tensor.empty"() {prov.region_id = "mul_0", prov._pattern_hint = "mul", prov.op = "mul", prov.family = "elementwise", prov.aten = "aten.mul.Tensor", prov.orig_dtype = "float32"} : () -> tensor<2x8xf32>
     %31 = "linalg.generic"(%24, %29, %30) <{indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = [#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>], operandSegmentSizes = array<i32: 2, 1>}> ({

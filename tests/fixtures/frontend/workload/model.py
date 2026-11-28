@@ -30,4 +30,4 @@ def build(params, *, seed):
     with torch.no_grad():
         model.bn.running_mean.uniform_(-0.2, 0.2)
         model.bn.running_var.uniform_(0.5, 1.5)
-    return [Program("forward", model, _inputs(seed + 1), calibration=lambda i: _inputs(seed + 2 + i))]
+    return [Program("forward", model, _inputs(seed + 1), calibration=lambda: (_inputs(seed + 2 + i) for i in range(4)))]

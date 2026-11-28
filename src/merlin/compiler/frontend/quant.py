@@ -75,8 +75,10 @@ def admission_problems(op: Any) -> list[str]:
 
 
 def _carry(new: Any, original: Any, transform: str) -> None:
+    # ``prov.int8_conversion`` names the op whose result is the recorded int8 value: only the
+    # lowered quantize itself keeps it, not the reciprocal feeding it.
     for key, value in original.attributes.items():
-        if key.startswith("prov."):
+        if key.startswith("prov.") and (key != "prov.int8_conversion" or transform == "quantize_per_tensor"):
             new.attributes[key] = value
     new.attributes["prov.transform"] = StringAttr(transform)
 

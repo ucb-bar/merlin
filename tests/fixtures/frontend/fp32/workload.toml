@@ -6,3 +6,6 @@ seed = 11
 
 [params]
 channels = 4
+
+[environment]
+cpu_capability = "default"

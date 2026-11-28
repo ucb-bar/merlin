@@ -6,3 +6,6 @@ seed = 5
 
 [params]
 width = 8
+
+[environment]
+cpu_capability = "default"
