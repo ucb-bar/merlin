@@ -8,7 +8,8 @@
    "torchao": "0.16.0",
    "xdsl": "0.72.0"
   },
-  "threads": 1
+  "threads": 1,
+  "torch_build": "2.10.0+cu128"
  },
  "format": "int8",
  "ir": {
@@ -17,7 +18,7 @@
   "quant_dialect": "quant_ext (m2m.ir.quant)"
  },
  "m2m": {
-  "git_commit": "c7b3419eb3607131c488bf8a22f783e46672dd48",
+  "git_commit": "256247d38f0ed7e4038efe06676f7e18c0bea1d3",
   "version": "0.1.0"
  },
  "programs": [
@@ -364,6 +365,6832 @@
     "ops": 698,
     "quantize_ops": 2
    },
+   "deployed_aten_sites": [
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "64"
+      ],
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "p_norm_weight",
+      "p_norm_bias",
+      "native_layer_norm",
+      "getitem"
+     ],
+     "kwargs": {},
+     "overload": "aten.layer_norm.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "layer_norm"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "-1",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "b__frozen_param0",
+      "permute"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "64",
+       "64"
+      ],
+      "stride": [
+       "1",
+       "64"
+      ]
+     },
+     "site": "transpose"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_int_mm"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy"
+     ],
+     "kwargs": {
+      "dtype": "torch.float32"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_to_copy"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "24",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_0_bias",
+      "add"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "add"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_0_scale",
+      "mul_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "2",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.view.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "32",
+       "1"
+      ]
+     },
+     "site": "view"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "32",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [
+      "permute_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "transpose_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "-1",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "b__frozen_param2",
+      "permute_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "64",
+       "64"
+      ],
+      "stride": [
+       "1",
+       "64"
+      ]
+     },
+     "site": "transpose_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_1"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_int_mm_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_1"
+     ],
+     "kwargs": {
+      "dtype": "torch.float32"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_to_copy_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "24",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_1_bias",
+      "add_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "add_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_1_scale",
+      "mul_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "2",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.view.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "32",
+       "1"
+      ]
+     },
+     "site": "view_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "32",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [
+      "permute_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "transpose_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "-1",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_6"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "b__frozen_param4",
+      "permute_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "64",
+       "64"
+      ],
+      "stride": [
+       "1",
+       "64"
+      ]
+     },
+     "site": "transpose_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_2"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_int_mm_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_2"
+     ],
+     "kwargs": {
+      "dtype": "torch.float32"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_to_copy_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul_6"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul_7"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_7"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "24",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_7"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_2_bias",
+      "add_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "add_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_2_scale",
+      "mul_8"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_8"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "2",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_8"
+     ],
+     "kwargs": {},
+     "overload": "aten.view.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "32",
+       "1"
+      ]
+     },
+     "site": "view_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "32",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [
+      "permute_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "transpose_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "-2",
+      "-1"
+     ],
+     "decomposed_nodes": [
+      "permute_6"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "32",
+       "24"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "1",
+       "64"
+      ]
+     },
+     "site": "transpose_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "32",
+        "24"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "1",
+        "64"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_rhs",
+      "div"
+     ],
+     "kwargs": {},
+     "overload": "aten.div.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "32",
+       "24"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "1",
+       "64"
+      ]
+     },
+     "site": "div"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "32",
+        "24"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "round_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.round.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "32",
+       "24"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "1",
+       "64"
+      ]
+     },
+     "site": "round_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "32",
+        "24"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "1",
+        "64"
+       ]
+      },
+      "-127",
+      "127"
+     ],
+     "decomposed_nodes": [
+      "clamp"
+     ],
+     "kwargs": {},
+     "overload": "aten.clamp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "32",
+       "24"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "1",
+       "64"
+      ]
+     },
+     "site": "clamp"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "32",
+        "24"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_3"
+     ],
+     "kwargs": {
+      "dtype": "torch.int8"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "32",
+       "24"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "1",
+       "64"
+      ]
+     },
+     "site": "_to_copy_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_lhs",
+      "div_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.div.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "div_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "round_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.round.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "round_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "-127",
+      "127"
+     ],
+     "decomposed_nodes": [
+      "clamp_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.clamp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "clamp_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_4"
+     ],
+     "kwargs": {
+      "dtype": "torch.int8"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "_to_copy_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_9"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "32",
+        "24"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "1",
+        "64"
+       ]
+      },
+      [
+       "2",
+       "32",
+       "24"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_10"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "32",
+       "24"
+      ],
+      "stride": [
+       "32",
+       "1",
+       "64"
+      ]
+     },
+     "site": "reshape_7"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "32",
+        "24"
+       ],
+       "stride": [
+        "32",
+        "1",
+        "64"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "32",
+       "24"
+      ],
+      "stride": [
+       "1",
+       "64"
+      ]
+     },
+     "site": "select_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "32",
+        "24"
+       ],
+       "stride": [
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_3"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "_int_mm_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "32",
+        "24"
+       ],
+       "stride": [
+        "32",
+        "1",
+        "64"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "32",
+       "24"
+      ],
+      "stride": [
+       "1",
+       "64"
+      ]
+     },
+     "site": "select_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "32",
+        "24"
+       ],
+       "stride": [
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_4"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "_int_mm_4"
+    },
+    {
+     "args": [
+      [
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "24"
+        ],
+        "stride": [
+         "24",
+         "1"
+        ]
+       },
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "24"
+        ],
+        "stride": [
+         "24",
+         "1"
+        ]
+       }
+      ]
+     ],
+     "decomposed_nodes": [
+      "cat",
+      "view_11"
+     ],
+     "kwargs": {},
+     "overload": "aten.stack.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "stack"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "2",
+       "24",
+       "24"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_12"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "reshape_8"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_assert_tensor_metadata"
+     ],
+     "kwargs": {
+      "device": "cpu",
+      "dtype": "torch.int32",
+      "layout": "torch.strided"
+     },
+     "overload": "aten._assert_tensor_metadata.default",
+     "result": "None",
+     "site": "_assert_tensor_metadata_default"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "torch.float32"
+     ],
+     "decomposed_nodes": [
+      "_to_copy_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.to.dtype",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "to"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_out",
+      "mul_9"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "mul_9"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0.17677669529663687"
+     ],
+     "decomposed_nodes": [
+      "mul_10"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "mul_10"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "div_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.div.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "div_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "round_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.round.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "round_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "-127",
+      "127"
+     ],
+     "decomposed_nodes": [
+      "clamp_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.clamp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "clamp_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_6"
+     ],
+     "kwargs": {
+      "dtype": "torch.int8"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "_to_copy_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "mul_11"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_11"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "sub"
+     ],
+     "kwargs": {},
+     "overload": "aten.sub.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "sub"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      },
+      "0.0078125"
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_1_rhs",
+      "mul_12"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "1",
+       "1"
+      ],
+      "stride": [
+       "2",
+       "1",
+       "1",
+       "1"
+      ]
+     },
+     "site": "mul_12"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "div_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.div.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "div_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "round_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.round.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "round_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "-127",
+      "127"
+     ],
+     "decomposed_nodes": [
+      "clamp_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.clamp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "clamp_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_7"
+     ],
+     "kwargs": {
+      "dtype": "torch.int8"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "_to_copy_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      [
+       "-1"
+      ],
+      "True"
+     ],
+     "decomposed_nodes": [
+      "amax"
+     ],
+     "kwargs": {},
+     "overload": "aten.amax.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "1"
+      ],
+      "stride": [
+       "48",
+       "24",
+       "1",
+       "1"
+      ]
+     },
+     "site": "amax"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "1"
+       ],
+       "stride": [
+        "48",
+        "24",
+        "1",
+        "1"
+       ]
+      },
+      "-inf"
+     ],
+     "decomposed_nodes": [
+      "eq"
+     ],
+     "kwargs": {},
+     "overload": "aten.eq.Scalar",
+     "result": {
+      "dtype": "torch.bool",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "1"
+      ],
+      "stride": [
+       "48",
+       "24",
+       "1",
+       "1"
+      ]
+     },
+     "site": "eq"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.bool",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "1"
+       ],
+       "stride": [
+        "48",
+        "24",
+        "1",
+        "1"
+       ]
+      },
+      "0.0",
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "1"
+       ],
+       "stride": [
+        "48",
+        "24",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "scalar_tensor",
+      "where"
+     ],
+     "kwargs": {},
+     "overload": "aten.where.ScalarSelf",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "1"
+      ],
+      "stride": [
+       "48",
+       "24",
+       "1",
+       "1"
+      ]
+     },
+     "site": "where"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "1"
+       ],
+       "stride": [
+        "48",
+        "24",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "sub_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.sub.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "sub_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "exp"
+     ],
+     "kwargs": {},
+     "overload": "aten.exp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "exp"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      [
+       "-1"
+      ],
+      "True"
+     ],
+     "decomposed_nodes": [
+      "sum_1"
+     ],
+     "kwargs": {},
+     "overload": "aten.sum.dim_IntList",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "1"
+      ],
+      "stride": [
+       "48",
+       "24",
+       "1",
+       "1"
+      ]
+     },
+     "site": "sum_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "1"
+       ],
+       "stride": [
+        "48",
+        "24",
+        "1",
+        "1"
+       ]
+      },
+      "1.1754943508222875e-38"
+     ],
+     "decomposed_nodes": [
+      "clamp_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.clamp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "1"
+      ],
+      "stride": [
+       "48",
+       "24",
+       "1",
+       "1"
+      ]
+     },
+     "site": "clamp_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "127.0"
+     ],
+     "decomposed_nodes": [
+      "mul_13"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "mul_13"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "round_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.round.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "round_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "-127",
+      "127"
+     ],
+     "decomposed_nodes": [
+      "clamp_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.clamp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "clamp_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_8"
+     ],
+     "kwargs": {
+      "dtype": "torch.int8"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "_to_copy_7"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "127.0"
+     ],
+     "decomposed_nodes": [
+      "div_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.div.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "div_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "sub_2"
+     ],
+     "kwargs": {},
+     "overload": "aten.sub.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "sub_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "16256.0"
+     ],
+     "decomposed_nodes": [
+      "mul_14"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "mul_14"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "round_6"
+     ],
+     "kwargs": {},
+     "overload": "aten.round.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "round_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "-127",
+      "127"
+     ],
+     "decomposed_nodes": [
+      "clamp_6"
+     ],
+     "kwargs": {},
+     "overload": "aten.clamp.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "clamp_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_9"
+     ],
+     "kwargs": {
+      "dtype": "torch.int8"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "1152",
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "_to_copy_8"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "24"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_13"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "reshape_9"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_14"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_10"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_5"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_6"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_7"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_7"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_6"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_6"
+    },
+    {
+     "args": [
+      [
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       },
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       }
+      ]
+     ],
+     "decomposed_nodes": [
+      "cat_1",
+      "view_15"
+     ],
+     "kwargs": {},
+     "overload": "aten.stack.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "stack_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_16"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "reshape_11"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_assert_tensor_metadata_1"
+     ],
+     "kwargs": {
+      "device": "cpu",
+      "dtype": "torch.int32",
+      "layout": "torch.strided"
+     },
+     "overload": "aten._assert_tensor_metadata.default",
+     "result": "None",
+     "site": "_assert_tensor_metadata_default_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      "torch.float32"
+     ],
+     "decomposed_nodes": [
+      "_to_copy_10"
+     ],
+     "kwargs": {},
+     "overload": "aten.to.dtype",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "to_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_1_out",
+      "mul_15"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "mul_15"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "24"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_17"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "reshape_12"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_18"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_13"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_8"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_8"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_9"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_9"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_7"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_7"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_10"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_10"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_11"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_11"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_8"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_8"
+    },
+    {
+     "args": [
+      [
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       },
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       }
+      ]
+     ],
+     "decomposed_nodes": [
+      "cat_2",
+      "view_19"
+     ],
+     "kwargs": {},
+     "overload": "aten.stack.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "stack_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_20"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "reshape_14"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_assert_tensor_metadata_2"
+     ],
+     "kwargs": {
+      "device": "cpu",
+      "dtype": "torch.int32",
+      "layout": "torch.strided"
+     },
+     "overload": "aten._assert_tensor_metadata.default",
+     "result": "None",
+     "site": "_assert_tensor_metadata_default_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      "torch.float32"
+     ],
+     "decomposed_nodes": [
+      "_to_copy_11"
+     ],
+     "kwargs": {},
+     "overload": "aten.to.dtype",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "to_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_1_out_1",
+      "mul_16"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "mul_16"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "add_3"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "add_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "24"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_21"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "reshape_15"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_22"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_16"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_12"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_12"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_13"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_13"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_9"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_9"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_14"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_14"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_15"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_15"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_10"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_10"
+    },
+    {
+     "args": [
+      [
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       },
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       }
+      ]
+     ],
+     "decomposed_nodes": [
+      "cat_3",
+      "view_23"
+     ],
+     "kwargs": {},
+     "overload": "aten.stack.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "stack_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_24"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "reshape_17"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_assert_tensor_metadata_3"
+     ],
+     "kwargs": {
+      "device": "cpu",
+      "dtype": "torch.int32",
+      "layout": "torch.strided"
+     },
+     "overload": "aten._assert_tensor_metadata.default",
+     "result": "None",
+     "site": "_assert_tensor_metadata_default_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      "torch.float32"
+     ],
+     "decomposed_nodes": [
+      "_to_copy_12"
+     ],
+     "kwargs": {},
+     "overload": "aten.to.dtype",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "to_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_1_out_2",
+      "mul_17"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "mul_17"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "add_4"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "add_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "1152",
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "24"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_25"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "24"
+      ],
+      "stride": [
+       "576",
+       "24",
+       "1"
+      ]
+     },
+     "site": "reshape_18"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_26"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_19"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_16"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_16"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "0"
+     ],
+     "decomposed_nodes": [
+      "select_17"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_17"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_11"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_11"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "24"
+       ],
+       "stride": [
+        "576",
+        "24",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_18"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "24"
+      ],
+      "stride": [
+       "24",
+       "1"
+      ]
+     },
+     "site": "select_18"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "select_19"
+     ],
+     "kwargs": {},
+     "overload": "aten.select.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "select_19"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "24"
+       ],
+       "stride": [
+        "24",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "32"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_12"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "32"
+      ],
+      "stride": [
+       "32",
+       "1"
+      ]
+     },
+     "site": "_int_mm_12"
+    },
+    {
+     "args": [
+      [
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       },
+       {
+        "dtype": "torch.int32",
+        "layout": "torch.strided",
+        "shape": [
+         "24",
+         "32"
+        ],
+        "stride": [
+         "32",
+         "1"
+        ]
+       }
+      ]
+     ],
+     "decomposed_nodes": [
+      "cat_4",
+      "view_27"
+     ],
+     "kwargs": {},
+     "overload": "aten.stack.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "stack_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "2",
+       "24",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_28"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "reshape_20"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_assert_tensor_metadata_4"
+     ],
+     "kwargs": {
+      "device": "cpu",
+      "dtype": "torch.int32",
+      "layout": "torch.strided"
+     },
+     "overload": "aten._assert_tensor_metadata.default",
+     "result": "None",
+     "site": "_assert_tensor_metadata_default_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      "torch.float32"
+     ],
+     "decomposed_nodes": [
+      "_to_copy_13"
+     ],
+     "kwargs": {},
+     "overload": "aten.to.dtype",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "to_4"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "1",
+        "1"
+       ],
+       "stride": [
+        "2",
+        "1",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__static_scale_matmul_default_1_out_3",
+      "mul_18"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "mul_18"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "add_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "add_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "1"
+       ],
+       "stride": [
+        "48",
+        "24",
+        "1",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "div_5"
+     ],
+     "kwargs": {},
+     "overload": "aten.div.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "768",
+       "32",
+       "1"
+      ]
+     },
+     "site": "div_5"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "768",
+        "32",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [
+      "permute_7"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "768",
+       "1"
+      ]
+     },
+     "site": "transpose_7"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "768",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "clone",
+      "view_29"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_21"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "relu"
+     ],
+     "kwargs": {},
+     "overload": "aten.relu.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "relu"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "-1",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_30"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_22"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "0",
+      "1"
+     ],
+     "decomposed_nodes": [
+      "b__frozen_param6",
+      "permute_8"
+     ],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.int8",
+      "layout": "torch.strided",
+      "shape": [
+       "64",
+       "64"
+      ],
+      "stride": [
+       "1",
+       "64"
+      ]
+     },
+     "site": "transpose_8"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.int8",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "1",
+        "64"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_int_mm_13"
+     ],
+     "kwargs": {},
+     "overload": "aten._int_mm.default",
+     "result": {
+      "dtype": "torch.int32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_int_mm_13"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.int32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "_to_copy_14"
+     ],
+     "kwargs": {
+      "dtype": "torch.float32"
+     },
+     "overload": "aten._to_copy.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "_to_copy_9"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul_19"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_19"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      "1.0"
+     ],
+     "decomposed_nodes": [
+      "mul_20"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "24",
+       "64"
+      ],
+      "stride": [
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_20"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "24",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "24",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [
+      "view_31"
+     ],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape_23"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_3_bias",
+      "add_6"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "add_6"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "b__merlin_epilogue_3_scale",
+      "mul_21"
+     ],
+     "kwargs": {},
+     "overload": "aten.mul.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "mul_21"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [
+      "add_7"
+     ],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "add_7"
+    }
+   ],
    "dir": "programs/forward",
    "entry": "forward",
    "files": {
@@ -376,8 +7203,8 @@
      "sha256": "85401e73a74a6c3e568052f92e17882ecf8ee9d44ef9fb20390153113d16959f"
     },
     "model.mlir": {
-     "bytes": 173740,
-     "sha256": "b1045b13073bc754cfc885640e0cd9285ff82ce2cb498286c49f59dba882491a"
+     "bytes": 188122,
+     "sha256": "b8907aa74f8a07d068b1b96272781cdf0e939200ecf41a63e0c30b515575b4d4"
     },
     "outputs.npz": {
      "bytes": 6406,
@@ -393,6 +7220,800 @@
     }
    },
    "name": "forward",
+   "original_aten_sites": [
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "64"
+      ],
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.layer_norm.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "layer_norm"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.linear.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "linear"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "2",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.view.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "32",
+       "1"
+      ]
+     },
+     "site": "view"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "32",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "transpose"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.linear.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "linear_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "2",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.view.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "32",
+       "1"
+      ]
+     },
+     "site": "view_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "32",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "transpose_1"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.linear.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "linear_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "2",
+       "32"
+      ]
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.view.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "32",
+       "1"
+      ]
+     },
+     "site": "view_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "32",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "transpose_2"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.scaled_dot_product_attention.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "2",
+       "24",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "32",
+       "64",
+       "1"
+      ]
+     },
+     "site": "scaled_dot_product_attention"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "2",
+        "24",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "32",
+        "64",
+        "1"
+       ]
+      },
+      "1",
+      "2"
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.transpose.int",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "2",
+       "32"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "32",
+       "1"
+      ]
+     },
+     "site": "transpose_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "2",
+        "32"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "32",
+        "1"
+       ]
+      },
+      [
+       "1",
+       "-1",
+       "64"
+      ]
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.reshape.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "reshape"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.relu.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "relu"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64",
+        "64"
+       ],
+       "stride": [
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "64"
+       ],
+       "stride": [
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.linear.default",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "linear_3"
+    },
+    {
+     "args": [
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      },
+      {
+       "dtype": "torch.float32",
+       "layout": "torch.strided",
+       "shape": [
+        "1",
+        "24",
+        "64"
+       ],
+       "stride": [
+        "1536",
+        "64",
+        "1"
+       ]
+      }
+     ],
+     "decomposed_nodes": [],
+     "kwargs": {},
+     "overload": "aten.add.Tensor",
+     "result": {
+      "dtype": "torch.float32",
+      "layout": "torch.strided",
+      "shape": [
+       "1",
+       "24",
+       "64"
+      ],
+      "stride": [
+       "1536",
+       "64",
+       "1"
+      ]
+     },
+     "site": "add"
+    }
+   ],
    "quantization": {
     "agreement": {
      "cosine": 0.9999996776046796,
@@ -425,6 +8046,16 @@
       "layer_norm": 1
      }
     },
+    "int8_conversion_refinement": [
+     1.0,
+     1.0,
+     1.0,
+     1.0,
+     128.0,
+     1.0,
+     128.0,
+     1.0
+    ],
     "int8_conversions": 8,
     "integer_contractions": 14,
     "integer_reference": {
@@ -523,11 +8154,11 @@
  },
  "schema": "m2m.bundle.v1",
  "timing": {
-  "build_s": 0.002,
+  "build_s": 0.001,
   "forward": {
-   "convert_s": 0.774,
-   "reference_and_quantize_s": 0.501,
-   "write_s": 0.006
+   "convert_s": 0.932,
+   "reference_and_quantize_s": 0.655,
+   "write_s": 0.008
   }
  },
  "workload": {

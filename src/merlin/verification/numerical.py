@@ -15,6 +15,8 @@ Checks per program:
   rounded grid) replaced by the capture's value ``c<k>``. Each computed conversion may
   differ from it only by one code at a rounding tie (a different floating-point summation
   order upstream, e.g. in a normalization), and the outputs must meet the float policy.
+  Tie distances are in codes of the operand's first plane: a plane on a grid ``refinement``
+  times finer (recorded per conversion) magnifies an upstream ulp that many times.
   An int8 program is discontinuous at those ties, so without anchoring a one-ulp
   difference early on can flip codes that compound through later layers; ``capture`` is
   then reported but the anchored check decides;
@@ -76,6 +78,7 @@ class ProgramData:
     goldens: list[np.ndarray]
     reference_fp32: list[np.ndarray] | None
     int8_conversions: list[np.ndarray] | None
+    refinement: list[float] | None = None
 
 
 def load_program(bundle_dir: str | Path, program: str) -> ProgramData:
@@ -100,7 +103,12 @@ def load_program(bundle_dir: str | Path, program: str) -> ProgramData:
     if "int8_conversions.npz" in record["files"]:
         recorded = read_npz(directory / "int8_conversions.npz")
         conversions = [recorded[f"c{i}"] for i in range(len(recorded))]
-    return ProgramData(arguments, goldens, reference_fp32, conversions)
+    refinement = None
+    if conversions is not None:
+        refinement = list((record.get("quantization") or {}).get("int8_conversion_refinement") or [])
+        if len(refinement) != len(conversions):
+            raise ValueError(f"{program}: {len(refinement)} conversion refinements for {len(conversions)} conversions")
+    return ProgramData(arguments, goldens, reference_fp32, conversions, refinement)
 
 
 def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> dict[str, Any]:
@@ -276,8 +284,8 @@ def anchored_check(prepared_text: str, data: ProgramData, policy: FloatPolicy) -
             codes = _pre_rounding(conversion, env) if op is conversion else \
                 (None if (source := rounded_operand(conversion)) is None else rounded.get(id(source)))
             scaled = codes[differs].astype(np.float64) if codes is not None else None
-            row["max_tie_distance"] = float(np.max(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5))) \
-                if scaled is not None else None
+            row["max_tie_distance"] = float(np.max(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5))
+                                            / data.refinement[k]) if scaled is not None else None
         seen.append(row)
         return [golden]
 
