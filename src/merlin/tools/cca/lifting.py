@@ -379,7 +379,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         if cached is None:
             word, size = _fetch(program, m, pc, state)
             if word is None:
-                stop = {"reason": "the program counter left the program", "pc": pc}
+                end = program.kind == "words" and pc == len(program.words)
+                stop = {"reason": "ran past the last instruction" if end else "the program counter left the program",
+                        "pc": pc}
                 break
             full = word if size == 4 else expand_compressed(word, m)
             inst = decode(full, m) if full is not None else None

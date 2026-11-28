@@ -33,4 +33,14 @@ merlin cca compare out/tools/cca/atlas/mxu0_k2 out/tools/cca/atlas/mxu1_k2
 
 Programs run from reset: scalar registers start at zero. The debug CSRs (0xC10–0xC11) and the scale CSRs (0x860–0x87F) are storage; the cycle counter and status read as unknown. All 155 Atlas programs here (atlas-npu `baremetal/assembly` and atlas-mlir `test/examples`) lift to their halt, or to a branch on data the emulator cannot know. That data is either from memory the program did not write (filled by DMA or an engine) or from the cycle counter.
 
+Compiled kernels lift the same way. atlas-mlir lowers a virtual-SSA kernel to machine IR, and `atlas-emit` prints its words:
+
+```sh
+atlas-opt --lower-atlas-virtual-to-machine $ATLAS_MLIR/test/examples/virtual_fp8_two_layer_mlp_bias.mlir -o mlp.mlir
+atlas-emit mlp.mlir > mlp.hex
+merlin cca lift --words mlp.hex --target examples/designs/atlas/cca.json --facts out/tools/circt/atlas --out out/tools/cca/atlas/mlp
+```
+
+All 56 atlas-mlir kernels that compile to words also lift to their halt, or to a branch on DMA-filled memory. Those kernels are `test/examples/*.mlir` and the handoff MLP and attention tiles; the virtual ones are lowered first. Kernels without a halt run past their last instruction. That set covers the 32×32 MLP and attention tiles and the FP8 two-layer MLP with bias.
+
 Each register operand of a command (for example the local address, host address and size of `DMA_LOAD_ANY`) is linked to the RTL slices reading its register index, such as `io_instr[19:15]`.
