@@ -14,7 +14,7 @@ The Atlas and Gemmini specification references are under `examples/designs/<desi
 | Gemmini `refactor/architecture` | `9c6dfe8d` | Backend integration with the refactored Merlin interface |
 | model2MLIR `fix/smolvla-capture` | `3b7c110` | Latest published capture development |
 | model2MLIR `main` | `7859da0` | Frontend revision pinned by the full-model release |
-| model2MLIR `refactor/incremental-migration` | `f9925dd` | Capture producer for Merlin's frontend (local branch, not published) |
+| model2MLIR `refactor/incremental-migration` | `abc23b1` | Capture producer for Merlin's frontend (local branch, not published) |
 
 These sources are references for migration, not a combined or tested installation. In particular, the refactored backend uses a different interface from the measured backend. The newer model2MLIR capture branch has not been qualified here against either compiler pair. Full commit and tree identities are recorded in the lock file so moving branch tips cannot change the selected source.
 
@@ -82,7 +82,7 @@ validated and prepared stages of every program, censuses, contraction shapes, ru
 findings, a snippet per op family, an optional diff against a previous MLIR file
 (`--baseline PROGRAM=FILE`) and the contraction shapes of the previous pipeline's
 `merlin_iface` v0.1 modules (`--interfaces PROGRAM=DIR`, parsed by
-`compiler/frontend/interface_v01.py`), numerical results, and `REPORT.md`; `out/frontend/INDEX.md`
+`compiler/frontend/interface_v01.py`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/frontend/INDEX.md`
 lists every inspected bundle. `tests/integration/compiler` checks the release bundles
 listed in `MERLIN_TEST_BUNDLES`.
 
