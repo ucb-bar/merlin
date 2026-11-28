@@ -9,11 +9,11 @@ import operator
 from pathlib import Path
 import pprint
 
-from .arithmetic import floating, scalar, signed
+from .arithmetic import floating, scalar, signed, unsigned
 from .isa import fields
 from .model import Design, VIEWS
 
-_BUILDERS = {"signed": signed, "floating": floating, "scalar": scalar, "fields": fields}
+_BUILDERS = {"signed": signed, "unsigned": unsigned, "floating": floating, "scalar": scalar, "fields": fields}
 _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
            ast.FloorDiv: operator.floordiv, ast.LShift: operator.lshift,
            ast.RShift: operator.rshift, ast.BitAnd: operator.and_, ast.BitOr: operator.or_}
@@ -23,7 +23,7 @@ def load_design(directory: str | Path) -> Design:
     """Read precisely sw.py, nums.py, isa.py and app.py from a selected directory.
 
     Allowed source consists of a docstring, assignments, public constructor
-    imports, and imports between these four files. Function calls, attributes,
+    imports, and imports between these four files. Arbitrary calls, attributes,
     arbitrary imports, comprehensions and statement execution are unavailable.
     """
     root = Path(directory)

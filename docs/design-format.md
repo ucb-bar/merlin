@@ -15,7 +15,7 @@ The enclosing version is `merlin.design.v1`. Each view also carries its own vers
 
 ## Authoring
 
-The files can contain a docstring, assignments, lists, dictionaries, bounded integer arithmetic and imports between these four views. The only other permitted imports are the public constructors `signed`, `floating`, `scalar` and `fields` from `merlin.contracts`. A scalar constructor captures a restricted integer expression into a record. It does not execute that expression as Python.
+The files can contain a docstring, assignments, lists, dictionaries, bounded integer arithmetic and imports between these four views. The only other permitted imports are the public constructors `signed`, `unsigned`, `floating`, `scalar` and `fields` from `merlin.contracts`. Unsigned formats also describe raw storage words and packed operand bytes without asserting integer arithmetic. A scalar constructor captures a restricted integer expression into a record. It does not execute that expression as Python.
 
 For example, Gemmini's `nums.py` declares the operand and intermediate widths once and captures its MAC equation:
 
@@ -56,6 +56,7 @@ With SpecIR explicitly available in the selected environment:
 ```sh
 python examples/designs/check_shared.py examples/designs/gemmini/spec --specir
 python examples/designs/check_shared.py examples/designs/atlas/spec --specir
+python examples/designs/check_shared.py examples/designs/mx_gemmini/spec --specir
 ```
 
 The example loads the same public files through `merlin.contracts.load_design`. It passes their instruction records directly to `spec.compiler_isa` and their scalar records directly to `spec.core.scalar_values.ScalarFunction`. It compares the interpretations with Merlin's independent implementations. Neither project needs a second version of the public declarations for these consumers.
@@ -64,14 +65,18 @@ This does not replace SpecIR's private hardware graph. Binding the shared declar
 
 ## Current scope
 
-| Consumer | Gemmini | Atlas |
-| --- | --- | --- |
-| Four-view loading and validation | Supported | Supported |
-| Instruction/payload records | 27 instructions | 99 instructions |
-| Raw bounded integer matrix tests | Supported | Not applicable |
-| FP8/BF16 numerical execution | Not applicable | Explicitly unsupported |
-| Full scheduling, fusion and completion checks | Not yet integrated | Not yet integrated |
-| Device compilation or execution from this description | Not yet integrated | Not yet integrated |
+| Consumer | Gemmini | Atlas | MX-Gemmini |
+| --- | --- | --- | --- |
+| Four-view loading and validation | Supported | Supported | Supported |
+| Instruction/payload records | 27 instructions | 99 instructions | 42 instructions |
+| Raw bounded integer matrix tests | Supported | Not applicable | Not applicable |
+| FP8/BF16 numerical execution | Not applicable | Explicitly unsupported | Explicitly unsupported |
+| Full scheduling, fusion and completion checks | Not yet integrated | Not yet integrated | Not yet integrated |
+| Device compilation or execution from this description | Not yet integrated | Not yet integrated | Not yet integrated |
+
+MX-Gemmini separates floating-point numerical precision from packed operand storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts remain `None` with an explicit requirement, rather than guessed values. The capacity check does not establish bank-conflict freedom, native-loop legality, internal arithmetic layout, or space for scale/codebook windows.
+
+The standalone test copies only the public reader, integer reference, test generator and the four files per design into an isolated directory. It starts Python with `-I -S`, so neither the repository nor site packages are on its search path. All three descriptions load, Gemmini's integer test is generated, and MX numerical execution refuses explicitly. No specIR, NumPy or xDSL module is imported by that check.
 
 Instruction effects, aliasing, lifetimes and numerical equivalence must be bound and checked before these descriptions can justify fusion. A description's presence or a successful encoding check does not establish those properties. Unresolved requirements stay in their owning views, and unsupported numerical execution raises an error.
 

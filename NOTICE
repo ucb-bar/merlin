@@ -4,11 +4,11 @@ Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR)
 Licensed under the Apache License, Version 2.0. See LICENSE.
 
 This migration branch contains documentation, source revision records, a Git
-inspection tool, and Atlas and Gemmini specification reference files. It does
+inspection tool, and Atlas, Gemmini and MX-Gemmini design descriptions. It does
 not vendor the implementations or data named in sources.lock.json. Those
 repositories retain their own licenses and notices. Preserve their applicable
 notices when migrating source into this branch.
 
 Design specification source identities and applicable upstream license notices
-are retained in examples/designs/atlas/provenance/ and
-examples/designs/gemmini/provenance/.
+are retained in examples/designs/atlas/provenance/,
+examples/designs/gemmini/provenance/ and examples/designs/mx_gemmini/provenance/.

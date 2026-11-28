@@ -26,6 +26,13 @@ def signed(bits: int) -> dict:
     return {"kind": "signed_integer", "bits": bits}
 
 
+def unsigned(bits: int) -> dict:
+    """Unsigned storage words, including packed floating-point operand bytes."""
+    if type(bits) is not int or not 1 <= bits <= 64:
+        raise ValueError("integer formats require 1 to 64 bits")
+    return {"kind": "unsigned_integer", "bits": bits}
+
+
 def floating(name: str, bits: int) -> dict:
     if not isinstance(name, str) or not name or type(bits) is not int or not 1 <= bits <= 64:
         raise ValueError("floating formats require a name and bit width")
