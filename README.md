@@ -14,6 +14,7 @@ The Atlas and Gemmini specification references are under `examples/designs/<desi
 | Gemmini `refactor/architecture` | `9c6dfe8d` | Backend integration with the refactored Merlin interface |
 | model2MLIR `fix/smolvla-capture` | `3b7c110` | Latest published capture development |
 | model2MLIR `main` | `7859da0` | Frontend revision pinned by the full-model release |
+| model2MLIR `refactor/incremental-migration` | `9f8e3d0` | Capture producer for Merlin's frontend (local branch, not published) |
 
 These sources are references for migration, not a combined or tested installation. In particular, the refactored backend uses a different interface from the measured backend. The newer model2MLIR capture branch has not been qualified here against either compiler pair. Full commit and tree identities are recorded in the lock file so moving branch tips cannot change the selected source.
 
@@ -46,6 +47,41 @@ pytest tests/unit
 ```
 
 `tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables.
+
+## Frontend: model2MLIR bundles
+
+model2MLIR captures PyTorch and TorchAO programs (fp32, or static int8 from a
+quantization recipe) and writes `m2m.bundle.v1` bundles: generic-form linalg-on-tensors
+MLIR, every argument tensor, inputs, golden outputs and, for sessions, the bindings
+between programs. `src/merlin/compiler/frontend` consumes them without importing
+model2MLIR or torch:
+
+- `bundle`: admits the manifest, file hashes, argument/result binding and session bindings;
+- `ir`, `quant`, `prepare`: parse the received text as stored, check it against rules
+  C01-C19 (opaque calls, dialects, static shapes, element types, canonical
+  `i8 x i8 -> i32` contractions and their count, quantization form, provenance, unread
+  arguments), lower `quant_ext.quantize_per_tensor` to `linalg`, and check again;
+  any error-severity finding refuses the program;
+- `src/merlin/verification`: an independent numpy interpreter and numerical checks
+  (bit-exact rewrite equivalence, agreement with the capture's goldens, int8 checks
+  anchored to every captured quantize, and session binding consistency); it never
+  imports `merlin.compiler`.
+
+```sh
+m2m capture tiny_llama --format int8 --set 'programs=["prefill","decode"]' --out B
+merlin frontend inspect B --verify          # out/frontend/tiny_llama/int8/REPORT.md
+merlin frontend prepare B -o prepared/      # prepared MLIR per program
+merlin frontend verify B                    # numerical checks only
+python examples/compilation/frontend_fixture.py
+```
+
+`merlin frontend inspect` writes `out/frontend/<workload>/<format>/`: the received,
+validated and prepared stages of every program, censuses, contraction shapes, rule
+findings, a snippet per op family, an optional diff against a previous MLIR file
+(`--baseline PROGRAM=FILE`) and `merlin_iface` contraction shapes
+(`--interfaces PROGRAM=DIR`), numerical results, and `REPORT.md`; `out/frontend/INDEX.md`
+lists every inspected bundle. `tests/integration/compiler` checks the release bundles
+listed in `MERLIN_TEST_BUNDLES`.
 
 ## Migrate a component
 

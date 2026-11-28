@@ -39,3 +39,15 @@ The Gemmini full-model release contains two measured configurations. Read `exper
 The original guides remain at `examples/gemmini/model-study/README.md` in `merlin-full-model` and `compiler/benchmarks/full_models/README.md` in `gemmini-full-model`. They distinguish complete Merlin model lowering from matched kernel-provider comparisons using an external controller. Keep that distinction when migrating their reproduction tools.
 
 Original results remain attributed to their original compiler, frontend, simulator, hardware image, inputs, and timing boundary. A successful migration check does not transfer those results to this branch.
+
+## Migrated components
+
+### Frontend boundary (suggested step 2)
+
+- **Entry points:** `merlin.compiler.frontend` (`open_bundle`, `prepare`), `merlin.verification`, `merlin frontend inspect|prepare|verify`; example `examples/compilation/frontend_fixture.py`.
+- **Producer:** model2MLIR `model2mlir-frontend` in `sources.lock.json` (`m2m.bundle.v1`, contract in that repository's `docs/bundle-contract.md`). Merlin does not import it.
+- **Donors:** quantize lowering from `merlin-refactored` `src/merlin/compiler/quantization/linalg.py`; numpy reference from `merlin-full-model` `src/merlin/runtime/linalg_numpy.py` and `dispatch_runtime.py` (`_eval_view`); bundle and rule checks are new. Text repairs, opaque-call recovery, qinner lifting and the capture worker were not migrated: model2MLIR now emits IR that needs none of them, and Merlin refuses the forms they repaired.
+- **Supported:** fp32 and static int8 programs in linalg-on-tensors with static shapes and f32/f64/i1/i8/i32/i64 tensors, one `@forward` per program, multi-program sessions with bindings. Anything else is refused with the rule that failed.
+- **Source checks:** ResNet-50, TinyLlama (forward and prefill/decode) and SmolVLA (denoise step and prefix/flow/action) in fp32 and int8 are admitted with no error findings. ResNet-50 int8 has the same integer contraction count (54) and shape set as the previous full-model `merlin_iface` modules. TinyLlama and SmolVLA stage shapes match except where the previous recipes' extensions changed them (outlier-split MLP widths, integerized attention). Re-preparing the previous captures of ResNet-50, SmolVLA flow_denoise and TinyLlama prefill differs from the previous prepared programs only by the NaN guard (one cmpf, select and constant per quantize).
+- **Numerical execution:** checked with the independent numpy reference only. The quant_ext lowering is bit-exact on every program. fp32 outputs agree with PyTorch at cosine 1 - 1e-12 and relative L2 below 2e-6. int8 outputs equal PyTorch's bit for bit (ResNet-50, TinyLlama) or, with quantizes anchored to their captured values, after single-code rounding-tie differences in SmolVLA layer norms (at most 50 of about 10^7 codes). The re-prepared previous captures produce bit-identical outputs to the previous prepared programs.
+- **Not run:** backend lowering, simulators and hardware. No performance is measured.
