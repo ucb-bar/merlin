@@ -51,3 +51,17 @@ def test_anchored_native_check_rejects_a_wrong_conversion_golden(fixture, key, t
     (program,) = prepare(load_bundle(root))
     report = native_check(root, program.name, program.prepared_text, tmp_path / "native")
     assert not report["ok"] and report["anchored"]["flipped"][0]["max_code_difference"] > 1
+
+
+def test_programs_with_more_arguments_than_a_foreign_call_passes_execute(tmp_path):
+    from merlin.verification.native import compile_program, execute
+
+    count = 1100
+    arguments = ", ".join(f"%a{i}: tensor<2xf32>" for i in range(count))
+    text = (f'"builtin.module"() ({{\n  "func.func"() <{{function_type = ({", ".join(["tensor<2xf32>"] * count)})'
+            f' -> tensor<2xf32>, sym_name = "forward"}}> ({{\n  ^bb0({arguments}):\n'
+            f'    "func.return"(%a{count - 1}) : (tensor<2xf32>) -> ()\n  }}) : () -> ()\n}}) : () -> ()\n')
+    compiled = compile_program(text, tmp_path)
+    values = [np.full(2, i, np.float32) for i in range(count)]
+    (out,), _ = execute(compiled, values, repeats=1)
+    assert np.array_equal(out, values[-1])

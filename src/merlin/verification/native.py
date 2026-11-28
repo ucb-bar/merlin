@@ -101,9 +101,15 @@ def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "pro
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     text, arguments, results, kinds = _with_c_interface(prepared_text, anchor=anchor)
-    source, lowered, llvm_ir, library = (workdir / f"{name}{suffix}" for suffix in
-                                         (".mlir", ".llvm.mlir", ".ll", ".so"))
+    source, lowered, llvm_ir, library, shim = (workdir / f"{name}{suffix}" for suffix in
+                                               (".mlir", ".llvm.mlir", ".ll", ".so", ".entry.c"))
     source.write_text(text)
+    # One C entry taking an array of descriptor pointers: a program's arity (arguments,
+    # out-parameters and anchors) can exceed what a foreign-function call passes directly.
+    count = len(arguments) + len(results)
+    shim.write_text(f"extern void _mlir_ciface_forward({', '.join(['void *'] * count)});\n"
+                    "void merlin_entry(void **a) {\n  _mlir_ciface_forward("
+                    + ", ".join(f"a[{i}]" for i in range(count)) + ");\n}\n")
     tools = {tool: resolve(tool) for tool in ("mlir-opt", "mlir-translate", "clang")}
     started = time.perf_counter()
     run([tools["mlir-opt"].path, source, f"--pass-pipeline={PIPELINE}", "-o", lowered],
@@ -114,7 +120,7 @@ def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "pro
     runtime = tools["mlir-opt"].path.resolve().parent.parent / "lib"
     if not (runtime / "libmlir_c_runner_utils.so").is_file():
         raise FileNotFoundError(f"libmlir_c_runner_utils.so is not in {runtime}")
-    run([tools["clang"].path, "-O2", "-shared", "-fPIC", "-Wno-override-module", llvm_ir, "-o", library,
+    run([tools["clang"].path, "-O2", "-shared", "-fPIC", "-Wno-override-module", llvm_ir, shim, "-o", library,
          f"-L{runtime}", "-lmlir_c_runner_utils", f"-Wl,-rpath,{runtime}", "-lm"],
         log=workdir / f"{name}.clang.log")
     return {"library": library, "arguments": arguments, "results": results, "anchored": kinds,
@@ -142,18 +148,20 @@ def execute(compiled: dict[str, Any], arguments: list[np.ndarray], *,
             repeats: int = 3) -> tuple[list[np.ndarray], list[float]]:
     """Call the compiled program ``repeats`` times; returns its outputs and each call's seconds."""
     library = ctypes.CDLL(str(compiled["library"]))
-    entry = library._mlir_ciface_forward
+    entry = library.merlin_entry
     entry.restype = None
+    entry.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
     inputs = []
     for value, element in zip(arguments, compiled["arguments"], strict=True):
         array = np.ascontiguousarray(value, dtype=reference.storage_dtype(element))
         inputs.append(array)
     outputs = [np.zeros(shape, dtype=reference.storage_dtype(element)) for element, shape in compiled["results"]]
     descriptors = [_descriptor(a) for a in (*inputs, *outputs)]
+    pointers = (ctypes.c_void_p * len(descriptors))(*(ctypes.addressof(d) for d in descriptors))
     seconds = []
     for _ in range(repeats):
         started = time.perf_counter()
-        entry(*(ctypes.byref(d) for d in descriptors))
+        entry(pointers)
         seconds.append(time.perf_counter() - started)
     return [o.copy() for o in outputs], seconds
 
