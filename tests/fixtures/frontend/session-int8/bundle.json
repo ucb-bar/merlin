@@ -44,7 +44,7 @@
   "quant_dialect": "quant_ext (m2m.ir.quant)"
  },
  "m2m": {
-  "git_commit": "9f8e3d05637db2766090129dcba284938f20fa32",
+  "git_commit": "abc23b1f2a16ec762399c38b28738a3d8625ffa5",
   "version": "0.1.0"
  },
  "programs": [
@@ -156,10 +156,13 @@
     "annotated": {
      "linear": 1
     },
+    "attention_kept_fused": [],
+    "attention_spelled": 0,
     "bias_grid": null,
     "calibration_samples": 8,
     "conv2d_padding_normalizations": 0,
     "excluded": [],
+    "integer_contractions": 1,
     "integer_reference": {
      "contractions": 1,
      "status": "match"
@@ -301,10 +304,13 @@
     "annotated": {
      "linear": 1
     },
+    "attention_kept_fused": [],
+    "attention_spelled": 0,
     "bias_grid": null,
     "calibration_samples": 8,
     "conv2d_padding_normalizations": 0,
     "excluded": [],
+    "integer_contractions": 1,
     "integer_reference": {
      "contractions": 1,
      "status": "match"
@@ -375,10 +381,13 @@
    "name": "head",
    "quantization": {
     "annotated": {},
+    "attention_kept_fused": [],
+    "attention_spelled": 0,
     "bias_grid": null,
     "calibration_samples": 1,
     "conv2d_padding_normalizations": 0,
     "excluded": [],
+    "integer_contractions": 0,
     "integerized": 0,
     "pruned_state_tensors": 0
    },
@@ -404,6 +413,24 @@
   }
  },
  "schema": "m2m.bundle.v1",
+ "timing": {
+  "build_s": 0.002,
+  "encode": {
+   "convert_s": 0.473,
+   "reference_and_quantize_s": 0.368,
+   "write_s": 0.002
+  },
+  "head": {
+   "convert_s": 0.099,
+   "reference_and_quantize_s": 0.008,
+   "write_s": 0.001
+  },
+  "step": {
+   "convert_s": 0.291,
+   "reference_and_quantize_s": 0.025,
+   "write_s": 0.001
+  }
+ },
  "workload": {
   "config_sha256": "5d97fe43d562c766cf05507b41d5d9c0309dc15fc117c8b0015bc67c4e0357ba",
   "name": "tiny_session",

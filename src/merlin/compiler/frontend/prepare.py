@@ -29,6 +29,7 @@ Rules (E: refuse, W: report):
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -79,6 +80,7 @@ class FrontendProgram:
     rewrites: dict[str, int]
     findings: list[Finding]
     census: dict[str, dict[str, Any]] = field(default_factory=dict)  # received, prepared
+    timing: dict[str, float] = field(default_factory=dict)  # wall seconds per preparation stage
 
     @property
     def warnings(self) -> list[Finding]:
@@ -221,6 +223,7 @@ def _round_trip(module: ModuleOp, checker: _Checker) -> str:
 
 
 def prepare_program(program: Program, numerics: str) -> FrontendProgram:
+    clock = time.perf_counter()
     received_bytes = program.mlir_path.read_bytes()
     received_text = received_bytes.decode()
     received = _Checker("received")
@@ -228,6 +231,7 @@ def prepare_program(program: Program, numerics: str) -> FrontendProgram:
                    if text_sha256(received_text) != program.file_sha256("model.mlir") else [],
                    "model.mlir changed after capture")
     module = ir.parse(received_text)
+    parsed = time.perf_counter()
     census = {"received": ir.census(module)}
     _structure_rules(module, program, received, received=True)
     _signature_rule(module, program, received)
@@ -240,7 +244,9 @@ def prepare_program(program: Program, numerics: str) -> FrontendProgram:
     if any(f.severity == "E" for f in received.findings):
         raise FrontendRefusal(program.name, received.findings)
 
+    checked = time.perf_counter()
     lowered = quant.lower_quantize(module)
+    lowered_at = time.perf_counter()
     prepared = _Checker("prepared")
     prepared_text = _round_trip(module, prepared)
     _structure_rules(module, program, prepared, received=False)
@@ -255,12 +261,14 @@ def prepare_program(program: Program, numerics: str) -> FrontendProgram:
     if any(f.severity == "E" for f in prepared.findings):
         raise FrontendRefusal(program.name, findings)
     census["prepared"] = ir.census(module)
+    timing = {"read_and_parse_s": parsed - clock, "received_checks_s": checked - parsed,
+              "quantize_lowering_s": lowered_at - checked, "prepared_checks_s": time.perf_counter() - lowered_at}
     return FrontendProgram(
         name=program.name, entry=program.entry, numerics=numerics,
         received_text=received_text, received_sha256=text_sha256(received_text),
         prepared_text=prepared_text, prepared_sha256=text_sha256(prepared_text),
         module=module, program=program, rewrites={"quantize_per_tensor": lowered},
-        findings=findings, census=census)
+        findings=findings, census=census, timing={k: round(v, 3) for k, v in timing.items()})
 
 
 def prepare(bundle: Bundle) -> list[FrontendProgram]:
