@@ -167,7 +167,7 @@ def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snap
         entry["verify"] = {"ok": report["ok"], "rewrite": report["rewrite"]["ok"],
                            "capture": [[r["ok"], r.get("cosine"), r.get("rel_l2")] for r in report["capture"]],
                            "anchored": None if "anchored" not in report else
-                           {k: report["anchored"][k] for k in ("ok", "quantizes", "mismatched_elements",
+                           {k: report["anchored"][k] for k in ("ok", "conversions", "mismatched_elements",
                                                                 "max_tie_distance")},
                            "quality": [[r.get("cosine"), r.get("rel_l2")] for r in report.get("quality", [])]}
     if native:
@@ -180,7 +180,7 @@ def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snap
         entry["native"] = {"ok": report["ok"],
                            "outputs": [[r["ok"], r.get("cosine"), r.get("rel_l2")] for r in report["outputs"]],
                            "anchored": None if "anchored" not in report else
-                           {k: report["anchored"][k] for k in ("ok", "quantizes", "mismatched_elements",
+                           {k: report["anchored"][k] for k in ("ok", "conversions", "mismatched_elements",
                                                                 "max_tie_distance")}}
     write_json(directory / "performance.json", performance)
     return {**entry, "performance": performance}

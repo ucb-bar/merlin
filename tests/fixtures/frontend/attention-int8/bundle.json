@@ -1,0 +1,539 @@
+{
+ "bindings": [],
+ "environment": {
+  "cpu_capability": "default",
+  "packages": {
+   "numpy": "2.2.6",
+   "torch": "2.10.0",
+   "torchao": "0.16.0",
+   "xdsl": "0.72.0"
+  },
+  "threads": 1
+ },
+ "format": "int8",
+ "ir": {
+  "form": "generic",
+  "level": "linalg-on-tensors",
+  "quant_dialect": "quant_ext (m2m.ir.quant)"
+ },
+ "m2m": {
+  "git_commit": "c7b3419eb3607131c488bf8a22f783e46672dd48",
+  "version": "0.1.0"
+ },
+ "programs": [
+  {
+   "arguments": [
+    {
+     "dtype": "f32",
+     "index": 0,
+     "key": "p_norm_weight",
+     "kind": "parameter",
+     "name": "p_norm_weight",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "norm.weight"
+    },
+    {
+     "dtype": "f32",
+     "index": 1,
+     "key": "p_norm_bias",
+     "kind": "parameter",
+     "name": "p_norm_bias",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "norm.bias"
+    },
+    {
+     "dtype": "f32",
+     "index": 2,
+     "key": "b__static_scale_matmul_default_rhs",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_rhs",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_rhs"
+    },
+    {
+     "dtype": "f32",
+     "index": 3,
+     "key": "b__static_scale_matmul_default_lhs",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_lhs",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_lhs"
+    },
+    {
+     "dtype": "f32",
+     "index": 4,
+     "key": "b__static_scale_matmul_default_out",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_out",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_out"
+    },
+    {
+     "dtype": "f32",
+     "index": 5,
+     "key": "b__static_scale_matmul_default_1_rhs",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_1_rhs",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_1_rhs"
+    },
+    {
+     "dtype": "f32",
+     "index": 6,
+     "key": "b__static_scale_matmul_default_1_out",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_1_out",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_1_out"
+    },
+    {
+     "dtype": "f32",
+     "index": 7,
+     "key": "b__static_scale_matmul_default_1_out_1",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_1_out_1",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_1_out_1"
+    },
+    {
+     "dtype": "f32",
+     "index": 8,
+     "key": "b__static_scale_matmul_default_1_out_2",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_1_out_2",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_1_out_2"
+    },
+    {
+     "dtype": "f32",
+     "index": 9,
+     "key": "b__static_scale_matmul_default_1_out_3",
+     "kind": "buffer",
+     "name": "b__static_scale_matmul_default_1_out_3",
+     "shape": [
+      1,
+      2,
+      1,
+      1
+     ],
+     "source": "weights.safetensors",
+     "target": "_static_scale_matmul_default_1_out_3"
+    },
+    {
+     "dtype": "i8",
+     "index": 10,
+     "key": "b__frozen_param0",
+     "kind": "buffer",
+     "name": "b__frozen_param0",
+     "shape": [
+      64,
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_frozen_param0"
+    },
+    {
+     "dtype": "i8",
+     "index": 11,
+     "key": "b__frozen_param2",
+     "kind": "buffer",
+     "name": "b__frozen_param2",
+     "shape": [
+      64,
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_frozen_param2"
+    },
+    {
+     "dtype": "i8",
+     "index": 12,
+     "key": "b__frozen_param4",
+     "kind": "buffer",
+     "name": "b__frozen_param4",
+     "shape": [
+      64,
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_frozen_param4"
+    },
+    {
+     "dtype": "i8",
+     "index": 13,
+     "key": "b__frozen_param6",
+     "kind": "buffer",
+     "name": "b__frozen_param6",
+     "shape": [
+      64,
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_frozen_param6"
+    },
+    {
+     "dtype": "f32",
+     "index": 14,
+     "key": "b__merlin_epilogue_0_bias",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_0_bias",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_0_bias"
+    },
+    {
+     "dtype": "f32",
+     "index": 15,
+     "key": "b__merlin_epilogue_0_scale",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_0_scale",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_0_scale"
+    },
+    {
+     "dtype": "f32",
+     "index": 16,
+     "key": "b__merlin_epilogue_1_bias",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_1_bias",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_1_bias"
+    },
+    {
+     "dtype": "f32",
+     "index": 17,
+     "key": "b__merlin_epilogue_1_scale",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_1_scale",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_1_scale"
+    },
+    {
+     "dtype": "f32",
+     "index": 18,
+     "key": "b__merlin_epilogue_2_bias",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_2_bias",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_2_bias"
+    },
+    {
+     "dtype": "f32",
+     "index": 19,
+     "key": "b__merlin_epilogue_2_scale",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_2_scale",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_2_scale"
+    },
+    {
+     "dtype": "f32",
+     "index": 20,
+     "key": "b__merlin_epilogue_3_bias",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_3_bias",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_3_bias"
+    },
+    {
+     "dtype": "f32",
+     "index": 21,
+     "key": "b__merlin_epilogue_3_scale",
+     "kind": "buffer",
+     "name": "b__merlin_epilogue_3_scale",
+     "shape": [
+      64
+     ],
+     "source": "weights.safetensors",
+     "target": "_merlin_epilogue_3_scale"
+    },
+    {
+     "dtype": "f32",
+     "index": 22,
+     "key": "x",
+     "kind": "input",
+     "name": "x",
+     "shape": [
+      1,
+      24,
+      64
+     ],
+     "source": "inputs.npz",
+     "target": null
+    }
+   ],
+   "aten_ops": {
+    "<built-in function getitem>": 1,
+    "aten._assert_tensor_metadata.default": 5,
+    "aten._int_mm.default": 14,
+    "aten._to_copy.default": 15,
+    "aten.add.Tensor": 8,
+    "aten.amax.default": 1,
+    "aten.cat.default": 5,
+    "aten.clamp.default": 7,
+    "aten.clone.default": 1,
+    "aten.div.Tensor": 6,
+    "aten.eq.Scalar": 1,
+    "aten.exp.default": 1,
+    "aten.mul.Tensor": 22,
+    "aten.native_layer_norm.default": 1,
+    "aten.permute.default": 9,
+    "aten.relu.default": 1,
+    "aten.round.default": 6,
+    "aten.scalar_tensor.default": 1,
+    "aten.select.int": 20,
+    "aten.sub.Tensor": 3,
+    "aten.sum.dim_IntList": 1,
+    "aten.view.default": 32,
+    "aten.where.self": 1,
+    "quantized_decomposed.quantize_per_tensor.default": 2
+   },
+   "census": {
+    "float_contractions": 0,
+    "int8_conversions": 8,
+    "integer_contractions": 14,
+    "opaque_calls": {},
+    "ops": 698,
+    "quantize_ops": 2
+   },
+   "dir": "programs/forward",
+   "entry": "forward",
+   "files": {
+    "inputs.npz": {
+     "bytes": 6400,
+     "sha256": "0cd2362bdfa4d1dacbbbab71a9a6d2f8b847b6dede5cc2fed590b3cd51b53a0c"
+    },
+    "int8_conversions.npz": {
+     "bytes": 13430,
+     "sha256": "85401e73a74a6c3e568052f92e17882ecf8ee9d44ef9fb20390153113d16959f"
+    },
+    "model.mlir": {
+     "bytes": 173740,
+     "sha256": "b1045b13073bc754cfc885640e0cd9285ff82ce2cb498286c49f59dba882491a"
+    },
+    "outputs.npz": {
+     "bytes": 6406,
+     "sha256": "589ddaa10ae0fcb5339e2343cf3fd09a7d0522a33c8d4ecca0e7e4a1faa2a9b1"
+    },
+    "reference_fp32.npz": {
+     "bytes": 6406,
+     "sha256": "107b29aa71e4ea6eb4c3facbf25f128a06c0f7dff19248b9b4b37d5953004a2a"
+    },
+    "weights.safetensors": {
+     "bytes": 20944,
+     "sha256": "59fe2471ccb2c7a689b35a07b5645f37fbda11a26d060a24cb76e0c6b50b2a2b"
+    }
+   },
+   "name": "forward",
+   "quantization": {
+    "agreement": {
+     "cosine": 0.9999996776046796,
+     "max_abs": 0.0031120777130126953,
+     "rel_rmse": 0.0008034854217165771
+    },
+    "annotated": {
+     "contraction": 4,
+     "operand_sum": 0,
+     "window_mean": 0
+    },
+    "applied": true,
+    "attention_kept_fused": [],
+    "attention_spelled": 1,
+    "bias_grid": null,
+    "calibration_samples": 4,
+    "conv2d_padding_normalizations": 0,
+    "epilogue": {
+     "by_exit": {
+      "accumulator": 4,
+      "requant": 0
+     },
+     "kept": [],
+     "patterns": 4,
+     "rewritten": 4
+    },
+    "float_island": {
+     "dtype": "fp32",
+     "operations": {
+      "layer_norm": 1
+     }
+    },
+    "int8_conversions": 8,
+    "integer_contractions": 14,
+    "integer_reference": {
+     "contractions": 4,
+     "status": "match"
+    },
+    "integerized": 4,
+    "pruned_state_tensors": 28,
+    "refused_by_placement": 0,
+    "static_heads": {
+     "integer_contractions": 10,
+     "kept": [],
+     "rewritten": 2,
+     "sites": [
+      {
+       "node": "matmul_default",
+       "owner": "",
+       "planes": [
+        1,
+        1
+       ],
+       "shapes": [
+        [
+         1,
+         2,
+         24,
+         32
+        ],
+        [
+         1,
+         2,
+         32,
+         24
+        ]
+       ],
+       "verification": {
+        "cosine_min": 0.9997970909472685,
+        "finite": true,
+        "rel_rmse_max": 0.020144191137257166,
+        "samples": 5
+       }
+      },
+      {
+       "node": "matmul_default_1",
+       "owner": "",
+       "planes": [
+        2,
+        2
+       ],
+       "shapes": [
+        [
+         1,
+         2,
+         24,
+         24
+        ],
+        [
+         1,
+         2,
+         24,
+         32
+        ]
+       ],
+       "verification": {
+        "cosine_min": 0.999999997177506,
+        "finite": true,
+        "rel_rmse_max": 7.532780688499074e-05,
+        "samples": 5
+       }
+      }
+     ]
+    },
+    "sums_and_means_left_in_float": 4
+   },
+   "results": [
+    {
+     "dtype": "f32",
+     "golden": "outputs.npz",
+     "index": 0,
+     "key": "out0",
+     "shape": [
+      1,
+      24,
+      64
+     ]
+    }
+   ]
+  }
+ ],
+ "quantization": {
+  "recipe": {
+   "path": "recipe.json",
+   "schema": "quant_recipe_v1",
+   "sha256": "4300d9d2f46160cab679672d384bdda664fd310862137f354b36c2845f45ed5f"
+  }
+ },
+ "schema": "m2m.bundle.v1",
+ "timing": {
+  "build_s": 0.002,
+  "forward": {
+   "convert_s": 0.774,
+   "reference_and_quantize_s": 0.501,
+   "write_s": 0.006
+  }
+ },
+ "workload": {
+  "config_sha256": "9aecb6d514f130d81b9337a261aee5ad18b0a73c979402ef1c79defbc12a9e38",
+  "name": "merlin_attention_fixture",
+  "params": {},
+  "seed": 13
+ }
+}

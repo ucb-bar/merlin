@@ -38,9 +38,9 @@ def build(params, *, seed):
         return (torch.randn(2, width, generator=torch.Generator().manual_seed(seed + i)),)
 
     return [
-        Program("encode", encode, sample(1), calibration=lambda i: sample(2 + i)),
+        Program("encode", encode, sample(1), calibration=lambda: (sample(2 + i) for i in range(4))),
         Program("step", step, (encode(*sample(1)).detach(), torch.ones(2, width)),
-                calibration=lambda i: (encode(*sample(2 + i)).detach(), torch.ones(2, width)),
+                calibration=lambda: ((encode(*sample(2 + i)).detach(), torch.ones(2, width)) for i in range(4)),
                 bindings={0: ("encode", 0), 1: ("step", 0)}),
         Program("head", Head().eval(), (torch.ones(2, width),), bindings={0: ("step", 0)}),
     ]

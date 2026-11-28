@@ -171,6 +171,7 @@ def census(module: ModuleOp) -> dict[str, Any]:
         "integer_contraction_shapes": dict(sorted(shapes.items())),
         "float_contractions": contractions["float"],
         "quantize_ops": ops["quant_ext.quantize_per_tensor"],
+        "int8_conversions": sum(1 for op in module.walk() if "prov.int8_conversion" in op.attributes),
         "func_calls": ops["func.call"],
         "prov_coverage": round(with_prov / top_level, 4) if top_level else 1.0,
         "arguments": len(function.args),

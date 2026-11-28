@@ -1,10 +1,14 @@
 {
  "bindings": [],
  "environment": {
-  "numpy": "2.2.6",
-  "torch": "2.10.0",
-  "torchao": "0.16.0",
-  "xdsl": "0.72.0"
+  "cpu_capability": "default",
+  "packages": {
+   "numpy": "2.2.6",
+   "torch": "2.10.0",
+   "torchao": "0.16.0",
+   "xdsl": "0.72.0"
+  },
+  "threads": 1
  },
  "format": "fp32",
  "ir": {
@@ -13,7 +17,7 @@
   "quant_dialect": null
  },
  "m2m": {
-  "git_commit": "abc23b1f2a16ec762399c38b28738a3d8625ffa5",
+  "git_commit": "c7b3419eb3607131c488bf8a22f783e46672dd48",
   "version": "0.1.0"
  },
  "programs": [
@@ -223,6 +227,7 @@
    },
    "census": {
     "float_contractions": 3,
+    "int8_conversions": 0,
     "integer_contractions": 0,
     "opaque_calls": {},
     "ops": 182,
@@ -233,7 +238,7 @@
    "files": {
     "inputs.npz": {
      "bytes": 952,
-     "sha256": "8d58fbfe750d0b1d7bd41ad22db48363a3f8d76dfa3e2a514b6e8c316f890d31"
+     "sha256": "e398b7ca30d75bf38c73789eea4d7714115486803f8d40d67bc27b4092e88334"
     },
     "model.mlir": {
      "bytes": 48758,
@@ -241,11 +246,11 @@
     },
     "outputs.npz": {
      "bytes": 270,
-     "sha256": "d6e1c8233a569ab3a7e4f09e2c0be36cb1dcb70fb8c2017a00f774782934ec77"
+     "sha256": "686b3f17fbb5a7dc7e0fe6e78652947490fb1f8c25c6ee3a6bb0785e7f8eea55"
     },
     "weights.safetensors": {
      "bytes": 1576,
-     "sha256": "40c9243f00128e22d67af63237546b3c72ade123b52710109c9c13993350e3aa"
+     "sha256": "217761fd385820161dbc435f56da8f601933ebdc0b3e51eef71c5e43eaacb5b5"
     }
    },
    "name": "forward",
@@ -269,7 +274,7 @@
  "timing": {
   "build_s": 0.002,
   "forward": {
-   "convert_s": 0.435,
+   "convert_s": 0.416,
    "reference_and_quantize_s": 0.001,
    "write_s": 0.003
   }

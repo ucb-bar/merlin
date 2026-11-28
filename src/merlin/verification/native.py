@@ -36,51 +36,63 @@ PIPELINE = ("builtin.module(func.func(linalg-generalize-named-ops),"
             "convert-index-to-llvm,convert-cf-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts)")
 
 
-def _is_quantize(op: Any) -> bool:
-    transform = op.attributes.get("prov.transform")
-    return transform is not None and transform.data == "quantize_per_tensor"
-
-
-def _anchor(module: Any) -> int:
-    """Feed every lowered quantize's consumers from a new trailing argument (the captured
-    value) and return, per quantize, its computed value, its f32 input and its inverse
-    scale. Returns the number of quantizes anchored."""
+def _anchor(module: Any) -> list[str]:
+    """Feed every int8 conversion's consumers (ops marked ``prov.int8_conversion = k``, in
+    ``k`` order) from a new trailing argument, the captured value. Per conversion the
+    program also returns its computed value and what its rounding received: a quantize's
+    f32 input and inverse scale (kind ``quantize``), or the pre-rounding grid (``grid``).
+    Returns the kinds in ``k`` order."""
     from xdsl.dialects.builtin import FunctionType
+
+    from merlin.verification.numerical import conversion_index, is_quantize, rounded_operand
 
     function = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
     block = function.body.block
     terminator = block.last_op
-    quantizes = [op for op in block.ops if _is_quantize(op)]
-    extra = []
-    for op in quantizes:
-        computed = op.results[0]
+    marked = sorted((conversion_index(op), op) for op in block.ops if conversion_index(op) is not None)
+    if [k for k, _ in marked] != list(range(len(marked))):
+        raise ValueError("int8 conversion marks are not 0..n-1")
+    extra, kinds = [], []
+    for _k, op in marked:
+        # A quantize is anchored at its int8 result; a cast of a rounded float grid at that grid
+        # (the captured code as f32, exact), which also feeds the next residual plane.
+        quantize = is_quantize(op)
+        computed = op.results[0] if quantize else op.operands[0]
+        source = None if quantize else rounded_operand(op)
         anchored = block.insert_arg(computed.type, len(block.args))
         for use in list(computed.uses):
             use.operation.operands[use.index] = anchored
-        extra += [computed, op.inputs[0], op.inputs[1]]
+        if quantize:
+            extra += [computed, op.inputs[0], op.inputs[1]]
+            kinds.append("quantize")
+        elif source is not None:
+            extra += [computed, source]
+            kinds.append("grid")
+        else:
+            extra.append(computed)
+            kinds.append("unrounded")
     terminator.operands = [*terminator.operands, *extra]
     function.function_type = FunctionType.from_lists([a.type for a in block.args],
                                                      [v.type for v in terminator.operands])
-    return len(quantizes)
+    return kinds
 
 
 def _with_c_interface(prepared_text: str, *, anchor: bool = False
-                      ) -> tuple[str, list[str], list[tuple[str, tuple[int, ...]]]]:
+                      ) -> tuple[str, list[str], list[tuple[str, tuple[int, ...]]], list[str]]:
     """The program with ``llvm.emit_c_interface`` on its function (anchored when asked),
-    its argument element types, and its result element types and shapes."""
+    its argument element types, its result element types and shapes, and the anchored kinds."""
     from xdsl.dialects.builtin import UnitAttr
     from xdsl.printer import Printer
 
     module = reference.parse(prepared_text)
-    if anchor:
-        _anchor(module)
+    kinds = _anchor(module) if anchor else []
     function = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
     function.attributes["llvm.emit_c_interface"] = UnitAttr()
     arguments = [str(t.element_type) for t in function.function_type.inputs.data]
     results = [(str(t.element_type), tuple(t.get_shape())) for t in function.function_type.outputs.data]
     stream = io.StringIO()
     Printer(stream=stream, print_generic_format=True).print_op(module)
-    return stream.getvalue(), arguments, results
+    return stream.getvalue(), arguments, results, kinds
 
 
 def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "program",
@@ -88,7 +100,7 @@ def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "pro
     """Compile to ``<workdir>/<name>.so``; returns the library path, signature and tool identities."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    text, arguments, results = _with_c_interface(prepared_text, anchor=anchor)
+    text, arguments, results, kinds = _with_c_interface(prepared_text, anchor=anchor)
     source, lowered, llvm_ir, library = (workdir / f"{name}{suffix}" for suffix in
                                          (".mlir", ".llvm.mlir", ".ll", ".so"))
     source.write_text(text)
@@ -105,7 +117,7 @@ def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "pro
     run([tools["clang"].path, "-O2", "-shared", "-fPIC", "-Wno-override-module", llvm_ir, "-o", library,
          f"-L{runtime}", "-lmlir_c_runner_utils", f"-Wl,-rpath,{runtime}", "-lm"],
         log=workdir / f"{name}.clang.log")
-    return {"library": library, "arguments": arguments, "results": results,
+    return {"library": library, "arguments": arguments, "results": results, "anchored": kinds,
             "compile_s": round(time.perf_counter() - started, 3),
             "tools": {tool: str(t.path) for tool, t in tools.items()}}
 
@@ -148,29 +160,41 @@ def execute(compiled: dict[str, Any], arguments: list[np.ndarray], *,
 
 def _anchored_check(bundle_dir: Path, program: str, prepared_text: str, workdir: Path, data: Any,
                     policy: Any) -> dict[str, Any]:
-    """Native run with every quantize anchored to its captured value (see ``numerical``)."""
+    """Native run with every int8 conversion anchored to its captured value (see ``numerical``)."""
     from merlin.verification.numerical import TIE_DISTANCE, compare
 
     compiled = compile_program(prepared_text, workdir, name=f"{program}.anchored", anchor=True)
-    goldens = list(data.quantize_goldens)
-    outputs, _ = execute(compiled, [*data.arguments, *goldens], repeats=1)
+    goldens = list(data.int8_conversions)
+    if len(compiled["anchored"]) != len(goldens):
+        return {"ok": False, "error": f"{len(compiled['anchored'])} marked conversions, {len(goldens)} recorded"}
+    anchors = [g if kind == "quantize" else g.astype(np.float32) for g, kind in zip(goldens, compiled["anchored"])]
+    outputs, _ = execute(compiled, [*data.arguments, *anchors], repeats=1)
     count = len(data.goldens)
-    results, extras = outputs[:count], outputs[count:]
+    results, extras = outputs[:count], iter(outputs[count:])
     flipped = []
-    for k, golden in enumerate(goldens):
-        computed, value, inverse = extras[3 * k:3 * k + 3]
-        differs = computed != golden
+    for k, (golden, kind) in enumerate(zip(goldens, compiled["anchored"])):
+        computed = next(extras)
+        if kind == "quantize":
+            value, inverse = next(extras), next(extras)
+            codes = value.astype(np.float32) * inverse.astype(np.float32)
+        elif kind == "grid":
+            codes = next(extras).astype(np.float32)
+        else:
+            codes = None
+        differs = computed != (golden if kind == "quantize" else golden.astype(computed.dtype))
         if differs.any():
-            scaled = (value.astype(np.float32) * inverse.astype(np.float32))[differs].astype(np.float64)
-            flipped.append({"index": k, "mismatches": int(differs.sum()),
+            scaled = codes[differs].astype(np.float64) if codes is not None else None
+            flipped.append({"index": k, "kind": kind, "mismatches": int(differs.sum()),
                             "max_code_difference": int(np.abs(computed[differs].astype(np.int64)
                                                               - golden[differs].astype(np.int64)).max()),
-                            "max_tie_distance": float(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5).max())})
+                            "max_tie_distance": float(np.abs(np.abs(scaled - np.floor(scaled)) - 0.5).max())
+                            if scaled is not None else None})
     rows = [compare(a, e, policy) for a, e in zip(results, data.goldens, strict=True)]
-    ties_only = all(f["max_code_difference"] == 1 and f["max_tie_distance"] <= TIE_DISTANCE for f in flipped)
-    return {"ok": ties_only and all(r["ok"] for r in rows), "quantizes": len(goldens),
+    ties_only = all(f["max_code_difference"] == 1 and f["max_tie_distance"] is not None
+                    and f["max_tie_distance"] <= TIE_DISTANCE for f in flipped)
+    return {"ok": ties_only and all(r["ok"] for r in rows), "conversions": len(goldens),
             "mismatched_elements": sum(f["mismatches"] for f in flipped),
-            "max_tie_distance": max((f["max_tie_distance"] for f in flipped), default=0.0),
+            "max_tie_distance": max((f["max_tie_distance"] or 0.0 for f in flipped), default=0.0),
             "flipped": flipped[:20], "outputs": rows}
 
 
@@ -178,8 +202,8 @@ def native_check(bundle_dir: str | Path, program: str, prepared_text: str, workd
                  policy: Any = None, repeats: int = 3) -> dict[str, Any]:
     """Compile, execute and time ``program``; compare its outputs with the capture's goldens.
 
-    For an int8 program the outputs are also checked with every quantize anchored to its
-    captured value, which then decides, as in ``numerical.verify_program``.
+    For an int8 program the outputs are also checked with every int8 conversion anchored to
+    its captured value, which then decides, as in ``numerical.verify_program``.
     """
     from merlin.verification.numerical import FloatPolicy, compare, load_program
 
@@ -193,7 +217,7 @@ def native_check(bundle_dir: str | Path, program: str, prepared_text: str, workd
               "execution_s": {"median": round(statistics.median(seconds), 6), "min": round(min(seconds), 6),
                               "runs": len(seconds)},
               "tools": compiled["tools"]}
-    if data.quantize_goldens:
+    if data.int8_conversions:
         report["anchored"] = _anchored_check(Path(bundle_dir), program, prepared_text, workdir, data, policy)
         report["ok"] = report["anchored"]["ok"]
     return report
