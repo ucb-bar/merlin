@@ -1,10 +1,10 @@
-# Gemmini specification references
+# Gemmini design description
 
-The four files in `spec/` describe the software interface (`sw.py`), numerical behavior (`nums.py`), instructions (`isa.py`), and application requirements (`app.py`). They are copied unchanged from the current specification working copy.
+The four files in `spec/` describe the software interface (`sw.py`), numerical behavior (`nums.py`), instructions (`isa.py`), and application requirements (`app.py`). They use the [shared public format](../../../docs/design-format.md), with no private specIR imports. The selected description includes all 27 instruction encodings and the raw signed-i8, i32-output matrix path.
 
-These files retain imports of specification libraries and other design modules that are not included here. They are reference inputs for the public-contract migration, not a standalone executable specification. No private specification implementation, hardware blocks, or dependencies have been copied.
+`merlin design inspect examples/designs/gemmini/spec` validates the description. `merlin design generate examples/designs/gemmini/spec --case three_panels --out out/design-tests/gemmini/three-panels` constructs a deterministic $16 \times 48$ by $48 \times 16$ test, with standard MLIR, concrete inputs and exact expected outputs. The reference computes each 16-element reduction panel using the declared wrapping arithmetic and combines panels in the accumulator. Generation does not run a backend or establish device execution.
 
-`provenance/sources.json` records the source commit, exact file hashes, and whether each working-copy file differs from that commit. Applicable source and dependency notices are retained under `provenance/`.
+`provenance/sources.json` records source identities, hashes of the earlier reference files, and hashes of the public descriptions. The original reference copies remain in Git history. Instruction lifecycle, synchronization and narrowed-readout execution are not yet bound to public equations. Those limits are recorded in the views rather than treated as established behavior. Applicable source and dependency notices remain under `provenance/`.
 
 ## RTL facts
 

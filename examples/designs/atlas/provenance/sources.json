@@ -1,38 +1,44 @@
 {
   "schema_version": 1,
   "source_project": "SpecIR",
-  "source_commit": "250777721b830172caa6c82e5a7f8cd4cdd7ed86",
-  "source_selection": "working-copy files, including uncommitted changes",
-  "status": "Unmodified reference files. Private specification and hardware dependencies are not included.",
+  "source_commit": "adec55144393418abbcf6191513d768d58c58f9f",
+  "source_selection": "Derived from current specification declarations and the assembled instruction export, including uncommitted source changes.",
+  "status": "Shared public four-view format. Raw integer matrix testing is implemented for Gemmini. Unsupported execution and private hardware bindings are explicit.",
   "files": [
     {
       "path": "spec/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
-      "sha256": "ee3048bc292f9639f3c1a148f38fed4b3862eb214d15d3c3c50681930e8210dd",
-      "differs_from_source_commit": true
+      "differs_from_source_commit": true,
+      "reference_sha256": "ee3048bc292f9639f3c1a148f38fed4b3862eb214d15d3c3c50681930e8210dd",
+      "sha256": "bd3d2ef0df95172928dc98d8f1e4218f0ef30535414a463357fa8cc12216a657"
     },
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
-      "sha256": "23e7e7ed935205b2cde30fdb232d710c756e9225be64105afcb83ecce20402e7",
-      "differs_from_source_commit": true
+      "differs_from_source_commit": true,
+      "reference_sha256": "23e7e7ed935205b2cde30fdb232d710c756e9225be64105afcb83ecce20402e7",
+      "sha256": "01c91e93123cb98e5b73f3923531d9179586ae1722670450125b2f5a1025daec"
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/atlas/spec/isa.py",
-      "sha256": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
-      "differs_from_source_commit": false
+      "differs_from_source_commit": false,
+      "reference_sha256": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
+      "sha256": "430725bc93aad124e90dd332f0b363870f2adc46f75b4e861a8e6535ef479986"
     },
     {
       "path": "spec/app.py",
       "source_path": "examples/designs/atlas/spec/app.py",
-      "sha256": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
-      "differs_from_source_commit": true
+      "differs_from_source_commit": true,
+      "reference_sha256": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
+      "sha256": "87909844de6f433a95c74a7584a06300196f861c6f33c5da8f3bdb083529b6ae"
     }
   ],
   "notices": [
     "LICENSE",
     "licenses/hardfloat.txt",
     "licenses/RocketChip-SiFive.txt"
-  ]
+  ],
+  "public_format": "merlin.design.v1",
+  "derived_instruction_catalog_sha256": "166e1bb1a3afcdb68214e111a94047680a060ea6974e782f129580b7736277f7"
 }

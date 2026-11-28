@@ -11,6 +11,7 @@ import argparse
 import importlib
 
 GROUPS = {
+    "design": "merlin.contracts.cli",
     "frontend": "merlin.compiler.frontend.cli",
     "circt": "merlin.tools.circt.cli",
     "cca": "merlin.tools.cca.cli",
