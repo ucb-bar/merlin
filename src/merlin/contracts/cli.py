@@ -46,6 +46,7 @@ def register(subparsers):
     workload.add_argument("--case", required=True)
     workload.add_argument("--out", required=True, type=Path)
     kind = workload.add_mutually_exclusive_group()
+    kind.add_argument("--linear", action="store_true", help="generate a floating linear layer for TorchAO calibration")
     kind.add_argument("--batched", action="store_true", help="exercise widened batched products")
     kind.add_argument("--scaled", action="store_true", help="exercise bias, ReLU and a scaled store")
     workload.set_defaults(func=_checked(_workload))
@@ -104,7 +105,7 @@ def _recipe(args):
 
 def _workload(args):
     from merlin.testgen.workload import write_workload
-    write_workload(load_design(args.spec), args.case, args.out, scaled=args.scaled, batched=args.batched)
+    write_workload(load_design(args.spec), args.case, args.out, scaled=args.scaled, batched=args.batched, linear=args.linear)
 
 
 def _machine(args):

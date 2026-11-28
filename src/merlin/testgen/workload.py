@@ -3,7 +3,9 @@
 import json
 
 
-def write_workload(design, case_name, destination, *, scaled=False, batched=False):
+def write_workload(
+    design, case_name, destination, *, scaled=False, batched=False, linear=False
+):
     from .design import generate_matmul
 
     test = generate_matmul(design, case_name)
@@ -18,8 +20,8 @@ def write_workload(design, case_name, destination, *, scaled=False, batched=Fals
         raise ValueError(
             "the PyTorch integer matmul witness requires i8 operands and i32 accumulation"
         )
-    if batched and scaled:
-        raise ValueError("choose a raw batched or scaled matrix witness")
+    if sum(map(bool, (batched, scaled, linear))) > 1:
+        raise ValueError("choose one matrix workload form")
     if scaled:
         from merlin.contracts.readout import SCALED
 
@@ -37,10 +39,13 @@ def write_workload(design, case_name, destination, *, scaled=False, batched=Fals
     )
     for key in ("m", "k", "n", "input_bound"):
         config += f"{key} = {case[key]}\n"
-    config += f"scaled = {str(scaled).lower()}\n"
-    config += f"batched = {str(batched).lower()}\n"
+    if linear:
+        config += "calibration_samples = 8\n"
+    else:
+        config += f"scaled = {str(scaled).lower()}\n"
+        config += f"batched = {str(batched).lower()}\n"
     (destination / "workload.toml").write_text(config)
-    (destination / "model.py").write_text(MODEL)
+    (destination / "model.py").write_text(LINEAR if linear else MODEL)
     (destination / "requirements.json").write_text(
         json.dumps(
             {
@@ -48,7 +53,7 @@ def write_workload(design, case_name, destination, *, scaled=False, batched=Fals
                 "case": case,
                 "minimum_storage": test["minimum_tile_storage"],
                 "mapping": mapping,
-                "comparison": "exact_integer",
+                "comparison": "exact_deployed_outputs" if linear else "exact_integer",
             },
             indent=2,
         )
@@ -94,4 +99,22 @@ def build(params, *, seed):
         bias = torch.tensor([rng.randint(-300,300) for _ in range(params["n"])], dtype=torch.int32)
         return [Program("forward", ScaledProduct(), (*inputs, bias))]
     return [Program("forward", Product(), inputs)]
+"""
+
+
+LINEAR = """import torch
+from m2m.workload import Program
+
+
+def build(params, *, seed):
+    m, k, n = (params[key] for key in ("m", "k", "n"))
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        layer = torch.nn.Sequential(torch.nn.Linear(k, n), torch.nn.ReLU()).eval()
+    def calibration():
+        generator = torch.Generator().manual_seed(seed + 1)
+        for _ in range(params["calibration_samples"]):
+            yield (torch.randn(m, k, generator=generator),)
+    sample = (torch.randn(m, k, generator=torch.Generator().manual_seed(seed + 2)),)
+    return [Program("forward", layer, sample, calibration=calibration)]
 """

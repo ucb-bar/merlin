@@ -39,6 +39,9 @@ Gemmini's `tests/design/test_raw_matmul.py` generates each matrix case with raw,
 ## Capture and regression
 
 ```sh
+merlin design workload "$spec" --case partial_tiles --linear --out "$TMPDIR/layer"
+merlin design recipe "$spec" --mapping matmul --calibration-count 8 > "$TMPDIR/layer.json"
+m2m capture "$TMPDIR/layer" --format int8 --recipe "$TMPDIR/layer.json" --out "$TMPDIR/layer-int8"
 merlin design recipe "$spec" --mapping matmul --workload tiny_llama
 merlin design capture "$spec" --mapping matmul --workload resnet50 \
   --m2m-python "$M2M_PYTHON" --set calibration="$CALIBRATION_IMAGES" --out "$TMPDIR/study"
@@ -69,4 +72,4 @@ The complete-model donor study selects Gemmini commit `7cd030e13360fd0961bd83fa2
 
 The recipe donor is the full-model repository at `e7df771e8d21a51d4a21a6eeaa50c1baa17a0006`, under `examples/gemmini/protocol/recipes`. Its native-speed profiles include grouped W8A8 readouts and workload-specific activation policies. The current generated recipe obtains weight grouping and accumulator exits from the software and numerical views. Calibration counts, runtime-product precision choices and explicit quality bounds come from the application. Additional historical schedule and recipe variations can be evaluated as distinct conditions.
 
-The matching package versions for the commands above are model2MLIR `102a67d8dbfd8f53cca895ce8e81cdbaec9b76b4` and the Gemmini OOT backend `4de2a58b1ff81906021e1a4fdb2a6880df0cca89`. The Atlas comparison uses handwritten commit `4ecd6947edc5dfe7724fc69b1ec7f395fe01d5ae` and checks machine words. The virtual SSA dialect, DMA scheduling and hardware issue timing need information beyond instruction field layouts.
+The matching package versions for the commands above are model2MLIR `102a67d8dbfd8f53cca895ce8e81cdbaec9b76b4` and the Gemmini OOT backend `cbf9d1a851b28d07c5f68a0c876b959b113a28bb`. The Atlas comparison uses handwritten commit `4ecd6947edc5dfe7724fc69b1ec7f395fe01d5ae` and checks machine words. The virtual SSA dialect, DMA scheduling and hardware issue timing need information beyond instruction field layouts.
