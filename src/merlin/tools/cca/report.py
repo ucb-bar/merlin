@@ -1,0 +1,221 @@
+"""Render a lifted kernel or a comparison: what was lifted, from which instructions, against which RTL."""
+
+from __future__ import annotations
+
+import html
+import json
+
+from merlin.tools.cca.roles import ROLES, summarize
+from merlin.tools.circt.facts import FactSet, SourceRef
+from merlin.tools.circt.report import CSS, SCRIPT, excerpt_html
+from merlin.tools.circt.sources import Sources
+
+PROVENANCE_EVENTS = 200  # events whose operand provenance is drawn in full
+
+
+def _e(x) -> str:
+    return html.escape(str(x))
+
+
+def _hex(v) -> str:
+    return "unknown" if v is None else (f"0x{v:x}" if isinstance(v, int) else str(v))
+
+
+def chain(lifted: dict, wid) -> list[dict]:
+    """The writes behind one value, nearest first."""
+    writes, seen, order, todo = lifted["writes"], set(), [], [wid]
+    while todo:
+        w = str(todo.pop(0))
+        if w in seen or w not in writes:
+            continue
+        seen.add(w)
+        order.append(writes[w])
+        todo.extend(writes[w]["sources"])
+    return order
+
+
+def _chain_text(lifted: dict, wid) -> list[str]:
+    return [f"{_hex(w['pc']):>12}  {w['text']:<34} -> {_hex(w['value'])}" + (f"  ({w['note']})" if w["note"] else "")
+            for w in chain(lifted, wid)]
+
+
+class RtlLinks:
+    """Where a command name and an operand slice come from in the RTL facts."""
+
+    def __init__(self, facts_dir: str):
+        self.facts = FactSet.read(f"{facts_dir}/facts.json")
+        self.sources = Sources(self.facts.inputs["source_root"])
+        self.compares: dict[str, list] = {}
+        for fact in self.facts.of_kind("decode"):
+            for entry, ev in zip(fact.value["entries"], fact.evidence):
+                if entry["name"] and entry["compare"] == "==":
+                    self.compares.setdefault(entry["name"], []).append(ev)
+
+    def ref(self, text: str | None) -> SourceRef | None:
+        if not text:
+            return None
+        file, line, col = text.rsplit(":", 2)
+        return SourceRef(file, int(line), int(col))
+
+    def name_html(self, name: str, info: dict) -> str:
+        parts = []
+        definition = self.ref(info.get("defined_at"))
+        if definition:
+            parts.append(f"<div class=\"muted\">defined</div>{excerpt_html(self.sources, definition)}")
+        for ev in self.compares.get(name, [])[:3]:
+            refs = self.sources.authored(ev.rtl)
+            if refs:
+                parts.append(f"<div class=\"muted\">decoded in {_e(ev.module)}</div>{excerpt_html(self.sources, refs[0])}")
+        return "".join(parts) or '<div class="muted">no RTL decode (scalar instruction)</div>'
+
+    def slice_html(self, fact_id: str) -> str:
+        fact = self.facts.get(fact_id)
+        uses = [u for u in fact.value["uses"] if u["rtl"]][:2]
+        body = "".join(f"<div class=\"muted\">read in {_e(u['module'])}</div>{excerpt_html(self.sources, self.ref(u['rtl']))}"
+                       for u in uses)
+        names = ", ".join(fact.value["names"]) or "unnamed"
+        return f"<details><summary><code>{_e(fact_id)}</code> ({_e(names)})</summary>{body}</details>"
+
+
+def _slices(rtl: RtlLinks, slices: list[dict], shown: int = 3) -> str:
+    if not slices:
+        return '<span class="muted">no RTL slice reads these bits</span>'
+    more = f'<div class="muted">+{len(slices) - shown} narrower slices</div>' if len(slices) > shown else ""
+    return "".join(rtl.slice_html(s["id"]) for s in slices[:shown]) + more
+
+
+def _table(rows: list[list], head: list[str]) -> str:
+    h = "".join(f"<th>{_e(c)}</th>" for c in head)
+    b = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    return f"<table><tr>{h}</tr>{b}</table>"
+
+
+def _stats(st: dict) -> str:
+    if "values" in st and len(st["values"]) <= 4:
+        text = ", ".join(_hex(v) for v in st["values"])
+    else:
+        text = f"{_hex(st['min'])} … {_hex(st['max'])}"
+        if "step" in st:
+            text += f" step {st['step']:+d}"
+        if "distinct" in st:
+            text += f" ({st['distinct']})"
+    if st["unknown"]:
+        text += f", {st['unknown']} unknown"
+    return f"<code>{_e(text)}</code>"
+
+
+def _page(title: str, subtitle: str, body: str) -> str:
+    return (f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
+            f"content=\"width=device-width,initial-scale=1\"><title>{_e(title)}</title><style>{CSS}</style></head>"
+            f"<body><header><h1>{_e(title)}</h1><p class=\"muted\">{_e(subtitle)}</p>"
+            f"<input id=\"filter\" placeholder=\"Filter…\"></header><main>{body}</main><script>{SCRIPT}</script></body></html>\n")
+
+
+def _section(anchor: str, title: str, blurb: str, content: str) -> str:
+    return (f'<h2 id="{anchor}">{_e(title)}</h2><p class="muted">{_e(blurb)}</p>'
+            f'<details class="fact" open><summary>{_e(title)}</summary>{content}</details>')
+
+
+def render(lifted: dict) -> str:
+    rtl = RtlLinks(lifted["target"]["facts"])
+    st = lifted["status"]
+    summary = summarize(lifted["sites"])
+    head = _table([[f"<code>{_e(k)}</code>", _e(v)] for k, v in [
+        ("program", lifted["program"]["path"]), ("entry", lifted["program"]["entry"]),
+        ("given registers", lifted["program"]["registers"] or "none"), ("design", lifted["target"]["design"]),
+        ("machine", lifted["target"]["machine"]), ("stopped", f"{st['reason']} at {_hex(st['pc'])}"),
+        ("scalar instructions", st["steps"]), ("commands", st["commands"]),
+        ("events kept", f"{st['events_kept']}" + (" (truncated; totals below are exact)" if st["truncated"] else "")),
+        ("skipped calls", st["skipped_calls"] or "none")]], ["", ""])
+    roles = _table([[_e(r), _e(n), _e(ROLES.get(r, ""))] for r, n in summary["by_role"].items()], ["role", "commands", "meaning"])
+
+    commands = []
+    for name, info in lifted["commands"].items():
+        fields = "".join(
+            f"<tr><td><code>{_e(f['name'])}</code></td><td>{_e(f['from'])}{_e(f['bits'] or '')}</td>"
+            f"<td>{_slices(rtl, f['rtl'])}</td></tr>"
+            for f in info["fields"])
+        fields = f"<table><tr><th>field</th><th>bits</th><th>RTL slices reading these bits</th></tr>{fields}</table>" if fields else ""
+        commands.append(f'<details class="fact"><summary><code>{_e(name)}</code> — role {_e(info["role"])}, '
+                        f'{summary["by_name"].get(name, 0)} issued, {_e(info["pattern"] or "native")}</summary>'
+                        f"{rtl.name_html(name, info)}{fields}</details>")
+
+    loops = _table([[lp["id"], _e(lp["parent"]), f"<code>{_hex(lp['header'])}</code> {_e(lp['text'] or '')}",
+                     lp["instructions"], lp["entries"], lp["iterations"],
+                     round(lp["iterations"] / max(1, lp["entries"]), 2), lp["commands"]]
+                    for lp in lifted["loops"]],
+                   ["loop", "inside", "header", "instructions", "entries", "iterations", "per entry", "commands"])
+
+    sites = []
+    for s in lifted["sites"]:
+        ops = "<br>".join(f"{_e(k)}={_e(v['register'])}: {_stats(v)}" for k, v in s["operands"].items())
+        fields = "<br>".join(f"{_e(f['name'])}: {_stats(f)}" for f in s["fields"])
+        where = _e(s["source"]) if s["source"] else ""
+        sites.append([f"<code>{_hex(s['pc'])}</code>", f"<code>{_e(s['text'])}</code><div class=muted>{where}</div>",
+                      _e(s["name"]), _e(s["role"]), s["count"], _e(s["loops"]), ops, fields])
+    sites_html = _table(sites, ["pc", "instruction", "command", "role", "count", "loops", "operands", "fields"])
+
+    events = []
+    for ev in lifted["events"]:
+        names = [f["name"] for f in lifted["commands"].get(ev["name"], {}).get("fields", [])]
+        fields = ", ".join(f"{n}={_hex(v)}" for n, v in zip(names, ev["fields"]))
+        ops = ", ".join(f"{k}({o['register']})={_hex(o['value'])}" for k, o in ev["operands"].items())
+        prov = ""
+        if ev["seq"] < PROVENANCE_EVENTS:
+            prov = "".join(f"<div class=muted>{_e(k)} = {_e(o['register'])} came from</div><pre>{_e(chr(10).join(_chain_text(lifted, o['write'])))}</pre>"
+                           for k, o in ev["operands"].items())
+        events.append(f'<details class="fact"><summary>#{ev["seq"]} <code>{_hex(ev["pc"])}</code> '
+                      f"<b>{_e(ev['name'])}</b> {_e(ops)} <span class=muted>{_e(fields)}</span></summary>{prov}</details>")
+    stop_chain = ""
+    if st.get("writes"):
+        stop_chain = "<pre>" + _e("\n".join(f"{_hex(lifted['writes'][str(w)]['pc']):>12}  {lifted['writes'][str(w)]['text']}"
+                                         for w in st["writes"] if str(w) in lifted["writes"])) + "</pre>"
+    body = (_section("summary", "Summary", "What ran, where it stopped, and the commands per role.", head + roles + stop_chain)
+            + _section("commands", "Commands and their RTL", "Each command name with the source line that defines it, "
+                       "the compare that decodes it in the RTL, and the RTL slices that read each of its operand fields.",
+                       "".join(commands))
+            + _section("sites", "Command sites", "Every instruction that issued a command, with exact counts and the "
+                       "range of each operand and field over all executions.", sites_html)
+            + _section("loops", "Loops", "Natural loops of the executed code (dominator back edges), with exact entry "
+                       "and iteration counts.", loops)
+            + _section("events", "Command stream", f"Commands in issue order. The first {PROVENANCE_EVENTS} show the "
+                       "instructions that produced each register operand.", "".join(events)))
+    return _page(f"Lifted commands: {lifted['program']['entry']}", lifted["program"]["path"], body)
+
+
+def render_comparison(result: dict) -> str:
+    def fmt(v):
+        return _e(json.dumps(v) if isinstance(v, (list, dict)) else v)
+
+    rows = [[_e(d["axis"]), f"<code>{_e(d['key'])}</code>", fmt(d["a"]), fmt(d["b"])] for d in result["differences"]]
+    same = [[_e(d["axis"]), f"<code>{_e(d['key'])}</code>", fmt(d["a"])] for d in result["agreements"]]
+    body = (_section("differences", "Differences", "Axes on which the two implementations differ.",
+                     _table(rows, ["axis", "key", "A", "B"]))
+            + _section("agreements", "Agreements", "Axes on which they agree.", _table(same, ["axis", "key", "value"])))
+    return _page("Kernel comparison", f"A = {result['a']}   B = {result['b']}", body)
+
+
+def show_event(lifted: dict, seq: int) -> str:
+    ev = lifted["events"][seq]
+    info = lifted["commands"].get(ev["name"], {})
+    out = [f"#{seq} {_hex(ev['pc'])} {ev['name']} (role {info.get('role')}, {info.get('pattern') or 'native'})"]
+    if info.get("defined_at"):
+        out.append(f"  defined at {info['defined_at']}")
+    for f, v in zip(info.get("fields", []), ev["fields"]):
+        slices = ", ".join(s["id"] for s in f["rtl"][:3]) + (f" (+{len(f['rtl']) - 3} narrower)" if len(f["rtl"]) > 3 else "")
+        slices = slices or "no RTL slice"
+        out.append(f"  field {f['name']:<16} = {_hex(v):<20} [{f['from']}{f['bits'] or ''}]  RTL: {slices}")
+    for k, o in ev["operands"].items():
+        out.append(f"  {k} = {o['register']} = {_hex(o['value'])}, produced by:")
+        out += [f"    {line}" for line in _chain_text(lifted, o["write"])]
+    return "\n".join(out)
+
+
+def show_summary(lifted: dict) -> str:
+    st = lifted["status"]
+    s = summarize(lifted["sites"])
+    lines = [f"{lifted['program']['path']} from {lifted['program']['entry']}: {st['reason']} after {st['steps']} "
+             f"instructions, {st['commands']} commands", "roles: " + ", ".join(f"{k} {v}" for k, v in s["by_role"].items())]
+    for site in lifted["sites"]:
+        lines.append(f"  {_hex(site['pc']):>12} {site['name']:<26} x{site['count']:<7} loops {site['loops']}")
+    return "\n".join(lines)

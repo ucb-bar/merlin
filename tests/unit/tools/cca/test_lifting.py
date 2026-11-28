@@ -1,0 +1,113 @@
+import json
+
+import pytest
+
+from merlin.cli import main
+from merlin.tools.cca import api
+from merlin.tools.cca.lifting import LiftError, load_target
+from merlin.tools.circt import api as circt
+
+
+def i_type(imm, rs1, f3, rd, op):
+    return ((imm & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
+
+
+def b_type(imm, rs2, rs1, f3):
+    imm &= 0x1FFF
+    return ((imm >> 12 & 1) << 31) | ((imm >> 5 & 0x3F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) \
+        | ((imm >> 1 & 0xF) << 8) | ((imm >> 11 & 1) << 7) | 0x63
+
+
+def command(funct, rs1, rs2):
+    return (funct << 25) | (rs2 << 20) | (rs1 << 15) | (3 << 12) | 0x7B
+
+
+PROGRAM = [
+    i_type(0x40, 0, 0, 5, 0x13),   # 0: addi x5, x0, 0x40      local address
+    i_type(3, 0, 0, 6, 0x13),      # 1: addi x6, x0, 3         trips
+    i_type(0x30, 0, 0, 7, 0x13),   # 2: addi x7, x0, 0x30      rows = 3 in rs1[7:4]
+    command(2, 7, 5),              # 3: LOAD_CMD rs1=x7, rs2=x5
+    i_type(16, 5, 0, 5, 0x13),     # 4: addi x5, x5, 16
+    i_type(-1, 6, 0, 6, 0x13),     # 5: addi x6, x6, -1
+    b_type(-8, 0, 6, 1),           # 6: bne x6, x0, word 2 (byte offset -8 is four words... halved: -4 words)
+    command(3, 0, 0),              # 7: STORE_CMD
+    0x00000073,                    # 8: ecall
+]
+TARGET = {
+    "schema": "merlin.cca_target.v1",
+    "machine": {"xlen": 32, "pc_unit": "word", "delay_slots": 0, "extensions": ""},
+    "commands": {"catalog": "command.io_cmd_funct", "field": [25, 7], "opcode": 0x7B},
+    "registers": {"rs1": [15, 5], "rs2": [20, 5]},
+    "sources": {"rs1": "io_cmd_rs1"},
+    "formats": [{"names": ["LOAD_CMD"], "fields": [{"name": "rows", "from": "rs1", "bits": [4, 4]},
+                                                   {"name": "local", "from": "rs2"}]}],
+    "roles": {"load": ["LOAD_CMD"], "store": ["STORE_CMD"]},
+}
+
+
+@pytest.fixture()
+def setup(tmp_path):
+    from pathlib import Path
+    fixtures = Path(__file__).resolve().parents[3] / "fixtures" / "circt"
+    facts = tmp_path / "facts"
+    circt.extract(top="Top", out=facts, source_root=fixtures, hw=fixtures / "accel.generic.mlir", commands=["Top:io_cmd_*"])
+    words = tmp_path / "kernel.hex"
+    words.write_text("".join(f"{w:08x}\n" for w in PROGRAM))
+    target = tmp_path / "cca.json"
+    target.write_text(json.dumps(TARGET))
+    return tmp_path, facts, words, target
+
+
+def test_lift_recovers_operands_fields_loops_and_rtl_links(setup):
+    tmp, facts, words, target = setup
+    lifted = api.lift(target=target, facts=facts, out=tmp / "out", words=words)
+    assert lifted["status"]["reason"] == "ecall" and lifted["status"]["commands"] == 4
+    load = next(s for s in lifted["sites"] if s["name"] == "LOAD_CMD")
+    assert load["count"] == 3 and load["role"] == "load" and load["loops"] == [0]
+    assert load["operands"]["rs2"]["values"] == [0x40, 0x50, 0x60] and load["operands"]["rs2"]["step"] == 16
+    assert load["fields"][0]["values"] == [3]
+    (loop,) = lifted["loops"]
+    assert (loop["header"], loop["entries"], loop["iterations"], loop["commands"]) == (2, 1, 3, 3)
+    info = lifted["commands"]["LOAD_CMD"]
+    assert info["defined_at"] == "src/acc/ISA.scala:4:7"
+    assert [s["id"] for s in info["fields"][0]["rtl"]] == ["operand.io_cmd_rs1.7_4"]
+    second = lifted["events"][1]
+    assert second["operands"]["rs2"]["value"] == 0x50
+    chain = api.report.chain(lifted, second["operands"]["rs2"]["write"])
+    assert [w["pc"] for w in chain] == [4, 0]
+    assert "LOAD_CMD" in (tmp / "out" / "report.html").read_text()
+
+
+def test_delay_slot_runs_the_next_instruction_before_the_redirect(setup):
+    tmp, facts, words, target = setup
+    doc = json.loads(target.read_text())
+    doc["machine"]["delay_slots"] = 1
+    target.write_text(json.dumps(doc))
+    lifted = api.lift(target=target, facts=facts, out=tmp / "slot", words=words)
+    # the STORE_CMD after the branch runs in the slot of each taken branch and once after the loop
+    assert lifted["commands"]["STORE_CMD"] and sum(s["count"] for s in lifted["sites"] if s["name"] == "STORE_CMD") == 3
+
+
+def test_cli_show_and_compare(setup, capsys):
+    tmp, facts, words, target = setup
+    assert main(["cca", "lift", "--words", str(words), "--target", str(target), "--facts", str(facts),
+                 "--out", str(tmp / "a")]) == 0
+    assert main(["cca", "show", str(tmp / "a"), "--event", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "rs2 = x5 = 0x50, produced by:" in out and "operand.io_cmd_rs1.7_4" in out
+    assert main(["cca", "compare", str(tmp / "a"), str(tmp / "a"), "--out", str(tmp / "cmp")]) == 0
+    assert json.loads((tmp / "cmp" / "compare.json").read_text())["differences"] == []
+
+
+def test_roles_must_name_decoded_commands(setup):
+    tmp, facts, _, target = setup
+    doc = json.loads(target.read_text())
+    doc["roles"]["compute"] = ["NOT_DECODED"]
+    target.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="does not decode"):
+        load_target(target, facts)
+    doc["roles"] = {}
+    doc["formats"][0]["names"] = ["MISSING"]
+    target.write_text(json.dumps(doc))
+    with pytest.raises(LiftError, match="does not decode"):
+        load_target(target, facts)

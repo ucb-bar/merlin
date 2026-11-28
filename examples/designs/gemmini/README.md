@@ -22,3 +22,30 @@ merlin circt show out/tools/circt/gemmini command.io_cmd_bits_inst_funct
 ```
 
 Open `out/tools/circt/gemmini/report.html` to browse every fact beside its source lines. On this configuration the decode covers funct 0–24 and 126, each named from `GemminiISA.scala`. `LoopMatmul` also accepts funct 25 through the range `funct <= LOOP_WS_CONFIG_SPAD_C`. The scratchpad is 4 × 4096 × 128 bits (256 KiB), the accumulator is 2 × 512 × 512 bits (64 KiB), and the mesh is 16 × 16 `MacUnit`s with 8-bit inputs.
+
+## Lifting commands from programs (CCA)
+
+`merlin cca lift` runs a linked RISC-V program on an exact scalar emulator (RV64IMAFDC). It treats every word that is not a scalar instruction as a Gemmini command, classified by the funct catalog in the RTL facts. For each command it records the rs1/rs2 values and the chain of instructions that produced them. It also records the payload fields declared in `cca.json`, each linked to the RTL slices that read those bits, plus the natural loops around it, with exact counts. `cca.json` declares what the RTL does not hold: the custom-3 opcode, the payload layouts from `gemmini.h`, and one role per command name. Roles naming a command the RTL does not decode are rejected.
+
+```sh
+export MERLIN_LLVM_OBJDUMP=/path/to/llvm-objdump   # optional, adds its disassembly to the report
+merlin cca lift --elf $CHIPYARD/generators/gemmini/software/gemmini-rocc-tests/build/bareMetalC/matmul_ws-baremetal \
+  --target examples/designs/gemmini/cca.json --facts out/tools/circt/gemmini --out out/tools/cca/gemmini/matmul_ws
+merlin cca show out/tools/cca/gemmini/matmul_ws            # sites, counts and loops
+merlin cca show out/tools/cca/gemmini/matmul_ws --event 3  # one command: fields, RTL slices, provenance
+```
+
+Lifting stops at a return from the entry, a halt, a call listed in `stop_calls` (for example `exit`), or a branch on a value the emulator cannot know. Accelerator results are not simulated, so a test that checks them stops when its check fails. The commands issued before that point are complete.
+
+Two implementations of one convolution (a Merlin-compiled `kernel_entry`, as a loop-FSM version and as im2col plus a primitive weight-stationary matmul) can be lifted and compared once linked. The pointer arguments are given explicitly:
+
+```sh
+riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -mcmodel=medany -nostartfiles -static -specs=nosys.specs \
+  -Wl,-e,kernel_entry -Wl,-Ttext=0x80000000 -o fsm.elf gemmini-fsm/CS_SAME_b1h28ci128co128/kernel.o -lm
+ARGS="--entry kernel_entry --set a0=0x90000000 --set a1=0x91000000 --set a2=0x92000000 --set a3=0x93000000"
+merlin cca lift --elf fsm.elf $ARGS --target examples/designs/gemmini/cca.json --facts out/tools/circt/gemmini --out out/tools/cca/gemmini/conv-fsm
+merlin cca lift --elf primitive.elf $ARGS --target examples/designs/gemmini/cca.json --facts out/tools/circt/gemmini --out out/tools/cca/gemmini/conv-primitive
+merlin cca compare out/tools/cca/gemmini/conv-fsm out/tools/cca/gemmini/conv-primitive --out out/tools/cca/gemmini/compare-conv
+```
+
+On this pair, the FSM version issues 226 commands in 77,004 scalar instructions: per tile, six `LOOP_CONV_WS_CONFIG_*` and one `LOOP_CONV_WS`, over a 2 × 2 × 8 loop nest. The primitive version issues 61,015 commands in 5,985,784 scalar instructions, im2col included: 28,224 preloads, 28,224 computes, 4,414 move-ins and 147 move-outs.

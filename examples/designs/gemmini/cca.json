@@ -1,0 +1,320 @@
+{
+ "schema": "merlin.cca_target.v1",
+ "about": "Gemmini 8c3f9923 (chipyard 1.14.0 GemminiRocketConfig). Command names, operand bit slices and their source lines come from `merlin circt extract` facts. Declared here, per spec/isa.py and gemmini.h: the RoCC custom-3 opcode (Rocket decodes it, outside the Gemmini module), the payload layouts and the roles.",
+ "machine": {
+  "xlen": 64,
+  "pc_unit": "byte",
+  "delay_slots": 0,
+  "extensions": "imafdc"
+ },
+ "commands": {
+  "catalog": "command.io_cmd_bits_inst_funct",
+  "field": [
+   25,
+   7
+  ],
+  "opcode": 123,
+  "writes_rd_bit": 14
+ },
+ "registers": {
+  "rs1": [
+   15,
+   5
+  ],
+  "rs2": [
+   20,
+   5
+  ]
+ },
+ "sources": {
+  "rs1": "io_cmd_bits_rs1",
+  "rs2": "io_cmd_bits_rs2"
+ },
+ "formats": [
+  {
+   "names": [
+    "LOAD_CMD",
+    "LOAD2_CMD",
+    "LOAD3_CMD",
+    "STORE_CMD"
+   ],
+   "fields": [
+    {
+     "name": "dram_addr",
+     "from": "rs1",
+     "bits": [
+      0,
+      64
+     ]
+    },
+    {
+     "name": "local_addr",
+     "from": "rs2",
+     "bits": [
+      0,
+      32
+     ]
+    },
+    {
+     "name": "cols",
+     "from": "rs2",
+     "bits": [
+      32,
+      16
+     ]
+    },
+    {
+     "name": "rows",
+     "from": "rs2",
+     "bits": [
+      48,
+      16
+     ]
+    }
+   ]
+  },
+  {
+   "names": [
+    "PRELOAD_CMD"
+   ],
+   "fields": [
+    {
+     "name": "bd_addr",
+     "from": "rs1",
+     "bits": [
+      0,
+      32
+     ]
+    },
+    {
+     "name": "bd_cols",
+     "from": "rs1",
+     "bits": [
+      32,
+      16
+     ]
+    },
+    {
+     "name": "bd_rows",
+     "from": "rs1",
+     "bits": [
+      48,
+      16
+     ]
+    },
+    {
+     "name": "c_addr",
+     "from": "rs2",
+     "bits": [
+      0,
+      32
+     ]
+    },
+    {
+     "name": "c_cols",
+     "from": "rs2",
+     "bits": [
+      32,
+      16
+     ]
+    },
+    {
+     "name": "c_rows",
+     "from": "rs2",
+     "bits": [
+      48,
+      16
+     ]
+    }
+   ]
+  },
+  {
+   "names": [
+    "COMPUTE_AND_FLIP_CMD",
+    "COMPUTE_AND_STAY_CMD"
+   ],
+   "fields": [
+    {
+     "name": "a_addr",
+     "from": "rs1",
+     "bits": [
+      0,
+      32
+     ]
+    },
+    {
+     "name": "a_cols",
+     "from": "rs1",
+     "bits": [
+      32,
+      16
+     ]
+    },
+    {
+     "name": "a_rows",
+     "from": "rs1",
+     "bits": [
+      48,
+      16
+     ]
+    },
+    {
+     "name": "bd_addr",
+     "from": "rs2",
+     "bits": [
+      0,
+      32
+     ]
+    },
+    {
+     "name": "bd_cols",
+     "from": "rs2",
+     "bits": [
+      32,
+      16
+     ]
+    },
+    {
+     "name": "bd_rows",
+     "from": "rs2",
+     "bits": [
+      48,
+      16
+     ]
+    }
+   ]
+  },
+  {
+   "names": [
+    "CONFIG_CMD"
+   ],
+   "fields": [
+    {
+     "name": "config_type",
+     "from": "rs1",
+     "bits": [
+      0,
+      2
+     ]
+    },
+    {
+     "name": "settings",
+     "from": "rs1",
+     "bits": [
+      2,
+      62
+     ]
+    },
+    {
+     "name": "stride_or_shift",
+     "from": "rs2",
+     "bits": [
+      0,
+      64
+     ]
+    }
+   ]
+  },
+  {
+   "names": [
+    "STORE_SPAD_CMD"
+   ],
+   "fields": [
+    {
+     "name": "dst_addr",
+     "from": "rs1",
+     "bits": [
+      0,
+      32
+     ]
+    },
+    {
+     "name": "dst_stride",
+     "from": "rs1",
+     "bits": [
+      32,
+      32
+     ]
+    },
+    {
+     "name": "src_addr",
+     "from": "rs2",
+     "bits": [
+      0,
+      32
+     ]
+    },
+    {
+     "name": "cols",
+     "from": "rs2",
+     "bits": [
+      32,
+      16
+     ]
+    },
+    {
+     "name": "rows",
+     "from": "rs2",
+     "bits": [
+      48,
+      16
+     ]
+    }
+   ]
+  }
+ ],
+ "roles": {
+  "load": [
+   "LOAD_CMD",
+   "LOAD2_CMD",
+   "LOAD3_CMD"
+  ],
+  "store": [
+   "STORE_CMD"
+  ],
+  "move": [
+   "PRELOAD_CMD",
+   "STORE_SPAD_CMD"
+  ],
+  "compute": [
+   "COMPUTE_AND_FLIP_CMD",
+   "COMPUTE_AND_STAY_CMD",
+   "LOOP_WS",
+   "LOOP_CONV_WS"
+  ],
+  "config": [
+   "CONFIG_CMD",
+   "LOOP_WS_CONFIG_BOUNDS",
+   "LOOP_WS_CONFIG_ADDRS_AB",
+   "LOOP_WS_CONFIG_ADDRS_DC",
+   "LOOP_WS_CONFIG_STRIDES_AB",
+   "LOOP_WS_CONFIG_STRIDES_DC",
+   "LOOP_WS_CONFIG_SPAD_AB",
+   "LOOP_CONV_WS_CONFIG_1",
+   "LOOP_CONV_WS_CONFIG_2",
+   "LOOP_CONV_WS_CONFIG_3",
+   "LOOP_CONV_WS_CONFIG_4",
+   "LOOP_CONV_WS_CONFIG_5",
+   "LOOP_CONV_WS_CONFIG_6"
+  ],
+  "control": [
+   "FLUSH_CMD",
+   "CLKGATE_EN",
+   "COUNTER_OP"
+  ]
+ },
+ "skip_calls": [
+  "printf",
+  "putchar",
+  "printMatrix",
+  "printhex",
+  "printstr",
+  "sprintf",
+  "vprintfmt"
+ ],
+ "stop_calls": [
+  "exit",
+  "abort",
+  "tohost_exit"
+ ]
+}

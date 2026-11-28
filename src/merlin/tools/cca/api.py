@@ -1,0 +1,72 @@
+"""Lift accelerator commands from a program, compare two lifted programs, and inspect the results."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from merlin.infra.processes import run
+from merlin.infra.toolchains import ToolNotFound, resolve
+from merlin.tools.cca import comparison, report
+from merlin.tools.cca.lifting import lift as lift_program
+from merlin.tools.cca.lifting import load_elf, load_target, load_words
+
+_OBJDUMP_LINE = re.compile(r"^\s*([0-9a-f]+):\s+(\S.*)$")
+
+
+def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
+    """``pc -> text`` from llvm-objdump when it is available, with the tool's identity."""
+    try:
+        tool = resolve("llvm-objdump")
+    except ToolNotFound:
+        return {}, None
+    out = run([tool.path, "-d", "--no-show-raw-insn", "-M", "no-aliases", elf], check=False).output
+    rows = {}
+    for line in out.splitlines():
+        m = _OBJDUMP_LINE.match(line)
+        if m:
+            rows[int(m.group(1), 16)] = " ".join(m.group(2).split())
+    return rows, f"{tool.path} ({tool.version().split(';')[1].strip() if ';' in tool.version() else tool.version()})"
+
+
+def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words: Path | None = None,
+         source: Path | None = None, entry: str | None = None, registers: dict[str, int] | None = None,
+         budget: int = 50_000_000, max_events: int = 5_000) -> dict:
+    """Write ``lifted.json`` and ``report.html`` to ``out``.
+
+    ``elf`` is a linked RISC-V executable. ``words`` is one hexadecimal instruction word per line
+    (``source`` optionally gives the assembly it came from, one instruction per line).
+    """
+    if (elf is None) == (words is None):
+        raise ValueError("pass exactly one of elf or words")
+    tgt = load_target(Path(target), Path(facts))
+    objdump, tool = disassembly(Path(elf)) if elf else ({}, None)
+    program = load_elf(Path(elf)) if elf else load_words(Path(words), Path(source) if source else None)
+    lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
+                          max_events=max_events)
+    lifted["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "lifted.json").write_text(json.dumps(lifted, indent=1) + "\n")
+    (out / "report.html").write_text(report.render(lifted))
+    return lifted
+
+
+def load(out: Path) -> dict:
+    return json.loads((Path(out) / "lifted.json").read_text())
+
+
+def compare(a: Path, b: Path, out: Path | None = None) -> dict:
+    result = comparison.compare(load(a), load(b))
+    if out is not None:
+        out = Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "compare.json").write_text(json.dumps(result, indent=1, default=list) + "\n")
+        (out / "compare.html").write_text(report.render_comparison(result))
+    return result
+
+
+def show(out: Path, event: int | None = None) -> str:
+    lifted = load(out)
+    return report.show_event(lifted, event) if event is not None else report.show_summary(lifted)
