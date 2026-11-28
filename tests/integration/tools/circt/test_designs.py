@@ -45,6 +45,9 @@ def test_gemmini_funct_catalog_matches_isa(gemmini):
         "CONFIG_CMD", "LOAD_CMD", "PRELOAD_CMD", "LOOP_WS", "LOOP_WS_CONFIG_SPAD_AB", "COUNTER_OP")
     bounds = [e["name"] for e in gemmini.get("command.io_cmd_bits_inst_funct").value["entries"] if e["compare"] != "=="]
     assert "<= LOOP_WS_CONFIG_SPAD_C" in bounds
+    accepted = {a["value"]: a["name"] for a in gemmini.get("command.io_cmd_bits_inst_funct").value["accepted"]}
+    assert set(accepted) == set(range(26)) | {126}  # the donor's legal_funct 0..25, plus COUNTER_OP
+    assert accepted[25] == "LOOP_WS_CONFIG_SPAD_C"
 
 
 def test_gemmini_storage_and_mesh(gemmini):

@@ -21,7 +21,7 @@ merlin circt show out/tools/circt/gemmini --kind command
 merlin circt show out/tools/circt/gemmini command.io_cmd_bits_inst_funct
 ```
 
-Open `out/tools/circt/gemmini/report.html` to browse every fact beside its source lines. On this configuration the decode covers funct 0–24 and 126, each named from `GemminiISA.scala`. `LoopMatmul` also accepts funct 25 through the range `funct <= LOOP_WS_CONFIG_SPAD_C`. The scratchpad is 4 × 4096 × 128 bits (256 KiB), the accumulator is 2 × 512 × 512 bits (64 KiB), and the mesh is 16 × 16 `MacUnit`s with 8-bit inputs.
+Open `out/tools/circt/gemmini/report.html` to browse every fact beside its source lines. On this configuration the accepted functs are 0–25 and 126, each named from `GemminiISA.scala`. Equality compares decode 0–24 and 126. `LoopMatmul` accepts 25 only through the range `funct <= LOOP_WS_CONFIG_SPAD_C`; no case handles it. The catalog's `accepted` list records how each value is accepted. The scratchpad is 4 × 4096 × 128 bits (256 KiB), the accumulator is 2 × 512 × 512 bits (64 KiB), and the mesh is 16 × 16 `MacUnit`s with 8-bit inputs.
 
 ## Lifting commands from programs (CCA)
 
