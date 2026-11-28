@@ -73,7 +73,7 @@ class Design:
             if not isinstance(name, str) or not name or not isinstance(fmt, dict):
                 raise ValueError("invalid numerical format")
             _positive(fmt["bits"], "format width")
-            if fmt["bits"] > 64 or fmt["kind"] not in ("signed_integer", "floating"):
+            if fmt["bits"] > 64 or fmt["kind"] not in ("signed_integer", "unsigned_integer", "floating"):
                 raise ValueError("unsupported numerical format")
         for name, equation in self.numerics["functions"].items():
             validate_scalar(equation)
@@ -87,8 +87,12 @@ class Design:
         for name, memory in memories.items():
             if set(memory) != {"bytes", "banks", "row_elements", "format", "address_unit"}:
                 raise ValueError(f"{name}: invalid memory fields")
-            for field in ("bytes", "banks", "row_elements"):
+            for field in ("bytes", "row_elements"):
                 _positive(memory[field], name + "." + field)
+            if memory["banks"] is not None:
+                _positive(memory["banks"], name + ".banks")
+            elif not self.software["unresolved"]:
+                raise ValueError(f"{name}: unknown bank geometry requires an unresolved requirement")
             fmt = self.numerics["formats"].get(memory["format"])
             if fmt is None or fmt["bits"] % 8:
                 raise ValueError(f"{name}: memory elements need a known byte-addressable format")
@@ -97,7 +101,9 @@ class Design:
             if not isinstance(unit, dict) or set(unit) != {"kind", "bytes"} or unit["kind"] not in ("byte", "word", "line", "local_row"):
                 raise ValueError(f"{name}: an address unit needs an explicit kind and byte size")
             _positive(unit["bytes"], "memory address-unit size")
-            if (memory["bytes"] % (row_bytes * memory["banks"]) or memory["bytes"] % unit["bytes"]
+            if (memory["bytes"] % row_bytes
+                    or memory["banks"] is not None and (memory["bytes"] // row_bytes) % memory["banks"]
+                    or memory["bytes"] % unit["bytes"]
                     or unit["kind"] == "byte" and unit["bytes"] != 1
                     or unit["kind"] == "local_row" and unit["bytes"] != row_bytes):
                 raise ValueError(f"{name}: inconsistent bank/row geometry")
@@ -140,7 +146,10 @@ class Design:
                 raise ValueError("this format version admits matrix-product mappings")
             for extent in mapping["tile"]:
                 _positive(extent, "tile extent")
-            _positive(mapping["weight_slots"], "weight slots")
+            if mapping["weight_slots"] is not None:
+                _positive(mapping["weight_slots"], "weight slots")
+            elif not self.software["unresolved"]:
+                raise ValueError("unspecified weight slots require an unresolved requirement")
             if type(mapping["transpose_weights"]) is not bool:
                 raise ValueError("weight orientation must be explicit")
             if mapping["reduction"] not in self.numerics["reductions"]:

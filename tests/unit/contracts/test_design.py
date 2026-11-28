@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 DESIGNS = ROOT / "examples" / "designs"
 
 
-@pytest.mark.parametrize("name,count", [("gemmini", 27), ("atlas", 99)])
+@pytest.mark.parametrize("name,count", [("gemmini", 27), ("atlas", 99), ("mx_gemmini", 42)])
 def test_shared_views_and_all_instruction_layouts(name, count):
     design = load_design(DESIGNS / name / "spec")
     assert design.name == name and len(design.isa["instructions"]) == count
@@ -144,18 +145,77 @@ def test_conflicting_views_and_equation_types_are_rejected(tmp_path):
         design.validate()
 
 
-def test_no_site_packages_or_specir_are_needed():
+def test_no_site_packages_or_specir_are_needed(tmp_path):
+    # Copy only the public reader, reference, generator and four view files.
+    # Neither the checkout nor its optional packages are on the isolated path.
+    package = tmp_path / "public" / "merlin"
+    package.mkdir(parents=True)
+    shutil.copyfile(ROOT / "src/merlin/__init__.py", package / "__init__.py")
+    for name in ("contracts", "testgen"):
+        shutil.copytree(ROOT / "src/merlin" / name, package / name, ignore=shutil.ignore_patterns("__pycache__"))
+    (package / "verification").mkdir()
+    for name in ("__init__.py", "design_reference.py"):
+        shutil.copyfile(ROOT / "src/merlin/verification" / name, package / "verification" / name)
+    descriptions = tmp_path / "descriptions"
+    for name in ("atlas", "gemmini", "mx_gemmini"):
+        folder = descriptions / name / "spec"
+        folder.mkdir(parents=True)
+        for file in ("sw.py", "isa.py", "nums.py", "app.py"):
+            shutil.copyfile(DESIGNS / name / "spec" / file, folder / file)
     script = '''
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from merlin.contracts import load_design
-for name in ("atlas", "gemmini"):
+from merlin.testgen import generate_matmul
+for name in ("atlas", "gemmini", "mx_gemmini"):
     assert load_design(Path(sys.argv[2]) / name / "spec").name == name
+gemmini = load_design(Path(sys.argv[2]) / "gemmini" / "spec")
+test = generate_matmul(gemmini, "three_panels")
+assert test["checks"]["reference_matches_mathematical_product"]
+mx = load_design(Path(sys.argv[2]) / "mx_gemmini" / "spec")
+try:
+    generate_matmul(mx, "query_projection")
+except NotImplementedError:
+    pass
+else:
+    raise AssertionError("MX floating-point execution was incorrectly admitted")
 assert "spec" not in sys.modules
 assert "numpy" not in sys.modules and "xdsl" not in sys.modules
+assert not any(name.startswith("merlin.compiler") for name in sys.modules)
 '''
-    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", script, str(ROOT / "src"), str(DESIGNS)], check=True)
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", script, str(package.parent), str(descriptions)],
+                   cwd=tmp_path, check=True)
+
+
+def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
+    design = load_design(DESIGNS / "mx_gemmini" / "spec")
+    assert design.numerics["formats"]["operand"] == {"kind": "floating", "name": "fp8.e4m3.raw", "bits": 8}
+    assert design.memory("accumulator")["rows"] == 512
+    assert design.memory("accumulator")["row_bytes"] == 128
+    assert design.memory("accumulator")["row_elements"] == 64
+    assert design.memory("accumulator")["banks"] is None
+    assert design.tile_storage("projection")["bytes"]["accumulator"] == 512
+    policy = design.numerics["policy"]
+    assert policy["scale_block"] == 32
+    assert policy["operand_scale"]["bias"] == 127 and policy["operand_scale"]["nonfinite_code"] == 255
+    projections = {p["name"]: p for p in policy["projection_formats"]}
+    assert projections["fp6"]["elements_per_byte"] == 2 and projections["fp6"]["codebook_bytes"] == 12
+    assert projections["fp4"]["elements_per_byte"] == 2 and projections["fp8"]["elements_per_byte"] == 1
+    assert len(policy["lane_precision_by_mesh"]["16"]) == 16
+    with pytest.raises(NotImplementedError, match="MX block-scaled"):
+        generate_matmul(design, "query_projection")
+
+
+def test_mx_scale_addresses_and_disabled_features_are_preserved():
+    design = load_design(DESIGNS / "mx_gemmini" / "spec")
+    modes = {m["id"]: m for m in design.isa["instructions"]}
+    packed = encode_payload(modes["LOOP_WS_CONFIG_SCALES"], "loop_ws_config_scales",
+                            {"rs1": {"a": 0x400000}, "rs2": {"b": 0x500000}})
+    assert packed == {"rs1": 0x400000, "rs2": 0x500000}
+    assert modes["MX_SCALE_FMT"]["payloads"][0]["availability"] == "disabled"
+    assert modes["LOOP_WS_CONFIG_SPAD_C"]["payloads"][0]["availability"] == "reserved"
+    assert "Mixed-K execution" in modes["LOOP_WS_CONFIG_KMIX"]["payloads"][0]["requirement"]
 
 
 def test_generated_program_is_valid_upstream_mlir():

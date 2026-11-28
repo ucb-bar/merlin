@@ -1,0 +1,85 @@
+{
+  "hardware": {
+    "repository": "https://github.com/ucb-bar/gemmini",
+    "branch": "gemmini-mx-cleanup-mixed-prec",
+    "revision": "573c801c6ce103ef65b686331927d59d23400b56",
+    "paths": [
+      "src/main/scala/gemmini/GemminiISA.scala",
+      "src/main/scala/gemmini/ConfigsFP.scala",
+      "src/main/scala/gemmini/LoopMatmul.scala",
+      "src/main/scala/gemmini/ExecuteController.scala",
+      "src/main/scala/gemmini/MxRequantizer.scala",
+      "src/main/scala/gemmini/MxScaleFmt.scala"
+    ],
+    "submodules": {
+      "software/gemmini-rocc-tests": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
+      "npu-exploration": "25d381485454c2c91b458bf1d65df65759294f5d"
+    }
+  },
+  "host_abi": {
+    "repository": "https://github.com/Rakanic/gemmini-rocc-tests",
+    "revision": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
+    "paths": [
+      "include/gemmini.h",
+      "include/gemmini_counter.h",
+      "include/gemmini_params_dim32_e4m3_vpu.h",
+      "include/gemmini_params_dim4_fp4_e3m2_vpu.h",
+      "include/gemmini_params_dim8_fp4_e3m2_e4m3_vpu.h",
+      "include/gemmini_params_fp4_e3m2_e4m3_vpu.h"
+    ]
+  },
+  "workloads": {
+    "repository": "https://github.com/ucb-bar/npu-exploration",
+    "branch": "main",
+    "revision": "83cb8deb4679ed545d9394955f24bc91491ed886",
+    "paths": [
+      "baremetal/mxgemmini/gen/llama_mx_common.py",
+      "baremetal/mxgemmini/gen/moe_mx_common.py",
+      "baremetal/mxgemmini/include/mx_native.h",
+      "rtl_exact/rtl_datapath.py",
+      "rtl_exact/mxgemmini_rtl.json",
+      "rtl_exact/mxgemmini_rtl_dim4.json",
+      "rtl_exact/mxgemmini_rtl_dim8.json",
+      "rtl_exact/mxgemmini_rtl_dim32.json",
+      "baremetal/mxgemmini/gen/gen_llama_layer_mx.py",
+      "baremetal/mxgemmini/gen/gen_mlp_proj_fp6.py",
+      "baremetal/mxgemmini/gen/golden_llama_layer_e2e.py",
+      "baremetal/mxgemmini/gen/golden_moe_mx.py"
+    ]
+  },
+  "public_format": "merlin.design.v1",
+  "source_commit": "aa81d543115b2f30ad14f4847e59f97d4140dc49",
+  "status": "Standalone public descriptions. MX numerical execution, native lowering and hardware bindings are not implemented by this consumer.",
+  "files": [
+    {
+      "path": "spec/sw.py",
+      "sha256": "1a45fefb24b83d06d000cc161b93cffde04105cb8ccaaf6dae0184b6ff1a280d",
+      "source_path": "examples/designs/mx_gemmini/spec/sw.py",
+      "source_sha256": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b"
+    },
+    {
+      "path": "spec/nums.py",
+      "sha256": "379ebcc4282e3a7b9aa0775d7c26561beed19693c3728fc2c32c67b3cecdc7fc",
+      "source_path": "examples/designs/mx_gemmini/spec/nums.py",
+      "source_sha256": "6fad7dc5bf7a401da26fb675bfe0e28c95e00c2eaeed770e596546a40ad7c863"
+    },
+    {
+      "path": "spec/isa.py",
+      "sha256": "d4bc9a6552b5cceca50c799b601a1de3e792f9356fc09d2c985ad13c731f4478",
+      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
+      "source_sha256": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a"
+    },
+    {
+      "path": "spec/app.py",
+      "sha256": "3d8a76dd5d696ca171bd2edf7d8195ba8b646c71e26c146dfe3b213a6befd5f9",
+      "source_path": "examples/designs/mx_gemmini/spec/app.py",
+      "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
+    }
+  ],
+  "interpretation_scope": {
+    "loading": "standalone public reader",
+    "instruction_layouts": 42,
+    "numerical_execution": "unsupported MX floating-point reference",
+    "hardware_binding": "unresolved"
+  }
+}
