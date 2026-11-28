@@ -19,17 +19,42 @@ def test_inspect_writes_stages_snippets_and_verification(tmp_path):
     summary = json.loads((root / "inspect.json").read_text())["programs"]["forward"]
     assert summary["verify"]["ok"] and summary["verify"]["anchored"]["ok"]
     report = (root / "REPORT.md").read_text()
-    assert "### Source checks" in report and "### Numerical execution" in report and "Not measured." in report
+    assert "### Source checks" in report and "### Numerical execution" in report and "### Performance" in report
     assert (tmp_path / "frontend" / "INDEX.md").read_text().count("| forward |") == 1
 
 
-def test_inspection_is_deterministic(tmp_path):
+def _without_performance(report: str) -> str:
+    out, skipping = [], False
+    for line in report.splitlines():
+        if line.startswith("### "):
+            skipping = line == "### Performance"
+        if not skipping:
+            out.append(line)
+    return "\n".join(out)
+
+
+def test_inspection_is_deterministic_apart_from_timing(tmp_path):
     first = inspect_bundle(FIXTURES / "fp32", out=tmp_path / "a")
     second = inspect_bundle(FIXTURES / "fp32", out=tmp_path / "b")
     files = sorted(p.relative_to(first) for p in first.rglob("*") if p.is_file())
     assert files == sorted(p.relative_to(second) for p in second.rglob("*") if p.is_file())
     for path in files:
-        assert (first / path).read_bytes() == (second / path).read_bytes(), path
+        if path.name == "performance.json":
+            continue
+        a, b = ((root / path).read_text() for root in (first, second))
+        if path.name == "REPORT.md":
+            a, b = _without_performance(a), _without_performance(b)
+        assert a == b, path
+
+
+def test_performance_is_measured(tmp_path):
+    root = inspect_bundle(FIXTURES / "int8", out=tmp_path / "p", verify=True)
+    perf = json.loads((root / "programs" / "forward" / "performance.json").read_text())
+    assert set(perf["frontend_s"]) == {"read_and_parse_s", "received_checks_s", "quantize_lowering_s",
+                                       "prepared_checks_s"}
+    assert perf["verification_s"] > 0
+    assert set(perf["capture_s"]) == {"reference_and_quantize_s", "convert_s", "write_s"}
+    assert "| frontend: read_and_parse_s |" in (root / "REPORT.md").read_text()
 
 
 def test_baseline_diff_against_itself_is_empty(tmp_path):

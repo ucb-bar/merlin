@@ -13,7 +13,7 @@
   "quant_dialect": null
  },
  "m2m": {
-  "git_commit": "eba2ab4e4d1cce59013c5482ca9196d974672618",
+  "git_commit": "abc23b1f2a16ec762399c38b28738a3d8625ffa5",
   "version": "0.1.0"
  },
  "programs": [
@@ -266,6 +266,14 @@
  ],
  "quantization": null,
  "schema": "m2m.bundle.v1",
+ "timing": {
+  "build_s": 0.002,
+  "forward": {
+   "convert_s": 0.435,
+   "reference_and_quantize_s": 0.001,
+   "write_s": 0.003
+  }
+ },
  "workload": {
   "config_sha256": "ef4619e2be339abda9f31dd6541271f5b34f13f31333a9c87b365c4af7d8b55c",
   "name": "merlin_fixture",

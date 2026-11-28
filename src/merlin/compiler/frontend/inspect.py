@@ -16,14 +16,17 @@
       snippets/<family>.mlir       first computing op of each family, prepared
       baseline/                    with a baseline: its census and the diff
       verify/numerical.json        with --verify: the independent numerical checks
+      performance.json             wall time of capture (from bundle.json) and of each frontend stage
 
-``out/frontend/INDEX.md`` lists every inspected bundle. Files carry no timestamps, so
-inspecting the same bundle twice writes the same bytes.
+``out/frontend/INDEX.md`` lists every inspected bundle. Apart from ``performance.json``
+and the Performance section of REPORT.md, inspecting the same bundle twice writes the
+same bytes.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -151,10 +154,13 @@ def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snap
                                "only_baseline": sorted(set(theirs) - set(ours)),
                                "only_prepared": sorted(set(ours) - set(theirs))}
         write_json(directory / "baseline" / "interfaces.json", entry["interfaces"])
+    performance = {"frontend_s": program.timing, "capture_s": (bundle.manifest.get("timing") or {}).get(program.name)}
     if verify:
         from merlin.verification.numerical import verify_program
 
+        started = time.perf_counter()
         report = verify_program(bundle.path, program.name, program.received_text, program.prepared_text)
+        performance["verification_s"] = round(time.perf_counter() - started, 3)
         write_json(directory / "verify" / "numerical.json", report)
         entry["verify"] = {"ok": report["ok"], "rewrite": report["rewrite"]["ok"],
                            "capture": [[r["ok"], r.get("cosine"), r.get("rel_l2")] for r in report["capture"]],
@@ -162,7 +168,8 @@ def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snap
                            {k: report["anchored"][k] for k in ("ok", "quantizes", "mismatched_elements",
                                                                 "max_tie_distance")},
                            "quality": [[r.get("cosine"), r.get("rel_l2")] for r in report.get("quality", [])]}
-    return entry
+    write_json(directory / "performance.json", performance)
+    return {**entry, "performance": performance}
 
 
 def _write_refused(root: Path, program: Any, refusal: FrontendRefusal, *, snapshots: bool) -> dict[str, Any]:
@@ -241,7 +248,13 @@ def _report(bundle: Bundle, programs: dict[str, Any], session: list[dict[str, An
             out += [""]
         else:
             out += ["Not run (use --verify).", ""]
-        out += ["### Performance", "", "Not measured.", ""]
+        perf = entry["performance"]
+        rows = [(f"capture: {k}", v) for k, v in (perf.get("capture_s") or {}).items()]
+        rows += [(f"frontend: {k}", v) for k, v in perf["frontend_s"].items()]
+        if "verification_s" in perf:
+            rows.append(("verification", perf["verification_s"]))
+        out += ["### Performance", "", "Wall time of producing and checking this program (seconds); "
+                "it is not the program's execution time on a target.", "", _table(rows, ("stage", "seconds")), ""]
     return "\n".join(out)
 
 
@@ -289,7 +302,8 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
         write_json(staging / "inspect.json", {"schema": "merlin.frontend-inspect.v1", "bundle": str(bundle.path),
                                               "workload": bundle.workload, "format": bundle.format,
                                               "bindings": bundle.bindings, "session": session,
-                                              "programs": programs})
+                                              "programs": {name: {k: v for k, v in entry.items() if k != "performance"}
+                                                           for name, entry in programs.items()}})
         (staging / "REPORT.md").write_text(_report(bundle, programs, session) + "\n")
     _index(root.parent.parent)
     return root

@@ -100,7 +100,7 @@ def test_integer_contraction_count_must_match_capture(bundle_copy):
 
     root, _ = bundle_copy("int8")
     manifest = json.loads((root / "bundle.json").read_text())
-    manifest["programs"][0]["quantization"]["integerized"] += 1
+    manifest["programs"][0]["quantization"]["integer_contractions"] += 1
     (root / "bundle.json").write_text(json.dumps(manifest))
     with pytest.raises(FrontendRefusal) as error:
         prepare(open_bundle(root))

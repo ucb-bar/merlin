@@ -2,7 +2,7 @@
 
 `fp32/` and `int8/` are `m2m.bundle.v1` bundles of the small program in `workload/`
 (conv, batch norm, ReLU, layer norm, linear, a mask-driven `where` and GELU), written by
-model2MLIR at `eba2ab4` with the default static W8A8 recipe:
+model2MLIR at `abc23b1` with the default static W8A8 recipe:
 
 ```sh
 m2m capture tests/fixtures/frontend/workload --format fp32 --out tests/fixtures/frontend/fp32
