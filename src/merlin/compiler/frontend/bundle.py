@@ -88,6 +88,11 @@ class Bundle:
     def workload(self) -> str:
         return self.manifest["workload"]["name"]
 
+    @property
+    def bindings(self) -> list[dict[str, Any]]:
+        """Data flow between programs: ``{"from": {program, result}, "to": {program, input}}``."""
+        return list(self.manifest.get("bindings", []))
+
     def program(self, name: str) -> Program:
         for program in self.programs:
             if program.name == name:
@@ -187,10 +192,24 @@ def open_bundle(path: str | Path) -> Bundle:
         program = _program(path, record, problems)
         if program is not None:
             programs.append(program)
+    by_name = {program.name: program for program in programs}
     for binding in manifest.get("bindings", []):
         source, target = binding["from"], binding["to"]
-        if source["program"] not in names or target["program"] not in names:
+        producer, consumer = by_name.get(source["program"]), by_name.get(target["program"])
+        if producer is None or consumer is None:
             problems.append(f"binding {binding} names an unknown program")
+            continue
+        if names.index(source["program"]) > names.index(target["program"]):
+            problems.append(f"binding {binding} reads a later program")
+            continue
+        inputs = [a for a in consumer.arguments if a.kind == "input"]
+        if not (0 <= source["result"] < len(producer.results) and 0 <= target["input"] < len(inputs)):
+            problems.append(f"binding {binding} names a missing result or input")
+            continue
+        result, argument = producer.results[source["result"]].tensor, inputs[target["input"]].tensor
+        if (result.dtype, result.shape) != (argument.dtype, argument.shape):
+            problems.append(f"binding {binding}: result {result.dtype}{list(result.shape)} feeds input "
+                            f"{argument.dtype}{list(argument.shape)}")
     if problems:
         raise BundleError("; ".join(problems))
     return Bundle(path, manifest, tuple(programs))

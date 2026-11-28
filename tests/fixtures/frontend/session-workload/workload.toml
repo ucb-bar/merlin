@@ -1,0 +1,8 @@
+schema = "m2m.workload.v1"
+name = "tiny_session"
+description = "Two bound programs and one without contractions, for session capture tests"
+entry = "model:build"
+seed = 5
+
+[params]
+width = 8

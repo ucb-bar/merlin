@@ -206,11 +206,20 @@ def _write_refused(root: Path, program: Any, refusal: FrontendRefusal, *, snapsh
             "findings": [[f.rule, f.severity, f.stage, f.count] for f in refusal.findings]}
 
 
-def _report(bundle: Bundle, programs: dict[str, Any]) -> str:
+def _report(bundle: Bundle, programs: dict[str, Any], session: list[dict[str, Any]] | None) -> str:
     m = bundle.manifest
     out = [f"# {bundle.workload} ({bundle.format})", "",
            f"Bundle `{bundle.path}` (`{m['schema']}`, m2m {m['m2m']['version']} `{m['m2m'].get('git_commit')}`), "
            f"seed {m['workload']['seed']}, params `{json.dumps(m['workload']['params'], sort_keys=True)}`.", ""]
+    if bundle.bindings:
+        checked = {(json.dumps(r["from"], sort_keys=True), json.dumps(r["to"], sort_keys=True)): r["ok"]
+                   for r in session or []}
+        out += ["## Session", "", "Programs run in order; bindings pass results between them.", "",
+                _table([(f"{b['from']['program']} result {b['from']['result']}",
+                         f"{b['to']['program']} input {b['to']['input']}",
+                         checked.get((json.dumps(b["from"], sort_keys=True), json.dumps(b["to"], sort_keys=True)),
+                                     "not checked"))
+                        for b in bundle.bindings], ("from", "to", "recorded values agree")), ""]
     for name, entry in programs.items():
         if "refused" in entry:
             out += [f"## Program `{name}`", "", f"**Refused:** {entry['refused']}", "",
@@ -269,7 +278,8 @@ def _index(root: Path) -> None:
         for name, entry in summary["programs"].items():
             verify = entry.get("verify", {}).get("ok", "not run")
             prepared = entry["census"].get("prepared")
-            rows.append((f"[{summary['workload']}/{summary['format']}]({path.parent.relative_to(root)}/REPORT.md)",
+            label = path.parent.relative_to(root)
+            rows.append((f"[{label}]({label}/REPORT.md)",
                          name, "refused" if "refused" in entry else "prepared",
                          prepared["integer_contractions"] if prepared else "-", verify))
     (root / "INDEX.md").write_text("# Frontend inspections\n\n" + _table(
@@ -297,10 +307,16 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
             programs[program.name] = _write_program(staging, bundle, prepared, snapshots=snapshots,
                                                     baseline=baselines.get(program.name),
                                                     interfaces=interfaces.get(program.name), verify=verify)
+        session = None
+        if verify and bundle.bindings:
+            from merlin.verification.numerical import binding_consistency
+
+            session = binding_consistency(bundle.path)
         write_json(staging / "inspect.json", {"schema": "merlin.frontend-inspect.v1", "bundle": str(bundle.path),
                                               "workload": bundle.workload, "format": bundle.format,
+                                              "bindings": bundle.bindings, "session": session,
                                               "programs": programs})
-        (staging / "REPORT.md").write_text(_report(bundle, programs) + "\n")
+        (staging / "REPORT.md").write_text(_report(bundle, programs, session) + "\n")
     _index(root.parent.parent)
     return root
 
