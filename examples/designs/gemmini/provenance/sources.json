@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "source_project": "SpecIR",
+  "source_commit": "250777721b830172caa6c82e5a7f8cd4cdd7ed86",
+  "source_selection": "working-copy files, including uncommitted changes",
+  "status": "Unmodified reference files. Private specification and hardware dependencies are not included.",
+  "files": [
+    {
+      "path": "spec/sw.py",
+      "source_path": "examples/designs/gemmini/spec/sw.py",
+      "sha256": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
+      "differs_from_source_commit": true
+    },
+    {
+      "path": "spec/nums.py",
+      "source_path": "examples/designs/gemmini/spec/nums.py",
+      "sha256": "a34afc2a2c01ba3230fcc644d66d53a7c9b834f01af79455d7e2e7b4536d3b5f",
+      "differs_from_source_commit": true
+    },
+    {
+      "path": "spec/isa.py",
+      "source_path": "examples/designs/gemmini/spec/isa.py",
+      "sha256": "a2497665d94402594e1703a11489d37e54ec6e6ab65fecb33dba4fed4bd82372",
+      "differs_from_source_commit": false
+    },
+    {
+      "path": "spec/app.py",
+      "source_path": "examples/designs/gemmini/spec/app.py",
+      "sha256": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
+      "differs_from_source_commit": true
+    }
+  ],
+  "notices": [
+    "LICENSE"
+  ]
+}

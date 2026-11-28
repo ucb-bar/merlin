@@ -2,6 +2,8 @@
 
 This branch is a minimal starting point for rebuilding Merlin one component at a time. Compiler implementations, experiment data, model weights, generated artifacts, and toolchains stay in their existing repositories and releases. No compiler code has been migrated yet.
 
+The Atlas and Gemmini specification references are under `examples/designs/<design>/spec/`. Each contains `sw.py`, `nums.py`, `isa.py`, and `app.py`, with source identities and notices alongside them. These are unchanged reference files with dependencies that have not been migrated, rather than standalone executable specifications.
+
 `sources.lock.json` records the source revisions selected on 2026-11-28:
 
 | Source | Revision | Purpose |
