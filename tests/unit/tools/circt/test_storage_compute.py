@@ -17,3 +17,7 @@ def test_repeated_multipliers_form_an_array(design):
 
 def test_unsuffixed_first_instance_is_index_zero():
     assert _shape(["a/lane/mul", "a/lane_1/mul", "a/lane/mul_1", "a/lane_1/mul_1"]) == [2, 2]
+
+
+def test_stem_drops_every_trailing_index():
+    assert [storage.stem(n) for n in ("subs_0", "subs_0_1", "banks_12", "mem")] == ["subs", "subs", "banks", "mem"]
