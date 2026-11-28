@@ -9,6 +9,7 @@ from pathlib import Path
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound, resolve
 from merlin.tools.cca import comparison, report
+from merlin.tools.cca.applicability import applicability
 from merlin.tools.cca.lifting import lift as lift_program
 from merlin.tools.cca.lifting import load_elf, load_target, load_words
 
@@ -58,7 +59,11 @@ def load(out: Path) -> dict:
 
 
 def compare(a: Path, b: Path, out: Path | None = None) -> dict:
-    result = comparison.compare(load(a), load(b))
+    """Differences between two lifts; for lifts of one design, the RTL capabilities bearing on them."""
+    la, lb = load(a), load(b)
+    result = comparison.compare(la, lb)
+    if (la["target"]["description"], la["target"]["facts"]) == (lb["target"]["description"], lb["target"]["facts"]):
+        result["applicability"] = applicability(la, lb)
     if out is not None:
         out = Path(out)
         out.mkdir(parents=True, exist_ok=True)

@@ -135,3 +135,22 @@ def test_a_skipped_call_changes_only_registers_its_code_can_write(tmp_path):
     lifted = lift(program, target)
     assert lifted["status"]["skipped_calls"] == {"fn": 1}
     assert lifted["status"]["registers"].get("x6") == 7 and "x10" not in lifted["status"]["registers"]
+
+
+def test_applicability_names_rtl_capabilities_one_implementation_lacks(setup):
+    tmp, facts, words, target = setup
+    doc = json.loads(target.read_text())
+    doc["roles"] = {"load": ["LOAD_CMD", "ODD"], "store": ["STORE_CMD"]}
+    target.write_text(json.dumps(doc))
+    odd = (0b1000011 << 25) | (7 << 15) | (3 << 12) | 0x7B  # funct 0b1000011 matches ODD = b10??011
+    other = tmp / "other.hex"
+    other.write_text("".join(f"{w:08x}\n" for w in [PROGRAM[0], PROGRAM[2], odd, command(3, 0, 0), 0x00000073]))
+    api.lift(target=target, facts=facts, out=tmp / "a", words=words)
+    api.lift(target=target, facts=facts, out=tmp / "b", words=other)
+    result = api.compare(tmp / "a", tmp / "b", tmp / "cmp")
+    (load,) = result["applicability"]["roles"]
+    assert load["commands"] == {"a": 3, "b": 1} and load["used"] == {"a": ["LOAD_CMD"], "b": ["ODD"]}
+    (candidate,) = load["candidates"]
+    assert candidate["for"] == "a" and candidate["adopt"]["command"] == "ODD"
+    assert candidate["adopt"]["defined_at"] == "src/acc/ISA.scala:7:7" and candidate["adopt"]["decoded_in"] == ["Ctrl"]
+    assert "Applicable hardware capabilities" in (tmp / "cmp" / "compare.html").read_text()
