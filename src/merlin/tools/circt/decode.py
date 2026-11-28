@@ -131,7 +131,48 @@ def _catalog(decode_facts: list[Fact], fields: list[Field]) -> list[Fact]:
         ordered = sorted(rows.values(), key=lambda r: (r["compare"] != "==", r["value"] is None, r["value"] or 0,
                                                      r["pattern"]))
         named = sum(1 for r in ordered if r["name"])
+        accepted = _accepted([d for d in decode_facts if d.value["source"] == str(f)], f.width)
         out.append(Fact(f"command.{f.port}", "command",
-                        f"{f.port}: {len(ordered)} decoded pattern(s), {named} named",
-                        {"source": str(f), "field_width": f.width, "entries": ordered}, tuple(support[str(f)])))
+                        f"{f.port}: {len(ordered)} decoded pattern(s), {named} named; "
+                        f"{len(accepted)} whole-field value(s) accepted",
+                        {"source": str(f), "field_width": f.width, "entries": ordered, "accepted": accepted},
+                        tuple(support[str(f)])))
     return out
+
+
+RANGE_LIMIT = 256  # widest bound-delimited interval enumerated as accepted values
+
+
+def _accepted(decode_facts: list[Fact], width: int) -> list[dict]:
+    """Whole-field values some module accepts: equality compares, and intervals between its bounds.
+
+    Within one module, each lower bound pairs with the nearest upper bound above it, as
+    ``x >= LO && x <= HI`` lowers to two ordered compares on the same bits.
+    """
+    accepted: dict[int, dict] = {}
+    for fact in decode_facts:
+        v = fact.value
+        if v["bits"] != f"[{width - 1}:0]":
+            continue
+        module = fact.id.split(".")[1]
+        lows, highs = [], []
+        for e in v["entries"]:
+            if e["compare"] == "==":
+                row = accepted.setdefault(e["value"], {"value": e["value"], "name": e["name"], "how": []})
+                row["name"] = row["name"] or e["name"]
+                row["how"].append(f"equality in {module}")
+            elif e["compare"] in (">", ">="):
+                lows.append((e["value"] + (e["compare"] == ">"), e["name"]))
+            else:
+                highs.append((e["value"] - (e["compare"] == "<"), e["name"]))
+        for low, low_name in sorted(lows):
+            above = [h for h in sorted(highs) if h[0] >= low]
+            if not above or above[0][0] - low >= RANGE_LIMIT:
+                continue
+            high, high_name = above[0]
+            for value in range(low, high + 1):
+                bound = low_name if value == low else high_name if value == high else None
+                row = accepted.setdefault(value, {"value": value, "name": None, "how": []})
+                row["name"] = row["name"] or (bound.split(" ", 1)[1] if bound else None)
+                row["how"].append(f"range {low}..{high} in {module}")
+    return [accepted[k] for k in sorted(accepted)]

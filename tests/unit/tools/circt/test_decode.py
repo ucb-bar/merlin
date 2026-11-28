@@ -24,3 +24,17 @@ def test_catalog_collects_patterns_per_field(design, flow, sources):
     assert catalog.id == "command.io_cmd_funct"
     assert [e["name"] for e in catalog.value["entries"]] == ["LOAD_CMD", "STORE_CMD", "ODD", ">= LOOP_FIRST"]
     assert catalog.value["entries"][0]["defined_at"] == "src/acc/ISA.scala:4:7"
+
+
+def test_accepted_values_join_equalities_and_bounded_ranges():
+    from merlin.tools.circt.decode import _accepted
+    from merlin.tools.circt.facts import Fact
+
+    def entry(compare, value, name=None):
+        return {"compare": compare, "value": value, "name": name}
+
+    fact = Fact("decode.Loop.f.7f", "decode", "", {"bits": "[6:0]", "entries": [
+        entry("==", 8, "RUN"), entry(">", 8, ">= FIRST"), entry("<", 11, "<= LAST")]})
+    accepted = _accepted([fact], 7)
+    assert [(a["value"], a["name"]) for a in accepted] == [(8, "RUN"), (9, "FIRST"), (10, "LAST")]
+    assert accepted[1]["how"] == ["range 9..10 in Loop"]
