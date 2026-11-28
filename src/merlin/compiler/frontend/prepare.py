@@ -205,6 +205,8 @@ def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checke
     # integer_contractions counts emitted contractions (a batched matmul is one per batch);
     # bundles without it record one per rewritten node.
     expected = record.get("integer_contractions", record.get("integerized", 0)) if numerics == "int8" else 0
+    if numerics == "as_authored":
+        expected = program.record.get("census", {}).get("integer_contractions")
     checker.check("C10", "E", [f"{len(contractions)} integer contractions, capture records {expected}"]
                   if len(contractions) != expected else [], "integer contraction count differs from the capture")
     untraced = [op for op in contractions if {_trace_to_source(v) for v in op.inputs} - {"quantize", "argument"}]
@@ -279,8 +281,8 @@ def prepare_program(program: Program, numerics: str) -> FrontendProgram:
 
 def prepare(bundle: Bundle) -> list[FrontendProgram]:
     """Prepare every program of an admitted bundle, in bundle order."""
-    if bundle.format not in ("fp32", "int8"):
-        raise ValueError(f"bundle format {bundle.format!r} is not fp32 or int8")
+    if bundle.format not in ("fp32", "int8", "as_authored"):
+        raise ValueError(f"bundle format {bundle.format!r} is not fp32, int8 or as_authored")
     return [prepare_program(program, bundle.format) for program in bundle.programs]
 
 

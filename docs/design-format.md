@@ -71,8 +71,8 @@ This does not replace SpecIR's private hardware graph. Binding the shared declar
 | Instruction/payload records | 27 instructions | 99 instructions | 42 instructions |
 | Raw bounded integer matrix tests | Supported | Not applicable | Not applicable |
 | FP8/BF16 numerical execution | Not applicable | Explicitly unsupported | Explicitly unsupported |
-| Full scheduling, fusion and completion checks | Not yet integrated | Not yet integrated | Not yet integrated |
-| Device compilation or execution from this description | Not yet integrated | Not yet integrated | Not yet integrated |
+| Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | No registered arithmetic rule | No registered arithmetic rule |
+| Device compilation and execution | Raw, fused and batched matrix witnesses on Spike | Machine encoding cross-check | Unverified |
 
 MX-Gemmini separates floating-point numerical precision from packed operand storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts remain `None` with an explicit requirement, rather than guessed values. The capacity check does not establish bank-conflict freedom, native-loop legality, internal arithmetic layout, or space for scale/codebook windows.
 
@@ -81,3 +81,5 @@ The standalone test copies only the public reader, integer reference, test gener
 Instruction effects, aliasing, lifetimes and numerical equivalence must be bound and checked before these descriptions can justify fusion. A description's presence or a successful encoding check does not establish those properties. Unresolved requirements stay in their owning views, and unsupported numerical execution raises an error.
 
 The optional integration tests use `SPECIR_SOURCE` and `SPECIR_PYTHON` to select an existing private checkout and interpreter. They additionally compare the public integer equations against the original captured Gemmini arithmetic at signed boundaries and deterministic random inputs. These checks do not modify or publish specIR.
+
+Gemmini's extended numerical and software views bind accumulator exits to ISA fields and workload regression policies. The runnable commands for machine dialect generation, PyTorch capture, ATen coverage, dispatch analysis and regression are in [Deriving compiler artifacts](design-derivation.md).

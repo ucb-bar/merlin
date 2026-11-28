@@ -11,6 +11,48 @@ from .io import load_design
 
 
 def register(subparsers):
+    study = subparsers.add_parser("capture", help="capture and analyze the workload selected in app.py")
+    study.add_argument("spec", type=Path)
+    study.add_argument("--workload", required=True)
+    study.add_argument("--mapping", required=True)
+    study.add_argument("--m2m-python", required=True, type=Path)
+    study.add_argument("--set", action="append", default=[])
+    study.add_argument("--out", required=True, type=Path)
+    study.set_defaults(func=_checked(_capture))
+    coverage = subparsers.add_parser("coverage", help="join a pinned ATen inventory to prepared dispatch regions")
+    coverage.add_argument("spec", type=Path)
+    coverage.add_argument("inventory", type=Path)
+    coverage.add_argument("bundles", nargs="+", type=Path)
+    coverage.add_argument("--execution", type=Path, action="append", default=[], help="trusted evaluator receipt")
+    coverage.set_defaults(func=_checked(_coverage))
+    regress = subparsers.add_parser("regress", help="score pinned complete-session outputs")
+    regress.add_argument("spec", type=Path)
+    regress.add_argument("--workload", required=True)
+    regress.add_argument("--selection", required=True, type=Path)
+    regress.set_defaults(func=_checked(_regress))
+    candidates = subparsers.add_parser("candidates", help="enumerate guarded dispatch regions in prepared MLIR")
+    candidates.add_argument("spec", type=Path)
+    candidates.add_argument("program", type=Path)
+    candidates.add_argument("--limit", type=int, default=256)
+    candidates.set_defaults(func=_checked(_candidates))
+    recipe = subparsers.add_parser("recipe", help="derive a PT2E stored-weight quantization recipe")
+    recipe.add_argument("spec", type=Path)
+    recipe.add_argument("--mapping", required=True)
+    recipe.add_argument("--calibration-count", type=int)
+    recipe.add_argument("--workload")
+    recipe.set_defaults(func=_checked(_recipe))
+    workload = subparsers.add_parser("workload", help="generate a runnable model2MLIR workload")
+    workload.add_argument("spec", type=Path)
+    workload.add_argument("--case", required=True)
+    workload.add_argument("--out", required=True, type=Path)
+    kind = workload.add_mutually_exclusive_group()
+    kind.add_argument("--batched", action="store_true", help="exercise widened batched products")
+    kind.add_argument("--scaled", action="store_true", help="exercise bias, ReLU and a scaled store")
+    workload.set_defaults(func=_checked(_workload))
+    machine = subparsers.add_parser("machine", help="generate TableGen and xDSL machine dialects and fixtures")
+    machine.add_argument("spec", type=Path)
+    machine.add_argument("--out", type=Path, required=True)
+    machine.set_defaults(func=_checked(_machine))
     inspect = subparsers.add_parser("inspect", help="validate and summarize the four design files")
     inspect.add_argument("spec", type=Path)
     inspect.set_defaults(func=_checked(_inspect))
@@ -29,6 +71,45 @@ def _checked(callback):
             print(f"design: {error}", file=sys.stderr)
             return 2
     return call
+
+
+def _capture(args):
+    from merlin.testgen.study import capture_workload
+    print(capture_workload(load_design(args.spec), args.workload, args.mapping, args.m2m_python,
+                           args.set, args.out))
+
+
+def _coverage(args):
+    from merlin.testgen.coverage import coverage
+    print(json.dumps(coverage(load_design(args.spec), args.inventory, args.bundles, args.execution), indent=2))
+
+
+def _regress(args):
+    from merlin.verification.design_quality import score
+    result = score(load_design(args.spec), args.workload, args.selection)
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0 if result["ok"] else 1
+
+
+def _candidates(args):
+    from merlin.compiler.global_opt import discover
+    result = discover(load_design(args.spec), args.program.read_text(), limit=args.limit)
+    print(json.dumps(result, indent=2))
+
+
+def _recipe(args):
+    from .readout import recipe
+    print(json.dumps(recipe(load_design(args.spec), args.mapping, calibration_count=args.calibration_count, workload=args.workload), indent=2))
+
+
+def _workload(args):
+    from merlin.testgen.workload import write_workload
+    write_workload(load_design(args.spec), args.case, args.out, scaled=args.scaled, batched=args.batched)
+
+
+def _machine(args):
+    from .machine import generate_machine
+    generate_machine(load_design(args.spec), args.out)
 
 
 def _inspect(args):

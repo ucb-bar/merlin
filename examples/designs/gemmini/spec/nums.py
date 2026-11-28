@@ -40,9 +40,18 @@ POLICY = {'model': {'engine': 'integer_reference'},
  'overflow': 'wrap_internal_mac'}
 
 NUMERICS = {
-    "schema": "merlin.design.nums.v1", "target": "gemmini",
+    "schema": "merlin.design.nums.v2", "target": "gemmini",
     "formats": FORMATS, "functions": {"mac": MAC, "add": ADD, "readout": READOUT},
     "reductions": {'raw_i8': {'operand': 'operand', 'partial_sum': 'partial_sum', 'accumulator': 'accumulator', 'result': 'result', 'mac': 'mac', 'add': 'add', 'readout': 'readout', 'unsupported': None}},
     "policy": POLICY,
-    "unresolved": ["Scaled and narrowed readout is described by POLICY but is not executed by the raw-i32 reference."],
+    "readouts": {
+        "shift_rne": {"input": "accumulator", "output": "operand", "steps": ["right_shift_rne", "saturate"]},
+        "requant_half_up": {"input": "accumulator", "output": "operand", "steps": ["right_shift_half_up", "saturate"]},
+        "raw": {"input": "accumulator", "output": "result", "steps": []},
+        "scaled": {"input": "accumulator", "output": "operand",
+                   "steps": ["convert_f32_rne", "multiply_f32_rne", "round_even", "saturate"]},
+    },
+    "regression": {"integer": "exact", "default_layer_atol": 0, "default_layer_rtol": 0,
+                   "default_quality_regression": 0},
+    "unresolved": ["Integer-shift and half-up software requantization require separate path bindings."],
 }
