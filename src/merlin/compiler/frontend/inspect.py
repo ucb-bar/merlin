@@ -16,7 +16,9 @@
       snippets/<family>.mlir       first computing op of each family, prepared
       baseline/                    with a baseline: its census and the diff
       verify/numerical.json        with --verify: the independent numerical checks
-      performance.json             wall time of capture (from bundle.json) and of each frontend stage
+      native/                      with --native: the program compiled for and run on the host CPU
+      performance.json             wall time of capture (from bundle.json), each frontend stage,
+                                   verification, and native compilation and execution
 
 ``out/frontend/INDEX.md`` lists every inspected bundle. Apart from ``performance.json``
 and the Performance section of REPORT.md, inspecting the same bundle twice writes the
@@ -108,7 +110,7 @@ def _table(rows: list[tuple], header: tuple[str, ...]) -> str:
 
 
 def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snapshots: bool,
-                   baseline: Path | None, interfaces: Path | None, verify: bool) -> dict[str, Any]:
+                   baseline: Path | None, interfaces: Path | None, verify: bool, native: bool) -> dict[str, Any]:
     directory = root / "programs" / program.name
     received, prepared = program.census["received"], program.census["prepared"]
     if snapshots:
@@ -168,6 +170,18 @@ def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snap
                            {k: report["anchored"][k] for k in ("ok", "quantizes", "mismatched_elements",
                                                                 "max_tie_distance")},
                            "quality": [[r.get("cosine"), r.get("rel_l2")] for r in report.get("quality", [])]}
+    if native:
+        from merlin.verification.native import native_check
+
+        report = native_check(bundle.path, program.name, program.prepared_text, directory / "native")
+        write_json(directory / "verify" / "native.json", report)
+        performance["native_compile_s"] = report["compile_s"]
+        performance["native_execution_s"] = report["execution_s"]
+        entry["native"] = {"ok": report["ok"],
+                           "outputs": [[r["ok"], r.get("cosine"), r.get("rel_l2")] for r in report["outputs"]],
+                           "anchored": None if "anchored" not in report else
+                           {k: report["anchored"][k] for k in ("ok", "quantizes", "mismatched_elements",
+                                                                "max_tie_distance")}}
     write_json(directory / "performance.json", performance)
     return {**entry, "performance": performance}
 
@@ -247,14 +261,25 @@ def _report(bundle: Bundle, programs: dict[str, Any], session: list[dict[str, An
                 out += [f"- int8 vs fp32 reference (cosine, rel_l2), reported only: {v['quality']}"]
             out += [""]
         else:
-            out += ["Not run (use --verify).", ""]
+            out += ["Numpy reference: not run (use --verify).", ""]
+        if "native" in entry:
+            n = entry["native"]
+            out += [f"- native execution on the host CPU (upstream MLIR/LLVM) passed: {n['ok']}",
+                    f"- native outputs vs capture goldens (ok, cosine, rel_l2): {n['outputs']}"]
+            if n["anchored"]:
+                out += [f"- native, anchored to captured quantize values: {n['anchored']}"]
+            out += [""]
         perf = entry["performance"]
         rows = [(f"capture: {k}", v) for k, v in (perf.get("capture_s") or {}).items()]
         rows += [(f"frontend: {k}", v) for k, v in perf["frontend_s"].items()]
         if "verification_s" in perf:
             rows.append(("verification", perf["verification_s"]))
-        out += ["### Performance", "", "Wall time of producing and checking this program (seconds); "
-                "it is not the program's execution time on a target.", "", _table(rows, ("stage", "seconds")), ""]
+        if "native_execution_s" in perf:
+            rows.append(("native: compile for the host CPU", perf["native_compile_s"]))
+            rows.append((f"native: execute on the host CPU (median of {perf['native_execution_s']['runs']})",
+                         perf["native_execution_s"]["median"]))
+        out += ["### Performance", "", "Wall time in seconds on this machine.", "",
+                _table(rows, ("stage", "seconds")), ""]
     return "\n".join(out)
 
 
@@ -264,6 +289,8 @@ def _index(root: Path) -> None:
         summary = json.loads(path.read_text())
         for name, entry in summary["programs"].items():
             verify = entry.get("verify", {}).get("ok", "not run")
+            if "native" in entry:
+                verify = f"{verify}, native {entry['native']['ok']}"
             prepared = entry["census"].get("prepared")
             label = path.parent.relative_to(root)
             rows.append((f"[{label}]({label}/REPORT.md)",
@@ -275,7 +302,7 @@ def _index(root: Path) -> None:
 
 def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
                    baselines: dict[str, Path] | None = None, interfaces: dict[str, Path] | None = None,
-                   verify: bool = False, snapshots: bool = True) -> Path:
+                   verify: bool = False, native: bool = False, snapshots: bool = True) -> Path:
     """Write the inspection directory of one bundle; returns it."""
     bundle = open_bundle(bundle_path)
     root = Path(out) if out is not None else Path("out") / "frontend" / bundle.workload / bundle.format
@@ -293,7 +320,8 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
                 continue
             programs[program.name] = _write_program(staging, bundle, prepared, snapshots=snapshots,
                                                     baseline=baselines.get(program.name),
-                                                    interfaces=interfaces.get(program.name), verify=verify)
+                                                    interfaces=interfaces.get(program.name), verify=verify,
+                                                    native=native)
         session = None
         if verify and bundle.bindings:
             from merlin.verification.numerical import binding_consistency
