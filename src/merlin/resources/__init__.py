@@ -1,1 +1,0 @@
-"""Reviewed public package resources."""

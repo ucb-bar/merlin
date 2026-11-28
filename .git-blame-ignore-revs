@@ -1,3 +1,0 @@
-# List formatting-only commits here only while they are ancestors of this branch.
-# Enable locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
-# This history has no separate formatting-only commits to exclude.

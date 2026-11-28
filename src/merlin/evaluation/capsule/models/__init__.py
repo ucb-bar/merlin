@@ -1,1 +1,0 @@
-"""Evaluation capsule models."""

@@ -1,1 +1,0 @@
-"""Selfcheck for backend generation."""

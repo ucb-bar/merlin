@@ -1,1 +1,0 @@
-"""Shared operands compiler operations."""
