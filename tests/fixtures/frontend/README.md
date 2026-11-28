@@ -9,4 +9,9 @@ m2m capture tests/fixtures/frontend/workload --format fp32 --out tests/fixtures/
 m2m capture tests/fixtures/frontend/workload --format int8 --out tests/fixtures/frontend/int8
 ```
 
+`session-int8/` is the three-program session in `session-workload/` (encode -> step,
+recurrent -> head, where head has no contraction and stays float), captured with
+`m2m capture tests/fixtures/frontend/session-workload --format int8 --out ...` at the
+same model2MLIR commit as recorded in its `bundle.json`.
+
 The tests read them as stored; regenerating them changes their hashes and `bundle.json`.

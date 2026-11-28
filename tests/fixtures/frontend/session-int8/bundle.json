@@ -1,0 +1,415 @@
+{
+ "bindings": [
+  {
+   "from": {
+    "program": "encode",
+    "result": 0
+   },
+   "to": {
+    "input": 0,
+    "program": "step"
+   }
+  },
+  {
+   "from": {
+    "program": "step",
+    "result": 0
+   },
+   "to": {
+    "input": 1,
+    "program": "step"
+   }
+  },
+  {
+   "from": {
+    "program": "step",
+    "result": 0
+   },
+   "to": {
+    "input": 0,
+    "program": "head"
+   }
+  }
+ ],
+ "environment": {
+  "numpy": "2.2.6",
+  "torch": "2.10.0",
+  "torchao": "0.16.0",
+  "xdsl": "0.72.0"
+ },
+ "format": "int8",
+ "ir": {
+  "form": "generic",
+  "level": "linalg-on-tensors",
+  "quant_dialect": "quant_ext (m2m.ir.quant)"
+ },
+ "m2m": {
+  "git_commit": "9f8e3d05637db2766090129dcba284938f20fa32",
+  "version": "0.1.0"
+ },
+ "programs": [
+  {
+   "arguments": [
+    {
+     "dtype": "f32",
+     "index": 0,
+     "key": "p_proj_bias",
+     "kind": "parameter",
+     "name": "p_proj_bias",
+     "shape": [
+      8
+     ],
+     "source": "weights.safetensors",
+     "target": "proj.bias"
+    },
+    {
+     "dtype": "f32",
+     "index": 1,
+     "key": "b__scale_0",
+     "kind": "buffer",
+     "name": "b__scale_0",
+     "shape": [
+      8
+     ],
+     "source": "weights.safetensors",
+     "target": "_scale_0"
+    },
+    {
+     "dtype": "i8",
+     "index": 2,
+     "key": "b__frozen_param0",
+     "kind": "buffer",
+     "name": "b__frozen_param0",
+     "shape": [
+      8,
+      8
+     ],
+     "source": "weights.safetensors",
+     "target": "_frozen_param0"
+    },
+    {
+     "dtype": "f32",
+     "index": 3,
+     "key": "x",
+     "kind": "input",
+     "name": "x",
+     "shape": [
+      2,
+      8
+     ],
+     "source": "inputs.npz",
+     "target": null
+    }
+   ],
+   "aten_ops": {
+    "aten._int_mm.default": 1,
+    "aten._to_copy.default": 2,
+    "aten.add.Tensor": 1,
+    "aten.mul.Tensor": 2,
+    "aten.permute.default": 1,
+    "aten.relu.default": 1,
+    "aten.view.default": 2,
+    "quantized_decomposed.quantize_per_tensor.default": 1
+   },
+   "census": {
+    "float_contractions": 0,
+    "integer_contractions": 1,
+    "opaque_calls": {},
+    "ops": 42,
+    "quantize_ops": 1
+   },
+   "dir": "programs/encode",
+   "entry": "forward",
+   "files": {
+    "inputs.npz": {
+     "bytes": 320,
+     "sha256": "caaee607cd3df710d3fe997ee699aed2295d7d596c6e966f664541317e3c9f19"
+    },
+    "model.mlir": {
+     "bytes": 8916,
+     "sha256": "4af06b39b53debe67dfa37c307e69b3f519234355191005535f0d283d75d2d5c"
+    },
+    "outputs.npz": {
+     "bytes": 326,
+     "sha256": "2791d14f5f21bbb4fa74f8ea5e71074d1e64b3ca61318bc4505dbd97b54815e1"
+    },
+    "quantize_goldens.npz": {
+     "bytes": 274,
+     "sha256": "c7d9f5278514af46e02fcf0a98ee15876c17e92797c7dd22eb97eab37a006f3a"
+    },
+    "reference_fp32.npz": {
+     "bytes": 326,
+     "sha256": "00cdd6794687bb8613fdf492d83439e300e4d770b589c0b72451d210b425ada2"
+    },
+    "weights.safetensors": {
+     "bytes": 344,
+     "sha256": "7f512a7ec8ea9fc0d788938404b13705cfa6a585c12fef26b89447f635ee344a"
+    }
+   },
+   "name": "encode",
+   "quantization": {
+    "agreement": {
+     "cosine": 0.9999920872817752,
+     "max_abs": 0.006365299224853516,
+     "rel_rmse": 0.004464211628142152
+    },
+    "annotated": {
+     "linear": 1
+    },
+    "bias_grid": null,
+    "calibration_samples": 8,
+    "conv2d_padding_normalizations": 0,
+    "excluded": [],
+    "integer_reference": {
+     "contractions": 1,
+     "status": "match"
+    },
+    "integerized": 1,
+    "pruned_state_tensors": 1,
+    "quantize_goldens": 1
+   },
+   "results": [
+    {
+     "dtype": "f32",
+     "golden": "outputs.npz",
+     "index": 0,
+     "key": "out0",
+     "shape": [
+      2,
+      8
+     ]
+    }
+   ]
+  },
+  {
+   "arguments": [
+    {
+     "dtype": "f32",
+     "index": 0,
+     "key": "p_mix_bias",
+     "kind": "parameter",
+     "name": "p_mix_bias",
+     "shape": [
+      8
+     ],
+     "source": "weights.safetensors",
+     "target": "mix.bias"
+    },
+    {
+     "dtype": "f32",
+     "index": 1,
+     "key": "b__scale_0",
+     "kind": "buffer",
+     "name": "b__scale_0",
+     "shape": [
+      8
+     ],
+     "source": "weights.safetensors",
+     "target": "_scale_0"
+    },
+    {
+     "dtype": "i8",
+     "index": 2,
+     "key": "b__frozen_param0",
+     "kind": "buffer",
+     "name": "b__frozen_param0",
+     "shape": [
+      8,
+      8
+     ],
+     "source": "weights.safetensors",
+     "target": "_frozen_param0"
+    },
+    {
+     "dtype": "f32",
+     "index": 3,
+     "key": "context",
+     "kind": "input",
+     "name": "context",
+     "shape": [
+      2,
+      8
+     ],
+     "source": "inputs.npz",
+     "target": null
+    },
+    {
+     "dtype": "f32",
+     "index": 4,
+     "key": "state",
+     "kind": "input",
+     "name": "state",
+     "shape": [
+      2,
+      8
+     ],
+     "source": "inputs.npz",
+     "target": null
+    }
+   ],
+   "aten_ops": {
+    "aten._int_mm.default": 1,
+    "aten._to_copy.default": 2,
+    "aten.add.Tensor": 2,
+    "aten.mul.Tensor": 4,
+    "aten.permute.default": 1,
+    "aten.view.default": 2,
+    "quantized_decomposed.quantize_per_tensor.default": 1
+   },
+   "census": {
+    "float_contractions": 0,
+    "integer_contractions": 1,
+    "opaque_calls": {},
+    "ops": 50,
+    "quantize_ops": 1
+   },
+   "dir": "programs/step",
+   "entry": "forward",
+   "files": {
+    "inputs.npz": {
+     "bytes": 638,
+     "sha256": "d7c145be3da8df4295fe2ddf2ce509c010c69e24c7708c0062c1847e489a2fe7"
+    },
+    "model.mlir": {
+     "bytes": 11136,
+     "sha256": "121c3cf9b34d789ba3b800de663a2cc3f29d0efc27c9d82df2f30b734fe99665"
+    },
+    "outputs.npz": {
+     "bytes": 326,
+     "sha256": "f5208decf64e2c422066f84c2a36e38dc68e974067b959616cd7de940941f01e"
+    },
+    "quantize_goldens.npz": {
+     "bytes": 274,
+     "sha256": "dfb4e91154b645d43b3ce69368440301cfd36ba2a136607e330559aab54aa6dd"
+    },
+    "reference_fp32.npz": {
+     "bytes": 326,
+     "sha256": "30de41736b42bbf6a7c03238ce7a466d37caf3717a82e0cb6c2c40f61ec7c549"
+    },
+    "weights.safetensors": {
+     "bytes": 336,
+     "sha256": "c7fed79c3bb9e9d5cee838b8c7c50ff1cfe0189f8f92f91adc109c72fe5fee39"
+    }
+   },
+   "name": "step",
+   "quantization": {
+    "agreement": {
+     "cosine": 0.999999834106444,
+     "max_abs": 0.001156926155090332,
+     "rel_rmse": 0.0005982462545668989
+    },
+    "annotated": {
+     "linear": 1
+    },
+    "bias_grid": null,
+    "calibration_samples": 8,
+    "conv2d_padding_normalizations": 0,
+    "excluded": [],
+    "integer_reference": {
+     "contractions": 1,
+     "status": "match"
+    },
+    "integerized": 1,
+    "pruned_state_tensors": 1,
+    "quantize_goldens": 1
+   },
+   "results": [
+    {
+     "dtype": "f32",
+     "golden": "outputs.npz",
+     "index": 0,
+     "key": "out0",
+     "shape": [
+      2,
+      8
+     ]
+    }
+   ]
+  },
+  {
+   "arguments": [
+    {
+     "dtype": "f32",
+     "index": 0,
+     "key": "state",
+     "kind": "input",
+     "name": "state",
+     "shape": [
+      2,
+      8
+     ],
+     "source": "inputs.npz",
+     "target": null
+    }
+   ],
+   "aten_ops": {
+    "aten.slice.Tensor": 1
+   },
+   "census": {
+    "float_contractions": 0,
+    "integer_contractions": 0,
+    "opaque_calls": {},
+    "ops": 3,
+    "quantize_ops": 0
+   },
+   "dir": "programs/head",
+   "entry": "forward",
+   "files": {
+    "inputs.npz": {
+     "bytes": 328,
+     "sha256": "4d038b40b5607d4590b3dc62773f29fe5c20f847adbf3b74ddb3dd97f38f20e6"
+    },
+    "model.mlir": {
+     "bytes": 652,
+     "sha256": "a109a06c685b4e072c0c18707b610a7166a39cea2ebd4a37da9120c31e8f9a83"
+    },
+    "outputs.npz": {
+     "bytes": 294,
+     "sha256": "5c6d616347ad94a7f1fdb42028a5c03aa5485c933eb1346a049b75cefb1a91ba"
+    },
+    "weights.safetensors": {
+     "bytes": 16,
+     "sha256": "9bbcbf73561f6bc5d0a17ea6a2081feed2d1304e87602d8c502d9a5c4bd85576"
+    }
+   },
+   "name": "head",
+   "quantization": {
+    "annotated": {},
+    "bias_grid": null,
+    "calibration_samples": 1,
+    "conv2d_padding_normalizations": 0,
+    "excluded": [],
+    "integerized": 0,
+    "pruned_state_tensors": 0
+   },
+   "results": [
+    {
+     "dtype": "f32",
+     "golden": "outputs.npz",
+     "index": 0,
+     "key": "out0",
+     "shape": [
+      2,
+      4
+     ]
+    }
+   ]
+  }
+ ],
+ "quantization": {
+  "recipe": {
+   "path": "recipe.json",
+   "schema": "m2m.quant_recipe.v1",
+   "sha256": "8468f6eff6ed4738a0bc7a73c5cbaa68a14931f48b8ce6275fc9dc247d663adb"
+  }
+ },
+ "schema": "m2m.bundle.v1",
+ "workload": {
+  "config_sha256": "5d97fe43d562c766cf05507b41d5d9c0309dc15fc117c8b0015bc67c4e0357ba",
+  "name": "tiny_session",
+  "params": {
+   "width": 8
+  },
+  "seed": 5
+ }
+}

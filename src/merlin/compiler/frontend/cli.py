@@ -47,7 +47,7 @@ def _verify(args: argparse.Namespace) -> int:
     import json
 
     from merlin.compiler.frontend import open_bundle, prepare
-    from merlin.verification.numerical import FloatPolicy, verify_program
+    from merlin.verification.numerical import FloatPolicy, binding_consistency, verify_program
 
     bundle = open_bundle(args.bundle)
     policy = FloatPolicy(min_cosine=args.min_cosine, max_rel_l2=args.max_rel_l2)
@@ -59,6 +59,9 @@ def _verify(args: argparse.Namespace) -> int:
         print(json.dumps({"program": program.name, "ok": report["ok"], "rewrite": report["rewrite"]["ok"],
                           "capture": [r["ok"] for r in report["capture"]],
                           "anchored": report.get("anchored", {}).get("ok")}))
+    for row in binding_consistency(bundle.path):
+        ok &= row["ok"]
+        print(json.dumps({"binding": [row["from"], row["to"]], "ok": row["ok"]}))
     return 0 if ok else 1
 
 

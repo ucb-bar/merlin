@@ -173,6 +173,27 @@ def rewrite_equivalence(received_text: str, prepared_text: str,
             prepared_out)
 
 
+def binding_consistency(bundle_dir: str | Path) -> list[dict[str, Any]]:
+    """Each input bound to an earlier program holds exactly that program's recorded result."""
+    bundle_dir = Path(bundle_dir)
+    manifest = json.loads((bundle_dir / "bundle.json").read_text())
+    records = {p["name"]: p for p in manifest["programs"]}
+    rows = []
+    for binding in manifest.get("bindings", []):
+        source, target = binding["from"], binding["to"]
+        row = {"from": source, "to": target}
+        if source["program"] == target["program"]:
+            rows.append({**row, "ok": True, "note": "recurrent state: the recorded input is the initial value"})
+            continue
+        producer, consumer = records[source["program"]], records[target["program"]]
+        result = producer["results"][source["result"]]
+        argument = [a for a in consumer["arguments"] if a["kind"] == "input"][target["input"]]
+        produced = read_npz(bundle_dir / producer["dir"] / result["golden"])[result["key"]]
+        consumed = read_npz(bundle_dir / consumer["dir"] / argument["source"])[argument["key"]]
+        rows.append({**row, "ok": bool(produced.dtype == consumed.dtype and np.array_equal(produced, consumed))})
+    return rows
+
+
 #: A one-code quantization difference is accepted only this close (in codes) to a half-way tie.
 TIE_DISTANCE = 1e-2
 
@@ -248,5 +269,5 @@ def verify_program(bundle_dir: str | Path, program: str, received_text: str, pre
     return report
 
 
-__all__ = ["FloatPolicy", "ProgramData", "TIE_DISTANCE", "anchored_check", "compare", "load_program", "read_npz", "read_safetensors",
+__all__ = ["FloatPolicy", "ProgramData", "TIE_DISTANCE", "anchored_check", "binding_consistency", "compare", "load_program", "read_npz", "read_safetensors",
            "rewrite_equivalence", "verify_program"]
