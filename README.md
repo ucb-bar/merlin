@@ -71,15 +71,18 @@ model2MLIR or torch:
 m2m capture tiny_llama --format int8 --set 'programs=["prefill","decode"]' --out B
 merlin frontend inspect B --verify          # out/frontend/tiny_llama/int8/REPORT.md
 merlin frontend prepare B -o prepared/      # prepared MLIR per program
-merlin frontend verify B                    # numerical checks only
+merlin verify B                             # numerical checks of every program and binding
 python examples/compilation/frontend_fixture.py
 ```
+
+The same steps are `merlin.api.load_bundle`, `prepare`, `verify` and `inspect` in Python.
 
 `merlin frontend inspect` writes `out/frontend/<workload>/<format>/`: the received,
 validated and prepared stages of every program, censuses, contraction shapes, rule
 findings, a snippet per op family, an optional diff against a previous MLIR file
-(`--baseline PROGRAM=FILE`) and `merlin_iface` contraction shapes
-(`--interfaces PROGRAM=DIR`), numerical results, and `REPORT.md`; `out/frontend/INDEX.md`
+(`--baseline PROGRAM=FILE`) and the contraction shapes of the previous pipeline's
+`merlin_iface` v0.1 modules (`--interfaces PROGRAM=DIR`, parsed by
+`compiler/frontend/interface_v01.py`), numerical results, and `REPORT.md`; `out/frontend/INDEX.md`
 lists every inspected bundle. `tests/integration/compiler` checks the release bundles
 listed in `MERLIN_TEST_BUNDLES`.
 
