@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "selected_on": "2026-11-28",
+  "sources": {
+    "merlin-refactored": {
+      "repository": "https://github.com/ucb-bar/merlin.git",
+      "branch": "refactor/repository-layout",
+      "commit": "2451b8134a7995d4e73efa3a465f975a1d532727",
+      "tree": "74bdd862886c1404cf70a43248bae3935f98436f",
+      "role": "architecture reference"
+    },
+    "merlin-full-model": {
+      "repository": "https://github.com/ucb-bar/merlin.git",
+      "branch": "mlsys27/full-model-optimization",
+      "commit": "e7df771e8d21a51d4a21a6eeaa50c1baa17a0006",
+      "tree": "0d8689aaae4e6b8a584d141e9f22e6a841c0a436",
+      "role": "complete-model implementation and reproduction reference"
+    },
+    "gemmini-full-model": {
+      "repository": "https://github.com/ucb-bar/gemmini-mlir.git",
+      "branch": "mlsys27/full-model-optimization",
+      "commit": "9179a7156d4d428785f0fdbb4fd8ebd8e096e906",
+      "tree": "2187581e175ce9c6675e1e95aabf37a27716069e",
+      "role": "optimized backend and exact measured configuration reference"
+    },
+    "gemmini-refactored": {
+      "repository": "https://github.com/ucb-bar/gemmini-mlir.git",
+      "branch": "refactor/architecture",
+      "commit": "9c6dfe8de4a046a6e0f07a7db559c47d147db5f5",
+      "tree": "8fa544355823390e0fc6e55703cd7f134567f1cd",
+      "role": "backend interface reference paired with merlin-refactored"
+    },
+    "model2mlir-latest": {
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
+      "branch": "fix/smolvla-capture",
+      "commit": "3b7c1107be7665a90ca2a0ffe08c8f136f03b736",
+      "tree": "9f5189eb808590a3ed22f378b1a0c1a8c31c1080",
+      "role": "latest published capture development, integration unqualified here"
+    },
+    "model2mlir-release": {
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
+      "branch": "main",
+      "commit": "7859da0b9601d5eeb219a2cc408e41e06551ed16",
+      "tree": "4004dea6e50faae780ffbaa13f073e0807258424",
+      "role": "frontend revision pinned by full-model release"
+    }
+  },
+  "integration_status": "Reference sources only. No components migrated or joint installation qualified."
+}

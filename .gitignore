@@ -1,0 +1,8 @@
+# Generated state stays local.
+/out/
+/.venv/
+/.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
