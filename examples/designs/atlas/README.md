@@ -5,3 +5,16 @@ The four files in `spec/` describe the software interface (`sw.py`), numerical b
 These files retain imports of specification libraries and other design modules that are not included here. They are reference inputs for the public-contract migration, not a standalone executable specification. No private specification implementation, hardware blocks, or dependencies have been copied.
 
 `provenance/sources.json` records the source commit, exact file hashes, and whether each working-copy file differs from that commit. Applicable source and dependency notices are retained under `provenance/`.
+
+## RTL facts
+
+`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This is not the revision pinned by the specification.
+
+```sh
+export MERLIN_FIRTOOL=... MERLIN_CIRCT_OPT=...   # firtool and circt-opt of one CIRCT build
+merlin circt extract --fir path/to/AtlasCore.fir --top AtlasCore --source-root / \
+  --command 'AtlasCore/scalar/decoder:io_instr' --name atlas --out out/tools/circt/atlas
+merlin circt show out/tools/circt/atlas command.io_instr
+```
+
+The locators in this elaboration are absolute paths without the leading `/`, hence `--source-root /`. The instruction catalog names every `ListLookup` pattern from the `BitPat` definitions in `Instructions.scala`. These cover RV32I, the VPU, the MXU push/pop/matmul operations of both MXUs, and the DMA operations. VMEM is 6 × 8192 × 256 bits (1.5 MiB). MXU0 and MXU1 are each 32 × 32 E4M3 multipliers, and the VPU has 16 lanes.

@@ -1,6 +1,6 @@
 # Merlin
 
-This branch is a minimal starting point for rebuilding Merlin one component at a time. Compiler implementations, experiment data, model weights, generated artifacts, and toolchains stay in their existing repositories and releases. No compiler code has been migrated yet.
+This branch is a minimal starting point for rebuilding Merlin one component at a time. Compiler implementations, experiment data, model weights, generated artifacts, and toolchains stay in their existing repositories and releases.
 
 The Atlas and Gemmini specification references are under `examples/designs/<design>/spec/`. Each contains `sw.py`, `nums.py`, `isa.py`, and `app.py`, with source identities and notices alongside them. These are unchanged reference files with dependencies that have not been migrated, rather than standalone executable specifications.
 
@@ -19,7 +19,7 @@ These sources are references for migration, not a combined or tested installatio
 
 ## Inspect a source
 
-The only tool in this branch reads the lock file and existing Git repositories. It uses the pinned commit rather than files in a potentially modified checkout. Python 3.10+ and Git are sufficient. It does not install packages, fetch code, change checkouts, or run experiments.
+`tools/sources.py` reads the lock file and existing Git repositories. It uses the pinned commit rather than files in a potentially modified checkout. Python 3.10+ and Git are sufficient. It does not install packages, fetch code, change checkouts, or run experiments.
 
 ```sh
 python tools/sources.py list
@@ -31,6 +31,15 @@ python tools/sources.py show gemmini-full-model \
 ```
 
 Use an existing repository or a task-managed editable checkout. Fetch the named source branch explicitly if its pinned commit is missing. The tool never reads local environment files, model inputs, or generated results.
+
+## RTL facts
+
+`merlin circt` (`src/merlin/tools/circt`) lowers elaborated FIRRTL with CIRCT and extracts hardware facts: command decode tables, operand fields, memories, compute arrays and the instance hierarchy. Every fact cites the CIRCT operations that establish it and the Chisel source lines they came from. `report.html` shows them side by side, and `merlin circt show` prints them in a terminal. The design READMEs under `examples/designs/` give the commands for Gemmini and Atlas.
+
+```sh
+pip install -e '.[test]'
+pytest tests/unit
+```
 
 ## Migrate a component
 
