@@ -1,11 +1,16 @@
 {
  "schema": "merlin.cca_target.v1",
- "about": "atlas-npu 0079c054. Instruction names, BitPat patterns, operand bit slices and their source lines come from `merlin circt extract` facts. Declared here, per spec/isa.py: the word-addressed program counter, the branch delay slot, the operand layouts and the roles.",
+ "about": "atlas-npu 0079c054. Instruction names, BitPat patterns, operand bit slices and their source lines come from `merlin circt extract` facts. Declared here, per spec/isa.py: the word-addressed program counter, the branch delay slot, the operand layouts and the roles. Programs run from reset (registers zero). The debug CSRs 0xC10-0xC11 and the scale CSRs 0x860-0x87F are storage; counters and status read as unknown.",
  "machine": {
   "xlen": 32,
   "pc_unit": "word",
   "delay_slots": 1,
-  "extensions": ""
+  "extensions": "",
+  "reset_zero": true,
+  "csr_storage": [
+   "0xC10-0xC11",
+   "0x860-0x87F"
+  ]
  },
  "commands": {
   "catalog": "command.io_instr",

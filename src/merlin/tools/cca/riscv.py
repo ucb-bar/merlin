@@ -22,6 +22,17 @@ from merlin.tools.cca import fp
 REG_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
              "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6"]
 CALLER_SAVED = (1, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31)
+FP_CALLER_SAVED = (0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31)
+_FP_INT_RESULTS = ("fcmp", "fcvt.x.f", "fmv.x.f")
+
+
+def written_registers(inst: Inst) -> tuple[set[int], set[int]]:
+    """Integer and floating-point registers an instruction may write."""
+    if inst.kind == "fp_load" or (inst.kind == "fp" and inst.name not in _FP_INT_RESULTS):
+        return set(), {inst.rd}
+    if inst.kind in ("store", "fp_store", "branch", "fence", "system"):
+        return set(), set()
+    return ({inst.rd} - {0}), set()
 
 
 def sext(value: int, bits: int) -> int:
@@ -39,6 +50,8 @@ class Machine:
     pc_unit: str = "byte"  # "byte": RISC-V; "word": the PC counts 32-bit instructions
     delay_slots: int = 0
     extensions: str = "imafdc"  # standard extensions executed besides the base integer set
+    reset_zero: bool = False  # registers and storage CSRs hold zero at entry (a program run from reset)
+    csr_storage: tuple = ()  # (first, last) CSR numbers that read back what was written
 
     @property
     def compressed(self) -> bool:
@@ -300,6 +313,7 @@ def text(inst: Inst, machine: Machine) -> str:
 # ---- execution -------------------------------------------------------------------------------
 
 PAGE = 4096
+MAX_HISTORY = 48
 
 
 class Memory:
@@ -354,9 +368,12 @@ class State:
     fregs: list = field(default_factory=lambda: [None] * 32)  # raw bits; binary32 values are NaN-boxed
     freg_ids: list = field(default_factory=lambda: [0] * 32)
     frm: int = 0  # dynamic rounding mode: round to nearest, ties to even
+    csrs: dict = field(default_factory=dict)  # storage CSR number -> (value, write id)
     image: list = field(default_factory=list)
     log: dict = field(default_factory=dict)  # id -> Write
     pinned: set = field(default_factory=set)  # ids that must survive collection
+    depth: dict = field(default_factory=dict)  # id -> length of its longest recorded history
+    _collect_at: int = 400_000
     _interned: dict = field(default_factory=dict)  # Write -> id
     _image_ids: dict = field(default_factory=dict)
     _next: int = 1
@@ -369,15 +386,24 @@ class State:
         return self._memory
 
     def new_write(self, pc: int, sources, value, note: str = "") -> int:
-        """The id of a write; identical writes (same instruction, inputs and value) share one."""
-        entry = Write(pc, tuple(sorted({s for s in sources if s})), value, note)
+        """The id of a write; identical writes (same instruction, inputs and value) share one.
+
+        A history longer than ``MAX_HISTORY`` writes is cut there, so values carried around a loop
+        (a counter, a random seed) do not keep every earlier iteration alive.
+        """
+        sources = tuple(sorted({s for s in sources if s}))
+        depth = 1 + max((self.depth.get(s, 0) for s in sources), default=0)
+        if depth > MAX_HISTORY:
+            sources, depth, note = (), 1, note or f"history cut after {MAX_HISTORY} writes"
+        entry = Write(pc, sources, value, note)
         wid = self._interned.get(entry)
         if wid is None:
             wid = self._next
             self._next += 1
             self.log[wid] = entry
+            self.depth[wid] = depth
             self._interned[entry] = wid
-            if len(self.log) > 400_000:
+            if len(self.log) > self._collect_at:
                 self.collect()
         return wid
 
@@ -398,7 +424,9 @@ class State:
                 live.add(wid)
                 todo.extend(self.log[wid].sources)
         self.log = {w: e for w, e in self.log.items() if w in live}
+        self.depth = {w: self.depth[w] for w in self.log}
         self._interned = {e: w for w, e in self.log.items()}
+        self._collect_at = max(400_000, 2 * len(self.log))
 
     def set_reg(self, r: int, value, wid: int) -> None:
         if r:
@@ -420,11 +448,12 @@ class State:
         for k in range(size):
             self.memory.write(address + k, None if value is None else (value >> (8 * k)) & 0xFF, wid, self)
 
-    def forget_caller_saved(self, pc: int, why: str) -> None:
+    def forget(self, pc: int, why: str, registers, fregisters) -> None:
+        """Make the given registers unknown, as a call that was not executed may have written them."""
         wid = self.new_write(pc, (), None, why)
-        for r in CALLER_SAVED:
+        for r in registers:
             self.set_reg(r, None, wid)
-        for r in range(32):
+        for r in fregisters:
             self.fregs[r], self.freg_ids[r] = None, wid
 
 
@@ -525,7 +554,7 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
             value, sources = state.load((base + inst.imm) & m.mask, size)
             if value is not None and signed:
                 value = sext(value, 8 * size)
-            write(value, *sources)
+            write(value, *sources, note="" if value is not None or any(sources) else "memory the program did not write")
     elif k in ("store", "fp_store", "amo"):
         base = regs[inst.rs1]
         size = {"sb": 1, "sh": 2, "sw": 4, "sd": 8, "fsw": 4, "fsd": 8}.get(inst.name, 8)
@@ -540,7 +569,7 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
             wid = state.new_write(pc, (source,), value, "store") if source else state.new_write(pc, (), value, "store")
             state.store((base + (inst.imm if k != "amo" else 0)) & m.mask, size, value, wid)
     elif k == "csr":
-        write(None, note="control and status register")
+        _execute_csr(state, pc, inst, write)
     elif k == "system":
         if inst.name in ("ecall", "ebreak"):
             return Step(nxt, halt=inst.name)
@@ -606,3 +635,26 @@ def _execute_fp(state: State, pc: int, inst: Inst, write_int) -> None:
     elif name == "fmv.f.x":
         x = xr[inst.rs1]
         write_f(None if x is None else (fp.box(0, x & 0xFFFFFFFF) if fmt == 0 else x), xids[inst.rs1])
+
+
+def _execute_csr(state: State, pc: int, inst: Inst, write_int) -> None:
+    """CSR read-modify-write. Only declared storage CSRs keep values; others read as unknown."""
+    m = state.machine
+    number, f3 = inst.imm & 0xFFF, (inst.word >> 12) & 7
+    storage = any(lo <= number <= hi for lo, hi in m.csr_storage)
+    if storage and number not in state.csrs:
+        state.csrs[number] = (0 if m.reset_zero else None, 0)
+    old, old_id = state.csrs.get(number, (None, 0)) if storage else (None, 0)
+    if f3 >= 5:
+        operand, operand_id = inst.rs1, 0  # zero-extended 5-bit immediate
+    else:
+        operand, operand_id = state.regs[inst.rs1], state.reg_ids[inst.rs1]
+    write_int(old, old_id, note="" if storage else "control and status register")
+    if not storage:
+        return
+    action = f3 & 3
+    if operand is None or (old is None and action != 1):
+        new = None
+    else:
+        new = {1: operand, 2: (old or 0) | operand, 3: (old or 0) & ~operand}[action] & m.mask
+    state.csrs[number] = (new, state.new_write(pc, (old_id, operand_id), new, "csr"))

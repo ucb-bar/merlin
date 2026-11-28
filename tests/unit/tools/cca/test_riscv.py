@@ -74,3 +74,23 @@ def test_float_rounding_modes_and_conversions():
     assert fp.to_int(0, bits32(float("nan")), True, 32, fp.RTZ) == 2**31 - 1
     assert fp.from_int(0, 16777217, fp.RNE) == bits32(16777216.0)
     assert fp.arith("sub", 1, 0x3FF0000000000000, 0x3FF0000000000000, fp.RDN) == 1 << 63  # -0 when rounding down
+
+
+def csr(f3, rd, rs1, number):
+    return (number << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x73
+
+
+def test_storage_csrs_read_back_and_other_csrs_are_unknown():
+    machine = Machine(32, "word", 1, "", reset_zero=True, csr_storage=((0xC10, 0xC11),))
+    state = State(machine, regs=[0] * 32, reg_ids=[0] * 32)
+    for pc, word in enumerate([
+        0x04200093,             # addi x1, x0, 0x42
+        csr(1, 0, 1, 0xC11),    # csrrw x0, 0xC11, x1
+        0x00F00193,             # addi x3, x0, 15
+        csr(3, 2, 3, 0xC11),    # csrrc x2, 0xC11, x3   old 0x42 -> x2; 0xC11 = 0x40
+        csr(2, 4, 0, 0xC11),    # csrrs x4, 0xC11, x0   read back 0x40
+        csr(2, 5, 0, 0xC00),    # csrrs x5, 0xC00, x0   cycle counter
+        csr(6, 6, 0, 0xC10),    # csrrsi x6, 0xC10, 0   untouched storage CSR at reset
+    ]):
+        execute(state, pc, decode(word, machine))
+    assert (state.regs[2], state.regs[4], state.regs[5], state.regs[6]) == (0x42, 0x40, None, 0)

@@ -20,7 +20,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from merlin.tools.cca.loops import natural_loops
-from merlin.tools.cca.riscv import REG_NAMES, Machine, State, decode, execute, expand_compressed, field_of, text
+from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Machine, State, decode, execute,
+                                    expand_compressed, field_of, text, written_registers)
 from merlin.tools.cca.roles import bind_roles
 from merlin.tools.circt.facts import FactSet
 
@@ -81,7 +82,10 @@ def load_target(description: Path, facts_dir: Path) -> Target:
         raise LiftError(f"{description}: expected schema merlin.cca_target.v1")
     facts = FactSet.read(Path(facts_dir) / "facts.json")
     m = doc["machine"]
-    machine = Machine(m["xlen"], m.get("pc_unit", "byte"), m.get("delay_slots", 0), m.get("extensions", ""))
+    csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
+                                                             for r in m.get("csr_storage", ())))
+    machine = Machine(m["xlen"], m.get("pc_unit", "byte"), m.get("delay_slots", 0), m.get("extensions", ""),
+                      m.get("reset_zero", False), csrs)
     cmd = doc["commands"]
     catalog = facts.get(cmd["catalog"])
     low = cmd["field"][0]
@@ -287,6 +291,43 @@ def _rtl_slices(target: Target, source: str, low: int, width: int) -> list[dict]
     return sorted(inside, key=lambda s: (s["low"] != low or s["width"] != width, -s["width"], s["low"]))
 
 
+def _clobbers(program: Program, state: State, entry: int) -> tuple[set[int], set[int]]:
+    """Caller-saved registers a call to ``entry`` may change, from its reachable code.
+
+    The scan follows branches, jumps and nested calls and stops at returns. Callee-saved registers
+    are restored by the callee under the calling convention. An indirect jump or an unreadable word
+    makes every caller-saved register a possible result.
+    """
+    m = state.machine
+    everything = (set(CALLER_SAVED), set(FP_CALLER_SAVED))
+    regs, fregs, seen, todo = {1}, set(), set(), [entry]
+    while todo:
+        pc = todo.pop()
+        if pc in seen:
+            continue
+        seen.add(pc)
+        word, size = _fetch(program, m, pc, state)
+        full = None if word is None else (word if size == 4 else expand_compressed(word, m))
+        inst = decode(full, m) if full is not None else None
+        if inst is None:
+            return everything
+        nxt = pc + (size if m.pc_unit == "byte" else 1)
+        written, fwritten = written_registers(inst)
+        regs |= written
+        fregs |= fwritten
+        offset = inst.imm if m.pc_unit == "byte" else inst.imm >> 1
+        if inst.kind == "jal":
+            todo += [pc + offset, nxt] if inst.rd else [pc + offset]
+        elif inst.kind == "jalr":
+            if not (inst.rd == 0 and inst.rs1 == 1 and inst.imm == 0):
+                return everything
+        elif inst.kind == "branch":
+            todo += [nxt, pc + offset]
+        elif not (inst.kind == "system" and inst.name in ("ecall", "ebreak")):
+            todo.append(nxt)
+    return regs & set(CALLER_SAVED), fregs & set(FP_CALLER_SAVED)
+
+
 def _entry_pc(program: Program, entry) -> int:
     if isinstance(entry, int):
         return entry
@@ -299,10 +340,10 @@ def _entry_pc(program: Program, entry) -> int:
 
 
 def lift(program: Program, target: Target, *, entry: str | int | None = None, registers: dict | None = None,
-         budget: int = 50_000_000, objdump: dict | None = None, max_events: int = 5_000) -> dict:
+         budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000) -> dict:
     """Run ``program`` from ``entry`` and return its commands, loops and operand provenance."""
     m = target.machine
-    state = State(m, regs=[0] + [None] * 31, reg_ids=[0] * 32, image=program.segments)
+    state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32, image=program.segments)
 
     def setup(reg: int, value: int, why: str) -> None:
         state.set_reg(reg, value, state.new_write(0, (), value, why))
@@ -325,7 +366,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     edges: dict[tuple[int, int], int] = defaultdict(int)
     calls: dict[int, tuple[int, int]] = {}  # call site -> (resume address, calls)
     callees: dict[int, int] = defaultdict(int)  # function entry -> times entered
-    events, sites, skipped = [], {}, {}
+    events, sites, skipped, clobbers = [], {}, {}, {}
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
     while stop is None:
         if pc == RETURN_SENTINEL:
@@ -367,7 +408,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     stop = {"reason": f"the program called {stops[callee]}", "pc": pc}
                     break
                 if callee in skip:
-                    state.forget_caller_saved(pc, f"skipped call to {skip[callee]}")
+                    regs, fregs = clobbers.setdefault(callee, _clobbers(program, state, callee))
+                    state.forget(pc, f"skipped call to {skip[callee]}", regs, fregs)
                     skipped[skip[callee]] = skipped.get(skip[callee], 0) + 1
                     edges[(pc, nxt)] += 1
                     pc = nxt
@@ -421,7 +463,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     "registers": {k: f"0x{v:x}" for k, v in (registers or {}).items()}},
         "target": {"design": target.design, "description": target.description, "facts": target.facts_dir,
                    "machine": {"xlen": m.xlen, "pc_unit": m.pc_unit, "delay_slots": m.delay_slots,
-                               "extensions": m.extensions}},
+                               "extensions": m.extensions, "reset_zero": m.reset_zero,
+                               "csr_storage": [f"0x{lo:x}-0x{hi:x}" for lo, hi in m.csr_storage]}},
         "status": {**stop, "steps": steps, "commands": sum(s_["count"] for s_ in sites.values()),
                    "registers": {_reg_name(target, r): v for r, v in enumerate(state.regs) if r and v is not None},
                    "events_kept": len(events), "truncated": len(events) >= max_events, "skipped_calls": skipped},
