@@ -199,7 +199,9 @@ def _trace_to_source(value: Any) -> str:
 def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checker: _Checker) -> None:
     contractions = [op for op in module.walk() if ir.integer_contraction(op)]
     record = program.record.get("quantization") or {}
-    expected = record.get("integerized", 0) if numerics == "int8" else 0
+    # integer_contractions counts emitted contractions (a batched matmul is one per batch);
+    # bundles without it record one per rewritten node.
+    expected = record.get("integer_contractions", record.get("integerized", 0)) if numerics == "int8" else 0
     checker.check("C10", "E", [f"{len(contractions)} integer contractions, capture records {expected}"]
                   if len(contractions) != expected else [], "integer contraction count differs from the capture")
     untraced = [op for op in contractions if {_trace_to_source(v) for v in op.inputs} - {"quantize", "argument"}]

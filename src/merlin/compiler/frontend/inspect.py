@@ -24,12 +24,11 @@ inspecting the same bundle twice writes the same bytes.
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from merlin.compiler.frontend import ir, quant
+from merlin.compiler.frontend import interface_v01, ir, quant
 from merlin.compiler.frontend.bundle import Bundle, open_bundle
 from merlin.compiler.frontend.prepare import FrontendProgram, FrontendRefusal, prepare_program
 from merlin.infra.artifacts import replace_directory, write_json
@@ -100,31 +99,6 @@ def read_baseline(path: Path) -> tuple[dict[str, Any] | None, str]:
         return ir.census(ir.parse(generic.output)), f"parsed after mlir-opt --mlir-print-op-generic ({tool.version()})"
 
 
-_TENSOR = re.compile(r"tensor<([0-9x]+)x(i8|i32)>")
-
-
-def interface_shapes(directory: Path) -> Counter[str]:
-    """Contraction shapes (m x n x k) of ``merlin_iface`` v0.1 modules: conv2d and matmul."""
-    shapes: Counter[str] = Counter()
-    for path in sorted(directory.glob("*.mlir")):
-        if path.name.endswith(".target.mlir"):
-            continue
-        resident: dict[str, list[int]] = {}
-        for line in path.read_text().splitlines():
-            if "merlin_iface.resident_pack" in line:
-                name = line.split("=")[0].strip()
-                resident[name] = [int(d) for d in _TENSOR.search(line).group(1).split("x")]
-            elif "merlin_iface.conv2d" in line or "merlin_iface.matmul" in line:
-                weight = re.search(r"(%\w+) \{|(%\w+) :", line.split(",", 1)[1])
-                k, n = resident[next(g for g in weight.groups() if g)]
-                if "conv2d" in line:
-                    m = int(_TENSOR.findall(line)[-1][0].split("x")[0])
-                else:
-                    m = int(_TENSOR.search(line).group(1).split("x")[0])
-                shapes[f"{m}x{n}x{k}"] += 1
-    return shapes
-
-
 def _table(rows: list[tuple], header: tuple[str, ...]) -> str:
     out = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     return "\n".join(out + ["| " + " | ".join(str(c) for c in row) + " |" for row in rows])
@@ -171,7 +145,7 @@ def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snap
         if base is not None:
             write_json(directory / "baseline" / "census.json", base)
     if interfaces is not None:
-        theirs, ours = interface_shapes(interfaces), Counter(prepared["integer_contraction_shapes"])
+        theirs, ours = interface_v01.contraction_shapes(interfaces), Counter(prepared["integer_contraction_shapes"])
         entry["interfaces"] = {"path": str(interfaces), "baseline_shapes": dict(sorted(theirs.items())),
                                "same_shape_set": set(theirs) == set(ours),
                                "only_baseline": sorted(set(theirs) - set(ours)),
@@ -321,4 +295,4 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
     return root
 
 
-__all__ = ["census_diff", "inspect_bundle", "interface_shapes", "read_baseline", "snippets"]
+__all__ = ["census_diff", "inspect_bundle", "read_baseline", "snippets"]

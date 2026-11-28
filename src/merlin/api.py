@@ -1,0 +1,52 @@
+"""Merlin's Python API for captured programs.
+
+    bundle = load_bundle("out/tiny_llama/int8")   # an m2m.bundle.v1 directory
+    programs = prepare(bundle)                     # admitted, checked and prepared programs
+    report = verify(bundle)                        # independent numerical checks
+    inspect(bundle, verify=True)                   # out/frontend/<workload>/<format>/REPORT.md
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from merlin.compiler.frontend import Bundle, FrontendProgram, open_bundle
+from merlin.compiler.frontend import prepare as _prepare
+
+
+def load_bundle(path: str | Path) -> Bundle:
+    """Admit a bundle: manifest, file hashes, argument/result and session bindings."""
+    return open_bundle(path)
+
+
+def _bundle(bundle: Bundle | str | Path) -> Bundle:
+    return bundle if isinstance(bundle, Bundle) else open_bundle(bundle)
+
+
+def prepare(bundle: Bundle | str | Path) -> list[FrontendProgram]:
+    """Check and prepare every program; raises ``FrontendRefusal`` for a program that breaks a rule."""
+    return _prepare(_bundle(bundle))
+
+
+def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3) -> dict[str, Any]:
+    """Prepare and run the independent numerical checks of every program and binding."""
+    from merlin.verification.numerical import FloatPolicy, binding_consistency, verify_program
+
+    bundle = _bundle(bundle)
+    policy = FloatPolicy(min_cosine=min_cosine, max_rel_l2=max_rel_l2)
+    programs = {p.name: verify_program(bundle.path, p.name, p.received_text, p.prepared_text, policy=policy)
+                for p in _prepare(bundle)}
+    session = binding_consistency(bundle.path)
+    return {"ok": all(r["ok"] for r in programs.values()) and all(r["ok"] for r in session),
+            "programs": programs, "session": session}
+
+
+def inspect(bundle: Bundle | str | Path, **options: Any) -> Path:
+    """Write the inspection directory (see ``merlin.compiler.frontend.inspect``); returns it."""
+    from merlin.compiler.frontend.inspect import inspect_bundle
+
+    return inspect_bundle(_bundle(bundle).path, **options)
+
+
+__all__ = ["inspect", "load_bundle", "prepare", "verify"]
