@@ -18,9 +18,9 @@ def _program_paths(values: list[str]) -> dict[str, Path]:
 
 
 def _inspect(args: argparse.Namespace) -> int:
-    from merlin.compiler.frontend.inspect import inspect_bundle
+    from merlin.api import inspect
 
-    root = inspect_bundle(args.bundle, out=args.out, baselines=_program_paths(args.baseline),
+    root = inspect(args.bundle, out=args.out, baselines=_program_paths(args.baseline),
                           interfaces=_program_paths(args.interfaces), verify=args.verify,
                           snapshots=not args.no_snapshots)
     print(root / "REPORT.md")
@@ -28,10 +28,11 @@ def _inspect(args: argparse.Namespace) -> int:
 
 
 def _prepare(args: argparse.Namespace) -> int:
-    from merlin.compiler.frontend import FrontendRefusal, open_bundle, prepare
+    from merlin.api import prepare
+    from merlin.compiler.frontend import FrontendRefusal
 
     try:
-        programs = prepare(open_bundle(args.bundle))
+        programs = prepare(args.bundle)
     except FrontendRefusal as refusal:
         print(refusal, file=sys.stderr)
         return 1
@@ -44,25 +45,10 @@ def _prepare(args: argparse.Namespace) -> int:
 
 
 def _verify(args: argparse.Namespace) -> int:
-    import json
+    from merlin.compiler.frontend.verify_command import _run
 
-    from merlin.compiler.frontend import open_bundle, prepare
-    from merlin.verification.numerical import FloatPolicy, binding_consistency, verify_program
-
-    bundle = open_bundle(args.bundle)
-    policy = FloatPolicy(min_cosine=args.min_cosine, max_rel_l2=args.max_rel_l2)
-    ok = True
-    for program in prepare(bundle):
-        report = verify_program(bundle.path, program.name, program.received_text, program.prepared_text,
-                                policy=policy)
-        ok &= report["ok"]
-        print(json.dumps({"program": program.name, "ok": report["ok"], "rewrite": report["rewrite"]["ok"],
-                          "capture": [r["ok"] for r in report["capture"]],
-                          "anchored": report.get("anchored", {}).get("ok")}))
-    for row in binding_consistency(bundle.path):
-        ok &= row["ok"]
-        print(json.dumps({"binding": [row["from"], row["to"]], "ok": row["ok"]}))
-    return 0 if ok else 1
+    args.json = None
+    return _run(args)
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -82,7 +68,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     prepare.add_argument("-o", "--out", type=Path, required=True)
     prepare.set_defaults(func=_prepare)
 
-    verify = subparsers.add_parser("verify", help="independent numerical checks of the prepared programs")
+    verify = subparsers.add_parser("verify", help="same as `merlin verify`")
     verify.add_argument("bundle", type=Path)
     verify.add_argument("--min-cosine", type=float, default=0.9999)
     verify.add_argument("--max-rel-l2", type=float, default=1e-3)
