@@ -30,14 +30,17 @@ def test_release_bundle(entry, tmp_path):
                           baselines={k: Path(v) for k, v in entry.get("baselines", {}).items()},
                           interfaces={k: Path(v) for k, v in entry.get("interfaces", {}).items()})
     summary = json.loads((root / "inspect.json").read_text())
+    assert all(row["ok"] for row in summary["session"] or [])
     for name, program in summary["programs"].items():
         assert "refused" not in program, program.get("refused")
         assert not [f for f in program["findings"] if f[1] == "E"]
         assert program["verify"]["ok"], name
         prepared = program["census"]["prepared"]
         assert prepared["func_calls"] == 0 and prepared["quantize_ops"] == 0
-        if summary["format"] == "int8":
+        if summary["format"] == "int8" and program["capture"]["annotated"]:
             assert prepared["integer_contractions"] == program["capture"]["integerized"] > 0
             assert program["verify"]["anchored"]["ok"]
+        elif summary["format"] == "int8":  # no selected contraction: the program stays float
+            assert prepared["integer_contractions"] == 0 and program["verify"]["anchored"] is None
         if entry.get("same_interface_shapes"):
             assert program["interfaces"]["same_shape_set"], program["interfaces"]
