@@ -54,4 +54,12 @@ def _compare(args) -> int:
     result = api.compare(args.a, args.b, args.out)
     for d in result["differences"]:
         print(f"{d['axis']:<8} {d['key']:<40} {str(d['a'])[:40]:<42} {str(d['b'])[:40]}")
+    for role in result.get("applicability", {}).get("roles", []):
+        for c in role["candidates"]:
+            cap = c["adopt"]
+            print(f"capability  {role['role']}: {c['for'].upper()} could use {cap['command']} as {c['used_by'].upper()} does "
+                  f"(defined {cap['defined_at']}, decoded in {', '.join(cap['decoded_in']) or 'no module'})")
+    for f in result.get("applicability", {}).get("fields", []):
+        readers = ", ".join(f"{r['bits']} bits {'/'.join(r['names']) or r['slice']}" for r in f["rtl_readers"]) or "none"
+        print(f"field       {f['command']}.{f['field']}: A {f['a'][:6]} B {f['b'][:6]}; RTL readers: {readers}")
     return 0

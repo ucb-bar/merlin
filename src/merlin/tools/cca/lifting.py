@@ -278,7 +278,7 @@ def _chain(state: State, roots, limit: int = 40) -> list[int]:
     return order
 
 
-def _rtl_slices(target: Target, source: str, low: int, width: int) -> list[dict]:
+def rtl_slices(target: Target, source: str, low: int, width: int) -> list[dict]:
     """RTL operand slices reading bits inside a field, the exact range first, then the widest.
 
     A whole-register field arrives on its own RTL port when the design names one; otherwise the
@@ -488,7 +488,7 @@ def _command_table(target: Target, sites: dict) -> dict:
     for name in sorted({s["name"] for s in sites.values()}):
         pattern = next((p for p in target.patterns if p.name == name), None)
         fields = [{"name": f["name"], "from": f.get("from", "word"), "bits": f.get("bits"),
-                   "rtl": _rtl_slices(target, f.get("from", "word"), *(f.get("bits") or [0, target.machine.xlen]))}
+                   "rtl": rtl_slices(target, f.get("from", "word"), *(f.get("bits") or [0, target.machine.xlen]))}
                   for f in target.formats.get(name, [])]
         table[name] = {"role": target.roles.get(name) or ("sync" if pattern is None else None),
                        "catalog": pattern.fact if pattern else None,

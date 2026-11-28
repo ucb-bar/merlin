@@ -51,4 +51,4 @@ merlin cca lift --elf primitive.elf $ARGS --target examples/designs/gemmini/cca.
 merlin cca compare out/tools/cca/gemmini/conv-fsm out/tools/cca/gemmini/conv-primitive --out out/tools/cca/gemmini/compare-conv
 ```
 
-On this pair, the FSM version issues 226 commands in 77,004 scalar instructions: per tile, six `LOOP_CONV_WS_CONFIG_*` and one `LOOP_CONV_WS`, over a 2 × 2 × 8 loop nest. The primitive version issues 61,015 commands in 5,985,784 scalar instructions, im2col included: 28,224 preloads, 28,224 computes, 4,414 move-ins and 147 move-outs.
+The comparison also lists applicable hardware capabilities. Here it reports that the primitive version could use `LOOP_CONV_WS`, the convolution loop command the RTL decodes in `LoopConv` (defined at `GemminiISA.scala:27`), which the FSM version uses. On this pair, the FSM version issues 226 commands in 77,004 scalar instructions: per tile, six `LOOP_CONV_WS_CONFIG_*` and one `LOOP_CONV_WS`, over a 2 × 2 × 8 loop nest. The primitive version issues 61,015 commands in 5,985,784 scalar instructions, im2col included: 28,224 preloads, 28,224 computes, 4,414 move-ins and 147 move-outs.

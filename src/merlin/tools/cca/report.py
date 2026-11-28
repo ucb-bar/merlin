@@ -189,7 +189,26 @@ def render_comparison(result: dict) -> str:
 
     rows = [[_e(d["axis"]), f"<code>{_e(d['key'])}</code>", fmt(d["a"]), fmt(d["b"])] for d in result["differences"]]
     same = [[_e(d["axis"]), f"<code>{_e(d['key'])}</code>", fmt(d["a"])] for d in result["agreements"]]
-    body = (_section("differences", "Differences", "Axes on which the two implementations differ.",
+    app = result.get("applicability")
+    capability = ""
+    if app:
+        role_rows = []
+        for r in app["roles"]:
+            cands = "<br>".join(f"{_e(c['for'].upper())} could use <code>{_e(c['adopt']['command'])}</code> "
+                                f"(as {_e(c['used_by'].upper())} does; defined {_e(c['adopt']['defined_at'])}, decoded in "
+                                f"{_e(', '.join(c['adopt']['decoded_in']))})" for c in r["candidates"])
+            unused = ", ".join(c["command"] for c in r["unused_by_both"])
+            role_rows.append([_e(r["role"]), fmt(r["commands"]), fmt(r["used"]), cands or "", _e(unused)])
+        field_rows = [[f"<code>{_e(f['command'])}.{_e(f['field'])}</code>", fmt(f["a"][:8]), fmt(f["b"][:8]),
+                       _e(f["declared_bits"]),
+                       "<br>".join(f"{_e(r['bits'])} bits <code>{_e(r['slice'])}</code> {_e('/'.join(r['names']))}"
+                                   for r in f["rtl_readers"])] for f in app["fields"]]
+        capability = _section("applicability", "Applicable hardware capabilities",
+                              "Commands the RTL decodes for each role that differs, and the RTL readers of each "
+                              "field both implementations set differently.",
+                              _table(role_rows, ["role", "commands", "used", "candidates", "decoded, used by neither"])
+                              + _table(field_rows, ["field", "A", "B", "declared bits", "RTL readers"]))
+    body = (capability + _section("differences", "Differences", "Axes on which the two implementations differ.",
                      _table(rows, ["axis", "key", "A", "B"]))
             + _section("agreements", "Agreements", "Axes on which they agree.", _table(same, ["axis", "key", "value"])))
     return _page("Kernel comparison", f"A = {result['a']}   B = {result['b']}", body)
