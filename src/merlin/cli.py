@@ -10,7 +10,7 @@ import argparse
 import importlib
 
 GROUPS = {
-    # "circt": "merlin.tools.circt.cli",
+    "circt": "merlin.tools.circt.cli",
 }
 
 
