@@ -72,7 +72,8 @@ def test_the_verdict_names_model_sites_and_feeds_their_operands(tmp_path, monkey
     monkeypatch.setattr(execution, "_one", one)
     sims = fake_sims(tmp_path / "sims", monkeypatch, "functional")
     result = qualify.qualify(repo, BUNDLE, count=2, seed=3, out=tmp_path / "out", tools=Tools(), sims=sims)
-    assert result["passed"] and [c["name"] for c in result["checks"]] == list(seen)
+    # Sites run at once, so they reach the engine in any order; the checks keep the chosen order.
+    assert result["passed"] and sorted(c["name"] for c in result["checks"]) == sorted(seen)
     assert all(c["detail"].endswith("(model operands): 100 cycles") for c in result["checks"])
     metrics = result["metrics"]
     assert metrics["model"] == "merlin_fixture/int8" and len(metrics["bundle_sha256"]) == 64

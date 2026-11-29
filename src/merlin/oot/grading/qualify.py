@@ -145,8 +145,12 @@ def _refused_recipe(repo: Path, manifest, bundle: Path) -> list[str]:
 def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int = 3, seed: int | None = None,
             engine: str | None = None, fidelity: str | None = None, max_macs: int = 1 << 21, sandbox: bool = False,
             out: Path | None = None, timeout_s: float = 600.0, isa: str | None = None, tools=None,
-            unpinned: bool = False, sims: Path | None = None, design: Path | None = None) -> dict:  # fmt: skip
-    """Compile and execute ``count`` of the bundle's contraction sites on the chosen engine; return a verdict."""
+            unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
+            jobs: int | None = None) -> dict:  # fmt: skip
+    """Compile and execute ``count`` of the bundle's contraction sites on the chosen engine; return a verdict.
+
+    ``jobs`` sites are worked on at once (:func:`merlin.oot.grading.run.jobs_for`).
+    """
     manifest, plan = load(repo), resolve(repo)
     tools = tools or execution.Tools.find()
     choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
@@ -169,7 +173,10 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
     refused = _refused_recipe(repo, manifest, admitted.path)
     if manifest.build and not refused:
         report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
-    for index, site in enumerate(chosen if not (report.build_error or refused) else ()):
+    todo = list(enumerate(chosen if not (report.build_error or refused) else ()))
+
+    def one(item) -> execution.Outcome:
+        index, site = item
         m, k, n = site.shape
         text = (forms.program("dispatch", m, k, n, unit=manifest.target) if manifest.input == IFACE
                 else matmul_program(m, k, n))
@@ -180,7 +187,10 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
                                  isa=isa, inputs=site.inputs)  # fmt: skip
         outcome.detail = f"{m}x{k}x{n} ({site.data} operands): {outcome.detail}"
         outcome.seconds = round(time.monotonic() - start, 2)
-        report.results.append(outcome)
+        return outcome
+
+    report.jobs = execution.jobs_for(len(todo), jobs) if choice.engine.batch == 1 else 1
+    report.results.extend(execution.ordered(one, todo, report.jobs))
     result = execution.verdict(report)
     if refused:
         result["checks"].append({"name": "quantization", "passed": False, "detail": "; ".join(refused)})
