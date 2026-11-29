@@ -83,19 +83,19 @@ The same steps are `merlin.api.load_bundle`, `prepare`, `verify` and `inspect` i
 validated and prepared stages of every program, censuses, contraction shapes, rule
 findings, a snippet per op family, an optional diff against a previous MLIR file
 (`--baseline PROGRAM=FILE`) and the contraction shapes of the previous pipeline's
-`merlin_iface` v0.1 modules (`--interfaces PROGRAM=DIR`, parsed by
+interface modules (`--interfaces PROGRAM=DIR`, parsed by
 `compiler/frontend/interface_v01.py`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/frontend/INDEX.md`
 lists every inspected bundle. `tests/integration/compiler` checks the release bundles
 listed in `MERLIN_TEST_BUNDLES`.
 
-## Lowering to `merlin_iface` v1
+## Lowering to `merlin_iface`
 
 `merlin lower BUNDLE --design SPEC [--plan plan.json] --out DIR` runs the fixed phases from
 an admitted bundle to the placed, target-agnostic program a target compiler receives:
 intake, normalization, the library transforms a plan selects, cleanup, placement of every
-contraction site on a unit or the host, dispatch materialization, the `merlin_iface` v1
+contraction site on a unit or the host, dispatch materialization, the `merlin_iface`
 rules, and a bit-exact check against the prepared program by the independent interpreter.
-Legality comes from the design descriptions; a `merlin.plan.v1` plan (written by an agent
+Legality comes from the design descriptions; a `merlin.plan` plan (written by an agent
 experiment or by hand) chooses only among legal alternatives. Per program it writes
 `interface.mlir`, `placement.json` (every site's legal alternatives, the choice and why) and
 `lowering.json`. See [docs/lowering.md](docs/lowering.md).

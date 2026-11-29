@@ -1,6 +1,6 @@
-# Lowering: from a model2MLIR bundle to `merlin_iface` v1
+# Lowering: from a model2MLIR bundle to `merlin_iface`
 
-`merlin lower` takes a captured bundle and the design descriptions of the units a target has. It produces, per program, the placed and target-agnostic program a target compiler receives: `merlin_iface` v1. Everything up to that point belongs to Merlin. What happens after it belongs to the out-of-tree repository (`docs/oot-repository-format.md`).
+`merlin lower` takes a captured bundle and the design descriptions of the units a target has. It produces, per program, the placed and target-agnostic program a target compiler receives: `merlin_iface`. Everything up to that point belongs to Merlin. What happens after it belongs to the out-of-tree repository (`docs/oot-repository-format.md`).
 
 ```sh
 merlin lower BUNDLE --design examples/designs/gemmini/spec [--design OTHER] [--plan plan.json] --out DIR \
@@ -21,7 +21,7 @@ The phases always run, in this order. A plan cannot add a phase, skip one, or re
 | cleanup | unread values and duplicate work the transforms left behind | Merlin | `compiler/normalize` |
 | place | legal alternatives for each contraction site, on each unit | Merlin decides legality; **the plan** chooses among the legal alternatives | `compiler/placement` |
 | materialize | each placed region becomes a `dispatch`; residency intent is recorded | Merlin | `compiler/interface/materialize.py` |
-| emit | the v1 rules | Merlin | `compiler/interface.verify` |
+| emit | the interface rules | Merlin | `compiler/interface.verify` |
 | check | the independent interpreter must match the prepared program bit for bit | Merlin | `compiler/pipeline.check`, `verification/interface.py` |
 
 The split follows one rule. **Anything that decides what the program computes, or what a unit can run exactly, is fixed. Choices that only trade cost among exact alternatives are open to a plan.**
@@ -34,12 +34,12 @@ The split follows one rule. **Anything that decides what the program computes, o
 
 Fusion lives in two places. Fusion that never changes a value and that every target wants (pointwise chains, CSE through provenance) is normalization. A unit's fusion candidates (absorbing a bias preload, a rectifier and a scaled exit into the contraction's readout, or two products sharing a retained operand) are the alternatives legality offers at each site. The plan picks among them.
 
-## The plan (`merlin.plan.v1`)
+## The plan (`merlin.plan`)
 
 A plan is data that an agent experiment or a person writes:
 
 ```json
-{"schema": "merlin.plan.v1",
+{"schema": "merlin.plan",
  "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}},
                 {"pass": "layout.islands"}],
  "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false,
@@ -55,7 +55,7 @@ A plan is data that an agent experiment or a person writes:
 
 Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. Without a plan, no transforms run and every site takes its largest legal region on the first unit.
 
-## `merlin_iface` v1
+## `merlin_iface`
 
 There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow-unregistered-dialect` and xDSL parse it without a dialect definition. The function is the whole program, so host work and device work are in one place and nothing is spliced back by role:
 
@@ -73,7 +73,7 @@ There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow
         resident_results = array<i64>, prov.original_sites = ["_int_mm"]} : (...) -> tensor<24x64xi32>
     ... host operations ...
   }) : () -> ()
-}) {merlin_iface.version = "1", merlin_iface.program = "forward",
+}) {merlin_iface.program = "forward",
     merlin_iface.units = {gemmini = "<design sha256>"}} : () -> ()
 ```
 
@@ -86,16 +86,16 @@ There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow
 
 Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
 
-### Compared with v0.1
+### Compared with the full-model interface
 
-The previous full-model pipeline (merlin-full-model e7df771e8) emitted one v0.1 module per compute group, using logical tensor names (`W`, `A0`, `Y0`), in a custom assembly that only its own parser read. Command buffers were spliced back into the program by role. Its partition came from four placement deciders that did not always agree (`routing.route_plan`, `system.place`, `compute_groups.TargetOracle`, `group_offload.plan`). It had two exactness proofs and three emitters. v1 changes this:
+The previous full-model pipeline (merlin-full-model e7df771e8) emitted one interface module per compute group, using logical tensor names (`W`, `A0`, `Y0`), in a custom assembly that only its own parser read. Command buffers were spliced back into the program by role. Its partition came from four placement deciders that did not always agree (`routing.route_plan`, `system.place`, `compute_groups.TargetOracle`, `group_offload.plan`). It had two exactness proofs and three emitters. `merlin lower` changes this:
 
 - one placement, made from one legality source;
 - one emitter, which writes the whole program in one module;
 - generic MLIR syntax;
 - semantics written down once and implemented independently by the verifier.
 
-`compiler/frontend/interface_v01.py` still reads v0.1 modules for comparison.
+`compiler/frontend/interface_v01.py` still reads those modules, so `merlin frontend inspect` can compare against the old captures.
 
 ## Outlining rules (materialize)
 
@@ -111,9 +111,9 @@ Outlining is refused, before anything changes, if an intermediate value of the r
 
 `DIR/<program>/`:
 
-- `interface.mlir`: `merlin_iface` v1.
-- `placement.json` (`merlin.placement.v1`): for every contraction site, its kind, shape, full menu of legal alternatives (unit, variant, mapping, exit, absorbed operations, parameters), the choice and why. Float contractions are listed, with the reason they stay on the host.
-- `lowering.json` (`merlin.lowering.v1`): the phases, the plan digest, unit design digests, normalization rewrites and weight layouts, transforms with rewrite counts, the interface census (dispatches and contractions per unit, host operations), the check, and the time per phase.
+- `interface.mlir`: `merlin_iface`.
+- `placement.json` (`merlin.placement`): for every contraction site, its kind, shape, full menu of legal alternatives (unit, variant, mapping, exit, absorbed operations, parameters), the choice and why. Float contractions are listed, with the reason they stay on the host.
+- `lowering.json` (`merlin.lowering`): the phases, the plan digest, unit design digests, normalization rewrites and weight layouts, transforms with rewrite counts, the interface census (dispatches and contractions per unit, host operations), the check, and the time per phase.
 - With `--stages`: `normalized.mlir` and `transformed.mlir`.
 
 `DIR/plan.json` holds the resolved plan and `DIR/lowering.json` the summary.
@@ -165,5 +165,5 @@ Matching the form is the next legality rule, and it brings back the previous bac
 ## Not covered yet
 
 - Device regions other than contractions (pooling, residual sums, window means). No design description declares one.
-- Repository side: `merlin oot` repositories accept `merlin_iface` v1 (`"input": "merlin_iface.v1"`). Each one declares its plan (`global-opt/plan.json`), its dispatch forms (`accepts`), its quantization schemes and its knobs; `merlin oot lower` lowers a bundle on those terms ([oot-repository-format.md](oot-repository-format.md#hooks-what-a-repository-declares-and-what-merlin-does-with-it)). No repository yet lowers a whole interface program; the probe and `qualify` hand it single dispatches.
+- Repository side: `merlin oot` repositories accept `merlin_iface` (`"input": "merlin_iface"`). Each one declares its plan (`global-opt/plan.json`), its dispatch forms (`accepts`), its quantization schemes and its knobs; `merlin oot lower` lowers a bundle on those terms ([oot-repository-format.md](oot-repository-format.md#hooks-what-a-repository-declares-and-what-merlin-does-with-it)). No repository yet lowers a whole interface program; the probe and `qualify` hand it single dispatches.
 - Nothing here executes on a unit. The check is the reference interpreter.

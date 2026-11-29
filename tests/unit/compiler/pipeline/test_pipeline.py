@@ -1,4 +1,4 @@
-"""From a bundle to merlin_iface v1: fixed phases, plan-steered choices, and the bit-exact check."""
+"""From a bundle to merlin_iface: fixed phases, plan-steered choices, and the bit-exact check."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def test_stored_operands_are_resident_and_activation_products_are_not():
 def test_a_plan_keeps_a_site_on_the_host_and_the_program_stays_exact():
     (first,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none")
     site = first.placement["sites"][0]["site"]
-    plan = {"schema": "merlin.plan.v1", "placement": {"sites": {site: "host"}}, "why": "test"}
+    plan = {"schema": "merlin.plan", "placement": {"sites": {site: "host"}}, "why": "test"}
     (result,) = lower(FIXTURES / "int8", [GEMMINI], plan)
     row = next(s for s in result.placement["sites"] if s["site"] == site)
     assert row["placed"] == "host" and row["why"] == "plan: host"
@@ -58,13 +58,13 @@ def test_a_plan_keeps_a_site_on_the_host_and_the_program_stays_exact():
 
 
 def test_no_preferred_unit_leaves_everything_on_the_host():
-    (result,) = lower(FIXTURES / "int8", [GEMMINI], {"schema": "merlin.plan.v1", "placement": {"units": []}})
+    (result,) = lower(FIXTURES / "int8", [GEMMINI], {"schema": "merlin.plan", "placement": {"units": []}})
     assert not _dispatches(result.text) and result.record["check"]["final"]["ok"]
     assert {s["why"] for s in result.placement["sites"]} == {"no preferred unit has a legal region for it"}
 
 
 def test_transforms_run_in_plan_order_and_are_checked_each():
-    plan = {"schema": "merlin.plan.v1", "transforms": [{"pass": "layout.propagate"},
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"},
                                                        {"pass": "layout.islands", "options": {"connected": True}}]}
     (result,) = lower(FIXTURES / "attention-int8", [GEMMINI], plan, check_level="each")
     assert [row["pass"] for row in result.record["transforms"]] == ["layout.propagate", "layout.islands"]
@@ -72,11 +72,11 @@ def test_transforms_run_in_plan_order_and_are_checked_each():
 
 
 @pytest.mark.parametrize("plan,error", [
-    ({"schema": "merlin.plan.v1", "transforms": [{"pass": "fuse-everything"}]}, PlanError),
-    ({"schema": "merlin.plan.v1", "transforms": [{"pass": "layout.islands", "options": {"connected": 1}}]}, PlanError),
-    ({"schema": "merlin.plan.v1", "phases": ["place"]}, PlanError),
-    ({"schema": "merlin.plan.v1", "placement": {"sites": {"no_such_site": "host"}}}, PlacementError),
-    ({"schema": "merlin.plan.v1", "placement": {"units": ["vector"]}}, PlacementError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "fuse-everything"}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": {"connected": 1}}]}, PlanError),
+    ({"schema": "merlin.plan", "phases": ["place"]}, PlanError),
+    ({"schema": "merlin.plan", "placement": {"sites": {"no_such_site": "host"}}}, PlacementError),
+    ({"schema": "merlin.plan", "placement": {"units": ["vector"]}}, PlacementError),
 ])
 def test_a_plan_can_only_choose_what_the_pipeline_offers(plan, error):
     with pytest.raises(error):
@@ -87,7 +87,7 @@ def test_a_variant_outside_the_legal_menu_is_refused():
     (first,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none")
     site = first.placement["sites"][0]
     count = sum(1 for a in site["alternatives"] if a["unit"] == "gemmini")
-    plan = {"schema": "merlin.plan.v1", "placement": {"sites": {site["site"]: {"unit": "gemmini", "variant": count}}}}
+    plan = {"schema": "merlin.plan", "placement": {"sites": {site["site"]: {"unit": "gemmini", "variant": count}}}}
     with pytest.raises(PlacementError, match="not a legal alternative"):
         lower(FIXTURES / "int8", [GEMMINI], plan, check_level="none")
 
@@ -118,11 +118,11 @@ def _replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def test_the_verifier_refuses_what_v1_does_not_allow():
+def test_the_verifier_refuses_what_the_interface_does_not_allow():
     (result,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none")
     text = result.text
     broken = {
-        "version": _replace_once(text, 'merlin_iface.version = "1"', 'merlin_iface.version = "0.1"'),
+        "program": _replace_once(text, 'merlin_iface.program = "forward", ', ''),
         "unit": _replace_once(text, 'unit = "gemmini"', 'unit = "tpu"'),
         "epilogue": _replace_once(text, "epilogue = []", 'epilogue = ["scale"]'),
     }
@@ -162,7 +162,7 @@ def test_two_units_follow_the_preference_order_and_per_site_choices():
     assert {s["placed"] for s in default.placement["sites"]} == {"gemmini"}
     assert set(default.placement["units"]) == {"gemmini", "gemmini_b"}
     first, *rest = (s["site"] for s in default.placement["sites"])
-    plan = {"schema": "merlin.plan.v1", "placement": {"units": ["gemmini_b", "gemmini"],
+    plan = {"schema": "merlin.plan", "placement": {"units": ["gemmini_b", "gemmini"],
                                                       "sites": {first: {"unit": "gemmini", "variant": 0}}}}
     (result,) = lower(FIXTURES / "int8", [GEMMINI, other], plan)
     placed = {s["site"]: s["placed"] for s in result.placement["sites"]}

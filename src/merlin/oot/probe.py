@@ -168,7 +168,7 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
          unit: str = "unit") -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
-    ``merlin_iface`` v1 dispatch forms (:mod:`merlin.oot.forms`, with ``unit`` as the dispatch's unit)."""
+    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.forms`, with ``unit`` as the dispatch's unit)."""
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if unknown or not kinds:
         raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)} and dispatch forms")

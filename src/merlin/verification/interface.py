@@ -1,4 +1,4 @@
-"""Semantics of ``merlin_iface`` v1 dispatches for the reference interpreter.
+"""Semantics of ``merlin_iface`` dispatches for the reference interpreter.
 
 Written from the dialect's definition (``docs/lowering.md``), independently of the compiler
 code that emits it: a dispatch runs its body on its operands; ``matmul`` is the exact
@@ -62,7 +62,7 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
             if observe is not None:
                 observe(inner, result)
         else:
-            raise ValueError(f"{name} is not a merlin_iface v1 body operation")
+            raise ValueError(f"{name} is not a merlin_iface body operation")
         local[id(inner.results[0])] = result
     raise ValueError("a dispatch body ends with merlin_iface.yield")
 

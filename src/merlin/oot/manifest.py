@@ -5,7 +5,7 @@
     {"schema": "merlin.oot.v1",
      "target": "gemmini",
      "flavor": "xdsl",                       # or "cpp"
-     "input": "merlin_iface.v1",             # what Merlin hands the compiler (or "merlin.prepared.v1")
+     "input": "merlin_iface",             # what Merlin hands the compiler (or "merlin.prepared")
      "accepts": ["dispatch", "dispatch_bias_relu_scale"],  # dispatch forms (merlin.oot.forms)
      "dialects": [                           # ordered from the input side down to the machine
        {"level": "tile", "name": "gemmini_tile", "path": "dialect/tile", "summary": "..."},
@@ -26,9 +26,9 @@ Optional fields:
 
 - ``kind``: ``"compiler"`` (default; the dialect chain above) or ``"kernels"`` (a
   declared kernel library: ``kernels`` lists each kernel, no chain is required).
-- ``accepts``: what the compiler takes, and what the probe draws. For ``merlin.prepared.v1``,
+- ``accepts``: what the compiler takes, and what the probe draws. For ``merlin.prepared``,
   program classes (:data:`merlin.oot.probe.PROGRAMS`, default ``["matmul"]``); for
-  ``merlin_iface.v1``, dispatch forms (:mod:`merlin.oot.forms`, default ``["dispatch"]``),
+  ``merlin_iface``, dispatch forms (:mod:`merlin.oot.forms`, default ``["dispatch"]``),
   and ``merlin oot lower`` refuses a dispatch of any other form.
 - ``families``: the library schedule families the compiler uses
   (``lib/transformations/target/<family>``); ``merlin oot check --design`` checks the
@@ -57,9 +57,9 @@ from typing import Any
 SCHEMA = "merlin.oot.v1"
 MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")
-# What Merlin can hand a compiler. "merlin.prepared.v1" is the frontend's prepared linalg-on-tensors
-# (src/merlin/compiler/frontend); "merlin_iface.v1" is the placed program (src/merlin/compiler/interface).
-PREPARED, IFACE = "merlin.prepared.v1", "merlin_iface.v1"
+# What Merlin can hand a compiler. "merlin.prepared" is the frontend's prepared linalg-on-tensors
+# (src/merlin/compiler/frontend); "merlin_iface" is the placed program (src/merlin/compiler/interface).
+PREPARED, IFACE = "merlin.prepared", "merlin_iface"
 INPUTS = (PREPARED, IFACE)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
         "families", "extends", "units", "operations", "kernels", "summary"}
