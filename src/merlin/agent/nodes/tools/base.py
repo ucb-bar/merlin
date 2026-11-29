@@ -11,10 +11,15 @@ skill      a directory with SKILL.md and scripts, copied into the workspace insi
 A broker tool is a set of :class:`Action` s. Each action is one subcommand of a
 ``merlin`` command group, described by typed :class:`Param` s, so the agent sees
 a JSON schema and the broker can check every path before Merlin touches it.
+
+A run may *bind* input parameters of a tool (``task.tool_inputs``): the broker supplies
+them, they leave the schema the agent sees, and an action that ``produces`` a bound input
+is not served, since the run already provides what it would make.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -85,12 +90,17 @@ class Action:
     summary: str
     subcommand: tuple[str, ...]
     params: tuple[Param, ...] = ()
+    # The input parameter (of this tool's other actions) whose value this action makes; when the run
+    # binds that input, this action is not served.
+    produces: str | None = None
 
-    def input_schema(self) -> dict[str, Any]:
+    def input_schema(self, bound: Collection[str] = ()) -> dict[str, Any]:
+        """The JSON schema the agent sees; ``bound`` parameters are supplied by the run and left out."""
+        params = [p for p in self.params if p.name not in bound]
         return {
             "type": "object",
-            "properties": {p.name: p.schema() for p in self.params},
-            "required": [p.name for p in self.params if p.required],
+            "properties": {p.name: p.schema() for p in params},
+            "required": [p.name for p in params if p.required],
             "additionalProperties": False,
         }
 
@@ -132,6 +142,14 @@ class ToolSpec:
     actions: tuple[Action, ...] = ()
     # skill: the directory holding SKILL.md
     skill_dir: Path | None = None
+
+    def served(self, bound: Collection[str] = ()) -> tuple[Action, ...]:
+        """The actions served when the run binds ``bound``: all but those that produce a bound input."""
+        return tuple(a for a in self.actions if a.produces is None or a.produces not in bound)
+
+    def bindable(self) -> set[str]:
+        """The parameters a run may bind: its actions' inputs (``path``)."""
+        return {p.name for a in self.actions for p in a.params if p.kind == "path"}
 
     def __post_init__(self) -> None:
         field_name = {Transport.CODEX: "switch", Transport.BROKER: "module", Transport.SKILL: "skill_dir"}[

@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
-from merlin.agent.architect import Architect, RunError, resolve_grant
+from merlin.agent.architect import Architect, RunError, resolve_grant, tool_input_problems
 from merlin.agent.codex.events import Usage
 from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, ConfigError, Experiment, RunConfig, load_config
 from merlin.agent.nodes.steps.decide import StopReason
@@ -155,6 +155,7 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
             continue
         seen[grant.id] = experiment
         problems += [p for p in map(unavailable, grant.tools) if p]
+        problems += [f"arm {grant.id}: {p}" for p in tool_input_problems(config, grant)]
         for k in range(study.repeats):
             tools = tuple(t.name for t in grant.tools)
             runs.append(PlannedRun(grant.id, k, experiment, study.out / grant.id / f"rep-{k}", tools))
