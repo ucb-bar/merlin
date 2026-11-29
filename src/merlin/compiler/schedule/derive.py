@@ -17,6 +17,10 @@ wherever both speak:
   The machine records which instructions the RTL decodes; one a mapping, a readout or a wait
   names must be decoded.
 
+A design whose mappings, readouts or waits name an instruction its software view forbids
+(``software.forbidden_instructions``, :mod:`merlin.contracts.forbidden`) is refused; the machine
+carries the forbidden instructions so kernel checks and emission refuse them too.
+
 A disagreement raises with both values and their sources, agreement is recorded in the machine's
 provenance, and a quantity neither source determines is an :class:`Unknown` with its reason.
 """
@@ -33,6 +37,7 @@ from merlin.compiler.schedule.kernel_ir.machine import (
     Unit,
     Unknown,
 )
+from merlin.contracts.forbidden import ForbiddenInstruction, forbidden, instruction_uses, refuse
 from merlin.contracts.traits import derive as derive_traits
 from merlin.tools.circt.facts import FactSet
 
@@ -139,15 +144,7 @@ def _check_edge(edge: int, facts: FactSet) -> str:
 
 def _named_instructions(design) -> set[str]:
     """Instructions the design's mappings, readouts and waits are written with."""
-    sw = design.software
-    ids = {ins["id"] for ins in design.isa["instructions"]}
-    names = {stage["instruction"] for mapping in (sw.get("mappings") or {}).values()
-             for stage in mapping.get("stages") or ()}
-    names |= set((sw.get("programming") or {}).get("wait_instructions") or ())
-    for forms in (sw.get("readout_bindings") or {}).values():
-        for form in forms.values():
-            names |= {row[0] for row in form.values() if isinstance(row, list) and row and row[0] in ids}
-    return names
+    return set(instruction_uses(design))
 
 
 def _decoded(design, facts: FactSet, commands) -> tuple[dict[str, str | None], dict]:
@@ -193,6 +190,8 @@ def from_design(design, facts=None, commands=None) -> Machine:
     if commands is not None and facts is None:
         raise ValueError("a command binding is checked against RTL facts; pass facts as well")
     sw = design.software
+    policy = forbidden(design)
+    refuse(policy, instruction_uses(design), f"design {design.name}")
     traits = derive_traits(design)
     programming = sw.get("programming") or {}
     hazard, unknowns = _hazard(programming)
@@ -243,7 +242,9 @@ def from_design(design, facts=None, commands=None) -> Machine:
             decoded, decode_provenance = _decoded(design, facts, commands)
             provenance.update(decode_provenance)
     return Machine(target=design.name, hazard_resolution=hazard, units=tuple(units), memories=tuple(memories),
-                   syncs=syncs, array_edge=edge, decoded=decoded, unknowns=tuple(unknowns), provenance=provenance)
+                   syncs=syncs, array_edge=edge, decoded=decoded,
+                   forbidden={instruction: rule.why() for instruction, rule in policy.items()},
+                   unknowns=tuple(unknowns), provenance=provenance)
 
 
-__all__ = ["DecodeDisagreement", "from_design", "load_facts"]
+__all__ = ["DecodeDisagreement", "ForbiddenInstruction", "from_design", "load_facts"]

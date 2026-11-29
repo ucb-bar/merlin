@@ -135,6 +135,9 @@ def check_kernel(
         if d is None:
             errors.append(f"unknown instruction {c.instr!r}")
             continue
+        if c.instr in iset.forbidden:
+            errors.append(f"{c.instr}: the compiler must not emit it, forbidden by {iset.forbidden[c.instr]}")
+            continue
         names = tuple(k for k, _ in c.args)
         if names != d.operand_names():
             errors.append(f"{c.instr}: operands {names} != {d.operand_names()}")
@@ -181,6 +184,17 @@ def check_kernel(
         if iset.finish is not None:
             errors.extend(f"end of kernel: {m}" for m in iset.finish(state))
     return errors
+
+
+def check_forbidden(kernel: Kernel, machine) -> list[str]:
+    """Calls of instructions ``machine``'s design forbids a compiler to emit (``Machine.forbidden``).
+
+    Each finding names the call and the rule with its reason. A machine with no forbidden
+    instructions finds nothing.
+    """
+    forbidden = getattr(machine, "forbidden", None) or {}
+    return [f"{c.instr}: the compiler must not emit it on {machine.target}, forbidden by {forbidden[c.instr]}"
+            for c in _static_calls(kernel.body) if c.instr in forbidden]
 
 
 # ---- config ------------------------------------------------------------------------------------
@@ -1003,6 +1017,7 @@ __all__ = [
     "PlacementReport",
     "SyncReport",
     "check_config",
+    "check_forbidden",
     "check_placement",
     "check_sync",
     "contract",

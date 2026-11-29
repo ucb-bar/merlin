@@ -125,6 +125,8 @@ def emit_c_function(
                 lines.append(f"{pad}}}")
                 continue
             d = iset.instr(s.instr)
+            if s.instr in iset.forbidden:
+                raise IsaError(f"{iset.target}: {s.instr} must not be emitted, forbidden by {iset.forbidden[s.instr]}")
             names = tuple(k for k, _ in s.args)
             if names != d.operand_names():
                 raise IsaError(f"{s.instr}: operands {names} != {d.operand_names()}")
