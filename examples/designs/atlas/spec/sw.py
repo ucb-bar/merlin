@@ -2,7 +2,7 @@
 
 from .config import CONFIG, TILE, VMEM_BYTES, VMEM_BANKS, VMEM_LINE_BYTES, WEIGHT_SLOTS
 
-SOFTWARE = {'schema': 'merlin.design.sw.v1',
+SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'atlas',
  'configuration': CONFIG["parameters"],
  'memories': {'vmem': {'bytes': VMEM_BYTES,

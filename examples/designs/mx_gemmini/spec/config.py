@@ -25,7 +25,7 @@ assert SCRATCHPAD_BYTES == SCRATCHPAD_ROWS * MESH_DIM
 assert ACCUMULATOR_BYTES == ACCUMULATOR_ROWS * ACCUMULATOR_ROW_BYTES
 
 CONFIG = {
-    'schema': 'merlin.design.config.v1',
+    'schema': 'merlin.design.config',
     'target': 'mx_gemmini',
     'parameters': {
         'mesh_dim': MESH_DIM,

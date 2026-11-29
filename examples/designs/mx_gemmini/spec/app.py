@@ -1,6 +1,6 @@
 """Decoder layers, projection requirement and whole-model acceptance boundary."""
 
-APPLICATION = {'schema': 'merlin.design.app.v1',
+APPLICATION = {'schema': 'merlin.design.app',
  'target': 'mx_gemmini',
  'matmuls': [{'name': 'query_projection',
               'mapping': 'projection',
