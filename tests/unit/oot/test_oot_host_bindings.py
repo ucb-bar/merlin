@@ -109,7 +109,8 @@ def test_setup_names_a_checkout_at_another_commit_and_the_clone_command(checkout
     (checkout_root / ".env").write_text(f"{setup.SEARCH_ENV}={search}\n")
     (finding,) = setup.plan(design)
     assert finding.state == "missing" and "not moved" in finding.detail and str(search / "thing") in finding.detail
-    assert finding.clone[:3] == ["git", "clone", "git@github.com:org/thing.git"] and finding.clone[-1] == "0" * 40
+    assert finding.clone[:4] == ["git", "clone", "--filter=blob:none", "git@github.com:org/thing.git"]
+    assert finding.clone[-1] == "0" * 40
     assert cli.main(["sims", "--setup", "--dry-run", "--design", str(design)]) == 1
     out = capsys.readouterr().out
     assert "missing" in out and "fetch: git clone" in out and "dry run" in out
@@ -130,6 +131,32 @@ def test_setup_clones_into_a_directory_but_never_a_readonly_one(checkout_root, t
     assert changes == {design: [f"+ MERLIN_EXT_THING={cloned}"]}
     assert declarations.git_state(cloned)[0] == commit
     assert setup.plan(design)[0].state == "ok"
+
+
+def test_a_clone_fetches_its_submodules_at_depth_one(checkout_root, tmp_path, monkeypatch):
+    sub = tmp_path / "upstream" / "sub"
+    _repo(sub, "git@github.com:org/sub.git", content="one")
+    (sub / "f.txt").write_text("two")
+    subprocess.run([*GIT, "-C", str(sub), "commit", "-qam", "second"], check=True)
+    top = tmp_path / "upstream" / "top"
+    _repo(top, "git@github.com:org/top.git")
+    subprocess.run([*GIT, "-c", "protocol.file.allow=always", "-C", str(top), "submodule", "add", "-q",
+                    f"file://{sub}", "sub"], check=True)  # fmt: skip
+    subprocess.run([*GIT, "-C", str(top), "commit", "-qm", "sub"], check=True)
+    commit = subprocess.run(["git", "-C", str(top), "rev-parse", "HEAD"], capture_output=True, text=True,
+                            check=True).stdout.strip()  # fmt: skip
+    design = _design(tmp_path, [{"name": "sim", "driver": None, "sources": [
+        {"name": "top", "repo": f"file://{top}", "commit": commit, "env": "MERLIN_EXT_THING"}]}])
+    for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "protocol.file.allow"),
+                        ("GIT_CONFIG_VALUE_0", "always")):  # fmt: skip
+        monkeypatch.setenv(name, value)  # submodules over file:// (allowed by default only for real remotes)
+    setup.apply(setup.plan(design), clone_into=tmp_path / "clones")
+    cloned = tmp_path / "clones" / f"top-{commit[:8]}"
+    assert declarations.git_state(cloned)[0] == commit
+    assert (cloned / "sub" / "f.txt").read_text() == "two"
+    depth = subprocess.run(["git", "-C", str(cloned / "sub"), "rev-list", "--count", "HEAD"], capture_output=True,
+                           text=True, check=True).stdout.strip()  # fmt: skip
+    assert depth == "1"  # the submodule's history was not fetched
 
 
 def test_setup_finds_a_build_by_sha256_at_its_declared_path(checkout_root, tmp_path):
