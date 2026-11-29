@@ -1,9 +1,9 @@
-"""Steps and loops: the brief carries reviewer findings, loops are validated when defined."""
+"""Steps and loops: what the brief carries, and loops are validated when defined."""
 
 import pytest
 
 from merlin.agent.loops import LOOPS, Loop
-from merlin.agent.nodes.steps.brief import build
+from merlin.agent.nodes.steps.brief import build, take_notice, unused_tools
 from merlin.agent.nodes.steps.decide import Decide
 from merlin.agent.nodes.steps.grade import Check, Grade, Verdict
 from merlin.agent.nodes.steps.record import Record
@@ -12,14 +12,14 @@ from merlin.agent.state import RoundRecord, RunState
 
 
 def _record(index, *, notes=None):
-    verdict = Verdict(False, (Check("hidden/ties", False, "wrong"),), 0.0, None, "1 failing")
+    verdict = Verdict(False, (Check("public/ties", False, "wrong"),), 0.0, None, "1 failing")
     return RoundRecord(index, "completed", "T", verdict.to_dict(), {"clean": True}, None, None, 1.0, notes=notes or {})
 
 
 def test_brief_includes_reviewer_findings():
     state = RunState("x", rounds=[_record(0, notes={"reviewer": {"verdict": "revise", "findings": ["check ties"]}})])
     text = build(state)
-    assert "## Reviewer findings" in text and "- check ties" in text and "hidden/ties" in text
+    assert "## Reviewer findings" in text and "- check ties" in text and "public/ties" in text
 
 
 def test_every_defined_loop_is_valid():
@@ -41,11 +41,21 @@ def test_bad_loops_are_refused(steps, message):
         Loop("bad", "test", steps).validate()
 
 
-def test_hidden_tiers_are_counted_not_named():
-    verdict = Verdict(False, (Check("public/ok", True), Check("hidden/ties", False, "want 3 got 2")), 1.0, "public",
-                      "public: 1/1\nhidden: 0/1")  # fmt: skip
-    record = RoundRecord(0, "completed", "T", verdict.to_dict(), {"clean": True}, None, None, 1.0)
-    text = build(RunState("x", rounds=[record]), frozenset({"hidden"}))
-    assert "hidden/ties" not in text and "want 3" not in text and "hidden: 0/1" not in text
-    assert "1 check(s) of hidden tiers fail" in text and "public: 1/1" in text
-    assert "hidden/ties" in build(RunState("x", rounds=[record]))  # visible when the tier is not hidden
+def test_unused_tools_accepts_tool_action_and_qualified_names():
+    tools = {"design": ("design_inspect", "design_generate"), "cca": ("cca_lift",), "circt": ("circt_show",)}
+    record = _record(0)
+    record.tool_calls = {"mcp__merlin__design_inspect": 1, "cca": 2}
+    text = unused_tools(RunState("x", rounds=[record]), tools)
+    assert text.endswith("did not call last round: `circt`.\n")
+    record.tool_calls = {"merlin.circt_show": 1, "design_generate": 1, "cca_lift": 1}
+    assert unused_tools(RunState("x", rounds=[record]), tools) is None
+    assert unused_tools(RunState("x"), tools) is None  # nothing to report before the first round
+
+
+def test_a_notice_moves_into_the_round_and_survives_a_retry(tmp_path):
+    run_dir, round_dir = tmp_path, tmp_path / "rounds" / "000"
+    assert take_notice(run_dir, round_dir) is None
+    (run_dir / "notice.md").write_text("pause the probe tier\n")
+    assert "pause the probe tier" in take_notice(run_dir, round_dir)
+    assert not (run_dir / "notice.md").exists()
+    assert "pause the probe tier" in take_notice(run_dir, round_dir)  # the retried round sees it again

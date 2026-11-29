@@ -46,8 +46,8 @@ Copy `raw-matmul/` and change these parts:
 | `task.md` | what the agent must achieve | Write the goal and the interface, not the method. Name inputs with `$NAME` placeholders and map them in `run.json` under `task.paths`, so the prompt never holds a machine path. |
 | `instructions.md` | constraints that hold every turn (language, libraries, signature) | Becomes part of the developer instructions, which are fixed for the whole run. |
 | `starter/` | the workspace the agent starts from | Copied once per run. Keep it small; the agent edits it. |
-| `grader/` | the independent grader | One command per tier that prints `{"passed", "score", "summary", "checks"}`. Must not import the agent's code into its own process: run it in a child process with a time limit, as `grade.py` does. |
-| `run.json` | the run config | Pin `codex.model` and `codex.effort`. Put the grader directory in `codex.deny_read` and name it in `audit.forbidden`. Use `{python}` in grader commands that need Merlin. |
+| `grader/` | the independent grader | One command per tier that prints `{"passed", "score", "summary", "checks"}`. Must not import the agent's code into its own process: run it in a child process with a time limit, as `grade.py` does. Keep held-out cases in a mode (`grade.py final`) that only a final tier runs. |
+| `run.json` | the run config | Pin `codex.model` and `codex.effort`. Put the grader directory in `codex.deny_read` and name it in `audit.forbidden`. Use `{python}` in grader commands that need Merlin. Mark the held-out tier `"final": true` and set `"eval": {"seed": N}`. |
 | `study.json` | the arms and repeats | Each arm is `{"level": N, "with": [...], "without": [...]}`. Every arm shares the task, grader, budget, model and effort, so only the grant varies. |
 | `skills/` (optional) | task-specific helper scripts with a `SKILL.md` | Listed in `task.skills`. Granted at every level, removable with `"without": ["<skill name>"]`. |
 
@@ -61,6 +61,16 @@ Copy `raw-matmul/` and change these parts:
 - **Self-reports are not evidence.** An agent's summary can describe commands it never ran. Use the grade, the audit, `broker/<role>.jsonl` and the transcripts in `rounds/`.
 - **Repeat.** One run per arm says little. Set `repeats` to at least 3 before comparing arms, and report the solved count, not only the mean.
 - **Budgets are part of the treatment.** Keep `budget` identical across arms; a larger budget is a different experiment.
+
+## Held-out grading, seeds, notices and cost
+
+**Final tiers.** Each experiment's grader has two kinds of tier. The `public` tier runs after every round, and its failures go back to the agent in the next brief. The `final` tier (`"final": true` in `run.json`) holds the held-out cases. It never runs during the run, so the agent never learns how many of them fail and cannot tune its work against them. When the run stops, the architect runs the final tier once on the last graded round and records the result: `final_passed` and `final_fraction` in `summary.json`, the full verdict in `state.json`, and for compiler runs a `final` section in `experiment/reproduce.json`. Report both: "solved" means the public tiers pass, and the final result says whether the solution holds on cases the agent never saw. The final result never changes how the run stopped. To grade a stopped run's final tier again (for example after fixing the grader), run `python -m merlin.agent final <run.json> --run-dir <run dir>`; it runs no agent turns.
+
+**Eval seed.** `"eval": {"seed": 1}` in `run.json` is passed to final tiers as `MERLIN_EVAL_SEED` (with `MERLIN_FINAL=1`). A grader that draws random held-out programs uses it, so every arm and repeat of a study is graded on the same programs. Change the seed only between studies, never between arms.
+
+**Operator notice.** To tell a running agent something, such as "the grader was fixed", write it to `<run dir>/notice.md`. The next round's brief includes it under "Note from the operator", and the file moves to `rounds/<NNN>/notice.md`, so it is delivered once and kept with the round it went to. A notice is a change to the treatment: give the same notice to every arm, or note it when you report.
+
+**Spend cap.** Add a `price` section (USD per million tokens: `{"input", "cached_input", "output"}`) and `budget.max_cost_usd`. Before each round the architect computes the cost so far and stops with `cost_budget` once it reaches the cap. With a price, `summary.json` and `reproduce.json` record `cost_usd`. A cap without a price is a config error, because an unknown cost would never stop the run.
 
 ## Compiler experiments: versions, resume, seeds
 
@@ -85,7 +95,8 @@ Per run directory:
 - `rounds/<NNN>/`: the brief, each turn's prompt and transcript, the graded snapshot, the verdict and the audit.
 - `broker/<role>.jsonl`: every Merlin tool call, including refusals.
 - `toolsets/<thread>.json`: the tools Codex actually exposed, checked against the grant.
-- `summary.json`: the outcome.
+- `summary.json`: the outcome, the final grade, the checks that never passed (`never_passed`), agent time against grading time (`agent_s`, `grade_s`) and, with a price, `cost_usd`.
+- `final/`: the final tier's verdict and any files it produced (`artifacts/`).
 
 ## What these experiments do not cover
 

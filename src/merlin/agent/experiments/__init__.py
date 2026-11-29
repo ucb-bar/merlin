@@ -3,7 +3,9 @@
 Each ``levelN.py`` defines one :class:`Level`: the tools it adds over its parent.
 A level describes what the author *receives*, never a result. An experiment is a
 level plus an ablation, written ``EL3+web_search-cca``: ``--with`` adds tools the
-level lacks, ``--without`` removes tools it has. :func:`resolve` turns that into
+level lacks, ``--without`` removes tools it has. A feedback treatment the run
+turns on (``experiment.feedback``) is appended as ``~name``, as in
+``EL3~unused-tools``, because it changes what the author is told. :func:`resolve` turns that into
 a :class:`Grant`, which the architect records with the run, so two runs are
 comparable exactly when their grant ids match.
 
@@ -63,10 +65,16 @@ class Grant:
     tools: tuple[ToolSpec, ...]
     added: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
+    feedback: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
-        return self.level.id + "".join(f"+{n}" for n in self.added) + "".join(f"-{n}" for n in self.removed)
+        return (
+            self.level.id
+            + "".join(f"+{n}" for n in self.added)
+            + "".join(f"-{n}" for n in self.removed)
+            + "".join(f"~{n}" for n in self.feedback)
+        )
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -83,11 +91,19 @@ class Grant:
             ],
             "added": list(self.added),
             "removed": list(self.removed),
+            "feedback": list(self.feedback),
         }
 
 
-def resolve(level: int, *, add: Iterable[str] = (), drop: Iterable[str] = (), extra: Iterable[ToolSpec] = ()) -> Grant:
-    """The tools for ``level`` with ``add`` and ``drop`` applied.
+def resolve(
+    level: int,
+    *,
+    add: Iterable[str] = (),
+    drop: Iterable[str] = (),
+    extra: Iterable[ToolSpec] = (),
+    feedback: Iterable[str] = (),
+) -> Grant:
+    """The tools for ``level`` with ``add`` and ``drop`` applied, and the feedback treatments on.
 
     ``extra`` are task-provided tools (skills) granted at every level; they can be
     dropped by name like any other. Contradictions are errors, not no-ops: adding
@@ -112,7 +128,7 @@ def resolve(level: int, *, add: Iterable[str] = (), drop: Iterable[str] = (), ex
         if name not in base:
             raise ValueError(f"{_level(level).id} does not grant {name!r}")
     names = [n for n in base if n not in drop] + list(add)
-    return Grant(_level(level), tuple(available[n] for n in names), add, drop)
+    return Grant(_level(level), tuple(available[n] for n in names), add, drop, tuple(dict.fromkeys(feedback)))
 
 
 def _level(number: int) -> Level:

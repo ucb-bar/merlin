@@ -12,6 +12,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from merlin.agent.config import Budget
+from merlin.agent.prices import Price, cost
 from merlin.agent.state import RoundRecord, RunState
 
 if TYPE_CHECKING:
@@ -23,6 +24,7 @@ class StopReason(str, Enum):
     MAX_ROUNDS = "max_rounds"
     WALL_BUDGET = "wall_budget"
     TOKEN_BUDGET = "token_budget"
+    COST_BUDGET = "cost_budget"
     PLATEAU = "plateau"
     AGENT_STOPPED = "agent_stopped"
     AUDIT_FAILED = "audit_failed"
@@ -48,7 +50,7 @@ _RESUMABLE = frozenset(
 )
 
 
-def before_round(state: RunState, budget: Budget) -> StopReason | None:
+def before_round(state: RunState, budget: Budget, price: Price | None = None) -> StopReason | None:
     """Budgets checked before paying for another turn."""
     if state.next_round >= budget.max_rounds:
         return StopReason.MAX_ROUNDS
@@ -56,11 +58,18 @@ def before_round(state: RunState, budget: Budget) -> StopReason | None:
         return StopReason.WALL_BUDGET
     if budget.max_total_tokens is not None and state.total_tokens >= budget.max_total_tokens:
         return StopReason.TOKEN_BUDGET
+    spent = cost(state.usage, price)
+    if budget.max_cost_usd is not None and spent is not None and spent >= budget.max_cost_usd:
+        return StopReason.COST_BUDGET
     return None
 
 
 def after_round(state: RunState, budget: Budget, record: RoundRecord) -> StopReason | None:
-    """Decide from the graded round. Updates the plateau counters in ``state``."""
+    """Decide from the graded round. Updates the plateau counters in ``state``.
+
+    The verdict is the in-loop ladder's, so solved means every non-final tier passed;
+    final tiers have not run yet and never take part in this decision.
+    """
     verdict = record.verdict_obj
     if verdict.error:
         return StopReason.GRADER_ERROR
