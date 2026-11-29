@@ -137,7 +137,7 @@ Tools come from the chipyard checkout in `MERLIN_EXT_CHIPYARD` (environment or `
 
 The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.
 
-`--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark.
+`--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark. `--baseline-from-env` takes the baseline from `$MERLIN_BASELINE`, which the architect sets for every grader of a seeded run to the seed version extracted at `<run_dir>/baseline/`. A tier opts in explicitly, so a performance study is a seeded run whose final tier is `merlin oot run --engine verilator --baseline-from-env ...`.
 
 ## Model qualification (`merlin oot qualify`)
 

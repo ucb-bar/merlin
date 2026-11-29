@@ -223,8 +223,16 @@ class Tools:
         return cls(found, common, chipyard)
 
     def compile_env(self) -> dict[str, str]:
-        """What a compile command sees: ``RISCV`` and the toolchain first on ``PATH``."""
-        return {"RISCV": str(self.bin.parent), "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+        """What a compile command sees: ``RISCV`` and the toolchain first on ``PATH``.
+
+        The chipyard toolchain ships an older ``llc``, so ``LLVM_BIN`` names Merlin's LLVM
+        (``$MERLIN_MLIR_INSTALL/bin``) for compilers that generate code with it, unless set.
+        """
+        env = {"RISCV": str(self.bin.parent), "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+        mlir = config_env("MERLIN_MLIR_INSTALL")
+        if not os.environ.get("LLVM_BIN") and mlir and (Path(mlir) / "bin" / "llc").exists():
+            env["LLVM_BIN"] = str(Path(mlir) / "bin")
+        return env
 
     def link(self, sources: list[Path], elf: Path) -> str:
         common = self.tests / "benchmarks" / "common"
@@ -363,7 +371,7 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
 
 
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
-         target: str, timeout_s: float, jail, env, isa) -> Outcome:  # fmt: skip
+         target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
     outcome = Outcome(program.name, program.family, program.shape, False)
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     try:
@@ -386,7 +394,8 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
         outcome.detail = f"compile.json names no artifact: nothing to execute (see the {ABI} ABI)"
         return outcome
     params = signature(program.text)
-    inputs = inputs_for(params, seed, index)
+    if inputs is None:
+        inputs = inputs_for(params, seed, index)
     expected = reference.evaluate(reference.parse(program.text), inputs)
     (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
     elf = dest / f"{program.name}.elf"

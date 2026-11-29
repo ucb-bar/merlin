@@ -65,7 +65,7 @@ def test_the_verdict_names_model_sites_and_feeds_their_operands(tmp_path, monkey
             return {}
 
     def one(repo, command, plan, program, index, seed, dest, **kwargs):
-        seen[program.name] = execution.inputs_for(execution.signature(program.text), seed, index)
+        seen[program.name] = kwargs["inputs"]
         return execution.Outcome(program.name, program.family, program.shape, True, "100 cycles", cycles=100)
 
     monkeypatch.setattr(execution, "_one", one)
