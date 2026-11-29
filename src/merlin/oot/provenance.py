@@ -178,6 +178,7 @@ def report_markdown(rec: dict[str, Any], rounds: list[dict[str, Any]], checks: d
     lines += ["", "## Format and compiler checks", ""]
     for name, result in checks.items():
         lines.append(f"- **{name}**: {result}")
+    lines += _final_lines(rec.get("final"))
     failing = o.get("failing_checks") or []
     if failing:
         lines += ["", "## Still failing", ""] + [f"- `{c}`" for c in failing]
@@ -190,6 +191,36 @@ def report_markdown(rec: dict[str, Any], rounds: list[dict[str, Any]], checks: d
     lines += ["", "## Reproduce", "", "```sh", rec.get("reproduce", {}).get("command", ""), "```", ""]
     lines.append("Every input, digest and version is in `reproduce.json` next to this file.")
     return "\n".join(lines) + "\n"
+
+
+def _final_lines(final: dict[str, Any] | None) -> list[str]:
+    """The final tiers' section: held-out grading the author never saw, and the ELFs to run on FireSim."""
+    if not final:
+        return []
+    verdict = final.get("verdict") or {}
+    fraction = final.get("fraction")
+    share = f" ({fraction:.0%} of checks)" if isinstance(fraction, (int, float)) else ""
+    graders = ", ".join(f"{name} `{(digest or '')[:12]}`" for name, digest in (final.get("graders") or {}).items())
+    lines = [
+        "", "## Final evaluation", "",
+        "Run once after the last round, with an evaluation seed the author never saw.", "",
+        "| | |", "|---|---|",
+        f"| verdict | **{'pass' if final.get('passed') else 'fail'}**{share} |",
+        f"| seed | {final.get('seed') if final.get('seed') is not None else 'fresh'} |",
+        f"| commit | `{(final.get('commit') or '')[:12]}` |",
+        f"| graders | {graders or 'none recorded'} |",
+    ]  # fmt: skip
+    if verdict.get("summary"):
+        lines.append(f"| summary | {' / '.join(verdict['summary'].splitlines())} |")
+    metrics = verdict.get("metrics") or {}
+    for key in ("cycles", "speedup"):
+        if isinstance(metrics.get(key), (int, float)):
+            lines.append(f"| {key} (geomean) | {metrics[key]:,} |")
+    artifacts = verdict.get("artifacts") or []
+    if artifacts:
+        lines += ["", "Executables (self-checking; each runs on FireSim with the command shown):", ""]
+        lines += [f"- `{a.get('path')}` (sha256 `{(a.get('sha256') or '')[:12]}`): `{a.get('run')}`" for a in artifacts]
+    return lines
 
 
 __all__ = ["SCHEMA", "digest", "environment", "quantization_records", "record", "repo_info", "report_markdown"]

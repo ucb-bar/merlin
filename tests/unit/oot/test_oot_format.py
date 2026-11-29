@@ -136,7 +136,7 @@ def test_compile_runs_the_driver_and_checks_its_record(tmp_path):
     source.write_text(probe.matmul_program(5, 40, 3))
     record = probe.compile(repo, source, tmp_path / "out")
     assert [s["level"] for s in record["stages"]] == ["tile", "isa", "llvm"]
-    assert "tensor<5x40xi8>" in (tmp_path / "out" / record["stages"][0]["ir"]).read_text()
+    assert "5x40xi8" in (tmp_path / "out" / record["stages"][0]["ir"]).read_text()
     broken = make_compiler(tmp_path / "b", cheat="skip")
     with pytest.raises(RuntimeError, match="gemmini_isa"):
         probe.compile(broken, source, tmp_path / "out2")

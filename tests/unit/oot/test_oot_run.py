@@ -1,0 +1,156 @@
+"""Executed grading without an engine: the C ABI, the compile record's artifact, the harness, verdicts, seeds."""
+
+import hashlib
+import json
+
+import numpy as np
+import pytest
+from oot_fixtures import make_compiler
+
+from merlin.oot import cli, probe, provenance, scaffold
+from merlin.oot import run as execution
+from merlin.verification import reference
+
+
+def test_the_abi_comes_from_the_program_signature():
+    plain = execution.signature(probe.matmul_program(3, 5, 7))
+    biased = execution.signature(probe.matmul_bias_program(3, 5, 7))
+    assert execution.prototype(plain) == "void forward(const int8_t *lhs, const int8_t *rhs, int32_t *out)"
+    assert execution.prototype(biased) == (
+        "void forward(const int8_t *lhs, const int8_t *rhs, const int32_t *bias, int32_t *out)"
+    )
+    assert [(p.name, p.shape, p.output) for p in biased] == [
+        ("lhs", (3, 5), False), ("rhs", (5, 7), False), ("bias", (7,), False), ("out", (3, 7), True),
+    ]  # fmt: skip
+
+
+def test_the_harness_embeds_inputs_and_expected_outputs():
+    text = probe.matmul_bias_program(2, 3, 4)
+    params = execution.signature(text)
+    inputs = execution.inputs_for(params, seed=9, index=0)
+    assert [x.dtype for x in inputs] == [np.int8, np.int8, np.int32]
+    assert all(np.array_equal(a, b) for a, b in zip(inputs, execution.inputs_for(params, 9, 0), strict=True))
+    expected = reference.evaluate(reference.parse(text), inputs)
+    source = execution.harness("p", params, inputs, expected)
+    assert execution.prototype(params) + ";" in source
+    assert "forward(lhs, rhs, bias, out);" in source and "csrr %0, mcycle" in source
+    assert f"out_expected[8] __attribute__((aligned(64))) = {{\n  {int(expected[0].ravel()[0])}," in source
+    assert "0x5a5a5a5a" in source  # outputs start as a sentinel, not zeros
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        ({"artifact": "forward.o", "abi": "merlin.c.v1"}, ""),
+        ({"artifact": "forward.s", "abi": "merlin.c.v1"}, ""),
+        ({"artifact": "forward.c", "abi": "merlin.c.v1"}, "not an object or assembly file"),
+        ({"artifact": "missing.o", "abi": "merlin.c.v1"}, "missing, empty or outside"),
+        ({"artifact": "../outside.o", "abi": "merlin.c.v1"}, "missing, empty or outside"),
+        ({"artifact": "forward.o"}, "artifact abi None"),
+        ({}, ""),
+    ],
+)
+def test_the_compile_record_may_name_an_artifact(tmp_path, record, message):
+    out = tmp_path / "out"
+    out.mkdir()
+    for name in ("forward.o", "forward.s", "forward.c"):
+        (out / name).write_text("x")
+    (tmp_path / "outside.o").write_text("x")
+    detail = probe._check_artifact(record, out)
+    assert (message in detail) if message else detail == ""
+
+
+def test_the_scaffold_drivers_generate_the_artifact(tmp_path):
+    scaffold.create(tmp_path / "x", target="gemmini", flavor="xdsl", levels=["tile", "isa"])
+    scaffold.create(tmp_path / "c", target="gemmini", flavor="cpp", levels=["tile", "isa"])
+    assert "def emit(text: str, out: Path) -> str:" in (tmp_path / "x/conversion/isa_to_llvm/__init__.py").read_text()
+    assert "def emit" not in (tmp_path / "x/conversion/tile_to_isa/__init__.py").read_text()
+    assert (
+        'record["artifact"], record["abi"] = artifact, "merlin.c.v1"' in (tmp_path / "x/tools/compile.py").read_text()
+    )
+    cpp = (tmp_path / "c/tools/compile.py").read_text()
+    assert '"artifact": emit(text, args.out), "abi": "merlin.c.v1"' in cpp and "def emit(" in cpp
+
+
+def test_the_probe_takes_its_seed_from_the_evaluation_and_lists_its_programs(tmp_path, monkeypatch):
+    repo = make_compiler(tmp_path / "r")
+    monkeypatch.setenv("MERLIN_EVAL_SEED", "17")
+    report = probe.probe(repo, count=2)
+    assert report.seed == 17 and report.passed
+    again = probe.probe(repo, count=2, seed=17)
+    assert report.programs == again.programs
+    assert probe.probe(repo, count=2, seed=18).programs != report.programs  # an explicit seed wins
+    for entry, program in zip(report.programs, probe.draw(2, 17), strict=True):
+        assert entry == {"name": program.name, "family": "matmul", "shape": program.shape,
+                         "sha256": hashlib.sha256(program.text.encode()).hexdigest()}  # fmt: skip
+
+
+def test_families_choose_what_is_drawn(tmp_path, capsys):
+    repo = make_compiler(tmp_path / "r")
+    report = probe.probe(repo, count=3, seed=1, families=("matmul_bias",))
+    assert {p["family"] for p in report.programs} == {"matmul_bias"}
+    assert all(r.program.startswith("matmul_bias_") for r in report.results)
+    assert cli.main(["probe", str(repo), "--count", "2", "--seed", "4", "--families", "matmul,matmul_bias",
+                     "--verdict"]) == 0  # fmt: skip
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["seed"] == 4 and [p["family"] for p in verdict["programs"]] == ["matmul", "matmul_bias"]
+    with pytest.raises(ValueError, match="unknown program classes"):
+        probe.probe(repo, count=1, seed=1, families=("conv",))
+
+
+def test_engine_output_is_read_strictly():
+    ok = "Gemmini extension configured\nmerlin-oot-run cycles=1234 mismatches=0\n"
+    assert execution.read_result(ok, 0) == (True, 1234, "1234 cycles")
+    bad = "merlin-oot-run first mismatch: out[3] = 1, expected 2\nmerlin-oot-run cycles=99 mismatches=5\n"
+    assert execution.read_result(bad, 1) == (False, 99, "5 output elements wrong; first: out[3] = 1, expected 2")
+    assert execution.read_result(ok, 1)[0] is False  # a correct line does not excuse a failing exit
+    passed, cycles, detail = execution.read_result("*** FAILED *** (tohost = 1337)\n", 57, "spike")
+    assert not passed and cycles is None and "no result" in detail
+
+
+def _report(cycles, engine="spike", failed=()):
+    results = [execution.Outcome(name, "matmul", {}, name not in failed, "", c, f"/runs/{name}.elf", "ab" * 32)
+               for name, c in cycles.items()]  # fmt: skip
+    return execution.RunReport(engine, 3, [{"name": n} for n in cycles], results)
+
+
+def test_the_verdict_reports_cycles_and_artifacts():
+    verdict = execution.verdict(_report({"a": 100, "b": 400}))
+    assert verdict["passed"] and verdict["seed"] == 3
+    assert verdict["metrics"] == {"cycles": 200.0, "cycles_by_program": {"a": 100, "b": 400}}
+    assert verdict["artifacts"][0] == {"path": "/runs/a.elf", "sha256": "ab" * 32, "run": "fpga-run-elf /runs/a.elf a"}
+    assert "geomean 200 cycles" in verdict["summary"]
+    failing = execution.verdict(_report({"a": 100, "b": 400}, failed=("b",)))
+    assert not failing["passed"] and failing["metrics"]["cycles_by_program"] == {"a": 100}
+
+
+def test_a_baseline_gates_on_both_and_reports_speedups():
+    verdict = execution.verdict(_report({"a": 100, "b": 400}), _report({"a": 400, "b": 400}))
+    assert verdict["passed"]
+    assert verdict["metrics"]["speedup_by_program"] == {"a": 4.0, "b": 1.0}
+    assert verdict["metrics"]["speedup"] == 2.0 and verdict["metrics"]["baseline_cycles"] == 400.0
+    broken = execution.verdict(_report({"a": 100, "b": 400}), _report({"a": 400, "b": 400}, failed=("a",)))
+    assert not broken["passed"] and "baseline failed" in broken["checks"][0]["detail"]
+
+
+def test_elfs_go_to_the_run_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("MERLIN_LOOP_ROUND", "4")
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    assert execution.default_out("spike", 9) == tmp_path / "oot-run" / "round-004-spike-seed9"
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    assert execution.default_out("verilator", 9) == tmp_path / "oot-run" / "final-verilator-seed9"
+
+
+def test_the_report_renders_the_final_evaluation():
+    rec = {"created_at": "now", "run": {"name": "r"}}
+    assert "Final evaluation" not in provenance.report_markdown(rec, [], {})
+    rec["final"] = {
+        "passed": True, "fraction": 1.0, "seed": 42, "commit": "c" * 40, "graders": {"probe-final": "d" * 64},
+        "verdict": {"summary": "verilator: 2/2 programs correct", "metrics": {"cycles": 1234.5},
+                    "artifacts": [{"path": "/r/a.elf", "sha256": "e" * 64, "run": "fpga-run-elf /r/a.elf a"}]},
+    }  # fmt: skip
+    text = provenance.report_markdown(rec, [], {})
+    assert "## Final evaluation" in text and "| verdict | **pass** (100% of checks) |" in text
+    assert "| seed | 42 |" in text and "probe-final `dddddddddddd`" in text and "1,234.5" in text
+    assert "`fpga-run-elf /r/a.elf a`" in text

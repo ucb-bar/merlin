@@ -38,6 +38,7 @@ chain: input -> matrix -> vector -> isa -> llvm
 | Every operation ends with exactly one owner (two for an alternative); unclaimed base operations stay with the base | `merlin oot check` (resolved in Merlin, not by the repositories) |
 | Dialect level names are unique across the composition | `merlin oot check` |
 | Programs pass through every level of both repositories, and the final IR is fully lowered | `merlin oot probe` |
+| The composed output computes the right numbers on the SoC: the extension's last conversion generates the artifact (`emit`) for the whole composed program | `merlin oot run` (Spike `--extension=<target>`, or the SoC's Verilator simulation via `$MERLIN_<TARGET>_VERILATOR`) |
 | C++ extensions build their base with `add_subdirectory` and link its dialects and passes into `<soc>-opt` | integration test (`tests/integration/oot`) |
 
 A base may itself extend another base. A repository may also be a declared kernel library (`"kind": "kernels"`, a list of kernels with their units and ABIs). That's allowed, but it's not the default: experiments generate compilers whose dialects connect to Merlin's input.
