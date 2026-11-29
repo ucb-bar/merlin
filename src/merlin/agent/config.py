@@ -27,7 +27,16 @@ from string import Template
 
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 
-__all__ = ["Budget", "ConfigError", "Experiment", "GradeTier", "OotSpec", "RunConfig", "Seed", "load_config"]
+__all__ = [
+    "Budget",
+    "ConfigError",
+    "Experiment",
+    "GradeTier",
+    "OotSpec",
+    "RunConfig",
+    "Seed",
+    "load_config",
+]
 
 
 @dataclass(frozen=True)
@@ -40,6 +49,8 @@ class GradeTier:
     timeout_s: float = 600.0
     # A hidden tier's result counts, but the brief shows the author only how many of its checks failed.
     hidden: bool = False
+    # A final tier never runs in the loop: it runs once, after the run stops, on the last version.
+    final: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +121,8 @@ class RunConfig:
     snapshot: bool = True
     budget: Budget = field(default_factory=Budget)
     forbidden: tuple[str, ...] = ()
+    # Seed for the programs final tiers draw (MERLIN_EVAL_SEED); a study sets one for all its arms.
+    eval_seed: int | None = None
 
     def validate(self) -> None:
         c = self.codex
@@ -213,12 +226,14 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
                 cwd=rel(t.get("cwd", ".")),
                 timeout_s=float(t.get("timeout_s", 600)),
                 hidden=bool(t.get("hidden", False)),
+                final=bool(t.get("final", False)),
             )
             for t in grader.get("tiers", ())
         ),
         snapshot=bool(grader.get("snapshot", True)),
         budget=Budget(**budget),
         forbidden=tuple(str(p) for p in raw.get("audit", {}).get("forbidden", ())),
+        eval_seed=raw.get("eval", {}).get("seed"),
     )
     config.validate()
     return config

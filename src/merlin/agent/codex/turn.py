@@ -48,6 +48,8 @@ class TurnOutcome:
     error: str | None = None
     context_exhausted: bool = False
     duration_s: float = 0.0
+    # Tool calls in this turn by tool name, helper threads included.
+    tool_calls: dict[str, int] = field(default_factory=dict)
 
 
 class Runner(Protocol):
