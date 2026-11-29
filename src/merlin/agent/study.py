@@ -12,23 +12,39 @@ Every arm uses the same task, grader, budget, model and effort, so the grant is
 the only thing that varies; the architect records it as the grant id. Each run
 goes to ``<out>/<grant id>/rep-<k>``. Running a study again skips finished runs
 and resumes interrupted ones, so a study can be stopped and restarted at will.
-``results.json`` and ``results.md`` aggregate the finished runs per grant id.
+
+``"eval_seed": N`` grades every arm's final tiers on the same programs, and
+``"price"`` (see :mod:`merlin.agent.prices`) turns tokens into cost. The finished
+runs are reported per grant id in ``results.json`` and ``results.md`` (pass rates
+with Wilson intervals, medians and quartiles, never p-values), one row per round
+in ``results.csv``, and checks passed per round in ``progress.svg``.
 """
 
 from __future__ import annotations
 
+import csv
 import dataclasses
 import json
+import statistics
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
 from merlin.agent.architect import Architect, RunError, resolve_grant
+from merlin.agent.codex.events import Usage
 from merlin.agent.config import ConfigError, Experiment, RunConfig, load_config
 from merlin.agent.nodes.steps.decide import StopReason
 from merlin.agent.nodes.tools import unavailable
+from merlin.agent.prices import Price, cost
 from merlin.agent.state import STATE_FILE, RunState
+from merlin.agent.stats import quartiles, wilson
+
+# Problems that make a study weak rather than invalid: it still runs.
+ADVISORY = ("is not pinned", "no eval_seed", "repeats per arm")
+# Settings every run of a study should share; the report flags any that differ.
+CONSTANT = ("model", "effort", "codex_cli", "eval_seed")
 
 
 @dataclass(frozen=True)
@@ -39,6 +55,8 @@ class Study:
     out: Path
     repeats: int
     arms: tuple[Experiment, ...]
+    eval_seed: int | None = None
+    price: Price | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +65,7 @@ class PlannedRun:
     repeat: int
     experiment: Experiment
     run_dir: Path
+    tools: tuple[str, ...] = ()
 
     @property
     def status(self) -> str:
@@ -82,14 +101,30 @@ def load_study(path: Path, *, out: Path | None = None) -> Study:
     resolved_out = out or (
         path.parent / raw["out"] if raw.get("out") else Path.cwd() / "out" / "agent" / "studies" / name
     )
+    seed = raw.get("eval_seed")
     return Study(
-        name, path, (path.parent / raw.get("run", "run.json")).resolve(), resolved_out.resolve(), repeats, arms
+        name,
+        path,
+        (path.parent / raw.get("run", "run.json")).resolve(),
+        resolved_out.resolve(),
+        repeats,
+        arms,
+        eval_seed=None if seed is None else int(seed),
+        price=Price.from_dict(raw.get("price")),
     )
 
 
 def arm_config(study: Study, experiment: Experiment, run_dir: Path) -> RunConfig:
     config = load_config(study.run_config, run_dir=run_dir)
-    return dataclasses.replace(config, experiment=experiment, workspace=run_dir / "workspace")
+    config = dataclasses.replace(config, experiment=experiment, workspace=run_dir / "workspace")
+    if study.eval_seed is not None:
+        config = dataclasses.replace(config, eval_seed=study.eval_seed)
+    return config
+
+
+def blocking(problems: list[str]) -> list[str]:
+    """The problems that make a study invalid, as opposed to merely weak."""
+    return [p for p in problems if not any(a in p for a in ADVISORY)]
 
 
 def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
@@ -108,20 +143,24 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
         seen[grant.id] = experiment
         problems += [p for p in map(unavailable, grant.tools) if p]
         for k in range(study.repeats):
-            runs.append(PlannedRun(grant.id, k, experiment, study.out / grant.id / f"rep-{k}"))
-    base = load_config(study.run_config, run_dir=study.out / "_plan")
+            tools = tuple(t.name for t in grant.tools)
+            runs.append(PlannedRun(grant.id, k, experiment, study.out / grant.id / f"rep-{k}", tools))
+    base = arm_config(study, study.arms[0], study.out / "_plan")
     if base.codex.model is None:
         problems.append("codex.model is not pinned: runs use Codex's default model, which can change mid-study")
     if base.codex.effort is None:
         problems.append("codex.effort is not pinned: runs use Codex's default reasoning effort")
+    if any(t.final for t in base.tiers) and base.eval_seed is None:
+        problems.append("final tiers draw programs but no eval_seed is set: arms are graded on different programs")
+    if study.repeats < 3:
+        problems.append(f"{study.repeats} repeats per arm: too few to tell arms apart (use at least 3)")
     return runs, sorted(set(problems))
 
 
 def run_study(study: Study, *, only: str | None = None, architect=Architect) -> list[dict[str, Any]]:
     runs, problems = plan(study)
-    blocking = [p for p in problems if "not pinned" not in p]
-    if blocking:
-        raise RunError("; ".join(blocking))
+    if blocking(problems):
+        raise RunError("; ".join(blocking(problems)))
     for planned in runs:
         if only and planned.grant != only:
             continue
@@ -134,53 +173,244 @@ def run_study(study: Study, *, only: str | None = None, architect=Architect) -> 
     return write_results(study, runs)
 
 
+# ---- results ------------------------------------------------------------------------------
+
+
 def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
-    rows = []
+    """Aggregate the finished runs into results.json, results.md, results.csv and progress.svg."""
+    finished = [(r, RunState.load(r.run_dir)) for r in runs if r.status == "done"]
+    rows, progress = [], {}
     for grant in dict.fromkeys(r.grant for r in runs):
-        summaries = [
-            json.loads((r.run_dir / "summary.json").read_text())
-            for r in runs
-            if r.grant == grant and (r.run_dir / "summary.json").is_file()
-        ]
+        mine = [(r, s) for r, s in finished if r.grant == grant]
+        tools = next(r.tools for r in runs if r.grant == grant)
         planned = sum(r.grant == grant for r in runs)
-        rows.append(_row(grant, planned, summaries))
+        rows.append(_row(grant, planned, tools, [_run(r, s, study.price) for r, s in mine]))
+        progress[grant] = [[rd.verdict_obj.n_passed for rd in s.rounds] for _, s in mine]
+    differs = {}
+    for key in CONSTANT:
+        seen = {row["grant"]: sorted({str(r["settings"][key]) for r in row["runs"]} - {"None"}) for row in rows}
+        if len(set().union(*seen.values())) > 1:
+            differs[key] = {g: v for g, v in seen.items() if v}
+    price = dataclasses.asdict(study.price) if study.price else None
+    results = {"study": study.name, "eval_seed": study.eval_seed, "price": price, "differs": differs, "arms": rows}
     study.out.mkdir(parents=True, exist_ok=True)
-    (study.out / "results.json").write_text(json.dumps({"study": study.name, "arms": rows}, indent=2) + "\n")
-    (study.out / "results.md").write_text(_table(study, rows))
+    (study.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+    (study.out / "results.md").write_text(_table(study, rows, differs))
+    (study.out / "progress.svg").write_text(progress_svg(progress))
+    with (study.out / "results.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(CSV_COLUMNS)
+        writer.writerows(row for r, s in finished for row in csv_rows(r.grant, r.repeat, s))
     return rows
 
 
-def _row(grant: str, planned: int, summaries: list[dict[str, Any]]) -> dict[str, Any]:
-    def mean(values):
-        values = [v for v in values if v is not None]
-        return round(sum(values) / len(values), 1) if values else None
+def _read(path: Path) -> dict[str, Any]:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
 
+
+def _run(planned: PlannedRun, state: RunState, price: Price | None) -> dict[str, Any]:
+    """One finished run, from state.json; summary.json and reproduce.json only fill gaps."""
+    summary = _read(planned.run_dir / "summary.json")
+    final = state.final or {}
+    reproduce = _read(planned.run_dir / "workspace" / "experiment" / "reproduce.json")
+    agent = reproduce.get("agent") or {}
+    thread = next(iter(state.sessions.values()), {}).get("fingerprint") or {}  # the loop's first role
+    calls, grade = Counter(), [r.grade_s for r in state.rounds if r.grade_s is not None]
+    for r in state.rounds:
+        calls.update(r.tool_calls)
     return {
-        "grant": grant,
-        "planned": planned,
-        "finished": len(summaries),
-        "solved": sum(s["converged"] for s in summaries),
-        "mean_rounds": mean(s["rounds"] for s in summaries),
-        "mean_tokens": mean(s["usage"]["input_tokens"] + s["usage"]["output_tokens"] for s in summaries),
-        "mean_active_wall_s": mean(s["active_wall_s"] for s in summaries),
-        "usage_complete": all(s["usage_complete"] for s in summaries),
-        "stop_reasons": dict(Counter(s["stop_reason"] for s in summaries)),
+        "repeat": planned.repeat,
+        "stop_reason": state.stop_reason,
+        "solved": state.stop_reason == StopReason.SOLVED.value,
+        "final_passed": final.get("passed", summary.get("final_passed")),
+        "final_fraction": final.get("fraction", summary.get("final_fraction")),
+        "rounds": len(state.rounds),
+        "usage": state.usage,
+        "usage_complete": state.usage_complete,
+        "agent_s": round(sum(r.duration_s for r in state.rounds), 1),
+        "grade_s": round(sum(grade), 1) if grade else None,
+        "cost_usd": cost(state.usage, price),
+        "tool_calls": dict(calls),
+        "settings": {
+            "model": agent.get("model") or thread.get("model"),
+            "effort": agent.get("effort") or thread.get("effort"),
+            "codex_cli": (reproduce.get("environment") or {}).get("codex_cli"),
+            "eval_seed": final.get("seed"),
+        },
     }
 
 
-def _table(study: Study, rows: list[dict[str, Any]]) -> str:
+def _rate(k: int, n: int) -> dict[str, Any]:
+    interval = wilson(k, n)
+    return {"k": k, "n": n, "wilson95": [round(x, 3) for x in interval] if interval else None}
+
+
+def _row(grant: str, planned: int, tools: tuple[str, ...], runs: list[dict[str, Any]]) -> dict[str, Any]:
+    finals = [r for r in runs if r["final_passed"] is not None]
+    fractions = [r["final_fraction"] for r in finals if r["final_fraction"] is not None]
+    usage = sum((Usage.from_mapping(r["usage"]) or Usage() for r in runs), Usage())
+    costs = [r["cost_usd"] for r in runs]
+    grade = [r["grade_s"] for r in runs if r["grade_s"] is not None]
+    calls = Counter()
+    for r in runs:
+        calls.update(r["tool_calls"])
+    return {
+        "grant": grant,
+        "planned": planned,
+        "finished": len(runs),
+        "final": {
+            **_rate(sum(bool(r["final_passed"]) for r in finals), len(finals)),
+            "mean_fraction": round(statistics.fmean(fractions), 3) if fractions else None,
+        },
+        "solved": _rate(sum(r["solved"] for r in runs), len(runs)),
+        "rounds": quartiles(r["rounds"] for r in runs),
+        "tokens_per_run": quartiles(Usage(**r["usage"]).total_tokens for r in runs),
+        "tokens": {
+            "total": usage.total_tokens,
+            "uncached_input": usage.fresh_input_tokens,
+            "cached_input": usage.cached_input_tokens,
+            "output": usage.output_tokens,
+            "reasoning": usage.reasoning_output_tokens,
+        },
+        "usage_complete": all(r["usage_complete"] for r in runs),
+        "agent_s": round(sum(r["agent_s"] for r in runs), 1),
+        "grade_s": round(sum(grade), 1) if grade else None,
+        "cost_usd": round(sum(costs), 4) if runs and None not in costs else None,
+        "tool_calls": dict(sorted(calls.items())),
+        "unused_tools": [t for t in tools if not any(t in name for name in calls)],
+        "stop_reasons": dict(Counter(r["stop_reason"] for r in runs)),
+        "runs": runs,
+    }
+
+
+def _few(n: int) -> str:
+    return " †" if n < 3 else ""
+
+
+def _rate_cell(rate: dict[str, Any]) -> str:
+    if not rate["n"]:
+        return "-"
+    lo, hi = rate["wilson95"]
+    return f"{rate['k']}/{rate['n']} [{lo:.2f}, {hi:.2f}]{_few(rate['n'])}"
+
+
+def _spread_cell(q: dict[str, float] | None, fmt: str = "{:g}") -> str:
+    if q is None:
+        return "-"
+    return f"{fmt.format(q['median'])} [{fmt.format(q['q1'])}–{fmt.format(q['q3'])}]{_few(q['n'])}"
+
+
+def _table(study: Study, rows: list[dict[str, Any]], differs: dict[str, dict[str, list[str]]]) -> str:
+    seed = "not set" if study.eval_seed is None else study.eval_seed
     lines = [
         f"# {study.name}",
         "",
-        "| grant | finished | solved | mean rounds | mean tokens | mean active s | stop reasons |",
+        f"Evaluation seed: {seed}. Rates are k/n with a Wilson 95% interval; spreads are median [IQR]. "
+        "† marks a cell from fewer than 3 runs, too few to compare. No significance tests are made.",
+        "",
+        "| grant | finished | final passed | mean final fraction | solved | rounds | stop reasons |",
         "|---|---|---|---|---|---|---|",
     ]
     for r in rows:
-        tokens = "-" if r["mean_tokens"] is None else f"{r['mean_tokens']:,.0f}" + ("" if r["usage_complete"] else "+")
+        fraction = "-" if r["final"]["mean_fraction"] is None else f"{r['final']['mean_fraction']:.2f}"
         reasons = ", ".join(f"{k} {v}" for k, v in r["stop_reasons"].items()) or "-"
         lines.append(
-            f"| {r['grant']} | {r['finished']}/{r['planned']} | {r['solved']} | {r['mean_rounds'] or '-'} | "
-            f"{tokens} | {r['mean_active_wall_s'] or '-'} | {reasons} |"
+            f"| {r['grant']} | {r['finished']}/{r['planned']} | {_rate_cell(r['final'])} | {fraction} | "
+            f"{_rate_cell(r['solved'])} | {_spread_cell(r['rounds'])} | {reasons} |"
         )
-    lines += ["", "Tokens marked + are lower bounds: a turn in that arm ended without reporting usage.", ""]
+    lines += [
+        "",
+        "| grant | tokens/run | total tokens | uncached input | cached input | output | reasoning "
+        "| agent s | grade s | cost USD |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        bound, t = "" if r["usage_complete"] else "+", r["tokens"]
+        spend = " | ".join(
+            f"{t[k]:,}{bound}" for k in ("total", "uncached_input", "cached_input", "output", "reasoning")
+        )
+        usd = "unknown" if r["cost_usd"] is None else f"{r['cost_usd']:.2f}{bound}"
+        grade = "-" if r["grade_s"] is None else f"{r['grade_s']:g}"
+        lines.append(
+            f"| {r['grant']} | {_spread_cell(r['tokens_per_run'], '{:,.0f}')} | {spend} | {r['agent_s']:g} | "
+            f"{grade} | {usd} |"
+        )
+    lines += ["", "| grant | tool calls | granted, never called |", "|---|---|---|"]
+    for r in rows:
+        calls = ", ".join(f"{k} {v}" for k, v in r["tool_calls"].items()) or "-"
+        lines.append(f"| {r['grant']} | {calls} | {', '.join(r['unused_tools']) or '-'} |")
+    lines += ["", "Totals marked + are lower bounds: a turn in that arm ended without reporting usage."]
+    for key, by_grant in differs.items():
+        values = "; ".join(f"{g}: {', '.join(v)}" for g, v in by_grant.items())
+        lines.append(f"\n**Warning: {key} differs between runs** ({values}); the arms are not comparable.")
+    lines += ["", "![checks passed per round, median across repeats](progress.svg)", ""]
     return "\n".join(lines)
+
+
+CSV_COLUMNS = (
+    "grant", "repeat", "round", "passed", "n_passed", "n_checks", "tier", "input_tokens", "cached_input_tokens",
+    "output_tokens", "reasoning_output_tokens", "duration_s", "grade_s", "tool_calls",
+)  # fmt: skip
+
+
+def csv_rows(grant: str, repeat: int, state: RunState) -> list[list[Any]]:
+    """One row per round; token cells are empty when the turn reported no usage."""
+    rows = []
+    for r in state.rounds:
+        v, usage = r.verdict_obj, r.usage or {}
+        tokens = [usage.get(k, "") for k in CSV_COLUMNS[7:11]]
+        calls = json.dumps(r.tool_calls, separators=(",", ":"), sort_keys=True)
+        grade = "" if r.grade_s is None else r.grade_s
+        rows.append([grant, repeat, r.index, v.passed, v.n_passed, len(v.checks), v.tier or "", *tokens,
+                     r.duration_s, grade, calls])  # fmt: skip
+    return rows
+
+
+def progress_svg(progress: dict[str, list[list[int]]], width: int = 560, height: int = 240) -> str:
+    """Checks passed per round, one line per arm (median across repeats), drawn in currentColor."""
+    medians = {}
+    for grant, reps in progress.items():
+        depth = max((len(p) for p in reps), default=0)
+        medians[grant] = [statistics.median(p[i] for p in reps if len(p) > i) for i in range(depth)]
+    left, right, top, bottom = 40, 150, 12, 32
+    xmax = max(max((len(m) for m in medians.values()), default=1) - 1, 1)
+    ymax = max([1, *(v for m in medians.values() for v in m)])
+
+    def x(i):
+        return left + i * (width - left - right) / xmax
+
+    def y(v):
+        return height - bottom - v * (height - top - bottom) / ymax
+
+    dashes = ("", "6 3", "2 3", "8 3 2 3", "1 4")
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
+        'font-family="sans-serif" font-size="11">',
+        # currentColor follows the page when inlined; as an <img> it follows the reader's theme.
+        "<style>svg{color:#222}@media (prefers-color-scheme:dark){svg{color:#ddd}}</style>",
+        f'<path d="M{left} {top}V{y(0)}H{x(xmax)}" stroke="currentColor" fill="none"/>',
+        '<g fill="currentColor">',
+        f'<text x="{left - 6}" y="{y(ymax) + 4}" text-anchor="end">{ymax:g}</text>',
+        f'<text x="{left - 6}" y="{y(0) + 4}" text-anchor="end">0</text>',
+        f'<text x="{left}" y="{height - 16}">round 0</text>',
+        f'<text x="{x(xmax)}" y="{height - 16}" text-anchor="end">round {xmax}</text>',
+        f'<text x="{(left + x(xmax)) / 2}" y="{height - 3}" text-anchor="middle">checks passed (median)</text>',
+        "</g>",
+    ]
+    for k, (grant, points) in enumerate(medians.items()):
+        dash = f' stroke-dasharray="{dashes[k % len(dashes)]}"' if k % len(dashes) else ""
+        opacity = 1 if k < len(dashes) else 0.5
+        line = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(points))
+        ly = top + 6 + 16 * k
+        parts += [
+            f'<g stroke="currentColor" fill="none" stroke-width="1.6" opacity="{opacity}"{dash}>',
+            f'<polyline points="{line}"/>' if points else "",
+            *(f'<circle cx="{x(i):.1f}" cy="{y(v):.1f}" r="2" fill="currentColor"/>' for i, v in enumerate(points)),
+            f'<line x1="{width - right + 12}" y1="{ly}" x2="{width - right + 36}" y2="{ly}"/>',
+            "</g>",
+            f'<text x="{width - right + 42}" y="{ly + 4}" fill="currentColor">{escape(grant)}</text>',
+        ]
+    return "\n".join([*parts, "</svg>", ""])

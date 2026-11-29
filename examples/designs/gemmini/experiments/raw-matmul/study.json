@@ -1,7 +1,8 @@
 {
   "name": "gemmini-raw-matmul-levels",
   "run": "run.json",
-  "repeats": 1,
+  "repeats": 3,
+  "eval_seed": 1,
   "arms": [
     {"level": 1},
     {"level": 2},
