@@ -9,7 +9,7 @@ Every target compiler lives in its own repository, `<target>-mlir`, in one layou
   dialect/<level>/         one directory per dialect level, from the input side down to the machine
   conversion/<a>_to_<b>/   one directory per lowering step: input -> level ... -> llvm
   global-opt/              everything that happens above the dialects: the hooks Merlin reads
-    plan.json              merlin.plan.v1: Merlin's library transforms and the fusion choices (merlin_iface.v1 input)
+    plan.json              merlin.plan: Merlin's library transforms and the fusion choices (merlin_iface input)
     pipeline.json          merlin.oot.pipeline.v1: this repository's own passes, run by its driver
     fusion/README.md       how the compiler lowers each dispatch form it accepts
     passes/                the passes pipeline.json names
@@ -43,7 +43,7 @@ The split follows [lowering.md](lowering.md): anything that decides what the pro
 
 | Concern | The repository declares | Merlin |
 | --- | --- | --- |
-| Input | `input`: `merlin.prepared.v1` (the frontend's prepared program) or `merlin_iface.v1` (the placed program from `merlin lower`) | hands every program in that form |
+| Input | `input`: `merlin.prepared` (the frontend's prepared program) or `merlin_iface` (the placed program from `merlin lower`) | hands every program in that form |
 | What it lowers | `accepts`: program classes for prepared input (`matmul`, `matmul_bias`, `matmul_chain`); **dispatch forms** for interface input (below) | the probe and `run` draw exactly these; `merlin oot lower` refuses a dispatch of any other form |
 | Global optimization (Merlin's passes) | `global-opt/plan.json` `transforms`: which exact library passes run (`layout.propagate`, `layout.islands`), in what order, with what options | runs them during lowering and checks the result bit for bit; a pass or option it does not offer is refused |
 | Fusion | `global-opt/plan.json` `placement`: `prefer` (`largest`/`smallest`), per-site `{unit, variant}` or `host`, `shared_operands` | offers only legal alternatives, from the design description (shared discovery); a choice outside the menu is refused |
@@ -102,10 +102,10 @@ A repository declares its dialects from the input side down, for example `tile` 
 ## The conversion chain
 
 `conversions` must be exactly `input -> levels[0] -> ... -> levels[-1] -> llvm`: one step per pair, in order, with no level skipped and no extra steps. The first step, `conversion/input_to_<first level>/`, is where Merlin's input becomes the target's dialect. That input is one of two forms:
-- `merlin.prepared.v1`, the frontend's prepared linalg-on-tensors with static shapes (`src/merlin/compiler/frontend`);
-- `merlin_iface.v1`, the placed program, in which each region a unit runs is a `merlin_iface.dispatch` and everything else is host work (`src/merlin/compiler/interface`, [lowering.md](lowering.md)).
+- `merlin.prepared`, the frontend's prepared linalg-on-tensors with static shapes (`src/merlin/compiler/frontend`);
+- `merlin_iface`, the placed program, in which each region a unit runs is a `merlin_iface.dispatch` and everything else is host work (`src/merlin/compiler/interface`, [lowering.md](lowering.md)).
 
-`merlin oot new --input merlin_iface.v1` scaffolds the second.
+`merlin oot new --input merlin_iface` scaffolds the second.
 
 ## The compiler interface
 
@@ -312,7 +312,7 @@ merlin oot qualify [REPO] --bundle PATH [--program NAME] [--sites N] [--seed S] 
 `--bundle` is a model2MLIR `m2m.bundle.v1` directory (default: `$MERLIN_QUALIFY_BUNDLE`). Merlin's frontend admits and prepares it (`merlin.api.prepare`), and every top-level integer contraction of each program (`--program` picks one) is a site: a canonical `i8 x i8 -> i32` matmul, named `<program>.<prov.region_id>`. Convolutions are sites because the capture already lowers them to im2col matmuls; nothing is lowered here. The command then:
 
 1. chooses `--sites` sites with the seed (default `$MERLIN_EVAL_SEED`, else fresh), one per distinct shape before any repeat; batched sites and sites above `--max-macs` multiply-accumulates (default 2^21) are skipped, and the verdict lists every skipped site with its reason;
-2. writes each chosen site as the probe's `matmul` program at the site's own (M, K, N), in the same `merlin.prepared.v1` form the probe uses;
+2. writes each chosen site as the probe's `matmul` program at the site's own (M, K, N), in the same `merlin.prepared` form the probe uses;
 3. takes the site's operands from the model: the reference evaluates the prepared program on the bundle's arguments and keeps the activations and weights that reach the site, and checks that the site's program reproduces the model's contraction output exactly. A bundle without stored tensors gets seeded int8 operands instead. Each check says which (`model operands` or `random operands`);
 4. compiles, links and executes each program exactly as `merlin oot run` does, on the simulator chosen the same way (default `--fidelity functional`), and compares every output element with the reference.
 

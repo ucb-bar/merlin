@@ -7,7 +7,7 @@ unit's regions rooted at the site (a bare contraction, or with its bias preload,
 and scaled exit absorbed). Pairs of products that share a retained operand are offered
 separately.
 
-The choice among legal alternatives is the plan's (``merlin.plan.v1``, ``placement``):
+The choice among legal alternatives is the plan's (``merlin.plan``, ``placement``):
 
     {"units": ["gemmini"],            # preference order; default: every unit, in the order given
      "prefer": "largest",             # or "smallest": how many operations a dispatch absorbs
@@ -61,7 +61,7 @@ class Placement:
         placed: dict[str, int] = {}
         for site in self.sites:
             placed[site.unit] = placed.get(site.unit, 0) + 1
-        return {"schema": "merlin.placement.v1", "units": self.units, "sites_by_placement": placed,
+        return {"schema": "merlin.placement", "units": self.units, "sites_by_placement": placed,
                 "dispatches": len(self.regions), "shared_operand_dispatches": len(self.shared),
                 "sites": [s.record() for s in self.sites]}
 

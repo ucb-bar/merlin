@@ -1,6 +1,6 @@
-"""Dispatch forms: which ``merlin_iface`` v1 dispatches a target compiler says it lowers.
+"""Dispatch forms: which ``merlin_iface`` dispatches a target compiler says it lowers.
 
-A repository whose input is ``merlin_iface.v1`` lists its forms under ``accepts`` in
+A repository whose input is ``merlin_iface`` lists its forms under ``accepts`` in
 ``merlin-oot.json``. Merlin refuses to hand it a dispatch of any other form
 (:func:`merlin.oot.repository.hooks.admit_forms`), and the probe and ``merlin oot run`` draw
 programs of every listed form. A form is ``dispatch`` followed by the features it
@@ -77,7 +77,7 @@ def form_of(dispatch: Any) -> str:
 
 
 def forms_of(text: str) -> list[dict[str, Any]]:
-    """``{form, sites, unit}`` for every dispatch of a ``merlin_iface`` v1 module, in program order."""
+    """``{form, sites, unit}`` for every dispatch of a ``merlin_iface`` module, in program order."""
     from merlin.compiler.frontend import ir
 
     rows = []
@@ -93,7 +93,7 @@ def _tensor(shape: tuple[int, ...], element: str) -> str:
 
 
 def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, scale: float = 1.0) -> str:
-    """One program in ``merlin_iface`` v1 whose only work is one dispatch of ``form``.
+    """One program in ``merlin_iface`` whose only work is one dispatch of ``form``.
 
     Arguments are the left operand(s), the right operand and the bias, in that order;
     the results are the committed values. ``unit`` names the dispatch's unit.
@@ -140,7 +140,7 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
         : ({types}) -> ({result_types})
     "func.return"({results_list}) : ({result_types}) -> ()
   }}) : () -> ()
-}}) {{merlin_iface.version = "1", merlin_iface.program = "forward",
+}}) {{merlin_iface.program = "forward",
      merlin_iface.units = {{{unit} = "probe"}}}} : () -> ()
 '''
 
