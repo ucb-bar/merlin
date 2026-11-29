@@ -35,13 +35,14 @@ def test_capacity_and_priority_come_from_the_host_and_the_environment(monkeypatc
     assert cpu_pool.capacity() == 3
     monkeypatch.delenv(cpu_pool.PRIORITY_ENV, raising=False)
     assert cpu_pool.priority() == cpu_pool.GRADE and cpu_pool.priority(cpu_pool.PREPARE) == cpu_pool.PREPARE
-    monkeypatch.setenv(cpu_pool.PRIORITY_ENV, "check")
-    assert cpu_pool.priority() == cpu_pool.CHECK
-    monkeypatch.setenv(cpu_pool.PRIORITY_ENV, "0")
-    assert cpu_pool.priority() == cpu_pool.AGENT
-    monkeypatch.setenv(cpu_pool.PRIORITY_ENV, "urgent")
-    with pytest.raises(ValueError):
-        cpu_pool.priority()
+    for raw, level in (("check", cpu_pool.CHECK), ("CHECK", cpu_pool.CHECK), ("Prepare", cpu_pool.PREPARE),
+                       ("0", cpu_pool.AGENT), ("7", 7), ("urgent", cpu_pool.GRADE), ("-2", 0)):  # fmt: skip
+        monkeypatch.setenv(cpu_pool.PRIORITY_ENV, raw)
+        assert cpu_pool.priority() == level, raw
+    assert cpu_pool.priority(environ={cpu_pool.PRIORITY_ENV: "agent"}) == cpu_pool.AGENT
+    monkeypatch.setenv(cpu_pool.PRIORITY_ENV, "CHECK")  # a slot that names no priority takes the environment's
+    with cpu_pool.slot(label="mine"):
+        assert cpu_pool.status()["holders"][0]["priority"] == cpu_pool.CHECK
 
 
 def test_processes_together_never_hold_more_than_the_capacity(tmp_path, monkeypatch):

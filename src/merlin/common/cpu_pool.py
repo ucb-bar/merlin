@@ -19,8 +19,8 @@ last file descriptor: nothing leaks. A request that cannot be served at once que
 is recognised by its free lock and removed). A waiter takes free slots only when enough are free
 for every live waiter ahead of it as well, so lower priority numbers are served first host-wide:
 ``AGENT`` (work an agent waits on) before ``GRADE`` before ``PREPARE`` before ``CHECK``
-(self-checks); within a priority, first come first served. :func:`priority` reads a caller's class
-from ``$MERLIN_CPU_PRIORITY`` (a name or number). Waiters poll (in-process releases wake them at once).
+(self-checks); within a priority, first come first served. A request that names no priority gets
+:func:`priority`: ``$MERLIN_CPU_PRIORITY`` (a class name in any case, or a number), else ``GRADE``. Waiters poll (in-process releases wake them at once).
 
 Nested requests reuse the held slot. A thread that holds a slot and asks for another one runs the
 inner block inside the outer slot without waiting (waiting there could deadlock: every slot held by
@@ -67,16 +67,22 @@ def capacity() -> int:
     return max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)
 
 
-def priority(default: int = GRADE) -> int:
-    """``$MERLIN_CPU_PRIORITY`` (``agent``, ``grade``, ``prepare``, ``check`` or 0-3), else ``default``."""
-    raw = os.environ.get(PRIORITY_ENV, "").strip().lower()
-    if not raw:
+def priority(default: int = GRADE, environ: Mapping[str, str] | None = None) -> int:
+    """The class ``$MERLIN_CPU_PRIORITY`` names (a class name in any case, or a number); ``default`` when unset or unknown.
+
+    The same reading as :func:`merlin.agent.nodes.cpu.priority`, which sets the variable for the
+    processes an agent run starts (grader tiers ``GRADE``, the broker and its helpers ``CHECK``).
+    """
+    raw = (os.environ if environ is None else environ).get(PRIORITY_ENV, "").strip()
+    if raw.lower() in NAMES:
+        return NAMES[raw.lower()]
+    try:
+        return max(0, int(raw))
+    except ValueError:
         return default
-    if raw in NAMES:
-        return NAMES[raw]
-    if raw.isdigit() and int(raw) in NAMES.values():
-        return int(raw)
-    raise ValueError(f"${PRIORITY_ENV}={raw!r} is not one of {', '.join(NAMES)} or 0-3")
+
+
+_priority = priority  # slot() and limit() take a ``priority`` argument that hides the function
 
 
 def directory() -> Path | None:
@@ -207,9 +213,10 @@ class _Gate:
                 continue
             try:
                 raw = json.loads(path.read_text() or "{}")
-            except (OSError, ValueError):
+            except (OSError, ValueError):  # a holder that is still writing its note
                 raw = {}
-            row = rows.setdefault(raw.get("hold", path.name), {k: raw.get(k) for k in ("pid", "priority", "label")})
+            row = rows.setdefault(raw.get("hold", path.name), {"pid": raw.get("pid"), "priority": raw.get("priority"),
+                                                               "label": raw.get("label") or ""})  # fmt: skip
             row["cpus"] = row.get("cpus", 0) + 1
         return list(rows.values())
 
@@ -242,18 +249,19 @@ def held() -> int:
 
 
 @contextmanager
-def slot(cpus: int = 1, *, priority: int = GRADE, label: str = "", timeout: float | None = None) -> Iterator[None]:
+def slot(cpus: int = 1, *, priority: int | None = None, label: str = "",
+         timeout: float | None = None) -> Iterator[None]:  # fmt: skip
     """Hold ``cpus`` CPUs of the host's allowance while the block runs; wait, by priority, until they are free.
 
-    A caller that already holds a slot (:func:`held`) runs the block inside it at once. ``timeout``
+    ``priority`` defaults to :func:`priority` (``$MERLIN_CPU_PRIORITY``, else ``GRADE``). A caller that already holds a slot (:func:`held`) runs the block inside it at once. ``timeout``
     (seconds) raises TimeoutError instead of waiting longer.
     """
     gate = None if held() else _gate("cpus", size=capacity())
     if gate is None:
         yield
         return
-    cpus = max(1, min(int(cpus), gate.size))
-    fds = gate.acquire(cpus, priority, _note(priority, label), timeout)
+    cpus, level = max(1, min(int(cpus), gate.size)), _priority() if priority is None else priority
+    fds = gate.acquire(cpus, level, _note(level, label), timeout)
     token = _HELD.set(cpus)
     try:
         yield
@@ -263,7 +271,7 @@ def slot(cpus: int = 1, *, priority: int = GRADE, label: str = "", timeout: floa
 
 
 @contextmanager
-def limit(name: str, concurrency: int, *, priority: int = GRADE, label: str = "",
+def limit(name: str, concurrency: int, *, priority: int | None = None, label: str = "",
           timeout: float | None = None) -> Iterator[None]:  # fmt: skip
     """At most ``concurrency`` blocks named ``name`` at once host-wide (take it before a CPU :func:`slot`)."""
     clean = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "limit"
@@ -271,7 +279,8 @@ def limit(name: str, concurrency: int, *, priority: int = GRADE, label: str = ""
     if gate is None:
         yield
         return
-    fds = gate.acquire(1, priority, _note(priority, label), timeout)
+    level = _priority() if priority is None else priority
+    fds = gate.acquire(1, level, _note(level, label), timeout)
     try:
         yield
     finally:
@@ -319,7 +328,7 @@ def status() -> dict:
     for path in sorted((root / "limits").glob("*")) if (root / "limits").is_dir() else ():
         other = _Gate(path, 0)
         limits[path.name] = {"held": sum(h["cpus"] for h in other.holders()), "queued": len(other.queue())}
-    return {"capacity": cap, "pool": str(root), "held": sorted(h["label"] or "" for h in holders),
+    return {"capacity": cap, "pool": str(root), "held": sorted(h["label"] for h in holders),
             "holders": holders, "held_cpus": sum(h["cpus"] for h in holders), "queued": len(gate.queue()),
             "limits": limits}  # fmt: skip
 
