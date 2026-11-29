@@ -1,0 +1,185 @@
+"""The hardware facts adapter: spec values, RTL agreement, disagreement and absence."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from merlin.compiler.hardware.isa.spec import IsaSpecError, resolve_fact_integer
+from merlin.contracts import hardware_facts, load_design
+from merlin.contracts.hardware_facts import FactDisagreement, Source
+from merlin.tools.circt.facts import Evidence, Fact, FactSet, SourceRef
+
+DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
+
+
+def _design(name="gemmini"):
+    return load_design(DESIGNS / name / "spec")
+
+
+def _evidence(module, file, line):
+    return (Evidence(module, f'"hw.module" @{module}', (SourceRef(file, line, 7),)),)
+
+
+def _storage(depth=4096, width=128, instances=4):
+    return Fact("storage.Bank.mem", "storage", "operand store",
+                {"module": "Bank", "memory": "mem", "instances": instances, "banks": 1, "depth": depth,
+                 "width": width, "total_bytes": instances * depth * width // 8, "authored": True},
+                _evidence("Bank", "src/Bank.scala", 12))
+
+
+def _array(edge=16, operand_bits=8):
+    ports = [{"name": "io_in_a", "direction": "input", "width": operand_bits},
+             {"name": "io_in_b", "direction": "input", "width": operand_bits},
+             {"name": "io_in_c", "direction": "input", "width": 32}]
+    return Fact("compute.Mac.mesh", "compute", "array",
+                {"unit": "Mac", "shape": [edge, edge], "unit_ports": ports}, _evidence("Mac", "src/Mac.scala", 9))
+
+
+def _command(accepted):
+    return Fact("command.funct", "command", "decoded funct",
+                {"source": "Top:io_funct", "field_width": 7,
+                 "accepted": [{"value": v, "name": f"F{v}"} for v in accepted]},
+                _evidence("Decoder", "src/Decoder.scala", 30))
+
+
+def _factset(*facts):
+    return FactSet("synthetic", "Top", {}, list(facts))
+
+
+def _value(facts, *path):
+    return resolve_fact_integer({"fact": ["facts", *path]}, facts.document, label="test")
+
+
+def test_spec_alone_supplies_every_value_with_a_spec_source():
+    facts = hardware_facts.derive(_design())
+    assert _value(facts, "memories", "scratchpad", "bytes") == 262144
+    assert _value(facts, "memories", "accumulator", "row_bytes") == 64
+    assert _value(facts, "mappings", "matmul", "tile", "k") == 16
+    assert _value(facts, "mappings", "matmul", "element_bits", "accumulator") == 32
+    assert _value(facts, "instructions", "MVIN", "payloads", "move_in", "rs2", "fields", "destination_rows",
+                  "offset") == 48
+    assert facts.source(("facts", "memories", "scratchpad", "bytes")) == Source(spec="sw.memories.scratchpad.bytes")
+    assert all(source.spec and not source.fact for source in facts.provenance.values())
+    assert hardware_facts.check(json.loads(facts.bytes)) == facts.document
+
+
+def test_agreeing_rtl_facts_are_recorded_with_their_citation():
+    command = _command(range(0, 128))
+    facts = hardware_facts.derive(_design(), _factset(_storage(), _array(), command))
+    source = facts.source(("facts", "memories", "scratchpad", "row_bytes"))
+    assert source == Source("sw.memories.scratchpad.row_elements*format.bits", "storage.Bank.mem",
+                            "src/Bank.scala:12:7")
+    assert facts.source(("facts", "mappings", "matmul", "tile", "n")).fact == "compute.Mac.mesh"
+    assert facts.source(("facts", "mappings", "matmul", "element_bits", "lhs")).fact == "compute.Mac.mesh"
+    funct = facts.source(("facts", "instructions", "MVIN", "fixed", 1, "value"))
+    assert funct.fact == "command.funct" and funct.spec == "isa.instructions[MVIN].match"
+    # The opcode run takes one value only, so the funct field cannot be said to speak to it.
+    assert facts.source(("facts", "instructions", "MVIN", "fixed", 0, "value")).fact is None
+    # The tile row count has no RTL counterpart.
+    assert facts.source(("facts", "mappings", "matmul", "tile", "m")).fact is None
+
+
+@pytest.mark.parametrize("fact, quantity, design_value, rtl_value", [
+    (_storage(width=256, depth=2048), "memories/scratchpad/row_bytes", 16, 32),
+    (_array(edge=32), "mappings/matmul/tile", "16x16", "[(32, 32)]"),
+    (_array(operand_bits=4), "mappings/matmul/element_bits/lhs", 8, 4),
+    (_command([v for v in range(128) if v != 2]), "instructions/MVIN/fixed/1/value", 2, "accepts"),
+])
+def test_disagreement_names_both_values(fact, quantity, design_value, rtl_value):
+    with pytest.raises(FactDisagreement) as error:
+        hardware_facts.derive(_design(), _factset(fact))
+    message = str(error.value)
+    assert message.startswith(quantity) and str(design_value) in message and str(rtl_value) in message
+    assert fact.id in message
+
+
+def test_a_quantity_neither_source_establishes_is_absent_and_refused():
+    facts = hardware_facts.derive(_design())
+    # A dense store's origin is a software allocation choice, not a hardware number.
+    for path in (("origin",), ("memories", "scratchpad", "origin_bytes"), ("memories", "nothing", "bytes")):
+        with pytest.raises(IsaSpecError, match="unresolved fact path"):
+            _value(facts, *path)
+    # A word-addressed store does not fix a row alignment.
+    atlas = hardware_facts.derive(_design("atlas"))
+    with pytest.raises(IsaSpecError, match="unresolved fact path"):
+        _value(atlas, "memories", "vmem", "alignment_rows")
+    assert _value(atlas, "memories", "vmem", "row_bytes") == 32
+
+
+def test_documents_without_complete_sources_are_refused():
+    document = hardware_facts.derive(_design()).document
+    unsourced = {**document, "facts": {**document["facts"], "extra": 1}}
+    with pytest.raises(ValueError, match="without a source"):
+        hardware_facts.check(unsourced)
+    for bad in (None, {"facts": document["facts"]}, {**document, "schema": "merlin.introspection"},
+                {**document, "facts": {**document["facts"], "unknown": "UNKNOWN"}}):
+        with pytest.raises(ValueError):
+            hardware_facts.check(bad)
+    with pytest.raises(ValueError):
+        Source()
+
+
+def test_fact_set_written_by_circt_round_trips_through_load(tmp_path):
+    (tmp_path / "facts.json").write_text(json.dumps(_factset(_storage(), _array()).to_json()))
+    facts = hardware_facts.load(DESIGNS / "gemmini" / "spec", tmp_path)
+    assert facts.origin["facts_dir"] == str(tmp_path.resolve())
+    assert facts.source(("facts", "memories", "scratchpad", "bytes")).fact == "storage.Bank.mem"
+    assert facts.bytes == hardware_facts.load(DESIGNS / "gemmini" / "spec", tmp_path).bytes
+
+
+CIRCT = os.environ.get("MERLIN_CIRCT_FACTS")
+DONOR = os.environ.get("MERLIN_GEMMINI_FACTS")
+
+
+@pytest.mark.skipif(not (CIRCT and DONOR), reason="set MERLIN_CIRCT_FACTS (merlin circt output root) and "
+                    "MERLIN_GEMMINI_FACTS (the donor introspection facts.json)")
+def test_gemmini_values_equal_the_donor_introspection_at_the_same_quantities():
+    facts = hardware_facts.load(DESIGNS / "gemmini" / "spec", Path(CIRCT) / "gemmini").facts
+    donor = json.loads(Path(DONOR).read_text())["facts"]
+    memories = {row["name"]: row for row in donor["memories"]}
+    accumulator, array = donor["memory_address_spaces"][0], donor["arrays"][0]
+    datapaths = {row["name"]: int(row["dtype"][1:]) for row in donor["datapaths"]}
+    interfaces = {row["name"]: row for row in donor["interfaces"]}
+    mvin = interfaces["register_bundle_layouts"]["bundles"]["MvinRs2"]["fields"]
+    mvin_spec = facts["instructions"]["MVIN"]["payloads"]["move_in"]["rs2"]["fields"]
+    pairs = [
+        (facts["memories"]["scratchpad"]["bytes"], memories["scratchpad.mem"]["bytes"]),
+        (facts["memories"]["scratchpad"]["row_bytes"], memories["scratchpad.mem"]["row_bits_rtl"] // 8),
+        (facts["memories"]["scratchpad"]["element_bits"], memories["scratchpad.mem"]["elem_bits"]),
+        (facts["memories"]["accumulator"]["bytes"], accumulator["bytes"]),
+        (facts["memories"]["accumulator"]["row_bytes"], accumulator["row_bytes"]),
+        (facts["memories"]["accumulator"]["element_bits"], accumulator["elem_bits"]),
+        (facts["mappings"]["matmul"]["tile"]["m"], array["rows"]),
+        (facts["mappings"]["matmul"]["tile"]["k"], array["rows"]),
+        (facts["mappings"]["matmul"]["tile"]["n"], array["cols"]),
+        (facts["mappings"]["matmul"]["element_bits"]["lhs"], datapaths["input"]),
+        (facts["mappings"]["matmul"]["element_bits"]["rhs"], datapaths["input"]),
+        (facts["mappings"]["matmul"]["element_bits"]["accumulator"], datapaths["accumulator"]),
+        (mvin_spec["destination_row"]["offset"], mvin["local_addr"]["offset"]),
+        (mvin_spec["destination_columns"]["offset"], mvin["num_cols"]["offset"]),
+        (mvin_spec["destination_rows"]["offset"], mvin["num_rows"]["offset"]),
+    ]
+    assert [left for left, _ in pairs] == [right for _, right in pairs]
+    table = interfaces["funct_decode_table"]
+    instructions = facts["instructions"].values()
+    assert {row["fixed"][0]["value"] for row in instructions} == {table["custom_opcode"]}
+    functs = {name: row["fixed"][1]["value"] for name, row in facts["instructions"].items()}
+    # The donor parsed the funct block of the ISA header and missed the counter command that
+    # the design declares and the RTL decodes (CIRCT accepts 126 in the funct field).
+    assert {name: value for name, value in functs.items() if value not in table["legal_funct"]} == {"COUNTER_OP": 126}
+    assert set(table["legal_funct"]) <= set(functs.values())
+
+
+@pytest.mark.skipif(not CIRCT, reason="set MERLIN_CIRCT_FACTS to the merlin circt output root")
+@pytest.mark.parametrize("design, facts_dir", [("gemmini", "gemmini"), ("atlas", "atlas")])
+def test_extracted_rtl_facts_agree_with_the_designs(design, facts_dir):
+    facts = hardware_facts.load(DESIGNS / design / "spec", Path(CIRCT) / facts_dir)
+    assert any(source.fact for source in facts.provenance.values())
+
+
+@pytest.mark.skipif(not CIRCT, reason="set MERLIN_CIRCT_FACTS to the merlin circt output root")
+def test_block_scaled_design_and_its_rtl_disagree_on_a_funct():
+    with pytest.raises(FactDisagreement, match="MX_READ_SMEM.* 28 "):
+        hardware_facts.load(DESIGNS / "mx_gemmini" / "spec", Path(CIRCT) / "gemmini-mx")
