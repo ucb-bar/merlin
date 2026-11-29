@@ -1,7 +1,7 @@
-"""``merlin oot``: check, probe, compile with, create and export out-of-tree compiler repositories.
+"""``merlin oot``: check, probe, compile with, run, create and export out-of-tree compiler repositories.
 
-``check`` and ``probe`` take ``--verdict`` to print a grading verdict, so they can be
-grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
+``check``, ``probe`` and ``run`` take ``--verdict`` to print a grading verdict, so they
+can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from merlin.oot import layout, probe, scaffold, versions
+from merlin.oot import run as execution
 from merlin.oot.manifest import FLAVORS
 
 
@@ -44,15 +45,25 @@ def _check(args) -> int:
     return 0 if report.ok else 1
 
 
+def _families(args) -> tuple[str, ...] | None:
+    """``--families a,b``; None means the manifest's ``accepts``."""
+    names = [n.strip() for n in (args.families or "").split(",") if n.strip()]
+    return tuple(names) or None
+
+
 def _probe(args) -> int:
-    report = probe.probe(_repo(args), count=args.count, seed=args.seed, timeout_s=args.timeout, sandbox=args.sandbox)
+    report = probe.probe(
+        _repo(args), count=args.count, seed=args.seed, timeout_s=args.timeout, sandbox=args.sandbox,
+        families=_families(args),
+    )  # fmt: skip
     if args.verdict:
         checks = [{"name": r.program, "passed": r.passed, "detail": r.detail} for r in report.results]
         if report.build_error:
             checks = [{"name": "build", "passed": False, "detail": report.build_error}]
         passed = sum(c["passed"] for c in checks)
         summary = f"{passed}/{len(checks)} unseen programs compiled through every level (seed {report.seed})"
-        print(json.dumps({"passed": report.passed, "summary": summary, "checks": checks}))
+        print(json.dumps({"passed": report.passed, "summary": summary, "checks": checks, "seed": report.seed,
+                          "programs": report.programs}))  # fmt: skip
         return 0
     print(json.dumps(report.to_dict(), indent=2))
     return 0 if report.passed else 1
@@ -67,6 +78,31 @@ def _compile(args) -> int:
     for stage in record["stages"]:
         print(f"{stage['level']:<12} {args.out / stage['ir']}")
     return 0
+
+
+def _run(args) -> int:
+    options = dict(
+        engine=args.engine, count=args.count, seed=probe.eval_seed(args.seed), families=_families(args),
+        sandbox=args.sandbox, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
+    )  # fmt: skip
+    try:
+        tools = execution.Tools.find()
+        out = args.out or execution.default_out(args.engine, options["seed"])
+        report = execution.run(_repo(args), out=out / "candidate" if args.baseline else out, tools=tools, **options)
+        baseline = None
+        if args.baseline:
+            baseline = execution.run(args.baseline.resolve(), out=out / "baseline", tools=tools, **options)
+    except execution.ToolsMissing as exc:
+        if args.verdict:  # a host without the engine is a grader error, not a failing compiler
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        raise
+    result = execution.verdict(report, baseline)
+    if args.verdict:
+        print(json.dumps(result))
+        return 0
+    print(json.dumps({**result, "report": report.to_dict()}, indent=2))
+    return 0 if result["passed"] else 1
 
 
 def _new(args) -> int:
@@ -98,7 +134,8 @@ def register(commands) -> None:
     pr = commands.add_parser("probe", help="compile unseen programs through every dialect level")
     pr.add_argument("repo", type=Path, nargs="?")
     pr.add_argument("--count", type=int, default=6)
-    pr.add_argument("--seed", type=int, help="default: a fresh seed each time")
+    pr.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed each time")
+    pr.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
     pr.add_argument("--timeout", type=float, default=300.0, help="seconds per program")
     pr.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     pr.add_argument(
@@ -107,6 +144,22 @@ def register(commands) -> None:
         help="run the repository's code under codex sandbox ($MERLIN_LOOP_DENY hidden)",
     )
     pr.set_defaults(func=_probe)
+    ex = commands.add_parser("run", help="compile unseen programs, run them on an engine and check every output")
+    ex.add_argument("repo", type=Path, nargs="?")
+    ex.add_argument("--engine", choices=execution.ENGINES, default="spike")
+    ex.add_argument("--count", type=int, default=4)
+    ex.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
+    ex.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
+    ex.add_argument("--max-dim", type=int, default=96, help="largest m, k or n drawn")
+    ex.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per engine run")
+    ex.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
+    ex.add_argument(
+        "--out", type=Path, help="where ELFs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
+    )
+    ex.add_argument("--baseline", type=Path, help="a second repository: same programs, report speedups over it")
+    ex.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
+    ex.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    ex.set_defaults(func=_run)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")
