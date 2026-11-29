@@ -9,6 +9,8 @@ MX-Gemmini is the microscaling Gemmini on branch `gemmini-mx-cleanup-mixed-prec`
 | cycle-accurate | `verilator-mx` | the chipyard Verilator simulation of `MxGemminiRocketConfig`, with SimDRAM's `mm_magic` memory | both tests pass; `matmul_tiled_fp8_64x64` takes about 2.5 minutes |
 | fpga-sim | none | no FireSim bitstream with the MX unit exists | |
 
+`verilator-mx` declares `"concurrency": 8, "cpus": 1` in its `run`: at most eight of its runs at once on the host, across every Merlin process, each holding one slot of the host's CPU pool (`docs/cpu-pool.md`).
+
 **Caution: integer code.** libgemmini still executes Gemmini's integer (int8) commands, but the MX RTL does not compute them. Run through Merlin's harness, the Gemmini fixture compiler, which emits int8 matmuls, passes on `spike-mx` and `spike-mx-timed`. It fails every output on `verilator-mx`, where every element reads `0x7F7F7F7F`. A program for this target is correct only if it is correct on `verilator-mx`. The Spike levels are for MX code that the branch's own tests cover.
 
 The model's header (`software/libgemmini/gemmini_params.h`) has `ACC_ROWS 1024`, while the elaborated RTL's has 512. The timing model's qualification has not been established; the branch's own notes report RTL-calibrated agreement on its kernels.

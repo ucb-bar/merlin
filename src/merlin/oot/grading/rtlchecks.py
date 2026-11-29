@@ -65,6 +65,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from merlin.common import cpu_pool
 from merlin.oot import designs
 from merlin.oot.engines import ToolsMissing
 from merlin.oot.grading import forbidden
@@ -407,7 +408,7 @@ def capture(tools: Tools, elf: Path, params: list[Param], program: str, *, timeo
     log = elf.with_suffix(".log")
     command = [str(spike(tools)), "-l", "--log-commits", f"--log={log}", *([f"--isa={isa}"] if isa else []), str(elf)]
     try:
-        subprocess.run(command, capture_output=True, text=True, timeout=timeout_s)
+        subprocess.run(command, capture_output=True, text=True, timeout=timeout_s, env=cpu_pool.child_env())
     except subprocess.TimeoutExpired:
         log.unlink(missing_ok=True)
         return Trace(program, error=f"spike timed out after {timeout_s:.0f}s")

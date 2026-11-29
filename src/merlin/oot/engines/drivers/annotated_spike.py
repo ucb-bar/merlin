@@ -37,6 +37,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from merlin.common import cpu_pool
 from merlin.oot.engines.base import Engine, Job, ToolsMissing, register
 
 SCOPE, EVIDENCE, REPORT = "spike-timing-scope.json", "spike-timing-scope-evidence.json", "spike-timing.json"
@@ -197,7 +198,7 @@ class AnnotatedSpike(Engine):
         if objdump is None or not objdump.is_file():
             raise ToolsMissing(f"no {OBJDUMP} in the RISC-V toolchain")
         proc = subprocess.run([str(objdump), "-d", "--no-show-raw-insn", str(job.elf)], capture_output=True,
-                              text=True, timeout=120, stdin=subprocess.DEVNULL)  # fmt: skip
+                              text=True, timeout=120, stdin=subprocess.DEVNULL, env=cpu_pool.child_env())  # fmt: skip
         if proc.returncode != 0:
             raise ScopeError(f"objdump failed: {proc.stderr.strip()[-200:]}")
         model = json.loads(self.files()["model"].read_text())
