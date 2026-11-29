@@ -10,7 +10,7 @@ ACCUMULATOR_BANK_ROWS = 512
 SCRATCHPAD_BYTES = SCRATCHPAD_BANKS * SCRATCHPAD_BANK_ROWS * ARRAY_DIM * OPERAND_BITS // 8
 ACCUMULATOR_BYTES = ACCUMULATOR_BANKS * ACCUMULATOR_BANK_ROWS * ARRAY_DIM * ACCUMULATOR_BITS // 8
 
-SOFTWARE = {'schema': 'merlin.design.sw.v2',
+SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'gemmini',
  'configuration': {'mesh_dim': ARRAY_DIM,
                    'scratchpad_banks': SCRATCHPAD_BANKS,

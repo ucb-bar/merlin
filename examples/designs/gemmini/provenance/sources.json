@@ -1,5 +1,4 @@
 {
-  "schema_version": 1,
   "source_project": "SpecIR",
   "source_commit": "adec55144393418abbcf6191513d768d58c58f9f",
   "source_selection": "Derived from current specification declarations and the assembled instruction export, including uncommitted source changes.",
@@ -10,36 +9,36 @@
       "source_path": "examples/designs/gemmini/spec/sw.py",
       "differs_from_source_commit": true,
       "reference_sha256": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
-      "sha256": "99a5b603de8c6d254fde3a9cb28ae6c6ffe1274ecfc962e24d6a3423fb3d09fc"
+      "sha256": "09ec1b2b8a64fa03d9da0886868fb8be6aa702063296539213120145767a8c10"
     },
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/gemmini/spec/nums.py",
       "differs_from_source_commit": true,
       "reference_sha256": "a34afc2a2c01ba3230fcc644d66d53a7c9b834f01af79455d7e2e7b4536d3b5f",
-      "sha256": "2f432c274629a5067d80ac47b0e61501ac666f5cfe06b70e8fa95b46480580e5"
+      "sha256": "1d5372702a76806101907deb169591e3ff945b27ef643e8b36449b3950148c8b"
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/gemmini/spec/isa.py",
-      "differs_from_source_commit": false,
+      "differs_from_source_commit": true,
       "reference_sha256": "a2497665d94402594e1703a11489d37e54ec6e6ab65fecb33dba4fed4bd82372",
-      "sha256": "b2f83f7f38e1ea641681329a482cc7687e1b1eeff12654db26e6f62b1e0c9ea0"
+      "sha256": "c61f42b5bd4427eda54442938161d3693ba2643b6e5824197f3a16ae4b656b11"
     },
     {
       "path": "spec/app.py",
       "source_path": "examples/designs/gemmini/spec/app.py",
       "differs_from_source_commit": true,
       "reference_sha256": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
-      "sha256": "92fec2e545f7d6bf2c6c9de5c501431e7f27412ce9889083b857cca315e2329f"
+      "sha256": "4c36ddb5fff63f0d7b28160704746bcfcc5c28fb2061e71aaffc77f28a946cd5"
     }
   ],
   "notices": [
     "LICENSE"
   ],
-  "public_format": "merlin.design.v1",
+  "public_format": "merlin.design",
   "derived_instruction_catalog_sha256": "595d0d1504a7149fc982df6b902af820f9185f5682ce02aa29b0532dbf1cee4f",
-  "public_isa_sha256": "454810d9e3a0ef0e029674896a1cecd73689c7801372db69a7dec9f867fa3ea4",
+  "public_isa_sha256": "d33e3b07425493cb5216acc7fa45f362fe5fb6de60f063f9806c12927d6e4cf8",
   "migration_sources": {
     "accumulator_scale_and_relu": "gemmini-refactored@9c6dfe8d, src/gemmini/conversion/from_interface.py; gemmini-rocc-tests/include/gemmini_params.h ACC_SCALE",
     "evaluation": "merlin-full-model@e7df771e8, examples/gemmini/numerics and examples/gemmini/protocol/recipes",

@@ -1,6 +1,6 @@
 """Selected VMEM geometry and MXU0 matrix implementation boundary."""
 
-SOFTWARE = {'schema': 'merlin.design.sw.v1',
+SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'atlas',
  'configuration': {'tile': 32,
                    'mreg_banks': 32,
