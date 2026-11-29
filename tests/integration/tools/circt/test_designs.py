@@ -95,6 +95,8 @@ def test_gemmini_mx_storage_and_mesh(gemmini_mx):
     assert (spad["instances"], spad["total_bytes"]) == (4, 256 * 1024)
     acc = gemmini_mx.get("storage.AsymmetricTwoPortSyncMem.banks").value
     assert acc["total_bytes"] == 64 * 1024
+    # SyncMem.scala writes both chunk memories of one accumulator at io.waddr: a 1024-bit word, 256 deep
+    assert (acc["instances"], acc["banks"], acc["slices"], acc["depth"], acc["width"]) == (2, 1, 2, 256, 1024)
     scales = gemmini_mx.get("storage.ScalingFactorMem.subs").value
     assert (scales["banks"], scales["total_bytes"]) == (8, 16 * 1024)
     (mesh,) = (f.value for f in gemmini_mx.of_kind("compute"))
