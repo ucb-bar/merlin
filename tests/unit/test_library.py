@@ -60,3 +60,17 @@ def test_staging_copies_the_selection_with_digests(tmp_path):
 def test_every_library_prompt_parses():
     for prompt in library.load():
         assert prompt.body.strip(), prompt.id
+
+
+@pytest.mark.parametrize("name, present, absent", [
+    ("gemmini", {"compute/systolic", "communication/rocc", "memory/scratchpad-accumulator", "numerics/int8-int32-accumulation"},
+     {"communication/mmio-csr", "numerics/block-scaled", "compute/simt"}),
+    ("atlas", {"compute/systolic", "communication/mmio-csr", "communication/dma", "numerics/mixed-precision-float"},
+     {"communication/rocc", "memory/scratchpad-accumulator", "numerics/int8-int32-accumulation"}),
+    ("mx_gemmini", {"communication/rocc", "numerics/block-scaled", "numerics/mixed-precision-float"},
+     {"compute/systolic", "compute/vector", "communication/mmio-csr"}),
+])
+def test_library_selection_follows_each_designs_traits(name, present, absent):
+    chosen = {p.id for p in library.select(derive(load_design(DESIGNS / name / "spec")))}
+    assert present <= chosen and not absent & chosen
+    assert {"method/evidence", "method/generalization"} <= chosen
