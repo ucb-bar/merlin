@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -132,3 +133,40 @@ def test_broker_runs_as_a_module(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["result"]["tools"][0]["name"] == "design_inspect"
+
+
+def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
+    from merlin.agent.nodes.tools import oot
+    from merlin.oot import run as execution
+
+    seen = []
+
+    def fake_run(repo, **options):
+        seen.append({**options, "env": {k: os.environ.get(k) for k in oot.HIDDEN_ENV}})
+        out = options["out"] / "matmul_0_2x3x4"
+        out.mkdir(parents=True)
+        (out / "harness.c").write_text("int main(void) { return 0; }\n")
+        result = execution.Outcome("matmul_0_2x3x4", "matmul", {"m": 2, "k": 3, "n": 4}, True, "50 cycles", 50)
+        return execution.RunReport(options["engine"], options["seed"], [], [result])
+
+    monkeypatch.setattr(execution, "run", fake_run)
+    monkeypatch.setenv("MERLIN_EVAL_SEED", "1")
+    monkeypatch.setenv("MERLIN_BASELINE", str(tmp_path / "seed"))
+    broker = _broker(tmp_path, "oot")
+    text, error = broker.call("oot_run", {"engine": "verilator", "count": 1})
+    assert not error, text
+    (call,) = seen
+    # The agent draws from its own seed space, never the evaluation's, with the evaluation variables unset.
+    assert call["env"] == dict.fromkeys(oot.HIDDEN_ENV) and call["seed"] == oot.SEED_SPACE + oot.PUBLIC_SEED
+    assert call["sandbox"] and call["count"] == 1 and call["max_dim"] == 16 and call["timeout_s"] == oot.TIMEOUT_S
+    assert os.environ["MERLIN_EVAL_SEED"] == "1"  # the broker's own environment is restored
+    reply = json.loads(text)
+    (program,) = reply["programs"]
+    assert reply["passed"] and program["cycles"] == 50 and program["harness"].endswith("harness.c")
+    assert "log" not in program and reply["summary"] == "1/1 programs correct on verilator (seed 0)"
+    for too_big in ({"count": oot.MAX_COUNT + 1}, {"max_dim": oot.MAX_DIM + 1}, {"count": 0}):
+        text, error = broker.call("oot_run", too_big)
+        assert error and "count must be" in text
+    text, error = broker.call("oot_run", {"baseline": str(tmp_path / "seed")})
+    assert error and text.startswith("refused: unknown arguments")
+    assert len(seen) == 1

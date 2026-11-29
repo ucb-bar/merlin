@@ -350,6 +350,18 @@ def default_out(engine: str, seed: int) -> Path:
     return Path(run_dir) / "oot-run" / f"{tag}-{engine}-seed{seed}"
 
 
+def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
+    """The repository to compare against: ``given``, else ``$MERLIN_BASELINE`` when the tier opted in.
+
+    The architect sets ``MERLIN_BASELINE`` (the seed version) for every tier of a seeded run;
+    only a tier that passes ``--baseline-from-env`` uses it, so no tier changes meaning by accident.
+    """
+    if given is not None or not from_env:
+        return given
+    value = os.environ.get("MERLIN_BASELINE", "").strip()
+    return Path(value) if value else None
+
+
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
          target: str, timeout_s: float, jail, env, isa) -> Outcome:  # fmt: skip
     outcome = Outcome(program.name, program.family, program.shape, False)
@@ -463,6 +475,7 @@ __all__ = [
     "RunReport",
     "Tools",
     "ToolsMissing",
+    "baseline_repo",
     "harness",
     "inputs_for",
     "prototype",

@@ -86,6 +86,31 @@ A compiler experiment (`"loop": "compiler"` with an `oot` section) keeps every g
 - **Start a new run from an earlier compiler:** add `"seed": {"from": "<earlier run dir>", "ref": "version-1"}` to its config. The new run is graded fresh before round 0, so it inherits no results. Its history continues as `version-2`.
 - **Review or publish a compiler:** `python -m merlin.oot export <run_dir> <dest>`.
 
+## Performance study
+
+The level study asks whether an agent builds a correct compiler. A performance study asks whether it makes a correct compiler faster. Seed every run from a compiler version that already passes, and add a final tier that executes the same programs with the result and with the seed. In a copy of `compiler/run.json` (say `compiler/speedup.json`):
+
+```json
+"seed": {"from": "<run dir of a correct compiler>", "ref": "version-1"},
+```
+
+and, in `grader.tiers`:
+
+```json
+{"name": "speedup", "cwd": "grader", "timeout_s": 3600, "final": true,
+ "argv": ["{python}", "-m", "merlin.oot", "run", "--verdict", "--engine", "verilator", "--baseline-from-env",
+          "--count", "8", "--families", "matmul,matmul_bias", "--max-dim", "24", "--timeout", "480", "--sandbox"]}
+```
+
+Its study file differs from `compiler/study.json` only in the run config: `{"name": "gemmini-compiler-speedup", "run": "speedup.json", "repeats": 3, "eval_seed": 2, "arms": [{"level": 1}, {"level": 3}]}`.
+
+- **The baseline is where the run started.** The architect extracts the seed version once into `<run_dir>/baseline/`, hides it from the agent like the run's other records, and gives every tier `MERLIN_BASELINE=<run_dir>/baseline`. Only a tier that passes `--baseline-from-env` uses it. An unseeded run has no baseline, and the same tier then grades without speedups.
+- **Identical programs, gated on correctness.** The tier draws its programs from the eval seed and compiles and runs each with both compilers. A program passes only if both results are correct. The verdict's `metrics` carry `speedup` (the geomean over programs of baseline cycles / candidate cycles) and `speedup_by_program`.
+- **Where to read it.** `results.md` gives each arm's final pass rate. The speedup is in each run's final verdict: `final.verdict.metrics.speedup` in `state.json`, and the `final` section of `experiment/reproduce.json`.
+- **Keep the seed's records hidden.** The seed run's directory holds its own final verdict, which lists the programs it was graded on. Put that directory in `MERLIN_AGENT_DENY` and use a different `eval_seed` from the study that produced the seed.
+
+During a round the author can execute its own output with the `oot` tool's `oot_run` action: a few small programs, from public seeds, never the eval seed or the baseline.
+
 ## What a run records
 
 Per run directory:
