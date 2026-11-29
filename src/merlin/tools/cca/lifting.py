@@ -191,18 +191,19 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     return layouts, patterns, design.isa["xlen"], info
 
 
-def load_target(description: Path, facts_dir: Path) -> Target:
+def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
     """A design's target description, joined with its RTL facts and, when it names one, its design description.
 
     With ``spec``, the description's instructions give the host register width, the word bits the RTL
     catalog leaves out (such as Gemmini's RoCC opcode, decoded outside the accelerator), the registers
-    each command reads and writes, and its operand fields and payload forms.
+    each command reads and writes, and its operand fields and payload forms. ``facts_dir`` may be an
+    already loaded :class:`FactSet`; the target then records no facts directory.
     """
     description = Path(description)
     doc = json.loads(description.read_text())
     if doc.get("schema") != "merlin.cca_target.v1":
         raise LiftError(f"{description}: expected schema merlin.cca_target.v1")
-    facts = FactSet.read(Path(facts_dir) / "facts.json")
+    facts = facts_dir if isinstance(facts_dir, FactSet) else FactSet.read(Path(facts_dir) / "facts.json")
     m = doc["machine"]
     cmd = doc["commands"]
     catalog = facts.get(cmd["catalog"])
@@ -256,7 +257,7 @@ def load_target(description: Path, facts_dir: Path) -> Target:
                                             "names": fact.value["names"]})
     return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
-                  str(description), str(Path(facts_dir)), spec_info)
+                  str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info)
 
 
 # ---- programs ---------------------------------------------------------------------------------

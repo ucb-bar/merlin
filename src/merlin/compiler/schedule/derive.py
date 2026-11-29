@@ -2,13 +2,26 @@
 
 The design's software view supplies the memories (rows, row bytes, banks), which store a
 mapping accumulates into, the square tile a stationary mapping addresses, the hazard
-policy and the wait instructions. Optional RTL facts from ``merlin circt`` are compared
-with the declared storage and array shape; a disagreement raises, and agreement is
-recorded in the machine's provenance. A quantity neither source determines is an
-:class:`Unknown` with its reason.
+policy and the wait instructions. RTL facts from ``merlin circt`` are compared with them
+wherever both speak:
+
+- A declared memory joins the one authored RTL memory of equal capacity. When one RTL word is
+  one declared row, the word width fixes the row's element width, the RTL arrays are the banks and
+  their depth the rows per bank: a declared bank count must equal it, and an undeclared one is
+  taken from it. When a row spans several RTL words, the facts do not say which arrays it spans.
+- The square stationary tile joins the two-dimensional square RTL compute arrays.
+- With a command binding (a ``merlin cca`` target description), each instruction of the design
+  joins the RTL command of equal mask and match (:func:`merlin.tools.cca.lifting.load_target`).
+  The machine records which instructions the RTL decodes; one a mapping, a readout or a wait
+  names must be decoded.
+
+A disagreement raises with both values and their sources, agreement is recorded in the machine's
+provenance, and a quantity neither source determines is an :class:`Unknown` with its reason.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from merlin.compiler.schedule.kernel_ir.machine import (
     GeometryDisagreement,
@@ -19,8 +32,21 @@ from merlin.compiler.schedule.kernel_ir.machine import (
     Unknown,
 )
 from merlin.contracts.traits import derive as derive_traits
+from merlin.tools.circt.facts import FactSet
 
 _COMPUTE_KINDS = (("systolic", "systolic"), ("vector", "vector"), ("simt", "simt"), ("scalar", "scalar"))
+
+
+class DecodeDisagreement(GeometryDisagreement):
+    """The design relies on an instruction its RTL does not decode, or binds commands of another design."""
+
+
+def load_facts(source) -> FactSet | None:
+    """RTL facts from a :class:`FactSet`, a ``facts.json`` file or a ``merlin circt`` output directory."""
+    if source is None or isinstance(source, FactSet):
+        return source
+    path = Path(source)
+    return FactSet.read(path / "facts.json" if path.is_dir() else path)
 
 
 def _hazard(programming: dict) -> tuple[str | None, tuple[Unknown, ...]]:
@@ -52,32 +78,116 @@ def _array_edge(design, traits) -> tuple[int | None, tuple[Unknown, ...], str]:
     return None, (Unknown("array_edge", f"stationary mappings declare tiles with edges {sorted(edges)}"),), ""
 
 
-def _check_storage(memory: Memory, facts) -> str | None:
-    """The fact id whose banks and bytes equal ``memory``, or None when no fact speaks to it."""
-    for fact in (facts.of_kind("storage") if facts is not None else ()):
-        value = fact.value
-        if memory.banks and value["banks"] * value["instances"] == memory.banks and memory.nbytes == value["total_bytes"]:
-            return fact.id
-    return None
+def _banks(name: str, memory: Memory, record: dict, facts: FactSet | None) -> tuple[int | None, list[Unknown], dict]:
+    """The bank count of ``memory``, checked against the authored RTL memory of equal capacity."""
+    declared, key = memory.banks, f"memory.{name}"
+    if facts is None:
+        unresolved = [Unknown("memory.banks", "the design leaves the bank partition unresolved", name)]
+        return declared, unresolved if declared is None else [], {}
+    stores = [f for f in facts.of_kind("storage")
+              if f.value.get("authored", True) and memory.nbytes is not None and f.value.get("total_bytes") == memory.nbytes]
+    if len(stores) != 1:
+        note = (f"rtl: authored storage facts {[f.id for f in stores]} all hold {memory.nbytes} bytes" if stores
+                else f"rtl: no authored storage fact holds {memory.nbytes} bytes")
+        unresolved = [Unknown("memory.banks", f"the design leaves the bank partition unresolved; {note}", name)]
+        return declared, unresolved if declared is None else [], {key: note}
+    fact = stores[0]
+    value = fact.value
+    arrays = value["instances"] * value["banks"]
+    shape = f"{value['instances']} instance(s) x {value['banks']} bank(s) x {value['depth']} x {value['width']} bits"
+    provenance = {key: f"rtl:{fact.id} ({memory.nbytes} bytes)"}
+    row_bits = memory.row_bytes * 8 if memory.row_bytes is not None else None
+    if value["width"] != row_bits:
+        note = (f"a declared row is {row_bits} bits and rtl:{fact.id} is {shape}; which of its arrays a row "
+                "spans is not in the facts")
+        if declared is None:
+            return None, [Unknown("memory.banks", f"the design leaves the bank partition unresolved; {note}", name)], provenance
+        provenance[f"{key}.banks"] = f"software.memories.{name}.banks; not compared: {note}"
+        return declared, [], provenance
+    provenance[f"{key}.row_bits"] = (f"{row_bits} = software.memories.{name}.row_elements x "
+                                     f"numerics.formats.{record['format']}.bits = rtl:{fact.id} width")
+    if declared is None:
+        provenance[f"{key}.banks"] = f"rtl:{fact.id} ({shape})"
+        return arrays, [], provenance
+    if declared != arrays:
+        raise GeometryDisagreement(
+            f"memory {name!r}: the design declares {declared} banks (software.memories.{name}.banks) but RTL "
+            f"storage fact {fact.id} is {shape}, {arrays} arrays of {value['depth']} rows; one of the two is stale")
+    provenance[f"{key}.banks"] = f"software.memories.{name}.banks = rtl:{fact.id} ({shape})"
+    return declared, [], provenance
 
 
-def _check_edge(edge: int, facts) -> str | None:
-    for fact in (facts.of_kind("compute") if facts is not None else ()):
-        shape = fact.value.get("shape") or []
-        if len(shape) == 2 and shape[0] == shape[1]:
-            if shape[0] != edge:
-                raise GeometryDisagreement(
-                    f"the design's stationary tile edge is {edge} but RTL compute fact {fact.id} is a "
-                    f"{shape[0]}x{shape[1]} array; one of the two is stale")
-            return fact.id
-    return None
+def _check_edge(edge: int, facts: FactSet) -> str:
+    """The square RTL compute arrays of edge ``edge``; raise when every square array has another edge."""
+    arrays = [(f.id, list(f.value.get("shape") or [])) for f in facts.of_kind("compute")]
+    square = [(i, s) for i, s in arrays if len(s) == 2 and s[0] == s[1]]
+    matching = [i for i, s in square if s[0] == edge]
+    if matching:
+        return ",".join(matching)
+    if square:
+        found = "; ".join(f"{i} is {s[0]}x{s[1]}" for i, s in square)
+        raise GeometryDisagreement(
+            f"the design's stationary tile edge is {edge} (software.mappings[*].tile) but every square RTL "
+            f"compute array has another edge: {found}; one of the two is stale")
+    others = "; ".join(f"{i} {'x'.join(map(str, s)) or '?'}" for i, s in arrays)
+    return f"no square two-dimensional RTL compute array ({others or 'no compute facts'})"
 
 
-def from_design(design, facts=None) -> Machine:
-    """The machine of ``design`` (a :class:`merlin.contracts.Design`), checked against ``facts``.
+def _named_instructions(design) -> set[str]:
+    """Instructions the design's mappings, readouts and waits are written with."""
+    sw = design.software
+    ids = {ins["id"] for ins in design.isa["instructions"]}
+    names = {stage["instruction"] for mapping in (sw.get("mappings") or {}).values()
+             for stage in mapping.get("stages") or ()}
+    names |= set((sw.get("programming") or {}).get("wait_instructions") or ())
+    for forms in (sw.get("readout_bindings") or {}).values():
+        for form in forms.values():
+            names |= {row[0] for row in form.values() if isinstance(row, list) and row and row[0] in ids}
+    return names
 
-    ``facts`` is an optional :class:`merlin.tools.circt.facts.FactSet` for the same hardware.
+
+def _decoded(design, facts: FactSet, commands) -> tuple[dict[str, str | None], dict]:
+    """Each instruction of ``design`` -> the RTL command decoding its encoding, or None."""
+    from merlin.tools.cca.lifting import Target, load_target
+
+    target = commands if isinstance(commands, Target) else load_target(Path(commands), facts)
+    if target.design != facts.design:
+        raise ValueError(f"the command binding was loaded with RTL facts of {target.design!r}, not {facts.design!r}")
+    if target.spec is None:
+        raise ValueError(f"{target.description}: the command binding names no design description, so its commands "
+                         "cannot be joined with instruction ids")
+    if target.spec["sha256"] != design.sha256:
+        raise DecodeDisagreement(
+            f"the command binding {target.description} joins RTL commands with design {target.spec['sha256'][:12]} "
+            f"({target.spec['path']}) but the machine is built from design {design.sha256[:12]}")
+    catalog = ",".join(sorted({p.fact for p in target.patterns}))
+    decoded: dict[str, str | None] = {ins["id"]: None for ins in design.isa["instructions"]}
+    for name, layout in target.layouts.items():
+        if layout.spec:
+            decoded[layout.spec] = name
+    missing = sorted(i for i in _named_instructions(design) if decoded.get(i) is None)
+    if missing:
+        raise DecodeDisagreement(
+            f"the design's mappings, readouts or waits use {missing}, but RTL command catalog {catalog} decodes no "
+            "command with their mask and match; the description or the RTL is stale")
+    provenance = {"instructions": f"{sum(v is not None for v in decoded.values())}/{len(decoded)} decoded by "
+                                  f"rtl:{catalog} via {target.description}"}
+    if target.spec["decoded_not_described"]:
+        provenance["instructions.rtl_only"] = ",".join(target.spec["decoded_not_described"])
+    return decoded, provenance
+
+
+def from_design(design, facts=None, commands=None) -> Machine:
+    """The machine of ``design`` (a :class:`merlin.contracts.Design`), checked against RTL ``facts``.
+
+    ``facts`` is a :class:`merlin.tools.circt.facts.FactSet` for the same hardware, or a path that
+    :func:`load_facts` reads. ``commands`` binds the RTL command catalog to instruction words: a
+    ``merlin cca`` target description (``cca.json``) or a loaded
+    :class:`merlin.tools.cca.lifting.Target`; it needs ``facts``.
     """
+    facts = load_facts(facts)
+    if commands is not None and facts is None:
+        raise ValueError("a command binding is checked against RTL facts; pass facts as well")
     sw = design.software
     traits = derive_traits(design)
     programming = sw.get("programming") or {}
@@ -92,11 +202,12 @@ def from_design(design, facts=None) -> Machine:
         memory = Memory(name=name, rows=record.get("rows"), row_bytes=record.get("row_bytes"),
                         banks=record.get("banks"), accumulates=name in accumulating,
                         source=f"software.memories.{name}")
-        if memory.banks is None:
-            unknowns.append(Unknown("memory.banks", "the design leaves the bank partition unresolved", name))
-        if facts is not None:
-            fact = _check_storage(memory, facts)
-            provenance[f"memory.{name}"] = f"rtl:{fact}" if fact else "rtl: no storage fact with equal banks and bytes"
+        banks, bank_unknowns, bank_provenance = _banks(name, memory, record, facts)
+        unknowns.extend(bank_unknowns)
+        provenance.update(bank_provenance)
+        if banks != memory.banks:
+            memory = Memory(name=name, rows=memory.rows, row_bytes=memory.row_bytes, banks=banks,
+                            accumulates=memory.accumulates, source=f"{memory.source}; banks from rtl")
         memories.append(memory)
 
     edge, edge_unknowns, edge_source = _array_edge(design, traits)
@@ -104,8 +215,7 @@ def from_design(design, facts=None) -> Machine:
     if edge is not None:
         provenance["array_edge"] = edge_source
         if facts is not None:
-            fact = _check_edge(edge, facts)
-            provenance["array_edge.rtl"] = fact or "no square RTL compute array"
+            provenance["array_edge.rtl"] = _check_edge(edge, facts)
 
     kind = next((k for trait, k in _COMPUTE_KINDS if trait in traits.present), None)
     units = []
@@ -119,10 +229,17 @@ def from_design(design, facts=None) -> Machine:
 
     syncs = tuple(Sync(instr, "completion", source="software.programming.wait_instructions")
                   for instr in programming.get("wait_instructions") or ())
+    decoded: dict[str, str | None] = {}
     if facts is not None:
         provenance["facts"] = f"{facts.design}:{facts.top}"
+        if commands is None:
+            unknowns.append(Unknown("instructions.decoded", "RTL facts came without a command binding (a merlin cca "
+                                    "target description), so instruction encodings were not joined with RTL commands"))
+        else:
+            decoded, decode_provenance = _decoded(design, facts, commands)
+            provenance.update(decode_provenance)
     return Machine(target=design.name, hazard_resolution=hazard, units=tuple(units), memories=tuple(memories),
-                   syncs=syncs, array_edge=edge, unknowns=tuple(unknowns), provenance=provenance)
+                   syncs=syncs, array_edge=edge, decoded=decoded, unknowns=tuple(unknowns), provenance=provenance)
 
 
-__all__ = ["from_design"]
+__all__ = ["DecodeDisagreement", "from_design", "load_facts"]
