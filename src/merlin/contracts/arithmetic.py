@@ -26,6 +26,11 @@ def signed(bits: int) -> dict:
     return {"kind": "signed_integer", "bits": bits}
 
 
+def signed_bounds(bits: int) -> tuple[int, int]:
+    magnitude = 1 << (bits - 1)
+    return -magnitude, magnitude - 1
+
+
 def unsigned(bits: int) -> dict:
     """Unsigned storage words, including packed floating-point operand bytes."""
     if type(bits) is not int or not 1 <= bits <= 64:
@@ -167,45 +172,56 @@ def evaluate_scalar(record: dict, *values: int) -> int:
 
 
 def bounded_signed_dot(design, mapping, k):
-    """Prove the declared MAC, accumulator and readout implement an exact signed-byte dot."""
+    return signed_dot_derivation(design, mapping, k) is not None
+
+
+def signed_dot_derivation(design, mapping, k):
+    """Certify the scalar recurrence and the no-wrap invariant of every reduction prefix."""
     row = design.software["mappings"][mapping]
     rule = design.numerics["reductions"][row["reduction"]]
-    if rule["unsupported"] or not design.tile_storage(mapping)["fits"]:
-        return False
+    if type(k) is not int or k < 1 or rule["unsupported"] or not design.tile_storage(mapping)["fits"]:
+        return None
     formats = design.numerics["formats"]
     if any(formats[rule[key]]["kind"] != "signed_integer" for key in ("operand", "partial_sum", "accumulator", "result")):
-        return False
+        return None
     if [formats[rule[key]]["bits"] for key in ("operand", "accumulator", "result")] != [8, 32, 32]:
-        return False
+        return None
     partial = formats[rule["partial_sum"]]["bits"]
-    if min(k, row["tile"][2]) * 128**2 >= 2 ** (partial - 1) or k * 128**2 >= 2**31:
-        return False
-    return signed_dot_equations(design, rule)
+    accumulator = formats[rule["accumulator"]]["bits"]
+    max_operand_magnitude = 1 << (formats[rule["operand"]]["bits"] - 1)
+    panel_length = min(k, row["tile"][2])
+    panel_bound = panel_length * max_operand_magnitude**2
+    full_bound = k * max_operand_magnitude**2
+    if panel_bound >= 1 << (partial - 1) or full_bound >= 1 << (accumulator - 1):
+        return None
+    equations = _dot_equations(design, rule)
+    if equations is None:
+        return None
+    return {"equations": equations, "reduction_length": k, "panel_length": panel_length,
+            "partial_abs_bound": panel_bound, "partial_signed_bits": partial, "sum_abs_bound": full_bound,
+            "accumulator_signed_bits": accumulator}
+
+
+def _dot_equations(design, rule):
+    from .equivalence import prove_equation
+
+    proofs = {}
+    for role in ("mac", "add", "readout"):
+        fn = design.numerics["functions"][rule[role]]
+        ports = [["arg", name] for name, _, _ in fn["arguments"]]
+        if role == "mac":
+            a, b, c = ports
+            expected = ["addi", c, ["muli", a, b]]
+        elif role == "add":
+            expected = ["addi", *ports]
+        else:
+            expected, = ports
+        proof = prove_equation(fn, expected)
+        if proof is None:
+            return None
+        proofs[role] = proof
+    return proofs
 
 
 def signed_dot_equations(design, rule):
-    """Match the scalar equations of a validated, executable signed-integer reduction."""
-    functions = design.numerics["functions"]
-    partial = design.numerics["formats"][rule["partial_sum"]]["bits"]
-    # Recognize addition and MAC modulo the declared return width. Compare
-    # expression trees with the actual port names and constants of this design.
-    for role, equations in {
-        "mac": ["{C} + {A} * {B}", "(({C} + {A} * {B} + sign) & mask) - sign"],
-        "add": ["{A} + {B}"],
-        "readout": ["{A}"],
-    }.items():
-        fn = functions[rule[role]]
-        names = dict(zip(("A", "B", "C"), (arg[0] for arg in fn["arguments"])))
-        if not any(
-            scalar(
-                fn["name"],
-                fn["arguments"],
-                fn["result"],
-                eq.format(**names),
-                constants={"sign": 1 << (partial - 1), "mask": (1 << partial) - 1},
-            )["expression"]
-            == fn["expression"]
-            for eq in equations
-        ):
-            return False
-    return True
+    return _dot_equations(design, rule) is not None

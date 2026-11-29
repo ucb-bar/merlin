@@ -56,6 +56,8 @@ Integer/bool values, output dtypes, shapes, and all deployed outputs are checked
 
 ## Interpreting ATen coverage
 
+Follow a [worked derivation from the scalar MAC and readout to a tested ATen dispatch](semantic-equivalence.md).
+
 An overload is a starting point for finding examples. The unit of a support claim is a call with operand restrictions. For example, an i8 input to a PyTorch matmul can have a different result width from a matmul on inputs explicitly widened to i32. The original overload alone cannot determine whether either call implements the accelerator equation.
 
 1. Snapshot the installed registry with its overload schemas. Record observed calls before decomposition, including shapes, strides, promotions and scalar constants. A registry entry with zero observations is an open coverage question.

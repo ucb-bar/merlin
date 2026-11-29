@@ -4,7 +4,7 @@ import math
 from itertools import product
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.arithmetic import bounded_signed_dot
+from merlin.contracts.arithmetic import signed_bounds, signed_dot_derivation
 from merlin.contracts.readout import SCALED
 
 
@@ -23,6 +23,8 @@ def _elementwise_term(op, value, term):
         op.name != "linalg.generic"
         or len(op.outputs) != 1
         or len(op.results) != 1
+        or op.results[0].type != op.outputs[0].type
+        or len(op.body.block.args) != len(op.inputs) + 1
         or any(i.data.value != "parallel" for i in op.iterator_types)
         or not _identity(op.indexing_maps.data[-1].data)
     ):
@@ -53,7 +55,9 @@ def _elementwise_term(op, value, term):
         if None in args:
             return None
         if inst.name == "linalg.yield":
-            return args[0]
+            return args[0] if len(args) == 1 else None
+        if any("roundingmode" in table for table in (inst.properties, inst.attributes)):
+            return None
         if (flags := inst.properties.get("fastmath")) and flags.data:
             return None
         name = inst.name
@@ -85,7 +89,7 @@ class _CutRefused(Exception):
     """An observable consumer prevents this particular scaled exit."""
 
 
-def _scaled_exit(producer):
+def _scaled_exit(producer, output_bits):
     # Match the scalar equation across materialization boundaries. All partial
     # results must have a single use before we can eliminate their tensors.
     value = producer.results[0]
@@ -102,26 +106,51 @@ def _scaled_exit(producer):
             raise _CutRefused("unsupported_consumer", consumer)
         value = consumer.results[0]
         members.append(consumer)
-        if term[:2] == ("arith.fptosi", "i8"):
+        if term[:2] == ("arith.fptosi", f"i{output_bits}"):
             break
-    clamp = term[2]
-    for name, bound in [("arith.minimumf", 127), ("arith.maximumf", -128)]:
-        if clamp[:2] != (name, "f32") or clamp[3] != ("const", "f32", bound):
-            raise _CutRefused("saturation_mismatch", members[-1])
-        clamp = clamp[2]
-    if clamp[:2] != ("math.roundeven", "f32"):
+    # Over finite f32, RNE is monotone: round(clamp(x,l,h)) =
+    # clamp(round(x),round(l),round(h)). Collect the actual interval in execution
+    # order, even when the source clamps on both sides of rounding.
+    mul = term[2]
+    stages = []
+    while mul[:2] != ("arith.mulf", "f32"):
+        if mul[:2] == ("math.roundeven", "f32"):
+            stages.append(("round_even", None))
+        elif mul[0] in {"arith.minimumf", "arith.maximumf"} and mul[1] == "f32" and mul[3][:2] == ("const", "f32"):
+            bound = mul[3][2]
+            if not math.isfinite(bound):
+                raise _CutRefused("nonfinite_readout", members[-1])
+            stages.append((mul[0], bound))
+        else:
+            raise _CutRefused("rounding_mismatch", members[-1])
+        mul = mul[2]
+    lo, hi = -math.inf, math.inf
+    rounded = False
+    for kind, bound in reversed(stages):
+        if kind == "round_even":
+            lo, hi = (round(x) if math.isfinite(x) else x for x in (lo, hi))
+            rounded = True
+        elif kind == "arith.minimumf":
+            lo, hi = min(lo, bound), min(hi, bound)
+        else:
+            lo, hi = max(lo, bound), max(hi, bound)
+    if not rounded:
         raise _CutRefused("rounding_mismatch", members[-1])
-    mul = clamp[2]
+    if (lo, hi) != signed_bounds(output_bits):
+        raise _CutRefused("saturation_mismatch", members[-1])
     if (
-        mul[:2] != ("arith.mulf", "f32")
-        or mul[2] != ("arith.sitofp", "f32", start)
+        mul[2] != ("arith.sitofp", "f32", start)
         or mul[3][:2] != ("const", "f32")
     ):
         raise _CutRefused("scale_mismatch", members[-1])
     scale = mul[3][2]
     if not math.isfinite(scale) or abs(scale) * 2**31 > float.fromhex("0x1.fffffep127"):
         raise _CutRefused("nonfinite_readout", members[-1])
-    return members, scale
+    return members, scale, {
+        "source_stages": [list(stage) for stage in reversed(stages)],
+        "rounded_interval": [lo, hi],
+        "identity": "monotone_round_preserves_min_max",
+    }
 
 
 def _identity(mapping):
@@ -136,6 +165,7 @@ def _accumulator_consumer(producer, block, *, bias):
     if (
         op.name != "linalg.generic"
         or len(op.inputs) != (2 if bias else 1)
+        or len(op.results) != 1
         or len(op.outputs) != 1
     ):
         return None
@@ -163,6 +193,8 @@ def _accumulator_consumer(producer, block, *, bias):
     if (
         len(ops) != 2
         or ops[1].name != "linalg.yield"
+        or len(ops[1].operands) != 1
+        or len(ops[0].results) != 1
         or ops[1].operands[0] is not ops[0].results[0]
     ):
         return None
@@ -185,7 +217,8 @@ def discover(design, text, *, limit=256, regions_only=False):
     choices, regions, refusals = [], [], []
     guards = {}
     for index, op in enumerate(ops):
-        if not ir.integer_contraction(op):
+        source_dot = ir.integer_contraction_derivation(op)
+        if source_dot is None:
             continue
         alternatives = [None]
         shape = op.inputs[0].type.get_shape()
@@ -203,7 +236,7 @@ def discover(design, text, *, limit=256, regions_only=False):
             ).items():
                 guard = (mapping, shape[-1])
                 if guard not in guards:
-                    guards[guard] = bounded_signed_dot(design, *guard)
+                    guards[guard] = signed_dot_derivation(design, *guard)
                 if not guards[guard]:
                     refusals.append({"root": index, "mapping": mapping, "code": "unproved_bounded_signed_dot",
                                      "reduction_length": shape[-1]})
@@ -238,6 +271,7 @@ def discover(design, text, *, limit=256, regions_only=False):
                         if steps not in ([], SCALED) or bits != (8 if steps else 32):
                             continue
                         covered, parameters = list(members), dict(params)
+                        proof = {"dot": guards[guard], "source": source_dot}
                         if len(shape) == 3:
                             parameters["batch"] = shape[0]
                         if steps == SCALED:
@@ -249,7 +283,7 @@ def discover(design, text, *, limit=256, regions_only=False):
                                                  "code": "undeclared_relu", "at": positions[relu]})
                                 continue
                             try:
-                                consumers, scale = _scaled_exit(relu if relu is not None else start)
+                                consumers, scale, proof["readout"] = _scaled_exit(relu if relu is not None else start, bits)
                             except _CutRefused as refusal:
                                 code, at = refusal.args
                                 refusals.append({"root": index, "start": positions[start], "exit": exit_name,
@@ -264,12 +298,14 @@ def discover(design, text, *, limit=256, regions_only=False):
                                     continue
                                 covered.append(positions[relu])
                                 parameters["relu"] = True
+                                proof["relu"] = "nondecreasing_readout_fixes_zero"
                             covered.extend(
                                 positions[consumer] for consumer in consumers
                             )
                             parameters["scale"] = scale
                         region = {
                             "mapping": mapping,
+                            "derivation": proof,
                             "ops": covered,
                             "exit": exit_name,
                             "fields": binding,
