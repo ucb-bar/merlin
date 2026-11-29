@@ -257,3 +257,13 @@ def test_continuation_comes_from_frozen_corpus(tmp_path):
     row["continuation"] = tokens("wrong.npz", [2, 8])
     with pytest.raises(ValueError, match="continuation differs"):
         _continuation(tmp_path, row, 2)
+
+
+def test_product_order_and_repeated_operand(design):
+    source = generate_matmul(design, "partial_tiles")["program"]
+    operands = "arith.muli %wide_a, %wide_b"
+    assert source.count(operands) == 1
+    swapped = source.replace(operands, "arith.muli %wide_b, %wide_a")
+    square = source.replace(operands, "arith.muli %wide_a, %wide_a")
+    assert discover(design, swapped)["regions"] == discover(design, source)["regions"]
+    assert not discover(design, square)["regions"]
