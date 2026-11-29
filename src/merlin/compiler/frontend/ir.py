@@ -92,25 +92,63 @@ def is_zero_splat(value: Any) -> bool:
 
 
 def integer_contraction(op: Any) -> bool:
-    """A signed ``i8 x i8 -> i32`` (batched) matmul: canonical maps, ``extsi, extsi, muli,
-    addi`` body and a zero-splat accumulator."""
-    if op.name != "linalg.generic" or len(op.inputs) != 2 or len(op.outputs) != 1:
-        return False
+    return integer_contraction_derivation(op) is not None
+
+
+def integer_contraction_derivation(op: Any) -> dict | None:
+    """A signed ``i8 x i8 -> i32`` (batched) matmul: canonical maps, equivalent scalar MAC,
+    and a zero-splat accumulator."""
+    if (op.name != "linalg.generic" or len(op.inputs) != 2 or len(op.outputs) != 1
+            or len(op.results) != 1 or op.results[0].type != op.outputs[0].type):
+        return None
     if [element_type(v.type) for v in (*op.inputs, op.outputs[0])] != ["i8", "i8", "i32"]:
-        return False
+        return None
     rank = len(_iterators(op))
     if _maps(op) not in _MATMUL_MAPS or _iterators(op) != ["parallel"] * (rank - 1) + ["reduction"]:
-        return False
-    block = op.body.block
-    lhs, rhs, acc = block.args
-    body = list(block.ops)
-    if [o.name for o in body] != ["arith.extsi", "arith.extsi", "arith.muli", "arith.addi", "linalg.yield"]:
-        return False
-    wide_lhs, wide_rhs, product, total, yielded = body
-    return (wide_lhs.operands[0] is lhs and wide_rhs.operands[0] is rhs
-            and set(product.operands) == {wide_lhs.results[0], wide_rhs.results[0]}
-            and set(map(id, total.operands)) == {id(acc), id(product.results[0])}
-            and yielded.operands[0] is total.results[0] and is_zero_splat(op.outputs[0]))
+        return None
+    if not is_zero_splat(op.outputs[0]):
+        return None
+    equation = _signed_dot_body(op.body.block)
+    if equation is None:
+        return None
+    return {"indexing_maps": _maps(op), "iterators": _iterators(op), "initial_value": 0, "equation": equation}
+
+
+def _signed_dot_body(block):
+    """Prove the yielded i32 expression is acc + sext(lhs) * sext(rhs)."""
+    from merlin.contracts.equivalence import prove_equation
+
+    lhs, rhs, acc = (["arg", name] for name in ("lhs", "rhs", "acc"))
+    if [str(arg.type) for arg in block.args] != ["i8", "i8", "i32"]:
+        return None
+    env = dict(zip(block.args, (lhs, rhs, acc), strict=True))
+    sizes = {arg: 1 for arg in block.args}
+    for inst in block.ops:
+        if inst.name == "linalg.yield":
+            if len(inst.operands) != 1:
+                return None
+            value = inst.operands[0]
+            if value not in env or str(value.type) != "i32":
+                return None
+            return prove_equation(
+                {"expression": env[value], "result": [32, True]}, ["addi", acc, ["muli", lhs, rhs]]
+            )
+        if len(inst.results) != 1 or str(inst.results[0].type) != "i32" or any(v not in env for v in inst.operands):
+            return None
+        expression_nodes = 1 + sum(sizes[v] for v in inst.operands)
+        if expression_nodes > 128:
+            return None
+        if inst.name == "arith.extsi" and str(inst.operands[0].type) == "i8":
+            term = env[inst.operands[0]]
+        elif inst.name == "arith.constant":
+            term = ["const", inst.value.value.data]
+        elif inst.name in {"arith.addi", "arith.subi", "arith.muli"} and not inst.overflow_flags.data:
+            term = [inst.name.split(".")[1], *(env[v] for v in inst.operands)]
+        else:
+            return None
+        env[inst.results[0]] = term
+        sizes[inst.results[0]] = expression_nodes
+    return None
 
 
 def float_contraction(op: Any) -> bool:
@@ -180,4 +218,4 @@ def census(module: ModuleOp) -> dict[str, Any]:
 
 
 __all__ = ["census", "context", "element_type", "entry_function", "float_contraction", "integer_contraction",
-           "integer_reduction", "is_zero_splat", "op_name", "parse", "print_custom", "print_generic"]
+           "integer_contraction_derivation", "integer_reduction", "is_zero_splat", "op_name", "parse", "print_custom", "print_generic"]

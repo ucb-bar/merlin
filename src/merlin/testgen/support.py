@@ -12,8 +12,8 @@ import numpy as np
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.compiler.global_opt import discover
-from merlin.contracts.arithmetic import bounded_signed_dot
-from merlin.contracts.readout import SCALED, evaluate
+from merlin.contracts.arithmetic import bounded_signed_dot, signed_bounds
+from merlin.contracts.readout import SCALED, equivalent_round_clamp_orders, evaluate
 from merlin.testgen.dispatch import placement_space
 from merlin.verification import reference
 from merlin.verification.design_reference import matmul
@@ -99,7 +99,9 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     }
     arrays = _inputs(shape, batched, form)
     args = tuple(torch.from_numpy(a.copy()) for a in arrays)
-    model = Witness(op, widened, form)
+    output_format = design.numerics["readouts"][exit_name]["output"]
+    output_bits = design.numerics["formats"][output_format]["bits"]
+    model = Witness(op, widened, form, signed_bounds(output_bits))
     stage = "eager"
     try:
         with torch.no_grad():
@@ -182,6 +184,10 @@ def _obligations(design, mapping, raw, bindings):
                     ("live_raw", False),
                 ]
             )
+            bits = design.numerics["formats"][design.numerics["readouts"][name]["output"]]["bits"]
+            if bits == 8:
+                for order in equivalent_round_clamp_orders(*signed_bounds(bits)):
+                    obligations.append(("readout." + ".".join(order), name, True, "tail"))
             if "relu_after_narrow" in binding:
                 obligations.append(("relu_scaled", name, True, "tail"))
     retained = design.software["mappings"][mapping].get("retained_inputs", ())
@@ -360,7 +366,8 @@ def _index(report):
         (
             "Each row below is one registry call on tail-shaped inputs. A matched region carries the call's "
             "exported provenance. CPU output and interpreted MLIR must equal the independent design reference. "
-            "Device execution is unverified."
+            "Device execution is unverified. Open a case’s `candidates.json` and inspect the region’s "
+            "`derivation` for the scalar equations, reduction bounds, and any scaled readout identity."
         ),
         "",
         "| Mapping | Overload | Batch | Widen inputs | Sample evidence |",

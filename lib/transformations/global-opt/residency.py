@@ -66,6 +66,8 @@ def shared_operand_regions(design, ops, regions, *, limit):
                     "mapping": first["mapping"],
                     "exit": first["exit"],
                     "parameters": {"retain": role},
+                    "derivation": {"identity": "reuse_identical_ssa_operand", "operand": role,
+                                   "constituent_roots": first["ops"] + second["ops"]},
                     "tile_storage": {"bytes": storage, "fits": True},
                     "original_sites": first["original_sites"]
                     + second["original_sites"],
@@ -89,8 +91,15 @@ def grouped_product_regions(ops, singles):
             by_mapping[row["mapping"], row["exit"]].append(row)
 
     def merged(rows, mode):
-        return {**rows[0], "ops": [r["ops"][0] for r in rows], "parameters": {mode: "rhs" if mode == "row_stack" else len(rows)},
-                "original_sites": sorted({s for r in rows for s in r["original_sites"]})}
+        roots = [r["ops"][0] for r in rows]
+        identity = "concatenate_rows_with_shared_rhs" if mode == "row_stack" else "independent_batch_products"
+        return {
+            **rows[0],
+            "derivation": {"identity": identity, "constituent_roots": roots},
+            "ops": roots,
+            "parameters": {mode: "rhs" if mode == "row_stack" else len(rows)},
+            "original_sites": sorted({s for r in rows for s in r["original_sites"]}),
+        }
 
     def emit(run, mode):
         if len(run) >= 2:

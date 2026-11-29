@@ -103,6 +103,11 @@ def test_fused_readout(design):
     result = discover(design, source)
     assert [r["exit"] for r in result["regions"]] == ["raw", "scaled"]
     assert result["partitions"] == [[], [0], [1]]
+    explicit_rounding = source.replace(
+        "arith.sitofp %v : i32 to f32",
+        '"arith.sitofp"(%v) {roundingmode = "downward"} : (i32) -> f32',
+    )
+    assert [r["exit"] for r in discover(design, explicit_rounding)["regions"]] == ["raw"]
     batched = (source.replace("tensor<", "tensor<2x").replace("(m, n, k) -> (", "(b,m,n,k) -> (b,")
                .replace('["parallel", "parallel", "reduction"]', '["parallel", "parallel", "parallel", "reduction"]')
                .replace("(i,j)->(i,j)", "(b,i,j)->(b,i,j)").replace('["parallel","parallel"]', '["parallel","parallel","parallel"]'))

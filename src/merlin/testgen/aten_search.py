@@ -73,11 +73,12 @@ def screen(operators, shape, batched, widened):
 class Witness(torch.nn.Module):
     """Compose a registry overload with the input conversions and exit being tested."""
 
-    def __init__(self, op, widened, form):
+    def __init__(self, op, widened, form, output_bounds):
         super().__init__()
         self.op = op
         self.widened = widened
         self.form = form
+        self.lower, self.upper = output_bounds
 
     def product(self, lhs, rhs):
         if self.widened:
@@ -96,6 +97,17 @@ class Witness(torch.nn.Module):
             return raw + extra[0]
         acc = raw.relu() if self.form == "relu_scaled" else raw
         scaled = acc.float() * 0.5
+        if self.form.startswith("readout."):
+            for stage in self.form.split(".")[1:]:
+                if stage == "round_even":
+                    scaled = scaled.round()
+                elif stage == "lower":
+                    scaled = scaled.clamp(min=self.lower)
+                elif stage == "upper":
+                    scaled = scaled.clamp(max=self.upper)
+                else:
+                    raise ValueError(f"unknown readout operation {stage}")
+            return scaled.to(torch.int8)
         rounded = scaled.floor() if self.form == "floor" else scaled.round()
-        result = rounded.clamp(-128, 127).to(torch.int8)
+        result = rounded.clamp(self.lower, self.upper).to(torch.int8)
         return (raw, result) if self.form == "live_raw" else result
