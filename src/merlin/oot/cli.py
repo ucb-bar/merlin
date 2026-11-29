@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 
+from merlin.common import disk
 from merlin.oot.engines import FIDELITIES
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
@@ -119,13 +120,14 @@ def _run(args) -> int:
     try:
         tools = execution.Tools.find()
         out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
+        disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
         base = execution.baseline_repo(args.baseline, args.baseline_from_env)
         report = execution.run(_repo(args), out=out / "candidate" if base else out, tools=tools, **options)
         baseline = None
         if base:
             baseline = execution.run(base.resolve(), out=out / "baseline", tools=tools, **options)
-    except execution.ToolsMissing as exc:
-        if args.verdict:  # a host without the engine is a grader error, not a failing compiler
+    except (execution.ToolsMissing, disk.DiskFull) as exc:
+        if args.verdict:  # a host without the engine (or without disk) is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
             return 2
         raise
@@ -152,11 +154,13 @@ def _qualify(args) -> int:
 
             if not (args.fidelity or args.engine):
                 options["fidelity"] = "cycle-accurate"  # a whole phase is graded on RTL unless told otherwise
-            result = qualify_phase(_repo(args), Path(bundle).resolve(), **options)
+            if args.out:
+                disk.check_free(args.out, what="whole-phase qualification", cap=disk.size(disk.GRADE_FLOOR))
+            result = qualify_phase(_repo(args), Path(bundle).resolve(), keep=args.keep, **options)
         else:
             result = qualify.qualify(_repo(args), Path(bundle).resolve(), count=args.sites, seed=args.seed,
                                      max_macs=args.max_macs, jobs=args.jobs, **options)  # fmt: skip
-    except (execution.ToolsMissing, OSError, ValueError) as exc:
+    except (execution.ToolsMissing, disk.DiskFull, OSError, ValueError) as exc:
         if args.verdict:  # no engine or no bundle on this host is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -454,6 +458,9 @@ def register(commands) -> None:
     )
     qu.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     qu.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    qu.add_argument("--keep", action="store_true",
+                    help="--whole-phase: keep every phase's ELF and captured bytes (default: a passing phase keeps "
+                    "its records only, and no phase keeps capture.bin once its ELF holds the bytes)")  # fmt: skip
     qu.set_defaults(func=_qualify)
     si = commands.add_parser("sims", help="list each design's simulators per fidelity level: availability on this "
                              "host, pin state and the one a run would choose")  # fmt: skip
