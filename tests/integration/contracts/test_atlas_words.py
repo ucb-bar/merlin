@@ -65,6 +65,15 @@ def test_handwritten_atlas(tmp_path):
     path.write_text("module {\n" + "\n".join(stream) + "\n}")
     encoded = subprocess.check_output([os.environ["MACHINE_OPT"], "--encode", path], text=True)
     assert [int(line.split()[1]) for line in encoded.splitlines()] == words
+    # Both streams use the same SSA labels. Reusing an older state must reject
+    # the whole program before either emitter writes a partial word sequence.
+    for tool, flags, source in [
+        (os.environ["ATLAS_EMIT"], [], cases.program(fixtures)),
+        (os.environ["MACHINE_OPT"], ["--encode"], path.read_text()),
+    ]:
+        invalid = source.replace("(%s1)", "(%s0)", 1)
+        refused = subprocess.run([tool, *flags, "-"], input=invalid, text=True, capture_output=True)
+        assert refused.returncode != 0 and not refused.stdout
 
 
 def test_virtual_signature_against_handwritten():
