@@ -619,7 +619,7 @@ def verify_temporary_storage(
         backing = bank_map[reservation.storage].backing
         physical_high_water[backing] = max(physical_high_water.get(backing, 0), reservation.start + reservation.extent)
     return {
-        "schema": "merlin.temporary_storage.v1",
+        "schema": "merlin.temporary_storage",
         "source_sha256": original.digest(),
         "realized_sha256": realized.digest(),
         "configuration_identity": adapter.configuration_identity,

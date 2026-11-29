@@ -8,7 +8,6 @@ import yaml
 
 from merlin.compiler.hardware.isa import spec as isa_spec
 from merlin.compiler.hardware.isa.dialect_generation import encode_instruction
-from merlin.compiler.target.common.device.shim import tile_edge_for
 from merlin.compiler.target.common.pipeline.selected_contracts import design_scheduling_contracts
 from merlin.contracts import hardware_facts, load_design
 
@@ -86,11 +85,3 @@ def test_resolution_without_facts_yields_no_numbers(tmp_path):
     assert isa_spec._resolve(declaration, None, "") is None
     with pytest.raises(isa_spec.IsaSpecError, match="explicit RTL facts"):
         isa_spec.resolve_fact_integer(ref("memories", "scratchpad", "bytes"), None, label="capacity")
-
-
-def test_tile_edge_comes_from_the_design_facts():
-    facts = hardware_facts.load(DESIGN)
-    assert tile_edge_for(facts.document) == 16
-    assert tile_edge_for(None) is None
-    with pytest.raises(ValueError):
-        tile_edge_for({"facts": {"arrays": [{"rows": 16, "cols": 16}]}})

@@ -2,7 +2,7 @@
 """Bounded contraction blocking from explicit storage and emission constraints.
 
 This module uses only the standard library so standalone compilers can carry
-an exact, versioned copy. Instruction encoding, layouts, effects and numerical
+an exact copy. Instruction encoding, layouts, effects and numerical
 legality belong to the caller. Counts describe requests, never device cycles.
 """
 

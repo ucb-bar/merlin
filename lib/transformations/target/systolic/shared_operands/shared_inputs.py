@@ -54,7 +54,7 @@ class ZeroInitializerGroup:
 
     def record(self):
         return {
-            "schema": "merlin.zero_initializer_group.v1",
+            "schema": "merlin.zero_initializer_group",
             **asdict(self),
             "required_target_realization": [
                 "exact zero accumulator initialization",
@@ -196,7 +196,7 @@ class SharedInputGroup:
 
     def record(self):
         return {
-            "schema": "merlin.shared_input_group.v1",
+            "schema": "merlin.shared_input_group",
             **asdict(self),
             "source_semantics": "immutable tensor SSA; separate zero-seeded signed modular contractions",
             "result_boundary": "every original contraction result and later epilogue remains independent",

@@ -5,10 +5,8 @@ The host side of an offloaded contraction is an MLIR function call. Its lowered 
 passes a memref as ``(allocated, aligned, offset, sizes..., strides...)`` -- seven scalars for a rank-2
 operand -- but calls the external ``_mlir_ciface_*`` as a result-descriptor pointer followed by one
 pointer per operand descriptor. The device side is the target's own kernel. Under the logical
-kernel ABI (the default, ``logical_kernel_abi`` in the OOT backend contract) it takes dense row-major
-logical tensors in the order the group's interface declares them; a support that selects the
-version-1 resident ABI (``harness_abi.kernel_abi_version: 1``) gets
-``void {target}_kernel(weight, lhs_0.., out_0..)`` with edge tiles zero-padded to the tile edge.
+kernel ABI (``logical_kernel_abi`` in the OOT backend contract) it takes dense row-major logical
+tensors in the order the group's interface declares them.
 Neither side can call the other directly, so something has to unpack one convention into the other.
 That is all this emits.
 
@@ -78,7 +76,7 @@ typedef struct {{
 
 
 _RANK2_POINTER_GUARD = """
-/* The resident kernel takes flat row-major buffers.  An overlapping output or
+/* The kernel takes flat row-major buffers.  An overlapping output or
  * strided descriptor cannot be repaired by reinterpreting its pointer. */
 static int merlin_span(const void *aligned, intptr_t offset, intptr_t rows, intptr_t cols,
                        uintptr_t elem_bytes, uintptr_t *start, uintptr_t *length) {
@@ -176,83 +174,13 @@ merlin_memref_2d {symbol}(
 """
 
 
-_ENTRY_2D_PADDED = """
-/* {symbol}: M={m} N={n} K={k}, datapath {dtypes}, tile edge {edge}.
- *
- * The kernel ABI states its operands are row-major with edge tiles ZERO-PADDED to a multiple of the
- * tile edge. These extents are not, so the raw buffers cannot be handed over: the kernel would stride
- * by the padded width through unpadded data and read a neighbouring row as if it were its own. That
- * does not fault -- it returns plausible, wrong numbers.
- *
- * Padded staging is therefore part of the contract, not an optimisation. Copies are byte-wise so this
- * stays independent of the element type; the row loop is the only place the extents appear. */
-static unsigned char {symbol}_a[{mp} * {kp} * {lhs_bytes}];
-static unsigned char {symbol}_b[{kp} * {np_} * {rhs_bytes}];
-static unsigned char {symbol}_c[{mp} * {np_} * {out_bytes}];
-
-merlin_memref_2d {symbol}(
-    void *a_alloc, void *a_aligned, intptr_t a_off, intptr_t a_s0, intptr_t a_s1,
-    intptr_t a_st0, intptr_t a_st1,
-    void *b_alloc, void *b_aligned, intptr_t b_off, intptr_t b_s0, intptr_t b_s1,
-    intptr_t b_st0, intptr_t b_st1,
-    void *c_alloc, void *c_aligned, intptr_t c_off, intptr_t c_s0, intptr_t c_s1,
-    intptr_t c_st0, intptr_t c_st1)
-{{
-  if (a_s0 != {m} || a_s1 != {k} || b_s0 != {k} || b_s1 != {n} || c_s0 != {m} || c_s1 != {n}) {{
-    merlin_memref_2d bad;
-    bad.allocated = 0; bad.aligned = 0; bad.offset = 0;
-    bad.sizes[0] = 0; bad.sizes[1] = 0; bad.strides[0] = 0; bad.strides[1] = 0;
-    return bad;
-  }}
-  if (a_st0 != {k} || a_st1 != 1 || b_st0 != {n} || b_st1 != 1 ||
-      c_st0 != {n} || c_st1 != 1) __builtin_trap();
-  (void)a_alloc; (void)b_alloc;
-  {{
-    uintptr_t a_addr, b_addr, c_addr, a_bytes, b_bytes, c_bytes;
-    if (!merlin_span(a_aligned, a_off, a_s0, a_s1, {lhs_bytes}u, &a_addr, &a_bytes) ||
-        !merlin_span(b_aligned, b_off, b_s0, b_s1, {rhs_bytes}u, &b_addr, &b_bytes) ||
-        !merlin_span(c_aligned, c_off, c_s0, c_s1, {out_bytes}u, &c_addr, &c_bytes) ||
-        !merlin_disjoint((void *)a_addr, a_bytes, (void *)c_addr, c_bytes) ||
-        !merlin_disjoint((void *)b_addr, b_bytes, (void *)c_addr, c_bytes))
-      __builtin_trap();
-    const unsigned char *src_a = (const unsigned char *)a_addr;
-    const unsigned char *src_b = (const unsigned char *)b_addr;
-    unsigned char *dst_c = (unsigned char *)c_addr;
-    long i, j;
-    for (i = 0; i < {mp} * {kp} * {lhs_bytes}; ++i) {symbol}_a[i] = 0;
-    for (i = 0; i < {kp} * {np_} * {rhs_bytes}; ++i) {symbol}_b[i] = 0;
-    for (i = 0; i < {mp} * {np_} * {out_bytes}; ++i) {symbol}_c[i] = 0;
-    for (i = 0; i < {m}; ++i)
-      for (j = 0; j < {k} * {lhs_bytes}; ++j)
-        {symbol}_a[i * {kp} * {lhs_bytes} + j] = src_a[i * {k} * {lhs_bytes} + j];
-    for (i = 0; i < {k}; ++i)
-      for (j = 0; j < {n} * {rhs_bytes}; ++j)
-        {symbol}_b[i * {np_} * {rhs_bytes} + j] = src_b[i * {n} * {rhs_bytes} + j];
-    {kernel}({symbol}_b, {symbol}_a, {symbol}_c);
-    for (i = 0; i < {m}; ++i)
-      for (j = 0; j < {n} * {out_bytes}; ++j)
-        dst_c[i * {n} * {out_bytes} + j] = {symbol}_c[i * {np_} * {out_bytes} + j];
-  }}
-  merlin_memref_2d r;
-  r.allocated = c_alloc; r.aligned = c_aligned; r.offset = c_off;
-  r.sizes[0] = c_s0; r.sizes[1] = c_s1;
-  r.strides[0] = c_st0; r.strides[1] = c_st1;
-  return r;
-}}
-"""
-
-
 _ENTRY_3D = """
-/* {symbol}: B={b} M={m} N={n} K={k}, datapath {dtypes}{padnote}.
+/* {symbol}: B={b} M={m} N={n} K={k}, datapath {dtypes}.
  *
  * A batch is a LOOP, not a third tile axis. The device contracts two dimensions and reduces a third;
  * a batch is many of those, and each slice's operands and result are disjoint, so the batched form is
  * the same kernel called B times with the leading offset advanced. Growing a second kernel for it
- * would need its own legality and its own certification to say anything.
- *
- * The staging buffers are reused across slices, which is sound only because the slices run in
- * sequence -- that is a property of this loop, not of the buffers. */
-{staging}
+ * would need its own legality and its own certification to say anything. */
 merlin_memref_3d {symbol}(
     void *a_alloc, void *a_aligned, intptr_t a_off, intptr_t a_s0, intptr_t a_s1, intptr_t a_s2,
     intptr_t a_st0, intptr_t a_st1, intptr_t a_st2,
@@ -300,28 +228,6 @@ merlin_memref_3d {symbol}(
 
 _BODY_3D_DIRECT = """      {kernel}({call_args});"""
 
-
-_BODY_3D_STAGED = """      {{
-        long i, j;
-        for (i = 0; i < {mp} * {kp} * {lhs_bytes}; ++i) {symbol}_a[i] = 0;
-        for (i = 0; i < {kp} * {np_} * {rhs_bytes}; ++i) {symbol}_b[i] = 0;
-        for (i = 0; i < {mp} * {np_} * {out_bytes}; ++i) {symbol}_c[i] = 0;
-        for (i = 0; i < {m}; ++i)
-          for (j = 0; j < {k} * {lhs_bytes}; ++j)
-            {symbol}_a[i * {kp} * {lhs_bytes} + j] = src_a[i * {k} * {lhs_bytes} + j];
-        for (i = 0; i < {k}; ++i)
-          for (j = 0; j < {n} * {rhs_bytes}; ++j)
-            {symbol}_b[i * {np_} * {rhs_bytes} + j] = src_b[i * {n} * {rhs_bytes} + j];
-        {kernel}({symbol}_b, {symbol}_a, {symbol}_c);
-        for (i = 0; i < {m}; ++i)
-          for (j = 0; j < {n} * {out_bytes}; ++j)
-            dst_c[i * {n} * {out_bytes} + j] = {symbol}_c[i * {np_} * {out_bytes} + j];
-      }}"""
-
-
-_STAGING_3D = """static unsigned char {symbol}_a[{mp} * {kp} * {lhs_bytes}];
-static unsigned char {symbol}_b[{kp} * {np_} * {rhs_bytes}];
-static unsigned char {symbol}_c[{mp} * {np_} * {out_bytes}];"""
 
 
 def _c_interface_wrapper(symbol: str, rank: int) -> str:
@@ -392,13 +298,11 @@ def _borrowed_result_wrapper(symbol: str, rank: int, borrowed_symbol: str) -> st
 
 @dataclass(frozen=True)
 class KernelAbi:
-    """The device kernel's symbol, argument order and pointee layout under the selected kernel ABI."""
+    """The device kernel's symbol, argument order and pointee layout under the logical kernel ABI."""
 
     symbol: str
     arg_order: str = ""
     pointee_layout: str = ""
-    #: 2 = the logical ABI (dense logical tensors, interface declaration order); 1 = the resident ABI.
-    version: int = 1
 
 
 @dataclass(frozen=True)
@@ -484,7 +388,7 @@ def descriptor_result_marker(identities):
     payload = json.dumps(rows, sort_keys=True, allow_nan=False).replace("/", "\\u002f")
     if len(payload.encode()) > 1 << 20:
         raise ValueError("descriptor roster exceeds its compilation byte budget")
-    return "/* merlin.descriptor_result_identities.v1 " + payload + " */\n"
+    return "/* merlin.descriptor_result_identities " + payload + " */\n"
 
 
 def descriptor_result_dependencies(unit: ShimUnit):
@@ -501,26 +405,10 @@ def descriptor_result_dependencies(unit: ShimUnit):
 def kernel_abi_for(device: str) -> KernelAbi | None:
     """The device's kernel ABI, or None when the contract cannot be read.
 
-    The version is the selected support's (``harness_abi.kernel_abi_version``, default the logical ABI).
     The symbol pattern lives in the shared contract rather than here, so a target that names its entry
     differently changes a declaration and not this emitter.
     """
     try:
-        from merlin.compiler.hardware.contract.interfaces.abi import LEGACY_KERNEL_ABI_VERSION, kernel_abi_version_for
-
-        if kernel_abi_version_for(device) == LEGACY_KERNEL_ABI_VERSION:
-            from merlin.compiler.hardware.contract.interfaces.abi import render_legacy_kernel_abi
-
-            blk = render_legacy_kernel_abi(device)
-            sym = str(blk.get("symbol") or "")
-            if not sym:
-                return None
-            return KernelAbi(
-                symbol=sym,
-                arg_order=str(blk.get("arg_order") or ""),
-                pointee_layout=str(blk.get("pointee_layout") or ""),
-                version=1,
-            )
         import yaml
 
         from merlin.compiler.hardware.contract.interfaces.abi import render_contract_text
@@ -528,14 +416,13 @@ def kernel_abi_for(device: str) -> KernelAbi | None:
         doc = yaml.safe_load(render_contract_text("mlir_oot_backend_contract.yaml", device)) or {}
         blk = doc.get("logical_kernel_abi") or {}
         sym = str(blk.get("symbol") or "")
-        if not sym or blk.get("version") != 2:
+        if not sym:
             return None
         order = blk.get("argument_order") or {}
         return KernelAbi(
             symbol=sym,
             arg_order=" ++ ".join(str(t) for t in order.get("default") or ()),
             pointee_layout=str((blk.get("pointee") or {}).get("layout") or ""),
-            version=2,
         )
     except Exception:  # noqa: BLE001 -- an unreadable contract is a real answer: decline
         return None
@@ -543,8 +430,6 @@ def kernel_abi_for(device: str) -> KernelAbi | None:
 
 SHIM_ROLES = ("lhs", "rhs", "out")
 
-
-_LEGACY_ROLE_ORDER = ("rhs", "lhs", "out")
 
 
 def _call_args(roles: Sequence[str], names: Mapping[str, str]) -> str:
@@ -599,37 +484,10 @@ def logical_argument_roles(interface: str) -> tuple[tuple[str, ...] | None, str]
     return roles, ""
 
 
-def _entry_call(kernel: str, roles: Sequence[str], *, logical: bool) -> str:
-    """The rank-2 entry's kernel call; the version-1 text is kept byte-identical."""
-    if not logical:
-        return (
-            "/* arg_order is [the single resident weight] ++ [lhs] ++ [outputs]: the rhs is the weight. */\n"
-            f"  {kernel}((void *)b_addr, (void *)a_addr, (void *)c_addr);"
-        )
+def _entry_call(kernel: str, roles: Sequence[str]) -> str:
+    """The rank-2 entry's kernel call."""
     args = _call_args(roles, {"lhs": "(void *)a_addr", "rhs": "(void *)b_addr", "out": "(void *)c_addr"})
     return f"/* pointer order of the logical kernel ABI for this group: {', '.join(roles)} */\n  {kernel}({args});"
-
-
-def tile_edge_for(hardware: Mapping | None) -> int | None:
-    """The square tile edge of the design's mappings, from its hardware facts; None when not derivable.
-
-    ``hardware`` is a hardware facts document (:mod:`merlin.contracts.hardware_facts`). None is a
-    real answer and the caller must then refuse to emit a padded entry: padding to a guessed edge
-    is worse than not padding, because it produces a differently-wrong buffer.
-    """
-    if hardware is None:
-        return None
-    from merlin.contracts import hardware_facts
-
-    edges = set()
-    for mapping in (hardware_facts.check(dict(hardware))["facts"].get("mappings") or {}).values():
-        tile = mapping.get("tile") or {}
-        # The current shim stages square tiles. A rectangular tile cannot safely be
-        # represented by choosing its smaller dimension.
-        if len({tile.get(axis) for axis in ("m", "n", "k")}) != 1 or tile.get("m") is None:
-            return None
-        edges.add(tile["m"])
-    return edges.pop() if len(edges) == 1 else None
 
 
 def _elem_bytes(token: str) -> int | None:
@@ -758,19 +616,15 @@ def emit_translation_unit(
     dtypes: Mapping[str, Sequence[str]],
     *,
     kernel_symbol_for: Callable[[str], str] | None = None,
-    tile_edge: int | None = None,
     argument_roles: Mapping[str, Sequence[str]] | None = None,
     descriptor_results: bool = False,
-    hardware: Mapping | None = None,
 ) -> ShimUnit:
     """One entry per signature, adapting the MLIR ABI to ``device``'s kernel.
 
-    Under the logical kernel ABI (version 2) the kernel takes the dense logical tensors, so no entry
-    stages or pads, and ``argument_roles[symbol]`` gives the kernel's pointer order over
-    :data:`SHIM_ROLES`, resolved from the group's own interface (:func:`logical_argument_roles`). A
-    symbol with no resolved order is DECLINED. Under the version-1 resident ABI the order is fixed
-    (weight first) and edge tiles are staged to the tile edge: ``tile_edge``, else the one square
-    tile edge of ``hardware`` (a hardware facts document, see :func:`tile_edge_for`).
+    The kernel takes the dense logical tensors, so no entry stages or pads, and
+    ``argument_roles[symbol]`` gives the kernel's pointer order over :data:`SHIM_ROLES`, resolved from
+    the group's own interface (:func:`logical_argument_roles`). A symbol with no resolved order is
+    DECLINED.
 
     ``signatures`` is ``{symbol: (M, N, K)}``, or ``(B, M, N, K)`` for
     independent dense matrix slices, as minted by the offload rewrite; ``dtypes`` is
@@ -808,29 +662,10 @@ def emit_translation_unit(
             skipped.append((sym, f"sub-byte or unknown element width in {dt}; offset arithmetic would be a guess"))
             continue
         batch, (m, n, k) = (None, key) if len(key) == 3 else (key[0], key[1:])
-        logical = getattr(abi, "version", 1) == 2
-        roles = tuple((argument_roles or {}).get(sym) or ()) if logical else _LEGACY_ROLE_ORDER
+        roles = tuple((argument_roles or {}).get(sym) or ())
         if sorted(roles) != sorted(SHIM_ROLES):
             skipped.append((sym, "no logical kernel argument order over (lhs, rhs, out) was resolved for this symbol"))
             continue
-        edge = 1 if logical else (tile_edge if tile_edge is not None else tile_edge_for(hardware))
-        if not edge:
-            # Without the edge we cannot know whether this entry needs staging, and emitting the
-            # unpadded form "because we did not find out" is the exact failure that produced a model
-            # scoring cos 0.9847 where it should score 0.99993. Not knowing is a decline.
-            skipped.append(
-                (
-                    sym,
-                    "no derivable tile edge, so whether these extents need padded "
-                    "staging is unknown; declining rather than emitting the raw form",
-                )
-            )
-            continue
-        needs_pad = any(int(x) % int(edge) for x in (m, n, k))
-
-        def _up(v):
-            return ((int(v) + int(edge) - 1) // int(edge)) * int(edge)
-
         shape = dict(
             symbol=sym,
             m=m,
@@ -838,20 +673,15 @@ def emit_translation_unit(
             k=k,
             dtypes=dt,
             kernel=kernel_for(sym),
-            mp=_up(m),
-            np_=_up(n),
-            kp=_up(k),
             lhs_bytes=widths[0],
             rhs_bytes=widths[1],
             out_bytes=widths[2],
             call_args=_call_args(roles, {"lhs": "(void *)src_a", "rhs": "(void *)src_b", "out": "(void *)dst_c"}),
-            call=_entry_call(kernel_for(sym), roles, logical=logical),
+            call=_entry_call(kernel_for(sym), roles),
         )
         if batch is None:
-            entries.append((_ENTRY_2D_PADDED if needs_pad else _ENTRY_2D).format(edge=int(edge), **shape))
+            entries.append(_ENTRY_2D.format(**shape))
         else:
-            body = (_BODY_3D_STAGED if needs_pad else _BODY_3D_DIRECT).format(**shape)
-            staging = _STAGING_3D.format(**shape) if needs_pad else ""
             entries.append(
                 _ENTRY_3D.format(
                     b=int(batch),
@@ -861,9 +691,7 @@ def emit_translation_unit(
                     a_rows=int(batch) * m,
                     b_rows=int(batch) * k,
                     c_rows=int(batch) * m,
-                    staging=staging,
-                    body=body,
-                    padnote=(f", tile edge {int(edge)} (staged)" if needs_pad else ""),
+                    body=_BODY_3D_DIRECT.format(**shape),
                     **shape,
                 )
             )
@@ -871,12 +699,7 @@ def emit_translation_unit(
         emitted.append(sym)
 
     kernels = sorted({kernel_for(sym) for sym in emitted})
-    params = (
-        "void *arg_0, void *arg_1, void *arg_2"
-        if getattr(abi, "version", 1) == 2
-        else "void *weight, void *lhs_0, void *out_0"
-    )
-    externs = "\n".join(f"extern void {k}({params});" for k in kernels)
+    externs = "\n".join(f"extern void {k}(void *arg_0, void *arg_1, void *arg_2);" for k in kernels)
     pointer_guard = _RANK2_POINTER_GUARD
     text = (
         _PREAMBLE.format(

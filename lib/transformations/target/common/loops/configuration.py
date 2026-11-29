@@ -200,7 +200,7 @@ def verify_configuration_rewrite(original, modified, adapter, *, max_calls=4096,
     if cursor != len(modified.body):
         raise ValueError("configuration conformance: inserted or changed instructions in actual output")
     return {
-        "schema": "merlin.configuration_rewrite.v1",
+        "schema": "merlin.configuration_rewrite",
         "source_sha256": original.digest(),
         "output_sha256": modified.digest(),
         "source_calls": len(before),
