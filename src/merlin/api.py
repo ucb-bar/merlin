@@ -1,6 +1,6 @@
 """Merlin's Python API for captured programs.
 
-    bundle = load_bundle("out/tiny_llama/int8")   # an m2m.bundle.v1 directory
+    bundle = load_bundle("out/tiny_llama/int8")   # an m2m.bundle directory
     programs = prepare(bundle)                     # admitted, checked and prepared programs
     normalized = normalize(bundle)                 # the exact rewrites every program receives
     lowered = lower(bundle, [load_design(spec)])   # merlin_iface per program (docs/lowering.md)

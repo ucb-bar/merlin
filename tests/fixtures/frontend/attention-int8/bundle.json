@@ -18,7 +18,7 @@
   "quant_dialect": "quant_ext (m2m.ir.quant)"
  },
  "m2m": {
-  "git_commit": "256247d38f0ed7e4038efe06676f7e18c0bea1d3",
+  "git_commit": "c3eb306d87def202de7476610ac920f96237a581",
   "version": "0.1.0"
  },
  "programs": [
@@ -8148,21 +8148,21 @@
  "quantization": {
   "recipe": {
    "path": "recipe.json",
-   "schema": "quant_recipe_v1",
-   "sha256": "4300d9d2f46160cab679672d384bdda664fd310862137f354b36c2845f45ed5f"
+   "schema": "quant_recipe",
+   "sha256": "8c31cb1b36549d9fb00a2de0dbe37b3c1cbdfb68a1a4a6caed38e6f7ae7a2d6f"
   }
  },
- "schema": "m2m.bundle.v1",
+ "schema": "m2m.bundle",
  "timing": {
-  "build_s": 0.001,
+  "build_s": 0.002,
   "forward": {
-   "convert_s": 0.932,
-   "reference_and_quantize_s": 0.655,
-   "write_s": 0.008
+   "convert_s": 0.783,
+   "reference_and_quantize_s": 0.537,
+   "write_s": 0.006
   }
  },
  "workload": {
-  "config_sha256": "9aecb6d514f130d81b9337a261aee5ad18b0a73c979402ef1c79defbc12a9e38",
+  "config_sha256": "576147ec47df0ecfa88179d1a5c1cd56d927fa69f6438775a33bc4b1652cdfc2",
   "name": "merlin_attention_fixture",
   "params": {},
   "seed": 13
