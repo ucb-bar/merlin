@@ -36,7 +36,7 @@ def fixture(*, shape=(8, 6, 8), tile=(2, 3, 4), m_slots=2):
     law = DenseRetainedReductionAdmission(
         ADAPTER.configuration_identity,
         ADAPTER.numerical_policy_identity,
-        "neutral-original-ordered-reduction-v1",
+        "neutral-original-ordered-reduction",
         m_slots * kt * nt,
         (m_slots + nt) * kt,
         2,

@@ -16,7 +16,7 @@ from typing import Any, Iterable
 
 # ---- physical_layout ---------------------------------------------------------------------------
 
-PHYSICAL_LAYOUT_RESULT_SCHEMA = "target_neutral_physical_layout_result_v1"
+PHYSICAL_LAYOUT_RESULT_SCHEMA = "target_neutral_physical_layout_result"
 
 
 class PhysicalLayoutError(ValueError):
@@ -385,7 +385,7 @@ class LayoutGraph:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema": "target_neutral_physical_layout_graph_v1",
+            "schema": "target_neutral_physical_layout_graph",
             "values": [item.to_dict() for item in self.values],
             "ops": [item.to_dict() for item in self.ops],
             "capabilities": list(self.capabilities),

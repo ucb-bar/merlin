@@ -19,8 +19,8 @@ from merlin.compiler.lower.host.borrowed_effects import BorrowedBufferEffects, v
 
 # ---- borrowed_buffer_calls ---------------------------------------------------------------------
 
-SCHEMA = "merlin.borrowed_buffer_calls.v1"
-RESULTS_SCHEMA = "merlin.borrowed_buffer_calls.v2"
+SCHEMA = "merlin.borrowed_buffer_calls"
+LIFETIME_SCHEMA = "merlin.borrowed_buffer_lifetime"
 ROSTER = "borrowed-buffer-calls.json"
 CHECKPOINT = "borrowed-buffer-lifetime.mlir"
 REPORT = "borrowed-buffer-lifetime.json"
@@ -91,8 +91,8 @@ class BorrowedBufferResults:
         )
 
 
-def _schema(calls):
-    return RESULTS_SCHEMA if any(type(call) is BorrowedBufferResults for call in calls) else SCHEMA
+def _plural(calls):
+    return any(type(call) is BorrowedBufferResults for call in calls)
 
 
 def validate_calls(calls):
@@ -119,11 +119,11 @@ def read_borrowed_calls(record):
     """Read typed DATA; the caller must establish original authority and custody."""
     if (
         type(record) is not dict
-        or record.get("schema") not in (SCHEMA, RESULTS_SCHEMA)
+        or record.get("schema") != SCHEMA
         or type(record.get("calls")) is not list
         or len(record["calls"]) > 1024
     ):
-        raise ValueError("versioned original borrowed-call record required")
+        raise ValueError("original borrowed-call record required")
     calls = []
     for item in record["calls"]:
         plural = type(item) is dict and "result_arguments" in item
@@ -142,9 +142,7 @@ def read_borrowed_calls(record):
             or len(item["argument_types"]) > 128
             or type(item["effects"]) is not dict
             or plural
-            and (
-                record["schema"] != RESULTS_SCHEMA or type(item[result_key]) is not list or len(item[result_key]) > 128
-            )
+            and (type(item[result_key]) is not list or len(item[result_key]) > 128)
         ):
             raise ValueError("complete positional original borrowed-call record required")
         if set(item["effects"]) != {
@@ -166,8 +164,6 @@ def read_borrowed_calls(record):
         )
     result = tuple(calls)
     validate_calls(result)
-    if record["schema"] != _schema(result):
-        raise ValueError("borrowed-call version must match its actual result roster")
     return result
 
 
@@ -183,13 +179,13 @@ def _callback_binding(callback):
 
 
 def _plural_state(selection):
-    """Callback-free snapshot of original v2 data and selected reader code."""
+    """Callback-free snapshot of original plural data and selected reader code."""
     callbacks = (selection.validate_original, selection.observe_native)
     functions = (
         _plural_state,
         _callback_binding,
         _check_plural_state,
-        _schema,
+        _plural,
         validate_calls,
         validate_effects,
         BorrowedBufferEffects.__post_init__,
@@ -269,7 +265,7 @@ class BorrowedBufferCalls:
         ):
             raise ValueError("borrowed calls require original source, immutable pins and invocation validation")
         validate_calls(self.calls)
-        if _schema(self.calls) == RESULTS_SCHEMA and self._plural_binding is None:
+        if _plural(self.calls) and self._plural_binding is None:
             owner = Path(__file__).resolve(strict=True)
             sources = (owner, owner.with_name("dealloc_lifetime.py"))
             object.__setattr__(self, "_plural_sources", tuple((path, sha256_file(path)) for path in sources))
@@ -288,8 +284,7 @@ class BorrowedBufferCalls:
             )
 
     def revalidate(self, source=None):
-        # New plural selections freeze all rows before the first original
-        # callback. Existing v1 record/selection semantics remain unchanged.
+        # Plural selections freeze all rows before the first original callback.
         binding = self._plural_binding
         checker, code = binding[3:5] if binding is not None else (_check_plural_state, _check_plural_state.__code__)
         if _check_plural_state is not checker or checker.__code__ is not code:
@@ -297,7 +292,7 @@ class BorrowedBufferCalls:
         checker(self)
         self.__post_init__()
         self.validate_original()
-        if self._plural_binding is not binding or (_schema(self.calls) == RESULTS_SCHEMA) != (binding is not None):
+        if self._plural_binding is not binding or _plural(self.calls) != (binding is not None):
             raise ValueError("original plural borrowed selection mode changed")
         if binding is not None:
             if _check_plural_state is not checker or checker.__code__ is not code:
@@ -321,7 +316,7 @@ class BorrowedBufferCalls:
                 raise ValueError("original plural borrowed selection reader changed")
             checker(self)
         record = dict(
-            schema=_schema(self.calls),
+            schema=SCHEMA,
             calls=[
                 {
                     **asdict(c),
@@ -473,12 +468,7 @@ def verify_native(selection, source, work, *, native_stdout=None, native_runner=
         set(report) != {"schema", "status", "original", "violations", "checkpoint_sha256", "accepted_symbols", "scope"}
         or original != selection.record()
         or report.get("original") != original
-        or report.get("schema")
-        != (
-            "merlin.borrowed_buffer_lifetime.v2"
-            if _schema(selection.calls) == RESULTS_SCHEMA
-            else "merlin.borrowed_buffer_lifetime.v1"
-        )
+        or report.get("schema") != LIFETIME_SCHEMA
         or report.get("status") != "checked"
         or report.get("violations") != []
         or report.get("checkpoint_sha256") != sha256_file(work / CHECKPOINT)

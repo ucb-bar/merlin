@@ -55,7 +55,7 @@ def project(call):
     raise ValueError("unknown instruction")
 
 
-ADAPTER = DenseLoopAdapter(encode, project, "neutral-test-config-v1", "source-ordered-test-policy-v1", True, True, 64)
+ADAPTER = DenseLoopAdapter(encode, project, "neutral-test-config", "source-ordered-test-policy", True, True, 64)
 
 
 @pytest.mark.parametrize("shape,tile", [

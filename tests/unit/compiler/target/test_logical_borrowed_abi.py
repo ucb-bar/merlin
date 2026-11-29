@@ -34,11 +34,11 @@ def capability():
             "logical_elements",
             "synchronous",
         ),
-        BorrowedBufferEffects("reviewed-neutral-byte-access-v1", True, True, True),
-        "reviewed-neutral-logical-pointer-format-v1",
+        BorrowedBufferEffects("reviewed-neutral-byte-access", True, True, True),
+        "reviewed-neutral-logical-pointer-format",
         4096,
         True,
-        BorrowedBufferEffects("reviewed-neutral-private-counter-observer-v1", True, True, True),
+        BorrowedBufferEffects("reviewed-neutral-private-counter-observer", True, True, True),
         True,
     )
 

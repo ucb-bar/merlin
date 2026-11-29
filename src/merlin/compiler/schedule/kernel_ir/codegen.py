@@ -12,9 +12,6 @@ from merlin.compiler.schedule.kernel_ir.ir import NULL, Call, Expr, InstructionS
 
 # ---- codegen -----------------------------------------------------------------------------------
 
-#: Bumped whenever the emitted text for an unchanged kernel changes.
-EMITTER_VERSION = "mk_c_v1"
-
 #: Per-call annotations that ``InstrDef.render_c`` cannot carry, and the speller hook for each.
 #:
 #: ``(field, hook, how to describe it)``. Kept as data rather than as three branches so that a field
