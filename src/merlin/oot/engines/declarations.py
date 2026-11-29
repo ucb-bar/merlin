@@ -24,7 +24,9 @@ is relative to it (``""`` when the variable names the file; an absolute ``path``
 is empty); ``or`` lists further places in order, and the first that exists is used.
 ``optional`` roles may be absent. ``run`` holds the driver's target-specific options, and
 ``remote`` the identifiers of an engine with no local binary (FireSim), which the engine
-compares with what its platform reports.
+compares with what its platform reports. ``unavailable`` (a reason) declares an option whose
+build does not exist yet (an FPGA image not built): it is listed with that reason and never
+chosen, like an option with no driver.
 
 The pin is the declaration itself. A source with ``env`` (and an optional ``path`` inside it)
 names a local checkout: its ``HEAD`` must be ``commit`` and its tree clean (untracked
@@ -56,7 +58,7 @@ from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, dri
 SCHEMA = "merlin.oot.sims"
 SIMS = "sims"
 CACHE_ENV = "MERLIN_SHA256_CACHE"
-OPTION_KEYS = ("name", "driver", "about", "sources", "build", "binaries", "run", "remote")
+OPTION_KEYS = ("name", "driver", "about", "sources", "build", "binaries", "run", "remote", "unavailable")
 
 
 class PinMismatch(ToolsMissing):
@@ -79,6 +81,7 @@ class Option:
     binaries: dict[str, dict[str, Any]] = field(default_factory=dict)
     run: dict[str, Any] = field(default_factory=dict)
     remote: dict[str, Any] | None = None
+    unavailable: str = ""  # why this option cannot be chosen yet (its build does not exist)
 
     @classmethod
     def parse(cls, raw: dict[str, Any], *, fidelity: str, target: str, file: Path, rank: int) -> Option:
@@ -87,11 +90,12 @@ class Option:
             raise ValueError(f"{file}: option {rank} has {'no name' if not raw.get('name') else sorted(unknown)}")
         return cls(raw["name"], raw.get("driver"), fidelity, target, file, rank, raw.get("about", ""),
                    tuple(raw.get("sources") or ()), dict(raw.get("build") or {}), dict(raw.get("binaries") or {}),
-                   dict(raw.get("run") or {}), raw.get("remote"))  # fmt: skip
+                   dict(raw.get("run") or {}), raw.get("remote"), raw.get("unavailable") or "")  # fmt: skip
 
     def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "driver": self.driver, "about": self.about, "sources": list(self.sources),
-                "build": self.build, "binaries": self.binaries, "run": self.run, "remote": self.remote}  # fmt: skip
+        raw = {"name": self.name, "driver": self.driver, "about": self.about, "sources": list(self.sources),
+               "build": self.build, "binaries": self.binaries, "run": self.run, "remote": self.remote}  # fmt: skip
+        return raw | ({"unavailable": self.unavailable} if self.unavailable else {})
 
     @property
     def where(self) -> str:
@@ -431,6 +435,8 @@ def survey(tools, directories: list[Path]) -> list[dict[str, Any]]:
                 rows.append(row)
                 if candidate.driver is None:  # listed with its pin state, never chosen
                     runner, row["detail"] = Engine(candidate), "no driver yet: declared, Merlin cannot run it"
+                elif candidate.unavailable:
+                    runner, row["detail"] = Engine(candidate), f"not available yet: {candidate.unavailable}"
                 else:
                     try:
                         runner = build(candidate)
