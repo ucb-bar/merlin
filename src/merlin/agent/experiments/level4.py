@@ -9,6 +9,9 @@ LEVEL = Level(
     parent=3,
     note=(
         "Grants the RTL facts tool. The historical EL4 also changed the feedback treatment "
-        "(advisory RTL checks in each grade); that treatment is not migrated, so feedback matches EL3."
+        "(advisory RTL checks in each grade). The mechanism for that now exists: a grader tier marked "
+        '"advisory": true runs every round, is shown in the brief and never gates. The RTL checker '
+        "itself is ported separately as a grader command; until a run config adds it as an advisory "
+        "tier, feedback matches EL3."
     ),
 )
