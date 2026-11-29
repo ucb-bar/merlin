@@ -20,6 +20,7 @@ from xdsl.ir import Dialect, Operation, SSAValue
 from xdsl.traits import EffectInstance, MemoryEffect, MemoryEffectKind, Resource
 from xdsl.utils.exceptions import VerifyException
 
+from merlin.contracts import hardware_facts
 import merlin.compiler.hardware.isa.spec as isa_spec
 from merlin.compiler.hardware.isa.spec import (
     Argument,
@@ -393,7 +394,7 @@ def inspect_inputs(*, software_spec: Path, facts: Path, target: str) -> dict:
     }
     try:
         spec = yaml.safe_load(spec_bytes)
-        facts_record = json.loads(facts_bytes)
+        facts_record = hardware_facts.check(json.loads(facts_bytes))
         if (
             not isinstance(spec, dict)
             or spec.get("schema") != "merlin.software_spec.v1"
@@ -447,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             raise IsaSpecError("software spec must explicitly select the requested target and schema")
         raw = args.facts.read_bytes()
         model = resolve_isa(
-            spec.get("isa"), json.loads(raw), target=args.target, facts_sha256=hashlib.sha256(raw).hexdigest()
+            spec.get("isa"), hardware_facts.check(json.loads(raw)), target=args.target, facts_sha256=hashlib.sha256(raw).hexdigest()
         )
         manifest = generate_package(model, args.out)
     except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:

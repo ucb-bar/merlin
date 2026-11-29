@@ -610,28 +610,25 @@ def _entry_call(kernel: str, roles: Sequence[str], *, logical: bool) -> str:
     return f"/* pointer order of the logical kernel ABI for this group: {', '.join(roles)} */\n  {kernel}({args});"
 
 
-def tile_edge_for(device: str) -> int | None:
-    """The device's mesh tile edge, derived from its own RTL facts; None when not derivable.
+def tile_edge_for(hardware: Mapping | None) -> int | None:
+    """The square tile edge of the design's mappings, from its hardware facts; None when not derivable.
 
-    None is a real answer and the caller must then refuse to emit a padded entry: padding to a guessed
-    edge is worse than not padding, because it produces a differently-wrong buffer.
+    ``hardware`` is a hardware facts document (:mod:`merlin.contracts.hardware_facts`). None is a
+    real answer and the caller must then refuse to emit a padded entry: padding to a guessed edge
+    is worse than not padding, because it produces a differently-wrong buffer.
     """
-    try:
-        from merlin.compiler.hardware.rtl import facts as _f
-
-        body = _f.body_if_present(device)
-    except Exception:  # noqa: BLE001
+    if hardware is None:
         return None
+    from merlin.contracts import hardware_facts
+
     edges = set()
-    for arr in body.get("arrays") or ():
-        if not isinstance(arr, dict):
+    for mapping in (hardware_facts.check(dict(hardware))["facts"].get("mappings") or {}).values():
+        tile = mapping.get("tile") or {}
+        # The current shim stages square tiles. A rectangular tile cannot safely be
+        # represented by choosing its smaller dimension.
+        if len({tile.get(axis) for axis in ("m", "n", "k")}) != 1 or tile.get("m") is None:
             return None
-        rows, cols = arr.get("rows"), arr.get("cols")
-        if type(rows) is not int or type(cols) is not int or rows <= 0 or rows != cols:
-            # The current shim stages square tiles. A rectangular mesh cannot
-            # safely be represented by choosing its smaller dimension.
-            return None
-        edges.add(rows)
+        edges.add(tile["m"])
     return edges.pop() if len(edges) == 1 else None
 
 
@@ -764,6 +761,7 @@ def emit_translation_unit(
     tile_edge: int | None = None,
     argument_roles: Mapping[str, Sequence[str]] | None = None,
     descriptor_results: bool = False,
+    hardware: Mapping | None = None,
 ) -> ShimUnit:
     """One entry per signature, adapting the MLIR ABI to ``device``'s kernel.
 
@@ -771,7 +769,8 @@ def emit_translation_unit(
     stages or pads, and ``argument_roles[symbol]`` gives the kernel's pointer order over
     :data:`SHIM_ROLES`, resolved from the group's own interface (:func:`logical_argument_roles`). A
     symbol with no resolved order is DECLINED. Under the version-1 resident ABI the order is fixed
-    (weight first) and edge tiles are staged to the tile edge.
+    (weight first) and edge tiles are staged to the tile edge: ``tile_edge``, else the one square
+    tile edge of ``hardware`` (a hardware facts document, see :func:`tile_edge_for`).
 
     ``signatures`` is ``{symbol: (M, N, K)}``, or ``(B, M, N, K)`` for
     independent dense matrix slices, as minted by the offload rewrite; ``dtypes`` is
@@ -814,7 +813,7 @@ def emit_translation_unit(
         if sorted(roles) != sorted(SHIM_ROLES):
             skipped.append((sym, "no logical kernel argument order over (lhs, rhs, out) was resolved for this symbol"))
             continue
-        edge = 1 if logical else (tile_edge if tile_edge is not None else tile_edge_for(device))
+        edge = 1 if logical else (tile_edge if tile_edge is not None else tile_edge_for(hardware))
         if not edge:
             # Without the edge we cannot know whether this entry needs staging, and emitting the
             # unpadded form "because we did not find out" is the exact failure that produced a model
