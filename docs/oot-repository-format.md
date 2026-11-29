@@ -139,6 +139,28 @@ The verdict has one check per program, `metrics` (`cycles`: geomean over correct
 
 `--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark.
 
+## Model qualification (`merlin oot qualify`)
+
+`probe` and `run` draw synthetic shapes. `merlin oot qualify` asks whether a compiler handles the contraction sites of a real model, with the model's shapes and data:
+
+```
+merlin oot qualify [REPO] --bundle PATH [--program NAME] [--sites N] [--seed S] [--engine spike|verilator]
+                          [--max-macs M] [--sandbox] [--verdict] [--timeout T] [--out DIR]
+```
+
+`--bundle` is a model2MLIR `m2m.bundle.v1` directory (default: `$MERLIN_QUALIFY_BUNDLE`). Merlin's frontend admits and prepares it (`merlin.api.prepare`), and every top-level integer contraction of each program (`--program` picks one) is a site: a canonical `i8 x i8 -> i32` matmul, named `<program>.<prov.region_id>`. Convolutions are sites because the capture already lowers them to im2col matmuls; nothing is lowered here. The command then:
+
+1. chooses `--sites` sites with the seed (default `$MERLIN_EVAL_SEED`, else fresh), one per distinct shape before any repeat; batched sites and sites above `--max-macs` multiply-accumulates (default 2^21) are skipped, and the verdict lists every skipped site with its reason;
+2. writes each chosen site as the probe's `matmul` program at the site's own (M, K, N), in the same `merlin.prepared.v1` form the probe uses;
+3. takes the site's operands from the model: the reference evaluates the prepared program on the bundle's arguments and keeps the activations and weights that reach the site, and checks that the site's program reproduces the model's contraction output exactly. A bundle without stored tensors gets seeded int8 operands instead. Each check says which (`model operands` or `random operands`);
+4. compiles, links and executes each program exactly as `merlin oot run` does, and compares every output element with the reference.
+
+The verdict has one check per site, named after the site; `metrics` adds `model` (`<workload>/<format>`), `bundle_sha256` (of `bundle.json`), `sites_total`, `sites_eligible`, `sites_chosen` and `max_macs` to `run`'s cycles; `artifacts` lists one self-checking ELF per site; `skipped` lists the sites not run. A missing bundle or engine makes `--verdict` exit 2 (a grader error).
+
+On this host, with the Verilator simulation of Gemmini: the int8 frontend fixture's 3 sites take about 4 s each; SmolVLA int8 has 47 sites, 3 within 2^21 MACs (3.5 minutes in all); ResNet-50 int8 has 54, of which only the final fully connected layer (1x2048x1000, 1.2 million cycles) is within 2^21, and it takes about 7 minutes. Simulation time follows the number of output elements checked as well as the MACs.
+
+This qualifies the model's contraction layer, not the model. Each site runs alone, on operands Merlin's reference computed; no other op (quantize, requantize, normalization, activation, layout) is compiled and nothing passes from one site to the next. Whole-model execution still needs either a compiler that handles every op of the prepared program, or a host runtime that runs the other ops itself and dispatches each contraction to the compiled code.
+
 ## Versions and experiment records
 
 An agent run that builds a compiler (`loop: "compiler"`, `oot: {...}` in its config) works in `<run_dir>/workspace`, which is the repository. Its history lives in `<run_dir>/oot.git`, outside the author's sandbox, so only the grader's view is recorded and the author cannot rewrite it:
