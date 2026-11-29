@@ -59,7 +59,7 @@ class Normalized:
         return bind_layouts(self.layouts, arguments)
 
     def record(self) -> dict[str, Any]:
-        return {"schema": "merlin.normalized.v1", "program": self.name, "prepared_sha256": self.prepared_sha256,
+        return {"schema": "merlin.normalized", "program": self.name, "prepared_sha256": self.prepared_sha256,
                 "sha256": self.sha256, "rewrites": self.rewrites,
                 "weight_layouts": [layout.record() for layout in self.layouts]}
 

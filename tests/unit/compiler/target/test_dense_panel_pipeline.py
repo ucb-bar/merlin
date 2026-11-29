@@ -18,7 +18,7 @@ def setup():
     admission = DensePanelOverlapAdmission(
         ADAPTER.configuration_identity,
         ADAPTER.numerical_policy_identity,
-        "neutral-independent-epoch-interpreter-v1",
+        "neutral-independent-epoch-interpreter",
         4,
         4,
         2,
@@ -127,7 +127,7 @@ def test_symbolic_epoch_can_issue_more_than_sixty_four_commands_with_small_pendi
     a = DensePanelOverlapAdmission(
         ADAPTER.configuration_identity,
         ADAPTER.numerical_policy_identity,
-        "neutral-independent-epoch-interpreter-v1",
+        "neutral-independent-epoch-interpreter",
         65,
         66,
         2,
@@ -166,7 +166,7 @@ def test_typed_decision_source_custody_and_actual_scf_llvm(tmp_path):
     admission = DensePanelOverlapAdmission(
         adapter.configuration_identity,
         adapter.numerical_policy_identity,
-        "neutral-independent-epoch-interpreter-v1",
+        "neutral-independent-epoch-interpreter",
         4,
         4,
         2,
@@ -288,7 +288,7 @@ def test_original_typed_readout_preserves_scalar_and_all_external_observers(tmp_
     a = DensePanelOverlapAdmission(
         adapter.configuration_identity,
         adapter.numerical_policy_identity,
-        "neutral-independent-epoch-interpreter-v1",
+        "neutral-independent-epoch-interpreter",
         4,
         4,
         2,

@@ -46,7 +46,7 @@ def derive(scales, lo=-(1 << 31), hi=(1 << 31) - 1, relu=False):
         thresholds.append(left)
     assert thresholds == sorted(thresholds)
     return dict(
-        schema="exact_integer_readout_v1",
+        schema="exact_integer_readout",
         source_scales=list(scales),
         accumulator_min=lo,
         accumulator_max=hi,
@@ -101,7 +101,7 @@ def exact_rational_candidate(scales, *, relu=False):
     if any(rounded(x) != evaluate(x, proof) for x in points):
         return None
     return dict(
-        schema="exact_rational_readout_v1",
+        schema="exact_rational_readout",
         multiplier=numerator,
         shift=shift,
         source=proof,
@@ -202,7 +202,7 @@ def emit_exact_scalar_ir(scales, *, relu=False):
     if operations > 1024 or len(text.encode()) > 65536:
         raise ValueError("exact readout exceeds explicit scalar graph budget")
     return text, dict(
-        schema="exact_threshold_readout_v1",
+        schema="exact_threshold_readout",
         source=proof,
         transition_count=len(transitions),
         scalar_operations=operations,
@@ -252,7 +252,7 @@ def partition_column_scales(scales, columns, *, relu=False, max_partitions=128):
         scalar_ir, proof = proofs[scale]
         regions.append(dict(first_column=start, columns=count, scale=scale, scalar_ir=scalar_ir, readout_proof=proof))
     return dict(
-        schema="contiguous_column_readout.v1",
+        schema="contiguous_column_readout",
         columns=columns,
         source_scales=list(normalized),
         relu=relu,

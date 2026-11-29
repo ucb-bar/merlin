@@ -169,7 +169,7 @@ def test_shared_lhs_fixture_has_adjacent_complete_rectangular_reductions(case):
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_fixed_v2_contract_materializes_each_standalone_width(tmp_path, case):
+def test_fixed_contract_materializes_each_standalone_width(tmp_path, case):
     from dataclasses import replace
 
     from test_dense_source import compile_source
