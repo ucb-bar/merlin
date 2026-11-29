@@ -2,6 +2,7 @@
 
     bundle = load_bundle("out/tiny_llama/int8")   # an m2m.bundle.v1 directory
     programs = prepare(bundle)                     # admitted, checked and prepared programs
+    normalized = normalize(bundle)                 # the exact rewrites every program receives
     report = verify(bundle)                        # independent numerical checks
     inspect(bundle, verify=True)                   # out/frontend/<workload>/<format>/REPORT.md
 """
@@ -27,6 +28,26 @@ def _bundle(bundle: Bundle | str | Path) -> Bundle:
 def prepare(bundle: Bundle | str | Path) -> list[FrontendProgram]:
     """Check and prepare every program; raises ``FrontendRefusal`` for a program that breaks a rule."""
     return _prepare(_bundle(bundle))
+
+
+def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:
+    """Prepare and normalize every program (``merlin.compiler.normalize``); the input of
+    global-opt and target passes. With ``check``, each is compared bit for bit with its
+    prepared program by the independent interpreter and a disagreement raises."""
+    from merlin.compiler.normalize import normalize as _normalize
+
+    bundle = _bundle(bundle)
+    results = []
+    for program in _prepare(bundle):
+        normalized = _normalize(program)
+        if check:
+            from merlin.compiler.normalize.check import check as _check
+
+            report = _check(bundle.path, program, normalized)
+            if not report["ok"]:
+                raise ValueError(f"{program.name}: normalization changed a value: {report}")
+        results.append(normalized)
+    return results
 
 
 def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3,
@@ -63,4 +84,4 @@ def inspect(bundle: Bundle | str | Path, **options: Any) -> Path:
     return inspect_bundle(_bundle(bundle).path, **options)
 
 
-__all__ = ["inspect", "load_bundle", "prepare", "verify"]
+__all__ = ["inspect", "load_bundle", "normalize", "prepare", "verify"]

@@ -1,4 +1,4 @@
-"""Select the library's optimization guidance for a design, and list what the library holds.
+"""Select the library's optimization guidance for a design, and normalize programs for its passes.
 
 Each prompt in ``lib/prompts`` (imported as ``merlin.prompts``) starts with a frontmatter
 block whose values are JSON::
@@ -120,6 +120,11 @@ def register(subparsers):
     prompts.add_argument("--json", action="store_true")
     prompts.add_argument("--out", type=Path, help="copy the selected prompts into this new directory")
     prompts.set_defaults(func=_prompts)
+    normalize = subparsers.add_parser("normalize", help="apply the required exact rewrites to a bundle's programs")
+    normalize.add_argument("bundle", type=Path, help="m2m.bundle.v1 directory")
+    normalize.add_argument("--check", action="store_true", help="compare each result bit for bit with its prepared program")
+    normalize.add_argument("--out", type=Path, help="write <program>/normalized.mlir and normalized.json here")
+    normalize.set_defaults(func=_normalize)
 
 
 def _prompts(args) -> int:
@@ -144,6 +149,21 @@ def _prompts(args) -> int:
         record["traits"] = traits.record()
         (args.out / "selection.json").write_text(json.dumps(record, indent=2) + "\n")
         print(f"wrote {len(chosen)} prompts to {args.out}", file=sys.stderr)
+    return 0
+
+
+def _normalize(args) -> int:
+    from merlin.api import normalize
+
+    for result in normalize(args.bundle, check=args.check):
+        record = result.record()
+        print(f"{result.name}: {', '.join(f'{k} {v}' for k, v in result.rewrites.items())}; "
+              f"{len(result.layouts)} weight layouts{'; bit-exact' if args.check else ''}")
+        if args.out:
+            directory = args.out / result.name
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "normalized.mlir").write_text(result.text)
+            (directory / "normalized.json").write_text(json.dumps(record, indent=2) + "\n")
     return 0
 
 
