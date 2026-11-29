@@ -28,8 +28,10 @@ import numpy as np
 
 from merlin.api import load_bundle, prepare
 from merlin.compiler.frontend import ir
+from merlin.oot import engines
 from merlin.oot import run as execution
 from merlin.oot.composition import resolve
+from merlin.oot.engines import pins
 from merlin.oot.manifest import load
 from merlin.oot.probe import Program, _jail, _run, eval_seed, matmul_program
 from merlin.verification import reference
@@ -134,11 +136,13 @@ def capture(bundle: Path, program: str, module, chosen: list[Site], seed: int) -
 
 def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int = 3, seed: int | None = None,
             engine: str = "spike", max_macs: int = 1 << 21, sandbox: bool = False, out: Path | None = None,
-            timeout_s: float = 600.0, isa: str | None = None, tools=None) -> dict:  # fmt: skip
+            timeout_s: float = 600.0, isa: str | None = None, tools=None, unpinned: bool = False,
+            ) -> dict:  # fmt: skip
     """Compile and execute ``count`` of the bundle's contraction sites on ``engine``; return a verdict."""
     manifest, plan = load(repo), resolve(repo)
     tools = tools or execution.Tools.find()
     tools.command(engine, Path("forward.elf"), manifest.target, isa=isa)  # raises ToolsMissing before any work
+    engine_build = pins.check(engines.get(engine), tools, manifest.target, unpinned=unpinned)
     seed = eval_seed(seed)
     admitted = load_bundle(bundle)
     prepared = [p for p in prepare(admitted) if program in (None, p.name)]
@@ -150,7 +154,8 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
     for name, module in modules.items():
         capture(admitted.path, name, module, [s for s in chosen if s.program == name], seed)
     out = (out or execution.default_out(f"qualify-{engine}", seed)).resolve()
-    report = execution.RunReport(engine, seed, [s.describe() for s in chosen], out=str(out))
+    report = execution.RunReport(engine, seed, [s.describe() for s in chosen], out=str(out),
+                                 engine_build=engine_build)  # fmt: skip
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
     if manifest.build:

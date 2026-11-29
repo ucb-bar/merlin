@@ -1,8 +1,9 @@
-"""``merlin oot run`` on real engines: Spike, and the Verilator simulation of the Gemmini SoC.
+"""``merlin oot run`` on real engines: Spike, and the Verilator and gsim simulations of the Gemmini SoC.
 
 Skipped unless the RISC-V toolchain and riscv-tests are found (``MERLIN_EXT_CHIPYARD``
 in the environment or ``.env``). The Verilator test runs one tiny program (about five
-seconds) and is skipped when the simulator is missing.
+seconds) and is skipped when the simulator is missing; the gsim test runs two on both
+RTL engines and is skipped unless both are installed.
 """
 
 import hashlib
@@ -16,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from oot_fixtures import make_compiler  # noqa: E402
 
-from merlin.oot import cli  # noqa: E402
+from merlin.oot import cli, engines  # noqa: E402
 from merlin.oot import run as execution  # noqa: E402
 
 
@@ -90,6 +91,31 @@ def test_a_tiny_program_runs_on_verilator(tmp_path):
     verdict = execution.verdict(report)
     assert verdict["passed"], verdict["checks"]
     assert verdict["metrics"]["cycles"] > 0
+
+
+def _has_gsim() -> bool:
+    try:
+        return engines.get("gsim").emulator("gemmini").is_file()
+    except execution.ToolsMissing:
+        return False
+
+
+@pytest.mark.skipif(
+    not (_has_simulator() and _has_gsim()), reason="no Verilator simulator or gsim emulator for gemmini"
+)
+def test_gsim_and_verilator_agree_cycle_for_cycle(tmp_path):
+    """The exact RTL engines share the RTL and the memory model, so either can grade: the same ELF, the same cycles."""
+    # unpinned: this test is about agreement, and must not fail on a host whose builds differ from the pins
+    report = execution.run(_compiler(tmp_path / "r"), engine="verilator", count=2, seed=11, max_dim=8,
+                           out=tmp_path / "out", timeout_s=300, unpinned=True)  # fmt: skip
+    assert report.passed, [r.detail for r in report.results]
+    jobs = []
+    for r in report.results:  # the very same ELFs, on gsim
+        outcome = execution.Outcome(r.program, r.family, r.shape, False)
+        jobs.append(engines.Job(Path(r.elf), Path(r.elf).parent, "gemmini", outcome))
+    engines.get("gsim").execute(TOOLS, jobs, 300)
+    assert all(j.outcome.passed for j in jobs), [j.outcome.detail for j in jobs]
+    assert [j.outcome.cycles for j in jobs] == [r.cycles for r in report.results]
 
 
 @pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
