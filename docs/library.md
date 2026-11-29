@@ -31,7 +31,12 @@ schedule decisions ──► schedule dialect ──► kernel IR checks and cos
 ```
 
 - **Traits** say which kind of hardware a design is: compute organization (`systolic` with its dataflow, `reduction_tree`, `outer_product`, `vector`, `simt`, `scalar`), storage, host ingress (`rocc`, `mmio_csr`, `kernel_launch`), data movement and coherence, issue and hazard handling, and native numerics. Each present trait records the declaration it came from. An axis the description does not determine is reported in `unknown` with the reason.
-- **Machine** is the schedule core's model of units, memories, synchronization and the array edge. `from_design` builds it from the software view and checks it against RTL storage and compute facts when they are supplied. A disagreement raises `GeometryDisagreement`; an underived quantity is an `Unknown`, never a default.
+- **Machine** is the schedule core's model of units, memories, synchronization, the array edge and the instructions the RTL decodes. `from_design(design, facts, commands)` builds it from the software view and checks it against RTL facts wherever both speak. `facts` is a `FactSet` or a `merlin circt` output directory (`load_facts`), and `merlin design inspect SPEC --facts DIR` prints the checked machine.
+  - A declared memory joins the one authored RTL memory of equal capacity. When one RTL word is one declared row, the word fixes the row's element width and the RTL arrays are the banks: a declared bank count must match, and an undeclared one is taken from the RTL. When a row spans several words, the facts do not say which arrays it spans.
+  - The square stationary tile must be the edge of a square two-dimensional RTL compute array when one exists. Other shapes are recorded, not compared.
+  - With a command binding (`cca.json`; the CLI uses the one beside the spec), each instruction joins the RTL command with the same mask and match, as in `merlin cca`. `Machine.decodes` answers whether the RTL accepts an instruction, and an instruction a mapping, readout or wait names must be decoded.
+
+  A disagreement raises `GeometryDisagreement` (`DecodeDisagreement` for instructions) with both values and their sources, agreement is recorded in `provenance`, and a quantity neither source decides is an `Unknown`, never a default. Unit roles and queue depths are not derived: the facts find controllers and queues only by module names.
 - **Geometry** is the lossy projection the block schedule addresses. It refuses a machine without a square array edge or without an addressable accumulator store.
 - An agent receives the prompts whose required traits the design has, and the passes and families that apply. A pass reads its hardware numbers from `Machine` or `Geometry`.
 
