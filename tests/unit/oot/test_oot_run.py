@@ -244,6 +244,82 @@ def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tm
                                                    "skipped": []}  # fmt: skip
 
 
+def test_how_many_programs_run_at_once(monkeypatch):
+    monkeypatch.delenv(execution.JOBS_ENV, raising=False)
+    monkeypatch.setattr(execution.os, "cpu_count", lambda: 32)
+    assert [execution.jobs_for(n) for n in (0, 1, 3, 20)] == [1, 1, 3, 8]
+    assert execution.jobs_for(20, 2) == 2 and execution.jobs_for(2, 16) == 2
+    monkeypatch.setenv(execution.JOBS_ENV, "1")
+    assert execution.jobs_for(20) == 1
+
+
+def test_a_local_engine_runs_programs_at_once_and_keeps_their_order(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from merlin.oot import engines
+    from merlin.oot.engines import base
+
+    class Local(engines.Engine):
+        driver = "local-test"
+
+        def command(self, tools, elf, *, isa=None):
+            return ["local"]
+
+    monkeypatch.setitem(base._DRIVERS, "local-test", Local)
+    option = {"name": "local-test", "driver": "local-test", "binaries": {}}
+    (tmp_path / "sims").mkdir()
+    (tmp_path / "sims" / "functional.json").write_text(json.dumps({"schema": "merlin.oot.sims", "target": "t",
+                                                                   "fidelity": "functional", "options": [option]}))
+    running, peak, lock = [0], [0], threading.Lock()
+
+    def one(repo, command, plan, program, index, seed, dest, **kwargs):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.05 * (4 - index))  # the first program finishes last
+        with lock:
+            running[0] -= 1
+        return execution.Outcome(program.name, program.family, program.shape, True, cycles=index)
+
+    monkeypatch.setattr(execution, "_one", one)
+    monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "t", "accepts": ("matmul",),
+                                                                        "build": None, "compile": []})())  # fmt: skip
+    monkeypatch.setattr(execution, "resolve", lambda repo: None)
+    tools = type("Tools", (), {"compile_env": lambda self: {}})()
+    report = execution.run(tmp_path, fidelity="functional", count=4, seed=5, out=tmp_path / "o", tools=tools,
+                           sims=tmp_path / "sims", jobs=4)  # fmt: skip
+    assert [r.cycles for r in report.results] == [0, 1, 2, 3] and report.jobs == 4 and peak[0] > 1
+    assert [r.program for r in report.results] == [p["name"] for p in report.programs]
+
+
+def test_the_shared_harness_objects_are_compiled_once_and_linked_from_the_cache(tmp_path, monkeypatch):
+    from merlin.oot.grading import toolchain
+
+    bin_dir, tests = tmp_path / "bin", tmp_path / "riscv-tests"
+    common = tests / "benchmarks" / "common"
+    common.mkdir(parents=True)
+    (tests / "env").mkdir()
+    for name in ("crt.S", "syscalls.c", "test.ld"):
+        (common / name).write_text(name)
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    gcc = bin_dir / toolchain.GCC  # records each command line and writes whatever -o names
+    gcc.write_text(f'#!/bin/sh\necho "$@" >> {calls}\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done\n')
+    gcc.chmod(0o755)
+    monkeypatch.setattr(toolchain, "_RUNTIME", {})
+    tools = toolchain.Tools(bin_dir, tests)
+    assert tools.link([tmp_path / "harness.c"], tmp_path / "a.elf") == ""
+    assert tools.link([tmp_path / "harness.c"], tmp_path / "b.elf") == ""
+    lines = calls.read_text().splitlines()
+    assert sum(" -c " in f" {line} " for line in lines) == 2  # crt.S and syscalls.c, once each
+    links = [line for line in lines if " -c " not in f" {line} " and "-T" in line]
+    assert len(links) == 2 and all("crt.o" in line and "crt.S" not in line for line in links)
+    monkeypatch.setattr(toolchain, "_RUNTIME", {})  # a new process: the cache entry is found, nothing recompiled
+    assert toolchain.Tools(bin_dir, tests).runtime()[0].name == "crt.o"
+    assert sum(" -c " in f" {line} " for line in calls.read_text().splitlines()) == 2
+
+
 def test_connected_program_preserves_both_results_through_saturation():
     text = probe.matmul_chain_program(3, 5, 7)
     module = reference.parse(text)

@@ -35,6 +35,12 @@ For each program drawn (as the probe draws them), ``run``:
    ``test.ld``;
 4. runs the ELF on the engine with a time limit.
 
+Programs are independent, so a run works on ``jobs`` of them at once (:func:`jobs_for`:
+``--jobs``, else ``$MERLIN_OOT_JOBS``, else a quarter of the host's CPUs, never more than the
+programs): each worker compiles, links and executes one program on a local engine. An engine
+that batches (a remote one with one machine, FireSim) gets its programs built in parallel and
+executed in groups, one group at a time, as before. Results keep the drawn order.
+
 A run asks for a fidelity level (``fidelity``) or one simulator by name (``engine``).
 The design's ``sims/<fidelity>.json`` lists the options for a level in preference order;
 the first that is on this host and matches its pin runs, and the verdict records which
@@ -56,6 +62,7 @@ import os
 import shutil
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -224,6 +231,8 @@ class RunReport:
     fidelity: str | None = None
     # Which option of the level ran and why earlier ones were skipped (merlin.oot.engines.choose).
     engine_choice: dict | None = None
+    # How many programs were worked on at once (jobs_for).
+    jobs: int = 1
 
     @classmethod
     def chosen(cls, choice: Choice, seed: int, programs: list[dict], out: str) -> RunReport:
@@ -264,12 +273,14 @@ def run(
     sims: Path | None = None,
     design: Path | None = None,
     keep: bool = False,
+    jobs: int | None = None,
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
 
     Raises ToolsMissing when no option is usable (or the named engine is absent), and PinMismatch
     when a named engine's build is not the pinned one (unless ``unpinned``), both before any work.
     Unless ``keep``, the bulky files of passing programs are deleted once checked (:func:`prune`).
+    ``jobs`` programs are worked on at once (:func:`jobs_for`).
     """
     manifest = load(repo)
     plan = resolve(repo)
@@ -296,32 +307,71 @@ def run(
             return report
     options = dict(tools=tools, engine=runner, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
                    isa=isa)  # fmt: skip
+    todo = [index for index in range(len(programs)) if not found[index]]
+    report.jobs = jobs_for(len(todo), jobs)
     if runner.batch == 1:
-        for index, program in enumerate(programs):
-            if found[index]:
-                report.results.append(found[index])
-                continue
+
+        def one(index: int) -> Outcome:
             start = time.monotonic()
-            outcome = _one(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
+            outcome = _one(repo, manifest.compile, plan, programs[index], index, seed, out / programs[index].name,
+                           **options)  # fmt: skip
             outcome.seconds = round(time.monotonic() - start, 2)
-            report.results.append(outcome)
-            _remember(keys[index], outcome)
+            return outcome
+
+        done = dict(zip(todo, ordered(one, todo, report.jobs), strict=True))
+        for index in range(len(programs)):
+            report.results.append(found[index] or done[index])
+            if index in done:
+                _remember(keys[index], done[index])
         return prune(report, out, keep=keep)
-    # A batching engine (a remote one) gets every program built first, then the ELFs in groups.
-    jobs = []
-    for index, program in enumerate(programs):
-        outcome, job = _build(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
+    # A batching engine (a remote one) gets every program built first (in parallel), then the ELFs in groups.
+    def build(index: int) -> tuple[Outcome, Job | None]:
+        return _build(repo, manifest.compile, plan, programs[index], index, seed, out / programs[index].name,
+                      **options)  # fmt: skip
+
+    queued = []
+    for outcome, job in ordered(build, range(len(programs)), report.jobs):
         report.results.append(outcome)
         if job:
             job.unpinned = unpinned
-            jobs.append(job)
-    for first in range(0, len(jobs), runner.batch):
+            queued.append(job)
+    for first in range(0, len(queued), runner.batch):
         start = time.monotonic()
-        group = jobs[first : first + runner.batch]
+        group = queued[first : first + runner.batch]
         runner.execute(tools, group, timeout_s)
         for job in group:
             job.outcome.seconds = round(time.monotonic() - start, 2)
     return prune(report, out, keep=keep)
+
+
+JOBS_ENV = "MERLIN_OOT_JOBS"
+
+
+def jobs_for(programs: int, given: int | None = None) -> int:
+    """How many programs to work on at once: ``given``, else ``$MERLIN_OOT_JOBS``, else a quarter of the CPUs.
+
+    Never more than ``programs`` and never fewer than one. Each worker runs one compile, one link
+    and one simulator process at a time, so a quarter of the CPUs leaves room for a simulator
+    that uses more than one thread and for other runs on the host.
+    """
+    wanted = given
+    if wanted is None:
+        value = os.environ.get(JOBS_ENV, "").strip()
+        wanted = int(value) if value.isdigit() else max(1, (os.cpu_count() or 4) // 4)
+    return max(1, min(wanted, programs))
+
+
+def ordered(work, items, jobs: int) -> list:
+    """``[work(item) for item in items]``, with up to ``jobs`` items at once; results in the items' order.
+
+    Workers are threads: each item's work is subprocesses (the compiler, the linker, the
+    simulator), so the threads only wait. An exception in one item is raised after all finish.
+    """
+    items = list(items)
+    if jobs <= 1 or len(items) <= 1:
+        return [work(item) for item in items]
+    with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="merlin-oot-run") as pool:
+        return list(pool.map(work, items))
 
 
 FRESH_ENV = "MERLIN_OOT_FRESH"

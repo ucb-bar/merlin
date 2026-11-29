@@ -23,6 +23,8 @@ from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
+JOBS_HELP = (f"programs worked on at once (default: ${execution.JOBS_ENV}, else a quarter of the CPUs); "
+             "an engine that batches (FireSim) still executes one group at a time")  # fmt: skip
 
 
 def _simulator_options(parser, default: str) -> None:
@@ -112,7 +114,7 @@ def _compile(args) -> int:
 def _run(args) -> int:
     options = dict(
         count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
-        timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, **_simulator(args),
+        timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
     )  # fmt: skip
     try:
         tools = execution.Tools.find()
@@ -153,7 +155,7 @@ def _qualify(args) -> int:
             result = qualify_phase(_repo(args), Path(bundle).resolve(), **options)
         else:
             result = qualify.qualify(_repo(args), Path(bundle).resolve(), count=args.sites, seed=args.seed,
-                                     max_macs=args.max_macs, **options)  # fmt: skip
+                                     max_macs=args.max_macs, jobs=args.jobs, **options)  # fmt: skip
     except (execution.ToolsMissing, OSError, ValueError) as exc:
         if args.verdict:  # no engine or no bundle on this host is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
@@ -419,6 +421,7 @@ def register(commands) -> None:
     ex.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
     ex.add_argument("--max-dim", type=int, default=96, help="largest m, k or n drawn")
     ex.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per engine run")
+    ex.add_argument("--jobs", type=int, help=JOBS_HELP)
     ex.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
     ex.add_argument(
         "--out", type=Path, help="where ELFs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
@@ -444,6 +447,7 @@ def register(commands) -> None:
     _simulator_options(qu, execution.DEFAULT_FIDELITY)
     qu.add_argument("--max-macs", type=int, default=1 << 21, help="skip sites with more multiply-accumulates")
     qu.add_argument("--timeout", type=float, default=600.0, help="seconds per compile and per engine run")
+    qu.add_argument("--jobs", type=int, help=JOBS_HELP)
     qu.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
     qu.add_argument(
         "--out", type=Path, help="where ELFs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
