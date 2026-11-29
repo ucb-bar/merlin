@@ -1,6 +1,6 @@
 # Atlas design description
 
-The four files in `spec/` use the same [public format](../../../docs/design-format.md) as Gemmini: software resources, numerical policy, instructions and application requirements. No private specIR import is required. The instruction catalog contains all 99 selected encodings, and the matrix mapping records the MXU0 path and its controls.
+The four views and shared `config.py` in `spec/` use the same [public format](../../../docs/design-format.md) as Gemmini: software resources, numerical policy, instructions and application requirements. No private specIR import is required. The instruction catalog contains all 99 selected encodings, and the matrix mapping records the MXU0 path and its controls.
 
 `merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The integer capsule generator accepts integer reductions. The tile dialect generator implements the selected FP8/BF16 MXU0 contract.
 

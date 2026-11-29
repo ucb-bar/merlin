@@ -54,7 +54,7 @@ def register(subparsers):
     machine.add_argument("spec", type=Path)
     machine.add_argument("--out", type=Path, required=True)
     machine.set_defaults(func=_checked(_machine))
-    inspect = subparsers.add_parser("inspect", help="validate and summarize the four design files")
+    inspect = subparsers.add_parser("inspect", help="validate and summarize the design views and configuration")
     inspect.add_argument("spec", type=Path)
     inspect.set_defaults(func=_checked(_inspect))
     generate = subparsers.add_parser("generate", help="construct one bounded-exact integer matrix test")

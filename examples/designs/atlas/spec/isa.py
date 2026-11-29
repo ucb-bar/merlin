@@ -184,6 +184,8 @@ VTRPOSE_XLU_WORD_FIELDS = fields([
 ])
 
 ISA = {
+    # Frozen source configuration used to derive these instruction layouts.
+    "configuration_sha256": '26f04dfa2a391f441f66c962b84deb10bda711429fb479cf5e9cec2007bfd716',
     "schema": "merlin.design.isa.v2", "target": "atlas", "xlen": 32,
     "stream": {
         "delay_slots": 1, "redirect_offset_unit": "instruction_word",
