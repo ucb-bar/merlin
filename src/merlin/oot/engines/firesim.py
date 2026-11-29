@@ -162,6 +162,13 @@ def reported(uartlog: str, hw_summary: str) -> dict[str, Any]:
     return found
 
 
+def same(reported_value: Any, pinned: Any) -> bool:
+    """A reported identifier matches its pin: strings exactly, clocks within 0.1% (FireSim's reading jitters)."""
+    if isinstance(pinned, float) and isinstance(reported_value, int | float):
+        return abs(reported_value - pinned) <= 1e-3 * pinned
+    return reported_value == pinned
+
+
 def measurements(uartlog: str) -> dict[str, Any]:
     """FireSim's own figures for the whole run (boot included): target cycles, wall time, effective clock."""
     found: dict[str, Any] = {}
@@ -315,7 +322,7 @@ class FireSim(Engine):
             self.last_reported = found
             remote = self.pin.get("remote") or {}
             mismatches += [
-                f"{k}: pinned {v!r}, reported {found[k]!r}" for k, v in remote.items() if found.get(k, v) != v
+                f"{k}: pinned {v!r}, reported {found[k]!r}" for k, v in remote.items() if not same(found.get(k, v), v)
             ]
             outcome.profile.update({
                 "job": name, "s3_prefix": prefix, "uartlog": f"{slot.url}uartlog", "ssm_command": command,
@@ -346,7 +353,7 @@ class FireSim(Engine):
     def engine_build(self) -> dict[str, Any]:
         """The identifiers a verdict's engine build carries for this engine: the pin and what the last run reported."""
         remote = self.pin.get("remote") or {}
-        pinned = all(self.last_reported.get(k, v) == v for k, v in remote.items())
+        pinned = all(same(self.last_reported.get(k, v), v) for k, v in remote.items())
         return {"pinned": pinned, "sources": self.pin.get("sources", []), "remote": remote,
                 "reported": dict(self.last_reported)}  # fmt: skip
 

@@ -229,6 +229,12 @@ def test_uartlogs_are_read_strictly():
                                          "agfi": "agfi-09268e63eac5f1c08", "host_mhz": 110.0}  # fmt: skip
 
 
+def test_the_host_clock_matches_its_pin_within_its_jitter():
+    # Real runs on the same F2 image reported 110.000, 110.001 and 110.002 MHz.
+    assert firesim.same(110.001, 110.0) and firesim.same(110.002, 110.0)
+    assert not firesim.same(100.0, 110.0) and not firesim.same("agfi-1", "agfi-2")
+
+
 def test_a_platform_other_than_the_pinned_one_is_a_grader_error(tmp_path, monkeypatch):
     other = HW.replace("agfi-09268e63eac5f1c08", "agfi-0ffffffffffffffff")
     engine, _ = engine_with(passing, monkeypatch, hw=other)
