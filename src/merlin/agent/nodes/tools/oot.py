@@ -11,6 +11,12 @@ machine's one FPGA serves final tiers only. Only the design's own declarations a
 agent cannot point a run at another ``sims/`` directory. The variables that select held-out
 programs or the baseline are removed from their environment (:data:`HIDDEN_ENV`), and
 they never read them.
+
+``run`` may also go to the background (``wait: false``): the broker queues it as a job on a
+snapshot of the repository and returns a job id; ``oot_status`` and ``oot_result`` report on it
+(:mod:`merlin.agent.nodes.tools.jobs`). Either way the run takes the shared CPU allowance at the
+session's class (``$MERLIN_CPU_PRIORITY``, ``CHECK`` for the agent; :mod:`merlin.agent.nodes.cpu`),
+and its outputs go to the session's scratch directory (``$MERLIN_AGENT_SCRATCH``) when there is one.
 """
 
 from __future__ import annotations
@@ -21,7 +27,10 @@ import os
 import tempfile
 from pathlib import Path
 
+from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
+from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
+from merlin.common import cpu_pool
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
 PUBLIC_SEED = 0
@@ -63,7 +72,10 @@ TOOLS = (
                 "instruction classes in metrics.profile_by_program) or cycle-accurate (the RTL: exact cycles, slow). "
                 "Or name one engine (spike, spike-timing, verilator, gsim). The Spike-based levels run Gemmini's "
                 "Spike model, which rejects some code the RTL runs correctly; the RTL decides correctness and "
-                "graded cycles.",
+                "graded cycles. Slow levels (cycle-accurate) can take minutes: pass wait=false to submit the run as "
+                "a background job on a snapshot of the repository as it is now, keep working, and collect it with "
+                "oot_result (oot_status shows whether it is queued, with its place in the queue, or running). A few "
+                "jobs run at once; more wait their turn. Jobs end with your turn.",
                 ("run",),
                 (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),
@@ -76,6 +88,27 @@ TOOLS = (
                     Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16)"),
                     Param("isa", "str", "spike --isa, e.g. rv64gcv for vector code"),
                 ),
+                background=True,
+            ),
+            Action(
+                "oot_status",
+                "State of background oot_run jobs: queued (with position in the queue), running, or done; with "
+                "how many run at once and how busy the machine is. Without job, every job of this session.",
+                (),
+                (Param("job", "str", "a job id from oot_run(wait=false) (default: all jobs)"),),
+                job="status",
+            ),
+            Action(
+                "oot_result",
+                "The result of a background oot_run job, the same reply oot_run gives when it waits. If the job is "
+                "not done within wait_s seconds, returns its status instead; call again later.",
+                (),
+                (
+                    Param("job", "str", "a job id from oot_run(wait=false)", required=True),
+                    Param("wait_s", "int", f"seconds to wait for it to finish, at most {MAX_WAIT_S} (default 60; "
+                          "0 only looks)"),
+                ),
+                job="result",
             ),
         ),
     ),
@@ -124,12 +157,14 @@ def _run(args) -> int:
     if _fpga(args, _repo(args)):
         print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
         return 2
-    out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
+    out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-", dir=os.environ.get(SCRATCH_ENV) or None))
+    jobs = execution.jobs_for(args.count)
     with _without(HIDDEN_ENV):
         try:
-            report = execution.run(
-                _repo(args), count=args.count, seed=agent_seed(args.seed), families=_families(args), sandbox=True,
-                out=out, timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, **_simulator(args),
+            report = cpu.run_at(
+                cpu.priority(cpu_pool.CHECK), execution.run, _repo(args), cpus=jobs, label=f"oot_run {out.name}",
+                count=args.count, seed=agent_seed(args.seed), families=_families(args), sandbox=True, out=out,
+                timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, jobs=jobs, **_simulator(args),
             )  # fmt: skip
         except (execution.ToolsMissing, RuntimeError, ValueError) as exc:
             print(f"error: {exc}")

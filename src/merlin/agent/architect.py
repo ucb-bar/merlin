@@ -364,7 +364,7 @@ class Architect:
         for role in self.loop.roles:
             subagent = ROLES[role]
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
-                                  design=self.oot_design, bindings=self.bindings)  # fmt: skip
+                                  design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs)  # fmt: skip
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
@@ -608,6 +608,7 @@ class Architect:
                 "cli": codex_version.detect(codex_version.binary(c)),
                 "cli_version_pin": c.cli_version,
                 "helpers": c.helpers,
+                "jobs": c.jobs,
                 "model": c.model,
                 "effort": c.effort,
                 "thread": c.thread,
