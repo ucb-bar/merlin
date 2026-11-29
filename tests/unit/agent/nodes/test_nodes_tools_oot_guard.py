@@ -37,7 +37,7 @@ def test_eval_seeds_stay_below_the_agent_seed_space(tmp_path):
         dataclasses.replace(config, eval_seed=2**30).validate()
 
 
-def test_agent_run_offers_estimated_cycles_under_the_same_guard(monkeypatch, capsys):
+def test_agent_run_offers_estimated_cycles_under_the_same_guard(tmp_path, monkeypatch, capsys):
     import json
     import os
 
@@ -54,6 +54,7 @@ def test_agent_run_offers_estimated_cycles_under_the_same_guard(monkeypatch, cap
 
     monkeypatch.setattr(execution, "run", fake_run)
     monkeypatch.setenv("MERLIN_EVAL_SEED", "7")
+    monkeypatch.setenv("MERLIN_AGENT_SCRATCH", str(tmp_path))  # outputs stay in the test's directory
     commands = argparse.ArgumentParser().add_subparsers()
     oot.register(commands)
     args = commands.choices["run"].parse_args(["--fidelity", "cycle-approx", "--count", "1", "--sims", "/elsewhere"])

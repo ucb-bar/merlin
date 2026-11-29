@@ -13,7 +13,12 @@ path argument before Merlin sees it:
   the ``--deny`` check, and they are replaced by ``<param>`` in what the agent reads back.
 
 Each action runs the tool's own ``merlin`` command group in-process, with its
-output captured, and every call is appended to the ``--log`` JSONL file.
+output captured, and every call is appended to the ``--log`` JSONL file. A ``background``
+action called with ``wait: false`` runs as a job instead (at most ``--jobs`` at once, the rest
+queued; :mod:`merlin.agent.nodes.tools.jobs`), and the tool's ``_status`` / ``_result`` actions
+report on it. Everything the session writes goes under one scratch directory
+(``$MERLIN_AGENT_SCRATCH``), which is removed, with any job still running, when the session ends:
+stdin closes or the broker receives SIGTERM.
 The protocol is newline-delimited JSON-RPC over stdio, as Codex expects.
 """
 
@@ -25,6 +30,8 @@ import importlib
 import io
 import json
 import os
+import shutil
+import signal
 import sys
 import time
 import traceback
@@ -32,8 +39,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools import TOOLS
-from merlin.agent.nodes.tools.base import Action, ToolSpec
+from merlin.agent.nodes.tools import jobs as background
+from merlin.agent.nodes.tools.base import WAIT, Action, ToolSpec
+from merlin.common import cpu_pool
 
 OUTPUT_CAP = 20_000
 
@@ -50,8 +60,13 @@ class Broker:
         deny: list[Path],
         log: Path | None,
         bindings: Mapping[str, Mapping[str, Path]] | None = None,
+        *,
+        job_limit: int = background.DEFAULT_LIMIT,
+        scratch: Path | None = None,
     ):
         self.workspace = workspace.resolve()
+        self.job_limit, self.scratch = job_limit, scratch
+        self._jobs: background.Jobs | None = None
         self.deny = [p.resolve() for p in deny]
         self.log = log
         if log is not None:
@@ -71,6 +86,21 @@ class Broker:
         """The parameters of ``action`` the run supplies."""
         names = {p.name for p in action.params}
         return {k: v for k, v in self.bindings.get(tool.name, {}).items() if k in names}
+
+    @property
+    def jobs(self) -> background.Jobs:
+        """This session's background jobs, started on first use, at the session's CPU class (default CHECK)."""
+        if self._jobs is None:
+            root = (self.scratch / "jobs") if self.scratch else background.session_scratch()
+            self._jobs = background.Jobs(root, self.job_limit, priority=cpu.priority(cpu_pool.CHECK))
+        return self._jobs
+
+    def close(self) -> None:
+        """End the session: kill running jobs and remove everything it wrote."""
+        if self._jobs is not None:
+            self._jobs.close()
+        if self.scratch is not None:
+            shutil.rmtree(self.scratch, ignore_errors=True)
 
     # ---- policy ---------------------------------------------------------------------------
 
@@ -109,17 +139,61 @@ class Broker:
             tool, action = self.actions[name]
         except KeyError:
             return self._log(record, start, f"unknown action {name}", True, refused=True)
+        if action.job:
+            return self._job_call(record, start, tool, action, arguments)
         bound = self.bound(tool, action)
+        arguments = dict(arguments)
+        wait = arguments.pop(WAIT.name, True) if action.background else True
         try:
-            argv = action.argv(self._checked(action, arguments, bound))
+            checked = self._checked(action, arguments, bound)
+            argv = action.argv(checked)
         except (Refused, ValueError) as exc:
             return self._log(record, start, f"refused: {exc}", True, refused=True)
         record["argv"] = argv
         if bound:
             record["bound"] = sorted(bound)
+        if wait is not None and not wait:
+            return self._submit(record, start, tool, action, checked, bound)
         code, output = _run(tool, argv)
         output = self._redacted(output, bound)
         return self._log(record, start, output or f"(exit {code}, no output)", code != 0, exit_code=code)
+
+    def _submit(self, record, start, tool: ToolSpec, action: Action, checked: dict[str, Any], bound) -> tuple[str, bool]:
+        """Queue ``action`` as a background job on a snapshot of its repository; reply with the job id."""
+        if "repo" in bound:  # a snapshot would copy a hidden input where the agent can read it
+            return self._log(record, start, "refused: the run supplies this repository; call with wait=true", True,
+                             refused=True)  # fmt: skip
+        repo = Path(checked.get("repo") or self.workspace)
+        what = " ".join(f"{k}={v}" for k, v in sorted(checked.items()) if k != "repo" and k not in bound)
+        try:
+            job = self.jobs.submit(tool.name, repo, lambda snap: action.argv({**checked, "repo": str(snap)}),
+                                   f"{action.name} {what}".strip())  # fmt: skip
+        except (OSError, RuntimeError) as exc:
+            return self._log(record, start, f"error: could not submit: {exc}", True)
+        record["job"] = job.id
+        note = (f"submitted; keep working. {tool.name}_status reports its state and place in the queue, "
+                f"{tool.name}_result returns its result. Jobs end with this session (your turn).")  # fmt: skip
+        return self._log(record, start, json.dumps({**self.jobs.status(job.id), "note": note}, indent=1), False)
+
+    def _job_call(self, record, start, tool: ToolSpec, action: Action, arguments: dict[str, Any]) -> tuple[str, bool]:
+        """``<tool>_status`` and ``<tool>_result``: answered from this session's jobs."""
+        unknown = set(arguments) - {p.name for p in action.params}
+        if unknown:
+            return self._log(record, start, f"refused: unknown arguments: {', '.join(sorted(unknown))}", True,
+                             refused=True)  # fmt: skip
+        job = arguments.get("job")
+        try:
+            if action.job == "result":
+                if not job:
+                    return self._log(record, start, "refused: missing required argument 'job'", True, refused=True)
+                text, error = self.jobs.result(str(job), float(arguments.get("wait_s", 60)))
+            else:
+                text, error = json.dumps(self.jobs.status(str(job) if job else None), indent=1), False
+        except KeyError as exc:
+            text, error = str(exc.args[0]), True
+        except (TypeError, ValueError) as exc:
+            text, error = f"refused: {exc}", True
+        return self._log(record, start, self._redacted(text, self.bindings.get(tool.name, {})), error)
 
     def _log(self, record: dict[str, Any], start: float, text: str, error: bool, **extra: Any) -> tuple[str, bool]:
         if len(text) > OUTPUT_CAP:
@@ -200,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--deny", type=Path, action="append", default=[])
     parser.add_argument("--log", type=Path)
+    parser.add_argument("--jobs", type=int, default=background.DEFAULT_LIMIT, help="background jobs run at once")
     parser.add_argument(
         "--bind", action="append", default=[], metavar="TOOL.PARAM=PATH", help="an input the run supplies"
     )
@@ -217,7 +292,16 @@ def main(argv: list[str] | None = None) -> int:
         bindings.setdefault(tool, {})[param] = Path(path)
     # Tools that run the agent's code under codex sandbox hide the same paths the agent cannot read.
     os.environ["MERLIN_LOOP_DENY"] = os.pathsep.join(str(p.resolve()) for p in args.deny)
-    Broker([TOOLS[n] for n in names], args.workspace, args.deny, args.log, bindings).serve()
+    # Every file the session writes (outputs the agent reads back, job snapshots) lives here until it ends.
+    scratch = background.session_scratch()
+    os.environ[background.SCRATCH_ENV] = str(scratch)
+    broker = Broker([TOOLS[n] for n in names], args.workspace, args.deny, args.log, bindings,
+                    job_limit=args.jobs, scratch=scratch)  # fmt: skip
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # Codex ending the session: clean up first
+    try:
+        broker.serve()
+    finally:
+        broker.close()
     return 0
 
 
