@@ -144,6 +144,7 @@ def names() -> tuple[str, ...]:
 from merlin.oot.engines import local  # noqa: E402,F401  (spike and verilator)
 from merlin.oot.engines import gsim  # noqa: E402,F401
 from merlin.oot.engines import spike_timing  # noqa: E402,F401
+from merlin.oot.engines import firesim  # noqa: E402,F401  (final tiers only)
 # isort: on
 
 __all__ = ["FIDELITIES", "MARKER", "Engine", "Job", "ToolsMissing", "get", "names", "read_result", "register"]
