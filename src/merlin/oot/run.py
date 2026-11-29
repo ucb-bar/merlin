@@ -457,8 +457,8 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
         if baseline is not None:
             b = others.get(r.program)
             passed = passed and b is not None and b.passed
-            if b is not None and not b.passed:
-                detail += f"; baseline failed: {b.detail}"
+            if b is not None and not b.passed:  # a failing check is shown at every level: no cycles in it
+                detail = f"{'correct' if r.passed else detail}; baseline failed: {b.detail}"
             if passed and r.cycles and b.cycles:  # an approximate engine may have no estimate for either
                 speedups[r.program] = round(b.cycles / r.cycles, 4)
                 detail += f", baseline {b.cycles} cycles, speedup {speedups[r.program]}x"
@@ -479,11 +479,9 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
                  for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)
     correct = sum(c["passed"] for c in checks)
+    # The summary says only what is correct: the agent's brief shows it at every feedback level, while
+    # cycles and speedups (in metrics) reach the agent only at the performance level.
     summary = f"{correct}/{len(checks)} programs correct on {report.engine} (seed {report.seed})"
-    if metrics["cycles"]:
-        summary += f", geomean {metrics['cycles']:.0f} cycles ({fidelity})"
-    if baseline is not None and metrics.get("speedup"):
-        summary += f", geomean speedup {metrics['speedup']}x over the baseline"
     if report.engine_build is not None and not engine_build["pinned"]:
         summary += f"; engine build {engine_build['state']}, not pinned"
     return {"passed": passed, "summary": summary, "checks": checks, "metrics": metrics, "artifacts": artifacts,
