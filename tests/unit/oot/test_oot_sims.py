@@ -362,7 +362,7 @@ def test_gsim_finds_its_emulator_and_honours_its_receipt(tmp_path, monkeypatch):
 def test_the_shipped_declarations_are_well_formed():
     gemmini = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "gemmini" / "sims")}
     assert {f: [o.name for o in lv.options] for f, lv in gemmini.items()} == {
-        "functional": ["spike"], "cycle-approx": ["spike-timing"], "cycle-accurate": ["verilator", "gsim"],
+        "functional": ["spike"], "cycle-approx": ["spike-timing"], "cycle-accurate": ["gsim", "verilator"],
         "fpga-sim": ["firesim"]}  # fmt: skip
     for lv in gemmini.values():
         assert lv.target == "gemmini"
