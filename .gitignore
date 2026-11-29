@@ -1,6 +1,8 @@
 # Generated state stays local.
 /out/
 /.venv/
+# uv run and uv sync write a lock; this repository keeps none (merlin setup uses uv pip).
+/uv.lock
 /.env
 __pycache__/
 *.py[cod]
