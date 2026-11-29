@@ -254,3 +254,26 @@ def test_below_its_level_the_tier_checks_nothing(tmp_path, capsys, monkeypatch):
     assert cli.main(argv) == 0
     verdict = json.loads(capsys.readouterr().out)
     assert verdict["advisory"] and verdict["passed"] and verdict["checks"] == [] and "EL2" in verdict["summary"]
+
+
+def test_a_forbidden_command_is_a_policy_violation(tmp_path):
+    from merlin.oot.grading import forbidden
+
+    policy = forbidden.load(design=Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini")
+    named = copy.deepcopy(CIRCT)
+    named["facts"][0]["value"]["accepted"][8]["name"] = "LOOP_WS"
+    (tmp_path / "facts.json").write_text(json.dumps(named))
+    rtl = R.load_facts(tmp_path / "facts.json", GEMMINI)
+    trace = recorded("matmul_0_40x17x23")
+    assert {c.id: c.status for c in R.screen(trace, rtl, GEMMINI, policy)}["forbidden_instructions"] == "pass"
+    last = max(i for i, e in enumerate(trace.events) if e["op"] == "rocc")
+    trace.events.insert(last, {**trace.events[last], "insn": (8 << 25) | (3 << 12) | 0x7B, "rs1": 0, "rs2": 0})
+    checks = {c.id: c for c in R.screen(trace, rtl, GEMMINI, policy)}
+    bad = checks["forbidden_instructions"]
+    assert (bad.status, bad.severity) == ("fail", "error")
+    assert "issue LOOP_WS, forbidden by software.forbidden_instructions.hardware_loop" in bad.message
+    assert bad.got[0].endswith(f"LOOP_WS @0x{trace.events[last]['pc']:x}")
+    coverage = checks["output_store_coverage"]
+    assert coverage.status == "not_run"
+    assert coverage.message.endswith("the design forbids them (forbidden_instructions)")
+    assert "forbidden_instructions" not in {c.id for c in R.screen(trace, rtl, GEMMINI)}
