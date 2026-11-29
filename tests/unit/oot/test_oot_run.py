@@ -131,6 +131,34 @@ def test_the_verdict_reports_cycles_and_artifacts():
     assert not failing["passed"] and failing["metrics"]["cycles_by_program"] == {"a": 100}
 
 
+def test_checked_programs_keep_only_their_records(tmp_path, monkeypatch):
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    monkeypatch.delenv(execution.KEEP_ENV, raising=False)
+    monkeypatch.setenv(execution.CAP_ENV, str(10_000))
+
+    def program(name, passed, elf_bytes=4000):
+        d = tmp_path / name
+        (d / "compile").mkdir(parents=True)
+        (d / "compile" / "compile.json").write_text("{}")
+        (d / "compile" / "forward.o").write_bytes(b"o" * 100)
+        (d / f"{name}.elf").write_bytes(b"e" * elf_bytes)
+        (d / "spike.log").write_text("merlin-oot-run cycles=1 mismatches=0")
+        return execution.Outcome(name, "matmul", {}, passed, elf=str(d / f"{name}.elf"), sha256="ab" * 32)
+
+    results = [program("ok", True), *(program(f"bad{i}", False) for i in range(4))]
+    report = execution.RunReport("spike", 3, results=results)
+    execution.prune(report, tmp_path)
+    assert sorted(p.name for p in (tmp_path / "ok").rglob("*") if p.is_file()) == ["compile.json", "spike.log"]
+    assert report.results[0].pruned
+    assert (tmp_path / "bad0" / "bad0.elf").exists() and (tmp_path / "bad1" / "bad1.elf").exists()
+    assert not (tmp_path / "bad3" / "bad3.elf").exists()  # over the cap: failing programs after the first two thin out
+    assert execution.verdict(report)["artifacts"][0]["pruned"]
+    monkeypatch.setenv("MERLIN_FINAL", "1")  # a final tier keeps its ELFs: they are the run's artifacts
+    kept = execution.RunReport("spike", 3, results=[program("final", True)])
+    execution.prune(kept, tmp_path)
+    assert (tmp_path / "final" / "final.elf").exists() and not kept.results[0].pruned
+
+
 def test_a_baseline_gates_on_both_and_reports_speedups():
     verdict = execution.verdict(_report({"a": 100, "b": 400}), _report({"a": 400, "b": 400}))
     assert verdict["passed"]

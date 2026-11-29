@@ -112,7 +112,7 @@ def _compile(args) -> int:
 def _run(args) -> int:
     options = dict(
         count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
-        timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, **_simulator(args),
+        timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, **_simulator(args),
     )  # fmt: skip
     try:
         tools = execution.Tools.find()
@@ -385,6 +385,8 @@ def register(commands) -> None:
     )
     ex.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     ex.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    ex.add_argument("--keep", action="store_true",
+                    help="keep every program's ELF, objects and harness (default: passing programs keep only records)")
     ex.set_defaults(func=_run)
     qu = commands.add_parser("qualify", help="compile and run a model's own contraction sites, checked per site")
     qu.add_argument("repo", type=Path, nargs="?")

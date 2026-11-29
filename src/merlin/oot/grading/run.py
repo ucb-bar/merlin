@@ -204,6 +204,8 @@ class Outcome:
     seconds: float = 0.0
     # What the engine measured beyond the cycle count (see merlin.oot.engines).
     profile: dict = field(default_factory=dict)
+    # The program's ELF, objects and harness were deleted after the verdict (see prune).
+    pruned: bool = False
 
 
 @dataclass
@@ -258,11 +260,13 @@ def run(
     unpinned: bool = False,
     sims: Path | None = None,
     design: Path | None = None,
+    keep: bool = False,
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
 
     Raises ToolsMissing when no option is usable (or the named engine is absent), and PinMismatch
     when a named engine's build is not the pinned one (unless ``unpinned``), both before any work.
+    Unless ``keep``, the bulky files of passing programs are deleted once checked (:func:`prune`).
     """
     manifest = load(repo)
     plan = resolve(repo)
@@ -289,7 +293,7 @@ def run(
             outcome = _one(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
             outcome.seconds = round(time.monotonic() - start, 2)
             report.results.append(outcome)
-        return report
+        return prune(report, out, keep=keep)
     # A batching engine (a remote one) gets every program built first, then the ELFs in groups.
     jobs = []
     for index, program in enumerate(programs):
@@ -304,6 +308,52 @@ def run(
         runner.execute(tools, group, timeout_s)
         for job in group:
             job.outcome.seconds = round(time.monotonic() - start, 2)
+    return prune(report, out, keep=keep)
+
+
+#: Files a passing program keeps: its records, and logs small enough to read.
+KEEP_SUFFIXES = (".json", ".log", ".txt")
+KEEP_MAX = 256 << 10
+KEEP_ENV = "MERLIN_OOT_KEEP"
+CAP_ENV = "MERLIN_OOT_RUN_CAP"
+DEFAULT_CAP = 512 << 20
+
+
+def _thin(directory: Path) -> int:
+    freed = 0
+    for path in sorted(p for p in directory.rglob("*") if p.is_file() and not p.is_symlink()):
+        size = path.stat().st_size
+        if path.suffix in KEEP_SUFFIXES and size <= KEEP_MAX:
+            continue
+        path.unlink()
+        freed += size
+    return freed
+
+
+def prune(report: RunReport, out: Path, *, keep: bool = False) -> RunReport:
+    """Delete what a checked program no longer needs, so a round of runs stays small.
+
+    A passing program keeps its records (``compile.json``, engine reports, small logs) and loses its
+    ELF, objects and harness: they are regenerated from the seed, and the verdict keeps the ELF's
+    sha256. A failing program keeps everything, its evidence, until the run directory exceeds
+    ``$MERLIN_OOT_RUN_CAP`` bytes (default 512 MiB): then failing programs after the first two are
+    thinned too. Nothing is deleted with ``keep``, ``$MERLIN_OOT_KEEP=1`` or in a final tier
+    (``MERLIN_FINAL=1``), whose ELFs are the run's reproducible artifacts.
+    """
+    if keep or os.environ.get(KEEP_ENV) == "1" or os.environ.get("MERLIN_FINAL") == "1":
+        return report
+    for outcome in report.results:
+        if outcome.passed and (out / outcome.program).is_dir():
+            _thin(out / outcome.program)
+            outcome.pruned = True
+    cap = int(os.environ.get(CAP_ENV) or DEFAULT_CAP)
+    failing = [o for o in report.results if not o.passed and (out / o.program).is_dir()]
+    size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file() and not p.is_symlink())
+    for outcome in failing[2:]:
+        if size <= cap:
+            break
+        size -= _thin(out / outcome.program)
+        outcome.pruned = True
     return report
 
 
@@ -429,7 +479,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
         metrics["baseline_cycles"] = geomean(r.cycles for r in baseline.results if r.passed)
         metrics["speedup"], metrics["speedup_by_program"] = geomean(speedups.values()), speedups
     artifacts = [{"path": r.elf, "sha256": r.sha256, "run": f"fpga-run-elf {r.elf} {r.program}"}
-                 for r in report.results if r.elf]  # fmt: skip
+                 | ({"pruned": True} if r.pruned else {}) for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)
     correct = sum(c["passed"] for c in checks)
     # The summary says only what is correct: the agent's brief shows it at every feedback level, while
