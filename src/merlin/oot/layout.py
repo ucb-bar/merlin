@@ -7,12 +7,13 @@ The layout is the same for both flavors; only the file types inside differ::
       README.md
       dialect/<level>/         one directory per dialect level, from the input side down
       conversion/<a>_to_<b>/   one directory per step: input -> level ... -> llvm
-      global-opt/              everything above the dialects
-        pipeline.json          the global pass pipeline the driver runs
-        fusion/                fusion hooks and legality
-        passes/                global optimization passes
-        heuristics/            cost models and selection heuristics
-        quantization/          how the inputs were quantized and how the compiler consumes it
+      global-opt/              everything above the dialects (the hooks: merlin.oot.hooks)
+        plan.json              merlin.plan.v1: Merlin's transforms and the fusion choices (merlin_iface.v1 input)
+        pipeline.json          merlin.oot.pipeline.v1: the repository's own passes, run by its driver
+        fusion/                how this compiler lowers the dispatch forms it accepts
+        passes/                the passes pipeline.json names
+        heuristics/knobs.json  merlin.oot.knobs.v1: knobs with domain, default and the facts they rest on
+        quantization/schemes.json  merlin.oot.quantization.v1: the recipes this compiler consumes
       tools/                   the compiler driver named in compiler.compile
       tests/                   tests per dialect level and per conversion
       experiment/              written by Merlin for each version, never by the author
@@ -77,7 +78,9 @@ class Report:
         self.findings.append(Finding("warning", code, message))
 
 
-def check(repo: Path, *, forbid: Iterable[str] = ()) -> Report:
+def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None) -> Report:
+    """Layout, manifest, hooks and kernel-library signs. ``design`` (else ``$MERLIN_OOT_DESIGN``) is the
+    design description the manifest's ``families`` are checked against."""
     report = Report()
     try:
         if load(repo).kind == "kernels":
@@ -101,8 +104,7 @@ def check(repo: Path, *, forbid: Iterable[str] = ()) -> Report:
         return report
     report.manifest = manifest
     _composition(repo, report)
-    if not (repo / manifest.pipeline).is_file():
-        report.error("global-opt", f"the global pipeline {manifest.pipeline} is missing")
+    _hooks(repo, manifest, report, design)
     _flavor_files(repo, manifest, report)
     _dialects(repo, manifest, report)
     _conversions(repo, manifest, report)
@@ -113,6 +115,26 @@ def check(repo: Path, *, forbid: Iterable[str] = ()) -> Report:
         )
     _library_smells(repo, manifest, report, [t for t in forbid if t])
     return report
+
+
+def _hooks(repo: Path, manifest: Manifest, report: Report, design: Path | None) -> None:
+    """Every hook file is present and valid (:mod:`merlin.oot.hooks`); families fit the design."""
+    import os
+
+    from merlin.oot.hooks import check_families, load
+
+    hooks = load(repo, manifest)
+    for code, message in hooks.problems:
+        report.error(code, message)
+    for code, message in hooks.warnings:
+        report.warn(code, message)
+    if design is None and os.environ.get("MERLIN_OOT_DESIGN"):
+        design = Path(os.environ["MERLIN_OOT_DESIGN"])
+    errors, warnings = check_families(manifest, design)
+    for message in errors:
+        report.error("families", message)
+    for message in warnings:
+        report.warn("families", message)
 
 
 def _composition(repo: Path, report: Report) -> None:

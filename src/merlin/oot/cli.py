@@ -1,5 +1,5 @@
 """``merlin oot``: check, probe, compile with, run, qualify, create and export out-of-tree compiler repositories,
-and list the engines that run their output.
+lower a model for one, and list the engines that run their output.
 
 ``check``, ``probe``, ``run``, ``qualify`` and ``rtl-checks`` take ``--verdict`` to print a grading verdict,
 so they can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from merlin.oot import layout, probe, scaffold, versions
 from merlin.oot import run as execution
-from merlin.oot.manifest import FLAVORS
+from merlin.oot.manifest import FLAVORS, INPUTS, PREPARED
 
 UNPINNED = "measure on an engine build that differs from its pin (verdict marks metrics.engine_build.pinned false)"
 
@@ -30,7 +30,7 @@ def _check(args) -> int:
     forbid = list(args.forbid)
     if args.forbid_file:
         forbid += [line.strip() for line in args.forbid_file.read_text().splitlines() if line.strip()]
-    report = layout.check(_repo(args), forbid=forbid)
+    report = layout.check(_repo(args), forbid=forbid, design=args.design)
     if args.verdict:
         checks = [{"name": f"{f.severity}/{f.code}", "passed": f.severity != "error", "detail": f.message}
                   for f in report.findings] or [{"name": "layout", "passed": True}]  # fmt: skip
@@ -75,7 +75,8 @@ def _probe(args) -> int:
 
 def _compile(args) -> int:
     try:
-        record = probe.compile(_repo(args), args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox)
+        record = probe.compile(_repo(args), args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
+                               bundle=args.bundle)
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -241,10 +242,33 @@ def _new(args) -> int:
     levels = [x for x in args.levels.split(",") if x]
     files = scaffold.create(
         args.dest, target=args.target, flavor=args.flavor, levels=levels,
-        base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
+        base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design, input=args.input,
     )  # fmt: skip
     print(f"wrote {len(files)} files to {args.dest}")
     return 0
+
+
+def _lower(args) -> int:
+    from merlin.contracts import load_design
+    from merlin.oot.hooks import HookRefusal, lower
+
+    designs = args.design or ([Path(os.environ["MERLIN_OOT_DESIGN"])] if os.environ.get("MERLIN_OOT_DESIGN") else [])
+    if not designs:
+        print("error: give --design (repeatable) or set $MERLIN_OOT_DESIGN", file=sys.stderr)
+        return 2
+    try:
+        record = lower(_repo(args), args.bundle, [load_design(d) for d in designs], args.out, check_level=args.check)
+    except HookRefusal as exc:
+        for problem in exc.problems:
+            print(f"refused: {problem}", file=sys.stderr)
+        return 1
+    for name, row in record["programs"].items():
+        forms = ", ".join(f"{k} x{v}" for k, v in sorted(row["forms"].items())) or "no dispatches"
+        print(f"{name}: {forms}; check {row['check']}")
+        for refused in row["refused"][:10]:
+            print(f"  refused: {refused['form']} at {', '.join(refused['sites'])} (accepts {record['accepts']})")
+    print(f"wrote {args.out}" + ("" if record["ok"] else ": some dispatches have forms the repository does not accept"))
+    return 0 if record["ok"] else 1
 
 
 def _export(args) -> int:
@@ -262,7 +286,18 @@ def register(commands) -> None:
     )
     check.add_argument("--forbid-file", type=Path, help="one forbidden name per line")
     check.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
+    check.add_argument("--design", type=Path,
+                       help="check the manifest's families against this design (default: $MERLIN_OOT_DESIGN)")
     check.set_defaults(func=_check)
+    lo = commands.add_parser("lower", help="lower a bundle to merlin_iface v1 on a repository's terms, and admit it")
+    lo.add_argument("repo", type=Path, nargs="?")
+    lo.add_argument("--bundle", type=Path, required=True, help="an m2m.bundle.v1 directory")
+    lo.add_argument("--design", type=Path, action="append",
+                    help="a unit's design (repeatable; default $MERLIN_OOT_DESIGN)")
+    lo.add_argument("--out", type=Path, required=True)
+    lo.add_argument("--check", choices=("final", "each", "none"), default="final",
+                    help="the bit-exact check against the prepared program")
+    lo.set_defaults(func=_lower)
     pr = commands.add_parser("probe", help="compile unseen programs through every dialect level")
     pr.add_argument("repo", type=Path, nargs="?")
     pr.add_argument("--count", type=int, default=6)
@@ -329,6 +364,7 @@ def register(commands) -> None:
     comp.add_argument("--out", type=Path, required=True)
     comp.add_argument("--timeout", type=float, default=600.0)
     comp.add_argument("--sandbox", action="store_true", help="run the repository's code under codex sandbox")
+    comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
     comp.set_defaults(func=_compile)
     new = commands.add_parser("new", help="create a repository in the merlin.oot.v1 layout")
     new.add_argument("dest", type=Path)
@@ -339,6 +375,7 @@ def register(commands) -> None:
     new.add_argument("--base-commit", help="the base's commit, when it is not a git checkout")
     new.add_argument("--unit", help="the hardware unit the extension adds (default <target>_unit)")
     new.add_argument("--design", type=Path, help="generate the xDSL isa level from this four-file design")
+    new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
     new.set_defaults(func=_new)
     export = commands.add_parser("export", help="clone a run's compiler history (every round and version)")
     export.add_argument("run_dir", type=Path, help="an agent run directory, or a git directory")

@@ -326,7 +326,7 @@ def run(
     tools.command(engine, Path("forward.elf"), manifest.target, isa=isa)  # raises ToolsMissing before any work
     engine_build = pins.check(runner, tools, manifest.target, unpinned=unpinned)
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim)
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target)
     out = (out or default_out(engine, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = RunReport(engine, seed, [p.describe() for p in programs], out=str(out), engine_build=engine_build)

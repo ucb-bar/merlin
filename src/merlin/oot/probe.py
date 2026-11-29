@@ -60,6 +60,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from merlin.oot import forms
 from merlin.oot.composition import resolve
 from merlin.oot.manifest import OUTPUT, Manifest, load
 
@@ -164,14 +165,25 @@ def matmul_chain_program(m: int, k: int, n: int) -> str:
 PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmul_chain": matmul_chain_program}
 
 
-def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96) -> list[Program]:
-    unknown = [k for k in kinds if k not in PROGRAMS]
+def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
+         unit: str = "unit") -> list[Program]:
+    """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
+    ``merlin_iface`` v1 dispatch forms (:mod:`merlin.oot.forms`, with ``unit`` as the dispatch's unit)."""
+    unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if unknown or not kinds:
-        raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)}")
+        raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)} and dispatch forms")
+    for kind in kinds:
+        if forms.is_form(kind):
+            forms.parse_form(kind)
     rng = random.Random(seed)
     programs = []
     for i in range(count):
         kind = kinds[i % len(kinds)]
+        if forms.is_form(kind):
+            shape, extra = forms.draw_shape(rng, kind, max_dim)
+            text = forms.program(kind, shape["m"], shape["k"], shape["n"], unit=unit, **extra)
+            programs.append(Program(f"{kind}_{i}_{'x'.join(str(v) for v in shape.values())}", text, shape, kind))
+            continue
         m, k, n = (rng.randint(1, max_dim) for _ in range(3))
         programs.append(Program(f"{kind}_{i}_{m}x{k}x{n}", PROGRAMS[kind](m, k, n), {"m": m, "k": k, "n": n}, kind))
     return programs
@@ -227,7 +239,7 @@ def probe(
         raise RuntimeError("only compiler repositories are probed; a kernels repository has no compile command")
     plan = resolve(repo)
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts))
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), unit=manifest.target)
     report = ProbeReport(seed, programs=[p.describe() for p in programs])
     jail = _jail(deny) if sandbox else None
     if manifest.build:
@@ -249,17 +261,21 @@ def _require_input_dependence(report: ProbeReport) -> None:
             r.passed, r.detail = False, "the final IR is identical for every program: the output ignores the input"
 
 
-def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False) -> dict:
+def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
+            bundle: Path | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
     command, run in the repository, with the record checked against the dialect chain.
-    Raises RuntimeError with the reason when the compile or its record fails.
+    Raises RuntimeError with the reason when the compile or its record fails. ``bundle`` is the
+    model the program came from: its quantization recipe goes into ``{context}``.
     """
     manifest = load(repo)
     plan = resolve(repo)
     out.mkdir(parents=True, exist_ok=True)
     values = {"input": str(source.resolve()), "out": str(out.resolve())}
+    if bundle is not None:
+        values["bundle"] = str(Path(bundle).resolve())
     error = _run(manifest.compile, repo, values, timeout_s, _jail(()) if sandbox else None)
     error = error or _check_record(plan, out)
     if error:
@@ -331,14 +347,30 @@ def _compile_env(values, env):
         yield environment
 
 
+@contextlib.contextmanager
+def _context(argv, repo: Path, values: dict, environment: dict):
+    """``values`` plus ``context``: the ``merlin.oot.context.v1`` file, when the command asks for ``{context}``.
+
+    A caller compiling part of a model passes ``bundle`` in ``values`` so the context carries its recipe."""
+    if not any("{context}" in a for a in argv) or "context" in values:
+        yield values
+        return
+    from merlin.oot.hooks import context_file, recipe_of
+
+    recipe = recipe_of(Path(values["bundle"])) if values.get("bundle") else None
+    with context_file(repo, load(repo), recipe=recipe,
+                      candidates=environment.get("MERLIN_DISPATCH_CANDIDATES")) as path:
+        yield {**values, "context": str(path)}
+
+
 def _run(
     argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float, jail=None, env: dict | None = None
 ) -> str:
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
-    command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
     try:
-        with _compile_env(values, env) as environment:
+        with _compile_env(values, env) as environment, _context(argv, repo, values, environment) as values:
+            command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
             proc = subprocess.run(
                 command, cwd=repo, capture_output=True, text=True, timeout=timeout_s, env=environment
             )
@@ -377,14 +409,18 @@ def _check_record(plan, out: Path) -> str:
         if not _has_ops(path.read_text(), prefix):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
     final = (out / str(stages[-1]["ir"])).read_text()
-    leftover = [p for p in ("linalg.", "tensor.", *(n + "." for n in names.values())) if _has_ops(final, p)]
+    leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in names.values()))
+                if _has_ops(final, p)]
     if leftover:
         return f"the final stage is not fully lowered: it still holds {', '.join(x + '*' for x in leftover)} operations"
     reported = record.get("passes") or []
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
-    return _check_artifact(record, out)
+    from merlin.oot.hooks import check_record
+    from merlin.oot.hooks import load as load_hooks
+
+    return check_record(load_hooks(plan.root, plan.manifest), record, plan) or _check_artifact(record, out)
 
 
 ARTIFACT_SUFFIXES = (".o", ".s", ".S")

@@ -14,15 +14,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from merlin.oot.manifest import FLAVORS, INPUT, MANIFEST, OUTPUT, SCHEMA, load, parse
+from merlin.oot.manifest import FLAVORS, IFACE, INPUT, INPUTS, MANIFEST, OUTPUT, PREPARED, SCHEMA, load, parse
 
 
 def _camel(*words: str) -> str:
     return "".join(part.capitalize() for w in words for part in w.split("_"))
 
 
+COMPILE = ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--context", "{context}"]
+
+
 def manifest_for(
-    target: str, flavor: str, levels: list[str], *, base: dict | None = None, unit: str | None = None
+    target: str, flavor: str, levels: list[str], *, base: dict | None = None, unit: str | None = None,
+    input: str = PREPARED,
 ) -> dict:
     chain = [INPUT, *levels, OUTPUT]
     names = {level: f"{target}_{level}" for level in levels}
@@ -33,18 +37,18 @@ def manifest_for(
         dst = "llvm" if b == OUTPUT else names[b].replace("_", "-")
         conversions.append({"from": a, "to": b, "path": f"conversion/{a}_to_{b}", "pass": f"{verb}-{src}-to-{dst}"})
     if flavor == "xdsl":
-        compiler = {"build": [], "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}"]}
+        compiler = {"build": [], "compile": list(COMPILE)}
     else:
         compiler = {
             "build": ["sh", "-c", "cmake -G Ninja -S . -B build -DMLIR_DIR=$MLIR_DIR && cmake --build build"],
-            "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}"],
+            "compile": list(COMPILE),
         }
     raw = {
         "schema": SCHEMA,
         "target": target,
         "kind": "compiler",
         "flavor": flavor,
-        "input": "merlin.prepared.v1",
+        "input": input,
         "dialects": [
             {
                 "level": level,
@@ -58,9 +62,12 @@ def manifest_for(
         "global_opt": {"pipeline": "global-opt/pipeline.json"},
         "compiler": compiler,
     }
+    if input == IFACE:
+        raw["accepts"] = ["dispatch"]
     if base is not None:
         unit = unit or f"{target}_unit"
-        raw["accepts"] = ["matmul", "matmul_bias"]  # the base must handle what the extension leaves
+        # The base must handle what the extension leaves.
+        raw["accepts"] = ["dispatch", "dispatch_bias"] if input == IFACE else ["matmul", "matmul_bias"]
         raw["extends"] = base
         raw["units"] = [{"name": unit, "summary": "TODO: the hardware unit this SoC adds"}]
         raw["operations"] = [
@@ -80,6 +87,7 @@ def create(
     base_commit: str | None = None,
     unit: str | None = None,
     design: Path | None = None,
+    input: str = PREPARED,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -89,6 +97,8 @@ def create(
     """
     if flavor not in FLAVORS:
         raise ValueError(f"flavor {flavor!r} is not one of {FLAVORS}")
+    if input not in INPUTS:
+        raise ValueError(f"input {input!r} is not one of {INPUTS}")
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty")
     generated = {}
@@ -108,20 +118,24 @@ def create(
         if base_manifest.flavor != flavor:
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
-    raw = manifest_for(target, flavor, levels, base=pin, unit=unit)
+    raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
     manifest = parse(raw)  # the scaffold's own manifest must be valid
     files: dict[str, str] = {
         MANIFEST: json.dumps(raw, indent=2) + "\n",
         "README.md": _readme(raw),
         ".gitignore": "build/\nout/\n__pycache__/\n*.egg-info/\n",
-        "global-opt/pipeline.json": json.dumps({"schema": "merlin.oot.pipeline.v1", "passes": []}, indent=2) + "\n",
+        "global-opt/pipeline.json": _json({"schema": "merlin.oot.pipeline.v1", "passes": []}),
         "global-opt/fusion/README.md": FUSION,
         "global-opt/passes/README.md": PASSES,
         "global-opt/heuristics/README.md": HEURISTICS,
+        "global-opt/heuristics/knobs.json": _json({"schema": "merlin.oot.knobs.v1", "knobs": [], "values": {}}),
         "global-opt/quantization/README.md": QUANTIZATION,
+        "global-opt/quantization/schemes.json": _json(SCHEMES),
         "experiment/README.md": EXPERIMENT,
         "tests/README.md": TESTS,
     }
+    if input == IFACE:
+        files["global-opt/plan.json"] = _json(PLAN)
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
     if generated:
         files["pyproject.toml"] += (
@@ -169,29 +183,72 @@ def vendor(base: Path, dest: Path, *, commit: str | None = None) -> dict:
 
 # ---- shared text ------------------------------------------------------------------------------
 
+def _json(value: dict) -> str:
+    return json.dumps(value, indent=2) + "\n"
+
+
+# The recipes a fresh compiler claims: static symmetric int8 with an int32 accumulator. Narrow or widen
+# it to what the compiler implements; Merlin refuses a bundle whose recipe falls outside it.
+SCHEMES = {
+    "schema": "merlin.oot.quantization.v1",
+    "recipes": ["quant_recipe_v1"],
+    "activation": {"dtype": ["int8"], "granularity": ["tensor"], "mode": ["static"], "symmetric": [True]},
+    "weight": {"dtype": ["int8"], "granularity": ["tensor", "channel"], "mode": ["static"], "symmetric": [True]},
+    "accumulator_dtype": ["int32"],
+    "bias_domain": ["accumulator", "float"],
+    "families": ["contraction"],
+}
+PLAN = {"schema": "merlin.plan.v1", "transforms": [], "placement": {"prefer": "largest"},
+        "why": "scaffold default: no library transforms; each site takes its largest legal region"}
+
 FUSION = """# Fusion
 
-Hooks that decide which operations are fused before lowering into the dialects:
-legality (what may be fused), the hook the driver calls, and the record of why a
-fusion was taken or refused. Nothing here may depend on a model, case or test name.
+Which operations a dispatch absorbs is not decided here. Merlin decides what is legal
+(from the design description) and `../plan.json` chooses among the legal alternatives
+(`placement`: `prefer`, per-site `sites`, `shared_operands`). The manifest's `accepts`
+lists the dispatch forms this compiler lowers (`dispatch`, `dispatch_bias_relu_scale`,
+...); Merlin refuses to hand it any other form.
+
+This directory documents how the compiler lowers each accepted form: where the bias is
+preloaded, how the `relu` and `scale` epilogue map onto the unit's output path, and what
+it does with `resident` operands. Nothing here may depend on a model, case or test name.
 """
 PASSES = """# Global optimization passes
 
-Passes that run on the whole program above the dialect levels (on Merlin's input
-form), listed in order in `../pipeline.json`. Each entry names a pass the driver
-runs before the first conversion.
+Two kinds, run at different times:
+
+- **Merlin's library passes** (exact; for example `layout.propagate`, `layout.islands`)
+  are selected in `../plan.json` (`transforms`). Merlin runs and checks them before the
+  compiler receives the program.
+- **This repository's own passes** live here and are listed in order in
+  `../pipeline.json` (`{name, module}` for xDSL: the module exposes `run(text) -> str`;
+  `{name}` for C++: a pass registered in `<target>-opt`). The driver runs them before the
+  first conversion and must report each one in `compile.json` `passes`.
 """
 HEURISTICS = """# Heuristics
 
 Cost models and selection rules (tile sizes, loop orders, placement) and the
 facts they come from (design description, RTL facts, measurements). Each rule
 states its inputs; none may select behavior by model or case name.
+
+Every tunable value is a knob in `knobs.json` (`merlin.oot.knobs.v1`): `name`, `type`
+(`int`, `float`, `bool`, `str`), `default`, `facts` (what the value rests on), optional
+`values` or `min`/`max`, and the selected `values`. Merlin checks each value against its
+domain, hands the resolved values to the driver in `{context}`, and requires the driver
+to report them in `compile.json` `knobs`.
 """
 QUANTIZATION = """# Quantization
 
 ## Source
 Which inputs were quantized and how: the model2MLIR bundle, its `recipe.json`
-(path and sha256), and the torchao version recorded in the bundle.
+(path and sha256), and the torchao version recorded in the bundle. The recipe is
+chosen by model2MLIR, never here.
+
+`schemes.json` (`merlin.oot.quantization.v1`) lists the recipes this compiler
+consumes, as allowed values per recipe field (`activation`, `weight`,
+`accumulator_dtype`, `bias_domain`, `families`, `epilogue`, `dynamic`). Merlin
+refuses a bundle whose recipe is outside them before lowering or qualifying, and
+hands an admitted recipe to the driver in `{context}` (`quantization`).
 
 ## Scheme
 Activations and weights: dtype, granularity (tensor / channel / block), symmetric
@@ -236,7 +293,10 @@ A Merlin out-of-tree compiler for {raw["target"]} ({raw["flavor"]} flavor, `merl
 
 ## Global optimization
 
-`global-opt/`: the pipeline (`pipeline.json`), fusion, passes, heuristics, and quantization.
+`global-opt/`: the hooks Merlin reads (`docs/oot-repository-format.md` in Merlin):
+`plan.json` (Merlin's transforms and fusion choices, for `merlin_iface.v1` input),
+`pipeline.json` (this repository's own passes), `heuristics/knobs.json` and
+`quantization/schemes.json`.
 
 ## Build and compile
 
@@ -322,7 +382,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--context", type=Path, help="merlin.oot.context.v1: knobs, quantization recipe")
     args = parser.parse_args()
+    context = json.loads(args.context.read_text()) if args.context else {}
     steps = plan(_repo.ROOT)
     text = args.input.read_text()
     (args.out / "ir").mkdir(parents=True, exist_ok=True)
@@ -339,7 +401,8 @@ def main() -> int:
         (args.out / ir).write_text(text)
         if entry["to"] != "llvm" or index == len(steps):  # one llvm stage: the final one
             stages.append({"level": entry["to"], "ir": ir})
-    record = {"schema": "merlin.oot.compile.v1", "stages": stages, "passes": passes}
+    record = {"schema": "merlin.oot.compile.v1", "stages": stages, "passes": passes,
+              "knobs": context.get("knobs", {})}
     emit = getattr(module, "emit", None)  # the last step is always this repository's conversion to LLVM
     artifact = emit(text, args.out) if emit is not None else None
     if artifact:
@@ -672,7 +735,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--context", type=Path, help="merlin.oot.context.v1: knobs, quantization recipe")
     args = parser.parse_args()
+    context = json.loads(args.context.read_text()) if args.context else {{}}
     steps = plan(ROOT)
     text = args.input.read_text()
     (args.out / "ir").mkdir(parents=True, exist_ok=True)
@@ -686,7 +751,7 @@ def main() -> int:
             if level != "llvm" or index == len(steps):
                 stages.append({{"level": level, "ir": ir}})
     record = {{"schema": "merlin.oot.compile.v1", "stages": stages, "passes": passes,
-              "artifact": emit(text, args.out), "abi": "merlin.c.v1"}}
+              "knobs": context.get("knobs", {{}}), "artifact": emit(text, args.out), "abi": "merlin.c.v1"}}
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
