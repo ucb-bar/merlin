@@ -9,6 +9,7 @@ study is one config and a list of flag sets::
     python -m merlin.agent run loop.json --level 3 --without cca --run-dir out/agent/el3-cca
     python -m merlin.agent study study.json --plan     # every run, its directory and status; runs nothing
     python -m merlin.agent study study.json            # runs what is new, resumes what was interrupted
+    python -m merlin.agent study study.json --report   # rebuilds results.* from the run directories; runs nothing
 
 Exit codes: 0 solved, 1 stopped without solving, 2 bad config or run directory,
 3 interrupted (rate limit, quota, agent did not run, grader error) and resumable.
@@ -33,7 +34,7 @@ from merlin.agent.experiments import LEVELS, level_tools
 from merlin.agent.loops import LOOPS
 from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, toolset
 from merlin.agent.state import STATE_FILE, RunState
-from merlin.agent.study import load_study, plan, run_study
+from merlin.agent.study import blocking, load_study, plan, run_study, write_results
 from merlin.agent.subagents import ROLES
 
 
@@ -95,7 +96,11 @@ def _study(args: argparse.Namespace) -> int:
             print(f"  {run.status:<6} {run.grant:<28} rep {run.repeat}  {run.run_dir}")
         for problem in problems:
             print(f"  ! {problem}")
-        return 1 if any("not pinned" not in p for p in problems) else 0
+        return 1 if blocking(problems) else 0
+    if args.report:
+        write_results(study, runs)
+        print((study.out / "results.md").read_text())
+        return 0
     if args.only and args.only not in {r.grant for r in runs}:
         raise RunError(f"no arm has grant {args.only}; see --plan")
     for problem in problems:
@@ -126,6 +131,15 @@ def _status(args: argparse.Namespace) -> int:
             f"  round {r.index}: {r.turn_status:<10} {verdict:<5} {v.n_passed}/{len(v.checks)} "
             f"tier={v.tier or '-'} agent={status} audit={'clean' if r.audit.get('clean', True) else 'FLAGGED'}"
             + (f" review={review}" if review else "")
+            + (f" grade={r.grade_s:.0f}s" if r.grade_s is not None else "")
+            + (f" tools={json.dumps(r.tool_calls, separators=(',', ':'))}" if r.tool_calls else "")
+        )
+    if state.final:
+        fraction = state.final.get("fraction")
+        print(
+            f"  final: {'PASS' if state.final.get('passed') else 'fail'}"
+            + (f" {fraction:.2f}" if fraction is not None else "")
+            + f" seed={state.final.get('seed')}"
         )
     for path in sorted((args.run_dir / "toolsets").glob("*.json")):
         seen = json.loads(path.read_text())
@@ -204,6 +218,7 @@ def register(commands) -> None:
     study = commands.add_parser("study", help="run every arm of a study, resuming where it stopped")
     study.add_argument("study", type=Path)
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
+    study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
     study.add_argument("--out", type=Path, help="override the study's output directory")
     study.set_defaults(func=_study)
