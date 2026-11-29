@@ -64,12 +64,17 @@ class Machine:
 
 @dataclass(frozen=True)
 class Write:
-    """One register or memory write: the instruction and the writes whose values it read."""
+    """One register or memory write: the instruction and the writes whose values it read.
+
+    ``relative`` marks a value computed from a base the emulator chose (the initial stack pointer):
+    the emulator uses its concrete value, but a real run would not produce the same number.
+    """
 
     pc: int
     sources: tuple[int, ...]
     value: int | None
     note: str = ""
+    relative: bool = False
 
 
 # ---- decoding --------------------------------------------------------------------------------
@@ -411,17 +416,19 @@ class State:
             self._memory = Memory(self.image)
         return self._memory
 
-    def new_write(self, pc: int, sources, value, note: str = "") -> int:
+    def new_write(self, pc: int, sources, value, note: str = "", relative: bool = False) -> int:
         """The id of a write; identical writes (same instruction, inputs and value) share one.
 
-        A history longer than ``MAX_HISTORY`` writes is cut there, so values carried around a loop
-        (a counter, a random seed) do not keep every earlier iteration alive.
+        A write is ``relative`` when it is given as such or reads a relative write; that survives the
+        cut of a history longer than ``MAX_HISTORY`` writes, which keeps values carried around a loop
+        (a counter, a random seed) from keeping every earlier iteration alive.
         """
         sources = tuple(sorted({s for s in sources if s}))
+        relative = relative or any(self.log[s].relative for s in sources if s in self.log)
         depth = 1 + max((self.depth.get(s, 0) for s in sources), default=0)
         if depth > MAX_HISTORY:
             sources, depth, note = (), 1, note or f"history cut after {MAX_HISTORY} writes"
-        entry = Write(pc, sources, value, note)
+        entry = Write(pc, sources, value, note, relative)
         wid = self._interned.get(entry)
         if wid is None:
             wid = self._next
@@ -453,6 +460,11 @@ class State:
         self.depth = {w: self.depth[w] for w in self.log}
         self._interned = {e: w for w, e in self.log.items()}
         self._collect_at = max(400_000, 2 * len(self.log))
+
+    def relative(self, wid: int) -> bool:
+        """Whether write ``wid`` holds a value computed from a base the emulator chose."""
+        entry = self.log.get(wid)
+        return entry is not None and entry.relative
 
     def set_reg(self, r: int, value, wid: int) -> None:
         if r:

@@ -204,6 +204,8 @@ def write_note(command: str, effect: dict, keep: list) -> str:
         return f"accelerator may have written any memory except {kept} ({command}: {effect['unbounded']})"
     lo, hi = effect["ranges"][0][0], effect["ranges"][-1][1]
     shape = "" if effect["rows"] == 1 else f", {effect['rows']} rows of {effect['row_bytes']} bytes every {effect['row_stride']}"
+    if "relative_to" in effect:
+        return f"accelerator wrote memory [sp0{lo:+#x}, sp0{hi:+#x}) where sp0 is {effect['relative_to']} ({command}{shape})"
     return f"accelerator wrote memory [0x{lo:x}, 0x{hi:x}) ({command}{shape})"
 
 

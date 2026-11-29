@@ -529,14 +529,14 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32, image=program.segments)
     stack_top = None
 
-    def setup(reg: int, value: int, why: str) -> None:
-        state.set_reg(reg, value, state.new_write(0, (), value, why))
+    def setup(reg: int, value: int, why: str, relative: bool = False) -> None:
+        state.set_reg(reg, value, state.new_write(0, (), value, why, relative))
         state.pinned.add(state.reg_ids[reg])
 
     if program.kind == "elf":
         top = max((b + len(d) for b, d, _ in program.segments), default=0)
         stack_top = (top + (1 << 20) + 0xFFF) & ~0xFFF
-        setup(2, stack_top, "initial stack pointer")
+        setup(2, stack_top, "initial stack pointer (chosen by the lift)", relative=True)
         if "__global_pointer$" in program.symbols:
             setup(3, program.symbols["__global_pointer$"], "__global_pointer$")
         setup(1, RETURN_SENTINEL, "return address of the entry")
@@ -608,8 +608,14 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 if footprint is not None:
                     effect = footprint.evaluate(env, m.mask)
                     keep = _kept(program, state, stack_top) if "unbounded" in effect else []
+                    if effect.get("ranges") and any(state.relative(wid) for _, wid, _ in values.values()):
+                        # an operand comes from the chosen stack pointer: state the bytes relative to it
+                        shown = {**effect, "ranges": [[lo - stack_top, hi - stack_top] for lo, hi in effect["ranges"]],
+                                 "relative_to": "the initial stack pointer"}
+                    else:
+                        shown = effect
                     if "unbounded" in effect or effect["ranges"]:
-                        wid = state.new_write(pc, (), None, write_note(pattern.name, effect, keep))
+                        wid = state.new_write(pc, (), None, write_note(pattern.name, shown, keep))
                         if "unbounded" in effect:
                             state.memory.forget(keep, wid)
                             written["unbounded"] += 1
@@ -618,7 +624,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                             written["bytes"] += sum(hi - lo for lo, hi in effect["ranges"])
                         written["commands"] += 1
                     if event is not None:
-                        event["memory"] = effect
+                        event["memory"] = shown
                 latest.update({f"{pattern.name}.{k}": v for k, v in fields.items()})
                 for low, width, enable in target.layouts[pattern.name].writes:
                     if enable is None or (word >> enable) & 1:
@@ -628,7 +634,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             if inst.kind == "jal" and inst.rd != 0:
                 callee = pc + (inst.imm if m.pc_unit == "byte" else inst.imm >> 1)
                 if callee in stops:
-                    stop = {"reason": f"the program called {stops[callee]}", "pc": pc, "argument": state.regs[10]}
+                    stop = {"reason": f"the program called {stops[callee]}", "pc": pc,
+                            "argument": None if state.relative(state.reg_ids[10]) else state.regs[10]}
                     break
                 if callee in skip:
                     regs, fregs = clobbers.setdefault(callee, _clobbers(program, state, callee))
@@ -695,7 +702,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                                "extensions": m.extensions, "reset_zero": m.reset_zero,
                                "csr_storage": [f"0x{lo:x}-0x{hi:x}" for lo, hi in m.csr_storage]}},
         "status": {**stop, "steps": steps, "commands": sum(s_["count"] for s_ in sites.values()),
-                   "registers": {_reg_name(target, r): v for r, v in enumerate(state.regs) if r and v is not None},
+                   "registers": {_reg_name(target, r): v for r, v in enumerate(state.regs)
+                                 if r and v is not None and not state.relative(state.reg_ids[r])},
                    "events_kept": len(events), "truncated": len(events) >= max_events, "skipped_calls": skipped,
                    "assumptions": [{"kind": "branch direction", "pc": a, "text": texts.get(a),
                                     "taken": taken, "applied": n} for a, (taken, n) in sorted(assumed.items())],
@@ -709,7 +717,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                    "text": texts.get(lp["header"])} for lp in loops],
         "events": events,
         "writes": {str(wid): {"pc": w.pc, "text": texts.get(w.pc, w.note), "sources": list(w.sources),
-                              "value": w.value, "note": w.note} for wid, w in sorted(writes.items())},
+                              "value": None if w.relative else w.value, "note": w.note,
+                              **({"relative": True} if w.relative else {})} for wid, w in sorted(writes.items())},
     }
 
 
@@ -762,7 +771,8 @@ def _kept(program: Program, state: State, stack_top: int | None) -> list:
 def _record(state, target, program, pc, word, pattern, asm, native, sites, events, max_events):
     """Account one command execution at its site, and keep it as an event while under the limit.
 
-    Returns the event (``None`` past the limit), the register operand values and the field values.
+    Returns the event (``None`` past the limit), the register operand values and the field values. A
+    value computed from the stack pointer the lift chose is used for effects but recorded as unknown.
     """
     name = pattern.name if pattern else asm.split()[0]
     site = sites.get(pc)
@@ -774,30 +784,34 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
                             "operands": {r: (_reg_name(target, field_of(word, *b)), Stats()) for r, b in registers.items()},
                             "fields": [(f, Stats()) for f in layout.fields]}
     site["count"] += 1
-    values = {}
+    values, relative = {}, set()
     for r, bits in registers.items():
         index = field_of(word, *bits)
         values[r] = (state.regs[index], state.reg_ids[index], _reg_name(target, index))
-        site["operands"][r][1].add(state.regs[index])
+        if state.relative(state.reg_ids[index]):
+            relative.add(r)
+        site["operands"][r][1].add(None if r in relative else state.regs[index])
     form = _form(layout, word, values)
     if layout.forms:
         site["forms"][form or "unknown"] += 1
-    field_values = {}
+    field_values, shown = {}, {}
     for spec, stats in site["fields"]:
         if spec["form"] is not None and spec["form"] != form:
             continue
         low, width = spec["bits"] or [0, target.machine.xlen]
         whole = word if spec["from"] == "word" else values.get(spec["from"], (None,))[0]
         value = None if whole is None else field_of(whole, low, width)
-        stats.add(value)
         field_values[spec["name"]] = value
+        shown[spec["name"]] = None if spec["from"] in relative else value
+        stats.add(shown[spec["name"]])
     event = None
     if len(events) < max_events:
         for _, wid, _ in values.values():
             state.pinned.add(wid)
         event = {"seq": len(events), "pc": pc, "name": name, "form": form,
-                 "operands": {r: {"register": n, "value": v, "write": w} for r, (v, w, n) in values.items()},
-                 "fields": field_values}
+                 "operands": {r: {"register": n, "value": None if r in relative else v, "write": w,
+                                  **({"relative": True} if r in relative else {})} for r, (v, w, n) in values.items()},
+                 "fields": shown}
         events.append(event)
     return event, values, field_values
 

@@ -287,6 +287,27 @@ def test_a_command_that_writes_memory_makes_its_footprint_unknown(setup):
             "(STORE_CMD: row_stride LOAD_CMD.host_address is unknown)") in notes
 
 
+def test_values_computed_from_the_chosen_stack_pointer_are_not_stated(setup):
+    from merlin.tools.cca.lifting import Program, lift
+    _, facts, _, target = setup
+    doc = json.loads(target.read_text())
+    doc["machine"]["pc_unit"] = "byte"
+    target.write_text(json.dumps(doc))
+    words = [i_type(-64, 2, 0, 10, 0x13),  # addi x10, sp, -64
+             command(2, 10, 0),            # LOAD_CMD rs1 = x10
+             0x00000073]
+    image = bytearray(b"".join(w.to_bytes(4, "little") for w in words))
+    program = Program("p.elf", "", "elf", [(0x1000, image, "text")], {"main": 0x1000})
+    lifted = lift(program, load_target(target, facts))
+    load = lifted["events"][0]
+    assert (load["operands"]["rs1"]["value"], load["operands"]["rs1"]["relative"]) == (None, True)
+    assert load["fields"]["rows"] is None and lifted["sites"][0]["operands"]["rs1"]["unknown"] == 1
+    assert "x10" not in lifted["status"]["registers"] and "x2" not in lifted["status"]["registers"]
+    # a given stack pointer is the program's own, and values from it are stated
+    lifted = lift(program, load_target(target, facts), registers={"x2": 0x8000})
+    assert lifted["events"][0]["operands"]["rs1"]["value"] == 0x8000 - 64
+
+
 def test_memory_writes_must_name_spec_fields_and_decoded_commands(setup):
     _, facts, _, target = setup
     _spec_target(target, {"STORE_CMD": {**MVOUT_WRITES["STORE_CMD"], "address": "host_adress"}})
