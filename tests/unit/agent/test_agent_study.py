@@ -1,13 +1,16 @@
 """Studies: arms differ only in their grant; reruns skip finished runs and resume interrupted ones."""
 
+import csv
 import json
+import xml.etree.ElementTree as ET
 
 import pytest
 from scripted import EXAMPLE
 
 from merlin.agent import ConfigError, RunError
-from merlin.agent.state import RunState
-from merlin.agent.study import load_study, plan, run_study
+from merlin.agent.state import RoundRecord, RunState
+from merlin.agent.stats import quartiles, wilson
+from merlin.agent.study import arm_config, load_study, plan, progress_svg, run_study, write_results
 
 
 def _study(tmp_path, arms, **extra):
@@ -43,11 +46,11 @@ class FakeArchitect:
         FakeArchitect.calls.append((self.config.experiment, resume))
         run_dir = self.config.run_dir
         run_dir.mkdir(parents=True, exist_ok=True)
-        RunState("s", stop_reason=self.reason).save(run_dir)
-        usage = {"input_tokens": 100, "output_tokens": 10}
-        summary = {"converged": self.reason == "solved", "rounds": 1, "usage": usage, "active_wall_s": 2.0,
-                   "usage_complete": True, "stop_reason": self.reason}  # fmt: skip
-        (run_dir / "summary.json").write_text(json.dumps(summary))
+        usage = {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 10, "reasoning_output_tokens": 4}
+        verdict = {"passed": self.reason == "solved", "checks": [{"name": "a", "passed": True}], "tier": "public"}
+        rounds = [RoundRecord(0, "completed", "T", verdict, {}, None, usage, 3.0, grade_s=1.5, tool_calls={"shell": 2})]
+        final = {"passed": True, "fraction": 1.0, "seed": self.config.eval_seed}
+        RunState("s", stop_reason=self.reason, rounds=rounds, usage=usage, final=final).save(run_dir)
 
 
 def test_plan_lists_every_run_by_grant_and_repeat(tmp_path):
@@ -60,7 +63,7 @@ def test_plan_lists_every_run_by_grant_and_repeat(tmp_path):
         ("EL1-public-check", 1),
     ]
     assert all(r.status == "new" for r in runs) and runs[1].run_dir == tmp_path / "out" / "EL1" / "rep-1"
-    assert problems == []
+    assert problems == ["2 repeats per arm: too few to tell arms apart (use at least 3)"]
 
 
 def test_plan_reports_what_makes_a_study_invalid(tmp_path):
@@ -85,10 +88,15 @@ def test_run_study_skips_finished_runs_and_writes_results(tmp_path):
     FakeArchitect.calls = []
     rows = run_study(study, architect=FakeArchitect)
     assert [c[0].drop for c in FakeArchitect.calls] == [(), ("public-check",)]
-    assert rows[0] == {"grant": "EL1", "planned": 1, "finished": 1, "solved": 1, "mean_rounds": 1.0,
-                       "mean_tokens": 110.0, "mean_active_wall_s": 2.0, "usage_complete": True,
-                       "stop_reasons": {"solved": 1}}  # fmt: skip
-    assert "| EL1-public-check | 1/1 | 1 |" in (study.out / "results.md").read_text()
+    row = rows[0]
+    assert (row["grant"], row["planned"], row["finished"], row["stop_reasons"]) == ("EL1", 1, 1, {"solved": 1})
+    assert row["solved"] == {"k": 1, "n": 1, "wilson95": [0.207, 1.0]}
+    assert row["tokens"] == {"total": 110, "uncached_input": 40, "cached_input": 60, "output": 10, "reasoning": 4}
+    assert (row["agent_s"], row["grade_s"], row["cost_usd"], row["tool_calls"]) == (3.0, 1.5, None, {"shell": 2})
+    assert row["unused_tools"] == ["public-check"] and rows[1]["unused_tools"] == []
+    md = (study.out / "results.md").read_text()
+    assert "| EL1-public-check | 1/1 | 1/1 [0.21, 1.00] † | 1.00 | 1/1 [0.21, 1.00] † | 1 [1–1] † |" in md
+    assert "| unknown |" in md and "progress.svg" in md
     FakeArchitect.calls = []
     run_study(study, architect=FakeArchitect)
     assert FakeArchitect.calls == []  # everything was done
@@ -116,3 +124,89 @@ def test_every_arm_is_hidden_from_every_other(tmp_path):
     runs = [r.run_dir for r in plan(study)[0]]
     for own, denied in zip(runs, FakeArchitect.denied, strict=True):
         assert own not in denied and set(denied) == set(runs) - {own}
+
+
+def test_wilson_interval_matches_known_values():
+    assert wilson(0, 0) is None
+    assert wilson(5, 10) == pytest.approx((0.2366, 0.7634), abs=1e-4)
+    assert wilson(0, 10) == pytest.approx((0.0, 0.2775), abs=1e-4)
+    assert wilson(10, 10) == pytest.approx((0.7225, 1.0), abs=1e-4)
+    assert wilson(1, 3) == pytest.approx((0.0615, 0.7923), abs=1e-4)
+
+
+def test_median_and_interquartile_range():
+    assert quartiles([]) is None and quartiles([None]) is None
+    assert quartiles([7]) == {"n": 1, "median": 7, "q1": 7, "q3": 7}
+    assert quartiles([4, 1, None, 3, 2]) == {"n": 4, "median": 2.5, "q1": 1.75, "q3": 3.25}
+
+
+def test_eval_seed_reaches_every_arm_and_the_results(tmp_path):
+    study = _study(tmp_path, [{"level": 1}, {"level": 1, "without": ["public-check"]}], repeats=3, eval_seed=7)
+    assert study.eval_seed == 7
+    assert {arm_config(study, arm, tmp_path / "x").eval_seed for arm in study.arms} == {7}
+    run_study(study, architect=FakeArchitect)
+    results = json.loads((study.out / "results.json").read_text())
+    assert results["eval_seed"] == 7 and results["differs"] == {}
+    assert all(r["settings"]["eval_seed"] == 7 for arm in results["arms"] for r in arm["runs"])
+    md = (study.out / "results.md").read_text()
+    assert "Evaluation seed: 7" in md and "| EL1 | 3/3 | 3/3 [0.44, 1.00] | 1.00 |" in md  # n=3: no flag
+
+
+def test_plan_warns_about_weak_studies_without_blocking(tmp_path):
+    study = _study(tmp_path, [{"level": 1}])
+    run = json.loads(study.run_config.read_text())
+    run["grader"]["tiers"].append({**run["grader"]["tiers"][0], "name": "final", "final": True})
+    study.run_config.write_text(json.dumps(run))
+    problems = plan(study)[1]
+    assert any("no eval_seed" in p for p in problems) and any("1 repeats per arm" in p for p in problems)
+    run_study(study, architect=FakeArchitect)  # warnings only
+
+
+def test_report_flags_settings_that_differ_and_prices_tokens(tmp_path):
+    price = {"input": 1.0, "cached_input": 0.1, "output": 10.0}
+    study = _study(tmp_path, [{"level": 1}, {"level": 1, "without": ["public-check"]}], price=price)
+    runs, _ = plan(study)
+    for k, run in enumerate(runs):
+        FakeArchitect(arm_config(study, run.experiment, run.run_dir)).run()
+        reproduce = {"agent": {"model": f"m{k}", "effort": "high"}, "environment": {"codex_cli": "codex 1.0"}}
+        (run.run_dir / "workspace" / "experiment").mkdir(parents=True)
+        (run.run_dir / "workspace" / "experiment" / "reproduce.json").write_text(json.dumps(reproduce))
+    rows = write_results(study, runs)
+    assert rows[0]["cost_usd"] == pytest.approx((40 * 1.0 + 60 * 0.1 + 10 * 10.0) / 1e6, abs=1e-4)
+    results = json.loads((study.out / "results.json").read_text())
+    assert results["differs"] == {"model": {"EL1": ["m0"], "EL1-public-check": ["m1"]}}
+    assert "Warning: model differs" in (study.out / "results.md").read_text()
+
+
+def test_results_csv_has_one_row_per_round(tmp_path):
+    study = _study(tmp_path, [{"level": 1}], repeats=2)
+    run_study(study, architect=FakeArchitect)
+    with (study.out / "results.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert [(r["grant"], r["repeat"], r["round"]) for r in rows] == [("EL1", "0", "0"), ("EL1", "1", "0")]
+    assert rows[0]["passed"] == "True" and (rows[0]["n_passed"], rows[0]["n_checks"]) == ("1", "1")
+    assert (rows[0]["cached_input_tokens"], rows[0]["reasoning_output_tokens"], rows[0]["grade_s"]) == (
+        "60",
+        "4",
+        "1.5",
+    )
+    assert json.loads(rows[0]["tool_calls"]) == {"shell": 2}
+
+
+def test_report_rebuilds_results_without_running(tmp_path):
+    from merlin.agent.cli import main
+
+    study = _study(tmp_path, [{"level": 1}])
+    run_study(study, architect=FakeArchitect)
+    (study.out / "results.json").unlink()
+    assert main(["study", str(study.path), "--out", str(study.out), "--report"]) == 0
+    assert json.loads((study.out / "results.json").read_text())["arms"][0]["finished"] == 1
+
+
+def test_progress_svg_is_well_formed():
+    svg = progress_svg({"EL1": [[0, 2, 3], [1, 3]], "EL2 <&>": [[1]], "EL3": []})
+    root = ET.fromstring(svg)
+    assert root.tag == "{http://www.w3.org/2000/svg}svg"
+    lines = root.findall(".//{http://www.w3.org/2000/svg}polyline")
+    assert len(lines) == 2 and len(lines[0].get("points").split()) == 3
+    assert "EL2 <&>" in [t.text for t in root.iter("{http://www.w3.org/2000/svg}text")]
