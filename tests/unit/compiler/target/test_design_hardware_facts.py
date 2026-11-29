@@ -29,12 +29,12 @@ def software(facts, *, capacity=("memories", "scratchpad", "bytes")):
                       argument=name) for name in ORDER]
     operands = [dict(name=name, unit="integer", type=dict(kind="integer", signed=False,
                                                         bits=ref(*base, "fields", name, "width"))) for name in ORDER]
-    isa = dict(schema="merlin.isa_spec.v1", namespace="design_test", facts_sha256=facts.sha256,
+    isa = dict(schema="merlin.isa_spec", namespace="design_test", facts_sha256=facts.sha256,
                word_bits=ref(*base, "width"),
                resources=[dict(name="scratchpad", kind="memory", unit="bytes", capacity=ref(*capacity))],
                instructions=[dict(name="MVIN", operands=operands, results=[], immediates=[], encoding=encoding)])
-    return dict(schema="merlin.software_spec.v1", target="gemmini", status="reviewed", isa=isa,
-                scheduling=dict(schema="merlin.schedule_effects.v1", numerical_policy="ordered-integer-wrap-v1",
+    return dict(schema="merlin.software_spec", target="gemmini", status="reviewed", isa=isa,
+                scheduling=dict(schema="merlin.schedule_effects", numerical_policy="ordered-integer-wrap",
                                 instruction_byteorder="little", configuration={}))
 
 

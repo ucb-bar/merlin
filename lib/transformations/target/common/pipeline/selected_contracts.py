@@ -37,7 +37,7 @@ from merlin.compiler.hardware.isa.spec import ResolvedISA, resolve_isa
 
 # ---- selected_contracts ------------------------------------------------------------------------
 
-SCHEMA = "merlin.schedule_effects.v1"
+SCHEMA = "merlin.schedule_effects"
 SCHEDULING_FIELDS = frozenset({"schema", "numerical_policy", "instruction_byteorder", "configuration"})
 
 
@@ -249,7 +249,7 @@ def _parse(facts_bytes, software_bytes, target):
     facts, software = _facts(facts_bytes), yaml.safe_load(software_bytes)
     if (
         type(software) is not dict
-        or software.get("schema") != "merlin.software_spec.v1"
+        or software.get("schema") != "merlin.software_spec"
         or software.get("target") != target
         or software.get("status") != "reviewed"
     ):
@@ -267,13 +267,13 @@ def _resolve_declarations(facts, software, target, facts_sha256):
         or not required <= set(extension)
         or set(extension) - required - {"dense", "storage", "fusion", "spills", "row_reduction", "program"}
     ):
-        raise ValueError("scheduling: expected versioned effects with optional declared scheduling families")
+        raise ValueError("scheduling: expected declared effects with optional declared scheduling families")
     if (
         extension["schema"] != SCHEMA
         or type(extension["numerical_policy"]) is not str
         or not extension["numerical_policy"]
     ):
-        raise ValueError("scheduling requires its versioned effects and selected numerical policy")
+        raise ValueError(f"scheduling requires {SCHEMA} effects and a selected numerical policy")
     if extension["instruction_byteorder"] not in ("little", "big"):
         raise ValueError("selected instruction byte order must be explicit little or big")
     rows = extension["configuration"]
@@ -349,7 +349,7 @@ def _resolve_declarations(facts, software, target, facts_sha256):
     )
 
 
-def scheduling_spec_draft(software, *, target, isa=None, dense_schema=None):
+def scheduling_spec_draft(software, *, target, isa=None, dense=False):
     """Copy an authored document into an explicitly incomplete construction draft.
 
     No input files, facts, ISA pins or effects are rewritten. An explicit ISA
@@ -362,7 +362,7 @@ def scheduling_spec_draft(software, *, target, isa=None, dense_schema=None):
 
     if (
         type(software) is not dict
-        or software.get("schema") != "merlin.software_spec.v1"
+        or software.get("schema") != "merlin.software_spec"
         or software.get("target") != target
     ):
         raise ValueError("draft requires the explicit target's software specification")
@@ -376,11 +376,11 @@ def scheduling_spec_draft(software, *, target, isa=None, dense_schema=None):
     if "scheduling" not in result:
         result["scheduling"] = {key: None for key in sorted(SCHEDULING_FIELDS)}
         result["scheduling"]["schema"] = SCHEMA
-    if dense_schema is not None:
+    if dense:
         extension = result["scheduling"]
         if type(extension) is not dict or "dense" in extension:
             raise ValueError("dense draft requires a scheduling mapping without an existing dense declaration")
-        extension["dense"] = dense_contract_draft(schema=dense_schema)
+        extension["dense"] = dense_contract_draft()
     return result
 
 
@@ -405,7 +405,7 @@ def inspect_scheduling_draft(facts_bytes, software_bytes, *, target, require_den
     facts, software = _facts(facts_bytes), yaml.safe_load(software_bytes)
     if (
         type(software) is not dict
-        or software.get("schema") != "merlin.software_spec.v1"
+        or software.get("schema") != "merlin.software_spec"
         or software.get("target") != target
     ):
         raise ValueError("draft inspection requires the explicit target's software specification")
@@ -468,7 +468,7 @@ def inspect_scheduling_draft(facts_bytes, software_bytes, *, target, require_den
             }
         )
     return {
-        "schema": "merlin.scheduling_construction.v1",
+        "schema": "merlin.scheduling_construction",
         "status": "declaration_resolved" if resolved is not None and not issues else "incomplete",
         "target": target,
         "software_status": software.get("status"),

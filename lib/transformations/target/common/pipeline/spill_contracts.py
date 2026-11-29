@@ -102,7 +102,7 @@ class SelectedSpillContract:
         result = tuple(classes)
         validate_spill_classes(result, banks)
         return result, {
-            "schema": "merlin.selected_device_spill_binding.v1",
+            "schema": "merlin.selected_device_spill_binding",
             "qualification_identity": qualification_identity,
             "selected_classes": [name for name in declarations if name not in unavailable],
             "unavailable_classes": unavailable,
@@ -113,8 +113,8 @@ class SelectedSpillContract:
 def resolve_spill_contract(declaration, facts, isa, storage):
     """Resolve explicit device roles and exact ISA transfers over selected banks."""
     row = _fields(declaration, ("schema", "classes"), "contract")
-    if row["schema"] != "merlin.device_spill_contract.v1" or storage is None:
-        raise ValueError("selected device spills require a versioned contract and selected storage effects")
+    if row["schema"] != "merlin.device_spill_contract" or storage is None:
+        raise ValueError("selected device spills require their declared contract and selected storage effects")
     if type(row["classes"]) is not dict or len(row["classes"]) > 256:
         raise ValueError("device spill classes must be a bounded mapping")
     effects = json.loads(storage.declarations_json)

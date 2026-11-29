@@ -4,7 +4,7 @@
 from dataclasses import replace
 
 import pytest
-from test_dense_pointer_contracts import pointer_inputs
+from test_selected_dense_contracts import inputs
 from test_dense_source import contraction
 
 from merlin.compiler.target.systolic.shared_operands.shared_lhs_checks import DenseLHSReuseLaw
@@ -19,7 +19,7 @@ def fixture(tmp_path):
     def capacity(facts, software, dense):
         facts["capacities"] = {name: size * 2 for name, size in facts["capacities"].items()}
 
-    selected, problem, storage, adapter = pointer_inputs(tmp_path, shape=(2, 3, 4), mutate=capacity)
+    selected, problem, storage, adapter = inputs(tmp_path, shape=(2, 3, 4), mutate=capacity)
     second = replace(
         storage,
         rhs=replace(storage.rhs, name="rhs_second", base=storage.rhs.base + storage.rhs.capacity),
