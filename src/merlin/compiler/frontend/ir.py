@@ -108,7 +108,7 @@ def integer_contraction(op: Any) -> bool:
         return False
     wide_lhs, wide_rhs, product, total, yielded = body
     return (wide_lhs.operands[0] is lhs and wide_rhs.operands[0] is rhs
-            and list(product.operands) == [wide_lhs.results[0], wide_rhs.results[0]]
+            and set(product.operands) == {wide_lhs.results[0], wide_rhs.results[0]}
             and set(map(id, total.operands)) == {id(acc), id(product.results[0])}
             and yielded.operands[0] is total.results[0] and is_zero_splat(op.outputs[0]))
 

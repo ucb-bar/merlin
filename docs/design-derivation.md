@@ -97,3 +97,19 @@ The Gemmini section producer in the OOT's `tests/design/workload_sections.py` ta
 For a Gemmini OOT, `merlin oot new DIR --target gemmini --flavor xdsl --levels tile,isa --design examples/designs/gemmini/spec` generates both machine and functional tile dialects. The tile generator uses the same numerical proof as dispatch discovery. A raw tile is available when the scalar equations implement signed i8 multiplication and i32 accumulation and every partial sum fits. Building `dialect/isa` with the CMake command above produces both `machine-opt` and `tile-opt`. Run `build/tile-opt tests/tile/matmul.mlir` and `MACHINE_OPT="$PWD/build/machine-opt" python -m pytest tests/machine tests/tile` inside DIR.
 
 Representative workload capsules are added when a capture is supplied to the section producer. Whole-phase OOT grading uses the complete evaluation bundle and its independent outputs. [OOT format and grading](oot-repository-format.md)
+
+## Generate test obligations and search the installed ATen registry
+
+In the model2MLIR capture environment with Merlin on the Python path, run the following from the Merlin checkout. The command takes a design and a fresh destination. It needs no application test-case names, operator list, or optional PyTorch OpInfo dependencies.
+
+```sh
+export MERLIN_DESIGN_SPEC="$PWD/examples/designs/gemmini/spec"
+merlin design support "$MERLIN_DESIGN_SPEC" --out "$TMPDIR/gemmini-support"
+python -m pytest -q "$TMPDIR/gemmini-support/tests"
+```
+
+The executable scope is static signed i8 matrix contraction with a bound raw i32 exit. The search enumerates the installed ATen schemas, selects functional calls with two required tensor positions, optional trailing arguments at their defaults and one tensor result, then tries tile-derived asymmetric matrix and batched shapes using metadata-only tensors. It probes both direct i8 operands and explicit i32 widening. A compatible result signature advances to eager CPU execution, model2MLIR export, interpreted MLIR execution, and semantic dispatch discovery. The independent design arithmetic supplies expected values. An operator match requires attribution to the original exported call. The report differentiates opaque exports, numerical failures, equivalent samples with unmatched IR, and matched regions. None of these host-side stages runs the target device.
+
+The generator derives additional obligations from the tile, bound readout paths, column-bias controls, single-use and retained-operand rules. Numerical witnesses include signed half ties and saturation. A negative fusion test must retain the underlying raw contraction. Unbound exits and mappings outside the implemented domain appear in the report. The command returns a nonzero status for unmet obligations or an unprobed mapping and preserves the report for inspection.
+
+Read the generated README for per-overload results. Each published test case has a replayable PyTorch export, independent tensor outputs, MLIR and candidate regions. PyTorch replays work in the author environment; the matcher tests additionally use Merlin and `MERLIN_DESIGN_SPEC`. Pass one or more `--bundle DIR` arguments to also join observed workload ATen sites to discovered regions through the existing model2MLIR coverage interface. The bounded search establishes evidence for individual operand signatures. Additional ranks, dtypes, argument counts, aliasing or mutation, nondefault arguments and other numerical primitives need separate generators or workload evidence.
