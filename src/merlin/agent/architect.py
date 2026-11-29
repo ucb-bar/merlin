@@ -58,7 +58,7 @@ from merlin.agent.nodes.tools import (
 from merlin.agent.prices import cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.subagents import ROLES, Session
-from merlin.common import cache
+from merlin.common import cache, disk
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -251,6 +251,10 @@ class Architect:
 
     def _start(self, resume: bool) -> RunState:
         cfg = self.config
+        try:
+            disk.guard(self.run_dir, what=f"run {cfg.name}")
+        except disk.DiskFull as exc:
+            raise RunError(str(exc)) from None
         if resume:
             if not (self.run_dir / STATE_FILE).is_file():
                 raise RunError(f"nothing to resume in {self.run_dir}")
@@ -400,6 +404,8 @@ class Architect:
             self._release(state, reason)
         state.save(self.run_dir)
         write_json(self.run_dir / "summary.json", self._summary(state, reason))
+        # Transcripts and logs are evidence for people; nothing reads them back once the run has stopped.
+        disk.finish_run(self.run_dir)
         log.info("stopped: %s%s", reason.value, " (converged)" if reason is StopReason.SOLVED else "")
         return RunResult(reason, state, self.grant)
 

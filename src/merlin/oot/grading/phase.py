@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
-import numpy as np
-
 from merlin.api import load_bundle, prepare
+from merlin.common import cache
 from merlin.compiler.frontend import ir
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run
@@ -17,20 +17,32 @@ from merlin.oot.repository.manifest import load
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 
+#: The harness of ``merlin oot run`` with one step before the timed call: :data:`PREPARE` fills the
+#: outputs. The anchor is the line that starts the clock.
+_CLOCK = "  uint64_t start = cycle();"
+PREPARE = "  merlin_prepare();\n"
+
 
 def harness(dest, params, inputs, goldens):
-    """Embed the captured bytes in the ELF. Compare each output element, including float bits."""
+    """Embed the captured bytes in the ELF. Compare each output element, including float bits.
+
+    ``capture.bin`` holds the inputs and the expected outputs once; the ELF reads them with
+    ``.incbin``. The outputs themselves are zero-initialized arrays (no bytes in the ELF) that
+    ``merlin_prepare()`` sets to the complement of their expected bytes before the clock starts, so
+    every output byte starts different from its golden, including zero and NaN results.
+    """
     if not goldens:
         raise ValueError("whole-phase grading needs at least one stored result")
-    asm, declarations, checks, call = [], [], [], []
+    if _CLOCK not in execution.HARNESS:
+        raise RuntimeError("merlin oot run's harness changed: whole-phase grading cannot place merlin_prepare()")
+    asm, declarations, checks, call, prepare_lines = [], [], [], [], []
     payload = dest / "capture.bin"
     with payload.open("wb") as stream:
 
-        def embed(name, value, writable=False):
-            section = ".data" if writable else ".section .rodata"
+        def embed(name, value):
             count, offset = value.nbytes, stream.tell()
             value.tofile(stream)
-            asm.extend([section, ".balign 64", f".globl {name}", f"{name}:"])
+            asm.extend([".section .rodata", ".balign 64", f".globl {name}", f"{name}:"])
             if count:
                 asm.append(
                     f".incbin {json.dumps(str(payload.resolve()), ensure_ascii=False)}, {offset}, {count}"
@@ -52,11 +64,12 @@ def harness(dest, params, inputs, goldens):
             call.append(name)
             if param.output:
                 embed(name + "_expected", value)
-                # Every output byte starts different from its golden, including zero/NaN results.
-                embed(
-                    name,
-                    np.bitwise_not(np.frombuffer(value.tobytes(), dtype=np.uint8)),
-                    writable=True,
+                declarations.append(
+                    f"static unsigned char {name}[{max(value.nbytes, 1)}] __attribute__((aligned(64)));"
+                )
+                prepare_lines.append(
+                    f"  for (size_t i = 0; i < {value.nbytes}; ++i) "
+                    f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
                 )
                 checks.append(
                     f"  for (size_t i = 0; i < {value.size}; ++i)\n"
@@ -66,6 +79,7 @@ def harness(dest, params, inputs, goldens):
                 )
             else:
                 embed(name, value)
+    declarations.append("static void merlin_prepare(void) {\n" + "".join(prepare_lines) + "}")
     sources = [dest / "harness.c", dest / "capture.S"]
     sources[1].write_text("\n".join(asm) + "\n")
     # merlin.c passes one RV64 pointer per tensor. Byte arrays preserve every storage representation.
@@ -74,8 +88,10 @@ def harness(dest, params, inputs, goldens):
         + ", ".join("void *" if p.output else "const void *" for p in params)
         + ")"
     )
+    template = execution.HARNESS.replace(_CLOCK, PREPARE + _CLOCK, 1)
     sources[0].write_text(
-        execution.HARNESS.format(
+        "#include <stddef.h>\n"
+        + template.format(
             name="whole phase",
             prototype=prototype,
             arrays="\n".join(declarations),
@@ -85,6 +101,27 @@ def harness(dest, params, inputs, goldens):
         )
     )
     return sources
+
+
+def tidy(dest: Path, passed: bool, *, keep: bool = False) -> bool:
+    """Shrink a graded phase's directory; True when its ELF and objects were removed.
+
+    ``capture.bin`` goes as soon as the phase ran: the ELF holds the same bytes, and the bundle
+    regenerates it. A passing phase then keeps only its records (as ``merlin oot run`` does); a
+    failing one keeps its ELF, linked into the shared cache so identical ELFs share their bytes.
+    ``keep``, ``$MERLIN_OOT_KEEP=1`` and a final tier (``MERLIN_FINAL=1``) keep everything.
+    """
+    if keep or os.environ.get(execution.KEEP_ENV) == "1" or os.environ.get("MERLIN_FINAL") == "1":
+        return False
+    if not dest.is_dir():
+        return False
+    (dest / "capture.bin").unlink(missing_ok=True)
+    if passed:
+        execution._thin(dest)
+        return True
+    for elf in dest.glob("*.elf"):
+        cache.store(elf, adopt=True)  # the ELF and the object become one inode
+    return False
 
 
 def qualify_phase(
@@ -102,6 +139,7 @@ def qualify_phase(
     unpinned=False,
     sims=None,
     design=None,
+    keep=False,
 ):
     admitted = load_bundle(bundle)
     phases = [p for p in prepare(admitted) if program is None or p.name == program]
@@ -168,6 +206,7 @@ def qualify_phase(
             goldens=captured.goldens,
         )
         result.program = phase.name
+        result.pruned = tidy(out / f"phase-{index}", result.passed, keep=keep)
         report.results.append(result)
     verdict = execution.verdict(report)
     verdict.update(

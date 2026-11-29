@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from merlin.common import cache
+from merlin.common import cache, disk
 from merlin.common.digest import sha256_text
 from merlin.common.paths import env as config_env
 from merlin.contracts.readout import recipe
@@ -48,6 +48,7 @@ def capture_workload(design, workload_id, mapping, producer, settings, dest):
     selected = recipe(design, mapping, workload=workload_id)
     if dest.exists() or dest.is_symlink():
         raise FileExistsError("study output must be fresh")
+    disk.guard(dest.parent, what="workload capture")
     dest.parent.mkdir(parents=True, exist_ok=True)
     # Publish only the complete study. Input overrides are recorded separately
     # from the pinned release selection and do not confer quality qualification.
