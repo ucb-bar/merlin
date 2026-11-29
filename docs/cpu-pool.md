@@ -80,5 +80,6 @@ A simulator declares its host limits in its option's `run` in `examples/designs/
 multi-threaded Verilator build). `merlin oot sims` prints both. A value that is not a positive
 integer makes the declaration invalid, and `merlin oot sims --check` exits 1. Measured on 32 gsim
 programs of the Gemmini fixture compiler (`--max-dim 32`), with the host also running about 20 CPUs
-of other work: 77.0 s with the previous 8 workers, 72.1 s through the pool. The cycles were
-identical. One program takes 53 s by itself, so the wall time cannot drop below that.
+of other work, two runs each: 77.0 s and 77.1 s with the previous 8 workers, 72.1 s and 69.6 s
+through the pool (16 gsim runs at once). The cycles were identical. One program takes 53 s on its
+own and starts second, so it sets the floor; with 16 simulators beside it, it slows to about 70 s.
