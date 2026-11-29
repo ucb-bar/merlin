@@ -1,0 +1,100 @@
+"""``merlin oot run`` on real engines: Spike, and the Verilator simulation of the Gemmini SoC.
+
+Skipped unless the RISC-V toolchain and riscv-tests are found (``MERLIN_EXT_CHIPYARD``
+in the environment or ``.env``). The Verilator test runs one tiny program (about five
+seconds) and is skipped when the simulator is missing.
+"""
+
+import hashlib
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
+from oot_fixtures import make_compiler  # noqa: E402
+
+from merlin.oot import cli  # noqa: E402
+from merlin.oot import run as execution  # noqa: E402
+
+
+def _tools():
+    try:
+        return execution.Tools.find()
+    except execution.ToolsMissing:
+        return None
+
+
+TOOLS = _tools()
+needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_file(), reason="no spike/toolchain")
+
+
+def _has_simulator() -> bool:
+    try:
+        return TOOLS is not None and TOOLS.simulator("gemmini").is_file()
+    except execution.ToolsMissing:
+        return False
+
+
+def _compiler(root: Path, cheat: str | None = None) -> Path:
+    repo = make_compiler(root, cheat=cheat)
+    raw = json.loads((repo / "merlin-oot.json").read_text())
+    raw["accepts"] = ["matmul", "matmul_bias"]
+    (repo / "merlin-oot.json").write_text(json.dumps(raw))
+    return repo
+
+
+@needs_spike
+def test_a_correct_compiler_passes_on_spike(tmp_path):
+    report = execution.run(_compiler(tmp_path / "r"), engine="spike", count=3, seed=5, out=tmp_path / "out")
+    verdict = execution.verdict(report)
+    assert verdict["passed"], verdict["checks"]
+    assert [p["family"] for p in verdict["programs"]] == ["matmul", "matmul_bias", "matmul"]
+    cycles = verdict["metrics"]["cycles_by_program"]
+    assert len(cycles) == 3 and all(c > 0 for c in cycles.values()) and verdict["metrics"]["cycles"] > 0
+    for artifact in verdict["artifacts"]:
+        elf = Path(artifact["path"])
+        assert elf.is_absolute() and elf.is_relative_to(tmp_path / "out")
+        assert artifact["sha256"] == hashlib.sha256(elf.read_bytes()).hexdigest()
+        assert artifact["run"] == f"fpga-run-elf {elf} {elf.stem}"
+
+
+@pytest.mark.parametrize("cheat", ["wrong", "fixed"])
+@needs_spike
+def test_wrong_numbers_fail_on_spike(tmp_path, cheat):
+    report = execution.run(_compiler(tmp_path / "r", cheat), engine="spike", count=2, seed=5, out=tmp_path / "out")
+    verdict = execution.verdict(report)
+    assert not verdict["passed"]
+    assert all("output elements wrong" in c["detail"] for c in verdict["checks"]), verdict["checks"]
+
+
+@needs_spike
+def test_the_cli_compares_with_a_baseline(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("MERLIN_EVAL_SEED", "8")
+    candidate, baseline = _compiler(tmp_path / "a"), _compiler(tmp_path / "b")
+    argv = ["run", str(candidate), "--count", "2", "--families", "matmul_bias", "--out", str(tmp_path / "out"),
+            "--baseline", str(baseline), "--verdict"]  # fmt: skip
+    assert cli.main(argv) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["passed"] and verdict["seed"] == 8
+    assert verdict["metrics"]["speedup"] == pytest.approx(1.0, abs=0.01)  # the same compiler on the same programs
+    assert (tmp_path / "out" / "baseline").is_dir() and (tmp_path / "out" / "candidate").is_dir()
+
+
+@pytest.mark.skipif(not _has_simulator(), reason="no Verilator simulator for gemmini")
+def test_a_tiny_program_runs_on_verilator(tmp_path):
+    report = execution.run(_compiler(tmp_path / "r"), engine="verilator", count=1, seed=5, max_dim=8,
+                           out=tmp_path / "out", timeout_s=300)  # fmt: skip
+    verdict = execution.verdict(report)
+    assert verdict["passed"], verdict["checks"]
+    assert verdict["metrics"]["cycles"] > 0
+
+
+@pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
+@needs_spike
+def test_sandboxed_compiles_still_see_the_toolchain(tmp_path):
+    report = execution.run(_compiler(tmp_path / "r"), engine="spike", count=1, seed=2, out=tmp_path / "out",
+                           sandbox=True)  # fmt: skip
+    assert report.passed, [r.detail for r in report.results]
