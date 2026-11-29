@@ -38,7 +38,7 @@ def test_the_harness_embeds_inputs_and_expected_outputs():
     expected = reference.evaluate(reference.parse(text), inputs)
     source = execution.harness("p", params, inputs, expected)
     assert execution.prototype(params) + ";" in source
-    assert "forward(lhs, rhs, bias, out);" in source and "csrr %0, mcycle" in source
+    assert "forward(lhs, rhs, bias, out);" in source and "rdcycle %0" in source
     assert f"out_expected[8] __attribute__((aligned(64))) = {{\n  {int(expected[0].ravel()[0])}," in source
     assert "0x5a5a5a5a" in source  # outputs start as a sentinel, not zeros
 

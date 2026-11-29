@@ -3,9 +3,9 @@
 A fork of Spike (for Gemmini, ``git@github.com:copparihollmann/riscv-isa-sim-gemmini.git``)
 that observes every executed instruction, and each accelerator command through a separate
 provider library, against a resource and price model, and estimates the target cycles of one
-window. It does not change execution or the guest's ``mcycle``: correctness comes from the
+window. It does not change execution or the guest's cycle counters: correctness comes from the
 harness's output under Spike's functional model, and the cycle count is the model's estimate
-for the instructions between the harness's two ``csrr mcycle`` reads around ``forward()``.
+for the instructions between the harness's two cycle-counter reads around ``forward()``.
 
 Fidelity ``cycle-approx``: a fast estimate for feedback (milliseconds for a small program),
 not a measurement; the declaration says how far it has been qualified.
@@ -19,11 +19,11 @@ Roles a declaration names:
 
 and ``run``: ``extension`` (its ``--extension`` name), ``memory`` (Spike's ``-m`` memory map of
 the profile's SoC), ``isa`` (default: the profile's) and ``scope`` (``function`` and ``callee``
-whose ``mcycle`` reads bound the window; default ``main`` and ``forward``). The profile pins
+whose cycle-counter reads bound the window; default ``main`` and ``forward``). The profile pins
 the spike source identity and the digests of both libraries, in load order; any other build
 runs functionally but reports no estimate. Each job writes:
 
-``spike-timing-scope.json``           ``merlin.spike_scope_binding.v1``: the two ``mcycle`` PCs
+``spike-timing-scope.json``           ``merlin.spike_scope_binding.v1``: the two counter-read PCs
 ``spike-timing-scope-evidence.json``  the disassembly they were read from (its sha256 is the evidence)
 ``spike-timing.json``                 the engine's report (``merlin.annotated_spike_report.v2``)
 """
@@ -47,25 +47,31 @@ ROLES = ("spike", "provider", "model", "extension")
 
 
 class ScopeError(ValueError):
-    """The ELF has no single timed window: one ``forward`` call bracketed by two ``mcycle`` reads."""
+    """The ELF has no single timed window: one ``forward`` call bracketed by two cycle-counter reads."""
 
 
 # ---- the timed window -------------------------------------------------------------------------
 
 _FUNCTION = re.compile(r"^[0-9a-f]+ <(?P<name>[^>]+)>:\s*$")
-# "    800027e0:\tb0002473          \tcsrr\ts0,mcycle" (the raw encoding is optional).
+# "    800027e0:\tc0002473          \trdcycle\ts0" (the raw encoding is optional).
 _INSN = re.compile(
     r"^\s*(?P<pc>[0-9a-f]+):\s+(?:[0-9a-f]{4}(?:[0-9a-f]{4}| [0-9a-f]{4})?\s+)?(?P<op>\S+)\s*(?P<args>.*)$"
 )
 
 
-def _reads_mcycle(op: str, args: str) -> bool:
+COUNTERS = ("cycle", "mcycle")
+
+
+def _reads_cycles(op: str, args: str) -> bool:
+    """A read of the cycle counter: ``rdcycle rd``, or ``csrr``/``csrrs`` of ``cycle`` or ``mcycle``."""
     operands = [a.strip() for a in args.split("#")[0].split(",")]
-    return op in ("csrr", "csrrs") and len(operands) >= 2 and operands[1] == "mcycle"
+    if op == "rdcycle":
+        return True
+    return op in ("csrr", "csrrs") and len(operands) >= 2 and operands[1] in COUNTERS
 
 
 def counter_window(disassembly: str, *, function: str = "main", callee: str = "forward") -> dict[str, Any]:
-    """The ``mcycle`` reads around the one call to ``callee`` in ``function``, from ``objdump -d`` text.
+    """The cycle-counter reads around the one call to ``callee`` in ``function``, from ``objdump -d`` text.
 
     Returns the begin and end PCs and the disassembled lines (begin, call, end) they came from.
     """
@@ -86,10 +92,10 @@ def counter_window(disassembly: str, *, function: str = "main", callee: str = "f
     if len(calls) != 1:
         raise ScopeError(f"<{function}> calls <{callee}> {len(calls)} times; the timed window needs exactly one call")
     (call,) = calls
-    before = [i for i in range(call) if _reads_mcycle(body[i][1], body[i][2])]
-    after = [i for i in range(call + 1, len(body)) if _reads_mcycle(body[i][1], body[i][2])]
+    before = [i for i in range(call) if _reads_cycles(body[i][1], body[i][2])]
+    after = [i for i in range(call + 1, len(body)) if _reads_cycles(body[i][1], body[i][2])]
     if not before or not after:
-        raise ScopeError(f"no csrr mcycle on both sides of the call to <{callee}> in <{function}>")
+        raise ScopeError(f"no cycle-counter read on both sides of the call to <{callee}> in <{function}>")
     begin, end = body[before[-1]], body[after[0]]
     return {"function": function, "callee": callee, "begin_pc": begin[0], "end_pc": end[0],
             "lines": [begin[3], body[call][3], end[3]]}  # fmt: skip

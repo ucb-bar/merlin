@@ -2,10 +2,10 @@
   "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "cycle-accurate",
-  "about": "The Atlas SoC RTL, cycle by cycle. verilator first: the full EE290SimConfig SoC (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu main. atlas-arc next: an arcilator model of AtlasCore alone, declared without a driver; results from it are a fresh elaboration (5a0e200a), never the pinned gold AtlasCore dialect.",
+  "about": "The Atlas SoC RTL, cycle by cycle. verilator-atlas first: the full EE290SimConfig SoC (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu main. atlas-arc next: an arcilator model of AtlasCore alone, declared without a driver; results from it are a fresh elaboration (5a0e200a), never the pinned gold AtlasCore dialect.",
   "options": [
     {
-      "name": "verilator",
+      "name": "verilator-atlas",
       "driver": "verilator",
       "about": "The Verilator simulation of bringup-chipyard's EE290SimConfig test harness: one Shuttle core with the Saturn vector unit and the Atlas tile (atlas-npu main), the configuration atlas-npu's baremetal tests run on. Memory is SimDRAM's mm_magic (no +dramsim).",
       "sources": [

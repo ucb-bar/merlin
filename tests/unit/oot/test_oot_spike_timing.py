@@ -62,13 +62,21 @@ def test_the_window_is_the_mcycle_reads_around_the_call():
     assert (counter_window(RAW)["begin_pc"], counter_window(RAW)["end_pc"]) == (0x800027E0, 0x80002800)
 
 
+def test_the_window_also_takes_rdcycle_reads():
+    # the harness reads the user counter; objdump prints csrrs rd,cycle,zero as rdcycle
+    text = RAW.replace("b0002473          \tcsrr\ts0,mcycle", "c0002473          \trdcycle\ts0").replace(
+        "b0002b73          \tcsrr\ts6,mcycle", "c0002b73          \tcsrr\ts6,cycle")
+    assert "rdcycle" in text and ",cycle" in text
+    assert (counter_window(text)["begin_pc"], counter_window(text)["end_pc"]) == (0x800027E0, 0x80002800)
+
+
 @pytest.mark.parametrize(
     "text, message",
     [
         (MAIN.replace("<main>:", "<start>:"), "no function <main>"),
         (MAIN.replace("jal\t80002000 <forward>", "nop"), "calls <forward> 0 times"),
         (MAIN.replace("80002804:\tsub", "80002804:\tjal\t80002000 <forward>\n    80002806:\tsub"), "2 times"),
-        (MAIN.replace("800027e0:\tcsrr\ts0,mcycle", "800027e0:\tcsrr\ts0,minstret"), "no csrr mcycle"),
+        (MAIN.replace("800027e0:\tcsrr\ts0,mcycle", "800027e0:\tcsrr\ts0,minstret"), "no cycle-counter read"),
     ],
 )
 def test_no_single_timed_window_is_refused(text, message):

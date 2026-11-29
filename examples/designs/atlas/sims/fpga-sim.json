@@ -5,7 +5,7 @@
   "about": "The Atlas SoC (Shuttle core, Saturn vector unit, Atlas tile) on an AWS F2 FPGA through FireSim, with FASED's LLC and DDR3 model. Declared, not selectable: no Atlas FPGA image (AGFI) exists yet. Final grader tiers only once it does.",
   "options": [
     {
-      "name": "firesim",
+      "name": "firesim-atlas",
       "driver": "firesim",
       "about": "FireSim on the host's single AWS F2 slot, through the fpga-run-elf wrapper, which owns launch and teardown. The target is bringup-chipyard's EE290SimConfigFast (EE290SimConfig without the Tacit trace path, which has no FireSim bridge) with FireSim's default bridges and tweaks.",
       "unavailable": "no Atlas AGFI exists yet: the F2 bitstream for the recipe in this option's build has not been built, and fpga-run-elf runs only the Gemmini image (see sims/README.md)",
