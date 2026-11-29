@@ -103,9 +103,9 @@ _wake = threading.Condition()  # releases in this process wake its waiters befor
 _seq = itertools.count()
 
 
-def _try_lock(path: Path, flags: int = os.O_RDWR | os.O_CREAT) -> int | None:
+def _try_lock(path: Path) -> int | None:
     try:
-        fd = os.open(path, flags, 0o666)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
     except FileNotFoundError:
         return None
     try:
@@ -164,11 +164,18 @@ class _Gate:
             parts = path.name.split("-")
             if len(parts) != 6 or not all(p.isdigit() for p in parts[1:5]):  # a staging file, or not ours
                 continue
-            fd = _try_lock(path, os.O_RDONLY)
-            if fd is not None:  # its owner is gone
-                path.unlink(missing_ok=True)
-                os.close(fd)
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except FileNotFoundError:  # served, or removed by another reader, since the listing
                 continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                path.unlink(missing_ok=True)  # its owner is gone
+                continue
+            except BlockingIOError:
+                pass
+            finally:
+                os.close(fd)
             found.append((_key(path.name), int(parts[3]), path.name))
         return sorted(found)
 
