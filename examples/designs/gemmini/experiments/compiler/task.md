@@ -1,6 +1,6 @@
-Build a compiler for the Gemmini accelerator, in the `merlin.oot.v1` repository layout. Your workspace is that repository, already scaffolded with two dialect levels (`tile`, `isa`) and an empty conversion chain.
+Build a compiler for the Gemmini accelerator, in the `merlin.oot.v1` repository layout. Your workspace is that repository, already scaffolded with two dialect levels (`tile`, `isa`) and a generated ISA and an empty conversion chain.
 
-The compiler must accept any program in Merlin's prepared form: a module with `func.func @forward` computing an int8 x int8 -> i32 matrix product with `linalg.generic` (or `linalg.matmul`) on tensors with static shapes, of any size, optionally followed by a per-column i32 bias add (`matmul_bias`). Declare both in `merlin-oot.json`: `"accepts": ["matmul", "matmul_bias"]`. It must lower each program through both dialect levels down to the LLVM dialect, writing the IR after every step and `compile.json`, as `tools/compile.py` already does.
+Accept whole prepared modules with static signed i8 × i8 → i32 products. Support a plain product, a per-column i32 bias, and connected products. In the connected case, return the first accumulator, clamp it to [−128, 127], narrow it to i8, and multiply by the second weight matrix to produce the second return value. Follow SSA operands and function results through the entire module. Use one compile invocation and one entry point for both results. Declare `matmul`, `matmul_bias` and `matmul_chain` in the manifest. Lower through both dialect levels to LLVM and write the stage IR and compile record.
 
 - `gemmini_tile`: the computation tiled to Gemmini's array and memories (load tiles into the scratchpad, compute into the accumulator, store results), with sizes taken from the design.
 - `gemmini_isa`: one op per Gemmini instruction, with its encoding fields.
@@ -11,10 +11,13 @@ Then generate code: `emit` in `conversion/isa_to_llvm/` turns the final IR into 
 ```c
 void forward(const int8_t *lhs, const int8_t *rhs, int32_t *out);                       /* matmul */
 void forward(const int8_t *lhs, const int8_t *rhs, const int32_t *bias, int32_t *out);  /* matmul_bias */
+void forward(const int8_t *lhs, const int8_t *rhs, const int8_t *weights, int32_t *out0, int32_t *out1); /* matmul_chain */
 ```
 
 `forward` runs bare metal in machine mode on a Rocket core with Gemmini attached, and must fence Gemmini before it returns. `riscv64-unknown-elf-gcc` is on `PATH` (and `RISCV` is set) while the grader compiles.
 
-The Gemmini design description is in `$DESIGN` (`sw.py`: tiling and memories; `isa.py`: instructions and encodings; `nums.py`: arithmetic). Put fusion, global passes and selection heuristics under `global-opt/`, and say how quantized inputs are consumed in `global-opt/quantization/README.md`.
+The Gemmini design description is in `$DESIGN` (`sw.py`: tiling and memories; `isa.py`: instructions and encodings; `nums.py`: arithmetic). Merlin passes a JSON file of candidate regions and partitions in the `MERLIN_DISPATCH_CANDIDATES` environment variable. The input and design hashes identify the computation these candidates cover. Check legality after any rewrite that changes the matched operations. Put target pass ordering, dispatch selection and lowering under the OOT pipeline, and say how quantized inputs are consumed in `global-opt/quantization/README.md`.
 
 The grader checks the layout, compiles programs it draws at random, and executes what you generate: every program runs on the cycle-accurate Gemmini RTL simulation, and every output element is compared with Merlin's reference. Code that handles only particular shapes or names fails, and so does a well-formed instruction stream that computes the wrong numbers. After the last round, held-out programs are graded once more, including cycle-accurate runs on the Gemmini RTL.
+
+Each round grades a complete small prepared model phase with three integer contractions and the surrounding float operations. The final whole-phase tier hands your compiler each complete prepared phase of the evaluation bundle, including host operations, with one invocation per phase. Return all live outputs through the declared ABI. The grader links your emitted artifact, supplies the captured tensors and checks each output byte. A pass on individually extracted model sites gives separate credit.

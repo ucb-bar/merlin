@@ -104,6 +104,7 @@ class OotSpec:
     levels: tuple[str, ...]
     extends: Seed | None = None
     unit: str | None = None
+    design_input: str | None = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,8 @@ class RunConfig:
                 raise ConfigError(f"oot.flavor must be cpp or xdsl, not {self.oot.flavor!r}")
             if not self.oot.levels:
                 raise ConfigError("oot.levels must name at least one dialect level")
+        if self.oot and self.oot.design_input and self.oot.design_input not in self.inputs:
+            raise ConfigError(f"design_input {self.oot.design_input!r} is missing from task.paths")
         if self.seed is not None and self.workspace_template is not None:
             raise ConfigError("give either seed or workspace_template, not both")
         # The agent's oot tools draw from [2^30, 2^31), so they can never reproduce an evaluation draw.
@@ -180,6 +183,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         levels=tuple(data["levels"]),
         extends=Seed(rel(extends["from"]), extends.get("ref")) if extends else None,
         unit=data.get("unit"),
+        design_input=data.get("design_input"),
     )
 
 

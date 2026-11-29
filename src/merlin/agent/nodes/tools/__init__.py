@@ -72,6 +72,7 @@ class BrokerLaunch:
     deny: tuple[Path, ...]
     log: Path
     python: str = sys.executable
+    design: Path | None = None
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
@@ -79,10 +80,13 @@ class BrokerLaunch:
         for path in self.deny:
             command += ["--deny", str(path)]
         src = Path(importlib.import_module("merlin").__file__).resolve().parents[1]
+        env = {"PYTHONPATH": str(src)}
+        if self.design is not None:
+            env["MERLIN_OOT_DESIGN"] = str(self.design)
         return McpServer(
             name=BROKER_SERVER,
             command=tuple(command),
-            env={"PYTHONPATH": str(src)},
+            env=env,
             cwd=self.workspace,
             tools=tuple(a.name for t in tools for a in t.actions),
             timeout_s=600.0,

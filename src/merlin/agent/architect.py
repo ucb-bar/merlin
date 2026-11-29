@@ -148,6 +148,7 @@ class Architect:
         self._runners = runners
         # Final tiers never grade a round; they grade the last graded state once, after the run stops.
         self.final_tiers = tuple(t for t in config.tiers if t.final)
+        self.oot_design = config.inputs[config.oot.design_input] if config.oot and config.oot.design_input else None
         self.grader = grader or ladder_from_tiers([t for t in config.tiers if not t.final])
         self.final_grader = final_grader or (
             ladder_from_tiers(self.final_tiers, complete=True) if self.final_tiers else None
@@ -164,6 +165,9 @@ class Architect:
             tier.env.setdefault("MERLIN_FINAL", "1")
             if config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
+        if self.oot_design:
+            for tier in (*getattr(self.grader, "graders", ()), *getattr(self.final_grader, "graders", ())):
+                tier.env["MERLIN_OOT_DESIGN"] = str(self.oot_design)
         # A seeded run is compared with where it started: every tier may read the seed version
         # (merlin oot run --baseline-from-env). Without a seed there is no baseline.
         if config.seed is not None:
@@ -236,8 +240,10 @@ class Architect:
         elif cfg.oot is not None and not cfg.workspace.exists():
             o = cfg.oot
             base, pin = self._base(state) if o.extends else (None, None)
-            scaffold.create(cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels), base=base,
-                            base_commit=pin, unit=o.unit)  # fmt: skip
+            scaffold.create(
+                cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
+                base=base, base_commit=pin, unit=o.unit, design=self.oot_design,
+            )
             origin = f"merlin.oot.v1 scaffold ({o.flavor}, levels {', '.join(o.levels)})"
             if base is not None:
                 origin += f", extending {state.base['target']} at {pin[:12]}"
@@ -295,7 +301,7 @@ class Architect:
         sessions = {}
         for role in self.loop.roles:
             subagent = ROLES[role]
-            broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl")
+            broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl", design=self.oot_design)
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()

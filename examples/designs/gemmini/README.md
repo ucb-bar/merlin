@@ -8,7 +8,7 @@ The four files in `spec/` describe the software interface (`sw.py`), numerical b
 
 ## RTL facts
 
-`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the command decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from Gemmini `8c3f9923` in chipyard 1.14.0 (`GemminiRocketConfig`), lowered with firtool 1.75.0. This is not the Gemmini revision pinned by the specification.
+`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the command decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from Gemmini `8c3f9923` in chipyard 1.14.0 (`GemminiRocketConfig`), lowered with firtool 1.75.0. The SpecIR provenance at `adec5514` pins this same Gemmini revision. Replaying its annotated firtool invocation reproduced the qualified HW MLIR byte for byte (SHA-256 `7c9dd3a5497b4dbdee6f711188340c40fdd2cbe65e27f3381e8e721440bf254d`).
 
 ```sh
 export MERLIN_FIRTOOL=$CHIPYARD/.conda-env/riscv-tools/bin/firtool

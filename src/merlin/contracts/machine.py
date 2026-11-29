@@ -4,10 +4,12 @@ Machine attributes denote unsigned encoded field values, including the pieces
 of split immediates. Register payloads travel separately from instruction words.
 """
 
+import inspect
 import json
 import re
 from pathlib import Path
 
+from . import isa
 from .isa import encode, encode_payload
 
 
@@ -85,7 +87,8 @@ def encode_operation(modes, descriptor, values):
     return result
 
 
-def generate_machine(design, out: Path):
+def machine_files(design) -> dict[str, str]:
+    """The ISA sources and tests shared by standalone generation and OOT scaffolding."""
     target = _ident(design.name) + "_isa"
     ops = operations(design)
     table = [
@@ -102,11 +105,15 @@ def generate_machine(design, out: Path):
         "from xdsl.ir import Dialect",
         "from xdsl.irdl import IRDLOperation, attr_def, irdl_op_definition",
         "from xdsl.utils.exceptions import VerifyException",
-        "from merlin.contracts.machine import encode_operation",
         "import json",
         "from pathlib import Path",
         'catalog = json.loads(Path(__file__).with_name("machine.json").read_text())',
         "U64 = IntegerType(64, Signedness.UNSIGNED)",
+        # Emit the same checked encoder used by the public design reader. An OOT install
+        # needs only xDSL and its own catalog, including in the agent's isolated workspace.
+        *(inspect.getsource(f) for f in (
+            isa._pack, isa._extract, isa.decode, encode, isa.decode_payload, encode_payload, encode_operation
+        )),
         "",
     ]
     catalog_modes = design.isa["instructions"]
@@ -236,15 +243,22 @@ def generate_machine(design, out: Path):
         "dialect/isa/CMakeLists.txt": CMAKE,
         "tests/machine/all.mlir": "module {\n" + "\n".join(fixtures) + "\n}",
     }
-    files["tests/machine/test_machine.py"] = (
-        "import os\nfrom pathlib import Path\nfrom merlin.contracts.machine_check import check\n\n\n"
-        "def test_machine():\n    check(Path(__file__).resolve().parents[2], os.environ.get('MACHINE_OPT'))"
+    # The agent can run the generated fixture in a standalone OOT checkout.
+    checker = Path(__file__).with_name("machine_check.py").read_text()
+    files["tests/machine/test_machine.py"] = checker + (
+        "\n\ndef test_machine():\n    import os\n"
+        "    check(Path(__file__).resolve().parents[2], os.environ.get('MACHINE_OPT'))"
     )
+    return {path: content + "\n" for path, content in files.items()}
+
+
+def generate_machine(design, out: Path):
+    files = machine_files(design)
     out.mkdir(parents=True, exist_ok=False)
     for path, content in files.items():
         dest = out / path
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content + "\n")
+        dest.write_text(content)
 
 
 CMAKE = """cmake_minimum_required(VERSION 3.20)

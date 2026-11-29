@@ -114,11 +114,15 @@ def _qualify(args) -> int:
         print("error: no model bundle: pass --bundle or set MERLIN_QUALIFY_BUNDLE", file=sys.stderr)
         return 2
     try:
-        result = qualify.qualify(
-            _repo(args), Path(bundle).resolve(), program=args.program, count=args.sites, seed=args.seed,
-            engine=args.engine, max_macs=args.max_macs, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
-            isa=args.isa,
-        )  # fmt: skip
+        options = dict(program=args.program, engine=args.engine, sandbox=args.sandbox, out=args.out,
+                       timeout_s=args.timeout, isa=args.isa)
+        if args.whole_phase:
+            from merlin.oot.phase import qualify_phase
+
+            result = qualify_phase(_repo(args), Path(bundle).resolve(), **options)
+        else:
+            result = qualify.qualify(_repo(args), Path(bundle).resolve(), count=args.sites, seed=args.seed,
+                                     max_macs=args.max_macs, **options)
     except (execution.ToolsMissing, OSError, ValueError) as exc:
         if args.verdict:  # no engine or no bundle on this host is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
@@ -132,7 +136,7 @@ def _new(args) -> int:
     levels = [x for x in args.levels.split(",") if x]
     files = scaffold.create(
         args.dest, target=args.target, flavor=args.flavor, levels=levels,
-        base=args.extends, base_commit=args.base_commit, unit=args.unit,
+        base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
     )  # fmt: skip
     print(f"wrote {len(files)} files to {args.dest}")
     return 0
@@ -192,6 +196,7 @@ def register(commands) -> None:
     qu.add_argument("repo", type=Path, nargs="?")
     qu.add_argument("--bundle", type=Path, help="an m2m.bundle.v1 directory (default: $MERLIN_QUALIFY_BUNDLE)")
     qu.add_argument("--program", help="one program of the bundle (default: all)")
+    qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--sites", type=int, default=3, help="how many contraction sites to run")
     qu.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
     qu.add_argument("--engine", choices=execution.ENGINES, default="spike")
@@ -219,6 +224,7 @@ def register(commands) -> None:
     new.add_argument("--extends", type=Path, help="a base repository to inherit (copied to base/<target>-mlir, pinned)")
     new.add_argument("--base-commit", help="the base's commit, when it is not a git checkout")
     new.add_argument("--unit", help="the hardware unit the extension adds (default <target>_unit)")
+    new.add_argument("--design", type=Path, help="generate the xDSL isa level from this four-file design")
     new.set_defaults(func=_new)
     export = commands.add_parser("export", help="clone a run's compiler history (every round and version)")
     export.add_argument("run_dir", type=Path, help="an agent run directory, or a git directory")

@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -199,3 +201,63 @@ def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tm
     assert [len(group) for group in seen] == [3, 1] and report.passed
     verdict = execution.verdict(report)
     assert verdict["metrics"]["fidelity"] == "fpga" and len(verdict["metrics"]["profile_by_program"]) == 4
+
+
+def test_connected_program_preserves_both_results_through_saturation():
+    text = probe.matmul_chain_program(3, 5, 7)
+    module = reference.parse(text)
+    module.verify()
+    params = execution.signature(text)
+    assert [p.shape for p in params if p.output] == [(3, 7), (3, 5)]
+    a, b, weights = execution.inputs_for(params, 17, 0)
+    first = a.astype(np.int32) @ b.astype(np.int32)
+    assert first.min() < -128 and first.max() > 127
+    second = np.clip(first, -128, 127) @ weights.astype(np.int32)
+    raw, final = reference.evaluate(module, [a, b, weights])
+    np.testing.assert_array_equal(raw, first)
+    np.testing.assert_array_equal(final, second)
+
+
+def test_gemmini_experiment_starts_with_generated_isa_and_grades_connected_programs(tmp_path):
+    from merlin.agent.config import load_config
+    from merlin.contracts.machine_check import check
+
+    root = Path(__file__).resolve().parents[3]
+    config = load_config(root / "examples/designs/gemmini/experiments/compiler/run.json", run_dir=tmp_path)
+    oot = config.oot
+    assert oot is not None
+    repo = tmp_path / "starter"
+    scaffold.create(repo, target=oot.target, flavor=oot.flavor, levels=list(oot.levels),
+                    design=config.inputs[oot.design_input])
+    assert check(repo)["operations"] == 30
+    assert "from .machine import Machine as GemminiIsa" in (repo / "dialect/isa/__init__.py").read_text()
+    # This is the API the scaffold exposes to the sandboxed driver. Block Merlin even
+    # if the developer happens to have an editable installation in the test environment.
+    code = """import sys
+from _repo import install
+install()
+sys.modules["merlin"] = None
+from gemmini_mlir.dialect.isa import GemminiIsa
+assert len(list(GemminiIsa.operations)) == 30
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=repo / "tools", check=True)
+    phase_tiers = [t for t in config.tiers if "--whole-phase" in t.argv]
+    assert {t.final for t in phase_tiers} == {True, False}
+    public = next(t for t in phase_tiers if not t.final)
+    assert (public.cwd / public.argv[public.argv.index("--bundle") + 1] / "bundle.json").is_file()
+    for tier in config.tiers:
+        if "run" in tier.argv or "probe" in tier.argv:
+            assert "matmul_chain" in tier.argv[tier.argv.index("--families") + 1].split(",")
+
+
+def test_manifest_driver_receives_candidates_for_the_actual_input(tmp_path, monkeypatch):
+    spec = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"
+    monkeypatch.setenv("MERLIN_OOT_DESIGN", str(spec))
+    source = tmp_path / "program.mlir"
+    source.write_text(probe.matmul_chain_program(2, 3, 4))
+    receipt = tmp_path / "receipt.json"
+    command = ("{python}", "-c", "import os, shutil, sys; shutil.copyfile(os.environ['MERLIN_DISPATCH_CANDIDATES'], sys.argv[1])", "{out}")
+    assert not probe._run(command, tmp_path, {"input": str(source), "out": str(receipt)}, 15)
+    data = json.loads(receipt.read_text())
+    assert data["input_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert len(data["regions"]) >= 2 and data["device_execution"] == "unverified"

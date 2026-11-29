@@ -74,3 +74,29 @@ def test_a_real_model_bundle_qualifies_on_spike(tmp_path):
     result = qualify.qualify(make_compiler(tmp_path / "r"), bundle, count=1, seed=1, out=tmp_path / "out",
                              max_macs=1 << 22, timeout_s=900)  # fmt: skip
     assert result["metrics"]["sites_total"] > 0 and result["passed"], result["checks"]
+
+
+@needs_spike
+@pytest.mark.parametrize("broken", [False, True])
+def test_capture_harness_checks_float_bytes_and_every_returned_tensor(tmp_path, broken):
+    import numpy as np
+
+    from merlin.oot import phase
+    from merlin.oot.engines import Job, get
+
+    params = [execution.Param("in", "f32", (2,)), execution.Param("copy", "f32", (2,), True),
+              execution.Param("value", "i32", (), True)]
+    values = np.array([-0.0, 1.25], np.float32)
+    expected = [values.copy(), np.array(17, dtype=np.int32)]
+    sources = phase.harness(tmp_path, params, [values], expected)
+    implementation = tmp_path / "forward.c"
+    implementation.write_text(
+        "void forward(const float *in, float *copy, int *value) {"
+        "copy[0] = " + ("0.0f" if broken else "in[0]") + "; copy[1] = in[1]; *value = 17; }")
+    elf = tmp_path / "forward.elf"
+    assert not TOOLS.link([*sources, implementation], elf)
+    result = execution.Outcome("forward", "whole_phase", {}, False)
+    get("spike").execute(TOOLS, [Job(elf, tmp_path, "gemmini", result)], 60)
+    assert result.passed is (not broken), result.detail
+    if broken:
+        assert "1 output elements wrong" in result.detail

@@ -79,6 +79,7 @@ def create(
     base: Path | None = None,
     base_commit: str | None = None,
     unit: str | None = None,
+    design: Path | None = None,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -90,6 +91,16 @@ def create(
         raise ValueError(f"flavor {flavor!r} is not one of {FLAVORS}")
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty")
+    generated = {}
+    if design is not None:
+        from merlin.contracts import load_design
+        from merlin.contracts.machine import machine_files
+
+        spec = load_design(design)
+        if spec.name != target or flavor != "xdsl" or "isa" not in levels:
+            raise ValueError("the design needs a matching target and an xDSL isa level")
+        generated = machine_files(spec)
+        generated["dialect/isa/__init__.py"] = f"from .machine import Machine as {_camel(target, 'isa')}\n"
     base_manifest = None
     pin = None
     if base is not None:
@@ -112,6 +123,11 @@ def create(
         "tests/README.md": TESTS,
     }
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
+    if generated:
+        files["pyproject.toml"] += (
+            f'\n[tool.setuptools.package-data]\n"{target}_mlir.dialect.isa" = ["machine.json"]\n'
+        )
+    files.update(generated)
     written = []
     for rel, text in files.items():
         path = dest / rel

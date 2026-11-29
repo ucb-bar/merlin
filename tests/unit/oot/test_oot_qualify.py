@@ -89,3 +89,32 @@ def test_a_missing_bundle_is_a_grader_error(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("MERLIN_QUALIFY_BUNDLE", raising=False)
     assert cli.main(["qualify", str(make_compiler(tmp_path / "r")), "--verdict"]) == 2
     assert "MERLIN_QUALIFY_BUNDLE" in capsys.readouterr().err
+
+
+def test_whole_phase_passes_one_module_with_the_captured_oracle(tmp_path, monkeypatch):
+    from merlin.oot.phase import qualify_phase
+    from merlin.verification.numerical import load_program
+
+    repo = make_compiler(tmp_path / "r")
+    (phase,) = prepare(BUNDLE)
+    data = load_program(BUNDLE, phase.name, io_only=True)
+
+    class Tools:
+        def command(self, *args, **kwargs):
+            return ["engine"]
+
+        def compile_env(self):
+            return {}
+
+    def one(repo, command, plan, program, index, seed, dest, **kwargs):
+        assert program.text == phase.prepared_text
+        assert len(qualify.sites(reference.parse(program.text), phase.name)) == 3
+        for field, expected in [("inputs", data.arguments), ("goldens", data.goldens)]:
+            for got, want in zip(kwargs[field], expected, strict=True):
+                np.testing.assert_array_equal(got, want)
+        return execution.Outcome(program.name, program.family, {}, True, cycles=1)
+
+    monkeypatch.setattr(execution, "_one", one)
+    result = qualify_phase(repo, BUNDLE, out=tmp_path / "out", tools=Tools())
+    assert result["passed"] and len(result["checks"]) == 1
+    assert result["programs"][0]["prepared_sha256"] == phase.prepared_sha256

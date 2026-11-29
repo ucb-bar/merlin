@@ -81,8 +81,8 @@ class ProgramData:
     refinement: list[float] | None = None
 
 
-def load_program(bundle_dir: str | Path, program: str) -> ProgramData:
-    """A program's arguments (function order), goldens and float reference, from the bundle files."""
+def load_program(bundle_dir: str | Path, program: str, *, io_only: bool = False) -> ProgramData:
+    """Read the function arguments and goldens. With io_only, skip optional calibration and reference traces."""
     bundle_dir = Path(bundle_dir)
     manifest = json.loads((bundle_dir / "bundle.json").read_text())
     record = next(p for p in manifest["programs"] if p["name"] == program)
@@ -97,6 +97,8 @@ def load_program(bundle_dir: str | Path, program: str) -> ProgramData:
 
     arguments = [tensor(row["source"], row["key"]) for row in record["arguments"]]
     goldens = [tensor(row["golden"], row["key"]) for row in record["results"]]
+    if io_only:
+        return ProgramData(arguments, goldens, None, None)
     reference_fp32 = conversions = None
     if "reference_fp32.npz" in record["files"]:
         reference_fp32 = [tensor("reference_fp32.npz", row["key"]) for row in record["results"]]
