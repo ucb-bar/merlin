@@ -1,4 +1,4 @@
-# Out-of-tree compiler repositories (`merlin.oot.v1`)
+# Out-of-tree compiler repositories (`merlin.oot`)
 
 Every target compiler lives in its own repository, `<target>-mlir`, in one layout. C++ (MLIR, TableGen, CMake) and xDSL (Python) repositories use the same directories; only the files inside differ. `merlin oot check` enforces the layout, `merlin oot probe` checks that the repository behaves like a compiler, and `merlin oot run` executes what it generates and checks the numbers. A repository passes only if it lowers programs it has never seen through every dialect level it declares. Answering a fixed set of shapes is not enough.
 
@@ -10,11 +10,11 @@ Every target compiler lives in its own repository, `<target>-mlir`, in one layou
   conversion/<a>_to_<b>/   one directory per lowering step: input -> level ... -> llvm
   global-opt/              everything that happens above the dialects: the hooks Merlin reads
     plan.json              merlin.plan: Merlin's library transforms and the fusion choices (merlin_iface input)
-    pipeline.json          merlin.oot.pipeline.v1: this repository's own passes, run by its driver
+    pipeline.json          merlin.oot.pipeline: this repository's own passes, run by its driver
     fusion/README.md       how the compiler lowers each dispatch form it accepts
     passes/                the passes pipeline.json names
-    heuristics/knobs.json  merlin.oot.knobs.v1: every tunable value, its domain and the facts it rests on
-    quantization/schemes.json  merlin.oot.quantization.v1: the recipes the compiler consumes (README.md: how)
+    heuristics/knobs.json  merlin.oot.knobs: every tunable value, its domain and the facts it rests on
+    quantization/schemes.json  merlin.oot.quantization: the recipes the compiler consumes (README.md: how)
   tools/                   the compiler driver (and <target>-opt for C++)
   tests/                   per dialect level, per conversion, and whole programs
   experiment/              written by Merlin for every version: REPORT.md, reproduce.json
@@ -47,11 +47,11 @@ The split follows [lowering.md](lowering.md): anything that decides what the pro
 | What it lowers | `accepts`: program classes for prepared input (`matmul`, `matmul_bias`, `matmul_chain`); **dispatch forms** for interface input (below) | the probe and `run` draw exactly these; `merlin oot lower` refuses a dispatch of any other form |
 | Global optimization (Merlin's passes) | `global-opt/plan.json` `transforms`: which exact library passes run (`layout.propagate`, `layout.islands`), in what order, with what options | runs them during lowering and checks the result bit for bit; a pass or option it does not offer is refused |
 | Fusion | `global-opt/plan.json` `placement`: `prefer` (`largest`/`smallest`), per-site `{unit, variant}` or `host`, `shared_operands` | offers only legal alternatives, from the design description (shared discovery); a choice outside the menu is refused |
-| Global optimization (the repository's passes) | `global-opt/pipeline.json` (`merlin.oot.pipeline.v1`): `{name, module}` for xDSL (`module` in `passes/`, exposing `run(text)`), `{name}` for C++ (a pass in `<target>-opt`) | requires every pass reported in `compile.json` `passes`, in pipeline order, before the conversions |
-| Quantization | `global-opt/quantization/schemes.json` (`merlin.oot.quantization.v1`): allowed values per recipe field | refuses a bundle whose recipe falls outside them, before lowering or qualifying; hands an admitted recipe to the driver |
-| Heuristics | `global-opt/heuristics/knobs.json` (`merlin.oot.knobs.v1`): each knob's type, domain, default and `facts`, plus the selected `values` | checks every value against its domain, hands the resolved values to the driver, and requires `compile.json` to report them |
+| Global optimization (the repository's passes) | `global-opt/pipeline.json` (`merlin.oot.pipeline`): `{name, module}` for xDSL (`module` in `passes/`, exposing `run(text)`), `{name}` for C++ (a pass in `<target>-opt`) | requires every pass reported in `compile.json` `passes`, in pipeline order, before the conversions |
+| Quantization | `global-opt/quantization/schemes.json` (`merlin.oot.quantization`): allowed values per recipe field | refuses a bundle whose recipe falls outside them, before lowering or qualifying; hands an admitted recipe to the driver |
+| Heuristics | `global-opt/heuristics/knobs.json` (`merlin.oot.knobs`): each knob's type, domain, default and `facts`, plus the selected `values` | checks every value against its domain, hands the resolved values to the driver, and requires `compile.json` to report them |
 | Schedule families | `families`: library families the compiler uses (`systolic`, ...) | `check --design` (or `$MERLIN_OOT_DESIGN`) requires the design to have the traits each family states |
-| Per-compile context | `{context}` in `compiler.compile` | writes a `merlin.oot.context.v1` file: input form, knob values, quantization recipe (path, sha256, content), dispatch candidates when a design is set |
+| Per-compile context | `{context}` in `compiler.compile` | writes a `merlin.oot.context` file: input form, knob values, quantization recipe (path, sha256, content), dispatch candidates when a design is set |
 
 Unknown manifest keys, unknown placeholders and extra `global_opt` keys are errors. `global_opt` holds only the pipeline path; the other hooks live at the fixed paths above.
 
@@ -60,7 +60,7 @@ Unknown manifest keys, unknown placeholders and extra `global_opt` keys are erro
 **Quantization schemes.** The fields a scheme may constrain are `activation`, `weight`, `accumulator_dtype`, `bias_domain`, `families`, `epilogue` and `dynamic`, as nested objects whose leaves are lists of allowed values. `recipes`, `activation`, `weight` and `accumulator_dtype` are required:
 
 ```json
-{"schema": "merlin.oot.quantization.v1", "recipes": ["quant_recipe_v1"],
+{"schema": "merlin.oot.quantization", "recipes": ["quant_recipe_v1"],
  "activation": {"dtype": ["int8"], "granularity": ["tensor"], "mode": ["static"], "symmetric": [true]},
  "weight": {"dtype": ["int8"], "granularity": ["tensor", "channel"], "mode": ["static"], "symmetric": [true]},
  "accumulator_dtype": ["int32"], "bias_domain": ["accumulator", "float"], "families": ["contraction"]}
@@ -71,7 +71,7 @@ A recipe field the schemes do not constrain is accepted. The exceptions are `dyn
 **Knobs.**
 
 ```json
-{"schema": "merlin.oot.knobs.v1",
+{"schema": "merlin.oot.knobs",
  "knobs": [{"name": "tile_rows", "type": "int", "default": 16, "min": 1, "max": 64,
             "facts": ["design: mesh rows (spec/hw.py)"], "summary": "rows per tile"}],
  "values": {"tile_rows": 32}}
@@ -91,7 +91,7 @@ This is `merlin lower` ([lowering.md](lowering.md)) on the repository's terms:
 2. The program is lowered with the repository's `plan.json`.
 3. Every dispatch's form is checked against `accepts`.
 
-It writes the usual lowering (`interface.mlir`, `placement.json`, `lowering.json` per program), each program's `context.json`, and `hooks.json` (`merlin.oot.lowering.v1`: the plan digest, knob values, recipe admission, and per program the forms census and every refused dispatch with its sites). It exits 1 when a dispatch is refused. `merlin oot compile REPO interface.mlir --out DIR --bundle PATH` then hands one program to the driver with that bundle's recipe in `{context}`.
+It writes the usual lowering (`interface.mlir`, `placement.json`, `lowering.json` per program), each program's `context.json`, and `hooks.json` (`merlin.oot.lowering`: the plan digest, knob values, recipe admission, and per program the forms census and every refused dispatch with its sites). It exits 1 when a dispatch is refused. `merlin oot compile REPO interface.mlir --out DIR --bundle PATH` then hands one program to the driver with that bundle's recipe in `{context}`.
 
 On the release fixtures with the Gemmini description, the int8 and session programs lower to bare `dispatch` forms only, matching today's legality rules (see lowering.md). The attention fixture's recipe (`dynamic`, `epilogue`, four families) is refused by the scaffold's default schemes.
 
@@ -120,12 +120,12 @@ The placeholders are `{python}`, `{repo}`, `{input}`, `{out}` and `{context}`; `
 The command must write `{out}/compile.json`:
 
 ```json
-{"schema": "merlin.oot.compile.v1",
+{"schema": "merlin.oot.compile",
  "stages": [{"level": "tile", "ir": "ir/1-tile.mlir"}, {"level": "isa", "ir": "ir/2-isa.mlir"},
             {"level": "llvm", "ir": "ir/3-llvm.mlir"}],
  "passes": ["<global passes>", "convert-input-to-gemmini-tile", "lower-gemmini-tile-to-gemmini-isa", "convert-gemmini-isa-to-llvm"],
  "knobs": {"tile_rows": 32},
- "artifact": "forward.o", "abi": "merlin.c.v1"}
+ "artifact": "forward.o", "abi": "merlin.c"}
 ```
 
 `passes` must list every pass in `pipeline.json` in pipeline order, and every conversion. `knobs` must hold exactly the values handed over in `{context}` whenever `knobs.json` declares any.
@@ -134,7 +134,7 @@ The command must write `{out}/compile.json`:
 
 `artifact` and `abi` are optional for `check` and `probe` and required by `merlin oot run`. The artifact is the code generated from the final stage: a RISC-V object file or assembly (`.o`, `.s` or `.S`, inside `{out}`) for RV64GC, `lp64d`, `-mcmodel=medany`. Both scaffolds produce it: the C++ driver and the xDSL repository's last conversion (`emit(text, out)`) run `mlir-translate --mlir-to-llvmir` and `llc -mtriple=riscv64-unknown-elf -code-model=medium -filetype=obj` on the final IR. A target that needs its own code generation (for example `.insn` lines for custom instructions) replaces `emit`.
 
-### The C ABI (`merlin.c.v1`)
+### The C ABI (`merlin.c`)
 
 The artifact defines one function, `forward`, with one pointer per argument of the program's `func.func @forward`, in order, then one pointer per result. Each pointer is a row-major array with the tensor's static shape and element type (`i8` is `int8_t`, `i32` is `int32_t`), aligned to 64 bytes. For the probe's program families:
 
@@ -309,7 +309,7 @@ merlin oot qualify [REPO] --bundle PATH [--program NAME] [--sites N] [--seed S] 
                           [--design DIR] [--sims DIR]
 ```
 
-`--bundle` is a model2MLIR `m2m.bundle.v1` directory (default: `$MERLIN_QUALIFY_BUNDLE`). Merlin's frontend admits and prepares it (`merlin.api.prepare`), and every top-level integer contraction of each program (`--program` picks one) is a site: a canonical `i8 x i8 -> i32` matmul, named `<program>.<prov.region_id>`. Convolutions are sites because the capture already lowers them to im2col matmuls; nothing is lowered here. The command then:
+`--bundle` is a model2MLIR `m2m.bundle` directory (default: `$MERLIN_QUALIFY_BUNDLE`). Merlin's frontend admits and prepares it (`merlin.api.prepare`), and every top-level integer contraction of each program (`--program` picks one) is a site: a canonical `i8 x i8 -> i32` matmul, named `<program>.<prov.region_id>`. Convolutions are sites because the capture already lowers them to im2col matmuls; nothing is lowered here. The command then:
 
 1. chooses `--sites` sites with the seed (default `$MERLIN_EVAL_SEED`, else fresh), one per distinct shape before any repeat; batched sites and sites above `--max-macs` multiply-accumulates (default 2^21) are skipped, and the verdict lists every skipped site with its reason;
 2. writes each chosen site as the probe's `matmul` program at the site's own (M, K, N), in the same `merlin.prepared` form the probe uses;
@@ -331,7 +331,7 @@ merlin oot rtl-checks [REPO] [--facts FACTS] [--design DIR] [--count N] [--seed 
                              [--sandbox] [--verdict] [--min-level L] [--isa ...] [--out DIR]
 ```
 
-Programs are drawn as `run` draws them (same seed rules, same seeded inputs; `--max-dim` defaults to 16). Each is compiled, and its artifact is linked into a trace harness that calls `forward()` once and holds no expected values. The ELF runs on Spike with `-l --log-commits` and without the accelerator model: each RoCC instruction (custom-0..3) traps as illegal and the harness's handler skips it. Replaying the log's register writes gives every command its `rs1`/`rs2` values; RISC-V fences and host loads and stores that touch an output stay in order. Only `forward()` is traced. Each program's directory under `--out` keeps the compiler output, `trace.c`, the ELF and `trace.json` (`merlin.oot.rocc_trace.v1`). Gemmini's own Spike model is not used, because it rejects address forms the RTL accepts.
+Programs are drawn as `run` draws them (same seed rules, same seeded inputs; `--max-dim` defaults to 16). Each is compiled, and its artifact is linked into a trace harness that calls `forward()` once and holds no expected values. The ELF runs on Spike with `-l --log-commits` and without the accelerator model: each RoCC instruction (custom-0..3) traps as illegal and the harness's handler skips it. Replaying the log's register writes gives every command its `rs1`/`rs2` values; RISC-V fences and host loads and stores that touch an output stay in order. Only `forward()` is traced. Each program's directory under `--out` keeps the compiler output, `trace.c`, the ELF and `trace.json` (`merlin.oot.rocc_trace`). Gemmini's own Spike model is not used, because it rejects address forms the RTL accepts.
 
 The bounds come from RTL facts: `--facts`, else `MERLIN_RTL_FACTS` (environment or `.env`), either `merlin circt extract` output (`merlin.circt_facts.v1`) or the earlier introspection facts. What each command means (the decoder's command names and their classes, which operands are local addresses, which configuration each command reads, which commands store to host memory) is the target's protocol, data in its design: `examples/designs/<target>/rtl-checks.json` (`--design`, else `$MERLIN_OOT_DESIGN`, else the shipped design). Gemmini has one; a target without one is a grader error. Checks, per program:
 
@@ -359,7 +359,7 @@ An agent run that builds a compiler (`loop: "compiler"`, `oot: {...}` in its con
 2. Every graded round is committed exactly as it was graded: `round 003: fail 4/9 [EL3]`.
 3. When the run stops, Merlin writes `experiment/REPORT.md` and `experiment/reproduce.json` into the repository, commits it, and tags it `version-<n>`.
 
-`reproduce.json` (`merlin.oot.experiment.v1`) holds everything needed to repeat the run:
+`reproduce.json` (`merlin.oot.experiment`) holds everything needed to repeat the run:
 
 - **Repositories:** every repository involved, with commit, branch, remote and dirty state.
 - **Agent:** runner, Codex CLI and SDK versions, model, reasoning effort, sandbox.

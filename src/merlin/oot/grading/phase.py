@@ -68,7 +68,7 @@ def harness(dest, params, inputs, goldens):
                 embed(name, value)
     sources = [dest / "harness.c", dest / "capture.S"]
     sources[1].write_text("\n".join(asm) + "\n")
-    # merlin.c.v1 passes one RV64 pointer per tensor. Byte arrays preserve every storage representation.
+    # merlin.c passes one RV64 pointer per tensor. Byte arrays preserve every storage representation.
     prototype = (
         "void forward("
         + ", ".join("void *" if p.output else "const void *" for p in params)

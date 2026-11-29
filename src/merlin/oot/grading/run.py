@@ -7,7 +7,7 @@ runs each compiled program on a simulator the target's design declares (function
 cycle-approx, cycle-accurate or fpga-sim) and compares every output element with
 Merlin's reference.
 
-The C ABI ``merlin.c.v1``. The compiler's ``compile.json`` names an ``artifact``
+The C ABI ``merlin.c``. The compiler's ``compile.json`` names an ``artifact``
 (an object file or assembly for RV64GC, ``lp64d``, ``medany``) that defines::
 
     void forward(<one const pointer per argument>, <one pointer per result>);
@@ -89,7 +89,7 @@ class Param:
     @property
     def ctype(self) -> str:
         if self.element not in CTYPES:
-            raise ValueError(f"{self.name}: element type {self.element} has no merlin.c.v1 mapping")
+            raise ValueError(f"{self.name}: element type {self.element} has no merlin.c mapping")
         return CTYPES[self.element]
 
     @property
@@ -101,7 +101,7 @@ class Param:
 
 
 def signature(text: str) -> list[Param]:
-    """The parameters of ``forward`` under ``merlin.c.v1``: the function's arguments, then its results."""
+    """The parameters of ``forward`` under ``merlin.c``: the function's arguments, then its results."""
     module = reference.parse(text)
     func = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
     kind = func.function_type

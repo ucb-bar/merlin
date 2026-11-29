@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.oot.sims.v1",
+  "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "cycle-approx",
   "about": "Atlas's performance model. Declared, not runnable yet: no driver turns a compiled Atlas program into the .S program text npu_model runs.",

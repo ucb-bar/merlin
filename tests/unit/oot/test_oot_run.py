@@ -46,11 +46,11 @@ def test_the_harness_embeds_inputs_and_expected_outputs():
 @pytest.mark.parametrize(
     ("record", "message"),
     [
-        ({"artifact": "forward.o", "abi": "merlin.c.v1"}, ""),
-        ({"artifact": "forward.s", "abi": "merlin.c.v1"}, ""),
-        ({"artifact": "forward.c", "abi": "merlin.c.v1"}, "not an object or assembly file"),
-        ({"artifact": "missing.o", "abi": "merlin.c.v1"}, "missing, empty or outside"),
-        ({"artifact": "../outside.o", "abi": "merlin.c.v1"}, "missing, empty or outside"),
+        ({"artifact": "forward.o", "abi": "merlin.c"}, ""),
+        ({"artifact": "forward.s", "abi": "merlin.c"}, ""),
+        ({"artifact": "forward.c", "abi": "merlin.c"}, "not an object or assembly file"),
+        ({"artifact": "missing.o", "abi": "merlin.c"}, "missing, empty or outside"),
+        ({"artifact": "../outside.o", "abi": "merlin.c"}, "missing, empty or outside"),
         ({"artifact": "forward.o"}, "artifact abi None"),
         ({}, ""),
     ],
@@ -71,10 +71,10 @@ def test_the_scaffold_drivers_generate_the_artifact(tmp_path):
     assert "def emit(text: str, out: Path) -> str:" in (tmp_path / "x/conversion/isa_to_llvm/__init__.py").read_text()
     assert "def emit" not in (tmp_path / "x/conversion/tile_to_isa/__init__.py").read_text()
     assert (
-        'record["artifact"], record["abi"] = artifact, "merlin.c.v1"' in (tmp_path / "x/tools/compile.py").read_text()
+        'record["artifact"], record["abi"] = artifact, "merlin.c"' in (tmp_path / "x/tools/compile.py").read_text()
     )
     cpp = (tmp_path / "c/tools/compile.py").read_text()
-    assert '"artifact": emit(text, args.out), "abi": "merlin.c.v1"' in cpp and "def emit(" in cpp
+    assert '"artifact": emit(text, args.out), "abi": "merlin.c"' in cpp and "def emit(" in cpp
 
 
 def test_the_probe_takes_its_seed_from_the_evaluation_and_lists_its_programs(tmp_path, monkeypatch):
@@ -195,7 +195,7 @@ def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tm
     monkeypatch.setitem(base._DRIVERS, "remote-test", Remote)
     option = {"name": "remote-test", "driver": "remote-test", "binaries": {}}
     (tmp_path / "sims").mkdir()
-    (tmp_path / "sims" / "fpga-sim.json").write_text(json.dumps({"schema": "merlin.oot.sims.v1", "target": "t",
+    (tmp_path / "sims" / "fpga-sim.json").write_text(json.dumps({"schema": "merlin.oot.sims", "target": "t",
                                                                  "fidelity": "fpga-sim", "options": [option]}))
 
     def build(repo, command, plan, program, index, seed, dest, **kwargs):

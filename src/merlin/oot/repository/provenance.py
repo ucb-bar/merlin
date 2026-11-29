@@ -1,6 +1,6 @@
 """What makes a compiler version reproducible: ``experiment/reproduce.json`` and ``experiment/REPORT.md``.
 
-``reproduce.json`` (``merlin.oot.experiment.v1``) records everything needed to repeat
+``reproduce.json`` (``merlin.oot.experiment``) records everything needed to repeat
 the run that produced a version:
 
 - ``repositories``: every git repository involved (Merlin, the compiler's own
@@ -35,7 +35,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "merlin.oot.experiment.v1"
+SCHEMA = "merlin.oot.experiment"
 
 
 def _git(path: Path, *args: str) -> str | None:

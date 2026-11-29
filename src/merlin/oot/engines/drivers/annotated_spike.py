@@ -100,7 +100,7 @@ def scope_binding(window: dict[str, Any], *, elf_sha256: str, scope_sha256: str)
 
     The harness embeds its inputs in the ELF, so the input identity is the ELF's.
     """
-    evidence = {"schema": "merlin.oot.spike_timing_scope_evidence.v1", "elf_sha256": elf_sha256, **window}
+    evidence = {"schema": "merlin.oot.spike_timing_scope_evidence", "elf_sha256": elf_sha256, **window}
     binding = {
         "schema": SCOPE_SCHEMA, "elf_sha256": elf_sha256, "input_sha256": elf_sha256, "scope_sha256": scope_sha256,
         "begin_pc": window["begin_pc"], "end_pc": window["end_pc"], "occurrence": 0,

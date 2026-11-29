@@ -9,7 +9,7 @@ compiler's record of what it did.
 The compile command receives ``{input}`` (a ``.mlir`` file in the manifest's input
 format) and ``{out}`` (an empty directory). It must write ``{out}/compile.json``::
 
-    {"schema": "merlin.oot.compile.v1",
+    {"schema": "merlin.oot.compile",
      "stages": [{"level": "tile", "ir": "ir/1-tile.mlir"},
                 {"level": "isa",  "ir": "ir/2-isa.mlir"},
                 {"level": "llvm", "ir": "ir/3-llvm.mlir"}],
@@ -18,7 +18,7 @@ format) and ``{out}`` (an empty directory). It must write ``{out}/compile.json``
 One stage per level of the chain, in order, each pointing at the IR after that
 step. The record may also name an ``artifact``: an object file or assembly
 (``.o``, ``.s``, ``.S``) for RISC-V that the compiler generated from the final
-stage, with ``"abi": "merlin.c.v1"`` (see :mod:`merlin.oot.grading.run`). The probe checks
+stage, with ``"abi": "merlin.c"`` (see :mod:`merlin.oot.grading.run`). The probe checks
 that it exists when named; ``merlin oot run`` links and executes it. The probe
 checks, for every program:
 
@@ -64,7 +64,7 @@ from merlin.oot.repository import forms
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import OUTPUT, Manifest, load
 
-COMPILE_SCHEMA = "merlin.oot.compile.v1"
+COMPILE_SCHEMA = "merlin.oot.compile"
 
 
 @dataclass(frozen=True)
@@ -349,7 +349,7 @@ def _compile_env(values, env):
 
 @contextlib.contextmanager
 def _context(argv, repo: Path, values: dict, environment: dict):
-    """``values`` plus ``context``: the ``merlin.oot.context.v1`` file, when the command asks for ``{context}``.
+    """``values`` plus ``context``: the ``merlin.oot.context`` file, when the command asks for ``{context}``.
 
     A caller compiling part of a model passes ``bundle`` in ``values`` so the context carries its recipe."""
     if not any("{context}" in a for a in argv) or "context" in values:
@@ -424,7 +424,7 @@ def _check_record(plan, out: Path) -> str:
 
 
 ARTIFACT_SUFFIXES = (".o", ".s", ".S")
-ABIS = ("merlin.c.v1",)
+ABIS = ("merlin.c",)
 
 
 def _check_artifact(record: dict, out: Path) -> str:

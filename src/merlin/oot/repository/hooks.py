@@ -14,17 +14,17 @@ repository declares                     schema                       Merlin
                                                                      optimization) and the choice among legal
                                                                      alternatives per contraction (fusion), when
                                                                      Merlin lowers a model for this repository
-``global-opt/pipeline.json``            ``merlin.oot.pipeline.v1``   the repository's own passes, run by its driver
+``global-opt/pipeline.json``            ``merlin.oot.pipeline``   the repository's own passes, run by its driver
                                                                      after Merlin's phases; each must be reported
                                                                      in ``compile.json``
-``global-opt/quantization/schemes.json`` ``merlin.oot.quantization.v1`` the recipes the compiler consumes; a bundle
+``global-opt/quantization/schemes.json`` ``merlin.oot.quantization`` the recipes the compiler consumes; a bundle
                                                                      whose recipe is outside them is refused
                                                                      before lowering
-``global-opt/heuristics/knobs.json``    ``merlin.oot.knobs.v1``      declared knobs with domain, default and the
+``global-opt/heuristics/knobs.json``    ``merlin.oot.knobs``      declared knobs with domain, default and the
                                                                      facts they rest on; values are checked,
                                                                      handed to the driver and must be reported
 ``merlin-oot.json`` ``families``        library family names         checked against the design's traits
-``{context}`` in ``compiler.compile``   ``merlin.oot.context.v1``    written by Merlin for every compile: input
+``{context}`` in ``compiler.compile``   ``merlin.oot.context``    written by Merlin for every compile: input
                                                                      form, knob values, quantization recipe
 ======================================  ===========================  ==========================================
 
@@ -53,11 +53,11 @@ from merlin.oot.repository.manifest import IFACE, Manifest
 PLAN = "global-opt/plan.json"
 SCHEMES = "global-opt/quantization/schemes.json"
 KNOBS = "global-opt/heuristics/knobs.json"
-PIPELINE_SCHEMA = "merlin.oot.pipeline.v1"
-SCHEMES_SCHEMA = "merlin.oot.quantization.v1"
-KNOBS_SCHEMA = "merlin.oot.knobs.v1"
-CONTEXT_SCHEMA = "merlin.oot.context.v1"
-LOWERING_SCHEMA = "merlin.oot.lowering.v1"
+PIPELINE_SCHEMA = "merlin.oot.pipeline"
+SCHEMES_SCHEMA = "merlin.oot.quantization"
+KNOBS_SCHEMA = "merlin.oot.knobs"
+CONTEXT_SCHEMA = "merlin.oot.context"
+LOWERING_SCHEMA = "merlin.oot.lowering"
 
 #: Recipe fields a scheme declaration may constrain. ``dynamic`` and ``epilogue`` change what the
 #: compiler must implement, so a recipe that uses one the schemes do not declare is refused.
@@ -439,7 +439,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     repository's ``plan.json`` steers ``merlin.compiler.pipeline.lower``, and every dispatch
     must have a form the manifest accepts. Writes the lowering (``interface.mlir``,
     ``placement.json``, ``lowering.json`` per program), each program's ``context.json`` and
-    ``hooks.json`` (``merlin.oot.lowering.v1``); returns that record, ``ok`` false on a refused
+    ``hooks.json`` (``merlin.oot.lowering``); returns that record, ``ok`` false on a refused
     dispatch.
     """
     from merlin.compiler.pipeline import digest, write

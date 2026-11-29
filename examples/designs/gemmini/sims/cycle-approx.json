@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.oot.sims.v1",
+  "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "cycle-approx",
   "about": "A timing model applied to the executed instructions: a fast estimate for feedback, not a measurement. No profile has passed the fork's held-out accuracy gates (median 28%, p95 42% error against the RTL on the qualification set); grade cycles at cycle-accurate or fpga-sim.",

@@ -1,6 +1,6 @@
 # Gemmini simulators
 
-One file per fidelity level. Each file lists every simulator that level has, in preference order (`merlin.oot.sims.v1`):
+One file per fidelity level. Each file lists every simulator that level has, in preference order (`merlin.oot.sims`):
 
 | level | file | options, in order | status on this host |
 |---|---|---|---|

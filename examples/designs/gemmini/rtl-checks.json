@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.oot.rtl_checks_protocol.v1",
+  "schema": "merlin.oot.rtl_checks_protocol",
   "about": "How Gemmini's RoCC commands decode for merlin oot rtl-checks (GemminiISA.scala, LocalAddr.scala). Every bound (functs accepted, memory depths, mesh size) comes from the RTL facts; this file names the decoder's commands and the protocol between them. CONFIG's rs1[1:0] picks execute, load, store or normalization; a load configuration's rs1[4:3] picks the load state (MVIN, MVIN2, MVIN3).",
   "target": "gemmini",
   "opcode": 123,

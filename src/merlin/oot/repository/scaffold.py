@@ -1,4 +1,4 @@
-"""Create a new ``merlin.oot.v1`` repository for a target, in either flavor.
+"""Create a new ``merlin.oot`` repository for a target, in either flavor.
 
 The scaffold fixes the structure and the compiler driver; it contains no
 lowering. Every dialect level is declared but has no ops, and every conversion
@@ -139,11 +139,11 @@ def create(
         MANIFEST: json.dumps(raw, indent=2) + "\n",
         "README.md": _readme(raw),
         ".gitignore": "build/\nout/\n__pycache__/\n*.egg-info/\n",
-        "global-opt/pipeline.json": _json({"schema": "merlin.oot.pipeline.v1", "passes": []}),
+        "global-opt/pipeline.json": _json({"schema": "merlin.oot.pipeline", "passes": []}),
         "global-opt/fusion/README.md": FUSION,
         "global-opt/passes/README.md": PASSES,
         "global-opt/heuristics/README.md": HEURISTICS,
-        "global-opt/heuristics/knobs.json": _json({"schema": "merlin.oot.knobs.v1", "knobs": [], "values": {}}),
+        "global-opt/heuristics/knobs.json": _json({"schema": "merlin.oot.knobs", "knobs": [], "values": {}}),
         "global-opt/quantization/README.md": QUANTIZATION,
         "global-opt/quantization/schemes.json": _json(SCHEMES),
         "experiment/README.md": EXPERIMENT,
@@ -205,7 +205,7 @@ def _json(value: dict) -> str:
 # The recipes a fresh compiler claims: static symmetric int8 with an int32 accumulator. Narrow or widen
 # it to what the compiler implements; Merlin refuses a bundle whose recipe falls outside it.
 SCHEMES = {
-    "schema": "merlin.oot.quantization.v1",
+    "schema": "merlin.oot.quantization",
     "recipes": ["quant_recipe_v1"],
     "activation": {"dtype": ["int8"], "granularity": ["tensor"], "mode": ["static"], "symmetric": [True]},
     "weight": {"dtype": ["int8"], "granularity": ["tensor", "channel"], "mode": ["static"], "symmetric": [True]},
@@ -246,7 +246,7 @@ Cost models and selection rules (tile sizes, loop orders, placement) and the
 facts they come from (design description, RTL facts, measurements). Each rule
 states its inputs; none may select behavior by model or case name.
 
-Every tunable value is a knob in `knobs.json` (`merlin.oot.knobs.v1`): `name`, `type`
+Every tunable value is a knob in `knobs.json` (`merlin.oot.knobs`): `name`, `type`
 (`int`, `float`, `bool`, `str`), `default`, `facts` (what the value rests on), optional
 `values` or `min`/`max`, and the selected `values`. Merlin checks each value against its
 domain, hands the resolved values to the driver in `{context}`, and requires the driver
@@ -259,7 +259,7 @@ Which inputs were quantized and how: the model2MLIR bundle, its `recipe.json`
 (path and sha256), and the torchao version recorded in the bundle. The recipe is
 chosen by model2MLIR, never here.
 
-`schemes.json` (`merlin.oot.quantization.v1`) lists the recipes this compiler
+`schemes.json` (`merlin.oot.quantization`) lists the recipes this compiler
 consumes, as allowed values per recipe field (`activation`, `weight`,
 `accumulator_dtype`, `bias_domain`, `families`, `epilogue`, `dynamic`). Merlin
 refuses a bundle whose recipe is outside them before lowering or qualifying, and
@@ -294,7 +294,7 @@ def _readme(raw: dict) -> str:
     chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), OUTPUT])
     return f"""# {raw["target"]}-mlir
 
-A Merlin out-of-tree compiler for {raw["target"]} ({raw["flavor"]} flavor, `merlin.oot.v1`).
+A Merlin out-of-tree compiler for {raw["target"]} ({raw["flavor"]} flavor, `merlin.oot`).
 
 ## Dialect levels
 
@@ -367,7 +367,7 @@ and the record of what ran to ``DIR/compile.json``. A conversion module exposes
 When the last conversion also exposes ``emit(text: str, out: Path) -> str | None``,
 its code generation, the driver calls it on the final IR and records the file it
 wrote in ``out`` as the ``artifact`` (a RISC-V object or assembly defining ``forward``
-with the ``merlin.c.v1`` C signature), which ``merlin oot run`` links and executes.
+with the ``merlin.c`` C signature), which ``merlin oot run`` links and executes.
 """
 
 import argparse
@@ -397,7 +397,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--context", type=Path, help="merlin.oot.context.v1: knobs, quantization recipe")
+    parser.add_argument("--context", type=Path, help="merlin.oot.context: knobs, quantization recipe")
     args = parser.parse_args()
     context = json.loads(args.context.read_text()) if args.context else {}
     steps = plan(_repo.ROOT)
@@ -416,12 +416,12 @@ def main() -> int:
         (args.out / ir).write_text(text)
         if entry["to"] != "llvm" or index == len(steps):  # one llvm stage: the final one
             stages.append({"level": entry["to"], "ir": ir})
-    record = {"schema": "merlin.oot.compile.v1", "stages": stages, "passes": passes,
+    record = {"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {})}
     emit = getattr(module, "emit", None)  # the last step is always this repository's conversion to LLVM
     artifact = emit(text, args.out) if emit is not None else None
     if artifact:
-        record["artifact"], record["abi"] = artifact, "merlin.c.v1"
+        record["artifact"], record["abi"] = artifact, "merlin.c"
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
@@ -436,7 +436,7 @@ def emit(text: str, out: Path) -> str:
     """The final LLVM-dialect IR as a RISC-V object, ``forward.o`` in ``out``; returns its name.
 
     ``merlin oot run`` links it into a harness that calls ``forward`` with the
-    ``merlin.c.v1`` C signature: one pointer per argument, then one per result, each a
+    ``merlin.c`` C signature: one pointer per argument, then one per result, each a
     row-major array (MLIR's bare-pointer memref calling convention gives exactly that).
     Uses ``mlir-translate`` and ``llc`` from ``$LLVM_BIN`` or ``PATH``.
     """
@@ -750,7 +750,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--context", type=Path, help="merlin.oot.context.v1: knobs, quantization recipe")
+    parser.add_argument("--context", type=Path, help="merlin.oot.context: knobs, quantization recipe")
     args = parser.parse_args()
     context = json.loads(args.context.read_text()) if args.context else {{}}
     steps = plan(ROOT)
@@ -765,8 +765,8 @@ def main() -> int:
             (args.out / ir).write_text(text)
             if level != "llvm" or index == len(steps):
                 stages.append({{"level": level, "ir": ir}})
-    record = {{"schema": "merlin.oot.compile.v1", "stages": stages, "passes": passes,
-              "knobs": context.get("knobs", {{}}), "artifact": emit(text, args.out), "abi": "merlin.c.v1"}}
+    record = {{"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
+              "knobs": context.get("knobs", {{}}), "artifact": emit(text, args.out), "abi": "merlin.c"}}
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
