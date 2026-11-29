@@ -64,12 +64,17 @@ class Machine:
 
 @dataclass(frozen=True)
 class Write:
-    """One register or memory write: the instruction and the writes whose values it read."""
+    """One register or memory write: the instruction and the writes whose values it read.
+
+    ``relative`` marks a value computed from a base the emulator chose (the initial stack pointer):
+    the emulator uses its concrete value, but a real run would not produce the same number.
+    """
 
     pc: int
     sources: tuple[int, ...]
     value: int | None
     note: str = ""
+    relative: bool = False
 
 
 # ---- decoding --------------------------------------------------------------------------------
@@ -317,12 +322,17 @@ MAX_HISTORY = 48
 
 
 class Memory:
-    """Byte memory in pages: value, whether it is known, and the write that produced it."""
+    """Byte memory in pages: value, whether it is known, and the write that produced it.
+
+    After ``forget``, every byte outside the kept ranges reads as unknown, attributed to one write,
+    until the program writes it again.
+    """
 
     def __init__(self, image):
         self.image = image  # (base, bytes, label)
         self.pages: dict[int, tuple[bytearray, bytearray, array]] = {}
         self.image_ids: dict[str, int] = {}
+        self.lost: tuple[int, tuple] | None = None  # (write id, kept (first, end) ranges)
 
     def _image_byte(self, address: int):
         for base, data, label in self.image:
@@ -330,22 +340,27 @@ class Memory:
                 return data[address - base], label
         return None, None
 
+    def _initial(self, address: int, state: State):
+        """A byte the program has not written: the image, or unknown after ``forget``."""
+        if self.lost is not None and not any(lo <= address < hi for lo, hi in self.lost[1]):
+            return None, self.lost[0]
+        byte, label = self._image_byte(address)
+        return (byte, state.image_id(label, address)) if label is not None else (None, 0)
+
     def _page(self, number: int, state: State):
         page = self.pages.get(number)
         if page is None:
             values, known, ids = bytearray(PAGE), bytearray(PAGE), array("Q", bytes(8 * PAGE))
             for k in range(PAGE):
-                byte, label = self._image_byte(number * PAGE + k)
-                if label is not None:
-                    values[k], known[k], ids[k] = byte, 1, state.image_id(label, number * PAGE + k)
+                byte, wid = self._initial(number * PAGE + k, state)
+                values[k], known[k], ids[k] = byte or 0, byte is not None, wid
             page = self.pages[number] = (values, known, ids)
         return page
 
     def read(self, address: int, state: State):
         page = self.pages.get(address // PAGE)
         if page is None:
-            byte, label = self._image_byte(address)
-            return (byte, state.image_id(label, address)) if label is not None else (None, 0)
+            return self._initial(address, state)
         values, known, ids = page
         k = address % PAGE
         return (values[k] if known[k] else None), ids[k]
@@ -358,6 +373,22 @@ class Memory:
     def live_ids(self):
         for _, _, ids in self.pages.values():
             yield from set(ids)
+        if self.lost is not None:
+            yield self.lost[0]
+
+    def forget(self, keep, wid: int) -> None:
+        """Make every byte outside the ``keep`` ranges unknown, attributed to write ``wid``."""
+        self.lost = (wid, tuple(keep))
+        for number, (_, known, ids) in self.pages.items():
+            first, end = number * PAGE, (number + 1) * PAGE
+            kept = [(max(lo, first) - first, min(hi, end) - first) for lo, hi in keep if lo < end and hi > first]
+            if not kept:
+                known[:] = bytearray(PAGE)
+                ids[:] = array("Q", [wid]) * PAGE
+                continue
+            for k in range(PAGE):
+                if not any(lo <= k < hi for lo, hi in kept):
+                    known[k], ids[k] = 0, wid
 
 
 @dataclass
@@ -385,17 +416,19 @@ class State:
             self._memory = Memory(self.image)
         return self._memory
 
-    def new_write(self, pc: int, sources, value, note: str = "") -> int:
+    def new_write(self, pc: int, sources, value, note: str = "", relative: bool = False) -> int:
         """The id of a write; identical writes (same instruction, inputs and value) share one.
 
-        A history longer than ``MAX_HISTORY`` writes is cut there, so values carried around a loop
-        (a counter, a random seed) do not keep every earlier iteration alive.
+        A write is ``relative`` when it is given as such or reads a relative write; that survives the
+        cut of a history longer than ``MAX_HISTORY`` writes, which keeps values carried around a loop
+        (a counter, a random seed) from keeping every earlier iteration alive.
         """
         sources = tuple(sorted({s for s in sources if s}))
+        relative = relative or any(self.log[s].relative for s in sources if s in self.log)
         depth = 1 + max((self.depth.get(s, 0) for s in sources), default=0)
         if depth > MAX_HISTORY:
             sources, depth, note = (), 1, note or f"history cut after {MAX_HISTORY} writes"
-        entry = Write(pc, sources, value, note)
+        entry = Write(pc, sources, value, note, relative)
         wid = self._interned.get(entry)
         if wid is None:
             wid = self._next
@@ -428,6 +461,11 @@ class State:
         self._interned = {e: w for w, e in self.log.items()}
         self._collect_at = max(400_000, 2 * len(self.log))
 
+    def relative(self, wid: int) -> bool:
+        """Whether write ``wid`` holds a value computed from a base the emulator chose."""
+        entry = self.log.get(wid)
+        return entry is not None and entry.relative
+
     def set_reg(self, r: int, value, wid: int) -> None:
         if r:
             self.regs[r] = None if value is None else value & self.machine.mask
@@ -447,6 +485,12 @@ class State:
     def store(self, address: int, size: int, value, wid: int) -> None:
         for k in range(size):
             self.memory.write(address + k, None if value is None else (value >> (8 * k)) & 0xFF, wid, self)
+
+    def forget_bytes(self, ranges, wid: int) -> None:
+        """Make the bytes of each ``(first, end)`` range unknown, attributed to write ``wid``."""
+        for lo, hi in ranges:
+            for address in range(lo, hi):
+                self.memory.write(address, None, wid, self)
 
     def forget(self, pc: int, why: str, registers, fregisters) -> None:
         """Make the given registers unknown, as a call that was not executed may have written them."""
