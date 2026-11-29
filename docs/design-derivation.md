@@ -144,3 +144,12 @@ For a model declared in `app.py`, pass its workload ID, for example `--workload 
 For the bound static W8A8 profile, Merlin derives the integer ranges, accumulator type, weight scale group, bias domain and epilogue from the design. It enumerates histogram and minmax activation observers. For each, model2MLIR runs TorchAO PT2E calibration and conversion and exports its deployed graph. Sites selected by the quantizer, sites integerized, matches found by Merlin, and the OOT's recipe admission are distinct observations. The result includes unchanged floating phases. Each observer directory contains the complete bundle, a per-operation dispatch report and the independent interpreter comparison. The search checks that example inputs and original FP32 outputs match across variants. The calibration count is recorded per phase.
 
 `search.json` reports agreement with FP32 and exactness against the deployed capture separately. Comparing these profiles does not select a winner or qualify a release. Full-session quality uses the dataset, outputs and regression policy via `merlin design regress`. Device execution and timing require the evaluator. Additional quantization schemes and fusion families require corresponding framework and compiler implementations.
+
+To inspect the placement the compiler actually emits for an admitted profile, pass its bundle to the normal lowering entry point.
+
+```sh
+merlin lower "$TMPDIR/linear-quantization/histogram/bundle" --design "$spec" \
+  --stages --out "$TMPDIR/linear-lowered"
+```
+
+Read `forward/placement.json` for the selected contraction sites and `forward/interface.mlir` for the resulting device dispatches interleaved with host operations. This pipeline selects from legal alternatives on normalized IR. Its default checks the resulting interface program against the prepared program on the captured inputs. An OOT agent can supply a different `--plan` to select transforms and placement, then submit the resulting implementation for device evaluation.
