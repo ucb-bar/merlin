@@ -64,13 +64,13 @@ model2MLIR or torch:
   any error-severity finding refuses the program;
 - `src/merlin/verification`: an independent numpy interpreter and numerical checks
   (bit-exact rewrite equivalence, agreement with the capture's goldens, int8 checks
-  anchored to every captured quantize, and session binding consistency); it never
+  anchored to every recorded int8 conversion, and session binding consistency); it never
   imports `merlin.compiler`. `merlin.verification.native` compiles each prepared program
   for the host CPU with upstream MLIR/LLVM only, runs it on the bundle's arguments, checks
   it against the goldens (anchored for int8) and times it.
 
 ```sh
-m2m capture tiny_llama --format int8 --set 'programs=["prefill","decode"]' --out B
+m2m capture tiny_llama --format int8 --recipe merlin_tiny_llama.json --out B   # model2MLIR
 merlin frontend inspect B --verify          # out/frontend/tiny_llama/int8/REPORT.md
 merlin frontend prepare B -o prepared/      # prepared MLIR per program
 merlin verify B [--native]                  # numerical checks; --native also runs each program on the host CPU
