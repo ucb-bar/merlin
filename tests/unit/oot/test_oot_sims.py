@@ -370,5 +370,39 @@ def test_the_shipped_declarations_are_well_formed():
     atlas = declarations.levels(DESIGNS / "atlas" / "sims")
     assert [lv.fidelity for lv in atlas] == ["functional", "cycle-approx", "cycle-accurate"]
     assert all(o.driver is None and o.target == "atlas" for lv in atlas for o in lv.options)
-    assert declarations.levels(DESIGNS / "mx_gemmini" / "sims") == []
+    mx = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "mx_gemmini" / "sims")}
+    assert {f: [o.name for o in lv.options] for f, lv in mx.items()} == {
+        "functional": ["spike-mx"], "cycle-approx": ["spike-mx-timed"], "cycle-accurate": ["verilator-mx"]}
+    for lv in mx.values():
+        assert lv.target == "mx_gemmini"
+        for o in lv.options:
+            assert o.driver in engines.driver_names() and engines.build(o).fidelity == lv.fidelity
+            assert all(len(e["sha256"]) == 64 for e in o.binaries.values())
+    names = [o.name for lv in [*gemmini.values(), *mx.values()] for o in lv.options]
+    assert len(names) == len(set(names))  # an engine name picks one option across designs too
     assert all((d / "sims" / "README.md").is_file() for d in (DESIGNS / n for n in ("gemmini", "atlas", "mx_gemmini")))
+
+
+def test_spike_loads_its_extension_by_path_with_the_declared_environment(tmp_path, monkeypatch):
+    sims = tmp_path / "sims"
+    root = tmp_path / "host"
+    (root / "lib").mkdir(parents=True)
+    for name in ("spike", "lib/libacc.so"):
+        (root / name).write_text(name)
+    monkeypatch.setenv("MERLIN_EXT_FAKE", str(root))
+    option = {"name": "spike-acc", "driver": "spike", "sources": [],
+              "binaries": {"spike": {"env": "MERLIN_EXT_FAKE", "path": "spike", "sha256": "0" * 64},
+                           "extension": {"env": "MERLIN_EXT_FAKE", "path": "lib/libacc.so", "sha256": "0" * 64}},
+              "run": {"extension": "acc", "env": {"MODE": "both", "OUT": "{dest}/report.txt"}, "report": "report.txt"}}
+    _level(sims, "cycle-approx", option)
+    engine = _engine(sims, "spike-acc")
+    elf = tmp_path / "job" / "forward.elf"
+    assert engine.command(None, elf) == [str(root / "spike"), f"--extlib={root / 'lib/libacc.so'}", "--extension=acc",
+                                         str(elf)]  # fmt: skip
+    job = base.Job(elf, tmp_path / "job", "t", None)
+    env = engine.env(job)
+    assert env["MODE"] == "both" and env["OUT"] == f"{tmp_path / 'job'}/report.txt" and "PATH" in env
+    assert engine.profile(job, "") == {}
+    job.dest.mkdir()
+    (job.dest / "report.txt").write_text("model: 12 commands")
+    assert engine.profile(job, "")["report"] == "model: 12 commands"

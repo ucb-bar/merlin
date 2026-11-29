@@ -1,0 +1,70 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "mx_gemmini",
+  "fidelity": "functional",
+  "about": "The MX ISA's semantics: libgemmini's functional model of the MX commands (FP8/FP6/FP4 operands, E8M0 scale blocks, BF16 accumulation) loaded into Spike. Cycles are Spike's retirement count, not timing.",
+  "options": [
+    {
+      "name": "spike-mx",
+      "driver": "spike",
+      "about": "Spike from the chipyard toolchain with the MX-Gemmini functional model (libgemmini of gemmini-mx-cleanup-mixed-prec) loaded by --extlib; GEMMINI_MODE unset, so the timing model stays off. Cycles are not a timing measurement.",
+      "sources": [
+        {
+          "name": "chipyard",
+          "repo": "git@github.com:ucb-bar/chipyard.git",
+          "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
+          "env": "MERLIN_EXT_CHIPYARD"
+        },
+        {
+          "name": "riscv-isa-sim",
+          "repo": "git@github.com:riscv-software-src/riscv-isa-sim.git",
+          "commit": "9c190a07c6838f6392bafa4ad83acea462c7f759",
+          "env": "MERLIN_EXT_CHIPYARD",
+          "path": "toolchains/riscv-tools/riscv-isa-sim"
+        },
+        {
+          "name": "gemmini",
+          "repo": "git@github.com:ucb-bar/gemmini.git",
+          "commit": "573c801c6ce103ef65b686331927d59d23400b56",
+          "branch": "gemmini-mx-cleanup-mixed-prec",
+          "env": "MERLIN_EXT_MX_GEMMINI"
+        },
+        {
+          "name": "libgemmini",
+          "repo": "git@github.com:ucb-bar/libgemmini.git",
+          "commit": "20961076afc2b83655e534d9b1e9fa3b81c83eeb",
+          "env": "MERLIN_EXT_MX_GEMMINI",
+          "path": "software/libgemmini"
+        },
+        {
+          "name": "gemmini-rocc-tests",
+          "repo": "https://github.com/Rakanic/gemmini-rocc-tests.git",
+          "commit": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
+          "env": "MERLIN_EXT_MX_GEMMINI",
+          "path": "software/gemmini-rocc-tests"
+        }
+      ],
+      "build": {
+        "extension": "libgemmini.so from libgemmini 2096107 (the gemmini branch's submodule), built by its Makefile (g++ -std=c++17 -O3 -fPIC -shared, chipyard 1.14.0 conda g++) against the chipyard spike's headers, with gemmini-rocc-tests 8fd7183's include/ beside it; registers extension 'gemmini' (DIM 16)",
+        "model_params": "libgemmini's gemmini_params.h: DIM 16, ACC_ROWS 1024 (the elaborated RTL's header says ACC_ROWS 512); the model sizes its accumulator from this header",
+        "spike": "chipyard 1.14.0 riscv-tools spike 1.1.1-dev (riscv-isa-sim 9c190a07)"
+      },
+      "binaries": {
+        "spike": {
+          "env": "MERLIN_EXT_CHIPYARD",
+          "path": ".conda-env/riscv-tools/bin/spike",
+          "sha256": "437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff"
+        },
+        "extension": {
+          "env": "MERLIN_EXT_MX_GEMMINI_SPIKE",
+          "path": "libgemmini.so",
+          "sha256": "eba04beb19d6b1b27373794f2657434a80bd8a6d231bba31ae238788505c84a9"
+        }
+      },
+      "run": {
+        "extension": "gemmini"
+      },
+      "remote": null
+    }
+  ]
+}
