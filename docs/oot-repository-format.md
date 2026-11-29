@@ -120,7 +120,7 @@ A grader runs `check` and `probe` as its first two tiers (`["{python}", "-m", "m
 `check` and `probe` are structural: a well-formed but wrong instruction stream passes both. `merlin oot run` executes it, following the ladder rule that a cheap tier may eliminate but never certify:
 
 ```
-merlin oot run [REPO] --engine spike|verilator [--count N] [--seed S] [--families ...] [--max-dim D]
+merlin oot run [REPO] --engine spike|verilator|firesim [--count N] [--seed S] [--families ...] [--max-dim D]
                       [--sandbox] [--verdict] [--baseline REPO] [--isa rv64gcv] [--out DIR]
 ```
 
@@ -130,6 +130,7 @@ For each program drawn, it compiles with the repository's driver (under `codex s
 | --- | --- | --- |
 | `spike` | Spike, with `--extension=<target>` when `lib<target>.so` is installed beside it (Gemmini's is); `--isa rv64gcv` for vector code | about 0.2 s per program, compile and link included |
 | `verilator` | the chipyard Verilator simulation of the SoC (`$MERLIN_<TARGET>_VERILATOR`, else `sims/verilator/simulator-chipyard.harness-<Target>RocketConfig`), cycle-accurate | about 3,000 cycles per second: 5 s for an 8x8 program, 140 s for a 40x17x48 matmul on the Rocket core alone |
+| `firesim` | the Gemmini SoC on an AWS F2 FPGA (`firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3`) through this host's `fpga-run-elf`, up to three ELFs per job; final tiers only (see below) | about 7.5 minutes (447 s) for one job of three tiny programs, almost all of it launching and tearing down the FPGA (the programs themselves ran for under a second) |
 
 Spike's models are not the hardware: Gemmini's Spike model crashes on Gemmini's no-op address form, which the RTL ignores, so it rejects correct Gemmini code (see the compiler experiment's grader README). Use Spike only where its model is known to match the target, and check any engine against the RTL on a correct compiler before using it as an in-loop tier.
 
@@ -138,6 +139,19 @@ Tools come from the chipyard checkout in `MERLIN_EXT_CHIPYARD` (environment or `
 The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.
 
 `--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark. `--baseline-from-env` takes the baseline from `$MERLIN_BASELINE`, which the architect sets for every grader of a seeded run to the seed version extracted at `<run_dir>/baseline/`. A tier opts in explicitly, so a performance study is a seeded run whose final tier is `merlin oot run --engine verilator --baseline-from-env ...`.
+
+### FireSim (`--engine firesim`, final tiers only)
+
+The `firesim` engine (fidelity `fpga`) runs the same self-checking ELFs on the Gemmini SoC on an AWS F2 FPGA. It certifies a finished compiler on hardware; it is never an in-loop tier.
+
+- **One slot for the whole machine.** There is one F2 and no queue. A job holds it for minutes, so the engine refuses to run unless `MERLIN_FINAL=1` (the architect sets it for final tiers) or `MERLIN_ALLOW_FPGA=1` is in the process environment (it is never read from `.env`). Without either, `run --verdict` exits 2. Another FireSim job in progress (`fpga-run-elf` exit 3, 4 or 75), a failing wrapper or missing results are grader errors too, never a failing compiler. Check the slot with `fpga-status` (read-only).
+- **Batches of three.** All programs are compiled and linked first; then each group of up to three ELFs is one `fpga-run-elf -n <name> --max-cycles <N> ELF...` call, one FPGA per ELF. `--max-cycles` defaults to 2e9 target cycles (`MERLIN_FIRESIM_MAX_CYCLES`, at most 2^31-1 because FireSim reads it with `atoi`); a tiny program's whole run, boot included, is about 8e7. The wrapper runs in its own session and is never killed: the engine waits at least 30 minutes, and if it gives up it leaves the wrapper running so it tears the FPGA down itself.
+- **A hang fails the program.** A program that stops the FPGA (a Gemmini DMA wait that never completes; Gemmini `mvin` with more than 64 int8 columns does this on the FPGA, and Spike does not model it) holds the F2 until the 15-minute stall watchdog kills it. Its check fails with "the 15-minute stall watchdog killed it"; keep FPGA tiers to small shapes (`--max-dim 32`).
+- **How results are found.** The wrapper prints `>> upload <elf> -> s3://<bucket>/firesim-elfs/<name>-<TS>-<i>.elf` per ELF and, at the end, `results -> s3://<bucket>/firesim-runs/<TS>/` (when the SSM output kept it; otherwise the engine takes the first prefix created after submission). That prefix holds every run the manager has kept; this run's ELFs are the `<date>-elf-run/elf-run<slot>/` directories whose `sim-run.sh` names the uploaded file. Each has the `uartlog` (the harness's output and FireSim's `*** PASSED ***` line) and `HW_CFG_SUMMARY`. The engine reads them read-only and writes `firesim.log` (the uartlog under a header naming the job and its S3 location) and `fpga-run-elf.log` into each program's directory.
+- **What the verdict says.** `profile_by_program` gives, per program, `job`, `s3_prefix`, `uartlog`, `ssm_command`, `hw_config`, `agfi`, `host_mhz`, FireSim's whole-run `target_cycles`, `fpga_wall_s`, `max_cycles` and `pinned`. The platform is pinned in `src/merlin/oot/engines/pins/firesim.json` (`remote`: hardware config, AGFI, host clock); a run that reports anything else is a grader error unless `MERLIN_UNPINNED=1`.
+- **Cycles do not compare across engines.** The FPGA's memory system (4 MB LLC, DDR3) is not the Verilator simulation's (DRAMSim2), so `cycles` from `firesim` compare only with other `firesim` runs on the same pinned platform. On the same three ELFs (two matmuls on the Rocket core, one on Gemmini), the FPGA measured 644, 685 and 763 cycles where Verilator measured 678, 703 and 853: the same results, and timings 3% to 11% apart.
+
+The Gemmini compiler experiment has the tier in a second config, `examples/designs/gemmini/experiments/compiler/run-fpga.json` (`run.json` plus the final tier `fpga`); see its grader README for how to enable and disable it.
 
 ## Model qualification (`merlin oot qualify`)
 
