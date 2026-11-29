@@ -1,5 +1,4 @@
 {
-  "schema_version": 1,
   "source_project": "SpecIR",
   "source_commit": "adec55144393418abbcf6191513d768d58c58f9f",
   "source_selection": "Derived from current specification declarations and the assembled instruction export, including uncommitted source changes.",
@@ -10,28 +9,28 @@
       "source_path": "examples/designs/atlas/spec/sw.py",
       "differs_from_source_commit": true,
       "reference_sha256": "ee3048bc292f9639f3c1a148f38fed4b3862eb214d15d3c3c50681930e8210dd",
-      "sha256": "bd3d2ef0df95172928dc98d8f1e4218f0ef30535414a463357fa8cc12216a657"
+      "sha256": "d45001571c264f99862cf7b71463b58692335e45b039f7e44d1f83de340a1de0"
     },
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
       "differs_from_source_commit": true,
       "reference_sha256": "23e7e7ed935205b2cde30fdb232d710c756e9225be64105afcb83ecce20402e7",
-      "sha256": "01c91e93123cb98e5b73f3923531d9179586ae1722670450125b2f5a1025daec"
+      "sha256": "5b39edd6927879c8c9046b4d1cb6f3c7ce5985233c79502dd892c767407b8568"
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/atlas/spec/isa.py",
-      "differs_from_source_commit": false,
+      "differs_from_source_commit": true,
       "reference_sha256": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
-      "sha256": "214369721ab4a8aec77b8988497c9242e2bc32a0447287d3338c1e6f9bae0fd5"
+      "sha256": "94bd22f75f898ca28f425e03f7200b5aaa66a95aa269bb0c0bdce81d4b8203b1"
     },
     {
       "path": "spec/app.py",
       "source_path": "examples/designs/atlas/spec/app.py",
       "differs_from_source_commit": true,
       "reference_sha256": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
-      "sha256": "87909844de6f433a95c74a7584a06300196f861c6f33c5da8f3bdb083529b6ae"
+      "sha256": "7b2825221b989036a660dc0b0acb30c2922c99418cf5253fbad4b2c1d67cb7ea"
     }
   ],
   "notices": [
@@ -39,9 +38,9 @@
     "licenses/hardfloat.txt",
     "licenses/RocketChip-SiFive.txt"
   ],
-  "public_format": "merlin.design.v1",
+  "public_format": "merlin.design",
   "derived_instruction_catalog_sha256": "166e1bb1a3afcdb68214e111a94047680a060ea6974e782f129580b7736277f7",
-  "public_isa_sha256": "1f177253ec74249ede7aa13ce31ad3eb757ebc790c1346c0a4a7fece35e14dbd",
+  "public_isa_sha256": "72cdd0786cc2ff3aff04a47486ddc43f53b42fcbbd459ed659ccd8495174afff",
   "migration_sources": {
     "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
     "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",

@@ -396,7 +396,7 @@ def inspect_inputs(*, software_spec: Path, facts: Path, target: str) -> dict:
         facts_record = json.loads(facts_bytes)
         if (
             not isinstance(spec, dict)
-            or spec.get("schema") != "merlin.software_spec.v1"
+            or spec.get("schema") != "merlin.software_spec"
             or spec.get("target") != target
         ):
             raise IsaSpecError("software spec must explicitly select the requested target and schema")
@@ -441,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
         spec = yaml.safe_load(args.software_spec.read_bytes())
         if (
             not isinstance(spec, dict)
-            or spec.get("schema") != "merlin.software_spec.v1"
+            or spec.get("schema") != "merlin.software_spec"
             or spec.get("target") != args.target
         ):
             raise IsaSpecError("software spec must explicitly select the requested target and schema")

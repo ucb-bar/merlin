@@ -40,7 +40,7 @@ POLICY = {'model': {'engine': 'integer_reference'},
  'overflow': 'wrap_internal_mac'}
 
 NUMERICS = {
-    "schema": "merlin.design.nums.v2", "target": "gemmini",
+    "schema": "merlin.design.nums", "target": "gemmini",
     "formats": FORMATS, "functions": {"mac": MAC, "add": ADD, "readout": READOUT},
     "reductions": {'raw_i8': {'operand': 'operand', 'partial_sum': 'partial_sum', 'accumulator': 'accumulator', 'result': 'result', 'mac': 'mac', 'add': 'add', 'readout': 'readout', 'unsupported': None}},
     "policy": POLICY,

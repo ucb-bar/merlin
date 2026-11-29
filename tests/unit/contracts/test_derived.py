@@ -179,7 +179,7 @@ def test_pinned_quality_cohort(design, tmp_path):
     capture.write_text(
         json.dumps(
             {
-                "schema": "m2m.bundle.v1",
+                "schema": "m2m.bundle",
                 "workload": {"name": "resnet50_v1_5"},
                 "programs": [
                     {

@@ -382,7 +382,7 @@ SPAD_REQUANT_SPAD_REQUANT_RS2_FIELDS = fields([
 ])
 
 ISA = {
-    "schema": "merlin.design.isa.v1", "target": "mx_gemmini", "xlen": 64,
+    "schema": "merlin.design.isa", "target": "mx_gemmini", "xlen": 64,
     "instructions": [
     {"id": 'CONFIG', "priority": 0, "encoding": "word",
      "width": 32, "mask": 0xfe00007f, "match": 0x7b,

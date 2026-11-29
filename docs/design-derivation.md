@@ -1,6 +1,6 @@
 # Deriving compiler artifacts from the four design views
 
-The design author supplies typed arithmetic in `nums.py`, a primitive with its index maps and physical controls in `sw.py`, the wire layouts in `isa.py`, and workload bindings and quality criteria in `app.py`. The existing declaration reader still handles v1. Gemmini uses additive v2 software and numerical views. The reader validates the field widths, scale grouping and selector values against the ISA inventory.
+The design author supplies typed arithmetic in `nums.py`, a primitive with its index maps and physical controls in `sw.py`, the wire layouts in `isa.py`, and workload bindings and quality criteria in `app.py`. Index maps, readout bindings, readout paths and regression budgets are optional view fields; Gemmini declares them. The reader validates the field widths, scale grouping and selector values against the ISA inventory.
 
 ## Machine dialects
 
@@ -48,7 +48,7 @@ merlin design capture "$spec" --mapping matmul --workload resnet50 \
 merlin design regress "$spec" --workload resnet50 --selection evaluation.json
 ```
 
-The capture command derives a `quant_recipe_v1`, runs the ordinary TorchAO PT2E producer, checks the application phase roster, prepares the bundle, and records candidates and input identities. It also accepts a layer workload bound through the same application declarations. Stored-weight recipes derive signed W8A8 contracts, accumulator bias and RNE readout. Runtime activation contractions use per-head calibration only for applications that explicitly supply plane counts and site-quality bounds. Historical release recipes remain separate numerical profiles.
+The capture command derives a `quant_recipe`, runs the ordinary TorchAO PT2E producer, checks the application phase roster, prepares the bundle, and records candidates and input identities. It also accepts a layer workload bound through the same application declarations. Stored-weight recipes derive signed W8A8 contracts, accumulator bias and RNE readout. Runtime activation contractions use per-head calibration only for applications that explicitly supply plane counts and site-quality bounds. Historical release recipes remain separate numerical profiles.
 
 For regression, `evaluation.json` binds `design_sha256`, `workload`, `split`, the pinned `evaluation_manifest`, the model2MLIR `capture_manifest` (bundle.json), and a `samples` object. The capture interface supplies the required result names, dtypes and shapes for every phase, including carried state. Every file pin contains `path` relative to the selection and `sha256`. Each sample has its frozen `input` ID, `input_file`, and ordered `invocations`. Supply a distinct `noise_seed` for each required noise draw. Every invocation supplies `phase` and the complete `actual` and `deployed` NPZ outputs. Judged invocations also supply `fp32` and `baseline` NPZ files using the same output keys. Optional `layers` bind a layer name to its actual and deployed tensor archives. TinyLlama samples bind a `prefill_input` NPZ containing the actual prompt under `tokens`. The grader verifies it against the frozen corpus and reads the subsequent target IDs directly from that corpus. An optional `continuation` archive must match those IDs.
 

@@ -10,7 +10,7 @@ from .arithmetic import validate_scalar
 from .isa import validate_modes
 from .stream import stream_rules
 
-SCHEMA = "merlin.design.v1"
+SCHEMA = "merlin.design"
 VIEWS = {"sw": "SOFTWARE", "nums": "NUMERICS", "isa": "ISA", "app": "APPLICATION"}
 
 
@@ -60,17 +60,17 @@ class Design:
             "isa": {"xlen", "instructions"},
             "app": {"matmuls", "workloads", "acceptance"},
         }
+        optional = {
+            "sw": {"readout_bindings"},
+            "isa": {"stream", "configuration_sha256"},
+            "nums": {"readouts", "regression"},  # absent budgets select exact comparison
+        }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
-            schema = view.get("schema") if isinstance(view, dict) else None
-            extra = {"sw": {"readout_bindings"}, "isa": {"stream"}, "nums": {"readouts", "regression"}}.get(key, set())
-            version2 = bool(extra and schema == f"merlin.design.{key}.v2")
             fields = set(view) if isinstance(view, dict) else set()
-            binding = {"configuration_sha256"} if key == "isa" and "configuration_sha256" in fields else set()
-            if version2 and key == "nums":
-                fields.add("regression")  # absent budgets select exact comparison
-            if fields != required[key] | (extra if version2 else set()) | binding | {"schema", "target", "unresolved"}:
+            base = required[key] | {"schema", "target", "unresolved"}
+            if not base <= fields <= base | optional.get(key, set()):
                 raise ValueError(f"{key}: invalid view fields")
-            if not version2 and view["schema"] != f"merlin.design.{key}.v1":
+            if view["schema"] != f"{SCHEMA}.{key}":
                 raise ValueError(f"{key}: unsupported schema")
             if not isinstance(view["target"], str) or not view["target"].isidentifier():
                 raise ValueError(f"{key}: invalid target name")
@@ -84,7 +84,7 @@ class Design:
         if self.configuration is not None:
             cfg = self.configuration
             if (set(cfg) != {"schema", "target", "parameters", "constants", "domains", "unresolved"}
-                    or cfg["schema"] != "merlin.design.config.v1" or cfg["target"] != self.name
+                    or cfg["schema"] != f"{SCHEMA}.config" or cfg["target"] != self.name
                     or cfg["parameters"] != self.software["configuration"]):
                 raise ValueError("config.py and the software view disagree on the selected configuration")
             if not isinstance(cfg["constants"], dict) or not cfg["constants"]:
@@ -173,12 +173,13 @@ class Design:
             elif not isinstance(reduction["unsupported"], str) or not reduction["unsupported"]:
                 raise ValueError("unsupported arithmetic requires an explanation")
         for name, mapping in self.software["mappings"].items():
-            extra = {"indexing", "retained_inputs"} if self.software["schema"] == "merlin.design.sw.v2" else set()
-            if set(mapping) != extra | {"operation", "tile", "reduction", "operand_storage", "result_storage", "stages",
-                                "transpose_weights", "weight_slots", "result"}:
+            extra = {"indexing", "retained_inputs"} & set(mapping)
+            if (set(mapping) - extra != {"operation", "tile", "reduction", "operand_storage", "result_storage", "stages",
+                                         "transpose_weights", "weight_slots", "result"}
+                    or extra and len(extra) != 2):
                 raise ValueError(f"{name}: invalid mapping fields")
             if len(mapping["tile"]) != 3 or mapping["operation"] != "matmul":
-                raise ValueError("this format version admits matrix-product mappings")
+                raise ValueError("this format admits matrix-product mappings")
             if extra:
                 maps = mapping["indexing"]
                 if not isinstance(maps, dict) or set(maps) != {"loops","reduce","lhs","rhs","out"}:

@@ -1,6 +1,6 @@
 """Selected 16-lane FP8 projection interface and native-loop resources."""
 
-SOFTWARE = {'schema': 'merlin.design.sw.v1',
+SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'mx_gemmini',
  'configuration': {'mesh_dim': 16,
                    'projection': 'fp8',

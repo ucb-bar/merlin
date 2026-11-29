@@ -348,7 +348,7 @@ COUNTER_OP_COUNTER_OP_RS1_FIELDS = fields([
 ])
 
 ISA = {
-    "schema": "merlin.design.isa.v1", "target": "gemmini", "xlen": 64,
+    "schema": "merlin.design.isa", "target": "gemmini", "xlen": 64,
     "instructions": [
     {"id": 'CONFIG', "priority": 0, "encoding": "word",
      "width": 32, "mask": 0xfe00007f, "match": 0x7b,
