@@ -26,6 +26,7 @@ from pathlib import Path
 from string import Template
 
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
+from merlin.agent.prices import Price
 
 __all__ = [
     "Budget",
@@ -60,6 +61,8 @@ class Budget:
     round_timeout_s: float = 1800.0
     max_wall_s: float | None = None
     max_total_tokens: int | None = None
+    # Stop when the run's cost reaches this many USD; needs a price.
+    max_cost_usd: float | None = None
     plateau_rounds: int = 2
     max_rate_limit_waits: int = 3
     rate_limit_wait_s: float = 300.0
@@ -123,6 +126,8 @@ class RunConfig:
     forbidden: tuple[str, ...] = ()
     # Seed for the programs final tiers draw (MERLIN_EVAL_SEED); a study sets one for all its arms.
     eval_seed: int | None = None
+    # USD per million tokens for the run's model (see merlin.agent.prices), for cost and max_cost_usd.
+    price: Price | None = None
 
     def validate(self) -> None:
         c = self.codex
@@ -234,6 +239,7 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
         budget=Budget(**budget),
         forbidden=tuple(str(p) for p in raw.get("audit", {}).get("forbidden", ())),
         eval_seed=raw.get("eval", {}).get("seed"),
+        price=Price.from_dict(raw.get("price")),
     )
     config.validate()
     return config
