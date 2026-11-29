@@ -105,7 +105,7 @@ def capture(bundle: Path, program: str, module, chosen: list[Site], seed: int) -
     if not wanted:
         return
     try:
-        arguments = load_program(bundle, program).arguments
+        arguments = load_program(bundle, program, io_only=True).arguments
     except (OSError, KeyError, StopIteration, ValueError):
         arguments = None
     if arguments is not None:

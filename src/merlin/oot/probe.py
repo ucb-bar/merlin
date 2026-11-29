@@ -46,6 +46,7 @@ produced; ``merlin oot run`` (:mod:`merlin.oot.run`) does.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -81,16 +82,24 @@ class Program:
 def matmul_program(m: int, k: int, n: int) -> str:
     """An int8 x int8 -> i32 matrix product in Merlin's prepared form (linalg on tensors, static shapes)."""
     a, b, c = f"tensor<{m}x{k}xi8>", f"tensor<{k}x{n}xi8>", f"tensor<{m}x{n}xi32>"
+    product = _dot(a, b, c, "%lhs", "%rhs")
     return f"""module {{
   func.func @forward(%lhs: {a}, %rhs: {b}) -> {c} {{
-    %zero = arith.constant 0 : i32
-    %empty = tensor.empty() : {c}
-    %initial = linalg.fill ins(%zero : i32) outs(%empty : {c}) -> {c}
-    %result = linalg.generic {{
+{product}    func.return %result : {c}
+  }}
+}}
+"""
+
+
+def _dot(a: str, b: str, c: str, lhs: str, rhs: str, suffix: str = "") -> str:
+    return f"""    %zero{suffix} = arith.constant 0 : i32
+    %empty{suffix} = tensor.empty() : {c}
+    %initial{suffix} = linalg.fill ins(%zero{suffix} : i32) outs(%empty{suffix} : {c}) -> {c}
+    %result{suffix} = linalg.generic {{
       indexing_maps = [affine_map<(m, n, k) -> (m, k)>, affine_map<(m, n, k) -> (k, n)>,
                        affine_map<(m, n, k) -> (m, n)>],
       iterator_types = ["parallel", "parallel", "reduction"]
-    }} ins(%lhs, %rhs : {a}, {b}) outs(%initial : {c}) {{
+    }} ins({lhs}, {rhs} : {a}, {b}) outs(%initial{suffix} : {c}) {{
     ^bb0(%x: i8, %y: i8, %acc: i32):
       %wide_x = arith.extsi %x : i8 to i32
       %wide_y = arith.extsi %y : i8 to i32
@@ -98,9 +107,6 @@ def matmul_program(m: int, k: int, n: int) -> str:
       %next = arith.addi %acc, %product : i32
       linalg.yield %next : i32
     }} -> {c}
-    func.return %result : {c}
-  }}
-}}
 """
 
 
@@ -127,8 +133,35 @@ def matmul_bias_program(m: int, k: int, n: int) -> str:
     )
 
 
+def matmul_chain_program(m: int, k: int, n: int) -> str:
+    """Two dependent signed products with a saturating i8 boundary and a live first result."""
+    a, b, weights = f"tensor<{m}x{k}xi8>", f"tensor<{k}x{n}xi8>", f"tensor<{n}x{k}xi8>"
+    acc, narrow, out = f"tensor<{m}x{n}xi32>", f"tensor<{m}x{n}xi8>", f"tensor<{m}x{k}xi32>"
+    first = _dot(a, b, acc, "%lhs", "%rhs")
+    second = _dot(narrow, weights, out, "%narrow", "%weights", "_second")
+    return f"""module {{
+  func.func @forward(%lhs: {a}, %rhs: {b}, %weights: {weights}) -> ({acc}, {out}) {{
+{first}    %lower = arith.constant -128 : i32
+    %upper = arith.constant 127 : i32
+    %buffer = tensor.empty() : {narrow}
+    %narrow = linalg.generic {{
+      indexing_maps = [affine_map<(m, n) -> (m, n)>, affine_map<(m, n) -> (m, n)>],
+      iterator_types = ["parallel", "parallel"]
+    }} ins(%result : {acc}) outs(%buffer : {narrow}) {{
+    ^bb0(%value: i32, %unused: i8):
+      %low = arith.maxsi %value, %lower : i32
+      %clamped = arith.minsi %low, %upper : i32
+      %byte = arith.trunci %clamped : i32 to i8
+      linalg.yield %byte : i8
+    }} -> {narrow}
+{second}    func.return %result, %result_second : {acc}, {out}
+  }}
+}}
+"""
+
+
 # Program classes a manifest can list under "accepts".
-PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program}
+PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmul_chain": matmul_chain_program}
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96) -> list[Program]:
@@ -276,6 +309,28 @@ def _final_digest(out: Path) -> str | None:
     return hashlib.sha256((out / record["stages"][-1]["ir"]).read_bytes()).hexdigest()
 
 
+@contextlib.contextmanager
+def _compile_env(values, env):
+    """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
+    environment = {**os.environ, **(env or {})}
+    design = environment.get("MERLIN_OOT_DESIGN")
+    environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
+    if not design or "input" not in values:
+        yield environment
+        return
+    from merlin.compiler.global_opt import discover
+    from merlin.contracts import load_design
+
+    source = Path(values["input"]).read_bytes()
+    candidates = discover(load_design(Path(design)), source.decode())
+    candidates["input_sha256"] = hashlib.sha256(source).hexdigest()
+    with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temporary:
+        path = Path(temporary) / "candidates.json"
+        path.write_text(json.dumps(candidates))
+        environment["MERLIN_DISPATCH_CANDIDATES"] = str(path)
+        yield environment
+
+
 def _run(
     argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float, jail=None, env: dict | None = None
 ) -> str:
@@ -283,9 +338,10 @@ def _run(
     values = {"python": sys.executable, "repo": str(repo), **values}
     command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
     try:
-        proc = subprocess.run(
-            command, cwd=repo, capture_output=True, text=True, timeout=timeout_s, env={**os.environ, **(env or {})}
-        )
+        with _compile_env(values, env) as environment:
+            proc = subprocess.run(
+                command, cwd=repo, capture_output=True, text=True, timeout=timeout_s, env=environment
+            )
     except subprocess.TimeoutExpired:
         return f"timed out after {timeout_s:.0f}s"
     except OSError as exc:

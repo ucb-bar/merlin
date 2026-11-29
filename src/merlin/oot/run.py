@@ -375,9 +375,10 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
 
 
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
-         target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
+         target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
+         goldens: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
     outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
-                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs)  # fmt: skip
+                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens)  # fmt: skip
     if job is not None:
         engines.get(engine).execute(tools, [job], timeout_s)
     return outcome
@@ -385,7 +386,7 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
 
 def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
            target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
-           ) -> tuple[Outcome, Job | None]:  # fmt: skip
+           goldens: list[np.ndarray] | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
     """Compile ``program``, write its harness and link the ELF: the outcome so far, and the job to execute."""
     outcome = Outcome(program.name, program.family, program.shape, False)
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
@@ -411,10 +412,16 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
     params = signature(program.text)
     if inputs is None:
         inputs = inputs_for(params, seed, index)
-    expected = reference.evaluate(reference.parse(program.text), inputs)
-    (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
+    if goldens is None:
+        expected = reference.evaluate(reference.parse(program.text), inputs)
+        (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
+        sources = [dest / "harness.c"]
+    else:
+        from merlin.oot.phase import harness as phase_harness
+
+        sources = phase_harness(dest, params, inputs, goldens)
     elf = dest / f"{program.name}.elf"
-    error = tools.link([dest / "harness.c", dest / "compile" / record["artifact"]], elf)
+    error = tools.link([*sources, dest / "compile" / record["artifact"]], elf)
     if error:
         outcome.detail = f"link: {error}"
         return outcome, None
