@@ -238,7 +238,8 @@ def _run(planned: PlannedRun, state: RunState, price: Price | None) -> dict[str,
         "settings": {
             "model": agent.get("model") or thread.get("model"),
             "effort": agent.get("effort") or thread.get("effort"),
-            "codex_cli": (reproduce.get("environment") or {}).get("codex_cli"),
+            "codex_cli": (reproduce.get("agent") or {}).get("cli")
+            or (reproduce.get("environment") or {}).get("codex_cli"),
             "eval_seed": final.get("seed"),
         },
     }

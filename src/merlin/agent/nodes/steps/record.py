@@ -34,6 +34,8 @@ class Record:
                 notes=dict(ctx.notes),
                 grade_s=ctx.grade_s,
                 tool_calls=dict(outcome.tool_calls),
+                helper_threads=outcome.helper_threads,
+                usage_complete=outcome.usage is not None and outcome.usage_complete,
             )
         )
         ctx.state.next_round = ctx.index + 1
