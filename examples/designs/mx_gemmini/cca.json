@@ -1,6 +1,6 @@
 {
  "schema": "merlin.cca_target",
- "about": "Gemmini-MX 573c801c with MxGen 646707ec (chipyard 1.14.0 classes, MxGemminiRocketConfig). Command names, operand bit slices and their source lines come from `merlin circt extract` facts of that elaboration. The host register width, the RoCC custom-3 opcode, the registers each command reads and writes, and the payload fields come from spec/isa.py, joined by encoding; the RTL never decodes the described MX_READ_SMEM (funct 28). Declared here: the RTL ports the register values arrive on, the roles, and the calls to skip or stop at.",
+ "about": "Gemmini-MX 573c801c with MxGen 646707ec (chipyard 1.14.0 classes, MxGemminiRocketConfig). Command names, operand bit slices and their source lines come from `merlin circt extract` facts of that elaboration. The host register width, the RoCC custom-3 opcode, the registers each command reads and writes, and the payload fields come from spec/isa.py, joined by encoding. MX_READ_SMEM (funct 28) is described but marked disabled: GemminiISA.scala names it, yet no module of this elaboration decodes it. Declared here: the RTL ports the register values arrive on, the roles, and the calls to skip or stop at.",
  "spec": {
   "path": "spec",
   "host_registers": "host_gpr"

@@ -5,10 +5,12 @@ mapping accumulates into, the square tile a stationary mapping addresses, the ha
 policy and the wait instructions. RTL facts from ``merlin circt`` are compared with them
 wherever both speak:
 
-- A declared memory joins the one authored RTL memory of equal capacity. When one RTL word is
-  one declared row, the word width fixes the row's element width, the RTL arrays are the banks and
-  their depth the rows per bank: a declared bank count must equal it, and an undeclared one is
-  taken from it. When a row spans several RTL words, the facts do not say which arrays it spans.
+- A declared memory joins the one authored RTL memory of equal capacity. An RTL word is what one
+  write addresses: memories written together at one address are slices of one word, side by side.
+  When one RTL word is one declared row, the word width fixes the row's element width, the RTL
+  arrays are the banks and their depth the rows per bank: a declared bank count must equal it, and
+  an undeclared one is taken from it. When a row spans several RTL words, the facts do not say
+  which arrays it spans.
 - The square stationary tile joins the two-dimensional square RTL compute arrays.
 - With a command binding (a ``merlin cca`` target description), each instruction of the design
   joins the RTL command of equal mask and match (:func:`merlin.tools.cca.lifting.load_target`).
@@ -95,6 +97,8 @@ def _banks(name: str, memory: Memory, record: dict, facts: FactSet | None) -> tu
     value = fact.value
     arrays = value["instances"] * value["banks"]
     shape = f"{value['instances']} instance(s) x {value['banks']} bank(s) x {value['depth']} x {value['width']} bits"
+    if value["slices"] > 1:
+        shape += f", each word {value['slices']} memories side by side"
     provenance = {key: f"rtl:{fact.id} ({memory.nbytes} bytes)"}
     row_bits = memory.row_bytes * 8 if memory.row_bytes is not None else None
     if value["width"] != row_bits:

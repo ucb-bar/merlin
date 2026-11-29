@@ -49,9 +49,9 @@ def facts(*items):
     return FactSet("test", "Top", {}, [Fact(i, k, "", v) for i, k, v in items])
 
 
-def storage(instances, banks, depth, width, authored=True):
-    return {"instances": instances, "banks": banks, "depth": depth, "width": width, "authored": authored,
-            "total_bytes": instances * banks * depth * width // 8}
+def storage(instances, banks, depth, width, authored=True, slices=1):
+    return {"instances": instances, "banks": banks, "slices": slices, "depth": depth, "width": width,
+            "authored": authored, "total_bytes": instances * banks * depth * width // 8}
 
 
 def test_rtl_facts_confirm_or_contradict_the_declared_geometry():
@@ -77,6 +77,11 @@ def test_rtl_storage_banks_agree_disagree_or_stay_unknown():
     assert (derived.memory("accumulator").banks, derived.memory("accumulator").rows_per_bank) == (4, 128)
     assert derived.provenance["memory.accumulator.banks"] == "rtl:storage.acc (4 instance(s) x 1 bank(s) x 128 x 1024 bits)"
     assert ("memory.banks", "accumulator") not in {(u.quantity, u.where) for u in derived.unknowns}
+    # a word held by memories side by side is still one word: one row per word, the instances the banks
+    sliced = machine("mx_gemmini", facts(("storage.acc", "storage", storage(2, 1, 256, 1024, slices=2))))
+    assert (sliced.memory("accumulator").banks, sliced.memory("accumulator").rows_per_bank) == (2, 256)
+    assert sliced.provenance["memory.accumulator.banks"] == (
+        "rtl:storage.acc (2 instance(s) x 1 bank(s) x 256 x 1024 bits, each word 2 memories side by side)")
     # a row spanning several RTL words, or no authored memory of the declared capacity, decides nothing
     spanning = machine("mx_gemmini", facts(("storage.acc", "storage", storage(2, 2, 256, 512))))
     reason = next(u.reason for u in spanning.unknowns if u.quantity == "memory.banks")
