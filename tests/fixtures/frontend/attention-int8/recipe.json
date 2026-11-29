@@ -20,11 +20,11 @@
    "softmax_partner": 2
   },
   "scales": "static_heads",
-  "schema": "dynamic_contractions_v1",
+  "schema": "dynamic_contractions",
   "site_agreement": {
    "cosine_min": 0.947588,
    "rel_rmse_max": 0.457351,
-   "schema": "dynamic_site_agreement_v1"
+   "schema": "dynamic_site_agreement"
   },
   "smooth": null
  },
@@ -78,7 +78,7 @@
    "granularity": "per_command",
    "rounding": "half_even"
   },
-  "schema": "integer_epilogue_v1"
+  "schema": "integer_epilogue"
  },
  "families": [
   "contraction",
@@ -107,7 +107,7 @@
   "methodology_sha256": "e169ac1b0cd77360e0516ee3ea3cdf98d5a3013fb48f27f7220b5b7c607e0d67",
   "model": "tiny_llama",
   "output_path_sha256": "be69417df214f85279aa25d134d816ad4a9236a9d8c144aac04960c0dda54ab8",
-  "schema": "merlin.quantization_methodology.v1",
+  "schema": "merlin.quantization_methodology",
   "variants": [
    {
     "changes": [
@@ -121,12 +121,12 @@
    }
   ]
  },
- "recipe_sha256": "4300d9d2f46160cab679672d384bdda664fd310862137f354b36c2845f45ed5f",
+ "recipe_sha256": "8c31cb1b36549d9fb00a2de0dbe37b3c1cbdfb68a1a4a6caed38e6f7ae7a2d6f",
  "recovery": {
   "bias_correction": false,
   "cross_layer_equalization": false
  },
- "schema": "quant_recipe_v1",
+ "schema": "quant_recipe",
  "software_admission": {
   "operations": [
    {

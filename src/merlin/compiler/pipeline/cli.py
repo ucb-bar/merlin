@@ -9,7 +9,7 @@ from merlin.compiler.pipeline import CHECKS, lower, write
 
 def configure(parser) -> None:
     parser.description = "Lower a bundle's programs to merlin_iface for the given units."
-    parser.add_argument("bundle", type=Path, help="m2m.bundle.v1 directory")
+    parser.add_argument("bundle", type=Path, help="m2m.bundle directory")
     parser.add_argument("--design", type=Path, action="append", default=[], required=True,
                         help="a unit's design description directory (repeat for several units)")
     parser.add_argument("--plan", type=Path, help="merlin.plan JSON (default: no transforms, default placement)")

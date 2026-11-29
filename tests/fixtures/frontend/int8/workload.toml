@@ -1,4 +1,4 @@
-schema = "m2m.workload.v1"
+schema = "m2m.workload"
 name = "merlin_fixture"
 description = "Small conv/norm/linear program for Merlin frontend unit tests"
 entry = "model:build"

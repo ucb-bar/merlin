@@ -223,7 +223,7 @@ def test_the_context_carries_input_knobs_and_recipe(tmp_path):
     assert probe._run(argv, repo, {"bundle": str(FIXTURES / "int8")}, 60) == ""
     context = json.loads(copy_to.read_text())
     assert context["schema"] == hooks.CONTEXT_SCHEMA and context["input"] == IFACE and context["knobs"] == {}
-    assert context["quantization"]["recipe"]["schema"] == "quant_recipe_v1"
+    assert context["quantization"]["recipe"]["schema"] == "quant_recipe"
     assert len(context["quantization"]["sha256"]) == 64
 
 

@@ -10,7 +10,7 @@ from merlin.compiler.global_opt import discover
 
 def coverage(design, inventory, bundles, executions=()):
     catalog = json.loads(inventory.read_text())
-    if catalog.get("schema") != "m2m.aten_coverage.v1":
+    if catalog.get("schema") != "m2m.aten_coverage":
         raise ValueError("requires a model2MLIR ATen inventory")
     expected = {row["bundle_sha256"] for row in catalog["captures"]}
     sites = {
@@ -22,7 +22,7 @@ def coverage(design, inventory, bundles, executions=()):
     witnesses = [json.loads(path.read_text()) for path in executions]
     for w in witnesses:
         if (
-            w.get("schema") != "merlin.device_witness.v1"
+            w.get("schema") != "merlin.device_witness"
             or w.get("design_sha256") != design.sha256
             or w.get("comparison") != "exact"
             or w.get("bundle_sha256") not in expected
@@ -110,7 +110,7 @@ def coverage(design, inventory, bundles, executions=()):
         for inst in design.isa["instructions"]
     }
     return {
-        "schema": "merlin.aten_coverage.v1",
+        "schema": "merlin.aten_coverage",
         "design_sha256": design.sha256,
         "torch": catalog["torch"],
         "registry_count": catalog["registry_count"],

@@ -20,9 +20,8 @@ def _program_paths(values: list[str]) -> dict[str, Path]:
 def _inspect(args: argparse.Namespace) -> int:
     from merlin.api import inspect
 
-    root = inspect(args.bundle, out=args.out, baselines=_program_paths(args.baseline),
-                          interfaces=_program_paths(args.interfaces), verify=args.verify, native=args.native,
-                          snapshots=not args.no_snapshots)
+    root = inspect(args.bundle, out=args.out, baselines=_program_paths(args.baseline), verify=args.verify,
+                   native=args.native, snapshots=not args.no_snapshots)
     print(root / "REPORT.md")
     return 0
 
@@ -57,8 +56,6 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     inspect.add_argument("--out", type=Path, help="default: out/frontend/<workload>/<format>")
     inspect.add_argument("--baseline", action="append", default=[], metavar="PROGRAM=MLIR",
                          help="previous MLIR of a program to diff against")
-    inspect.add_argument("--interfaces", action="append", default=[], metavar="PROGRAM=DIR",
-                         help="directory of merlin_iface modules whose contraction shapes to compare")
     inspect.add_argument("--verify", action="store_true", help="run the independent numerical checks")
     inspect.add_argument("--native", action="store_true",
                          help="also compile each program for the host CPU with upstream MLIR/LLVM, run and time it")
