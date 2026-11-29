@@ -231,6 +231,8 @@ def render_comparison(result: dict) -> str:
 def _effect(effect: dict) -> str:
     if "unbounded" in effect:
         return f"may have written any memory: {effect['unbounded']}"
+    if "relative_to" in effect:
+        return "wrote " + ", ".join(f"[sp0{lo:+#x}, sp0{hi:+#x})" for lo, hi in effect["ranges"]) + f", sp0 being {effect['relative_to']}"
     return "wrote " + (", ".join(f"[{_hex(lo)}, {_hex(hi)})" for lo, hi in effect["ranges"]) or "nothing")
 
 
