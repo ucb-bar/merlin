@@ -5,13 +5,13 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from test_compact_dense import ADAPTER, fixture
+from test_scf_commands import pointer_entry
 from xdsl.dialects import llvm
 from xdsl.dialects.builtin import ModuleOp, i64
 
 from merlin.compiler.target.systolic.dense.compact import schedule_compact_dense
 from merlin.compiler.target.systolic.convolution.dense_views import pointwise_dense_view
 from merlin.compiler.target.systolic.convolution.windows import Window2D
-from merlin.compiler.lower.host.builder import FnBuilder
 
 
 @pytest.mark.parametrize('shape,columns,dilation', [
@@ -38,15 +38,15 @@ def test_batch_and_tail_views_reach_same_dense_effect_emitter(shape, columns, di
     result = schedule_compact_dense(problem, resources, storage, ADAPTER, name='pointwise',
         dtypes=('i8', 'i8', 'i32'), external_buffers_disjoint=True, static_budget=128)
     assert result is not None
-    builder, declarations, callbacks = FnBuilder([]), {}, []
+    (builder, tensors, signature), declarations, callbacks = pointer_entry(result.kernel), {}, []
 
     def lower(instruction, operands):
         declarations[instruction] = len(operands)
         callbacks.append(instruction)
         builder.add(llvm.CallOp('actual_' + instruction, *operands.values()))
 
-    receipt = result.emit_llvm(builder, lower)
-    function = llvm.FuncOp('pointwise', llvm.LLVMFunctionType([], llvm.LLVMVoidType()), body=builder.finish())
+    receipt = result.emit_llvm(builder, lower, tensors=tensors)
+    function = llvm.FuncOp('pointwise', signature, body=builder.finish())
     module = ModuleOp([*(llvm.FuncOp('actual_' + name,
         llvm.LLVMFunctionType([i64]*count, llvm.LLVMVoidType()))
         for name, count in declarations.items()), function])

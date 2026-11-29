@@ -670,23 +670,28 @@ class DenseReadoutOverlapResult:
         self.revalidate()
         return result
 
-    def emit_index_program(self, control, lower_effect, *, complete_epoch):
+    def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Emit actual checked effects with the same encoder and full-drain callback."""
         from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
         from merlin.compiler.target.systolic.panels.pipeline import DRAIN
 
         self.revalidate()
         report = emit_index_effect_program(
-            self.kernel, control, lower_effect, complete_epoch=complete_epoch, completion_instruction=DRAIN
+            self.kernel,
+            control,
+            lower_effect,
+            complete_epoch=complete_epoch,
+            completion_instruction=DRAIN,
+            tensors=tensors,
         )
         self.revalidate()
         return report
 
-    def emit_llvm(self, builder, lower_call):
+    def emit_llvm(self, builder, lower_call, *, tensors):
         from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
-        result = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call)
+        result = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)
         self.revalidate()
         return result
 
