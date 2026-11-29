@@ -235,7 +235,7 @@ def verify_compact_loaded_sum(
     ):
         raise ValueError("loaded sum source, contract or scalar proof changed during projection")
     return dict(
-        schema="merlin.compact_loaded_sum.v1",
+        schema="merlin.compact_loaded_sum",
         kernel_sha256=digest,
         scalar_proof_sha256=contract.scalar_proof_sha256,
         layout=layout_before,
@@ -380,7 +380,7 @@ class LoadedSumEpochPlan:
         mt = (l.rows + l.tile_rows - 1) // l.tile_rows
         groups = ((self.grouped_extent + self.live_tiles - 1) // self.live_tiles) * (1 if self.flatten_rows else mt)
         return dict(
-            schema="merlin.loaded_sum_epoch_plan.v1",
+            schema="merlin.loaded_sum_epoch_plan",
             plan_sha256=self.identity,
             source_kernel_sha256=self.source_kernel_sha256,
             source_proof_sha256=self.source_proof_sha256,

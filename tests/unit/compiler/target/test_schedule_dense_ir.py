@@ -8,7 +8,7 @@ from test_compact_dense import ADAPTER, fixture, schedule
 from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, StringAttr, i64
 
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+from merlin.compiler.schedule.kernel_ir.ir import Ptr, evaluate, instances
 from merlin.compiler.dialects.schedule import BindOp, HandleType
 
 SOURCE = "a" * 64
@@ -33,7 +33,11 @@ def decision(plan):
 
 
 def calls(result):
-    return [(call.instr, tuple((k, evaluate(v, env)) for k, v in call.args)) for call, env in instances(result.kernel)]
+    def value(v, env):
+        # A declared external pointer evaluates to its buffer and byte offset.
+        return (v.tensor, evaluate(v.offset, env)) if type(v) is Ptr else evaluate(v, env)
+
+    return [(call.instr, tuple((k, value(v, env)) for k, v in call.args)) for call, env in instances(result.kernel)]
 
 
 def test_text_roundtrip_and_edited_knobs_drive_actual_checked_emission():
@@ -168,11 +172,9 @@ def test_prospective_export_is_separate_and_has_closed_dialect_dependencies(tmp_
     from merlin.compiler.target.common.export import export_shared_scheduling
     from merlin.compiler.target.common.library_sources import library_modules
 
-    assert "merlin.compiler.target.systolic.dense.plans" not in library_modules(11)
-    assert library_modules(12)[: len(library_modules(11))] == library_modules(11)
+    assert "merlin.compiler.target.systolic.dense.plans" in library_modules()
     exported = tmp_path / "export"
-    manifest = export_shared_scheduling(exported, version=12)
-    assert manifest["inventory_version"] == 12
+    manifest = export_shared_scheduling(exported)
     assert "merlin.compiler.target.systolic.dense.plans" in manifest["public_modules"]
     env = dict(os.environ, PYTHONPATH=str(exported))
     subprocess.run(

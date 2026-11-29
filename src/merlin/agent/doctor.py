@@ -4,16 +4,21 @@ Each check is small and runs the real mechanism rather than inspecting settings:
 the sandbox is asked to read Merlin's source, the broker is started and asked for
 its tools, a grader command imports Merlin. With a run config, the config's own
 grant, graders and pins are checked too. A failing check names what to fix.
+
+Inputs the run supplies to tools (``task.tool_inputs``) are checked per arm: the config's
+level, each ``--level``, or every arm of a study file. The inputs a grant receives must
+exist and work through one real broker call; none may be readable in the agent's sandbox.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,6 +107,19 @@ def _broker() -> Check:
     return Check("Merlin tool broker", "ok", f"serves {', '.join(names)} over MCP")
 
 
+def _in_sandbox(deny: tuple[Path, ...], code: str, *args: str) -> subprocess.CompletedProcess:
+    """Run Python ``code`` under the agent's sandbox profile with ``deny`` hidden."""
+    flags = cli_flags(
+        [
+            (f"permissions.{PERMISSION_PROFILE}", permission_profile(CodexSettings(deny_read=deny))),
+            ("default_permissions", PERMISSION_PROFILE),
+        ]  # fmt: skip
+    )
+    with tempfile.TemporaryDirectory() as ws:
+        return subprocess.run(["codex", "sandbox", *flags, "--", sys.executable, "-c", code, *args],
+                              cwd=ws, capture_output=True, text=True, timeout=60)  # fmt: skip
+
+
 def _sandbox() -> Check:
     """Run a command in the agent's sandbox profile and confirm Merlin's source is unreadable."""
     if shutil.which("codex") is None:
@@ -109,16 +127,7 @@ def _sandbox() -> Check:
     from merlin.agent.architect import merlin_source
 
     source = merlin_source()
-    flags = cli_flags(
-        [
-            (f"permissions.{PERMISSION_PROFILE}", permission_profile(CodexSettings(deny_read=(source,)))),
-            ("default_permissions", PERMISSION_PROFILE),
-        ]  # fmt: skip
-    )
-    probe = f"open({str(source / '__init__.py')!r}).read(); print('READABLE')"
-    with tempfile.TemporaryDirectory() as ws:
-        proc = subprocess.run(["codex", "sandbox", *flags, "--", sys.executable, "-c", probe],
-                              cwd=ws, capture_output=True, text=True, timeout=60)  # fmt: skip
+    proc = _in_sandbox((source,), f"open({str(source / '__init__.py')!r}).read(); print('READABLE')")
     if "READABLE" in proc.stdout:
         return Check("sandbox hides Merlin's source", "fail", "the agent's sandbox could read Merlin's source")
     if "PermissionError" not in proc.stderr:
@@ -147,14 +156,161 @@ def _mlir() -> Check:
     )
 
 
-def _config(path: Path) -> list[Check]:
+def _broker_calls(tool: str, bound: dict[str, Path], deny: tuple[Path, ...], calls: list[tuple[str, dict]]) -> list:
+    """Start the broker serving ``tool`` with its inputs bound, list its actions, make ``calls``; the replies."""
+    requests = [{"jsonrpc": "2.0", "id": 0, "method": "tools/list"}]
+    requests += [
+        {"jsonrpc": "2.0", "id": k, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+        for k, (name, arguments) in enumerate(calls, 1)
+    ]
+    with tempfile.TemporaryDirectory() as ws:
+        argv = [sys.executable, "-m", "merlin.agent.nodes.tools.broker", "--tools", tool, "--workspace", ws]
+        argv += [a for p in deny for a in ("--deny", str(p))]
+        argv += [a for param, path in sorted(bound.items()) for a in ("--bind", f"{tool}.{param}={path}")]
+        proc = subprocess.run(argv, input="".join(json.dumps(r) + "\n" for r in requests),
+                              capture_output=True, text=True, timeout=300)  # fmt: skip
+    replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip().startswith("{")]
+    if len(replies) != len(requests):
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[-300:] or f"broker exited {proc.returncode}")
+    return [r.get("result", r.get("error")) for r in replies]
+
+
+def _broker_hides(
+    tool: str, bound: dict[str, Path], deny: tuple[Path, ...], calls=()
+) -> tuple[list, list, str | None]:
+    """The actions the broker serves, its replies to ``calls``, and a problem if the agent can pass a bound input."""
+    listing, *replies = _broker_calls(tool, bound, deny, list(calls))
+    exposed = sorted({p for t in listing["tools"] for p in t["inputSchema"]["properties"]} & set(bound))
+    names = [t["name"] for t in listing["tools"]]
+    return names, replies, (f"the agent's schema still offers {', '.join(exposed)}" if exposed else None)
+
+
+def _probe_circt(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
+    """A real broker call: ``circt_show`` lists the bound facts, and extraction is not offered."""
+    name = "circt_show lists bound facts"
+    names, (reply,), problem = _broker_hides("circt", bound, deny, [("circt_show", {})])
+    text = "".join(c.get("text", "") for c in reply.get("content", []))
+    if "circt_extract" in names:
+        problem = "circt_extract is still served although the run supplies the facts"
+    if problem or reply.get("isError"):
+        return Check(name, "fail", problem or text.strip()[-300:])
+    facts = [line for line in text.splitlines() if line.strip()]
+    return Check(name, "ok", f"listed {len(facts)} lines through the broker; circt_extract not served")
+
+
+def _probe_cca(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
+    """The bound target loads against the bound facts, and the agent's ``cca_lift`` schema omits both."""
+    name = "cca target loads with facts"
+    _, _, problem = _broker_hides("cca", bound, deny)
+    if problem:
+        return Check(name, "fail", problem)
+    if not {"target", "facts"} <= set(bound):
+        return Check(name, "info", f"only {', '.join(sorted(bound))} bound; nothing to load")
+    try:
+        from merlin.tools.cca.lifting import load_target
+
+        target = load_target(bound["target"], bound["facts"])
+    except Exception as exc:  # noqa: BLE001 - any load failure is the finding
+        return Check(name, "fail", f"{type(exc).__name__}: {exc}")
+    return Check(name, "ok", f"{target.design}: {len(target.patterns)} commands, {len(target.roles)} roles")
+
+
+# A live check per tool whose inputs a run may bind: one real use of the bound inputs.
+PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {"circt": _probe_circt, "cca": _probe_cca}
+
+_READ = """import os, sys
+for p in sys.argv[1:]:
+    try:
+        os.listdir(p) if os.path.isdir(p) else open(p, "rb").read(1)
+        print("READABLE", p)
+    except OSError as exc:
+        print(type(exc).__name__, p)
+"""
+
+
+def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
+    """Under the agent's sandbox profile (the run's hidden paths), no bound input can be read."""
+    name = "sandbox hides the tool inputs"
+    unset = [b.problem for b in config.tool_inputs if b.problem]
+    if unset:
+        return Check(name, "fail", "; ".join(unset) + ": cannot hide it from any arm")
+    paths = list(dict.fromkeys(str(b.path) for b in config.tool_inputs if b.path.exists()))
+    if not paths:
+        return Check(name, "skip", "no bound input exists on this machine")
+    if shutil.which("codex") is None:
+        return Check(name, "skip", "codex CLI missing")
+    proc = _in_sandbox(deny, _READ, *paths)
+    results = dict(reversed(line.split(" ", 1)) for line in proc.stdout.splitlines() if " " in line)
+    leaked = [p for p in paths if results.get(p) == "READABLE"]
+    unclear = [p for p in paths if results.get(p) not in ("READABLE", "PermissionError")]
+    if leaked or unclear:
+        detail = f"readable: {', '.join(leaked)}" if leaked else (proc.stderr or proc.stdout).strip()[-300:]
+        return Check(name, "fail", detail)
+    return Check(name, "ok", f"{len(paths)} bound paths: Permission denied inside the sandbox")
+
+
+def _tool_inputs(config, experiments) -> list[Check]:
+    """Per arm: the bound inputs its grant receives exist and work through the broker; once: none is readable."""
+    from merlin.agent.architect import RunError, bindings, hidden_paths, resolve_grant, tool_input_problems
+
+    if not config.tool_inputs:
+        return []
+    deny = hidden_paths(config)
+    checks, probed = [], {}
+    for experiment in experiments:
+        try:
+            grant = resolve_grant(dataclasses.replace(config, experiment=experiment))
+        except RunError as exc:
+            checks.append(Check(f"EL{experiment.level} tool inputs", "fail", str(exc)))
+            continue
+        problems = tool_input_problems(config, grant)
+        supplied = bindings(config, grant)
+        hidden = sorted(b.name for b in config.tool_inputs if b.tool not in supplied)
+        detail = "; ".join(
+            part
+            for part in (
+                "supplied: " + ", ".join(f"{t}.{p}" for t, ps in supplied.items() for p in sorted(ps))
+                if supplied
+                else "",
+                "hidden only: " + ", ".join(hidden) if hidden else "",
+            )
+            if part
+        )
+        checks.append(Check(f"{grant.id} tool inputs", "fail" if problems else "ok", "; ".join(problems) or detail))
+        if problems:
+            continue
+        for tool, bound in supplied.items():
+            if tool not in PROBES:
+                continue
+            if tool not in probed:
+                try:
+                    probed[tool] = PROBES[tool](bound, deny)
+                except Exception as exc:  # noqa: BLE001 - a crashed probe is a failed check
+                    probed[tool] = Check(tool, "fail", f"{type(exc).__name__}: {exc}")
+            check = probed[tool]
+            checks.append(dataclasses.replace(check, name=f"{grant.id} {check.name}"))
+    checks.append(_sandbox_hides_inputs(config, deny))
+    return checks
+
+
+def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
     from merlin.agent.architect import resolve_grant
     from merlin.agent.config import ConfigError, load_config
 
     try:
+        study = None
+        if "arms" in json.loads(path.read_text()):
+            from merlin.agent.study import load_study
+
+            study = load_study(path)
+            path = study.run_config
         config = load_config(path)
-    except ConfigError as exc:
+    except (ConfigError, OSError, json.JSONDecodeError) as exc:
         return [Check("config", "fail", str(exc))]
+    if levels:
+        experiments = [dataclasses.replace(config.experiment, level=n) for n in levels]
+    else:
+        experiments = list(study.arms) if study else [config.experiment]
     checks = [Check("config", "ok", f"{config.name}: loop {config.loop}")]
     try:
         grant = resolve_grant(config)
@@ -176,10 +332,10 @@ def _config(path: Path) -> list[Check]:
             "" if hidden or public else ": add it to codex.deny_read so the author cannot read it"
         )
         checks.append(Check(f"grader tier {tier.name}", status, detail))
-    return checks
+    return checks + _tool_inputs(config, experiments)
 
 
-def run(config: Path | None = None) -> list[Check]:
+def run(config: Path | None = None, levels: Sequence[int] = ()) -> list[Check]:
     steps: list[Callable[[], Check | list[Check]]] = [
         _codex,
         _git,
@@ -193,5 +349,5 @@ def run(config: Path | None = None) -> list[Check]:
     for step in steps:
         result = step()
         checks += result if isinstance(result, list) else [result]
-    checks += _config(config) if config is not None else [_helpers(CodexSettings())]
+    checks += _config(config, levels) if config is not None else [_helpers(CodexSettings())]
     return checks

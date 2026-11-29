@@ -384,7 +384,7 @@ SPAD_REQUANT_SPAD_REQUANT_RS2_FIELDS = fields([
 ISA = {
     # Frozen source configuration used to derive these instruction layouts.
     "configuration_sha256": '093c0f1951c43f40aca50881d2f5b9ca39378fb7fa8999f84a69d85da5934eff',
-    "schema": "merlin.design.isa.v1", "target": "mx_gemmini", "xlen": 64,
+    "schema": "merlin.design.isa", "target": "mx_gemmini", "xlen": 64,
     "instructions": [
     {"id": 'CONFIG', "priority": 0, "encoding": "word",
      "width": 32, "mask": 0xfe00007f, "match": 0x7b,

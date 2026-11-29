@@ -1,0 +1,351 @@
+"""Tool inputs the run supplies (task.tool_inputs): injected by the broker, hidden from every arm, recorded."""
+
+import dataclasses
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from scripted import EXAMPLE, RIGHT, ScriptedRunner, report
+
+from merlin.agent import Architect, ConfigError, Experiment, RunError, load_config
+from merlin.agent.architect import tool_input_problems
+from merlin.agent.codex import TurnStatus
+from merlin.agent.config import BoundInput
+from merlin.agent.experiments import resolve
+from merlin.agent.nodes.steps.decide import StopReason
+from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, toolset
+from merlin.agent.nodes.tools import broker as broker_module
+from merlin.agent.nodes.tools.broker import Broker
+from merlin.agent.state import RunState
+from merlin.agent.subagents import AUTHOR
+from merlin.oot.repository import provenance
+
+REPO = Path(__file__).resolve().parents[3]
+CIRCT_FIXTURES = REPO / "tests" / "fixtures" / "circt"
+COMPILER = REPO / "examples" / "designs" / "gemmini" / "experiments" / "compiler"
+
+
+@pytest.fixture(autouse=True)
+def _no_codex_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+
+
+@pytest.fixture(scope="module")
+def facts(tmp_path_factory):
+    """A real ``merlin circt extract`` directory, from the CIRCT unit-test fixture."""
+    from merlin.tools.circt import api
+
+    out = tmp_path_factory.mktemp("facts")
+    api.extract(top="Top", out=out, source_root=CIRCT_FIXTURES, hw=CIRCT_FIXTURES / "accel.generic.mlir",
+                commands=["Top:io_cmd_*"], name="accel")  # fmt: skip
+    return out
+
+
+def _inputs(tmp_path):
+    hidden = tmp_path / "inputs"
+    (hidden / "facts").mkdir(parents=True, exist_ok=True)
+    (hidden / "facts" / "facts.json").write_text("{}")
+    (hidden / "cca.json").write_text("{}")
+    return hidden
+
+
+def _config_file(tmp_path, tool_inputs):
+    raw = json.loads(EXAMPLE.read_text())
+    base = EXAMPLE.parent
+    raw["task"]["tool_inputs"] = tool_inputs
+    for key in ("prompt_file", "instructions_file"):
+        raw["task"][key] = str(base / raw["task"][key])
+    raw["task"]["skills"] = [str(base / s) for s in raw["task"].get("skills", ())]
+    raw["workspace_template"] = str(base / raw["workspace_template"])
+    for tier in raw["grader"]["tiers"]:
+        tier["cwd"] = str(base / tier.get("cwd", "."))
+    raw["codex"]["deny_read"] = [str(base / p) for p in raw["codex"].get("deny_read", ())]
+    path = tmp_path / "cfg" / "run.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(raw))
+    return path
+
+
+# ---- config ----------------------------------------------------------------------------------
+
+
+def test_tool_inputs_resolve_relative_to_the_config_or_from_the_environment(tmp_path, monkeypatch):
+    hidden = _inputs(tmp_path)
+    monkeypatch.setenv("MERLIN_TEST_INPUTS", str(hidden))
+    monkeypatch.delenv("MERLIN_TEST_UNSET", raising=False)
+    path = _config_file(tmp_path, {
+        "cca": {"target": "../inputs/cca.json", "facts": "$MERLIN_TEST_INPUTS/facts"},
+        "circt": {"facts": "$MERLIN_TEST_UNSET"},
+    })  # fmt: skip
+    config = load_config(path, run_dir=tmp_path / "run")
+    by_name = {b.name: b for b in config.tool_inputs}
+    assert by_name["cca.target"].path == hidden / "cca.json"
+    assert by_name["cca.facts"].path == hidden / "facts" and by_name["cca.facts"].problem is None
+    assert by_name["circt.facts"].path is None
+    assert "$MERLIN_TEST_UNSET is not set" in by_name["circt.facts"].problem
+    assert config.bound("cca") == {"target": hidden / "cca.json", "facts": hidden / "facts"}
+    assert config.bound("circt") == {}
+
+
+def test_a_tool_input_may_not_overlap_the_workspace(tmp_path):
+    config = load_config(EXAMPLE, run_dir=tmp_path / "run")
+    for path in (config.workspace / "facts", config.workspace.parent):
+        with pytest.raises(ConfigError, match="overlaps the workspace"):
+            dataclasses.replace(config, tool_inputs=(BoundInput("cca", "facts", "x", path),)).validate()
+
+
+def test_the_gemmini_compiler_experiment_binds_the_cca_target_and_the_facts():
+    config = load_config(COMPILER / "run.json")
+    specs = {b.name: b.spec for b in config.tool_inputs}
+    assert specs == {"cca.target": "../../cca.json", "cca.facts": "$MERLIN_GEMMINI_FACTS_DIR",
+                     "circt.facts": "$MERLIN_GEMMINI_FACTS_DIR"}  # fmt: skip
+    target = next(b for b in config.tool_inputs if b.name == "cca.target")
+    assert target.path == REPO / "examples" / "designs" / "gemmini" / "cca.json" and target.path.is_file()
+
+
+# ---- broker ----------------------------------------------------------------------------------
+
+
+def _broker(tmp_path, *names, bindings=None, deny=()):
+    ws = tmp_path / "ws"
+    ws.mkdir(exist_ok=True)
+    return Broker([TOOLS[n] for n in names], ws, [tmp_path / "hidden", *deny], tmp_path / "broker.jsonl", bindings)
+
+
+def _listing(broker):
+    out = io.StringIO()
+    broker.serve(io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"), out)
+    return {t["name"]: t["inputSchema"] for t in json.loads(out.getvalue())["result"]["tools"]}
+
+
+def test_bound_inputs_leave_the_schema_and_an_action_producing_one_is_not_served(tmp_path):
+    hidden = _inputs(tmp_path)
+    bindings = {"cca": {"target": hidden / "cca.json", "facts": hidden / "facts"}, "circt": {"facts": hidden}}
+    tools = _listing(_broker(tmp_path, "cca", "circt", bindings=bindings))
+    lift = tools["cca_lift"]
+    assert "target" not in lift["properties"] and "facts" not in lift["properties"]
+    assert "target" not in lift["required"] and "facts" not in lift["required"] and "out" in lift["required"]
+    assert "circt_extract" not in tools and set(tools["circt_show"]["properties"]) == {"fact", "kind"}
+    # Without bindings the agent sees and must give every input.
+    unbound = _listing(_broker(tmp_path, "cca", "circt"))
+    assert {"target", "facts"} <= set(unbound["cca_lift"]["required"]) and "circt_extract" in unbound
+
+
+def test_the_broker_injects_bound_inputs_it_hides_and_refuses_overrides(tmp_path, monkeypatch):
+    hidden = _inputs(tmp_path)
+    seen = []
+    monkeypatch.setattr(broker_module, "_run", lambda tool, argv: (seen.append(argv), (0, f"read {argv[-1]}"))[1])
+    bindings = {"cca": {"target": hidden / "cca.json", "facts": hidden / "facts"}}
+    # The bound paths are on the deny list (the architect puts them there), yet the broker supplies them.
+    broker = _broker(tmp_path, "cca", bindings=bindings, deny=[hidden])
+    text, error = broker.call("cca_lift", {"elf": "a.elf", "out": "lifted"})
+    assert not error
+    (argv,) = seen
+    assert argv[argv.index("--target") + 1] == str(hidden / "cca.json")
+    assert argv[argv.index("--facts") + 1] == str(hidden / "facts")
+    # The agent may neither override a bound input nor pass a hidden path itself.
+    override = broker.call("cca_lift", {"elf": "a.elf", "out": "o", "facts": str(tmp_path / "ws" / "mine")})
+    named = broker.call("cca_show", {"out": str(hidden / "facts")})
+    assert override == ("refused: facts: supplied by the run; leave it out", True)
+    assert named[1] and "not readable in this run" in named[0]
+    assert len(seen) == 1
+    log = [json.loads(line) for line in (tmp_path / "broker.jsonl").read_text().splitlines()]
+    assert log[0]["bound"] == ["facts", "target"] and "facts" not in log[0]["arguments"]
+    assert [e.get("refused", False) for e in log] == [False, True, True]
+
+
+def test_the_broker_ignores_bindings_of_tools_it_does_not_serve(tmp_path):
+    hidden = _inputs(tmp_path)
+    broker = _broker(tmp_path, "design", bindings={"cca": {"target": hidden / "cca.json"}})
+    assert broker.bindings == {} and "cca_lift" not in broker.actions
+
+
+def test_circt_show_lists_bound_facts_through_the_broker_and_hides_where_they_are(tmp_path, facts):
+    broker = _broker(tmp_path, "circt", bindings={"circt": {"facts": facts}}, deny=[facts])
+    text, error = broker.call("circt_show", {"kind": "storage"})
+    assert not error and "storage.Spad.banks" in text
+    text, error = broker.call("circt_show", {"fact": "decode.Ctrl.io_cmd_funct.7f"})
+    assert not error and "val is_load = funct === LOAD_CMD" in text
+    assert broker.call("circt_extract", {"top": "Top"}) == ("unknown action circt_extract", True)
+    assert broker._redacted(f"wrote {facts}/facts.json", {"facts": facts}) == "wrote <facts>/facts.json"
+
+
+def test_the_broker_command_line_takes_bindings(tmp_path, facts):
+    (tmp_path / "ws").mkdir()
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "circt_show", "arguments": {}}},
+    ]
+    argv = [sys.executable, "-m", "merlin.agent.nodes.tools.broker", "--tools", "circt",
+            "--workspace", str(tmp_path / "ws"), "--deny", str(facts), "--bind", f"circt.facts={facts}"]  # fmt: skip
+    proc = subprocess.run(argv, input="".join(json.dumps(r) + "\n" for r in requests), capture_output=True,
+                          text=True, env={"PYTHONPATH": str(REPO / "src")}, timeout=120)  # fmt: skip
+    listing, call = (json.loads(line)["result"] for line in proc.stdout.splitlines())
+    assert [t["name"] for t in listing["tools"]] == ["circt_show"]
+    assert not call["isError"] and "decode.Ctrl.io_cmd_funct.7f" in call["content"][0]["text"]
+    bad = subprocess.run([*argv[:-2], "--bind", "cca.target=x"], capture_output=True, text=True,
+                         env={"PYTHONPATH": str(REPO / "src")}, timeout=60)  # fmt: skip
+    assert bad.returncode == 2 and "input of a served tool" in bad.stderr
+
+
+def test_the_broker_launch_binds_only_served_tools(tmp_path):
+    bindings = {"circt": {"facts": tmp_path / "facts"}, "cca": {"target": tmp_path / "cca.json"}}
+    launch = BrokerLaunch(tmp_path / "ws", (tmp_path / "facts",), tmp_path / "broker.jsonl", bindings=bindings)
+    (server,) = toolset([TOOLS["circt"], TOOLS["design"]], launch).mcp
+    assert f"circt.facts={tmp_path / 'facts'}" in server.command
+    assert not any(str(a).startswith("cca.") for a in server.command)
+    assert "circt_show" in server.tools and "circt_extract" not in server.tools
+
+
+# ---- architect -------------------------------------------------------------------------------
+
+
+def _architect(tmp_path, level, tool_inputs, steps=()):
+    config = load_config(EXAMPLE, run_dir=tmp_path / "run")
+    config = dataclasses.replace(config, experiment=Experiment(level), tool_inputs=tool_inputs)
+    runners = {"author": ScriptedRunner(config.workspace, list(steps))}
+    return Architect(config, runners=runners, sleep=lambda s: None)
+
+
+def _bound(tmp_path):
+    hidden = _inputs(tmp_path)
+    return hidden, (
+        BoundInput("cca", "target", "cca.json", hidden / "cca.json"),
+        BoundInput("cca", "facts", "$FACTS", hidden / "facts"),
+        BoundInput("circt", "facts", "$FACTS", hidden / "facts"),
+    )
+
+
+def test_bound_inputs_are_hidden_in_every_arm_and_supplied_only_to_granted_tools(tmp_path):
+    hidden, bound = _bound(tmp_path)
+    el1, el3, el4 = (_architect(tmp_path, n, bound) for n in (1, 3, 4))
+    for arch in (el1, el3, el4):
+        assert hidden / "cca.json" in arch.deny and hidden / "facts" in arch.deny
+    assert el1.bindings == {}
+    assert el3.bindings == {"cca": {"target": hidden / "cca.json", "facts": hidden / "facts"}}
+    assert el4.bindings["circt"] == {"facts": hidden / "facts"}
+    assert el4.merlin_tools["circt"] == ("circt_show",) and "cca_lift" in el4.merlin_tools["cca"]
+
+
+def test_the_grant_and_the_experiment_record_carry_each_inputs_digest(tmp_path):
+    hidden, bound = _bound(tmp_path)
+    arch = _architect(tmp_path, 3, bound, [(RIGHT, TurnStatus.COMPLETED, report("done"))])
+    assert arch.run().reason is StopReason.SOLVED
+    grant = json.loads((arch.run_dir / "grant.json").read_text())
+    inputs = grant["tool_inputs"]
+    assert inputs["cca"]["target"] == {"spec": "cca.json", "path": str(hidden / "cca.json"),
+                                       "sha256": provenance.digest(hidden / "cca.json"), "granted": True}  # fmt: skip
+    assert inputs["cca"]["facts"]["sha256"] == provenance.digest(hidden / "facts")  # a directory's digest
+    assert inputs["circt"]["facts"]["granted"] is False  # EL3: hidden, not supplied
+    record = arch._experiment_record(RunState.load(arch.run_dir), StopReason.SOLVED, "version-1")
+    assert record["task"]["tool_inputs"] == inputs
+    assert str(hidden / "facts") in record["task"]["hidden_paths"]
+    developer = (arch.run_dir / "prompts" / "author.md").read_text()
+    assert "This run supplies `facts` and `target` to `cca` itself" in developer
+    assert "## circt" not in developer
+
+
+def test_unresolved_or_missing_inputs_refuse_the_run(tmp_path):
+    hidden, bound = _bound(tmp_path)
+    unset = (*bound[:2], BoundInput("circt", "facts", "$NOPE", None))
+    with pytest.raises(RunError, match=r"\$NOPE is not set"):
+        _architect(tmp_path, 1, unset)  # cannot be hidden, so no arm may start
+    missing = (BoundInput("cca", "target", "x", tmp_path / "absent.json"),)
+    _architect(tmp_path, 1, missing)  # not granted at EL1: hiding an absent path is harmless
+    with pytest.raises(RunError, match="absent.json does not exist"):
+        _architect(tmp_path, 3, missing)
+    with pytest.raises(RunError, match="cca has no input 'elf2'"):
+        _architect(tmp_path, 3, (BoundInput("cca", "elf2", "x", hidden),))
+    with pytest.raises(RunError, match="not a Merlin broker tool"):
+        _architect(tmp_path, 3, (BoundInput("web_search", "q", "x", hidden),))
+
+
+def test_a_study_plan_reports_missing_inputs_per_arm(tmp_path):
+    from merlin.agent.study import blocking, load_study, plan
+
+    path = _config_file(tmp_path, {"cca": {"target": "../absent.json"}})
+    study_file = path.parent / "study.json"
+    study_file.write_text(json.dumps({"name": "s", "run": "run.json", "repeats": 3, "eval_seed": 1,
+                                      "arms": [{"level": 1}, {"level": 3}]}))  # fmt: skip
+    _, problems = plan(load_study(study_file, out=tmp_path / "study"))
+    (problem,) = blocking(problems)
+    assert problem.startswith("arm EL3: task.tool_inputs cca.target:") and "does not exist" in problem
+
+
+def test_the_author_is_told_which_inputs_the_run_supplies():
+    grant = resolve(4)
+    text = AUTHOR.instructions("", grant.tools, {"cca": ["target", "facts"], "circt": ["facts"]})
+    assert "This run supplies `facts` and `target` to `cca` itself" in text
+    assert "This run supplies `facts` to `circt` itself" in text
+    assert "`circt_show()` lists every fact" in text and "circt_extract" not in text
+    unbound = AUTHOR.instructions("", grant.tools)
+    assert "circt_extract(" in unbound and "supplies" not in unbound
+
+
+# ---- doctor ----------------------------------------------------------------------------------
+
+
+def test_doctor_checks_inputs_per_arm_with_one_probe_per_tool(tmp_path, monkeypatch):
+    from merlin.agent import doctor
+
+    hidden, bound = _bound(tmp_path)
+    config = dataclasses.replace(load_config(EXAMPLE, run_dir=tmp_path / "run"), tool_inputs=bound)
+    calls = []
+
+    def probe(tool):
+        def run(inputs, deny):
+            calls.append(tool)
+            assert hidden / "facts" in deny  # the broker reads inputs that are hidden from the agent
+            return doctor.Check(f"{tool} works", "ok", str(sorted(inputs)))
+
+        return run
+
+    monkeypatch.setattr(doctor, "PROBES", {"cca": probe("cca"), "circt": probe("circt")})
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/bin/codex")
+    sandbox = []
+
+    def in_sandbox(deny, code, *paths):
+        sandbox.append((deny, paths))
+        return subprocess.CompletedProcess([], 0, "".join(f"PermissionError {p}\n" for p in paths), "")
+
+    monkeypatch.setattr(doctor, "_in_sandbox", in_sandbox)
+    checks = {c.name: c for c in doctor._tool_inputs(config, [Experiment(1), Experiment(3), Experiment(4)])}
+    assert checks["EL1 tool inputs"].status == "ok" and "hidden only: cca.facts" in checks["EL1 tool inputs"].detail
+    assert checks["EL3 cca works"].detail == "['facts', 'target']" and "EL3 circt works" not in checks
+    assert checks["EL4 circt works"].status == "ok"
+    assert calls == ["cca", "circt"]  # each probe runs once, whatever the number of arms
+    assert checks["sandbox hides the tool inputs"].status == "ok"
+    ((deny, paths),) = sandbox
+    assert set(paths) == {str(hidden / "cca.json"), str(hidden / "facts")} and hidden / "cca.json" in deny
+
+    monkeypatch.setattr(doctor, "_in_sandbox", lambda deny, code, *paths: subprocess.CompletedProcess(
+        [], 0, "".join(f"READABLE {p}\n" for p in paths), ""))  # fmt: skip
+    leaked = doctor._sandbox_hides_inputs(config, ())
+    assert leaked.status == "fail" and str(hidden / "facts") in leaked.detail
+
+
+def test_doctor_reports_a_missing_binding_clearly(tmp_path, monkeypatch):
+    from merlin.agent import doctor
+
+    path = _config_file(tmp_path, {"cca": {"target": "../absent.json", "facts": "$MERLIN_TEST_UNSET"}})
+    monkeypatch.delenv("MERLIN_TEST_UNSET", raising=False)
+    config = load_config(path, run_dir=tmp_path / "run")
+    checks = {c.name: c for c in doctor._tool_inputs(config, [Experiment(1), Experiment(3)])}
+    assert checks["EL1 tool inputs"].status == "fail" and "$MERLIN_TEST_UNSET is not set" in checks[
+        "EL1 tool inputs"].detail  # fmt: skip
+    assert "absent.json does not exist" in checks["EL3 tool inputs"].detail
+    assert checks["sandbox hides the tool inputs"].status == "fail"
+    assert tool_input_problems(config, resolve(1)) == [checks["EL1 tool inputs"].detail]
+
+
+def test_doctor_probes_call_the_real_broker(tmp_path, facts):
+    from merlin.agent import doctor
+
+    listed = doctor._probe_circt({"facts": facts}, (facts,))
+    assert listed.status == "ok" and "circt_extract not served" in listed.detail
+    (tmp_path / "cca.json").write_text(json.dumps({"schema": "wrong"}))
+    bad = doctor._probe_cca({"target": tmp_path / "cca.json", "facts": facts}, (tmp_path,))
+    assert bad.status == "fail" and "merlin.cca_target" in bad.detail

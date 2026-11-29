@@ -110,107 +110,6 @@ def generation_run_roots(target: str, engine: int | str) -> tuple[Path, Path]:
     return runs_root(target, GENERATION_SUITES[str(engine)]), phase_runs_root(target, engine)
 
 
-# Logical grant identities in archived protocols remain stable. Only a selected
-# current-layout source owner translates them to the new physical locations.
-_GRANT_PREFIXES = (
-    (
-        "merlin/experiments/reference-data/joint-public-plan-library",
-        "experiments/inputs/joint-public-plan-library",
-    ),
-    ("merlin/tests/data/cca_asm", "experiments/inputs/cca-asm"),
-    ("merlin/tests/data/opu_shapes", "experiments/inputs/opu-shapes"),  # target-ok: archived path identity
-    ("merlin/contract/capsules", "experiments/corpora"),
-    ("contract/capsules", "experiments/corpora"),
-    ("merlin/contract", "src/merlin/resources/contracts"),
-    ("contract", "src/merlin/resources/contracts"),
-    ("merlin/schemas", "src/merlin/resources/schemas"),
-    ("schemas", "src/merlin/resources/schemas"),
-    ("merlin/prompts", "src/merlin/resources/prompts"),
-    ("prompts", "src/merlin/resources/prompts"),
-    ("merlin/runtime", "src/merlin/runtime/native"),
-    ("runtime", "src/merlin/runtime/native"),
-    ("merlin/targets", "experiments/inputs/target-inputs"),
-    ("targets", "experiments/inputs/target-inputs"),
-    ("merlin/tests", "tests"),
-    ("merlin/benchmarks", "examples/workloads/benchmarks"),
-    ("benchmarks", "examples/workloads/benchmarks"),
-    ("merlin/experiments", "experiments/studies"),
-    *(
-        ("experiments/" + name, "experiments/studies/" + name)
-        for name in (
-            "agent_bench",
-            "agent_recipe_select_v0",
-            "agentic_report",
-            "capsule_bench",
-            "cpu_host_compiler_v0",
-            "dataset_accuracy",
-            "gemmini_cert",  # target-ok: archived path identity
-            "gemmini_perf_bench",  # target-ok: archived path identity
-            "gsim_wholemodel",
-            "kernel_policy",
-            "llm_kernel_vs_compiler_v0",
-            "muon_perf_bench_v0",  # target-ok: archived path identity
-            "performance_contract",
-            "scheduled_backend_v0",
-            "targetgen_evals",
-            "voyager_h2h",
-        )
-    ),
-)
-
-
-def _layout_version(owner: Path) -> int | None:
-    """Read the selected owner's layout declaration, never infer it from path existence."""
-    import json
-
-    manifest = owner / "build_tools/package_resources.json"
-    if not manifest.is_file():
-        return None
-    return json.loads(manifest.read_text(encoding="utf-8")).get("version")
-
-
-def resolve_grant(rel: str, *, root: Path | None = None) -> Path:
-    """Resolve a logical grant within its explicitly selected source owner.
-
-    Current owners declare layout version 2. Their old resource identities map
-    explicitly; current project-relative paths remain literal. Archived version-1
-    owners keep their original layout and documented shorthand. A missing path
-    never redirects a grant to another owner or changes its meaning.
-    """
-    owner = Path(root) if root is not None else repo_root()
-    logical = Path(rel).as_posix()
-    version = _layout_version(owner)
-    if version == 2:
-        # Public benchmark specs have one package-owned authority; captures and
-        # executable study inputs remain outside the installed package.
-        benchmark = next(
-            (logical[len(prefix) :] for prefix in ("merlin/benchmarks/", "benchmarks/") if logical.startswith(prefix)),
-            None,
-        )
-        if benchmark is not None:
-            import json
-
-            document = json.loads((owner / "build_tools/package_resources.json").read_text(encoding="utf-8"))
-            public = "src/merlin/resources/benchmarks/" + benchmark
-            if public in document["files"]:
-                return owner / public
-        for old, new in _GRANT_PREFIXES:
-            if logical == old or logical.startswith(old + "/"):
-                return owner / (new + logical[len(old) :])
-    elif version == 1 and logical.split("/", 1)[0] in {
-        "experiments",
-        "contract",
-        "schemas",
-        "prompts",
-        "runtime",
-        "targets",
-        "benchmarks",
-        "tests",
-    }:
-        return owner / "merlin" / logical
-    return owner / rel
-
-
 def _package_dir() -> Path:
     """Resource owner selected by the implementation or an explicit project root."""
     selected = os.environ.get("MERLIN_REPO_ROOT")
@@ -227,9 +126,6 @@ def data_path(*parts: str) -> Path:
     rel = Path(*parts)
     if rel.is_absolute() or ".." in rel.parts or not rel.parts:
         raise ValueError(f"resource path must be package-relative: {rel}")
-    selected = os.environ.get("MERLIN_REPO_ROOT")
-    if selected and _layout_version(Path(selected)) == 1:
-        return Path(selected).joinpath("merlin", *parts)
     kind, *tail = rel.parts
     if kind == "runtime":
         return _package_dir().joinpath("runtime", "native", *tail)
@@ -351,7 +247,7 @@ def runs_dir() -> Path:
 
 
 def artifacts_dir() -> Path:
-    """Return ``<repo>/out/artifacts`` (versioned products, measurements, caches, recaptures)."""
+    """Return ``<repo>/out/artifacts`` (products, measurements, caches, recaptures)."""
     return out_dir() / "artifacts"
 
 

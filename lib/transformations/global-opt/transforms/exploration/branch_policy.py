@@ -452,7 +452,7 @@ def execute_policy(
         artifact,
         session.module,
         dict(
-            schema="merlin.compiler_pipeline_policy.v1",
+            schema="merlin.compiler_pipeline_policy",
             selected_variant=selected.name,
             fallback_selected=fallback,
             decisions=decisions,
@@ -648,7 +648,7 @@ def evaluate_variants(
                     session.analysis(output),
                     session.module,
                     dict(
-                        schema="merlin.compiler_pipeline_variant.v1",
+                        schema="merlin.compiler_pipeline_variant",
                         variant=asdict(variant),
                         source=asdict(source_stamp),
                         prefix_passes=prefix_records,

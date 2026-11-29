@@ -9,6 +9,7 @@ import yaml
 
 from merlin.compiler.target.systolic.dense.contracts import DENSE_FIELDS, DENSE_POINTER_FIELDS, dense_contract_draft
 from merlin.compiler.target.common.pipeline.selected_contracts import inspect_scheduling_draft, read_scheduling_contracts, scheduling_spec_draft
+from hardware_fixture import synthetic
 from test_selected_dense_contracts import inputs
 
 
@@ -17,10 +18,10 @@ def encoded(value):
 
 
 def test_missing_sections_have_editable_unknowns_and_no_assumed_semantics():
-    software = {"schema": "merlin.software_spec.v1", "target": "independent", "status": "reviewed",
+    software = {"schema": "merlin.software_spec", "target": "independent", "status": "reviewed",
                 "existing_public_field": {"retain": True}}
     before = copy.deepcopy(software)
-    draft = scheduling_spec_draft(software, target="independent", dense_schema="merlin.dense_schedule.v2")
+    draft = scheduling_spec_draft(software, target="independent", dense=True)
     assert software == before and draft["status"] == "draft"
     assert draft["existing_public_field"] == software["existing_public_field"]
     dense = draft["scheduling"]["dense"]
@@ -29,7 +30,7 @@ def test_missing_sections_have_editable_unknowns_and_no_assumed_semantics():
     assert all(value is None for value in dense["semantics"].values())
     assert all(value is None for value in dense["instructions"].values())
     assert draft["scheduling"]["configuration"] is None  # Empty would assert no config effects.
-    result = inspect_scheduling_draft(b'{"facts":{"target":"independent"}}', encoded(draft),
+    result = inspect_scheduling_draft(json.dumps(synthetic({"target": "independent"})).encode(), encoded(draft),
                                      target="independent", require_dense=True)
     assert result["status"] == "incomplete" and result["qualification"] == "not_established"
     assert ["scheduling", "dense", "semantics", "completion"] in result["unknown_fields"]
@@ -62,7 +63,10 @@ def test_raw_encoding_with_unknown_effects_cannot_unlock_dense(tmp_path):
     document = yaml.safe_load(selected.software_bytes)
     for instruction in document["isa"]["instructions"]:
         instruction.pop("effects")
-    document["isa"]["resources"] = []
+    # Only the address spaces the pointer operands name remain declared.
+    document["isa"]["resources"] = [
+        r for r in document["isa"]["resources"] if r["name"] in ("input_lhs", "input_rhs", "output")
+    ]
     result = inspect_scheduling_draft(selected.facts_bytes, encoded(document), target="neutral", require_dense=True)
     assert result["isa"]["status"] == "resolved_declaration"
     assert len(result["isa"]["unknown_effects"]) == 5
@@ -90,10 +94,9 @@ def test_changed_facts_pin_is_not_repaired_and_different_isa_is_not_overwritten(
     assert result["facts_sha256"] == hashlib.sha256(changed).hexdigest()
 
 
-def test_draft_version_refuses_unknown_and_has_no_shared_mutable_cells():
-    with pytest.raises(ValueError, match="version"):
-        dense_contract_draft(schema="unknown")
-    left = dense_contract_draft(schema="merlin.dense_schedule.v1")
-    right = dense_contract_draft(schema="merlin.dense_schedule.v1")
+def test_draft_has_no_shared_mutable_cells():
+    left = dense_contract_draft()
+    right = dense_contract_draft()
+    assert left["schema"] == "merlin.dense_schedule"
     left["storage"]["lhs"]["row_bytes"]["fact"] = ["a"]
     assert right["storage"]["lhs"]["row_bytes"]["fact"] is None

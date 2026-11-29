@@ -1,4 +1,4 @@
-schema = "m2m.workload.v1"
+schema = "m2m.workload"
 name = "merlin_attention_fixture"
 description = "One attention block for the static per-head attention path of Merlin's frontend tests"
 entry = "model:build"

@@ -1,4 +1,4 @@
-"""Read a model2MLIR capture bundle (``m2m.bundle.v1``) without importing model2MLIR.
+"""Read a model2MLIR capture bundle (``m2m.bundle``) without importing model2MLIR.
 
 ``open_bundle`` checks the manifest, every recorded file hash, and that each function
 argument and result names a stored tensor of the declared dtype and shape. Tensor
@@ -19,7 +19,7 @@ import numpy as np
 
 from merlin.infra.artifacts import file_sha256
 
-SUPPORTED_SCHEMAS = ("m2m.bundle.v1",)
+SCHEMA = "m2m.bundle"
 _MAX_HEADER_BYTES = 16 << 20
 
 # safetensors and numpy dtypes -> MLIR element type spelling used in bundle.json.
@@ -181,8 +181,8 @@ def open_bundle(path: str | Path) -> Bundle:
     if not manifest_path.is_file():
         raise BundleError(f"{path} has no bundle.json")
     manifest = json.loads(manifest_path.read_text())
-    if manifest.get("schema") not in SUPPORTED_SCHEMAS:
-        raise BundleError(f"bundle schema {manifest.get('schema')!r} is not one of {SUPPORTED_SCHEMAS}")
+    if manifest.get("schema") != SCHEMA:
+        raise BundleError(f"bundle schema {manifest.get('schema')!r} is not {SCHEMA!r}")
     problems: list[str] = []
     programs = []
     names = [record["name"] for record in manifest.get("programs", [])]
@@ -215,5 +215,5 @@ def open_bundle(path: str | Path) -> Bundle:
     return Bundle(path, manifest, tuple(programs))
 
 
-__all__ = ["Argument", "Bundle", "BundleError", "Program", "Result", "SUPPORTED_SCHEMAS", "TensorRef",
+__all__ = ["Argument", "Bundle", "BundleError", "Program", "Result", "SCHEMA", "TensorRef",
            "npz_headers", "open_bundle", "safetensors_header"]

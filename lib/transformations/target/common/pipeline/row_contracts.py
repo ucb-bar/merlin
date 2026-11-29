@@ -174,8 +174,8 @@ def resolve_row_contract(declaration, facts, isa, storage, policy):
         ("schema", "algorithm", "element_bits", "limits", "support", "roles", "external", "instructions"),
         "contract",
     )
-    if row["schema"] != "merlin.complete_row_contract.v1" or storage is None:
-        raise ValueError("complete row scheduling requires its versioned contract and selected storage windows")
+    if row["schema"] != "merlin.complete_row_contract" or storage is None:
+        raise ValueError("complete row scheduling requires its declared contract and selected storage windows")
     algorithm = _fields(row["algorithm"], RowSoftmaxNumerics.__dataclass_fields__, "algorithm")
     numerics = RowSoftmaxNumerics(**{**algorithm, "tree": _tree(algorithm["tree"])})
     bits = resolve_fact_integer(row["element_bits"], facts, label="complete row element bits", minimum=1)

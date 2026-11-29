@@ -47,10 +47,10 @@
     "model2mlir-frontend": {
       "repository": "https://github.com/ucb-bar/model2MLIR.git",
       "branch": "refactor/incremental-migration",
-      "commit": "256247d38f0ed7e4038efe06676f7e18c0bea1d3",
-      "tree": "a9ffcbe18d234f114c1cd9330caf4acd011f7301",
-      "role": "capture producer for src/merlin/compiler/frontend (m2m.bundle.v1); local branch, not published"
+      "commit": "c3eb306d87def202de7476610ac920f96237a581",
+      "tree": "85f700ad722cef56065a2a432eec935688525152",
+      "role": "capture producer for src/merlin/compiler/frontend (m2m.bundle); local branch, not published"
     }
   },
-  "integration_status": "Reference sources. The model2MLIR frontend boundary (m2m.bundle.v1 -> src/merlin/compiler/frontend) is migrated and checked against model2mlir-frontend; no backend or joint installation is qualified."
+  "integration_status": "Reference sources. The model2MLIR frontend boundary (m2m.bundle -> src/merlin/compiler/frontend) is migrated and checked against model2mlir-frontend; no backend or joint installation is qualified."
 }

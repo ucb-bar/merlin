@@ -109,7 +109,7 @@ class HorizontalConvolutionPanels:
     def summary(self):
         self.__post_init__()
         return dict(
-            schema="merlin.horizontal_convolution_panels.v1",
+            schema="merlin.horizontal_convolution_panels",
             source_sha256=self.source.identity,
             row_blocks=self.row_blocks,
             horizontal_columns=self.horizontal_columns,
@@ -357,7 +357,7 @@ class PointwiseDenseView:
     def record(self):
         self.revalidate()
         return dict(
-            schema="merlin.pointwise_dense_view.v1",
+            schema="merlin.pointwise_dense_view",
             source_identity=self._source_identity,
             window=asdict(self.window),
             dimensions=self.dimensions,

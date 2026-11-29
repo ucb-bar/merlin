@@ -796,7 +796,7 @@ class InstructionSet:
 
 
 # ---- isa ---------------------------------------------------------------------------------------
-# Instruction declarations and the legacy explicit backend lookup bridge.
+# Instruction declarations and the explicit backend lookup.
 
 
 def instruction_set(target: str) -> InstructionSet:

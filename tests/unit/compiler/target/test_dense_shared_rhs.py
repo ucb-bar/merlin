@@ -38,12 +38,12 @@ def fixture(tile=2, *, quantized=False):
         partial_output_tiles=True,
         partial_output_blocks=True,
     )
-    adapter = replace(ADAPTER, qualification_identity="independent-neutral-group-byte-machine-v1")
+    adapter = replace(ADAPTER, qualification_identity="independent-neutral-group-byte-machine")
     law = DenseRHSReuseLaw(
         adapter.configuration_identity,
         adapter.numerical_policy_identity,
         adapter.qualification_identity,
-        "neutral-omitted-load-observation-v1",
+        "neutral-omitted-load-observation",
         rhs_unchanged_by_member_operations=True,
         independent_member_interleaving=True,
         suppressed_loads_no_faults=True,
@@ -83,7 +83,7 @@ def fixture(tile=2, *, quantized=False):
     admission = DenseRetainedReductionAdmission(
         adapter.configuration_identity,
         adapter.numerical_policy_identity,
-        "independent-neutral-ordered-epoch-v1",
+        "independent-neutral-ordered-epoch",
         10000,
         10000,
         4,
@@ -92,7 +92,7 @@ def fixture(tile=2, *, quantized=False):
     epochs = DensePanelEpochLaw(
         adapter.configuration_identity,
         adapter.numerical_policy_identity,
-        "independent-neutral-ordering-v1",
+        "independent-neutral-ordering",
         **dict.fromkeys(EPOCH_FLAGS, True),
     )
     return problems, resources, storages, adapter, law, encoder, projector, admission, epochs, readouts
@@ -116,7 +116,7 @@ def schedule(model, *, asynchronous=True, **kwargs):
         epoch_admission=admission,
         epoch_law=epochs if asynchronous else replace(epochs, local_write_after_read=False),
         output_readouts=readouts,
-        readout_qualification_identities=tuple("neutral-readout-v1" if x else None for x in readouts),
+        readout_qualification_identities=tuple("neutral-readout" if x else None for x in readouts),
         verification_timeout_ms=30000,
         **kwargs,
     )
@@ -281,7 +281,7 @@ def test_actual_effect_mutations_refused(mutation):
             epoch_admission=admission,
             epoch_law=epochs,
             output_readouts=readouts,
-            readout_qualification_identities=("neutral-readout-v1",) * 2,
+            readout_qualification_identities=("neutral-readout",) * 2,
             timeout_ms=30000,
         )
 

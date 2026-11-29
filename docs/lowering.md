@@ -95,8 +95,6 @@ The previous full-model pipeline (merlin-full-model e7df771e8) emitted one inter
 - generic MLIR syntax;
 - semantics written down once and implemented independently by the verifier.
 
-`compiler/frontend/interface_v01.py` still reads those modules, so `merlin frontend inspect` can compare against the old captures.
-
 ## Outlining rules (materialize)
 
 A placed region is replaced at the position of its last operation by one dispatch:

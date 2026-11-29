@@ -8,6 +8,15 @@
     ],
     "paths": {
       "DESIGN": "../../spec"
+    },
+    "tool_inputs": {
+      "cca": {
+        "target": "../../cca.json",
+        "facts": "$MERLIN_GEMMINI_FACTS_DIR"
+      },
+      "circt": {
+        "facts": "$MERLIN_GEMMINI_FACTS_DIR"
+      }
     }
   },
   "loop": "compiler",

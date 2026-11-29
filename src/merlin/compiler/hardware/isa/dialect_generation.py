@@ -20,6 +20,7 @@ from xdsl.ir import Dialect, Operation, SSAValue
 from xdsl.traits import EffectInstance, MemoryEffect, MemoryEffectKind, Resource
 from xdsl.utils.exceptions import VerifyException
 
+from merlin.contracts import hardware_facts
 import merlin.compiler.hardware.isa.spec as isa_spec
 from merlin.compiler.hardware.isa.spec import (
     Argument,
@@ -332,7 +333,7 @@ def generate_package(model: ResolvedISA, out: Path) -> dict:
         "isa-resolved.json": (json.dumps(registry, sort_keys=True, indent=2) + "\n").encode(),
     }
     manifest = {
-        "schema": "merlin.isa_generation.v1",
+        "schema": "merlin.isa_generation",
         "target": model.target,
         "model_sha256": model.identity(),
         "facts_sha256": model.facts_sha256,
@@ -382,7 +383,7 @@ def inspect_inputs(*, software_spec: Path, facts: Path, target: str) -> dict:
     spec_bytes = Path(software_spec).read_bytes()
     facts_bytes = Path(facts).read_bytes()
     result = {
-        "schema": "merlin.isa_scaffold_readiness.v1",
+        "schema": "merlin.isa_scaffold_readiness",
         "target": target,
         "software_spec_sha256": hashlib.sha256(spec_bytes).hexdigest(),
         "facts_sha256": hashlib.sha256(facts_bytes).hexdigest(),
@@ -393,10 +394,10 @@ def inspect_inputs(*, software_spec: Path, facts: Path, target: str) -> dict:
     }
     try:
         spec = yaml.safe_load(spec_bytes)
-        facts_record = json.loads(facts_bytes)
+        facts_record = hardware_facts.check(json.loads(facts_bytes))
         if (
             not isinstance(spec, dict)
-            or spec.get("schema") != "merlin.software_spec.v1"
+            or spec.get("schema") != "merlin.software_spec"
             or spec.get("target") != target
         ):
             raise IsaSpecError("software spec must explicitly select the requested target and schema")
@@ -441,13 +442,13 @@ def main(argv: list[str] | None = None) -> int:
         spec = yaml.safe_load(args.software_spec.read_bytes())
         if (
             not isinstance(spec, dict)
-            or spec.get("schema") != "merlin.software_spec.v1"
+            or spec.get("schema") != "merlin.software_spec"
             or spec.get("target") != args.target
         ):
             raise IsaSpecError("software spec must explicitly select the requested target and schema")
         raw = args.facts.read_bytes()
         model = resolve_isa(
-            spec.get("isa"), json.loads(raw), target=args.target, facts_sha256=hashlib.sha256(raw).hexdigest()
+            spec.get("isa"), hardware_facts.check(json.loads(raw)), target=args.target, facts_sha256=hashlib.sha256(raw).hexdigest()
         )
         manifest = generate_package(model, args.out)
     except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:

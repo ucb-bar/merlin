@@ -161,7 +161,7 @@ class DenseSourceResult:
             or self.output_readout is not None
             and self.source_stamp.context.execution
             != (
-                ("dense.readout.execution.v2:" if self.readout_operations else "dense.readout.execution.v1:")
+                "dense.readout.execution:"
                 + _digest(
                     (
                         self.readout_qualification_identity,
@@ -311,7 +311,7 @@ def schedule_source_dense(
         execution=(
             adapter.qualification_identity
             if output_readout is None
-            else ("dense.readout.execution.v2:" if readout_operations else "dense.readout.execution.v1:")
+            else "dense.readout.execution:"
             + _digest(
                 (
                     readout_qualification_identity,

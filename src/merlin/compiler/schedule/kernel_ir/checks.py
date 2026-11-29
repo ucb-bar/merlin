@@ -689,7 +689,7 @@ GRANULARITIES = ("tensor", "row", "column", "rank1")
 #: Roundings a contract may declare. Only the one a readout contract has been verified to implement.
 ROUNDINGS = ("half_even",)
 #: The readout-facts schema this module knows how to consume.
-READOUT_FACTS_SCHEMA = "scalar_narrow_readout_contract_v1"
+READOUT_FACTS_SCHEMA = "scalar_narrow_readout_contract"
 
 
 class ContractError(ValueError):
@@ -807,7 +807,7 @@ def from_readout_facts(readout: Mapping[str, Any], *, contract_id: str, granular
     """Build a contract from a target's derived readout facts.
 
     ``readout`` is the dict a target's header-verified readout contract returns (schema
-    ``scalar_narrow_readout_contract_v1``): accumulator/output/scale dtypes and clamp bounds. That
+    ``scalar_narrow_readout_contract``): accumulator/output/scale dtypes and clamp bounds. That
     schema is only produced after the target's scale and rounding macros were matched against the
     round-half-to-even construction, which is what licenses ``rounding="half_even"`` here.
     """
@@ -832,9 +832,9 @@ def from_readout_facts(readout: Mapping[str, Any], *, contract_id: str, granular
 #: Readout-level contracts, keyed by id. Model-level contracts (bias seeding, residual add, pooling)
 #: compose one of these with further stages and are declared separately.
 _BUILDERS: dict[str, Callable[[Mapping[str, Any]], NumericsContract]] = {
-    "per_tensor_readout_v1": lambda r: from_readout_facts(r, contract_id="per_tensor_readout_v1", granularity="tensor"),
-    "per_row_readout_v1": lambda r: from_readout_facts(r, contract_id="per_row_readout_v1", granularity="row"),
-    "per_column_readout_v1": lambda r: from_readout_facts(r, contract_id="per_column_readout_v1", granularity="column"),
+    "per_tensor_readout": lambda r: from_readout_facts(r, contract_id="per_tensor_readout", granularity="tensor"),
+    "per_row_readout": lambda r: from_readout_facts(r, contract_id="per_row_readout", granularity="row"),
+    "per_column_readout": lambda r: from_readout_facts(r, contract_id="per_column_readout", granularity="column"),
 }
 
 

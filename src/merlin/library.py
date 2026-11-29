@@ -107,7 +107,7 @@ def stage(selected: list[Prompt], out: Path) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(prompt.path, target)
         files[prompt.id] = hashlib.sha256(target.read_bytes()).hexdigest()
-    return {"schema": "merlin.prompt_selection.v1", "prompts": files}
+    return {"schema": "merlin.prompt_selection", "prompts": files}
 
 
 # ---- command line ------------------------------------------------------------------------------
@@ -121,7 +121,7 @@ def register(subparsers):
     prompts.add_argument("--out", type=Path, help="copy the selected prompts into this new directory")
     prompts.set_defaults(func=_prompts)
     normalize = subparsers.add_parser("normalize", help="apply the required exact rewrites to a bundle's programs")
-    normalize.add_argument("bundle", type=Path, help="m2m.bundle.v1 directory")
+    normalize.add_argument("bundle", type=Path, help="m2m.bundle directory")
     normalize.add_argument("--check", action="store_true", help="compare each result bit for bit with its prepared program")
     normalize.add_argument("--out", type=Path, help="write <program>/normalized.mlir and normalized.json here")
     normalize.set_defaults(func=_normalize)

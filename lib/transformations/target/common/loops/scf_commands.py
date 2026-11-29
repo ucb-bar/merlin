@@ -1,5 +1,5 @@
 # Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/loops/scf_commands.py
-"""Prospective v1 bridge from counted schedules to ordinary xDSL SCF/SSA.
+"""Prospective bridge from counted schedules to ordinary xDSL SCF/SSA.
 
 SCF transforms operate on the actual command-bearing IR consumed by emission.
 Existing runtime events carry dependencies; existing Stage annotations retain
@@ -34,13 +34,13 @@ from merlin.compiler.target.common.loops.completion_events import CARRIED_EVENTS
 
 # ---- scf_commands ------------------------------------------------------------------------------
 
-SCHEMA = "merlin.scf_commands.v1"
-ISSUE_GROUP = "merlin.scf_commands.issue_group.v1"
-PERSISTENT_STATE = "merlin.scf_commands.persistent_state.v1"
+SCHEMA = "merlin.scf_commands"
+ISSUE_GROUP = "merlin.scf_commands.issue_group"
+PERSISTENT_STATE = "merlin.scf_commands.persistent_state"
 
 
 def _event_type():
-    # Synchronous candidates need no new dialect import from a frozen SDK.
+    # Synchronous candidates never import the runtime dialect.
     from merlin.compiler.dialects.runtime import EventType
 
     return EventType()
@@ -153,7 +153,7 @@ def _state_annotations(op, allow_persistent_state):
 def _command(op, allow_persistent_state=False):
     raw = op.attributes.get(SCHEMA)
     if type(raw) is not builtin.StringAttr:
-        raise ValueError("every command call requires its explicit v1 payload")
+        raise ValueError("every command call requires its explicit payload")
     data = json.loads(raw.data)
     if set(data) != {"instruction", "operands", "unit", "produces", "awaits", "stages"}:
         raise ValueError("unknown SCF command metadata")
@@ -252,9 +252,9 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
                 out.add_ops((lb, ub, step))
                 initial = [events[name] for _, name in statement.iter_args]
                 inner = Block(arg_types=[builtin.i64, *(_event_type() for _ in initial)])
-                # Preserve legacy completed-token capture exactly when no new
-                # lexical carry contract was requested. Opted-in programs use
-                # only explicitly declared block inputs, including captures.
+                # Without a lexical carry contract a loop body captures the
+                # enclosing completed tokens. Programs that declare carried
+                # events use only explicitly declared block inputs.
                 local_events = (
                     dict(zip((n for n, _ in statement.iter_args), inner.args[1:], strict=True))
                     if carried_mode

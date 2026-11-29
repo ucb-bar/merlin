@@ -372,39 +372,10 @@ def original_model(directory, case):
         else:
             facts["capacities"]["right"] = 27 * facts["row_bytes"]["rhs"]
             facts["capacities"]["sums"] = 25 * facts["row_bytes"]["accumulator"]
-        dense["schema"] = "merlin.dense_schedule.v2"
-        dense["external_pointer_arguments"] = {
-            kind: {"argument": "buffer", "space": space}
-            for kind, space in (("lhs_load", "input_lhs"), ("rhs_load", "input_rhs"), ("store", "output"))
-        }
-        dense["logical_pointer_abi"] = {
-            "schema": "merlin.logical_pointer_abi.v1",
-            "layout": "dense_row_major",
-            "alignment_bytes": [1, 1, 1],
-            "access": ["read_only", "read_only", "fully_written"],
-            "bounds": "logical_elements",
-            "completion": "synchronous",
-        }
-        facts["word_bits"] = 8 + 9 * 64
-        facts["offsets"] = [8 + 64 * i for i in range(9)]
-        facts["padding_offsets"] = [8 + 64 * i for i in range(10)]
-        facts["padding_widths"] = [64 * (9 - i) for i in range(10)]
+        # The fixture already passes each external buffer as a declared pointer;
+        # compute also names its group member.
         for instruction in software["isa"]["instructions"]:
             name = instruction["name"]
-            if name in ("lhs_load", "weight_load", "store"):
-                space = {"lhs_load": "input_lhs", "weight_load": "input_rhs", "store": "output"}[name]
-                instruction["operands"].append(
-                    {
-                        "name": "buffer",
-                        "unit": "bytes",
-                        "type": {
-                            "kind": "address",
-                            "signed": False,
-                            "bits": {"fact": ["facts", "arg_bits"]},
-                            "space": space,
-                        },
-                    }
-                )
             if name == "compute":
                 instruction["operands"].append(
                     {
@@ -448,7 +419,7 @@ def original_model(directory, case):
         )
         for i in range(2)
     )
-    adapter = replace(adapter, qualification_identity="neutral-reviewed-shared-lhs-byte-machine-v1")
+    adapter = replace(adapter, qualification_identity="neutral-reviewed-shared-lhs-byte-machine")
     return selected, storages, adapter
 
 
@@ -469,7 +440,7 @@ class OriginalGroupBindings:
 
         call = encode(operation)
         # Source-independent single-region pointer materialization belongs to
-        # the selected v2 dense contract, which knows its actual source shape.
+        # the selected dense contract, which knows its actual source shape.
         return call if not isinstance(operation, Compute) else replace(call, args=(*call.args, ("member", Const(0))))
 
     @staticmethod
@@ -575,7 +546,7 @@ class SharedLHSProvider:
             self.adapter.configuration_identity,
             self.adapter.numerical_policy_identity,
             self.adapter.qualification_identity,
-            "neutral-reviewed-shared-lhs-retention-and-load-omission-v1",
+            "neutral-reviewed-shared-lhs-retention-and-load-omission",
             lhs_unchanged_by_member_operations=True,
             independent_member_interleaving=True,
             suppressed_loads_no_faults=True,
@@ -597,7 +568,7 @@ class SharedLHSProvider:
             external_buffers_disjoint=True,
             max_source_elements=4096,
             verification_timeout_ms=20_000,
-            borrowed_effects=BorrowedBufferEffects("neutral-reviewed-shared-lhs-descriptor-v1", True, True, True),
+            borrowed_effects=BorrowedBufferEffects("neutral-reviewed-shared-lhs-descriptor", True, True, True),
             lhs_grouping=group if self.grouped else None,
         )
 

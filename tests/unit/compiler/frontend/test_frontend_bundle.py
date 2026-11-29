@@ -1,4 +1,4 @@
-"""Admitting m2m.bundle.v1 bundles: schema, hashes and argument/result binding."""
+"""Admitting m2m.bundle bundles: schema, hashes and argument/result binding."""
 
 import json
 
@@ -43,7 +43,7 @@ def test_declared_argument_must_match_stored_tensor(bundle_copy):
 def test_unknown_schema_and_escaping_directory_are_refused(bundle_copy):
     root, _ = bundle_copy("fp32")
     manifest = json.loads((root / "bundle.json").read_text())
-    (root / "bundle.json").write_text(json.dumps({**manifest, "schema": "m2m.bundle.v2"}))
+    (root / "bundle.json").write_text(json.dumps({**manifest, "schema": "m2m.unknown"}))
     with pytest.raises(BundleError, match="schema"):
         open_bundle(root)
     manifest["programs"][0]["dir"] = "../elsewhere"

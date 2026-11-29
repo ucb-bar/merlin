@@ -300,7 +300,7 @@ def emit_convolution_load_issue_tile(
     if before != (plan.identity, asdict(law)):
         raise ValueError("original convolution issue source or target premises changed during emission")
     return dict(
-        schema="merlin.convolution_load_issue.v1",
+        schema="merlin.convolution_load_issue",
         plan_sha256=plan.identity,
         law=asdict(law),
         completion="full device drain after each paired compute and each store",
@@ -406,7 +406,7 @@ def _emit_convolution_column_block(
     if before != (plan.identity, asdict(law), tuple(asdict(t) for t in output_tiles)):
         raise ValueError("original convolution retention source/resources changed during emission")
     return dict(
-        schema="merlin.convolution_column_retention.v1",
+        schema="merlin.convolution_column_retention",
         plan_sha256=plan.identity,
         law=asdict(law),
         outputs=[asdict(t) for t in output_tiles],
@@ -458,7 +458,7 @@ def emit_convolution_load_issue_column_block(
         raise ValueError("original convolution issue source or target premises changed during emission")
     return dict(
         result,
-        schema="merlin.convolution_load_issue_column_retention.v1",
+        schema="merlin.convolution_load_issue_column_retention",
         issue_law=asdict(issue_law),
         completion="full device drain after each paired compute and each store",
     )
@@ -619,7 +619,7 @@ def emit_convolution_compute_epoch_column_block(
         raise ValueError("original convolution epoch source/target premises changed during emission")
     return dict(
         result,
-        schema="merlin.convolution_compute_epoch.v1",
+        schema="merlin.convolution_compute_epoch",
         issue_law=asdict(issue_law),
         epoch_law=asdict(epoch_law),
         compute_pairs=compute_pairs,

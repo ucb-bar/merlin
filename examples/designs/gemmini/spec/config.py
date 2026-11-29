@@ -37,7 +37,7 @@ assert SCRATCHPAD_BYTES == SCRATCHPAD_BANK_ROWS * SCRATCHPAD_BANKS * MESH_DIM
 assert ACCUMULATOR_BYTES == ACCUMULATOR_BANK_ROWS * ACCUMULATOR_BANKS * MESH_DIM * 4
 
 CONFIG = {
-    'schema': 'merlin.design.config.v1',
+    'schema': 'merlin.design.config',
     'target': 'gemmini',
     'parameters': {
         'mesh_dim': MESH_DIM,
