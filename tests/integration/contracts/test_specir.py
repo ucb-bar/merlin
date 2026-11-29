@@ -99,3 +99,17 @@ print(f"{len(commands)} native projection packets preserve the pinned host trace
     subprocess.run([os.environ.get("SPECIR_PYTHON", sys.executable), "-B", "-c", script,
                     str(ROOT / "examples/designs/mx_gemmini/spec")],
                    check=True, cwd=tmp_path, env=env)
+
+
+@pytest.mark.parametrize("target", ["gemmini", "atlas", "mx_gemmini"])
+def test_public_configuration_and_catalog_match_authored_source(target, tmp_path):
+    source = os.environ.get("SPECIR_SOURCE")
+    if not source:
+        pytest.skip("requires the authored SpecIR source for the agreement check")
+    source = Path(source)
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(tmp_path),
+           "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(source / "src"), str(source)])}
+    subprocess.run([os.environ.get("SPECIR_PYTHON", sys.executable), "-B",
+                    str(ROOT / "examples/designs/check_source.py"),
+                    str(ROOT / "examples/designs" / target / "spec")],
+                   check=True, cwd=tmp_path, env=env)

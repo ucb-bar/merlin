@@ -20,7 +20,7 @@ DESIGNS = ROOT / "examples" / "designs"
 def test_shared_views_and_all_instruction_layouts(name, count):
     design = load_design(DESIGNS / name / "spec")
     assert design.name == name and len(design.isa["instructions"]) == count
-    assert set(design.source_hashes) == {"sw.py", "nums.py", "isa.py", "app.py"}
+    assert set(design.source_hashes) == {"sw.py", "nums.py", "isa.py", "app.py", "config.py"}
     for mode in design.isa["instructions"]:
         operands = {field["name"]: field.get("minimum", 0) for field in mode["operands"]}
         word = encode(design.isa["instructions"], mode["id"], operands)
@@ -146,7 +146,7 @@ def test_conflicting_views_and_equation_types_are_rejected(tmp_path):
 
 
 def test_no_site_packages_or_specir_are_needed(tmp_path):
-    # Copy only the public reader, reference, generator and four view files.
+    # Copy only the public reader, reference, generator, views and configuration.
     # Neither the checkout nor its optional packages are on the isolated path.
     package = tmp_path / "public" / "merlin"
     package.mkdir(parents=True)
@@ -160,7 +160,7 @@ def test_no_site_packages_or_specir_are_needed(tmp_path):
     for name in ("atlas", "gemmini", "mx_gemmini"):
         folder = descriptions / name / "spec"
         folder.mkdir(parents=True)
-        for file in ("sw.py", "isa.py", "nums.py", "app.py"):
+        for file in ("sw.py", "isa.py", "nums.py", "app.py", "config.py"):
             shutil.copyfile(DESIGNS / name / "spec" / file, folder / file)
     script = '''
 import sys

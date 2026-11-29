@@ -1,10 +1,11 @@
 # Shared design descriptions
 
-Merlin reads one public description split across four files. The files contain declarations, not compiler code or hardware implementations. The reader requires only Python's standard library and never imports specIR. SpecIR's existing instruction and scalar consumers accept the same records, with no per-design conversion of their fields.
+Merlin reads four public views and a shared `config.py`. The files contain declarations, not compiler code or hardware implementations. The reader requires only Python's standard library and never imports SpecIR. SpecIR's existing instruction and scalar consumers accept the same resolved records. SpecIR's authored classes, decorators and hardware graphs are a richer representation, not the same source format as these public files.
 
 | File | Public declaration | Responsibility |
 | --- | --- | --- |
-| `sw.py` | `SOFTWARE` | Selected configuration, memories, operation mappings, instruction controls and programming model |
+| `config.py` | `CONFIG` | Selected parameters, named constants, derived geometry and parameter domains |
+| `sw.py` | `SOFTWARE` | Memories, operation mappings, instruction controls and programming model, using the selected configuration |
 | `nums.py` | `NUMERICS` | Formats, scalar arithmetic, reduction rules and numerical policy |
 | `isa.py` | `ISA` | Ordered instruction encodings, source-register payloads and operand constraints |
 | `app.py` | `APPLICATION` | Required cases, workload stages and output acceptance |
@@ -15,7 +16,11 @@ The enclosing version is `merlin.design.v1`. Each view also carries its own vers
 
 ## Authoring
 
-The files can contain a docstring, assignments, lists, dictionaries, bounded integer arithmetic and imports between these four views. The only other permitted imports are the public constructors `signed`, `unsigned`, `floating`, `scalar` and `fields` from `merlin.contracts`. Unsigned formats also describe raw storage words and packed operand bytes without asserting integer arithmetic. A scalar constructor captures a restricted integer expression into a record. It does not execute that expression as Python.
+The files can contain a docstring, assignments, lists, dictionaries, bounded integer arithmetic and imports between the views and `config.py`. Integer `min`, `max`, `bit_length`, scalar comparisons and conditional constants are also interpreted as data. Configuration assertions check boolean expressions without executing Python statements. The only other permitted imports are the public constructors `signed`, `unsigned`, `floating`, `scalar` and `fields` from `merlin.contracts`. Unsigned formats also describe raw storage words and packed operand bytes without asserting integer arithmetic. A scalar constructor captures a restricted integer expression into a record. It does not execute that expression as Python.
+
+`CONFIG` uses `merlin.design.config.v1`. Its `parameters` dictionary is the selected software configuration, imported directly by `sw.py`. Its `constants` dictionary records named source facts, including derived row counts and address widths. `domains` distinguishes architectural, microarchitectural, derived and fixed parameters. A finite `values` list describes source-supported choices, not a claim that Merlin has qualified every choice. For example, Gemmini declares mesh dimensions 8 and 16, but the shipped instruction layout is the selected 16-lane snapshot.
+
+The ISA contains a fixed `configuration_sha256` over the canonical `constants`, `parameters` and `domains` dictionaries. The reader rejects changed configuration data paired with that old catalog. Selecting a different hardware configuration requires regenerating the instruction fields and checking the resulting description against its source. Recomputing the hash alone is not qualification. The hash must not be calculated dynamically inside `isa.py`, since that would hide stale layouts. Existing four-file descriptions remain readable when they have neither a configuration file nor an ISA configuration binding.
 
 For example, Gemmini's `nums.py` declares the operand and intermediate widths once and captures its MAC equation:
 
@@ -31,7 +36,7 @@ The emitted scalar record has `name`, `arguments`, `result` and `expression`, th
 
 `isa.py` uses `fields` for rows of `(name, low bit, width, optional constraints)`. Shared layouts are declared once and referenced by instruction records. Those records retain the operand and payload structure used by SpecIR's native instruction codec. The public codec validates layout, bounds, alignment, selector consistency and decoder priority. It does not evaluate the hardware's command preconditions or completion events.
 
-No private decorator, architecture object, hardware block or callback is needed to read the public files. `load_design(path)` parses their declarations without executing modules. `write_design(design, fresh_path)` writes the same format. The semantic digest covers all four resolved views, while separate file hashes identify their exact source bytes.
+No private decorator, architecture object, hardware block or callback is needed to read the public files. `load_design(path)` parses their declarations without executing modules. `write_design(design, fresh_path)` writes the same format, including configuration when present. The semantic digest covers all resolved views and configuration data, while separate file hashes identify their exact source bytes. Adding a configuration therefore changes the design identity even when the original four resolved views retain the same values.
 
 ## Inspect and generate a test
 
@@ -61,7 +66,21 @@ python examples/designs/check_shared.py examples/designs/mx_gemmini/spec --speci
 
 The example loads the same public files through `merlin.contracts.load_design`. It passes their instruction records directly to `spec.compiler_isa` and their scalar records directly to `spec.core.scalar_values.ScalarFunction`. It compares the interpretations with Merlin's independent implementations. Neither project needs a second version of the public declarations for these consumers.
 
-This does not replace SpecIR's private hardware graph. Binding the shared declarations to that graph remains a separate integration step. In particular, no public contract currently supplies the private dependency, arbitration or completion equations merely by naming them. Existing hardware assembly files have not been rewritten by this migration.
+Those checks establish that two consumers interpret the public records identically. They do not compare the records against the original authored design. For that second check, run the following in an environment containing both Merlin and the private source:
+
+```sh
+python examples/designs/check_source.py examples/designs/gemmini/spec
+python examples/designs/check_source.py examples/designs/atlas/spec
+python examples/designs/check_source.py examples/designs/mx_gemmini/spec
+```
+
+`check_source.py` constructs the original selected design and compares its configuration constants, parameter domains, selected system parameters, instruction ordering, encodings, operand constraints, register effects and payloads with Merlin's description. Gemmini and Atlas numerical policy dictionaries are compared in full. The report records exact source-file hashes. MX has no source `config.py`, so its selected configuration is projected from `Mesh`, projection selection and the default system build. Its remaining numerical policy is not covered by this comparison. Separate tests compare the original Gemmini scalar equations and the MX native projection trace.
+
+Atlas retains one explicit encoding extension from its historical emitter: `DMA_CONFIG_ANY.channel` exposes bits 14:12, which the source declares ignored. This field permits encoding existing emitter output. It does not select a channel-specific address base. The agreement checker permits only that exact additional field and reports it separately. Other differences fail the check.
+
+This does not replace SpecIR's private hardware graph. Binding the public declarations to that graph remains a separate integration step. Private payload equations and loop-storage contracts omitted from the comparison are listed in the report. No public contract supplies dependency, arbitration or completion equations merely by naming them. Existing hardware assembly files have not been rewritten by this migration. Merlin's later readout, indexed-mapping and stream-verification additions remain explicit public extensions. A passing source check establishes agreement for its listed fields, not complete equivalence of every software, application or hardware behavior.
+
+The source of hardware facts should remain the authored design. Merlin's files form its versioned public projection. Changes to shared facts should update that projection and pass the source check, rather than independently changing both representations. Platform completion and visibility, instruction effects, aliasing and numerical acceptance must be added as explicit public declarations when needed. Copying private `arch.py`, `sys.py`, hardware blocks or physical-design scripts would introduce a second implementation and is not required to read the public format.
 
 ## Current scope
 
@@ -76,7 +95,7 @@ This does not replace SpecIR's private hardware graph. Binding the shared declar
 
 MX-Gemmini separates floating-point numerical precision from packed operand storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts remain `None` with an explicit requirement, rather than guessed values. The capacity check does not establish bank-conflict freedom, native-loop legality, internal arithmetic layout, or space for scale/codebook windows.
 
-The standalone test copies only the public reader, integer reference, test generator and the four files per design into an isolated directory. It starts Python with `-I -S`, so neither the repository nor site packages are on its search path. All three descriptions load, Gemmini's integer test is generated, and MX numerical execution refuses explicitly. No specIR, NumPy or xDSL module is imported by that check.
+The standalone test copies only the public reader, integer reference, test generator and the five files per design into an isolated directory. It starts Python with `-I -S`, so neither the repository nor site packages are on its search path. All three descriptions load, Gemmini's integer test is generated, and MX numerical execution refuses explicitly. No SpecIR, NumPy or xDSL module is imported by that check.
 
 Instruction effects, aliasing, lifetimes and numerical equivalence must be bound and checked before these descriptions can justify fusion. A description's presence or a successful encoding check does not establish those properties. Unresolved requirements stay in their owning views, and unsupported numerical execution raises an error.
 
