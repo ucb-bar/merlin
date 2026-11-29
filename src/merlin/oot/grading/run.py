@@ -61,6 +61,7 @@ from pathlib import Path
 
 import numpy as np
 
+from merlin.common import cache
 from merlin.oot.engines import MARKER, Choice, Engine, Job, ToolsMissing, choose, read_result
 from merlin.oot.grading.probe import ABIS, Program, _check_record, _jail, _run, draw, eval_seed
 from merlin.oot.grading.toolchain import Tools
@@ -206,6 +207,8 @@ class Outcome:
     profile: dict = field(default_factory=dict)
     # The program's ELF, objects and harness were deleted after the verdict (see prune).
     pruned: bool = False
+    # The outcome is an earlier run's: same compiler tree, program, engine build and harness (see _identity).
+    reused: bool = False
 
 
 @dataclass
@@ -279,6 +282,12 @@ def run(
     out = (out or default_out(runner.name, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(out))
+    identity = None if keep else _identity(repo, manifest, report, tools, isa, batch=runner.batch)
+    keys = [_key(identity, program, index, seed) if identity else None for index, program in enumerate(programs)]
+    found = [_reused(key) if key else None for key in keys]
+    if identity and all(found):  # nothing to compile, link or simulate: not even the repository's build
+        report.results = found
+        return report
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
     if manifest.build:
@@ -289,10 +298,14 @@ def run(
                    isa=isa)  # fmt: skip
     if runner.batch == 1:
         for index, program in enumerate(programs):
+            if found[index]:
+                report.results.append(found[index])
+                continue
             start = time.monotonic()
             outcome = _one(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
             outcome.seconds = round(time.monotonic() - start, 2)
             report.results.append(outcome)
+            _remember(keys[index], outcome)
         return prune(report, out, keep=keep)
     # A batching engine (a remote one) gets every program built first, then the ELFs in groups.
     jobs = []
@@ -309,6 +322,60 @@ def run(
         for job in group:
             job.outcome.seconds = round(time.monotonic() - start, 2)
     return prune(report, out, keep=keep)
+
+
+FRESH_ENV = "MERLIN_OOT_FRESH"
+#: Files whose code decides what a program's harness checks and how it is built.
+_HARNESS_CODE = ("run.py", "probe.py", "toolchain.py", "phase.py")
+
+
+def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | None, *, batch: int) -> dict | None:
+    """What, besides the program, decides a program's outcome; None when outcomes must not be reused.
+
+    An outcome is reused only for a pinned engine build, a local engine, outside final tiers
+    (``MERLIN_FINAL=1`` re-executes everything), unless ``$MERLIN_OOT_FRESH=1``, and not when the
+    caller keeps the programs' files (``keep``: a reused outcome has none).
+    """
+    build = report.engine_build or {}
+    if batch != 1 or not build.get("pinned") or "1" in (os.environ.get("MERLIN_FINAL"), os.environ.get(FRESH_ENV)):
+        return None
+    from merlin.oot.repository.versions import SNAPSHOT_IGNORE
+
+    here = Path(__file__).parent
+    code = [cache.sha256(here / name) for name in _HARNESS_CODE if (here / name).exists()]
+    return {
+        "repository": cache.tree_digest(repo, ignore=SNAPSHOT_IGNORE),
+        "compile": list(manifest.compile or ()), "build": list(manifest.build or ()), "target": manifest.target,
+        "engine": report.engine, "engine_sha256": build.get("sha256"), "engine_sources": build.get("sources"),
+        "engine_settings": build.get("build"), "isa": isa, "toolchain": str(getattr(tools, "bin", "")),
+        "harness": cache.key("code", [*code, cache.sha256(Path(reference.__file__))]),
+    }  # fmt: skip
+
+
+def _key(identity: dict, program: Program, index: int, seed: int) -> str:
+    return cache.key(program.name, {**identity, "program": program.text, "index": index, "seed": seed})
+
+
+def _reused(key: str) -> Outcome | None:
+    entry = cache.lookup("runs", key)
+    if entry is None:
+        return None
+    try:
+        raw = json.loads((entry / "outcome.json").read_text())
+    except (OSError, ValueError):
+        return None
+    saved = raw.get("seconds", 0.0)
+    note = f" (reused: same compiler, program and engine build; {saved:.1f}s saved)"
+    return Outcome(**{**raw, "reused": True, "pruned": True, "seconds": 0.0, "detail": raw.get("detail", "") + note})
+
+
+def _remember(key: str | None, outcome: Outcome) -> None:
+    """Publish an outcome the engine decided (a result was read), so the next identical run reuses it."""
+    if key is None or outcome.cycles is None:
+        return  # a compile, link, timeout or crash failure is cheap to repeat and may not repeat
+    staging = Path(tempfile.mkdtemp(prefix=".outcome-", dir=cache.area("runs")))
+    (staging / "outcome.json").write_text(json.dumps({**asdict(outcome), "reused": False, "pruned": False}))
+    cache.publish("runs", key, staging, inputs={"program": outcome.program}, move=True)
 
 
 #: Files a passing program keeps: its records, and logs small enough to read.
