@@ -334,6 +334,17 @@ On this host, with the Verilator simulation of Gemmini: the int8 frontend fixtur
 
 This qualifies the model's contraction layer, not the model. Each site runs alone, on operands Merlin's reference computed; no other op (quantize, requantize, normalization, activation, layout) is compiled and nothing passes from one site to the next. Whole-model execution still needs either a compiler that handles every op of the prepared program, or a host runtime that runs the other ops itself and dispatches each contraction to the compiled code.
 
+## Computing on the accelerator (`merlin oot offload`)
+
+`run` checks numbers, and a compiler that computes every product on the host core gets them right too. `merlin oot offload` tells the two apart without RTL facts, so it can gate every experiment level. Each program drawn (as `run` draws them, with the same seeded inputs) is compiled and linked into a harness that embeds Merlin's expected outputs. The ELF runs on Spike with no accelerator model: every RoCC command (custom-0..3) traps, and the harness counts it and skips it. When `forward()` returns, the harness counts the output elements that are right anyway. Outputs start as a sentinel, so an element is right only if the host core computed it.
+
+```
+merlin oot offload [REPO] [--count N] [--seed S] [--families ...] [--max-dim D] [--max-host-fraction F]
+                   [--timeout T] [--isa ISA] [--out DIR] [--verdict] [--sandbox]
+```
+
+A program fails when it issues no accelerator command, or when at least `--max-host-fraction` (default 0.5) of its output elements are right with every command skipped. A program that keeps issuing commands (more than 2^22, for example while waiting on a command's result) depends on the accelerator and passes. One that does not return within `--timeout` fails. The check applies to RoCC accelerators and to families whose every output depends on a contraction; it says nothing about whether the numbers are right, which is `run`'s job. On the Gemmini fixture compiler, a 40x17x23 matmul issues 58 commands and no output element is right without them; the C fixture issues none (`tests/integration/oot/test_oot_offload_live.py`).
+
 ## Advisory RTL checks (`merlin oot rtl-checks`)
 
 `run` says whether the numbers are right; it does not say why a stream that is wrong is wrong, or flag a hardware rule that a correct-looking run broke (a missing fence before `forward()` returns still passes, because the harness fences before it compares). `merlin oot rtl-checks` reads the accelerator command stream a compiled program issues and checks it against the RTL facts. It is advisory: its verdict says `"advisory": true` and a grade never passes or fails on it.

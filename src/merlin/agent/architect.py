@@ -304,9 +304,9 @@ class Architect:
             base, pin = self._base(state) if o.extends else (None, None)
             scaffold.create(
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
-                base=base, base_commit=pin, unit=o.unit, design=self.oot_design,
+                base=base, base_commit=pin, unit=o.unit, design=self.oot_design, input=o.input,
             )
-            origin = f"merlin.oot scaffold ({o.flavor}, levels {', '.join(o.levels)})"
+            origin = f"merlin.oot scaffold ({o.flavor}, {o.input}, levels {', '.join(o.levels)})"
             if base is not None:
                 origin += f", extending {state.base['target']} at {pin[:12]}"
                 shutil.rmtree(base.parent, ignore_errors=True)
