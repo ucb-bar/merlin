@@ -60,6 +60,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from merlin.common import cpu_pool
 from merlin.oot.repository import forms
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import OUTPUT, Manifest, load
@@ -328,7 +329,7 @@ def _final_digest(out: Path) -> str | None:
 @contextlib.contextmanager
 def _compile_env(values, env):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
-    environment = {**os.environ, **(env or {})}
+    environment = cpu_pool.child_env({**os.environ, **(env or {})})
     design = environment.get("MERLIN_OOT_DESIGN")
     environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
     if not design or "input" not in values:

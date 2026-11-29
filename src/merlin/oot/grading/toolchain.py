@@ -18,7 +18,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from merlin.common import cache
+from merlin.common import cache, cpu_pool
 from merlin.common.paths import env as config_env
 from merlin.oot.engines.base import ToolsMissing
 
@@ -89,7 +89,7 @@ class Tools:
                 for source in sources:
                     command = [str(self.bin / GCC), *CFLAGS, *self._includes(), "-c", str(source), "-o",
                                str(directory / f"{source.stem}.o")]  # fmt: skip
-                    subprocess.run(command, capture_output=True, text=True, check=True)
+                    subprocess.run(command, capture_output=True, text=True, check=True, env=cpu_pool.child_env())
 
             try:
                 entry = cache.memo("builds", "riscv-runtime", inputs, build)
@@ -104,7 +104,7 @@ class Tools:
             str(self.bin / GCC), *CFLAGS, *self._includes(), "-T", str(common / "test.ld"), *map(str, sources),
             *map(str, self.runtime()), "-lgcc", "-o", str(elf),
         ]  # fmt: skip
-        proc = subprocess.run(command, capture_output=True, text=True)
+        proc = subprocess.run(command, capture_output=True, text=True, env=cpu_pool.child_env())
         return "" if proc.returncode == 0 else " | ".join(proc.stderr.strip().splitlines()[-3:])
 
 
