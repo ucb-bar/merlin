@@ -18,6 +18,15 @@ def register(subparsers):
     dispatch.add_argument("--limit", type=int, default=256)
     dispatch.add_argument("--out", required=True, type=Path)
     dispatch.set_defaults(func=_checked(_dispatch))
+    dataflow = subparsers.add_parser("quant-dataflow", help="infer candidate inter-layer quantization from an exported workload")
+    dataflow.add_argument("spec", type=Path)
+    dataflow.add_argument("--mapping", required=True)
+    dataflow.add_argument("--workload", required=True)
+    dataflow.add_argument("--set", action="append", default=[])
+    dataflow.add_argument("--calibration-count", type=int)
+    dataflow.add_argument("--compare", type=Path, help="compare with a historical recipe after generation")
+    dataflow.add_argument("--capture-record", type=Path, help="compare archived single-phase PT2E counts for --compare")
+    dataflow.set_defaults(func=_checked(_quant_dataflow))
     formats = subparsers.add_parser("quant-formats", help="infer numerical formats and admissible logical quantization grids")
     formats.add_argument("spec", type=Path)
     formats.set_defaults(func=_checked(_quant_formats))
@@ -111,6 +120,29 @@ def _dispatch(args):
 
     write_dispatch(load_design(args.spec), args.bundles, args.execution, args.limit, args.out)
     print(args.out / "README.md")
+
+
+def _quant_dataflow(args):
+    from merlin.common.digest import sha256_bytes
+    from merlin.testgen.quant_dataflow import compare_realization, compare_reference, infer_policy
+
+    if args.capture_record and not args.compare:
+        raise ValueError("--capture-record requires the corresponding --compare recipe")
+
+    result = infer_policy(load_design(args.spec), args.mapping, args.workload, args.set,
+                          calibration_count=args.calibration_count)
+    if args.compare:
+        raw = args.compare.read_bytes()
+        reference = json.loads(raw)
+        result["comparison"] = compare_reference(result, reference)
+        result["comparison"]["reference_file_sha256"] = sha256_bytes(raw)
+    if args.capture_record:
+        raw = args.capture_record.read_bytes()
+        result["realization"] = compare_realization(result, reference, json.loads(raw))
+        result["realization"]["capture_record_sha256"] = sha256_bytes(raw)
+    print(json.dumps(result, indent=2))
+    return int(bool(args.compare and not result["comparison"]["all_checked_fields_agree"]
+                    or args.capture_record and not result["realization"]["counts_and_shapes_agree"]))
 
 
 def _quant_formats(args):
