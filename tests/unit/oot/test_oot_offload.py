@@ -87,3 +87,16 @@ def test_the_oot_input_is_a_config_choice(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with pytest.raises(ConfigError, match="oot.input"):
         load_config(tmp_path / "run.json")
+
+
+def test_doctor_requires_the_bundle_a_qualify_tier_grades(monkeypatch, tmp_path):
+    from merlin.agent import doctor
+    from merlin.agent.config import load_config
+
+    tiers = {t.name: t for t in load_config(EXPERIMENT / "run.json").tiers}
+    assert doctor._qualify_bundle(tiers["format"]) is None
+    assert doctor._qualify_bundle(tiers["public-phase"]) is None  # it names its bundle
+    monkeypatch.setenv("MERLIN_QUALIFY_BUNDLE", str(tmp_path))
+    assert doctor._qualify_bundle(tiers["model"]).status == "fail"
+    (tmp_path / "bundle.json").write_text("{}")
+    assert doctor._qualify_bundle(tiers["whole-phase"]).status == "ok"
