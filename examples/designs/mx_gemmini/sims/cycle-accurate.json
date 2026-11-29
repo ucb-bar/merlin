@@ -1,0 +1,61 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "mx_gemmini",
+  "fidelity": "cycle-accurate",
+  "about": "The elaborated MxGemminiRocketConfig RTL (gemmini-mx-cleanup-mixed-prec), cycle by cycle, in chipyard's test harness with SimDRAM's mm_magic memory.",
+  "options": [
+    {
+      "name": "verilator-mx",
+      "driver": "verilator",
+      "about": "The Verilator simulation of chipyard's test harness around MxGemminiRocketConfig (GemminiMxFPStandaloneConfig on one huge Rocket core, 512-bit system bus), without +dramsim.",
+      "sources": [
+        {
+          "name": "chipyard",
+          "repo": "git@github.com:ucb-bar/chipyard.git",
+          "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
+          "env": "MERLIN_EXT_CHIPYARD"
+        },
+        {
+          "name": "gemmini",
+          "repo": "git@github.com:ucb-bar/gemmini.git",
+          "commit": "573c801c6ce103ef65b686331927d59d23400b56",
+          "branch": "gemmini-mx-cleanup-mixed-prec",
+          "env": "MERLIN_EXT_MX_GEMMINI"
+        },
+        {
+          "name": "mxgen",
+          "repo": "https://github.com/ucb-bar/MxGen.git",
+          "commit": "646707ecda04f1222e6ce1c673db635da12ee30b",
+          "env": "MERLIN_EXT_MX_GEMMINI",
+          "path": "mxgen"
+        }
+      ],
+      "build": {
+        "config": "MxGemminiRocketConfig",
+        "harness": "chipyard.harness.TestHarness",
+        "elaboration": "an sbt project compiling the gemmini branch's src/ and mxgen against chipyard-1.14.0's .classpath_cache/chipyard.jar, with MxGemminiRocketConfig copied from the branch's chipyard/GemminiConfigs.scala; chipyard.Generator",
+        "firrtl_sha256": "65da12a49a1f90a55894f41c122e7c5748ac239f992f66d1cc483be10e26cbcc",
+        "flow": "chipyard-1.14.0 sims/verilator make with sim_dir redirected (firtool 1.75, MacroCompiler, Verilator 5.022, -O3)",
+        "verilator": "5.022",
+        "memory_model": "mm_magic"
+      },
+      "binaries": {
+        "simulator": {
+          "env": "MERLIN_EXT_MX_GEMMINI_VERILATOR",
+          "path": "simulator-chipyard.harness-MxGemminiRocketConfig",
+          "sha256": "f1ab2d86c8dd01148ce4c482df163fe23740d67ac255334640c91b791f4a5838"
+        }
+      },
+      "run": {
+        "args": [
+          "+permissive",
+          "+max-cycles=200000000",
+          "+loadmem={elf}",
+          "+permissive-off",
+          "{elf}"
+        ]
+      },
+      "remote": null
+    }
+  ]
+}
