@@ -32,6 +32,8 @@ class Record:
                 duration_s=round(outcome.duration_s, 3),
                 error=outcome.error,
                 notes=dict(ctx.notes),
+                grade_s=ctx.grade_s,
+                tool_calls=dict(outcome.tool_calls),
             )
         )
         ctx.state.next_round = ctx.index + 1

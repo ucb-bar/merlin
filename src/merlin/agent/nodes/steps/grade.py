@@ -16,6 +16,12 @@ The command sees these environment variables:
 ``MERLIN_LOOP_WORKSPACE``  directory to grade (a snapshot of the workspace by default)
 ``MERLIN_LOOP_ROUND``      round index
 ``MERLIN_LOOP_RUN_DIR``    the run directory
+``MERLIN_LOOP_DENY``       paths the code under test must not read (for sandboxed graders)
+
+Final tiers (``"final": true``) also see ``MERLIN_FINAL=1`` and, when the run sets
+``eval.seed``, ``MERLIN_EVAL_SEED``. A verdict may add ``metrics`` (a dict) and
+``artifacts`` (``[{"path", "sha256", "run"}]``, a path relative to the tier's
+directory or absolute).
 
 An argument written ``{python}`` is replaced by the interpreter running the
 architect, and Merlin's source directory is put first on ``PYTHONPATH``, so a
@@ -28,8 +34,9 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -156,7 +163,12 @@ class CommandGrader:
                 False,
                 error=f"tier {self.tier.name} (exit {proc.returncode}): {exc}\n{detail}",
             )
-        return verdict
+        # An artifact path may be relative to the tier's directory; make it absolute so it can be copied later.
+        artifacts = tuple(
+            {**a, "path": str(self.tier.cwd / a["path"])} if isinstance(a.get("path"), str) else a
+            for a in verdict.artifacts
+        )
+        return replace(verdict, artifacts=artifacts)
 
 
 def _merlin_path() -> dict[str, str]:
@@ -171,50 +183,66 @@ def _merlin_path() -> dict[str, str]:
 @dataclass
 class Ladder:
     graders: Sequence[CommandGrader]
+    # Run every tier even after one fails, so the verdict covers every check (final grading).
+    complete: bool = False
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
-        """Run tiers in order and stop at the first that fails.
+        """Run tiers in order and stop at the first that fails (unless ``complete``).
 
         The combined score is the number of tiers passed plus the partial score of
-        the failing tier, so climbing a rung always counts as progress.
+        each failing tier, so climbing a rung always counts as progress. ``tier`` is
+        the last tier of the unbroken run of passes. Metrics of all tiers are merged
+        (a later tier wins a name clash) and artifacts are concatenated.
         """
         checks: list[Check] = []
         reached: str | None = None
         summaries: list[str] = []
-        for passed_tiers, grader in enumerate(self.graders):
+        metrics: dict[str, Any] = {}
+        artifacts: list[dict[str, Any]] = []
+        score, passed = 0.0, True
+
+        def verdict(error: str | None = None) -> Verdict:
+            summary = "\n".join(summaries)
+            return Verdict(
+                passed and not error, tuple(checks), score, reached, summary, error, metrics, tuple(artifacts)
+            )
+
+        for grader in self.graders:
             name = grader.tier.name
             v = grader.grade(workspace, round_index, run_dir)
             checks += [Check(f"{name}/{c.name}", c.passed, c.detail) for c in v.checks]
             if v.summary:
                 summaries.append(f"{name}: {v.summary}")
+            metrics.update(v.metrics)
+            artifacts += v.artifacts
             if v.error:
-                return Verdict(
-                    False,
-                    tuple(checks),
-                    float(passed_tiers),
-                    reached,
-                    "\n".join(summaries),
-                    v.error,
-                )
+                return verdict(v.error)
             if not v.passed:
                 if not v.checks:
                     checks.append(Check(f"{name}/passed", False, v.summary))
-                score = passed_tiers + (v.score or 0.0)
-                return Verdict(False, tuple(checks), score, reached, "\n".join(summaries))
-            reached = name
-        return Verdict(True, tuple(checks), float(len(self.graders)), reached, "\n".join(summaries))
+                score += v.score or 0.0
+                passed = False
+                if not self.complete:
+                    return verdict()
+                continue
+            score += 1.0
+            if passed:
+                reached = name
+        return verdict()
 
 
-def ladder_from_tiers(tiers: Sequence[GradeTier]) -> Ladder:
-    return Ladder([CommandGrader(t) for t in tiers])
+def ladder_from_tiers(tiers: Sequence[GradeTier], *, complete: bool = False) -> Ladder:
+    return Ladder([CommandGrader(t) for t in tiers], complete)
 
 
 @dataclass(frozen=True)
 class Grade:
-    """Grade what the turn left behind (the snapshot, or the workspace itself)."""
+    """Grade what the turn left behind (the snapshot, or the workspace itself), and time it."""
 
     name: str = "grade"
 
     def run(self, ctx: RoundContext) -> None:
         target = ctx.graded_path or ctx.config.workspace
+        started = time.monotonic()
         ctx.verdict = ctx.grader.grade(target, ctx.index, ctx.run_dir)
+        ctx.grade_s = round(time.monotonic() - started, 3)

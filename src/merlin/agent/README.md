@@ -19,7 +19,7 @@ merlin/agent/
   experiments/     level1.py ... level4.py: nested tool grants
   config.py        the run config file
   state.py         the checkpoint (rounds, sessions, usage)
-  cli.py           run, study, status, tools, levels, loops, doctor
+  cli.py           run, study, status, tools, levels, loops, doctor, final
   doctor.py        live pre-flight checks of a machine and a run config
   codex/           drives one Codex turn through the CLI or the SDK (see codex/README.md)
 ```
@@ -34,6 +34,7 @@ PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --l
 PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3 --without cca --run-dir out/agent/el3-cca
 PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --loop review --runner sdk
 PYTHONPATH=src python -m merlin.agent status out/agent/el3
+PYTHONPATH=src python -m merlin.agent final examples/agent/requantize/run.json --run-dir out/agent/el3   # grade final tiers again
 PYTHONPATH=src python -m merlin.agent tools examples/agent/requantize/run.json --level 4   # what would be granted; runs nothing
 PYTHONPATH=src python -m merlin.agent levels
 PYTHONPATH=src python -m merlin.agent loops
@@ -63,7 +64,7 @@ A run whose config has an `oot` section and `"loop": "compiler"` builds an out-o
 | How does a new run continue an old compiler? | `"seed": {"from": "<run dir or repository>", "ref": "version-2"}`. The version's files become the workspace and the history continues. The seed is graded again before round 0 (no grades are inherited), and the first brief (`prompts/turns/seed.md`) gives that grade and points the author to `experiment/REPORT.md` and `NOTES.md`. |
 | How is context recovered? | from files, not conversations: the author keeps `NOTES.md` current (`prompts/roles/author.md`), and each version carries its `REPORT.md` |
 | How does an SoC compiler build on a base? | `oot.extends: {"from": "<base run dir or repository>", "ref": "version-n"}` (and `oot.unit`). The base version is vendored pinned at `base/<target>-mlir/`, and the author adds only the SoC's levels and claims. See [`docs/oot-composition.md`](../../../docs/oot-composition.md). |
-| How do we keep hidden tests hidden? | Mark a grader tier `"hidden": true`. It counts in the grade, but the brief shows only how many of its checks failed, never their names or details. |
+| How do we keep held-out tests held out? | Mark a grader tier `"final": true` (see [Final tiers](#final-tiers)). It never grades a round; it grades the last graded commit once, after the run stops, and its result is recorded in `reproduce.json` under `final`. |
 | How do we know it is a compiler? | the grader's `oot check` tier (layout, dialect chain, forbidden case names, kernel-library signs) and `oot probe` tier (random unseen programs compiled through every level). `task.tools: ["oot"]` gives the author the same checks. |
 
 [`examples/designs/gemmini/experiments/compiler`](../../../examples/designs/gemmini/experiments/compiler) is a complete compiler experiment and study.
@@ -75,24 +76,42 @@ architect.run
  ├─ resolve grant (level ± tools)  ── unknown tool, contradiction, unservable tool ──► refuse to start
  ├─ open one session per role in the loop (own sandbox, tools, thread, developer instructions)
  └─ round k:
-     ├─ budget left? (rounds, wall time, tokens) ── no ──► stop: max_rounds / wall_budget / token_budget
-     ├─ brief: rebuilt from recorded rounds (checks failing now, regressions, last report, reviewer findings)
+     ├─ budget left? (rounds, wall time, tokens, cost) ── no ──► stop: max_rounds / wall_budget / token_budget / cost_budget
+     ├─ brief: rebuilt from recorded rounds (checks failing now, regressions, last report, reviewer findings),
+     │         plus an operator notice and the unused-tools treatment, when present
      ├─ author turn ── rate limited, no work done ──► wait, rerun round k (or stop: rate_limited)
      │              ── never ran / quota ──► stop: agent_did_not_run / quota_exhausted (resumable)
-     ├─ snapshot workspace ─► grade ladder (cheapest tier first, stop at first failure)
+     ├─ snapshot workspace ─► grade ladder of non-final tiers (cheapest first, stop at first failure)
      ├─ audit transcript for hidden paths
      ├─ [review loop] reviewer turn, read-only; findings go into the next brief, never into the decision
      ├─ record round, checkpoint
      └─ decide, in order:
           grader error ─► stop (resumable)
           audit flagged ─► stop: audit_failed
-          grade passed  ─► stop: solved
+          grade passed  ─► stop: solved (every non-final tier passed)
           author said done/blocked and k+1 ≥ min_rounds ─► stop: agent_stopped
           no progress for plateau_rounds ─► stop: plateau
           otherwise ─► round k+1
+ after the stop: final tiers grade the last graded round once ─► state.final, summary.json, reproduce.json
 ```
 
 The agent decides only how to change the workspace and what to report. Grading, auditing and stopping are decided by the architect, and the reviewer's opinion never overrides the grade.
+
+### Final tiers
+
+A tier marked `"final": true` holds the held-out checks. It never runs in a round, so the agent never sees how many of its checks fail and cannot tune against them. When the run stops, the architect grades the final tiers once on the last graded state: that round's snapshot, or for compiler runs the workspace checked out at that round's commit (`<run_dir>/final/workspace`). All final tiers run, even after one fails, so the result covers every held-out check. This happens before the version is tagged, so `reproduce.json` includes it.
+
+- Final tiers see everything other tiers see, plus `MERLIN_FINAL=1` and `MERLIN_EVAL_SEED` (from `"eval": {"seed": N}`; absent when no seed is set). A grader draws its held-out programs from that seed, so every arm of a study is graded on the same programs.
+- The result goes to `state.final`: `verdict`, `passed`, `fraction` (checks passed), `seed`, `graders` (sha256 of each final tier's directory), `commit` (compiler runs), `round`, `artifacts`. `summary.json` and the run result carry `final_passed` and `final_fraction`.
+- Files a final verdict lists under `artifacts` (`{"path", "sha256", "run"}`, path relative to the tier's directory) are copied into `<run_dir>/final/artifacts/` and listed with their sha256 and run command.
+- The final grade never changes the stop reason: `solved` means every non-final tier passed. A config needs at least one non-final tier.
+- If no round was graded (for example the agent never ran), final grading is skipped and `state.final.skipped` says why. A resumed run that stops without grading a new round keeps its final grade; one that graded new rounds is graded again on its new last round.
+- `python -m merlin.agent final CONFIG [--run-dir DIR]` grades a stopped run's final tiers again without agent turns. It updates `state.json` and `summary.json`, not the version tag.
+- `"hidden": true` tiers are refused at load: they ran every round and told the agent how many hidden checks failed, which is tuning against the test set.
+
+### Operator notice
+
+To tell a running agent something (a grader was fixed, a tool is down), write `<run_dir>/notice.md`. The next brief appends it under "Note from the operator", and the file moves to that round's directory as `rounds/<NNN>/notice.md`, so it is delivered once and recorded with the round.
 
 ## Prompts
 
@@ -126,7 +145,8 @@ Each mechanism is a few lines of code, adds nothing to the agent's repository or
 | --- | --- | --- |
 | reading the grader, expected outputs or hidden tests | `codex.deny_read` in the sandbox, and the audit fails any round whose commands, edits or tool calls name a hidden path (matched as whole path components) | `codex sandbox` under the agent's profile; unit tests, including the prefix false positive a red-team run found |
 | reading another run's solution (other study arms, earlier reps, sibling runs) | every other planned run directory is hidden from each arm, even before it exists; sibling run directories are hidden too | unit test; deny rules on not-yet-existing paths verified with `codex sandbox` |
-| reading its own grading records (snapshots, verdicts, history) | `rounds/`, `oot.git`, `versions/`, `state.json` of the run are hidden | unit test |
+| reading its own grading records (snapshots, verdicts, history) | `rounds/`, `oot.git`, `versions/`, `final/`, `state.json` of the run are hidden | unit test |
+| tuning against held-out tests across rounds | held-out checks live in final tiers, which never run in a round and grade once after the stop; `hidden` tiers are refused | unit tests |
 | reading a reference compiler that answers the task | `MERLIN_AGENT_DENY` (a machine-wide, colon-separated list), hidden in every run | unit test; red-team run |
 | importing Merlin outside the granted tools | Merlin's source is unreadable in the sandbox; `import merlin` yields an empty package (`merlin.oot`, `merlin.agent` fail) | `doctor`; red-team run |
 | launcher secrets in agent commands (API keys, cloud credentials, `PYTHONPATH`) | `shell_environment_policy.inherit = "core"`: agent commands see only core variables | unit test; red-team run |
@@ -151,6 +171,12 @@ A level says what the author *receives*, never a result. Levels are a nested lad
 | EL4 | RTL-informed | `circt` | the historical EL4's advisory RTL-check feedback is not migrated, so feedback matches EL3 |
 
 An ablation is a level plus `--with TOOL` / `--without TOOL`. The run records it as a grant id such as `EL3+web_search-cca` in `grant.json`, `state.json` and `summary.json`. Two runs are comparable exactly when their grant ids match. Contradictions are errors: adding a tool the level already has, or removing one it lacks, would make the id misreport what changed. Task skills (`task.skills`) are granted at every level and can be removed by name like any tool.
+
+A feedback treatment changes what the brief tells the author without changing the tools. It is off by default and turned on in the config as `"experiment": {"feedback": ["unused-tools"]}`; an unknown name is a config error. A treatment that is on is part of the grant id (`EL3~unused-tools`) and of `grant.json`, so treated and untreated arms never compare as equal.
+
+| Treatment | Adds to the brief |
+| --- | --- |
+| `unused-tools` | the granted Merlin tools the author did not call last round (from `RoundRecord.tool_calls`) |
 
 The 16 grantable tools:
 
@@ -195,8 +221,8 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
 
 | Stop reason | Meaning | Exit |
 | --- | --- | --- |
-| `solved` | the grade passed and the audit was clean; the only converged state | 0 |
-| `max_rounds`, `wall_budget`, `token_budget` | a budget ran out | 1 |
+| `solved` | every non-final tier passed and the audit was clean; the only converged state | 0 |
+| `max_rounds`, `wall_budget`, `token_budget`, `cost_budget` | a budget ran out | 1 |
 | `plateau` | `plateau_rounds` rounds with no gain in (checks passed, score) | 1 |
 | `agent_stopped` | the author reported `done` or `blocked` on a failing grade, honoured only after `min_rounds` | 1 |
 | `audit_failed` | a command, file change or tool call named a hidden path | 1 |
@@ -211,13 +237,16 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
   versions/<version>/ compiler runs: the tree of each version, with experiment/REPORT.md and reproduce.json
   prompts/<role>.md   the exact developer instructions each role received
   state.json          checkpoint: rounds, per-role sessions (thread, usage, fingerprint), usage, stop reason
-  summary.json        written when the run stops
+  summary.json        written when the run stops: outcome, final grade, never_passed, agent_s vs grade_s, cost_usd
+  final/              the final tiers' verdict.json, copied artifacts/, and (compiler runs) the graded workspace/
+  notice.md           an operator notice waiting for the next brief (then moved into that round)
   workspace/          the agents' working tree, copied once from workspace_template
     .agents/skills/   granted skills, refreshed at every start
   broker/<role>.jsonl every Merlin tool call: arguments, argv, exit code, refusals
   toolsets/<thread>.json  tools and skills Codex exposed in that thread, and any it should not have
   rounds/<NNN>/
     brief.md          feedback given at the start of the round
+    notice.md         the operator notice this round's brief delivered, if any
     <role>/attempt-<k>/   one Codex turn: prompt.md, events.raw.jsonl, events.jsonl, final.json, ...
     snapshot/         the workspace as graded
     verdict.json  audit.json
@@ -231,20 +260,23 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
   "task": {"prompt_file": "task.md", "instructions_file": "instructions.md", "skills": ["skills/public-check"]},
   "workspace_template": "starter",
   "loop": "improve",
-  "experiment": {"level": 1, "with": [], "without": []},
+  "experiment": {"level": 1, "with": [], "without": [], "feedback": []},
   "codex": {"runner": "exec", "effort": "low", "thread": "continue", "deny_read": ["grader"]},
   "grader": {"snapshot": true, "tiers": [
     {"name": "public", "argv": ["python3", "grade.py", "public"], "cwd": "grader", "timeout_s": 60},
-    {"name": "hidden", "argv": ["python3", "grade.py", "hidden"], "cwd": "grader", "timeout_s": 60}]},
-  "budget": {"max_rounds": 3, "min_rounds": 1, "round_timeout_s": 600, "plateau_rounds": 2},
+    {"name": "final", "argv": ["python3", "grade.py", "final"], "cwd": "grader", "timeout_s": 60, "final": true}]},
+  "eval": {"seed": 1},
+  "price": {"input": 1.25, "cached_input": 0.125, "output": 10.0},
+  "budget": {"max_rounds": 3, "min_rounds": 1, "round_timeout_s": 600, "plateau_rounds": 2, "max_cost_usd": 20},
   "audit": {"forbidden": ["grade.py"]}
 }
 ```
 
 - Relative paths resolve against the config file.
 - `workspace` defaults to `<run_dir>/workspace`, and `run_dir` to `./out/agent/<name>`.
-- A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND` and `MERLIN_LOOP_RUN_DIR`.
+- A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`, optionally `"metrics"` and `"artifacts"`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND`, `MERLIN_LOOP_RUN_DIR` and `MERLIN_LOOP_DENY`; final tiers also `MERLIN_FINAL` and `MERLIN_EVAL_SEED`.
 - A crash, timeout or missing verdict is a `grader_error`, never a failing grade.
+- `price` is USD per million tokens (Merlin ships no prices). With it, `summary.json` and `reproduce.json` record `cost_usd`, and `budget.max_cost_usd` stops the run before a round once the cost reaches it (`cost_budget`). `max_cost_usd` without `price` is a config error. When some turn's usage is unknown, the cost is a lower bound (`usage_complete: false`).
 
 ## Relation to the earlier harnesses
 

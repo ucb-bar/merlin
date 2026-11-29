@@ -1,4 +1,4 @@
-"""Commands: ``run``, ``study``, ``status``, ``tools``, ``levels``, ``loops`` and ``doctor``.
+"""Commands: ``run``, ``study``, ``status``, ``tools``, ``levels``, ``loops``, ``doctor`` and ``final``.
 
 ``register(commands)`` follows the ``merlin`` command's group convention (see
 ``merlin/cli.py``); ``python -m merlin.agent`` runs the same commands on their own.
@@ -205,6 +205,15 @@ def _doctor(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+@_command
+def _final(args: argparse.Namespace) -> int:
+    """Grade a stopped run's final tiers again, without agent turns."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    final = Architect(load_config(args.config, run_dir=args.run_dir)).grade_final()
+    print(json.dumps({k: v for k, v in final.items() if k != "verdict"}, indent=2))
+    return 0 if final.get("passed") else 1
+
+
 def register(commands) -> None:
     run = commands.add_parser("run", help="run or resume an experiment")
     run.add_argument("config", type=Path)
@@ -236,6 +245,10 @@ def register(commands) -> None:
     doctor = commands.add_parser("doctor", help="check this machine (and a run config) before spending tokens")
     doctor.add_argument("config", type=Path, nargs="?")
     doctor.set_defaults(func=_doctor)
+    final = commands.add_parser("final", help="grade a stopped run's final tiers again, without agent turns")
+    final.add_argument("config", type=Path)
+    final.add_argument("--run-dir", type=Path, help="override the config's run directory")
+    final.set_defaults(func=_final)
 
 
 def main(argv: list[str] | None = None) -> int:

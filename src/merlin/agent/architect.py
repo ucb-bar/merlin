@@ -11,6 +11,9 @@ It is code, not a model, so every run is reproducible and comparable:
    (:mod:`merlin.agent.loops`) until a step returns a stop reason.
 4. **Record.** Checkpoint after every round, so ``resume`` continues an
    interrupted run, and write ``summary.json`` when it stops.
+5. **Final grade.** When the run stops, grade the final tiers once on the last
+   graded state. Their result is recorded, never fed back and never part of a stop
+   decision, so the held-out checks stay held out.
 
 Agents never grade, audit or stop themselves: grading runs outside their sandbox
 on a snapshot, and the stop rules are applied here, not by the agent.
@@ -23,6 +26,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import json
 import os
 import shutil
 import time
@@ -39,9 +43,10 @@ from merlin.agent.experiments import Grant
 from merlin.agent.loops import Loop
 from merlin.agent.nodes.steps.base import RETRY, RoundContext, log
 from merlin.agent.nodes.steps.decide import StopReason, before_round
-from merlin.agent.nodes.steps.grade import Ladder, ladder_from_tiers
+from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
 from merlin.agent.nodes.steps.snapshot import IGNORE
 from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, Transport, skill_tool, toolset, unavailable
+from merlin.agent.prices import cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.subagents import ROLES, Session
 from merlin.oot import layout, provenance, scaffold, versions
@@ -65,6 +70,15 @@ class RunResult:
     def exit_code(self) -> int:
         return self.reason.exit_code
 
+    @property
+    def final_passed(self) -> bool | None:
+        """The final tiers' result; None when there are none or they were skipped."""
+        return (self.state.final or {}).get("passed")
+
+    @property
+    def final_fraction(self) -> float | None:
+        return (self.state.final or {}).get("fraction")
+
 
 def merlin_source() -> Path:
     """The Merlin package directory, hidden from agents so levels and ablations hold."""
@@ -76,13 +90,16 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
 
     - the config's ``codex.deny_read`` (the grader and other task-private files);
     - Merlin's own source, so levels and ablations hold;
-    - this run's records: graded snapshots and verdicts, the compiler history, the state;
+    - this run's records: graded snapshots and verdicts, the compiler history, the state, the final grade;
     - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
       directory, which may not exist yet; the sandbox masks it all the same);
     - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task.
     """
     run = config.run_dir
-    own = [run / name for name in ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets")]
+    own = [
+        run / name
+        for name in ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final")
+    ]
     siblings = []
     if run.parent.is_dir():
         siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
@@ -103,7 +120,7 @@ def resolve_grant(config: RunConfig) -> Grant:
         if unknown:
             raise ValueError(f"task.tools names unknown tools {unknown}")
         extra = [skill_tool(p) for p in config.skills] + [TOOLS[n] for n in config.task_tools]
-        return experiments.resolve(e.level, add=e.add, drop=e.drop, extra=extra)
+        return experiments.resolve(e.level, add=e.add, drop=e.drop, extra=extra, feedback=e.feedback)
     except ValueError as exc:
         raise RunError(str(exc)) from exc
 
@@ -115,6 +132,7 @@ class Architect:
         *,
         runners: Mapping[str, Runner] | None = None,
         grader: Ladder | None = None,
+        final_grader: Ladder | None = None,
         sleep=time.sleep,
         extra_deny: Sequence[Path] = (),
     ):
@@ -128,17 +146,35 @@ class Architect:
         # A compiler run keeps its graded rounds and versions in <run_dir>/oot.git.
         self.versioned = config.oot is not None or any(s.name == "version" for s in self.loop.steps)
         self._runners = runners
-        self.grader = grader or ladder_from_tiers(config.tiers)
+        # Final tiers never grade a round; they grade the last graded state once, after the run stops.
+        self.final_tiers = tuple(t for t in config.tiers if t.final)
+        self.grader = grader or ladder_from_tiers([t for t in config.tiers if not t.final])
+        self.final_grader = final_grader or (
+            ladder_from_tiers(self.final_tiers, complete=True) if self.final_tiers else None
+        )
         # Sandboxed graders (merlin oot probe --sandbox) hide the same paths from the code under test,
-        # except the round directories, where the graded snapshot itself lives.
+        # except where the graded tree lives: the round directories (and, for final tiers, final/).
         grading_deny = os.pathsep.join(str(p) for p in self.deny if p != self.run_dir / "rounds")
+        final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (self.run_dir / "rounds", self.final_dir))
         for tier in getattr(self.grader, "graders", ()):
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
+        for tier in getattr(self.final_grader, "graders", ()):
+            tier.env.setdefault("MERLIN_LOOP_DENY", final_deny)
+            tier.env.setdefault("MERLIN_FINAL", "1")
+            if config.eval_seed is not None:
+                tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
+        self.merlin_tools = {
+            t.name: tuple(a.name for a in t.actions) for t in self.grant.tools if t.transport is Transport.BROKER
+        }
         self._sleep = sleep
 
     @property
     def run_dir(self) -> Path:
         return self.config.run_dir
+
+    @property
+    def final_dir(self) -> Path:
+        return self.run_dir / "final"
 
     # ---- setup ----------------------------------------------------------------------------
 
@@ -268,11 +304,12 @@ class Architect:
         reason: StopReason | None = None
         try:
             while reason is None:
-                reason = before_round(state, self.config.budget) or self._round(state, sessions)
+                reason = before_round(state, self.config.budget, self.config.price) or self._round(state, sessions)
         finally:
             for session in sessions.values():
                 session.close()
         state.stop_reason = reason.value
+        self._final(state)
         if self.versioned and self.history.is_dir():
             self._release(state, reason)
         state.save(self.run_dir)
@@ -291,6 +328,7 @@ class Architect:
             grader=self.grader,
             deny=self.deny,
             sleep=self._sleep,
+            merlin_tools=self.merlin_tools,
         )
         for step in self.loop.steps:
             result = step.run(ctx)
@@ -300,6 +338,116 @@ class Architect:
                 state.save(self.run_dir)
                 return result
         return None
+
+    # ---- final grade ----------------------------------------------------------------------
+
+    def _final(self, state: RunState, *, again: bool = False) -> None:
+        """Grade the final tiers once on the last graded round, into ``state.final``.
+
+        A resumed run that stops again without a new graded round keeps its final grade;
+        ``again`` (the ``final`` command) grades anyway. The result never changes the stop reason.
+        """
+        if self.final_grader is None:
+            return
+        last = state.last
+        done = state.final is not None and state.final.get("verdict") is not None
+        if done and not again and last is not None and state.final.get("round") == last.index:
+            log.info("final tiers already graded round %d; not grading again", last.index)
+            return
+        result = {
+            "verdict": None,
+            "passed": None,
+            "fraction": None,
+            "seed": self.config.eval_seed,
+            "graders": {t.name: provenance.digest(t.cwd) for t in self.final_tiers},
+            "commit": None,
+            "round": None,
+            "artifacts": [],
+        }
+        if last is None:
+            state.final = {**result, "skipped": "no round was graded"}
+            log.info("final tiers skipped: no round was graded")
+            return
+        target = self._final_target(last)
+        started = time.monotonic()
+        verdict = self.final_grader.grade(target, last.index, self.run_dir)
+        fraction = verdict.n_passed / len(verdict.checks) if verdict.checks else float(verdict.passed)
+        state.final = {
+            **result,
+            "verdict": verdict.to_dict(),
+            "passed": verdict.passed,
+            "fraction": round(fraction, 4),
+            "commit": last.commit,
+            "round": last.index,
+            "artifacts": self._final_artifacts(verdict),
+            "grade_s": round(time.monotonic() - started, 3),
+        }
+        write_json(self.final_dir / "verdict.json", verdict.to_dict())
+        log.info("final tiers on round %d: %s, %d/%d checks", last.index,
+                 "error" if verdict.error else ("PASS" if verdict.passed else "fail"),
+                 verdict.n_passed, len(verdict.checks))  # fmt: skip
+
+    def _final_target(self, last) -> Path:
+        """What the last round graded: its commit (compiler runs), else its snapshot, else the workspace."""
+        if last.commit and self.history.is_dir():
+            tree = self.final_dir / "workspace"
+            shutil.rmtree(tree, ignore_errors=True)
+            versions.extract(self.history, last.commit, tree)
+            return tree
+        snapshot = self.run_dir / "rounds" / f"{last.index:03d}" / "snapshot"
+        return snapshot if snapshot.is_dir() else self.config.workspace
+
+    def _final_artifacts(self, verdict: Verdict) -> list[dict]:
+        """Copy the files the final tiers reported into ``final/artifacts`` and list them for reproduction."""
+        dest = self.final_dir / "artifacts"
+        shutil.rmtree(dest, ignore_errors=True)
+        listed = []
+        for artifact in verdict.artifacts:
+            source = Path(str(artifact.get("path", "")))
+            entry = {"path": str(source), "sha256": None, "run": artifact.get("run")}
+            if source.is_file():
+                dest.mkdir(parents=True, exist_ok=True)
+                copy = dest / source.name
+                n = 1
+                while copy.exists():
+                    copy, n = dest / f"{n}-{source.name}", n + 1
+                shutil.copy2(source, copy)
+                entry.update(path=str(copy.relative_to(self.run_dir)), sha256=provenance.digest(copy),
+                             source=str(source))  # fmt: skip
+            else:
+                entry["missing"] = True
+            listed.append(entry)
+        return listed
+
+    def grade_final(self) -> dict:
+        """Grade a stopped run's final tiers again, without agent turns.
+
+        Updates ``state.json`` and ``summary.json``; the version tag and its records stay as released.
+        """
+        if not (self.run_dir / STATE_FILE).is_file():
+            raise RunError(f"no run in {self.run_dir}")
+        if self.final_grader is None:
+            raise RunError("the config has no final tiers")
+        state = RunState.load(self.run_dir)
+        if not state.stop_reason:
+            raise RunError(f"the run in {self.run_dir} has not stopped; final tiers grade a stopped run")
+        self._final(state, again=True)
+        state.save(self.run_dir)
+        path = self.run_dir / "summary.json"
+        summary = (
+            json.loads(path.read_text()) if path.is_file() else self._summary(state, StopReason(state.stop_reason))
+        )
+        summary.update(self._final_summary(state))
+        write_json(path, summary)
+        return state.final
+
+    def _final_summary(self, state: RunState) -> dict:
+        final = state.final or {}
+        return {
+            "final_passed": final.get("passed"),
+            "final_fraction": final.get("fraction"),
+            "final_skipped": final.get("skipped"),
+        }
 
     # ---- versions -------------------------------------------------------------------------
 
@@ -349,6 +497,7 @@ class Architect:
                 "name": t.name,
                 "argv": list(t.argv),
                 "timeout_s": t.timeout_s,
+                "final": t.final,
                 "directory_sha256": provenance.digest(t.cwd),
             }
             for t in cfg.tiers
@@ -367,6 +516,7 @@ class Architect:
                 "sandbox": c.sandbox,
                 "network": c.network,
                 "config_overrides": list(c.config_overrides),
+                "price": dataclasses.asdict(cfg.price) if cfg.price else None,
             },
             "experiment": {**self.grant.to_dict(), "grant": self.grant.id},
             "budget": dataclasses.asdict(cfg.budget),
@@ -375,6 +525,7 @@ class Architect:
                 "task_sha256": provenance.text_digest(cfg.task),
                 "instructions_sha256": provenance.text_digest(cfg.instructions),
                 "grader": grader,
+                "eval_seed": cfg.eval_seed,
                 "skills": {p.name: provenance.digest(p) for p in cfg.skills},
                 "task_tools": list(cfg.task_tools),
                 "forbidden": list(cfg.forbidden),
@@ -389,10 +540,13 @@ class Architect:
                 "total_tokens": state.total_tokens,
                 "usage": state.usage,
                 "usage_complete": state.usage_complete,
+                "cost_usd": self._cost(state),
                 "active_wall_s": round(state.active_wall_s, 1),
                 "final_grade": last.to_dict() if last else None,
                 "failing_checks": [ch.name for ch in last.failing()][:30] if last else [],
             },
+            # The final tiers' result (graded after the stop, never fed back), with copied artifacts.
+            "final": state.final,
             "history": {
                 "git_dir": str(self.history),
                 "rounds": [{"index": r.index, "commit": r.commit} for r in state.rounds],
@@ -421,13 +575,40 @@ class Architect:
             "resumable": reason.resumable,
             "rounds": len(state.rounds),
             "final_verdict": last.verdict if last else None,
+            **self._final_summary(state),
+            "never_passed": _never_passed(state),
             "usage": state.usage,
             "usage_complete": state.usage_complete,
+            "cost_usd": self._cost(state),
             "active_wall_s": round(state.active_wall_s, 1),
+            # Time in agent turns (all roles, retries included) against time spent grading rounds.
+            "agent_s": round(state.active_wall_s, 1),
+            "grade_s": round(sum(r.grade_s or 0.0 for r in state.rounds), 3),
             "threads": {role: s.get("thread_id") for role, s in state.sessions.items()},
             "versions": state.versions,
             "seed": {k: v for k, v in (state.seed or {}).items() if k != "verdict"} or None,
         }
+
+    def _cost(self, state: RunState) -> float | None:
+        """USD spent, when the run has a price (a lower bound if some turn's usage was unknown)."""
+        spent = cost(state.usage, self.config.price)
+        return None if spent is None else round(spent, 4)
+
+
+def _never_passed(state: RunState) -> list[str]:
+    """Checks that failed in every graded round they appeared in: what the agent never got right."""
+    failed: dict[str, None] = {}
+    passed: set[str] = set()
+    for r in state.rounds:
+        v = r.verdict_obj
+        if v.error:
+            continue
+        for c in v.checks:
+            if c.passed:
+                passed.add(c.name)
+            else:
+                failed.setdefault(c.name)
+    return [name for name in failed if name not in passed]
 
 
 def _loop(name: str) -> Loop:

@@ -1,15 +1,19 @@
 """The architect end to end on the requantize example, with scripted subagents in place of Codex."""
 
 import dataclasses
+import hashlib
 import json
 import os
+import sys
 
 import pytest
-from scripted import EXAMPLE, RIGHT, WRONG, ScriptedRunner, report, review
+from scripted import EXAMPLE, RIGHT, TRUNCATES, WRONG, ScriptedRunner, report, review
 
 from merlin.agent import Architect, ConfigError, Experiment, RunError, StopReason, load_config
 from merlin.agent.codex import TurnStatus, Usage
 from merlin.agent.codex.tools import SKILLS_DIR
+from merlin.agent.prices import Price
+from merlin.agent.state import RunState
 from merlin.agent.subagents import REPORT_SCHEMA, REVIEW_SCHEMA
 
 
@@ -18,15 +22,32 @@ def _no_codex_home(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
 
 
-def make(tmp_path, steps, *, reviewer=None, loop="improve", experiment=None, **budget):
+class Counting:
+    """Wraps the final ladder to count how often, and on what, it grades."""
+
+    def __init__(self, ladder):
+        self.ladder, self.calls = ladder, []
+
+    @property
+    def graders(self):
+        return self.ladder.graders
+
+    def grade(self, workspace, round_index, run_dir):
+        self.calls.append((workspace, round_index))
+        return self.ladder.grade(workspace, round_index, run_dir)
+
+
+def make(tmp_path, steps, *, reviewer=None, loop="improve", experiment=None, tool_calls=(), price=None, **budget):
     config = load_config(EXAMPLE, run_dir=tmp_path / "run")
-    config = dataclasses.replace(config, loop=loop, experiment=experiment or config.experiment)
+    config = dataclasses.replace(config, loop=loop, experiment=experiment or config.experiment, price=price)
     if budget:
         config = dataclasses.replace(config, budget=dataclasses.replace(config.budget, **budget))
-    runners = {"author": ScriptedRunner(config.workspace, steps)}
+    runners = {"author": ScriptedRunner(config.workspace, steps, tool_calls=tool_calls)}
     if reviewer is not None:
         runners["reviewer"] = ScriptedRunner(config.workspace, reviewer, thread="R")
-    return Architect(config, runners=runners, sleep=lambda s: None), runners
+    arch = Architect(config, runners=runners, sleep=lambda s: None)
+    arch.final_grader = Counting(arch.final_grader)
+    return arch, runners
 
 
 def test_solves_after_feedback_and_continues_the_thread(tmp_path):
@@ -40,10 +61,10 @@ def test_solves_after_feedback_and_continues_the_thread(tmp_path):
     # The continued thread already holds the task; round 1 sends only the feedback.
     assert second.thread_id == "T" and "# Task" not in second.prompt
     assert first.thread_usage is None and second.thread_usage == Usage(100, 40, 10, 0)
-    assert "hidden/ties_to_even" in second.prompt and "| 0 | no |" in second.prompt
+    assert "public/zero_point" in second.prompt and "| 0 | no |" in second.prompt
     rounds = arch.run_dir / "rounds"
     assert (rounds / "000" / "snapshot" / "kernel.py").read_text() == WRONG
-    assert json.loads((rounds / "001" / "verdict.json").read_text())["tier"] == "hidden"
+    assert json.loads((rounds / "001" / "verdict.json").read_text())["tier"] == "public"
     summary = json.loads((arch.run_dir / "summary.json").read_text())
     assert summary["converged"] and summary["usage"]["input_tokens"] == 200
     assert summary["loop"] == "improve" and summary["grant"] == "EL1" and summary["threads"] == {"author": "T"}
@@ -225,6 +246,7 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
         run / "rounds",
         run / "oot.git",
         run / "state.json",
+        run / "final",
         sibling.resolve(),
         future.resolve(),
         reference.resolve(),
@@ -235,3 +257,179 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     arch = Architect(config, runners={"author": ScriptedRunner(config.workspace, [])})
     grading = arch.grader.graders[0].env["MERLIN_LOOP_DENY"].split(os.pathsep)
     assert str(run / "rounds") not in grading and str(run / "state.json") in grading  # the snapshot stays readable
+
+
+# ---- final tiers --------------------------------------------------------------------------
+
+
+def test_final_tiers_grade_once_after_the_run_stops(tmp_path):
+    arch, _ = make(tmp_path, [(WRONG, TurnStatus.COMPLETED, report()), (RIGHT, TurnStatus.COMPLETED, report())])
+    result = arch.run()
+    assert result.reason is StopReason.SOLVED
+    # Never in a round: the round verdicts hold only public checks, and no brief names a final check.
+    for r in result.state.rounds:
+        assert all(c["name"].startswith("public/") for c in r.verdict["checks"])
+    assert "final/" not in (arch.run_dir / "rounds" / "001" / "brief.md").read_text()
+    # Once, after the stop, on the last round's snapshot.
+    assert arch.final_grader.calls == [(arch.run_dir / "rounds" / "001" / "snapshot", 1)]
+    final = result.state.final
+    assert final["passed"] is True and final["fraction"] == 1.0 and final["seed"] == 1 and final["round"] == 1
+    assert set(final["graders"]) == {"final"} and len(final["graders"]["final"]) == 64
+    assert len(final["verdict"]["checks"]) == 6 and (arch.run_dir / "final" / "verdict.json").is_file()
+    summary = json.loads((arch.run_dir / "summary.json").read_text())
+    assert summary["final_passed"] is True and summary["final_fraction"] == 1.0 and summary["final_skipped"] is None
+    assert result.final_passed is True
+
+
+def test_solved_means_the_non_final_tiers_pass_whatever_the_final_grade(tmp_path):
+    result = make(tmp_path, [(TRUNCATES, TurnStatus.COMPLETED, report())])[0].run()
+    assert result.reason is StopReason.SOLVED and result.converged and result.exit_code == 0
+    assert result.final_passed is False and 0 < result.final_fraction < 1
+    assert "final/ties_to_even" in [c["name"] for c in result.state.final["verdict"]["checks"] if not c["passed"]]
+
+
+def test_hidden_tiers_are_refused_and_a_config_needs_a_non_final_tier(tmp_path):
+    raw = json.loads(EXAMPLE.read_text())
+    tiers = raw["grader"]["tiers"]
+    tiers[1] = {**tiers[1], "final": False, "hidden": True}
+    for tier in tiers:
+        tier["cwd"] = str(EXAMPLE.parent / "grader")
+    raw["workspace_template"] = None
+    raw["task"] = {"prompt": "do it"}
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ConfigError, match='"final": true'):
+        load_config(path)
+    raw["grader"]["tiers"] = [{**t, "hidden": False, "final": True} for t in tiers]
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ConfigError, match="not final"):
+        load_config(path)
+
+
+def test_resume_does_not_grade_the_final_tiers_again(tmp_path):
+    arch, _ = make(tmp_path, [(WRONG, TurnStatus.COMPLETED, report()), (None, TurnStatus.DID_NOT_RUN, None)])
+    assert arch.run().reason is StopReason.AGENT_DID_NOT_RUN
+    assert [i for _, i in arch.final_grader.calls] == [0]
+    again, _ = make(tmp_path, [], max_rounds=1)  # nothing new is graded before the run stops again
+    result = again.run(resume=True)
+    assert result.reason is StopReason.MAX_ROUNDS and again.final_grader.calls == []
+    assert result.state.final["round"] == 0 and result.final_passed is False
+
+
+def test_final_grading_is_skipped_when_no_round_was_graded(tmp_path):
+    arch, _ = make(tmp_path, [(None, TurnStatus.DID_NOT_RUN, None)])
+    result = arch.run()
+    assert arch.final_grader.calls == [] and result.state.final["skipped"] == "no round was graded"
+    assert json.loads((arch.run_dir / "summary.json").read_text())["final_skipped"] == "no round was graded"
+
+
+def test_final_tiers_get_the_seed_and_their_artifacts_are_kept(tmp_path):
+    grader = tmp_path / "held-out"
+    grader.mkdir()
+    (grader / "grade.py").write_text(
+        "import hashlib, json, os, pathlib\n"
+        "pathlib.Path('result.bin').write_bytes(b'cycles 42')\n"
+        "env = {k: os.environ.get(k) for k in ('MERLIN_EVAL_SEED', 'MERLIN_FINAL', 'MERLIN_LOOP_DENY')}\n"
+        "ok = env['MERLIN_EVAL_SEED'] == '7' and env['MERLIN_FINAL'] == '1' and bool(env['MERLIN_LOOP_DENY'])\n"
+        "art = {'path': 'result.bin', 'sha256': hashlib.sha256(b'cycles 42').hexdigest(), 'run': 'fpga-run-elf x'}\n"
+        "print(json.dumps({'passed': ok, 'checks': [{'name': 'env', 'passed': ok, 'detail': str(env)}],\n"
+        "                  'metrics': {'cycles': 42}, 'artifacts': [art]}))\n"
+    )
+    config = load_config(EXAMPLE, run_dir=tmp_path / "run")
+    held_out = dataclasses.replace(config.tiers[1], argv=(sys.executable, "grade.py"), cwd=grader)
+    config = dataclasses.replace(config, tiers=(config.tiers[0], held_out), eval_seed=7)
+    arch = Architect(
+        config, runners={"author": ScriptedRunner(config.workspace, [(RIGHT, TurnStatus.COMPLETED, report())])}
+    )
+    final = arch.run().state.final
+    assert final["passed"], final["verdict"]
+    assert final["verdict"]["metrics"] == {"cycles": 42} and final["seed"] == 7
+    [artifact] = final["artifacts"]
+    assert artifact["path"] == "final/artifacts/result.bin" and artifact["run"] == "fpga-run-elf x"
+    assert (arch.run_dir / artifact["path"]).read_bytes() == b"cycles 42"
+    assert artifact["sha256"] == hashlib.sha256(b"cycles 42").hexdigest()
+
+
+def test_the_final_command_grades_a_stopped_run_again(tmp_path, capsys):
+    from merlin.agent import cli
+
+    arch, _ = make(tmp_path, [(TRUNCATES, TurnStatus.COMPLETED, report())])
+    arch.run()
+    state = RunState.load(arch.run_dir)
+    state.final = None
+    state.save(arch.run_dir)
+    assert cli.main(["final", str(EXAMPLE), "--run-dir", str(arch.run_dir)]) == 1  # graded, and failed
+    assert RunState.load(arch.run_dir).final["passed"] is False
+    summary = json.loads((arch.run_dir / "summary.json").read_text())
+    assert summary["final_passed"] is False and summary["stop_reason"] == "solved"
+    state.stop_reason = None
+    state.save(arch.run_dir)
+    assert cli.main(["final", str(EXAMPLE), "--run-dir", str(arch.run_dir)]) == 2  # refuses a run that has not stopped
+    assert "has not stopped" in capsys.readouterr().err
+
+
+# ---- budgets, records and feedback --------------------------------------------------------
+
+
+def test_the_spend_cap_stops_before_paying_for_another_round(tmp_path):
+    # Each scripted turn is 60 fresh input tokens: 0.6 USD at 10,000 USD per million.
+    steps = [(WRONG, TurnStatus.COMPLETED, report())] * 3
+    arch, _ = make(tmp_path, steps, price=Price(10_000, 0, 0), max_cost_usd=1.0, plateau_rounds=0)
+    result = arch.run()
+    assert result.reason is StopReason.COST_BUDGET and len(result.state.rounds) == 2 and result.exit_code == 1
+    assert json.loads((arch.run_dir / "summary.json").read_text())["cost_usd"] == 1.2
+    raw = json.loads(EXAMPLE.read_text())
+    raw["budget"]["max_cost_usd"] = 5
+    for tier in raw["grader"]["tiers"]:
+        tier["cwd"] = str(EXAMPLE.parent / "grader")
+    raw.update(workspace_template=None, task={"prompt": "do it"})
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    with pytest.raises(ConfigError, match="needs a price"):
+        load_config(tmp_path / "run.json")
+
+
+def test_an_operator_notice_is_delivered_once_and_kept_with_its_round(tmp_path):
+    steps = [(WRONG, TurnStatus.COMPLETED, report())] * 2 + [(RIGHT, TurnStatus.COMPLETED, report())]
+    arch, runners = make(tmp_path, steps)
+    arch.run_dir.mkdir(parents=True)
+    (arch.run_dir / "notice.md").write_text("The grader now runs on Python 3.12.\n")
+    arch.run()
+    prompts = [r.prompt for r in runners["author"].requests]
+    assert "## Note from the operator" in prompts[0] and "Python 3.12" in prompts[0]
+    assert not any("Python 3.12" in p for p in prompts[1:])
+    assert not (arch.run_dir / "notice.md").exists()
+    assert "Python 3.12" in (arch.run_dir / "rounds" / "000" / "notice.md").read_text()
+    assert "Python 3.12" in (arch.run_dir / "rounds" / "000" / "brief.md").read_text()
+
+
+def test_the_summary_names_checks_never_passed_and_splits_agent_and_grading_time(tmp_path):
+    steps = [(WRONG, TurnStatus.COMPLETED, report())] * 2
+    arch, _ = make(tmp_path, steps, max_rounds=2, plateau_rounds=0, tool_calls=[{"shell": 3}])
+    result = arch.run()
+    summary = json.loads((arch.run_dir / "summary.json").read_text())
+    assert summary["never_passed"] == ["public/zero_point"]  # basic and saturate_high passed
+    assert summary["agent_s"] == 2.0 and summary["grade_s"] > 0 and summary["cost_usd"] is None
+    assert all(r.grade_s and r.grade_s > 0 for r in result.state.rounds)
+    assert [r.tool_calls for r in result.state.rounds] == [{"shell": 3}, {}]
+
+
+def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
+    steps = [(WRONG, TurnStatus.COMPLETED, report()), (RIGHT, TurnStatus.COMPLETED, report())]
+    treated = Experiment(2, feedback=("unused-tools",))
+    arch, runners = make(tmp_path / "a", steps, experiment=treated, tool_calls=[{"merlin.design_inspect": 2}])
+    assert arch.run().grant.id == "EL2~unused-tools"
+    prompt = runners["author"].requests[1].prompt
+    assert "Granted Merlin tools you did not call last round: `frontend`." in prompt
+    grant = json.loads((arch.run_dir / "grant.json").read_text())
+    assert grant["feedback"] == ["unused-tools"] and grant["id"] == "EL2~unused-tools"
+    control, runners = make(tmp_path / "b", steps, experiment=Experiment(2), tool_calls=[{"merlin.design_inspect": 2}])
+    assert control.run().grant.id == "EL2"
+    assert "did not call" not in runners["author"].requests[1].prompt
+    raw = json.loads(EXAMPLE.read_text())
+    raw["experiment"]["feedback"] = ["hints"]
+    for tier in raw["grader"]["tiers"]:
+        tier["cwd"] = str(EXAMPLE.parent / "grader")
+    raw.update(workspace_template=None, task={"prompt": "do it"})
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    with pytest.raises(ConfigError, match="unknown experiment.feedback"):
+        load_config(tmp_path / "run.json")
