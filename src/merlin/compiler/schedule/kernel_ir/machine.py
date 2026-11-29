@@ -375,6 +375,9 @@ class Machine:
     #: Each instruction of the design -> the RTL command that decodes its encoding, or ``None`` when the
     #: RTL decodes none. Empty when no command binding was checked, which says nothing about the hardware.
     decoded: Mapping[str, str | None] = field(default_factory=dict)
+    #: Instructions the design forbids a compiler to emit -> the rule and its reason
+    #: (``software.forbidden_instructions``). A schedule, a sync or a delay naming one is refused.
+    forbidden: Mapping[str, str] = field(default_factory=dict)
     unknowns: tuple[Unknown, ...] = ()
     provenance: Mapping[str, str] = field(default_factory=dict)
 
@@ -426,6 +429,15 @@ class Machine:
                 raise MachError(
                     f"Machine {self.target!r}: {lat.instr!r}@{lat.unit!r} completes by elapsed cycles, "
                     "but the machine declares no delay instruction to emit them with"
+                )
+        emitted = [(s.instr, "sync") for s in self.syncs]
+        if self.delay_instruction is not None:
+            emitted.append((self.delay_instruction, "delay_instruction"))
+        for instr, role in emitted:
+            if instr in self.forbidden:
+                raise MachError(
+                    f"Machine {self.target!r}: {role} {instr!r} is an instruction the compiler must not emit, "
+                    f"forbidden by {self.forbidden[instr]}"
                 )
         seen: set[tuple[str, str]] = set()
         for lat in self.latencies:
@@ -527,6 +539,7 @@ class Machine:
             "delay_instruction": self.delay_instruction,
             "array_edge": self.array_edge,
             "decoded": dict(self.decoded),
+            "forbidden": dict(self.forbidden),
             "unknowns": [asdict(u) for u in self.unknowns],
             "provenance": dict(self.provenance),
         }
@@ -572,6 +585,8 @@ class Machine:
                 f"  latency {lat.instr}@{lat.unit} issue={lat.issue} result={lat.result} "
                 f"completion={lat.completion}{floor}"
             )
+        for instr, why in sorted(self.forbidden.items()):
+            lines.append(f"  forbidden {instr}: {why}")
         undecoded = sorted(i for i, command in self.decoded.items() if command is None)
         if undecoded:
             lines.append("  not decoded by the RTL: " + ", ".join(undecoded))
