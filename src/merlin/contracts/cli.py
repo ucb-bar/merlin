@@ -11,6 +11,23 @@ from .io import load_design
 
 
 def register(subparsers):
+    dispatch = subparsers.add_parser("dispatch", help="enumerate dispatch partitions, boundaries and host operations")
+    dispatch.add_argument("spec", type=Path)
+    dispatch.add_argument("bundles", nargs="+", type=Path)
+    dispatch.add_argument("--execution", type=Path, action="append", default=[], help="trusted evaluator receipt")
+    dispatch.add_argument("--limit", type=int, default=256)
+    dispatch.add_argument("--out", required=True, type=Path)
+    dispatch.set_defaults(func=_checked(_dispatch))
+    search = subparsers.add_parser("quant-search", help="capture and check design-derived TorchAO observer profiles")
+    search.add_argument("spec", type=Path)
+    search.add_argument("--workload", required=True, help="app.py workload ID or local model2MLIR workload")
+    search.add_argument("--mapping", required=True)
+    search.add_argument("--calibration-count", type=int)
+    search.add_argument("--set", action="append", default=[])
+    search.add_argument("--oot", type=Path, help="check the OOT compiler's quantization schemes")
+    search.add_argument("--limit", type=int, default=256)
+    search.add_argument("--out", required=True, type=Path)
+    search.set_defaults(func=_checked(_quant_search))
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
@@ -82,6 +99,27 @@ def _checked(callback):
             print(f"design: {error}", file=sys.stderr)
             return 2
     return call
+
+
+def _dispatch(args):
+    from merlin.testgen.dispatch import write_dispatch
+
+    write_dispatch(load_design(args.spec), args.bundles, args.execution, args.limit, args.out)
+    print(args.out / "README.md")
+
+
+def _quant_search(args):
+    from merlin.testgen.quant_search import compare_profiles
+
+    try:
+        result = compare_profiles(load_design(args.spec), args.workload, args.mapping, args.calibration_count,
+                                  args.set, args.oot, args.limit, args.out)
+    except ModuleNotFoundError as error:
+        if error.name not in ("torch", "torchao", "m2m"):
+            raise
+        raise ValueError("quant-search requires the model2MLIR/TorchAO capture environment") from error
+    print(args.out / "README.md")
+    return 0 if all(v["host_verification_ok"] for v in result["variants"]) else 1
 
 
 def _support(args):

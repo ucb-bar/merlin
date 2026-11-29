@@ -4,6 +4,7 @@ import hashlib
 import math
 import struct
 
+from .arithmetic import bounded_signed_dot
 from .model import canonical
 
 SCALED = ["convert_f32_rne", "multiply_f32_rne", "round_even", "saturate"]
@@ -157,6 +158,9 @@ def evaluate(design, name, value, *, scale=None, shift=None):
     return max(-limit, min(limit - 1, round(product)))
 
 
+ACTIVATION_OBSERVERS = ("histogram", "minmax")
+
+
 def recipe(
     design, mapping, *, calibration_count=None, observer="histogram", workload=None
 ):
@@ -174,25 +178,20 @@ def recipe(
     if (
         type(calibration_count) != int
         or calibration_count < 1
-        or observer not in {"minmax", "histogram"}
+        or observer not in ACTIVATION_OBSERVERS
     ):
         raise ValueError("supply a positive calibration count and a supported observer")
     row = design.software["mappings"][mapping]
-    rule = design.numerics["reductions"][row["reduction"]]
-    formats = design.numerics["formats"]
     exits = design.software.get("readout_bindings", {}).get(mapping, {})
     choices = [
         (key, binding)
         for key, binding in exits.items()
         if design.numerics["readouts"][key]["steps"] == SCALED
     ]
-    if (
-        len(choices) != 1
-        or rule["unsupported"]
-        or [formats[rule[k]]["bits"] for k in ("operand", "accumulator")] != [8, 32]
-    ):
+    if len(choices) != 1 or not bounded_signed_dot(design, mapping, row["tile"][2]):
         raise ValueError("no unambiguous supported static W8A8 readout")
     name, binding = choices[0]
+    rule = design.numerics["reductions"][row["reduction"]]
     if design.numerics["readouts"][name]["output"] != rule["operand"]:
         raise ValueError("narrowed readout must match the operand grid")
     tensor = dict(

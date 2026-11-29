@@ -10,6 +10,7 @@ from merlin.contracts.machine import generate_machine
 from merlin.contracts.machine_check import check
 from merlin.contracts.readout import evaluate, recipe
 from merlin.testgen import generate_matmul
+from merlin.testgen.dispatch import placement_space
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
@@ -46,10 +47,16 @@ def test_readouts(design):
 def test_legal_partitions(design):
     source = generate_matmul(design, "partial_tiles")["program"]
     assert discover(design, source)["partitions"] == [[], [0]]
-    assert not discover(design, source, limit=1)["complete_for_rules"]
+    truncated = discover(design, source, limit=1)
+    assert not truncated["complete_for_rules"]
+    truncated_space = placement_space(source, truncated)
+    assert truncated_space["illustrative_partition"] == []
+    assert any(op["placement"] == "host_by_choice" for op in truncated_space["operations"])
     wrong = deepcopy(design)
     wrong.numerics["functions"]["readout"]["expression"] = ["const", 0]
     assert not discover(wrong, source)["regions"]
+    with pytest.raises(ValueError, match="W8A8"):
+        recipe(wrong, "matmul", calibration_count=8)
 
 
 def test_raw_integer_tile_uses_the_same_arithmetic_guard_as_discovery(design, tmp_path):
@@ -97,7 +104,11 @@ def test_fused_readout(design):
     assert [r["exit"] for r in result["regions"]] == ["raw", "scaled"]
     assert result["partitions"] == [[], [0], [1]]
     changed = source.replace("math.roundeven", "math.floor")
-    assert [r["exit"] for r in discover(design, changed)["regions"]] == ["raw"]
+    remaining = discover(design, changed)
+    assert [r["exit"] for r in remaining["regions"]] == ["raw"]
+    residual = placement_space(changed, remaining)
+    (floor,) = [op for op in residual["operations"] if "math.floor" in op["body_ops"]]
+    assert floor["placement"] == "host_under_current_rules" and not floor["regions"]
 
 
 def test_layer_comparison_and_perplexity():
@@ -150,6 +161,11 @@ def test_shared_rhs_partitions(design):
     )
     report = discover(design, source)
     assert report["regions"][-1]["parameters"] == {"retain": "rhs"}
+    space = placement_space(source, report)
+    assert space["illustrative_partition"] == [2]
+    assert len(space["region_boundaries"][2]["outputs"]) == 2
+    assert {f"arg:{i}" for i in range(3)} <= set(space["region_boundaries"][2]["inputs"])
+    assert sum(op["placement"] == "device_candidate" for op in space["operations"]) == 2
     assert sorted(report["partitions"]) == sorted([[], [0], [1], [0, 1], [2]])
 
 

@@ -14,6 +14,7 @@ from xdsl.utils.exceptions import VerifyException
 from merlin.compiler.global_opt import discover
 from merlin.contracts.arithmetic import bounded_signed_dot
 from merlin.contracts.readout import SCALED, evaluate
+from merlin.testgen.dispatch import placement_space
 from merlin.verification import reference
 from merlin.verification.design_reference import matmul
 
@@ -137,6 +138,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     torch.export.save(exported, folder / "program.pt2")
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
+    _write(folder / "placement.json", placement_space(converted.mlir_text, report, converted.original_aten_sites))
     np.savez(
         folder / "tensors.npz",
         **{f"arg{i}": v for i, v in enumerate(arrays)},
@@ -394,7 +396,7 @@ def _index(report):
             if "case" in item and (
                 folder := report["cases"][item["case"]].get("directory")
             ):
-                outcome = f"[{outcome}]({folder}/candidates.json)"
+                outcome = f"[{outcome}]({folder}/placement.json)"
             lines.append(
                 f"| {item['geometry']} | {item['form']} | {item['exit']} | {item['expect_match']} | {outcome} |"
             )

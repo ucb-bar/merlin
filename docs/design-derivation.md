@@ -113,3 +113,34 @@ The executable scope is static signed i8 matrix contraction with a bound raw i32
 The generator derives additional obligations from the tile, bound readout paths, column-bias controls, single-use and retained-operand rules. Numerical witnesses include signed half ties and saturation. A negative fusion test must retain the underlying raw contraction. Unbound exits and mappings outside the implemented domain appear in the report. The command returns a nonzero status for unmet obligations or an unprobed mapping and preserves the report for inspection.
 
 Read the generated README for per-overload results. Each published test case has a replayable PyTorch export, independent tensor outputs, MLIR and candidate regions. PyTorch replays work in the author environment; the matcher tests additionally use Merlin and `MERLIN_DESIGN_SPEC`. Pass one or more `--bundle DIR` arguments to also join observed workload ATen sites to discovered regions through the existing model2MLIR coverage interface. The bounded search establishes evidence for individual operand signatures. Additional ranks, dtypes, argument counts, aliasing or mutation, nondefault arguments and other numerical primitives need separate generators or workload evidence.
+
+## Inspect fusion, device boundaries and host fallback
+
+Run these commands from Merlin in the model2MLIR capture environment. Each output directory must be fresh.
+
+```sh
+spec=examples/designs/gemmini/spec
+merlin design workload "$spec" --case partial_tiles --scaled --out "$TMPDIR/scaled-workload"
+python -m m2m.cli capture "$TMPDIR/scaled-workload" --format as_authored --out "$TMPDIR/scaled-bundle"
+merlin design dispatch "$spec" "$TMPDIR/scaled-bundle" --out "$TMPDIR/dispatch"
+```
+
+Open the generated README and select a program. The matcher visits integer contractions in prepared MLIR and checks the bound arithmetic, widths, storage and exits. It follows SSA uses to test whether the column bias, rectifier and rounded, saturating readout can be absorbed in order. Two products can share a dispatch when their operand identity, tile storage and retained side satisfy the residency rule. Every accepted region lists its operation indices, mapping, exit and parameters. The partition enumerator combines compatible regions, including the all-host choice. Its limit and completion flag describe the five implemented rules on this particular program.
+
+For any partition, take the union of its regions' operation indices to see what goes to the device. The remaining computation stays in the host graph for that partition. The report illustrates this using the enumerated partition covering the most operations, breaking ties by fewer dispatches. A row marked `host_by_choice` has a device alternative. A row marked `host_under_current_rules` has no discovered region covering it. Constant, empty-tensor and return operations have a separate plumbing label. These are prepared-IR boundaries. Later lowering can fold a splat or eliminate a materialization. The SSA values listed at the boundary do not measure DMA transfers.
+
+Pass `--execution RECEIPT` for each trusted evaluator record to attach device evidence to its exact design, bundle, phase, prepared IR and region. Read `execution_receipts_by_region` in the program and the referenced records in `dispatch.json`. The same placement accounting is written to `tests/case-*/placement.json` by `merlin design support`. In a quantized capture the operation provenance belongs to the deployed FX graph. The original and deployed inventories are retained separately. An empty site join means that attribution is unavailable.
+
+## Compare actual TorchAO quantization profiles
+
+```sh
+merlin design workload "$spec" --case partial_tiles --linear --out "$TMPDIR/linear-workload"
+merlin design quant-search "$spec" --mapping matmul --workload "$TMPDIR/linear-workload" \
+  --calibration-count 8 --out "$TMPDIR/linear-quantization"
+```
+
+For a model declared in `app.py`, pass its workload ID, for example `--workload resnet50`. The application supplies the capture name, expected phases, calibration count and any declared runtime-product policy. Model assets and calibration data must be available to model2MLIR. Its ordinary `--set key=value` overrides are supported. Pass `--oot DIR` to compare every recipe with that compiler's declared schemes.
+
+For the bound static W8A8 profile, Merlin derives the integer ranges, accumulator type, weight scale group, bias domain and epilogue from the design. It enumerates histogram and minmax activation observers. For each, model2MLIR runs TorchAO PT2E calibration and conversion and exports its deployed graph. Sites selected by the quantizer, sites integerized, matches found by Merlin, and the OOT's recipe admission are distinct observations. The result includes unchanged floating phases. Each observer directory contains the complete bundle, a per-operation dispatch report and the independent interpreter comparison. The search checks that example inputs and original FP32 outputs match across variants. The calibration count is recorded per phase.
+
+`search.json` reports agreement with FP32 and exactness against the deployed capture separately. Comparing these profiles does not select a winner or qualify a release. Full-session quality uses the dataset, outputs and regression policy via `merlin design regress`. Device execution and timing require the evaluator. Additional quantization schemes and fusion families require corresponding framework and compiler implementations.
