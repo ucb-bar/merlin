@@ -48,6 +48,29 @@ def _compiler(root: Path, cheat: str | None = None) -> Path:
 
 
 @needs_spike
+def test_an_unchanged_compiler_is_not_run_again(tmp_path, monkeypatch):
+    """Same compiler tree, programs and pinned engine build: the second run reuses every outcome."""
+    from merlin.common import cache
+
+    monkeypatch.setenv(cache.ROOT_ENV, str(tmp_path / "cache"))
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    monkeypatch.delenv(execution.FRESH_ENV, raising=False)
+    repo = _compiler(tmp_path / "r")
+    first = execution.run(repo, engine="spike", count=3, seed=5, out=tmp_path / "one")
+    if not (first.engine_build or {}).get("pinned"):
+        pytest.skip("spike on this host is not its pinned build: outcomes are not reused")
+    second = execution.run(repo, engine="spike", count=3, seed=5, out=tmp_path / "two")
+    assert not any(r.reused for r in first.results) and all(r.reused for r in second.results)
+    assert [(r.passed, r.cycles) for r in second.results] == [(r.passed, r.cycles) for r in first.results]
+    assert not (tmp_path / "two").exists() or not any((tmp_path / "two").iterdir())  # nothing compiled or linked
+    (repo / "NOTES").write_text("an edit")  # any change to the compiler's tree runs everything again
+    third = execution.run(repo, engine="spike", count=3, seed=5, out=tmp_path / "three")
+    assert not any(r.reused for r in third.results)
+    monkeypatch.setenv(execution.FRESH_ENV, "1")
+    assert not any(r.reused for r in execution.run(repo, engine="spike", count=3, seed=5, out=tmp_path / "4").results)
+
+
+@needs_spike
 def test_a_correct_compiler_passes_on_spike(tmp_path):
     report = execution.run(_compiler(tmp_path / "r"), engine="spike", count=3, seed=5, out=tmp_path / "out",
                            keep=True)  # fmt: skip

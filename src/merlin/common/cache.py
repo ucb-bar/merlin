@@ -1,20 +1,23 @@
 """Merlin's one store for large, reusable files: ``merlin cache``.
 
-Every experiment used to bring its own copy of what it needed: a virtual environment with its
-own torch, a weights blob per stage and per run, a snapshot of the whole workspace per round, a
-chipyard per target. This module is the single place those files live, once, and the rules for
-how a run uses them.
+Every experiment used to bring its own copy of what it needed, and to recompute it: a virtual
+environment with its own torch, a weights blob per stage and per run, a snapshot of the whole
+workspace per round, a chipyard per target, the same programs compiled and simulated again every
+round. This module is the single place those results live, once, keyed by the inputs that produce
+them, so the next experiment looks them up instead of regenerating them.
 
-``$MERLIN_CACHE`` (environment, else the repository's ``.env``; default ``~/.cache/merlin``) is
-the root. It must be on the same filesystem as the runs (``$MERLIN_OUT_ROOT``, ``$TMPDIR``):
-files reach a run as hard links, which cost no space, and a hard link cannot cross filesystems
-(``merlin cache where`` says when it would fall back to copying). Areas:
+``$MERLIN_CACHE`` (environment, else the repository's ``.env``; default ``<out root>/cached``, the
+out root being ``$MERLIN_OUT_ROOT``) is the root. It must be on the same filesystem as the runs
+(``$MERLIN_OUT_ROOT``, ``$TMPDIR``): files reach a run as hard links, which cost no space, and a
+hard link cannot cross filesystems (``merlin cache where`` says when it would fall back to copying).
+Areas:
 
 ``objects/``    content-addressed file blobs (``objects/<aa>/<sha256>``, read-only). Every large
                 file in every other area, snapshot and deduplicated directory is a hard link to one.
 ``weights/``    weight files and blobs, ``bundles/`` model2MLIR bundles, ``tests/`` generated test
                 corpora, ``builds/`` simulator and toolchain builds, ``checkouts/`` one checkout per
-                repository and commit when no local one exists. These hold *entries*: a directory
+                repository and commit when no local one exists, ``runs/`` the outcome of one program
+                on one engine build for one compiler tree. These hold *entries*: a directory
                 named by a key (:func:`key`: a label and the digest of the inputs that produced it),
                 published atomically and read-only once published (:func:`publish`, :func:`memo`).
 ``models/``     the model hubs' own caches (``HF_HOME``, ``TORCH_HOME``), ``uv/`` and ``pip/`` the
@@ -32,6 +35,7 @@ pinned (``merlin cache pin``, or named by a design's ``sims/`` declarations) or 
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import hashlib
 import itertools
@@ -47,10 +51,11 @@ from pathlib import Path
 from typing import Any
 
 from merlin.common.paths import env as config_env
+from merlin.common.paths import out_dir
 
 ROOT_ENV = "MERLIN_CACHE"
 SHA256_ENV = "MERLIN_SHA256_CACHE"
-ENTRY_AREAS = ("weights", "bundles", "tests", "builds", "checkouts")
+ENTRY_AREAS = ("weights", "bundles", "tests", "builds", "checkouts", "runs")
 TOOL_AREAS = ("models", "uv", "pip", "ccache")
 AREAS = ("objects", *ENTRY_AREAS, *TOOL_AREAS)
 ENTRY = "entry.json"
@@ -62,10 +67,12 @@ _CHUNK = 1 << 20
 
 
 def root() -> Path:
+    """``$MERLIN_CACHE``, else ``<out root>/cached`` (``$MERLIN_OUT_ROOT``, environment or ``.env``)."""
     configured = config_env(ROOT_ENV)
     if configured:
         return Path(configured).expanduser()
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "merlin"
+    out = config_env("MERLIN_OUT_ROOT")
+    return (Path(out).expanduser() if out else out_dir()) / "cached"
 
 
 def area(name: str) -> Path:
@@ -100,6 +107,31 @@ def search_roots() -> list[Path]:
     return [root() / "checkouts", root() / "builds"]
 
 
+def tree_digest(directory: Path, *, ignore: Callable | None = None) -> str:
+    """One digest of a directory's files (relative paths, contents, executable bits, symlink targets).
+
+    ``ignore`` is a ``shutil.ignore_patterns`` callable. File digests come from the memo, so an
+    unchanged tree costs a walk, not a read.
+    """
+    rows = []
+    with batched():
+        _walk_rows(directory, ignore, rows)
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+def _walk_rows(directory: Path, ignore: Callable | None, rows: list) -> None:
+    for dirpath, dirnames, names in os.walk(directory):
+        skipped = set(ignore(dirpath, [*dirnames, *names])) if ignore else set()
+        dirnames[:] = sorted(d for d in dirnames if d not in skipped)
+        for name in sorted(n for n in names if n not in skipped):
+            path = Path(dirpath) / name
+            relative = str(path.relative_to(directory))
+            if path.is_symlink():
+                rows.append([relative, "->", os.readlink(path)])
+            elif path.is_file():
+                rows.append([relative, sha256(path), bool(path.stat().st_mode & 0o111)])
+
+
 def key(label: str, inputs: Any) -> str:
     """``<label>-<20 hex>``: the entry name for what ``inputs`` (any JSON value) produce."""
     text = json.dumps(inputs, sort_keys=True, separators=(",", ":"), default=str)
@@ -110,6 +142,21 @@ def key(label: str, inputs: Any) -> str:
 # ---- digests ----------------------------------------------------------------------------------
 
 _MEMO: dict[tuple[str, int, int], str] = {}
+_DISK: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # memo file -> ((mtime, size) when read, rows)
+_PENDING: dict[str, list] = {}
+_FLUSH_EVERY = 256
+_BATCH = [0]  # > 0 inside batched(): digests are written every _FLUSH_EVERY files instead of each
+
+
+@contextlib.contextmanager
+def batched() -> Iterator[None]:
+    _BATCH[0] += 1
+    try:
+        yield
+    finally:
+        _BATCH[0] -= 1
+        if not _BATCH[0]:
+            _flush()
 
 
 def _memo_file() -> Path:
@@ -117,23 +164,47 @@ def _memo_file() -> Path:
 
 
 def _memo_read() -> dict[str, Any]:
-    try:
-        return json.loads(_memo_file().read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def _memo_write(found: dict[str, tuple[int, int, str]]) -> None:
-    cache = _memo_read()
-    cache.update({k: list(v) for k, v in found.items()})
+    """The memo file's rows, read again only when the file changed."""
     target = _memo_file()
+    try:
+        info = target.stat()
+        mtime = (info.st_mtime_ns, info.st_size)
+    except OSError:
+        return _DISK.setdefault(str(target), ((0, 0), {}))[1]
+    held = _DISK.get(str(target))
+    if held is None or held[0] != mtime:
+        try:
+            rows = json.loads(target.read_text())
+        except (OSError, ValueError):
+            rows = {}
+        held = (mtime, {**rows, **_PENDING})
+        _DISK[str(target)] = held
+    return held[1]
+
+
+def _flush() -> None:
+    """Merge the pending digests into the memo file (one write for many files)."""
+    if not _PENDING:
+        return
+    target = _memo_file()
+    try:
+        rows = json.loads(target.read_text())
+    except (OSError, ValueError):
+        rows = {}
+    rows.update(_PENDING)
+    _PENDING.clear()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(f"{target.name}.{os.getpid()}")
-        partial.write_text(json.dumps(cache, indent=0, sort_keys=True))
+        partial.write_text(json.dumps(rows, indent=0, sort_keys=True))
         partial.replace(target)
+        info = target.stat()
+        _DISK[str(target)] = ((info.st_mtime_ns, info.st_size), rows)
     except OSError:
         pass  # a memo that cannot be written only costs time
+
+
+atexit.register(_flush)
 
 
 def sha256(path: Path) -> str:
@@ -152,7 +223,11 @@ def sha256(path: Path) -> str:
         while chunk := f.read(_CHUNK):
             digest.update(chunk)
     _MEMO[memo_key] = digest.hexdigest()
-    _memo_write({memo_key[0]: (memo_key[1], memo_key[2], _MEMO[memo_key])})
+    row = [memo_key[1], memo_key[2], _MEMO[memo_key]]
+    _PENDING[memo_key[0]] = row
+    _memo_read()[memo_key[0]] = row
+    if not _BATCH[0] or len(_PENDING) >= _FLUSH_EVERY or info.st_size >= 64 * _CHUNK:
+        _flush()  # outside a batch, and for a large file, the digest is worth keeping at once
     return _MEMO[memo_key]
 
 
@@ -258,6 +333,12 @@ def dedupe(directory: Path, *, threshold: int = LINK_MIN, dry_run: bool = False)
     The files become read-only. A dry run counts the bytes a real run would free.
     """
     result, seen = Dedupe(), set()
+    with batched():
+        _dedupe(directory, threshold, dry_run, result, seen)
+    return result
+
+
+def _dedupe(directory: Path, threshold: int, dry_run: bool, result: Dedupe, seen: set[str]) -> None:
     for path in _files(directory):
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size < threshold:
@@ -279,7 +360,6 @@ def dedupe(directory: Path, *, threshold: int = LINK_MIN, dry_run: bool = False)
             target = store(path, adopt=True)
         if not os.path.samefile(target, path):
             link(target, path)
-    return result
 
 
 def _files(directory: Path) -> Iterator[Path]:

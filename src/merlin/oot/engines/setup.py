@@ -15,7 +15,8 @@ or build. For each variable :func:`plan` reports one of:
 ``conflict``  two declarations need the variable at different commits
 
 Search roots are ``$MERLIN_EXT_SEARCH`` (``:``-separated directories; each is searched three
-levels deep, submodules included). ``--clone DIR`` clones what is missing into ``DIR``, never
+levels deep, submodules included), then the Merlin cache's ``checkouts/`` and ``builds/``
+(:func:`merlin.common.cache.search_roots`). ``--clone DIR`` clones what is missing into ``DIR``, never
 inside a directory ``$MERLIN_EXT_READONLY`` lists (shared bare clones and checkouts). Sources
 with no ``env`` are recorded identities only and are not bound.
 """
@@ -30,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from merlin.common import cache
 from merlin.oot import designs
 from merlin.oot.engines.declarations import Option, git_state, levels, sha256
 
@@ -84,8 +86,12 @@ def _git(path: Path, *args: str) -> str | None:
 
 
 def roots(design: Path | None, variable: str = SEARCH_ENV) -> list[Path]:
+    """The directories ``variable`` lists; searching always ends with the Merlin cache's checkouts and builds."""
     value = designs.env(variable, design) or ""
-    return [Path(p).expanduser() for p in value.split(os.pathsep) if p.strip()]
+    listed = [Path(p).expanduser() for p in value.split(os.pathsep) if p.strip()]
+    if variable != SEARCH_ENV:
+        return listed
+    return listed + [r for r in cache.search_roots() if r not in listed]
 
 
 def directories(search: list[Path], depth: int = DEPTH) -> Iterator[Path]:
