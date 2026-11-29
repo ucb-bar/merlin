@@ -19,8 +19,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from merlin.agent.codex.events import AgentEvent, EventKind, ItemKind, Usage, error_text, normalize_item
+from merlin.agent.codex.events import (
+    AgentEvent,
+    EventKind,
+    ItemKind,
+    Usage,
+    completed_items,
+    count_tool_calls,
+    error_text,
+    normalize_item,
+)
+from merlin.agent.codex.helpers import add_helpers
 from merlin.agent.codex.overrides import sdk_config
+from merlin.agent.codex.sandbox import codex_home
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.codex.transcript import TurnRecorder
 from merlin.agent.codex.turn import TurnOutcome, TurnRequest, classify
@@ -94,7 +105,7 @@ def turn_usage(events: list[AgentEvent]) -> Usage | None:
 
 
 class CodexSdkRunner:
-    def __init__(self, settings: CodexSettings, workspace: Path, instructions: str):
+    def __init__(self, settings: CodexSettings, workspace: Path, instructions: str, cli_version: str | None = None):
         try:
             import openai_codex
         except ImportError as exc:  # pragma: no cover - exercised only without the SDK
@@ -103,6 +114,10 @@ class CodexSdkRunner:
         self.settings = settings
         self.workspace = workspace
         self.instructions = instructions
+        self.cli_version = cli_version
+        # Helpers can outlive a turn in the long-lived app-server; what they spend
+        # between turns is charged to the next one.
+        self._helpers_since: float | None = None
         if settings.ignore_user_config:
             log.warning("codex.ignore_user_config has no SDK equivalent and is ignored by the sdk runner")
         bundled = settings.command == ("codex",)
@@ -130,6 +145,7 @@ class CodexSdkRunner:
         (request.turn_dir / "prompt.md").write_text(request.prompt)
         events: list[AgentEvent] = []
         start = time.monotonic()
+        started_at = time.time()
         timed_out = threading.Event()
         thread_id = request.thread_id
         error: str | None = None
@@ -171,7 +187,7 @@ class CodexSdkRunner:
         status, context = classify(
             events, completed=completed, timed_out=timed_out.is_set(), error=error, error_code=code
         )
-        return TurnOutcome(
+        outcome = TurnOutcome(
             status=status,
             thread_id=thread_id,
             events=events,
@@ -181,7 +197,12 @@ class CodexSdkRunner:
             error=error,
             context_exhausted=context,
             duration_s=time.monotonic() - start,
+            tool_calls=count_tool_calls(completed_items(events)),
         )
+        if self.settings.helpers:
+            add_helpers(outcome, codex_home(), self._helpers_since or started_at)
+            self._helpers_since = time.time()
+        return outcome
 
     def close(self) -> None:
         self._codex.close()
