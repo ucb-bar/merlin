@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -117,9 +118,10 @@ def _report(cycles, engine="spike", failed=()):
 def test_the_verdict_reports_cycles_and_artifacts():
     verdict = execution.verdict(_report({"a": 100, "b": 400}))
     assert verdict["passed"] and verdict["seed"] == 3
-    assert verdict["metrics"] == {"cycles": 200.0, "cycles_by_program": {"a": 100, "b": 400}}
+    assert verdict["metrics"] == {"cycles": 200.0, "cycles_by_program": {"a": 100, "b": 400}, "engine": "spike",
+                                  "fidelity": "functional"}  # fmt: skip
     assert verdict["artifacts"][0] == {"path": "/runs/a.elf", "sha256": "ab" * 32, "run": "fpga-run-elf /runs/a.elf a"}
-    assert "geomean 200 cycles" in verdict["summary"]
+    assert "geomean 200 cycles (functional)" in verdict["summary"]
     failing = execution.verdict(_report({"a": 100, "b": 400}, failed=("b",)))
     assert not failing["passed"] and failing["metrics"]["cycles_by_program"] == {"a": 100}
 
@@ -163,3 +165,37 @@ def test_the_baseline_comes_from_the_environment_only_when_the_tier_asks(tmp_pat
     assert execution.baseline_repo(None, False) is None
     assert execution.baseline_repo(None, True) == tmp_path / "seed"
     assert execution.baseline_repo(tmp_path / "given", True) == tmp_path / "given"
+
+
+def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tmp_path, monkeypatch):
+    from merlin.oot import engines
+
+    assert {engines.get("spike").fidelity, engines.get("verilator").fidelity} == {"functional", "rtl"}
+    seen = []
+
+    class Remote(engines.Engine):
+        name, fidelity, batch = "remote-test", "fpga", 3
+
+        def command(self, tools, elf, target, *, isa=None):
+            return ["remote"]
+
+        def execute(self, tools, jobs, timeout_s):
+            seen.append([j.elf.name for j in jobs])
+            for j in jobs:
+                j.outcome.passed, j.outcome.cycles, j.outcome.profile = True, 7, {"busy": {"mesh": 3}}
+
+    monkeypatch.setitem(engines._REGISTRY, "remote-test", Remote())
+
+    def build(repo, command, plan, program, index, seed, dest, **kwargs):
+        outcome = execution.Outcome(program.name, program.family, program.shape, False)
+        return outcome, engines.Job(Path(f"{program.name}.elf"), dest, "t", outcome)
+
+    monkeypatch.setattr(execution, "_build", build)
+    monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "t", "accepts": ("matmul",),
+                                                                        "build": None, "compile": []})())  # fmt: skip
+    monkeypatch.setattr(execution, "resolve", lambda repo: None)
+    tools = type("Tools", (), {"command": lambda self, *a, **k: [], "compile_env": lambda self: {}})()
+    report = execution.run(tmp_path, engine="remote-test", count=4, seed=5, out=tmp_path / "o", tools=tools)
+    assert [len(group) for group in seen] == [3, 1] and report.passed
+    verdict = execution.verdict(report)
+    assert verdict["metrics"]["fidelity"] == "fpga" and len(verdict["metrics"]["profile_by_program"]) == 4
