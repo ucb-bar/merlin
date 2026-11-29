@@ -34,6 +34,9 @@ For each program drawn (as the probe draws them), ``run``:
    ``test.ld``;
 4. runs the ELF on the engine with a time limit.
 
+Engines live in :mod:`merlin.oot.engines`, each with a fidelity (functional,
+approximate, rtl, fpga) that the verdict reports beside the cycle counts.
+
 The ELFs are self-checking, so the same files run on FireSim with ``fpga-run-elf``.
 Tools come from the chipyard checkout ``$MERLIN_EXT_CHIPYARD`` (environment or
 ``.env``): the toolchain in ``$RISCV`` or its ``.conda-env/riscv-tools``, and Spike
@@ -48,7 +51,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -60,13 +62,15 @@ import numpy as np
 
 from merlin.common.paths import env as config_env
 from merlin.common.paths import target_env_name
+from merlin.oot import engines
 from merlin.oot.composition import resolve
+from merlin.oot.engines import MARKER, Job, ToolsMissing, read_result
 from merlin.oot.manifest import load
 from merlin.oot.probe import ABIS, Program, _check_record, _jail, _run, draw, eval_seed
 from merlin.verification import reference
 
 ABI = ABIS[0]
-ENGINES = ("spike", "verilator")
+ENGINES = engines.names()
 CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t"}
 GCC = "riscv64-unknown-elf-gcc"
 CFLAGS = (
@@ -74,11 +78,6 @@ CFLAGS = (
     "-fno-common", "-fno-builtin-printf", "-fno-tree-loop-distribute-patterns", "-DPREALLOCATE=1",
     "-Wl,--no-warn-rwx-segments",
 )  # fmt: skip
-MARKER = "merlin-oot-run"
-
-
-class ToolsMissing(RuntimeError):
-    """The RISC-V toolchain, riscv-tests or an engine is not available on this host."""
 
 
 # ---- the ABI and the harness ------------------------------------------------------------------
@@ -244,18 +243,8 @@ class Tools:
         return "" if proc.returncode == 0 else " | ".join(proc.stderr.strip().splitlines()[-3:])
 
     def command(self, engine: str, elf: Path, target: str, *, isa: str | None = None) -> list[str]:
-        if engine == "spike":
-            spike = self.bin / "spike"
-            if not spike.is_file():
-                raise ToolsMissing(f"no spike in {self.bin}")
-            extension = [f"--extension={target}"] if (self.bin.parent / "lib" / f"lib{target}.so").is_file() else []
-            return [str(spike), *([f"--isa={isa}"] if isa else []), *extension, str(elf)]
-        if engine != "verilator":
-            raise ValueError(f"engine {engine!r} is not one of {ENGINES}")
-        sim = self.simulator(target)
-        ini = self.chipyard / "generators" / "testchipip" / "src" / "main" / "resources" / "dramsim2_ini"
-        return [str(sim), "+permissive", "+dramsim", f"+dramsim_ini_dir={ini}", "+max-cycles=200000000",
-                f"+loadmem={elf}", "+permissive-off", str(elf)]  # fmt: skip
+        """The command ``engine`` runs ``elf`` with; raises ToolsMissing when this host lacks it."""
+        return engines.get(engine).command(self, elf, target, isa=isa)
 
     def simulator(self, target: str) -> Path:
         configured = config_env(target_env_name(target, "verilator"))
@@ -283,6 +272,8 @@ class Outcome:
     elf: str | None = None
     sha256: str | None = None
     seconds: float = 0.0
+    # What the engine measured beyond the cycle count (see merlin.oot.engines).
+    profile: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -317,8 +308,7 @@ def run(
     tools: Tools | None = None,
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on ``engine``; check every output element."""
-    if engine not in ENGINES:
-        raise ValueError(f"engine {engine!r} is not one of {ENGINES}")
+    runner = engines.get(engine)
     manifest = load(repo)
     plan = resolve(repo)
     tools = tools or Tools.find()
@@ -334,13 +324,27 @@ def run(
         report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
         if report.build_error:
             return report
+    options = dict(tools=tools, engine=engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
+                   isa=isa)  # fmt: skip
+    if runner.batch == 1:
+        for index, program in enumerate(programs):
+            start = time.monotonic()
+            outcome = _one(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
+            outcome.seconds = round(time.monotonic() - start, 2)
+            report.results.append(outcome)
+        return report
+    # A batching engine (a remote one) gets every program built first, then the ELFs in groups.
+    jobs = []
     for index, program in enumerate(programs):
-        start = time.monotonic()
-        outcome = _one(repo, manifest.compile, plan, program, index, seed, out / program.name,
-                       tools=tools, engine=engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
-                       isa=isa)  # fmt: skip
-        outcome.seconds = round(time.monotonic() - start, 2)
+        outcome, job = _build(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
         report.results.append(outcome)
+        jobs += [job] if job else []
+    for first in range(0, len(jobs), runner.batch):
+        start = time.monotonic()
+        group = jobs[first : first + runner.batch]
+        runner.execute(tools, group, timeout_s)
+        for job in group:
+            job.outcome.seconds = round(time.monotonic() - start, 2)
     return report
 
 
@@ -372,6 +376,17 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
 
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
+    outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
+                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs)  # fmt: skip
+    if job is not None:
+        engines.get(engine).execute(tools, [job], timeout_s)
+    return outcome
+
+
+def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
+           target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
+           ) -> tuple[Outcome, Job | None]:  # fmt: skip
+    """Compile ``program``, write its harness and link the ELF: the outcome so far, and the job to execute."""
     outcome = Outcome(program.name, program.family, program.shape, False)
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     try:
@@ -383,7 +398,7 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
         error = error or _check_record(plan, compiled)
         if error:
             outcome.detail = f"compile: {error}"
-            return outcome
+            return outcome, None
         if dest.exists():
             shutil.rmtree(dest)
         shutil.copytree(compiled, dest / "compile")
@@ -392,7 +407,7 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
     record = json.loads((dest / "compile" / "compile.json").read_text())
     if not record.get("artifact"):
         outcome.detail = f"compile.json names no artifact: nothing to execute (see the {ABI} ABI)"
-        return outcome
+        return outcome, None
     params = signature(program.text)
     if inputs is None:
         inputs = inputs_for(params, seed, index)
@@ -402,33 +417,9 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
     error = tools.link([dest / "harness.c", dest / "compile" / record["artifact"]], elf)
     if error:
         outcome.detail = f"link: {error}"
-        return outcome
+        return outcome, None
     outcome.elf, outcome.sha256 = str(elf.resolve()), hashlib.sha256(elf.read_bytes()).hexdigest()
-    try:
-        proc = subprocess.run(tools.command(engine, elf, target, isa=isa), cwd=dest, capture_output=True,
-                              text=True, timeout=timeout_s, stdin=subprocess.DEVNULL)  # fmt: skip
-    except subprocess.TimeoutExpired:
-        outcome.detail = f"{engine}: timed out after {timeout_s:.0f}s"
-        return outcome
-    log = proc.stdout + proc.stderr
-    (dest / f"{engine}.log").write_text(log)
-    outcome.passed, outcome.cycles, outcome.detail = read_result(log, proc.returncode, engine)
-    return outcome
-
-
-def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool, int | None, str]:
-    """(passed, cycles, detail) from the harness's output and the engine's exit status."""
-    found = re.search(rf"{MARKER} cycles=(\d+) mismatches=(\d+)", log)
-    if found is None:
-        tail = " | ".join(line.strip() for line in log.strip().splitlines()[-3:])
-        return False, None, f"{engine} exit {returncode} with no result (a trap, hang or crash): {tail}"
-    cycles, bad = int(found.group(1)), int(found.group(2))
-    if bad:
-        first = re.search(rf"{MARKER} first mismatch: (.*)", log)
-        return False, cycles, f"{bad} output elements wrong; first: {first.group(1).strip() if first else '?'}"
-    if returncode != 0:
-        return False, cycles, f"{engine} exit {returncode} after a correct result"
-    return True, cycles, f"{cycles} cycles"
+    return outcome, Job(elf, dest, target, outcome, isa)
 
 
 # ---- the verdict ------------------------------------------------------------------------------
@@ -442,11 +433,13 @@ def geomean(values) -> float | None:
 def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
     """A grading verdict: one check per program, cycles (and speedups over ``baseline``) and the ELFs."""
     others = {r.program: r for r in baseline.results} if baseline else {}
-    checks, cycles, speedups = [], {}, {}
+    checks, cycles, speedups, profiles = [], {}, {}, {}
     for r in report.results:
         passed, detail = r.passed, r.detail
         if r.passed:
             cycles[r.program] = r.cycles
+        if r.profile:
+            profiles[r.program] = r.profile
         if baseline is not None:
             b = others.get(r.program)
             passed = passed and b is not None and b.passed
@@ -459,7 +452,11 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
     for name, failed in (("build", report.build_error), ("baseline build", baseline and baseline.build_error)):
         if failed:
             checks.insert(0, {"name": name, "passed": False, "detail": failed})
-    metrics = {"cycles": geomean(cycles.values()), "cycles_by_program": cycles}
+    fidelity = engines.get(report.engine).fidelity
+    metrics = {"cycles": geomean(cycles.values()), "cycles_by_program": cycles, "engine": report.engine,
+               "fidelity": fidelity}  # fmt: skip
+    if profiles:
+        metrics["profile_by_program"] = profiles
     if baseline is not None:
         metrics["baseline_cycles"] = geomean(r.cycles for r in baseline.results if r.passed)
         metrics["speedup"], metrics["speedup_by_program"] = geomean(speedups.values()), speedups
@@ -469,7 +466,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
     correct = sum(c["passed"] for c in checks)
     summary = f"{correct}/{len(checks)} programs correct on {report.engine} (seed {report.seed})"
     if metrics["cycles"]:
-        summary += f", geomean {metrics['cycles']:.0f} cycles"
+        summary += f", geomean {metrics['cycles']:.0f} cycles ({fidelity})"
     if baseline is not None and metrics.get("speedup"):
         summary += f", geomean speedup {metrics['speedup']}x over the baseline"
     return {"passed": passed, "summary": summary, "checks": checks, "metrics": metrics, "artifacts": artifacts,
@@ -479,6 +476,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
 __all__ = [
     "ABI",
     "ENGINES",
+    "MARKER",
     "Outcome",
     "Param",
     "RunReport",
