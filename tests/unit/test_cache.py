@@ -99,6 +99,24 @@ def test_gc_removes_least_recently_used_entries_but_keeps_pins_and_leases(tmp_pa
     assert pinned.exists()
 
 
+def test_a_registered_tree_is_found_but_never_moved_or_deleted(tmp_path):
+    build = _big(tmp_path / "builds" / "spike-timing" / "spike").parent
+    entry = cache.register("builds", cache.key("spike-timing", {"commit": "615306cf"}), build, inputs={"commit": "x"})
+    assert entry.is_symlink() and entry.resolve() == build.resolve() and cache.root() / "builds" in cache.search_roots()
+    (found,) = cache.entries()
+    assert found.registered and found.size == 0 and found.inputs == {"commit": "x"}
+    assert not cache.gc(max_bytes=0).removed  # it takes no space in the store, so a size limit keeps it
+    cache.gc(older_than_s=-1)
+    assert not entry.exists() and (build / "spike").is_file()  # only the index went
+
+
+def test_the_default_root_is_cached_under_the_out_root(tmp_path, monkeypatch):
+    monkeypatch.delenv(cache.ROOT_ENV)
+    monkeypatch.setenv("MERLIN_OUT_ROOT", str(tmp_path / "out"))
+    monkeypatch.setattr(cache, "config_env", lambda k: os.environ.get(k))
+    assert cache.root() == tmp_path / "out" / "cached"
+
+
 def test_env_points_tools_at_the_cache_but_never_overrides_a_choice(tmp_path, monkeypatch):
     monkeypatch.setenv("UV_CACHE_DIR", "/elsewhere/uv")
     found = cache.env()

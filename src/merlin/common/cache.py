@@ -378,10 +378,11 @@ class Entry:
     path: Path
     used: float
     inputs: Any = None
+    registered: bool = False  # a symlink to a tree outside the store (register)
 
     @property
     def size(self) -> int:
-        return tree_bytes(self.path, unique=False)
+        return 0 if self.registered else tree_bytes(self.path, unique=False)
 
 
 def lookup(area_name: str, entry_key: str) -> Path | None:
@@ -455,6 +456,26 @@ def materialize(entry: Path, dest: Path) -> Path:
     return dest
 
 
+REGISTERED = ".registered"
+
+
+def register(area_name: str, entry_key: str, path: Path, *, inputs: Any = None) -> Path:
+    """Index an existing build or checkout in place: ``<area>/<key>`` becomes a symlink to ``path``.
+
+    For trees that cannot move (a build whose binaries carry absolute run paths, a working checkout
+    other tools use). gc only ever removes the symlink, never ``path``.
+    """
+    link_path = area(area_name) / entry_key
+    record = area(area_name) / REGISTERED / f"{entry_key}.json"
+    record.parent.mkdir(exist_ok=True)
+    record.write_text(json.dumps({"area": area_name, "key": entry_key, "path": str(path.resolve()), "inputs": inputs,
+                                  "registered": time.time()}, indent=1, default=str))  # fmt: skip
+    if link_path.is_symlink():
+        link_path.unlink()
+    link_path.symlink_to(path.resolve(), target_is_directory=True)
+    return link_path
+
+
 def entries() -> list[Entry]:
     found = []
     for name in ENTRY_AREAS:
@@ -462,7 +483,18 @@ def entries() -> list[Entry]:
         if not base.is_dir():
             continue
         for path in sorted(base.iterdir()):
-            if path.name.startswith(".") or not (path / ENTRY).is_file():
+            if path.name.startswith("."):
+                continue
+            if path.is_symlink():  # registered in place
+                record = base / REGISTERED / f"{path.name}.json"
+                try:
+                    inputs = json.loads(record.read_text()).get("inputs")
+                    used = record.stat().st_mtime
+                except (OSError, ValueError):
+                    inputs, used = None, path.lstat().st_mtime
+                found.append(Entry(name, path.name, path, used, inputs, registered=True))
+                continue
+            if not (path / ENTRY).is_file():
                 continue
             used = (path / USED).stat().st_mtime if (path / USED).exists() else path.stat().st_mtime
             try:
@@ -480,7 +512,10 @@ def remove(path: Path) -> None:
         Path(failed).parent.chmod(0o755)
         function(failed)
 
-    if path.exists():
+    if path.is_symlink():  # a registered entry: the tree it points to is not the store's to delete
+        path.unlink()
+        (path.parent / REGISTERED / f"{path.name}.json").unlink(missing_ok=True)
+    elif path.exists():
         shutil.rmtree(path, onerror=retry)  # onerror: Python 3.10 has no onexc
 
 
@@ -618,7 +653,7 @@ def gc(*, max_bytes: int | None = None, older_than_s: float | None = None, dry_r
     now = time.time()
     for entry in found:
         row = {"area": entry.area, "key": entry.key, "bytes": entry.size, "idle_s": round(now - entry.used)}
-        if _holds(entry.path, kept_paths):
+        if _holds(entry.path.resolve(), kept_paths):
             plan.kept.append(row | {"why": "pinned or leased"})
             continue
         too_old = older_than_s is not None and now - entry.used > older_than_s
@@ -645,5 +680,6 @@ def gc(*, max_bytes: int | None = None, older_than_s: float | None = None, dry_r
 
 __all__ = ["AREAS", "ENTRY_AREAS", "LINK_MIN", "ROOT_ENV", "TOOL_AREAS", "Dedupe", "Entry", "Plan", "area",
            "copy_tree", "dedupe", "du", "entries", "env", "gc", "key", "lease", "leased", "link", "lookup",
-           "materialize", "memo", "pin", "pins", "place", "publish", "remove", "root", "search_roots", "sha256",
+           "materialize", "memo", "pin", "pins", "place", "publish", "register", "remove", "root", "search_roots",
+           "sha256",
            "sims_paths", "store", "tree_bytes"]  # fmt: skip

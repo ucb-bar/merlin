@@ -93,6 +93,17 @@ def _put(args) -> int:
     return 0
 
 
+def _register(args) -> int:
+    inputs = dict(item.split("=", 1) for item in args.input)
+    if not inputs:
+        from merlin.oot.engines.declarations import git_state
+
+        state = git_state(args.path)
+        inputs = {"commit": state[0], "changes": len(state[1])} if state else {"path": str(args.path.resolve())}
+    print(cache.register(args.area, cache.key(args.label or args.path.name, inputs), args.path, inputs=inputs))
+    return 0
+
+
 def _tree_digest(directory: Path) -> str:
     rows = sorted(f"{p.relative_to(directory)}:{cache.sha256(p)}" for p in directory.rglob("*") if p.is_file())
     return cache.key("tree", rows)
@@ -132,4 +143,11 @@ def register(sub: argparse._SubParsersAction) -> None:
     put.add_argument("--key", help="the exact entry key (default: label + content digest)")
     put.add_argument("--move", action="store_true", help="move the directory in instead of copying it")
     put.set_defaults(func=_put)
+    reg = sub.add_parser("register", help="index an existing build or checkout in place (a symlink; never moved)")
+    reg.add_argument("area", choices=cache.ENTRY_AREAS)
+    reg.add_argument("path", type=Path)
+    reg.add_argument("--label", help="a readable name (default: the directory's name)")
+    reg.add_argument("--input", action="append", default=[], metavar="K=V",
+                     help="what produced it (default: a checkout's commit, else its path)")
+    reg.set_defaults(func=_register)
     sub.add_parser("env", help="shell exports pointing package and model caches at the store").set_defaults(func=_env)
