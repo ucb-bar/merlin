@@ -20,8 +20,10 @@ import threading
 import time
 from pathlib import Path
 
-from merlin.agent.codex.events import AgentEvent, EventKind, ItemKind, from_exec_json
+from merlin.agent.codex.events import AgentEvent, EventKind, ItemKind, completed_items, count_tool_calls, from_exec_json
+from merlin.agent.codex.helpers import add_helpers
 from merlin.agent.codex.overrides import cli_flags, config_entries, toml_value
+from merlin.agent.codex.sandbox import codex_home
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.codex.transcript import TurnRecorder, clip
 from merlin.agent.codex.turn import TurnOutcome, TurnRequest, TurnStatus, classify
@@ -30,10 +32,11 @@ KILL_GRACE_S = 10.0
 
 
 class CodexExecRunner:
-    def __init__(self, settings: CodexSettings, workspace: Path, instructions: str):
+    def __init__(self, settings: CodexSettings, workspace: Path, instructions: str, cli_version: str | None = None):
         self.settings = settings
         self.workspace = workspace
         self.instructions = instructions
+        self.cli_version = cli_version
 
     # ---- argv -----------------------------------------------------------------------------
 
@@ -82,6 +85,7 @@ class CodexExecRunner:
         events: list[AgentEvent] = []
         thread_id = request.thread_id
         start = time.monotonic()
+        started_at = time.time()  # helper session files are matched by wall-clock time
         with TurnRecorder(turn_dir) as rec, open(turn_dir / "stderr.log", "w") as stderr:
             try:
                 proc = subprocess.Popen(
@@ -146,7 +150,7 @@ class CodexExecRunner:
             usage = thread_usage - request.thread_usage
         else:
             usage = None  # resumed without a known baseline: unknown, not the whole thread
-        return TurnOutcome(
+        outcome = TurnOutcome(
             status=status,
             thread_id=thread_id,
             events=events,
@@ -156,7 +160,12 @@ class CodexExecRunner:
             error=error,
             context_exhausted=context,
             duration_s=time.monotonic() - start,
+            tool_calls=count_tool_calls(completed_items(events)),
         )
+        if self.settings.helpers:
+            # Helpers die with the process, so everything they did falls in this turn.
+            add_helpers(outcome, codex_home(), started_at)
+        return outcome
 
     def close(self) -> None:
         pass

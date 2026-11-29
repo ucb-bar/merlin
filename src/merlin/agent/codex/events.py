@@ -74,6 +74,7 @@ class ItemKind(str, Enum):
     FILE_CHANGE = "file_change"
     TOOL_CALL = "tool_call"
     WEB_SEARCH = "web_search"
+    COLLAB = "collab"  # a helper sub-agent call: spawn, wait, message
     PLAN = "plan"
     OTHER = "other"
 
@@ -91,6 +92,8 @@ _ITEM_KINDS = {
     "dynamicToolCall": ItemKind.TOOL_CALL,
     "web_search": ItemKind.WEB_SEARCH,
     "webSearch": ItemKind.WEB_SEARCH,
+    "collab_tool_call": ItemKind.COLLAB,
+    "collabAgentToolCall": ItemKind.COLLAB,
     "todo_list": ItemKind.PLAN,
     "plan": ItemKind.PLAN,
 }
@@ -120,6 +123,8 @@ def normalize_item(data: Mapping[str, Any]) -> Item:
         summary = data.get("summary")
         text = "\n".join(s for s in summary if isinstance(s, str)) if isinstance(summary, list) else ""
     command = data.get("command") if isinstance(data.get("command"), str) else ""
+    if kind is ItemKind.COLLAB:
+        text = text or str(data.get("tool") or "")
     if kind is ItemKind.TOOL_CALL:
         text = text or ".".join(str(data[k]) for k in ("server", "tool") if data.get(k))
         # The invocation, so the audit sees arguments too: MCP servers run outside the sandbox.
@@ -221,3 +226,34 @@ def from_exec_json(event: Mapping[str, Any]) -> AgentEvent | None:
 
 def completed_items(events: Iterable[AgentEvent]) -> list[Item]:
     return [e.item for e in events if e.kind is EventKind.ITEM_COMPLETED and e.item is not None]
+
+
+_TOOL_NAMES = {
+    ItemKind.COMMAND: "shell",
+    ItemKind.FILE_CHANGE: "apply_patch",
+    ItemKind.WEB_SEARCH: "web_search",
+}
+_SPAWNS = {"spawn", "spawn_agent", "spawnAgent"}
+
+
+def tool_name(item: Item) -> str | None:
+    """The name a tool call is counted under; None for items that are not tool calls.
+
+    MCP calls count as ``<server>.<tool>`` (Merlin's broker tools as ``merlin.<action>``).
+    Of the helper calls only spawns count, as ``spawn_agent``: waiting and messaging are
+    coordination, and ``codex exec --json`` reports waits but not spawns or messages.
+    """
+    if item.kind is ItemKind.TOOL_CALL:
+        return item.text or "mcp"
+    if item.kind is ItemKind.COLLAB:
+        return "spawn_agent" if item.text in _SPAWNS else None
+    return _TOOL_NAMES.get(item.kind)
+
+
+def count_tool_calls(items: Iterable[Item], into: dict[str, int] | None = None) -> dict[str, int]:
+    counts = {} if into is None else into
+    for item in items:
+        name = tool_name(item)
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    return counts

@@ -47,3 +47,29 @@ def test_doctor_checks_the_local_mechanisms(tmp_path):
     assert names["Merlin tool broker"].status == "ok" and "design_inspect" in names["Merlin tool broker"].detail
     assert names["graders can import Merlin"].status == "ok"
     assert names["sandbox hides Merlin's source"].status in ("ok", "skip")
+    assert names["codex.helpers=0"].status in ("ok", "skip")  # spawn_agent hidden from the model
+
+
+def test_doctor_proves_the_helper_setting_and_the_cli_pin(tmp_path):
+    import sys
+
+    from merlin.agent import doctor
+    from merlin.agent.codex.settings import CodexSettings
+
+    # Stands in for `codex`: offers spawn_agent unless the last agents.enabled says false.
+    fake = tmp_path / "codex.py"
+    fake.write_text(
+        "import sys\n"
+        "if sys.argv[1:] == ['--version']: print('codex-cli 0.167.1'); sys.exit()\n"
+        "last = [a for a in sys.argv if a.startswith('agents.enabled=')][-1:]\n"
+        "off = last == ['agents.enabled=false']\n"
+        "print('[]' if off else '[\"spawn_agent\", \"There are 3 available concurrency slots\"]')\n"
+    )
+    command = (sys.executable, str(fake))
+    assert doctor._helpers(CodexSettings(command=command)).status == "ok"
+    assert "3 available concurrency slots" in doctor._helpers(CodexSettings(command=command, helpers=2)).detail
+    reenabled = CodexSettings(command=command, config_overrides=("agents.enabled=true",))
+    assert doctor._helpers(reenabled).status == "fail"
+    assert doctor._cli_version(CodexSettings(command=command, cli_version="0.167.1")).status == "ok"
+    assert doctor._cli_version(CodexSettings(command=command, cli_version="0.170.0")).status == "fail"
+    assert doctor._cli_version(CodexSettings(command=command)).status == "info"

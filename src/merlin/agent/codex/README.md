@@ -7,7 +7,7 @@ Runs one Codex turn in a workspace and reports how it ended. It drives either of
 | `exec` (default) | `codex exec --json` / `codex exec resume` | one CLI process per turn |
 | `sdk` | Codex Python SDK, `openai_codex.Codex` (`pip install openai-codex`) | one `codex app-server` for the whole run |
 
-Both take a `TurnRequest` and return the same `TurnOutcome`. The outcome holds the status, thread id, normalized events, final message, token usage and error. Callers do not depend on which runner ran. This layer knows nothing about rounds, grading or experiments; the rest of [`merlin.agent`](../README.md) builds on it.
+Both take a `TurnRequest` and return the same `TurnOutcome`. The outcome holds the status, thread id, normalized events, final message, token usage, tool-call counts and error. Callers do not depend on which runner ran. This layer knows nothing about rounds, grading or experiments; the rest of [`merlin.agent`](../README.md) builds on it.
 
 ```python
 from merlin.agent.codex import CodexSettings, TurnRequest, create_runner
@@ -39,12 +39,30 @@ Token usage follows Codex's own definitions:
 - `reasoning_output_tokens` is part of `output_tokens`.
 - A turn that ends without reporting usage has `usage = None`, never zero. The architect then marks the run total as a lower bound (`usage_complete: false`).
 - `codex exec resume` reports the thread's running total, so pass the previous total as `TurnRequest.thread_usage` to get this turn's own spend.
+- `usage` includes helper threads (see "Helpers"); `thread_usage` is the lead thread's alone. When a helper's usage cannot be read, `usage_complete` is false and `usage` is a lower bound; the turn step then marks the run total as a lower bound too.
+
+`TurnOutcome.tool_calls` counts the turn's completed tool calls by name, helper threads included: `shell` (one per command), `apply_patch` (one per file change), `<server>.<tool>` for MCP calls (`merlin.design_inspect` for the broker), `web_search`, and `spawn_agent`. Waiting on and messaging helpers is not counted.
+
+## Helpers
+
+Codex can run helper sub-agents (`spawn_agent`, `wait_agent`, ...) beside the lead thread. `codex.helpers` sets how many may run at once:
+
+- `0` (the default) turns Codex's multi-agent feature off: `agents.enabled = false`. `features.multi_agent = false` alone leaves the tools in place.
+- `N >= 1` allows at most N concurrent helpers: `agents.max_concurrent_threads_per_session = N`, which the model sees as N + 1 slots with itself included. Codex's own default is 3.
+
+Checked with `codex debug prompt-input` on 0.167.1 (`python -m merlin.agent doctor` repeats the check): with Merlin's config entries, helpers=0 leaves no `collaboration.*` tool and helpers=2 adds six of them. A real SDK turn (bundled 0.172.0) with helpers=0 had none either. `helpers` is part of the thread fingerprint.
+
+Neither front end reports helpers: `codex exec --json` gives the lead's usage only and does not even show the spawn. With helpers allowed, `helpers.add_helpers` reads them back from Codex's session files after each turn. Each helper's file names its `parent_thread_id`, so helpers of helpers are found too. A helper's own records start at `subagent_history_start_ordinal`, after a copy of its parent's history. Its spend in the turn is its last `token_count` total minus the total before the turn. Spawns come from `spawn_agent` calls in the spawning thread's file, and tool calls from its `item_completed` events. A spawn without a matching helper file, a helper without token counts, or a lead without a session file sets `usage_complete = false`. In a real 0.167.1 turn with one helper, the lead reported 34k input tokens and the helper added 24k more, matching the helper's own file.
+
+## CLI version
+
+`create_runner` runs `<binary> --version` and puts the text (`codex-cli 0.167.1`) on `runner.cli_version`. The binary is `codex.command`, except that the SDK runner with the default command uses the SDK's bundled binary (0.172.0 for `openai-codex` 0.172.0), not the `codex` on `PATH`. With `codex.cli_version` set, a different version raises `ConfigError` before any turn. `version.detect` is the one place that reads the version.
 
 ## Threads and prompt caching
 
 With `codex.thread = "continue"` (the default), every round resumes the same Codex thread. Codex rebuilds each request as an exact extension of the previous one, so a continued thread keeps the prompt cache warm. The architect sends the task once per thread; later rounds send only the brief.
 
-For that reason, fixed rules go into the **developer instructions** (the `instructions` passed to `create_runner`; each role builds them in `subagents.Subagent.instructions`), not into each prompt. For the same reason, the thread is dropped when any setting in `CodexSettings.fingerprint()` changes: model, effort, sandbox, network, hidden paths, toolset or config overrides.
+For that reason, fixed rules go into the **developer instructions** (the `instructions` passed to `create_runner`; each role builds them in `subagents.Subagent.instructions`), not into each prompt. For the same reason, the thread is dropped when any setting in `CodexSettings.fingerprint()` changes: model, effort, sandbox, network, hidden paths, toolset, helpers or config overrides.
 
 With `"fresh"`, each round starts a new thread and gets the task plus the brief. A thread is also dropped after a turn fails with a full context window. Codex compacts long threads by itself before that point.
 
@@ -106,22 +124,24 @@ After a thread's first turn, `session.observe` reads the tool list Codex actuall
 What real runs on 0.167.1 showed:
 
 - Without these switches, the requantize agent had web search, image generation, goal tools, plugin installs and `request_user_input`. With them it has 16 tools, and the same task used about 50k tokens instead of 77k (one run each).
-- Codex's sub-agent tools (`collaboration.*`) come from the model's defaults, and no config key removed them.
+- Codex's sub-agent tools (`collaboration.*`) are on by default; `codex.helpers` controls them (see "Helpers").
 - The user's own `$CODEX_HOME/AGENTS.md` is always included.
 
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
-| `settings.py` | `CodexSettings`: runner, model, sandbox, hidden paths, tools; reading and validating the `codex` and `tools` config sections |
+| `settings.py` | `CodexSettings`: runner, model, sandbox, hidden paths, tools, helpers, CLI pin; reading and validating the `codex` and `tools` config sections |
 | `turn.py` | `TurnRequest`, `TurnOutcome`, `TurnStatus`, the `Runner` protocol, `classify` |
-| `events.py` | `AgentEvent`, `Item`, `Usage`; translation of `codex exec --json` lines |
+| `events.py` | `AgentEvent`, `Item`, `Usage`; translation of `codex exec --json` lines; tool-call names and counts |
 | `runners/exec.py` | `CodexExecRunner`: argv for `exec` and `exec resume`, streaming, timeout kill of the process group |
 | `runners/sdk.py` | `CodexSdkRunner`: `thread_start` / `thread_resume` / `turn().stream()`, interrupt on timeout, per-turn usage from thread totals |
 | `sandbox.py` | the permission profile and the private files in `CODEX_HOME` |
 | `tools.py` | switches, skills and MCP servers, and the Codex config entries for them |
 | `overrides.py` | one list of Codex config entries, rendered as `-c` flags or as the SDK's `config=` dict |
 | `session.py` | reads a thread's session file back: the tools and skills Codex actually exposed |
+| `helpers.py` | helper threads a turn spawned, read back from session files: usage, tool calls, completeness |
+| `version.py` | the Codex binary a runner launches, its `--version`, and the `codex.cli_version` check |
 | `transcript.py` | raw and normalized JSONL recorders, atomic JSON writes |
 
 Nothing here imports the rest of `merlin.agent`; `tests/unit/agent/test_agent_layering.py` checks that.

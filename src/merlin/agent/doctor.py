@@ -17,7 +17,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from merlin.agent.codex.overrides import cli_flags
+from merlin.agent.codex import version
+from merlin.agent.codex.overrides import cli_flags, helper_entries
 from merlin.agent.codex.sandbox import PERMISSION_PROFILE, permission_profile
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.nodes.tools import TOOLS, Transport, unavailable
@@ -33,11 +34,47 @@ class Check:
 def _codex() -> Check:
     if shutil.which("codex") is None:
         return Check("codex CLI", "fail", "install the Codex CLI and run `codex login`")
-    version = subprocess.run(["codex", "--version"], capture_output=True, text=True).stdout.strip()
+    found = version.detect()
     login = subprocess.run(["codex", "login", "status"], capture_output=True, text=True)
     if login.returncode != 0:
-        return Check("codex CLI", "fail", f"{version}: not logged in (`codex login`)")
-    return Check("codex CLI", "ok", version)
+        return Check("codex CLI", "fail", f"{found}: not logged in (`codex login`)")
+    return Check("codex CLI", "ok", found or "version unknown")
+
+
+def _cli_version(settings: CodexSettings) -> Check:
+    """The CLI the runner would launch, against ``codex.cli_version``."""
+    command = version.binary(settings)
+    found = version.detect(command)
+    if settings.cli_version is None:
+        return Check("codex CLI version", "info", f"{found or 'not runnable'}; not pinned (codex.cli_version)")
+    if version.number(found) != version.number(settings.cli_version):
+        return Check("codex CLI version", "fail", f"pinned {settings.cli_version}, {command[0]} is {found}")
+    return Check("codex CLI version", "ok", f"{found} matches the pin")
+
+
+def _helpers(settings: CodexSettings) -> Check:
+    """Render the model's prompt with the helper setting: ``spawn_agent`` must be offered only when allowed."""
+    name = f"codex.helpers={settings.helpers}"
+    command = version.binary(settings)
+    if shutil.which(command[0]) is None:
+        return Check(name, "skip", f"{command[0]} missing")
+    flags = cli_flags(helper_entries(settings.helpers))
+    for override in settings.config_overrides:
+        flags += ["-c", override]
+    with tempfile.TemporaryDirectory() as ws:
+        proc = subprocess.run([*command, "debug", "prompt-input", *flags, "hi"],
+                              cwd=ws, capture_output=True, text=True, timeout=60)  # fmt: skip
+    if proc.returncode != 0:
+        return Check(name, "fail", (proc.stderr or proc.stdout).strip()[-300:])
+    offered = "spawn_agent" in proc.stdout
+    if settings.helpers == 0:
+        detail = "spawn_agent is still offered to the model" if offered else "spawn_agent is not offered to the model"
+        return Check(name, "fail" if offered else "ok", detail)
+    if not offered:
+        return Check(name, "fail", "spawn_agent is not offered to the model")
+    slots = f"{settings.helpers + 1} available concurrency slots"
+    return Check(name, "ok", f"spawn_agent offered, {slots} (lead included)" if slots in proc.stdout else
+                 "spawn_agent offered; the prompt states no slot count")  # fmt: skip
 
 
 def _git() -> Check:
@@ -128,6 +165,7 @@ def _config(path: Path) -> list[Check]:
     c = config.codex
     pinned = c.model is not None and c.effort is not None
     checks.append(Check("model and effort pinned", "ok" if pinned else "fail", f"model={c.model} effort={c.effort}"))
+    checks += [_cli_version(c), _helpers(c)]
     for tier in config.tiers:
         hidden = any(
             tier.cwd.resolve() == p.resolve() or p.resolve() in tier.cwd.resolve().parents for p in c.deny_read
@@ -155,6 +193,5 @@ def run(config: Path | None = None) -> list[Check]:
     for step in steps:
         result = step()
         checks += result if isinstance(result, list) else [result]
-    if config is not None:
-        checks += _config(config)
+    checks += _config(config) if config is not None else [_helpers(CodexSettings())]
     return checks
