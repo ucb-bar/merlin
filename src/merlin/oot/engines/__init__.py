@@ -116,6 +116,7 @@ def names() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 
 
-from merlin.oot.engines import local  # noqa: E402,F401  (registers spike and verilator)
+from merlin.oot.engines import local  # noqa: E402,F401,I001  (registers spike and verilator)
+from merlin.oot.engines import firesim  # noqa: E402,F401  (registers firesim, final tiers only)
 
 __all__ = ["FIDELITIES", "MARKER", "Engine", "Job", "ToolsMissing", "get", "names", "read_result", "register"]
