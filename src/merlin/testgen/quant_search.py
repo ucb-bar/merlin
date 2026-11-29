@@ -2,16 +2,20 @@
 
 import json
 import tempfile
+from itertools import product
 from pathlib import Path
 
 from merlin.api import load_bundle, verify
 from merlin.common.digest import canonical_sha256, write_pretty_json
+from merlin.contracts.quant_formats import mapping_formats, select_grid
 from merlin.contracts.readout import ACTIVATION_OBSERVERS, recipe
 from merlin.oot.repository import hooks, manifest
 from merlin.testgen.dispatch import report_bundles
 
 
-def compare_profiles(design, workload, mapping, count, overrides, oot, limit, out):
+def compare_profiles(
+    design, workload, mapping, count, overrides, oot, limit, out, *, quant_format=None
+):
     from m2m.capture import capture
     from m2m.workload import load_workload
 
@@ -28,8 +32,31 @@ def compare_profiles(design, workload, mapping, count, overrides, oot, limit, ou
         )
     if not app and count is None:
         raise ValueError("a local workload requires --calibration-count")
-    if mapping not in design.software["mappings"]:
-        raise ValueError(f"unknown mapping {mapping}")
+    formats = mapping_formats(design, mapping)
+    if quant_format == "all":
+        if formats["static_int8_adapter"]["limitation"]:
+            raise ValueError(formats["static_int8_adapter"]["limitation"])
+        grids = [
+            g
+            for g in formats["integer_grids"]
+            if g["format"] in formats["static_int8_adapter"]["formats"]
+        ]
+    else:
+        grids = [select_grid(formats, quant_format)[0]]
+    skipped = []
+    if (
+        app
+        and app.get("quantization", {}).get("runtime_products")
+        and quant_format == "all"
+    ):
+        skipped = [
+            g["format"] for g in grids if g["activation_bits"] != g["operand_port_bits"]
+        ]
+        grids = [g for g in grids if g["format"] not in skipped]
+    if not grids:
+        raise ValueError(
+            "no inferred grid is compatible with the workload capture policy"
+        )
     source = load_workload(app["capture"] if app else workload, overrides)
     schemes = None
     if oot:
@@ -52,16 +79,21 @@ def compare_profiles(design, workload, mapping, count, overrides, oot, limit, ou
         root.mkdir()
         variants = []
         baseline = None
-        for observer in ACTIVATION_OBSERVERS:
+        for grid, observer in product(grids, ACTIVATION_OBSERVERS):
             policy = recipe(
                 design,
                 mapping,
                 workload=app["id"] if app else None,
                 calibration_count=count,
                 observer=observer,
+                quant_format=grid["format"],
             )
-            folder = root / observer
-            folder.mkdir()
+            folder = (
+                root / observer
+                if quant_format is None
+                else root / grid["format"] / observer
+            )
+            folder.mkdir(parents=True)
             path = capture(source, format="int8", out=folder / "bundle", recipe=policy)
             bundle = load_bundle(path)
             pinned = bundle.manifest["quantization"]["recipe"]
@@ -124,6 +156,8 @@ def compare_profiles(design, workload, mapping, count, overrides, oot, limit, ou
                 )
             variants.append(
                 {
+                    "format": grid["format"],
+                    "directory": folder.relative_to(root).as_posix(),
                     "observer": observer,
                     "recipe_sha256": policy["recipe_sha256"],
                     "bundle_sha256": space["programs"][0]["bundle_sha256"],
@@ -142,13 +176,15 @@ def compare_profiles(design, workload, mapping, count, overrides, oot, limit, ou
             "oot": str(oot) if oot else None,
             "fixture_sha256": baseline,
             "variants": variants,
+            "skipped_static_head_requires_full_width_activations": skipped,
         }
+        write_pretty_json(root / "formats.json", formats)
         write_pretty_json(root / "search.json", report)
         lines = [
-            "# TorchAO observer comparison",
+            "# TorchAO quantization comparison",
             "",
-            "| Observer | Phase | Calibrated samples | Integer contractions | Candidate regions | Max absolute error vs FP32 | OOT scheme |",
-            "|---|---|---:|---:|---:|---:|---|",
+            "| Logical grid | Observer | Phase | Calibrated samples | Integer contractions | Candidate regions | Max absolute error vs FP32 | OOT scheme |",
+            "|---|---|---|---:|---:|---:|---:|---|",
         ]
         for variant in variants:
             observer = variant["observer"]
@@ -161,7 +197,7 @@ def compare_profiles(design, workload, mapping, count, overrides, oot, limit, ou
             for program in variant["programs"]:
                 q = program["quantization"]
                 lines.append(
-                    f"| [{observer}]({observer}/dispatch.json) | {program['name']} | "
+                    f"| {variant['format']} | [{observer}]({variant['directory']}/dispatch.json) | {program['name']} | "
                     f"{q.get('calibration_samples', 0)} | {program['census']['integer_contractions']} | "
                     f"{program['candidate_regions']} | {(q.get('agreement') or {}).get('max_abs')} | {admission} |"
                 )

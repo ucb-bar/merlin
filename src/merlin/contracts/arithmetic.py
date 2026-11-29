@@ -177,10 +177,16 @@ def bounded_signed_dot(design, mapping, k):
         return False
     if [formats[rule[key]]["bits"] for key in ("operand", "accumulator", "result")] != [8, 32, 32]:
         return False
-    functions = design.numerics["functions"]
     partial = formats[rule["partial_sum"]]["bits"]
     if min(k, row["tile"][2]) * 128**2 >= 2 ** (partial - 1) or k * 128**2 >= 2**31:
         return False
+    return signed_dot_equations(design, rule)
+
+
+def signed_dot_equations(design, rule):
+    """Match the scalar equations of a validated, executable signed-integer reduction."""
+    functions = design.numerics["functions"]
+    partial = design.numerics["formats"][rule["partial_sum"]]["bits"]
     # Recognize addition and MAC modulo the declared return width. Compare
     # expression trees with the actual port names and constants of this design.
     for role, equations in {
