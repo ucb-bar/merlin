@@ -21,7 +21,7 @@ from merlin.agent.nodes.tools import broker as broker_module
 from merlin.agent.nodes.tools.broker import Broker
 from merlin.agent.state import RunState
 from merlin.agent.subagents import AUTHOR
-from merlin.oot import provenance
+from merlin.oot.repository import provenance
 
 REPO = Path(__file__).resolve().parents[3]
 CIRCT_FIXTURES = REPO / "tests" / "fixtures" / "circt"

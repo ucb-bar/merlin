@@ -33,7 +33,7 @@ def _config(tmp_path, name, seed=None, final=False):
         "ok = os.path.isfile(os.path.join(ws, 'merlin-oot.json'))\n"
         "print(json.dumps({'passed': ok, 'summary': ws, 'checks': [{'name': 'tree', 'passed': ok}]}))\n"
     )
-    (tmp_path / "task.md").write_text("Build a Gemmini compiler in the merlin.oot.v1 layout.")
+    (tmp_path / "task.md").write_text("Build a Gemmini compiler in the merlin.oot layout.")
     raw = {
         "name": name,
         "task": {"prompt_file": "task.md", "tools": ["oot"]},
@@ -91,7 +91,7 @@ def test_a_compiler_run_is_versioned_with_its_records(tmp_path):
     # The scaffold was committed, then each graded round, then the version.
     history = arch.run_dir / "oot.git"
     log = versions.git(history, "log", "--format=%s").splitlines()
-    assert log[-1].startswith("start: merlin.oot.v1 scaffold") and log[0].startswith("version-1: solved")
+    assert log[-1].startswith("start: merlin.oot scaffold") and log[0].startswith("version-1: solved")
     assert [r.commit for r in result.state.rounds] and all(r.commit for r in result.state.rounds)
     assert result.state.versions[0]["version"] == "version-1"
     tagged = tmp_path / "tagged"
@@ -103,7 +103,7 @@ def test_a_compiler_run_is_versioned_with_its_records(tmp_path):
     assert [t["name"] for t in record["experiment"]["tools"]] == ["oot"]
     assert "--level 1" in record["reproduce"]["command"] and "--max-rounds 2" in record["reproduce"]["command"]
     report = (tagged / "experiment" / "REPORT.md").read_text()
-    assert "**solved**" in report and "merlin.oot.v1 layout**: ok" in report
+    assert "**solved**" in report and "merlin.oot layout**: ok" in report
     assert (config.workspace / "experiment" / "REPORT.md").is_file()
 
 
