@@ -11,6 +11,7 @@ from merlin.tools.circt.report import CSS, SCRIPT, excerpt_html
 from merlin.tools.circt.sources import Sources
 
 PROVENANCE_EVENTS = 200  # events whose operand provenance is drawn in full
+SHOWN_LOOPS = 20  # loop operations listed by show_summary
 
 
 def _e(x) -> str:
@@ -130,6 +131,7 @@ def render(lifted: dict) -> str:
         ("events kept", f"{st['events_kept']}" + (" (truncated; totals below are exact)" if st["truncated"] else "")),
         ("skipped calls", st["skipped_calls"] or "none"),
         ("memory writes", _memory_writes(st.get("memory_writes"))),
+        ("hardware loops", hardware_loops_line(lifted).removeprefix("hardware loops: ")),
         ("assumptions", "; ".join(_assumption(a) for a in st.get("assumptions", ())) or "none")]], ["", ""])
     roles = _table([[_e(r), _e(n), _e(ROLES.get(r, ""))] for r, n in summary["by_role"].items()], ["role", "commands", "meaning"])
 
@@ -190,6 +192,10 @@ def render(lifted: dict) -> str:
                        "range of each operand and field over all executions.", sites_html)
             + _section("findings", "Findings", "Local rows outside the memory their address selects, by the spec's "
                        "geometry as checked against the RTL storage facts.", findings)
+            + _section("hardware-loops", "Hardware loops", "Each launch of a loop command the accelerator unrolls, "
+                       "from the configuration its slot held: shape, host addresses and strides, the bytes it writes "
+                       "and reads, the configuration commands that set it, and the primitive commands it unrolls into "
+                       "(derived from the RTL source).", _hardware_loops_html(lifted))
             + _section("loops", "Loops", "Natural loops of the executed code (dominator back edges), with exact entry "
                        "and iteration counts.", loops)
             + _section("events", "Command stream", f"Commands in issue order. The first {PROVENANCE_EVENTS} show the "
@@ -228,12 +234,60 @@ def render_comparison(result: dict) -> str:
     return _page("Kernel comparison", f"A = {result['a']}   B = {result['b']}", body)
 
 
-def _effect(effect: dict) -> str:
+def hardware_loops_line(lifted: dict) -> str:
+    """``hardware loops: LOOP_WS x3, LOOP_CONV_WS x0``, or ``none declared``."""
+    launches = lifted["status"].get("hardware_loops") or {}
+    return "hardware loops: " + (", ".join(f"{k} x{v}" for k, v in launches.items()) or "none declared")
+
+
+def _values(row: dict, show=lambda v: "unknown" if v is None else str(v)) -> str:
+    return " ".join(f"{k}={show(v)}" for k, v in row.items())
+
+
+def loop_lines(op: dict) -> list[str]:
+    """A loop operation as text."""
+    configured = ", ".join(f"{k}@{_hex(v)}" for k, v in op["configured_by"].items() if v is not None)
+    out = [f"{op['command']} #{op['index']} at {_hex(op['pc'])} (slot {op['slot']}, event {op['event']})",
+           f"  shape: {_values(op['shape'])}", f"  addresses: {_values(op['addresses'], _hex)}",
+           f"  strides: {_values(op['strides'])}",
+           "  flags: " + " ".join(f"{k}={_hex(v)}" for k, v in op["flags"].items() if v),
+           f"  configured by: {configured or 'nothing'}"]
+    if op["missing"]:
+        out.append(f"  not configured for this slot: {', '.join(op['missing'])}")
+    out += [f"  unknown {k}: {why}" for k, why in op["unknown"].items()]
+    for label, effect in (("writes", op["writes"]), ("reads", op["reads"])):
+        if effect is not None:
+            out.append(f"  {_effect(effect, label)}")
+            out += [f"    {r.get('name', '')}: {_hex(r['address'])}, {r['rows']} rows of {r['row_bytes']} bytes every "
+                    f"{r['row_stride']}" + "".join(f", {c} times every {st}" for c, st in r.get("repeat", ()))
+                    for r in effect.get("regions", ())]
+    if op["unrolls_to"]:
+        out.append("  unrolls to: " + ", ".join(f"{k} x{_hex(v) if v is None else v}" for k, v in op["unrolls_to"].items() if v != 0)
+                   + f" (derived from {op['derived_from']})")
+    return out
+
+
+def _hardware_loops_html(lifted: dict) -> str:
+    ops = lifted.get("hardware_loops") or []
+    if not ops:
+        return f"<p>{_e(hardware_loops_line(lifted))}</p>"
+    rows = [[f"<code>{_hex(op['pc'])}</code>", _e(op["command"]), op["slot"], _e(_values(op["shape"])),
+             _e(_values(op["addresses"], _hex)), _e(_effect(op["writes"], "writes") if op["writes"] else ""),
+             _e(", ".join(f"{k} x{v}" for k, v in op["unrolls_to"].items() if v != 0)),
+             _e("; ".join([*(f"{c} not configured" for c in op["missing"]), *(f"{k}: {w}" for k, w in op["unknown"].items())]))]
+            for op in ops]
+    return f"<p>{_e(hardware_loops_line(lifted))}</p>" + _table(
+        rows, ["pc", "loop", "slot", "shape", "addresses", "writes", "unrolls to", "unknown"])
+
+
+def _effect(effect: dict, verb: str = "wrote") -> str:
     if "unbounded" in effect:
+        if verb == "reads":
+            return f"reads not bounded: {effect['unbounded']}"
         return f"may have written any memory: {effect['unbounded']}"
     if "relative_to" in effect:
-        return "wrote " + ", ".join(f"[sp0{lo:+#x}, sp0{hi:+#x})" for lo, hi in effect["ranges"]) + f", sp0 being {effect['relative_to']}"
-    return "wrote " + (", ".join(f"[{_hex(lo)}, {_hex(hi)})" for lo, hi in effect["ranges"]) or "nothing")
+        return f"{verb} " + ", ".join(f"[sp0{lo:+#x}, sp0{hi:+#x})" for lo, hi in effect["ranges"]) + f", sp0 being {effect['relative_to']}"
+    return f"{verb} " + (", ".join(f"[{_hex(lo)}, {_hex(hi)})" for lo, hi in effect["ranges"]) or "nothing")
 
 
 def _memory_writes(written: dict | None) -> str:
@@ -271,6 +325,8 @@ def show_event(lifted: dict, seq: int) -> str:
         out.append(f"  payload form {ev['form']}")
     if "memory" in ev:
         out.append(f"  memory: {_effect(ev['memory'])}")
+    if "loop" in ev:
+        out += ["  " + line for line in loop_lines(lifted["hardware_loops"][ev["loop"]])]
     for name, row in ev.get("local", {}).items():
         where = "garbage" if row.get("garbage") else f"{row['memory']} bank {row['bank']} row {row['row']}"
         out.append(f"  local {name}: {where}" + (" (outside the memory)" if row.get("outside") else ""))
@@ -292,6 +348,13 @@ def show_summary(lifted: dict) -> str:
     s = summarize(lifted["sites"])
     lines = [f"{lifted['program']['path']} from {lifted['program']['entry']}: {st['reason']} after {st['steps']} "
              f"instructions, {st['commands']} commands", "roles: " + ", ".join(f"{k} {v}" for k, v in s["by_role"].items())]
+    lines.append(hardware_loops_line(lifted))
+    lines += [f"  {op['command']} #{op['index']} at {_hex(op['pc'])}: {_values(op['shape'])}; "
+              + (_effect(op["writes"]) if op["writes"] else "no write footprint")
+              + ("; unknown: " + ", ".join(op["unknown"]) if op["unknown"] else "")
+              for op in lifted.get("hardware_loops", ())[:SHOWN_LOOPS]]
+    if len(lifted.get("hardware_loops", ())) > SHOWN_LOOPS:
+        lines.append(f"  ... {len(lifted['hardware_loops']) - SHOWN_LOOPS} more (show --event N for one)")
     lines += [f"assumed: {_assumption(a)}" for a in st.get("assumptions", ())]
     lines += [f"finding: {f['message']} at {_hex(f['pc'])} ({f['count']} times)" for f in lifted.get("findings", ())]
     for site in lifted["sites"]:

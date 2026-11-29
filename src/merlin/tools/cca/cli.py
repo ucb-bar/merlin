@@ -71,6 +71,7 @@ def _lift(args) -> int:
                       max_events=args.max_events, assume_branches=dict(args.assume_branch))
     st = lifted["status"]
     print(f"{st['commands']} commands in {st['steps']} instructions; stopped: {st['reason']}")
+    print(api.report.hardware_loops_line(lifted))
     for a in st["assumptions"]:
         print(f"assumed branch at 0x{a['pc']:x} {'taken' if a['taken'] else 'not taken'} {a['applied']} times")
     print(f"wrote {args.out / 'lifted.json'} and {args.out / 'report.html'}")
