@@ -21,6 +21,7 @@ from pathlib import Path
 
 from merlin.agent.codex.tools import McpServer, Toolset, skill_name
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
+from merlin.common import cache
 
 BROKER_SERVER = "merlin"
 _NOT_TOOLS = {"base", "broker"}
@@ -99,7 +100,7 @@ class BrokerLaunch:
             for param, path in sorted(self.bindings.get(tool.name, {}).items()):
                 command += ["--bind", f"{tool.name}.{param}={path}"]
         src = Path(importlib.import_module("merlin").__file__).resolve().parents[1]
-        env = {"PYTHONPATH": str(src)}
+        env = {**cache.env(), "PYTHONPATH": str(src)}
         if self.design is not None:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         return McpServer(

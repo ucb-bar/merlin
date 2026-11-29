@@ -58,6 +58,7 @@ from merlin.agent.nodes.tools import (
 from merlin.agent.prices import cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.subagents import ROLES, Session
+from merlin.common import cache
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -292,7 +293,7 @@ class Architect:
             log.info("seeded from %s at %s (%s)", cfg.seed.source, ref, commit[:12])
             return
         if cfg.workspace_template is not None and not cfg.workspace.exists():
-            shutil.copytree(cfg.workspace_template, cfg.workspace, ignore=IGNORE)
+            cache.copy_tree(cfg.workspace_template, cfg.workspace, ignore=IGNORE)
             origin = f"template {cfg.workspace_template.name}"
         elif cfg.oot is not None and not cfg.workspace.exists():
             o = cfg.oot
@@ -496,7 +497,7 @@ class Architect:
                 n = 1
                 while copy.exists():
                     copy, n = dest / f"{n}-{source.name}", n + 1
-                shutil.copy2(source, copy)
+                cache.place(source, copy)
                 entry.update(path=str(copy.relative_to(self.run_dir)), sha256=provenance.digest(copy),
                              source=str(source))  # fmt: skip
             else:
