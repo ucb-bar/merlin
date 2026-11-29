@@ -277,3 +277,11 @@ def test_a_pin_may_list_further_files_per_target(tmp_path, monkeypatch):
     found = pins.status(engine, None, "gemmini", root)
     assert found.state == "mismatch" and "binary *:model" in found.reason
     assert "rvv:extra" not in found.reason
+
+
+def test_extra_files_are_not_targets(tmp_path):
+    from merlin.oot.engines import pins
+
+    (tmp_path / "spike.json").write_text(json.dumps({"engine": "spike", "fidelity": "functional", "binaries": {
+        "*": {}, "*:model": {}, "gemmini": {}, "gemmini:lib": {}}}))  # fmt: skip
+    assert pins.targets_pinned(tmp_path) == ["gemmini"]

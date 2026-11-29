@@ -262,7 +262,8 @@ def targets_pinned(root: Path | None = None) -> list[str]:
     """Every target some pin file names a binary for (``gemmini`` when none does)."""
     from merlin.oot import engines
 
-    found = {k for name in engines.names() if (pin := load(name, root)) for k in pin.binaries if k != "*"}
+    found = {k.split(":", 1)[0] for name in engines.names() if (pin := load(name, root)) for k in pin.binaries}
+    found.discard("*")
     return sorted(found) or ["gemmini"]
 
 
