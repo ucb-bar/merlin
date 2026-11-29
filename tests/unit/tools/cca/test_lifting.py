@@ -34,7 +34,7 @@ PROGRAM = [
     0x00000073,                    # 8: ecall
 ]
 TARGET = {
-    "schema": "merlin.cca_target.v1",
+    "schema": "merlin.cca_target",
     "machine": {"xlen": 32, "pc_unit": "word", "delay_slots": 0, "extensions": ""},
     "commands": {"catalog": "command.io_cmd_funct", "field": [25, 7], "opcode": 0x7B},
     "registers": {"rs1": [15, 5], "rs2": [20, 5]},
@@ -94,7 +94,7 @@ def test_delay_slot_count_from_bound_isa(setup):
     _, facts, _, target = setup
     spec = Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec"
     target.write_text(json.dumps({
-        "schema": "merlin.cca_target.v1", "machine": {"pc_unit": "word"},
+        "schema": "merlin.cca_target", "machine": {"pc_unit": "word"},
         "spec": {"path": str(spec), "host_registers": "scalar_register"},
         "commands": {"catalog": "command.io_cmd_funct", "field": [0, 32]},
     }))

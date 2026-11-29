@@ -31,7 +31,7 @@ from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Ma
 from merlin.tools.cca.roles import bind_roles
 from merlin.tools.circt.facts import FactSet
 
-SCHEMA = "merlin.cca_lift.v1"
+SCHEMA = "merlin.cca_lift"
 RETURN_SENTINEL = 0xFFFF_FFF0
 
 
@@ -210,8 +210,8 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
     """
     description = Path(description)
     doc = json.loads(description.read_text())
-    if doc.get("schema") != "merlin.cca_target.v1":
-        raise LiftError(f"{description}: expected schema merlin.cca_target.v1")
+    if doc.get("schema") != "merlin.cca_target":
+        raise LiftError(f"{description}: expected schema merlin.cca_target")
     facts = facts_dir if isinstance(facts_dir, FactSet) else FactSet.read(Path(facts_dir) / "facts.json")
     m = doc["machine"]
     cmd = doc["commands"]

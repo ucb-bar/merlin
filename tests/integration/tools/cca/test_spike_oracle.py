@@ -22,10 +22,6 @@ from merlin.tools.cca import oracle
 from merlin.tools.cca.lifting import lift, load_elf, load_target
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
-MEMORY_WRITES = ("CCA ignores accelerator writes to host memory: the result check reads stale data, "
-                 "and CCA reports the program called exit(1) where Spike passes it")
-KNOWN = {name: MEMORY_WRITES for name in ("matmul", "matmul_os", "matmul_ws", "mvin_mvout_acc", "mvin_mvout_acc_stride",
-                                          "mvin_mvout_stride", "tiled_matmul_option")}
 
 
 def _programs():
@@ -34,9 +30,7 @@ def _programs():
 
 
 def _param(elf: Path):
-    name = elf.name.removesuffix("-baremetal")
-    marks = [pytest.mark.xfail(strict=True, reason=KNOWN[name])] if name in KNOWN else []
-    return pytest.param(elf, id=name, marks=marks)
+    return pytest.param(elf, id=elf.name.removesuffix("-baremetal"))
 
 
 def spike_trace(spike: Path, elf: Path, entry: int, limit: int | None, timeout: float):
