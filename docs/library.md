@@ -4,7 +4,8 @@
 
 | Directory | Import name | Holds |
 | --- | --- | --- |
-| `lib/transformations/global-opt/` | `merlin.compiler.global_opt` | Passes over the whole program above a target's dialects: discovery, fusion, layout, quantization placement |
+| `src/merlin/compiler/normalize/` | `merlin.compiler.normalize` | The exact rewrites every prepared program receives: canonicalization, CSE through provenance, weight layouts bound at build time, pointwise fusion, dead code |
+| `lib/transformations/global-opt/` | `merlin.compiler.global_opt` | Passes over the whole program above a target's dialects: contraction discovery, residency, activation layout |
 | `lib/transformations/target/<class>/` | `merlin.compiler.target.<class>` | Schedule families for one architecture class, each stating the traits it requires |
 | `lib/prompts/` | read as files | Guidance by compute organization, memory, host communication and numerics, selected by traits |
 | `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | Kernel IR, primitives with their obligations, checks, cost, codegen, the machine model and block schedule |
@@ -16,6 +17,8 @@ The import names come from symlinks under `src/merlin/compiler/`, so a source ch
 ## How the pieces interact
 
 ```
+bundle ─► frontend.prepare ─► normalize (always) ─► program for global_opt and target passes
+
 examples/designs/<d>/spec ─┬─► contracts.traits.derive ──► Traits ──┬─► prompt selection (agent skills)
                            │                                      └─► which families and passes apply
 merlin circt FactSet ──────┴─► compiler.schedule.from_design ──► Machine ──► geometry_from_machine ──► Geometry
@@ -54,7 +57,7 @@ The donors held three layers that are not converted into one another.
 | Shared family support: loops (`scf_commands`, completion events, configuration), storage (spills, temporaries), pipeline contracts and stages, the library roster, device shims | `lib/transformations/target/common` (20 modules) | Migrated |
 | Remaining families: row softmax, pointwise sources, max stripes, buffer pipelines, configuration loops and contexts, convolution input residency | `lib/transformations/target/{systolic,common}` | Not migrated; the tests that need them are listed in `tests/unit/compiler/target/unmigrated.json` |
 | Host vector blocking (`optimizations/*`, the RVV transform schedule) | `lib/transformations/target/vector` | Not migrated |
-| Global passes (`transforms`, `quantization`, `partition`, `planning`, `selection`) | `lib/transformations/global-opt` | Only the exploration branch and pass-order policies, which the families use |
+| Global passes (`transforms`, `quantization`, `partition`, `planning`, `selection`, `lower/options`, `lower/host`, `lower/quant`) | `src/merlin/compiler/normalize`, `lib/transformations/global-opt` | Sorted pass by pass; see "Global passes: enforced, selectable, or the producer's" below |
 
 The families are migrated one at a time, with their ported tests: their function-level imports reach the donors' target registries, runtime backends and simulators, which this branch replaces with design descriptions and `merlin circt`. The families are restricted to their architecture class. The systolic block schedule requires a square array fed by a row-addressed operand store and an addressable accumulator store.
 
@@ -67,11 +70,55 @@ Adaptations to donor behavior:
 
 Known gaps carried over from the donors: several `schedule` dialect ops have no executable consumer, some op fields are free-form strings, and there is no adapter to the upstream Transform dialect.
 
+## Global passes: enforced, selectable, or the producer's
+
+A pass's place follows from what it may change:
+
+- **Numerics belong to the producer.** Quantization scope and placement, weight quantization and integer approximations of nonlinear functions decide what the program computes. model2MLIR applies them from a recipe and records them in the bundle. Merlin admits or refuses them and offers no pass that changes them.
+- **Exact cleanup is enforced.** A rewrite that changes no value and that no target would decline runs on every prepared program (`merlin.compiler.normalize`, `merlin lib normalize BUNDLE --check`). Neither an agent nor a backend switches it off.
+- **Performance choices are selectable.** A rewrite that is exact but pays only on some targets, or whose knobs depend on target facts, is a library pass in `global_opt` or `target.<class>`. An agent or a backend's `pipeline.json` selects it.
+
+Normalization runs these, in order: identity reshape and whole-slice folding, CSE that ignores `prov.*`, binding each stored weight's transpose into its argument (the layout is recorded and applied when weights are bound), fusion of a pointwise producer into its only pointwise consumer, CSE again, and removal of unread values. It never fuses or merges an op marked `prov.int8_conversion` or the single-use pointwise chain leaving a contraction, which a target may absorb into its readout. On full-depth model2MLIR captures (not tracked) every output and every int8 conversion a result depends on stays bit-identical under the independent interpreter, and Gemmini's contraction discovery finds a region for every remaining contraction:
+
+| Program | Merged | Weight layouts | Fused | Text | Discovered regions |
+| --- | --- | --- | --- | --- | --- |
+| ResNet-50 int8 forward | 1188 | 54 | 16 | 1.5 MB -> 1.0 MB | 54 -> 54 |
+| TinyLlama fp32 prefill | 2421 | 155 | 113 | 2.4 MB -> 1.5 MB | 0 -> 0 |
+| TinyLlama fp32 decode | 2591 | 155 | 114 | 2.6 MB -> 1.6 MB | 0 -> 0 |
+| TinyLlama int8 prefill | 20665 | 155 | 443 | 20.0 MB -> 12.4 MB | 3675 -> 3675 |
+| TinyLlama int8 decode | 20836 | 155 | 444 | 20.1 MB -> 12.4 MB | 3675 -> 3675 |
+| SmolVLA fp32 prefix_encode | 3559 | 181 | 181 | 4.0 MB -> 2.1 MB | 0 -> 0 |
+| SmolVLA fp32 flow_denoise | 2180 | 116 | 130 | 2.3 MB -> 1.2 MB | 0 -> 0 |
+| SmolVLA int8 prefix_encode | 23180 | 182 | 821 | 22.8 MB -> 12.4 MB | 3259 -> 3134 |
+| SmolVLA int8 flow_denoise | 14637 | 116 | 471 | 12.8 MB -> 7.2 MB | 2036 -> 2036 |
+
+In SmolVLA int8 prefix_encode, CSE merges 125 integer contractions that repeat identical work, so discovery finds one region fewer for each. 1907 of its prepared operations reach no result, among them the recorded conversions 328-338; they are removed and reported, and every conversion a result depends on is compared. Normalization takes 2-5 s for the fp32 programs and 20-38 s for the int8 programs on one thread of this machine. The fp32 programs bind no contraction regions because the Gemmini description admits only int8 contractions.
+
+Where each donor pass went, and the evidence (site counts are from these bundles):
+
+| Donor passes | Decision | Evidence |
+| --- | --- | --- |
+| `prov_cse`, `tensor_provenance_cse` | Enforced: `eliminate-common` | Every op carries its own provenance, so identical work never merged; thousands of merges per program |
+| `weight_prepack`, `transpose_fuse` | Enforced: `bind-weight-layouts` | Every weight reaches its contraction through a transpose of a stored argument (54/54 ResNet-50, 155/155 TinyLlama, 116/116 SmolVLA flow_denoise). The donor passes keyed on `prov.transposed_b`, which model2MLIR does not emit |
+| `host-elementwise-fusion`, `fusion_guard` | Enforced: `fuse-pointwise` | Hundreds of single-use pointwise chains per program. The guard's concern (re-evaluating a producer) cannot arise because only single-use producers are fused. The donor guard injected code into its host runner and does not apply |
+| `epilogue_fusion`, `requant_fuse` | Target, fact-gated | Every int8 contraction's requantizing exit is recognized by `global_opt.discover` when the design's readout admits it. The donor passes keyed on `prov.role`, which model2MLIR does not emit |
+| `lower/host/propagation`, `lower/host/layout` | Library: `global_opt.layout` | Exact. On ResNet-50, propagation cancels 56 of 334 activation transposes and the connected island plan removes 41. Neither changes TinyLlama, so whether to run them is a target choice |
+| `quantization_scope`, `captured-quantization-scope`, `quant_hoist`, `weight_prequant`, `constant-weight-quantize` | Producer (already done) | Weights arrive quantized as int8 buffers and quantization scope is fixed by the recipe |
+| `int-softmax`, `int-gelu`, `int-silu`, `int-rsqrt`, `integer-nonlinear`, `int-softmax-table`, `layer-norm-chunked-sums`, `activation-polynomial*` | Producer, if ever wanted | They change numerics. The bundles keep `exp` and `rsqrt` in float, and model2MLIR's recipes offer none of them |
+| `scalar-contraction*`, `scalar-reduction-unroll-*`, `pointwise-*` lanes, `fma-intrinsic`, `roundeven-intrinsic`, `exact-math-inline`, `outline-merge-loops`, `sink-deallocs`, `static-arena`, `automatic-host-*`, `finite-integer-math`, `broadcast-math-hoist`, `adjacent-exp`, `rhs-column`, `contraction-row-slice`, `quantize-round-convert`, `host-bounded-rne`, `im2col` panel packing | Host or systolic target, not migrated | They act on the donor's bufferized host pipeline or inject code into its runner, or need a panel width. They belong to a host-lowering family (`target/vector`, scalar host) or to `target/systolic`, which this branch does not have yet |
+| `broadcast_fold`, `named_broadcast_fold` | Dropped | No `linalg.broadcast` appears in any bundle |
+| `host_pointwise_fusion`, `source_rewrites/{multioutput,recomputation}` | Dropped | No site: fan-out-2 pointwise producers exist (12 in ResNet-50), but none is adjacent and readable as the donor requires |
+| `source_rewrites/{row_normalization,normalization_islands}` | Dropped | The island matcher finds no row normalization in TinyLlama or the fixtures |
+| `planning/fusion_admission`, `lower/quant` certificate modules (`affine_*`, `bounded_rne_custody`, `late_quant_rne`, ...) | Dropped | They serve the donor's backend protocol and native custody path. `discover`, `oot qualify` and the independent verifier replace them |
+
 ## Checks
 
 ```sh
-python -m pytest tests/unit/compiler/schedule tests/unit/contracts/test_traits.py tests/unit/compiler/test_library_layout.py
+python -m pytest tests/unit/compiler/schedule tests/unit/compiler/normalize tests/unit/compiler/global_opt \
+    tests/unit/contracts/test_traits.py tests/unit/compiler/test_library_layout.py
 ```
+
+`tests/unit/compiler/normalize` checks each rewrite on a small program, bit-exactness on the frontend fixtures, and unchanged contraction discovery. `tests/unit/compiler/global_opt` holds the ported full-model layout tests (`merlin/tests/ir/test_layout_propagation.py`, `test_reduction_layout.py`) and a bit-exactness check of both layout passes.
 
 The ported kernel IR tests (configuration, cost, IR, placement, primitives, reroll, synchronization) and the dialect round trip come from merlin-full-model `merlin/tests/ir`. The machine and trait tests run on the Gemmini, Atlas and MX-Gemmini descriptions. They check the derived values, the refusals and a disagreement with RTL facts.
 
