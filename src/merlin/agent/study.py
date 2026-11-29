@@ -90,6 +90,7 @@ def load_study(path: Path, *, out: Path | None = None) -> Study:
             level=int(arm["level"]),
             add=tuple(str(t) for t in arm.get("with", ())),
             drop=tuple(str(t) for t in arm.get("without", ())),
+            feedback=tuple(str(f) for f in arm.get("feedback", ())),
         )
         for arm in raw.get("arms", ())
     )
