@@ -27,8 +27,8 @@ def load_design(directory: str | Path) -> Design:
     Allowed source consists of a docstring, assignments, public constructor
     imports, and imports between the selected files. Config assertions and
     bounded integer min/max/bit_length expressions are interpreted as data.
-    Arbitrary calls, attributes,
-    arbitrary imports, comprehensions and statement execution are unavailable.
+    Conditional constants select one declared expression. Arbitrary calls,
+    attributes, imports, comprehensions and statement execution are unavailable.
     """
     root = Path(directory)
     if root.is_symlink() or not root.is_dir():
@@ -132,6 +132,11 @@ def load_design(directory: str | Path) -> Design:
             if any(type(item) is not bool for item in values):
                 raise ValueError("configuration boolean expressions require booleans")
             return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.IfExp):
+            condition = child(node.test)
+            if type(condition) is not bool:
+                raise ValueError("conditional declarations require a boolean expression")
+            return child(node.body if condition else node.orelse)
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
             left, right = child(node.left), child(node.right)
             if type(left) is not int or type(right) is not int or (isinstance(node.op, (ast.LShift, ast.RShift)) and not 0 <= right <= 128):

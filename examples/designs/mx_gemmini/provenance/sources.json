@@ -53,7 +53,7 @@
   "files": [
     {
       "path": "spec/sw.py",
-      "sha256": "1a45fefb24b83d06d000cc161b93cffde04105cb8ccaaf6dae0184b6ff1a280d",
+      "sha256": "4bc0d589da62ad67a4cd1bd29650233926a29c857c73a5c771028c11bc8af405",
       "source_path": "examples/designs/mx_gemmini/spec/sw.py",
       "source_sha256": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b"
     },
@@ -65,7 +65,7 @@
     },
     {
       "path": "spec/isa.py",
-      "sha256": "d4bc9a6552b5cceca50c799b601a1de3e792f9356fc09d2c985ad13c731f4478",
+      "sha256": "07211be542deb12a73b3164f79190c870973fc95259d048764a544683a3aaaea",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a"
     },
@@ -74,6 +74,20 @@
       "sha256": "3d8a76dd5d696ca171bd2edf7d8195ba8b646c71e26c146dfe3b213a6befd5f9",
       "source_path": "examples/designs/mx_gemmini/spec/app.py",
       "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
+    },
+    {
+      "path": "spec/config.py",
+      "sha256": "edd8a12fcaf35af79a7ed0bdca9578478eda8e4a675fb7324476c6a0bcc5e474",
+      "source_paths": [
+        "examples/designs/mx_gemmini/spec/sw.py",
+        "examples/designs/mx_gemmini/spec/nums.py",
+        "examples/designs/mx_gemmini/spec/sys.py"
+      ],
+      "source_sha256": {
+        "sw.py": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b",
+        "nums.py": "6fad7dc5bf7a401da26fb675bfe0e28c95e00c2eaeed770e596546a40ad7c863",
+        "sys.py": "8e5899858ddcacf9fb4ca331af9fa6cfa5a89db52bbe46342154210ce29a33ed"
+      }
     }
   ],
   "interpretation_scope": {
@@ -81,5 +95,26 @@
     "instruction_layouts": 42,
     "numerical_execution": "unsupported MX floating-point reference",
     "hardware_binding": "unresolved"
+  },
+  "configuration_agreement": {
+    "source_commit": "7ff21a676452efda7f9e78a867409979ea2682a8",
+    "source_selection": "Selected authored checkout, including uncommitted source declarations identified by file hashes.",
+    "source_hashes": {
+      "sw.py": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b",
+      "nums.py": "6fad7dc5bf7a401da26fb675bfe0e28c95e00c2eaeed770e596546a40ad7c863",
+      "isa.py": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a",
+      "app.py": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
+    },
+    "checked": {
+      "constants": 15,
+      "parameters": 7,
+      "parameter_domains": 1,
+      "instructions": 42,
+      "numerical_policy": false
+    },
+    "public_additions": [],
+    "uncompared_private_payload_fields": [],
+    "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
+    "command": "python examples/designs/check_source.py examples/designs/mx_gemmini/spec"
   }
 }

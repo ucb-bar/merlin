@@ -429,7 +429,7 @@ def register(commands) -> None:
     new.add_argument("--extends", type=Path, help="a base repository to inherit (copied to base/<target>-mlir, pinned)")
     new.add_argument("--base-commit", help="the base's commit, when it is not a git checkout")
     new.add_argument("--unit", help="the hardware unit the extension adds (default <target>_unit)")
-    new.add_argument("--design", type=Path, help="generate the ISA and supported tile operations from this four-file design")
+    new.add_argument("--design", type=Path, help="generate the ISA and supported tile operations from these design views")
     new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
     new.set_defaults(func=_new)
     export = commands.add_parser("export", help="clone a run's compiler history (every round and version)")

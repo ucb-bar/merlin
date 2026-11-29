@@ -83,20 +83,26 @@ class Design:
             raise ValueError("selected hardware configuration is missing")
         if self.configuration is not None:
             cfg = self.configuration
-            if (set(cfg) != {"schema", "target", "parameters", "constants", "domains", "unresolved"}
+            if (not isinstance(cfg, dict)
+                    or set(cfg) != {"schema", "target", "parameters", "constants", "domains", "unresolved"}
                     or cfg["schema"] != "merlin.design.config.v1" or cfg["target"] != self.name
                     or cfg["parameters"] != self.software["configuration"]):
                 raise ValueError("config.py and the software view disagree on the selected configuration")
             if not isinstance(cfg["constants"], dict) or not cfg["constants"]:
                 raise ValueError("configuration constants are missing")
+            if not isinstance(cfg["domains"], dict):
+                raise ValueError("configuration parameter domains must be a dictionary")
+            if not isinstance(cfg["unresolved"], list) or any(not isinstance(item, str) or not item for item in cfg["unresolved"]):
+                raise ValueError("configuration unresolved requirements must be explicit strings")
             for name, domain in cfg["domains"].items():
-                if (set(domain) != {"role", "values"} or domain["role"] not in
+                if (name not in cfg["parameters"] or not isinstance(domain, dict)
+                        or set(domain) != {"role", "values"} or domain["role"] not in
                         ("architectural", "microarchitectural", "derived", "fixed")
                         or not isinstance(domain["values"], list)):
                     raise ValueError("invalid configuration parameter domain")
                 if domain["values"] and cfg["parameters"].get(name) not in domain["values"]:
                     raise ValueError(f"{name}: selected configuration is outside its declared domain")
-            expected = hashlib.sha256(canonical(cfg["constants"])).hexdigest()
+            expected = hashlib.sha256(canonical({key: cfg[key] for key in ("constants", "parameters", "domains")})).hexdigest()
             if self.isa.get("configuration_sha256") != expected:
                 raise ValueError("configuration changed relative to the ISA snapshot; regenerate and check its instruction layouts")
         elif "configuration_sha256" in self.isa:

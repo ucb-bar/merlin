@@ -1,6 +1,6 @@
 # MX-Gemmini design description
 
-The four files in `spec/` use the same [public format](../../../docs/design-format.md) as Gemmini and Atlas. Merlin reads them without importing specIR, its decorators, or its hardware graph. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
+The four views and shared `config.py` in `spec/` use the same [public format](../../../docs/design-format.md) as Gemmini and Atlas. Merlin reads them without importing specIR, its decorators, or its hardware graph. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
 ```sh
 merlin design inspect examples/designs/mx_gemmini/spec
