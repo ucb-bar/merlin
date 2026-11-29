@@ -12,6 +12,7 @@
 | `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | Kernel IR, primitives with their obligations, checks, cost, codegen, the machine model and block schedule |
 | `src/merlin/compiler/dialects/` | `merlin.compiler.dialects` | The `schedule` and `contract` dialects that record selected decisions and established facts |
 | `src/merlin/contracts/traits.py` | `merlin.contracts.traits` | The trait vocabulary and its derivation from a design description |
+| `src/merlin/contracts/hardware_facts.py` | `merlin.contracts.hardware_facts` | The hardware facts document scheduling contracts resolve `{"fact": [...]}` references in, built from a design description and its `merlin circt` facts, with each value's source |
 
 The import names come from symlinks under `src/merlin/compiler/`, so a source checkout and an installed wheel import the same modules.
 
@@ -38,7 +39,7 @@ schedule decisions ──► schedule dialect ──► kernel IR checks and cos
 
   A disagreement raises `GeometryDisagreement` (`DecodeDisagreement` for instructions) with both values and their sources, agreement is recorded in `provenance`, and a quantity neither source decides is an `Unknown`, never a default. Unit roles and queue depths are not derived: the facts find controllers and queues only by module names.
 - **Geometry** is the lossy projection the block schedule addresses. It refuses a machine without a square array edge or without an addressable accumulator store.
-- An agent receives the prompts whose required traits the design has, and the passes and families that apply. A pass reads its hardware numbers from `Machine` or `Geometry`.
+- An agent receives the prompts whose required traits the design has, and the passes and families that apply. A pass reads its hardware numbers from `Machine` or `Geometry`; a scheduling contract reads them from the hardware facts document (`contracts.hardware_facts`), through `design_scheduling_contracts(design_dir, software, facts_dir=...)`.
 
 ## Rules
 
@@ -67,7 +68,7 @@ The donors held three layers that are not converted into one another.
 
 The families are migrated one at a time, with their ported tests: their function-level imports reach the donors' target registries, runtime backends and simulators, which this branch replaces with design descriptions and `merlin circt`. The families are restricted to their architecture class. The systolic block schedule requires a square array fed by a row-addressed operand store and an addressable accumulator store.
 
-Support the families import came along into `src/`: semantic allocation and rule models (`compiler/semantic`), host lowering helpers for dense sources, borrowed buffers and requantized readouts (`compiler/lower`), the MLIR query surface and change certificates (`compiler/ir`), the donor's instruction-spec resolver (`compiler/hardware/isa`, which overlaps the ISA view of `contracts` and should be replaced by it), and the `runtime` dialect.
+Support the families import came along into `src/`: semantic allocation and rule models (`compiler/semantic`), host lowering helpers for dense sources, borrowed buffers and requantized readouts (`compiler/lower`), the MLIR query surface and change certificates (`compiler/ir`), the donor's instruction-spec resolver (`compiler/hardware/isa`, which now only follows references: the numbers come from `contracts.hardware_facts`, which replaces the donor's introspection facts with the design's views and the `merlin circt` FactSet, cross-checks the two and leaves a quantity neither establishes absent), and the `runtime` dialect.
 
 Adaptations to donor behavior:
 
