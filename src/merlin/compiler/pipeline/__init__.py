@@ -1,4 +1,4 @@
-"""From a model2MLIR bundle to ``merlin_iface`` v1: the phases, which of them a plan steers, and the checks.
+"""From a model2MLIR bundle to ``merlin_iface``: the phases, which of them a plan steers, and the checks.
 
     lowered = lower(bundle, [load_design(spec)], plan)     # one Lowered per program
     write(lowered, out)                                    # interface.mlir, placement.json, lowering.json
@@ -14,14 +14,14 @@ transform       exact library passes from ``TRANSFORMS``                        
 cleanup         unread values and duplicate work the transforms left            Merlin
 place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent         Merlin
-emit            the v1 rules (``merlin.compiler.interface.verify``)             Merlin
+emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
 check           independent interpreter: bit-exact with the prepared program    Merlin
 ==============  ==============================================================  ===============
 
-A plan (``merlin.plan.v1``) is data an agent experiment or a person writes; it cannot add a
+A plan (``merlin.plan``) is data an agent experiment or a person writes; it cannot add a
 phase, skip one, or choose an alternative that legality did not offer::
 
-    {"schema": "merlin.plan.v1",
+    {"schema": "merlin.plan",
      "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
      "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false, "sites": {}},
      "why": "free text, recorded"}
@@ -41,7 +41,7 @@ import numpy as np
 
 from merlin.compiler.frontend import ir
 
-SCHEMA = "merlin.plan.v1"
+SCHEMA = "merlin.plan"
 PHASES = ("intake", "normalize", "transform", "cleanup", "place", "materialize", "emit", "check")
 CHECKS = ("final", "each", "none")
 
@@ -232,10 +232,10 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         text = ir.print_generic(module)
         lap("emit")
         record: dict[str, Any] = {
-            "schema": "merlin.lowering.v1", "program": prepared.name, "bundle": str(bundle.path),
+            "schema": "merlin.lowering", "program": prepared.name, "bundle": str(bundle.path),
             "phases": list(PHASES), "plan_sha256": digest(plan), "units": placement.units,
             "normalized": normalized.record(), "transforms": applied, "cleanup": cleanup,
-            "interface": {"version": "1", "sha256": hashlib.sha256(text.encode()).hexdigest(), **census},
+            "interface": {"sha256": hashlib.sha256(text.encode()).hexdigest(), **census},
             "placement": {k: v for k, v in placement.record().items() if k != "sites"},
         }
         if check_level != "none":
@@ -263,7 +263,7 @@ def write(lowered: list[Lowered], out: str | Path, plan: dict[str, Any] | str | 
             (directory / f"{stage}.mlir").write_text(text)
     resolved = load_plan(plan)
     (out / "plan.json").write_text(json.dumps(resolved, indent=1) + "\n")
-    summary = {"schema": "merlin.lowering_summary.v1", "plan_sha256": digest(resolved),
+    summary = {"schema": "merlin.lowering_summary", "plan_sha256": digest(resolved),
                "programs": {r.name: {"interface": r.record["interface"], "placement": r.record["placement"],
                                      "check": r.record.get("check", {}).get("final", {}).get("ok"),
                                      "timing": r.record["timing"]} for r in lowered}}

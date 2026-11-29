@@ -30,7 +30,7 @@ from xdsl.ir import Block, BlockArgument, Operation, Region
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import COMMIT, DISPATCH, MATMUL, VERSION, YIELD, op_name
+from merlin.compiler.interface import COMMIT, DISPATCH, MATMUL, YIELD, op_name
 from merlin.compiler.normalize.canonical import eliminate_dead
 
 #: Bundle argument kinds stored in the bundle. A program is a pure function (state such as a
@@ -160,8 +160,7 @@ def _top(op: Any, function: Any) -> Any:
 
 
 def stamp(module: Any, program: str, units: dict[str, str]) -> None:
-    """The module attributes of a ``merlin_iface`` v1 module."""
-    module.attributes["merlin_iface.version"] = StringAttr(VERSION)
+    """The module attributes of a ``merlin_iface`` module."""
     module.attributes["merlin_iface.program"] = StringAttr(program)
     module.attributes["merlin_iface.units"] = DictionaryAttr({u: StringAttr(s) for u, s in units.items()})
 

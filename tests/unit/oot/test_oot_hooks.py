@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests" / "fixtures" / "frontend"
 DESIGNS = ROOT / "examples" / "designs"
 
-# The fixture compiler's first conversion, reading shapes from a merlin_iface v1 signature.
+# The fixture compiler's first conversion, reading shapes from a merlin_iface signature.
 IFACE_INPUT = """import re
 
 PASS = "convert-input-to-gemmini-tile"  # produces gemmini_tile
@@ -105,7 +105,7 @@ GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=IFACE)
     (lambda m: m.update(accepts=["matmul"]), "not a dispatch form"),
     (lambda m: m.update(accepts=["dispatch_shared_scale"]), "bare products"),
     (lambda m: m.update(accepts=[]), "non-empty"),
-    (lambda m: m.update(input="merlin.prepared.v1", accepts=["dispatch"]), "program classes"),
+    (lambda m: m.update(input="merlin.prepared", accepts=["dispatch"]), "program classes"),
     (lambda m: m.update(fusion={"x": 1}), "unknown keys"),
     (lambda m: m["global_opt"].update(knobs="k.json"), "fixed paths"),
     (lambda m: m["compiler"]["compile"].append("{recipe}"), "unknown placeholders"),
@@ -128,7 +128,7 @@ def test_an_interface_manifest_defaults_to_the_bare_dispatch():
 
 
 @pytest.mark.parametrize("flavor", ["xdsl", "cpp"])
-@pytest.mark.parametrize("source", ["merlin.prepared.v1", IFACE])
+@pytest.mark.parametrize("source", ["merlin.prepared", IFACE])
 def test_a_scaffold_has_every_hook_and_they_are_valid(tmp_path, flavor, source):
     repo = tmp_path / "r"
     scaffold.create(repo, target="gemmini", flavor=flavor, levels=["tile", "isa"], input=source)
@@ -174,7 +174,7 @@ def test_missing_hooks_are_errors_and_an_unused_plan_is_a_warning(tmp_path):
     prepared = tmp_path / "p"
     scaffold.create(prepared, target="gemmini", flavor="xdsl", levels=["tile", "isa"])
     fill(prepared)
-    _write(prepared / hooks.PLAN, {"schema": "merlin.plan.v1"})
+    _write(prepared / hooks.PLAN, {"schema": "merlin.plan"})
     report = layout.check(prepared)
     assert report.ok and any(f.code == "plan" for f in report.findings)
 

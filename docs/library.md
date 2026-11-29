@@ -4,7 +4,7 @@
 
 | Directory | Import name | Holds |
 | --- | --- | --- |
-| `src/merlin/compiler/{pipeline,placement,interface}/` | `merlin.compiler.pipeline` | The phases from a bundle to `merlin_iface` v1: which library passes a plan may select, placement among legal alternatives, dispatch materialization ([lowering.md](lowering.md)) |
+| `src/merlin/compiler/{pipeline,placement,interface}/` | `merlin.compiler.pipeline` | The phases from a bundle to `merlin_iface`: which library passes a plan may select, placement among legal alternatives, dispatch materialization ([lowering.md](lowering.md)) |
 | `src/merlin/compiler/normalize/` | `merlin.compiler.normalize` | The exact rewrites every prepared program receives: canonicalization, CSE through provenance, weight layouts bound at build time, pointwise fusion, dead code |
 | `lib/transformations/global-opt/` | `merlin.compiler.global_opt` | Passes over the whole program above a target's dialects: contraction discovery, residency, activation layout |
 | `lib/transformations/target/<class>/` | `merlin.compiler.target.<class>` | Schedule families for one architecture class, each stating the traits it requires |
@@ -18,7 +18,7 @@ The import names come from symlinks under `src/merlin/compiler/`, so a source ch
 ## How the pieces interact
 
 ```
-bundle ─► frontend.prepare ─► normalize (always) ─► plan-selected global_opt passes ─► placement ─► merlin_iface v1 (docs/lowering.md)
+bundle ─► frontend.prepare ─► normalize (always) ─► plan-selected global_opt passes ─► placement ─► merlin_iface (docs/lowering.md)
 
 examples/designs/<d>/spec ─┬─► contracts.traits.derive ──► Traits ──┬─► prompt selection (agent skills)
                            │                                      └─► which families and passes apply
