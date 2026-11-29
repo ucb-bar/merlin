@@ -77,9 +77,19 @@ def test_a_real_model_bundle_qualifies_on_spike(tmp_path):
     assert result["metrics"]["sites_total"] > 0 and result["passed"], result["checks"]
 
 
+# What forward() writes, and whether the whole-phase harness accepts it. Floats are judged under
+# merlin.verification's FloatPolicy (a signed zero is numerically equal), integers byte for byte.
+CAPTURE_CASES = {
+    "exact": ("in[0]", "in[1]", "17", True),
+    "signed zero": ("0.0f", "in[1]", "17", True),
+    "float off by half": ("in[0]", "in[1] * 1.5f", "17", False),
+    "integer off by one": ("in[0]", "in[1]", "18", False),
+}
+
+
 @needs_spike
-@pytest.mark.parametrize("broken", [False, True])
-def test_capture_harness_checks_float_bytes_and_every_returned_tensor(tmp_path, broken):
+@pytest.mark.parametrize("case", CAPTURE_CASES)
+def test_capture_harness_checks_floats_under_the_policy_and_every_returned_tensor(tmp_path, case):
     import numpy as np
 
     from merlin.oot.engines import Job
@@ -90,14 +100,15 @@ def test_capture_harness_checks_float_bytes_and_every_returned_tensor(tmp_path, 
     values = np.array([-0.0, 1.25], np.float32)
     expected = [values.copy(), np.array(17, dtype=np.int32)]
     sources = phase.harness(tmp_path, params, [values], expected)
+    first, second, value, passes = CAPTURE_CASES[case]
     implementation = tmp_path / "forward.c"
     implementation.write_text(
-        "void forward(const float *in, float *copy, int *value) {"
-        "copy[0] = " + ("0.0f" if broken else "in[0]") + "; copy[1] = in[1]; *value = 17; }")
+        f"void forward(const float *in, float *copy, int *value) {{ copy[0] = {first}; copy[1] = {second}; "
+        f"*value = {value}; }}")
     elf = tmp_path / "forward.elf"
     assert not TOOLS.link([*sources, implementation], elf)
     result = execution.Outcome("forward", "whole_phase", {}, False)
     engines.engine("spike", "gemmini").execute(TOOLS, [Job(elf, tmp_path, "gemmini", result)], 60)
-    assert result.passed is (not broken), result.detail
-    if broken:
+    assert result.passed is passes, result.detail
+    if not passes:
         assert "1 output elements wrong" in result.detail
