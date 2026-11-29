@@ -120,8 +120,8 @@ A grader runs `check` and `probe` as its first two tiers (`["{python}", "-m", "m
 `check` and `probe` are structural: a well-formed but wrong instruction stream passes both. `merlin oot run` executes it, following the ladder rule that a cheap tier may eliminate but never certify:
 
 ```
-merlin oot run [REPO] --engine spike|verilator|gsim [--count N] [--seed S] [--families ...] [--max-dim D]
-                      [--sandbox] [--verdict] [--baseline REPO] [--isa rv64gcv] [--out DIR] [--unpinned]
+merlin oot run [REPO] --engine spike|spike-timing|verilator|gsim [--count N] [--seed S] [--families ...]
+                      [--max-dim D] [--sandbox] [--verdict] [--baseline REPO] [--isa rv64gcv] [--out DIR] [--unpinned]
 ```
 
 For each program drawn, it compiles with the repository's driver (under `codex sandbox` with `--sandbox`; the command sees `RISCV` and the RISC-V GCC toolchain on `PATH`), computes the expected outputs on seeded random inputs with `merlin.verification.reference`, and links the artifact into a small bare-metal harness: inputs and expected outputs embedded, `mcycle` read around one call to `forward`, every output element compared, and the result printed and returned through `tohost`. The harness reuses riscv-tests' `crt.S`, `syscalls.c` and `test.ld`. The ELF then runs on the engine with a time limit (`--timeout`, also the compile limit).
@@ -129,6 +129,7 @@ For each program drawn, it compiles with the repository's driver (under `codex s
 | engine | fidelity | what runs | measured on this host |
 | --- | --- | --- | --- |
 | `spike` | functional | Spike, with `--extension=<target>` when `lib<target>.so` is installed beside it (Gemmini's is); `--isa rv64gcv` for vector code | about 0.2 s per program, compile and link included |
+| `spike-timing` | approximate | Annotated Spike (`$MERLIN_EXT_SPIKE_TIMING`): Spike plus a timing model that estimates the cycles of the timed `forward()` call (see below) | 0.2 to 0.4 s per program, compile and link included |
 | `verilator` | rtl | the chipyard Verilator simulation of the SoC (`$MERLIN_<TARGET>_VERILATOR`, else `sims/verilator/simulator-chipyard.harness-<Target>RocketConfig`), with SimDRAM's fixed-latency `mm_magic` memory | about 2,600 cycles per second with startup: 3.8 s for a 10x3x1 matmul, 30.5 s for 16x21x20 on the Rocket core alone |
 | `gsim` | rtl | the same FIRRTL compiled to C++ by gsim, with the same `mm_magic` memory (`$MERLIN_<TARGET>_GSIM`, else `$MERLIN_GSIM_EMU_<TARGET>`; `build_receipt.json` beside it must name the binary) | about 10% faster than Verilator on these programs: 3.4 s and 27.4 s for the same two |
 
@@ -177,6 +178,35 @@ lists every engine with its fidelity, whether this host can run it for each targ
 The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`, `engine`, `fidelity`, `engine_build`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.
 
 `--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark. `--baseline-from-env` takes the baseline from `$MERLIN_BASELINE`, which the architect sets for every grader of a seeded run to the seed version extracted at `<run_dir>/baseline/`. A tier opts in explicitly, so a performance study is a seeded run whose final tier is `merlin oot run --engine verilator --baseline-from-env ...`.
+
+### Approximate cycles (`spike-timing`)
+
+`spike-timing` is Annotated Spike, a fork of Spike (`copparihollmann/riscv-isa-sim-gemmini` on GitHub) that observes every executed instruction, and each Gemmini command through a separate provider library, against a resource and price model, and estimates the target cycles of one window. It changes neither execution nor the guest's `mcycle`. Correctness comes from the harness's output under Spike's functional model, as with `spike`; `cycles` is the model's estimate for the instructions between the harness's two `csrr mcycle` reads around `forward()`, not the guest's counter. For each ELF the engine reads those two PCs from `objdump -d` of `main` (the one `jal <forward>` and the nearest `csrr ...,mcycle` on each side) and writes them next to the ELF as a `merlin.spike_scope_binding.v1` file, with the disassembled lines as its evidence. Each program's `profile` (in `metrics.profile_by_program`) holds `estimated_cycles`, `timing_complete`, `engine_qualification`, the window's `instructions`, `busy_cycles` per modeled unit (reservations: they overlap and do not add up to the estimate), `instruction_classes` and the path of the engine's report. When the model cannot time the code (a Gemmini loop FSM instruction, an output-stationary compute, a price it lacks), the program is still correct or wrong by its output, but `cycles` is null and the detail gives the model's first reason.
+
+`$MERLIN_EXT_SPIKE_TIMING` names a directory holding `spike`, `libtiming_provider.so`, `model.json` and `lib<target>.so`; `pins/spike-timing.json` records the build:
+
+- spike-timing `615306cf`, built with `timing/build.py` (configured against Ubuntu 22.04's Boost 1.74 packages, `-O2 -g0`, g++ 11.4); source identity `a0f1ecbc...`.
+- The provider: the source-service bundle (`examples/gemmini/timing/export_source_service.py`, exported with the `merlin-timing` package at Merlin `a3fb7905`), built by its `build_provider.py`.
+- `libgemmini.so`: chipyard 1.14.0's (libgemmini `ea8f7ed7`), the functional model the `spike` engine already uses, built for the same Gemmini parameters as the Verilator SoC.
+- `model.json`: the latest public timing profile for the Gemmini SoC, `phase1-public` positive-pitch v92, priced against gSIM labels of `GemminiGsimFireSimAlignedConfig` (the `fire_aligned_30mhz` device facts). The fork's `stock_u250.json` and `fire_aligned_30mhz.json` are device facts without prices, so neither times anything alone. The profile pins the simulator's source identity and the digests of both libraries in load order; it was rebound to this build (those fields only; prices, resources and scope unchanged). Any other build still runs, but reports no estimate.
+
+Accuracy, measured on 2026-11-29 with these builds, on the same ELFs (sha256 recorded with the run) on `spike-timing` and on `verilator` (chipyard 1.14.0 GemminiRocketConfig, DRAMSim2). The Rocket-only programs come from the scalar fixture compiler of `tests/integration/oot/test_oot_engines.py` (seed 11); the Gemmini programs from a variant of it whose C issues primitive weight-stationary commands through `gemmini.h` (mvin, preload, compute, mvout; no loop FSM; seed 11).
+
+| program | code | spike-timing | RTL | error |
+| --- | --- | ---: | ---: | ---: |
+| matmul 7x6x17 | Rocket only | 11,971 | 9,746 | +22.8% |
+| matmul 15x18x15 | Rocket only | 63,133 | 49,349 | +27.9% |
+| matmul_bias 15x17x19 | Rocket only | 76,246 | 59,550 | +28.0% |
+| matmul_bias 16x21x20 | Rocket only | 104,559 | 81,657 | +28.0% |
+| matmul 12x7x29 | Gemmini | 389 | 675 | -42.4% |
+| matmul 13x12x33 | Gemmini | 479 | 827 | -42.1% |
+| matmul 29x36x30 | Gemmini | 1,376 | 2,170 | -36.6% |
+| matmul 31x41x40 | Gemmini | 1,813 | 2,625 | -30.9% |
+| matmul 29x33x38 | Gemmini | 1,969 | 2,642 | -25.5% |
+
+Absolute error: median 28.0%, p95 42.4% over 9 programs, against the fork's own bar of 15% and 30%, which no profile has passed. The error is systematic per kind of code (Rocket loops over-estimated by 23 to 28%, Gemmini under-estimated by 26 to 42%), and within each kind the estimates put the programs in the RTL's order. All 18 runs were correct. `spike-timing` took 0.2 to 0.4 s per program, compile and link included (the engine itself 0.02 to 0.2 s); the RTL took 5 to 32 s. The profile was priced against gSIM and the FireSim memory system, not this SoC's DRAMSim2, which accounts for part of the gap.
+
+`spike-timing` is not a grading engine for cycles. Use it for quick comparisons between variants of one kind of code (the agent's `oot_run` offers it) and grade cycles on an `rtl` or `fpga` engine. As a correctness gate it has `spike`'s limits: on this build a Gemmini compute with the no-op address `0xE0007FFF` crashes both Spike engines (`vector::_M_range_check`) and passes on the RTL.
 
 ## Model qualification (`merlin oot qualify`)
 

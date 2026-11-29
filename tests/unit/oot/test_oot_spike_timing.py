@@ -1,0 +1,213 @@
+"""The spike-timing engine without its binary: the timed window, the scope binding and the report."""
+
+import hashlib
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from merlin.oot import engines
+from merlin.oot.engines import Job, ToolsMissing, spike_timing
+from merlin.oot.engines.spike_timing import ScopeError, counter_window, scope_binding, summarize
+from merlin.oot.run import Outcome
+
+# objdump -d --no-show-raw-insn of a harness's main (riscv64-unknown-elf-objdump, chipyard 1.14), shortened.
+MAIN = """
+t.elf:     file format elf64-littleriscv
+
+Disassembly of section .text:
+
+0000000080002000 <forward>:
+    80002000:	csrr	a5,mcycle
+    80002004:	ret
+
+00000000800027ce <main>:
+    800027ce:	addi	sp,sp,-64
+    800027d0:	sd	ra,56(sp)
+    800027e0:	csrr	s0,mcycle
+    800027e4:	auipc	a2,0x0
+    800027e8:	addi	a2,a2,1180 # 80002c80 <out>
+    800027fc:	jal	80002000 <forward>
+    80002800:	csrr	s6,mcycle
+    80002804:	sub	s6,s6,s0
+    80002808:	fence
+    80002810:	csrr	a0,mcycle
+
+0000000080002900 <exit>:
+    80002900:	csrr	a1,mcycle
+"""
+# The same lines as plain objdump -d prints them, raw encodings included (a compressed one too).
+RAW = """
+00000000800027ce <main>:
+    800027ce:	7139                	addi	sp,sp,-64
+    800027e0:	b0002473          	csrr	s0,mcycle
+    800027fc:	804ff0ef          	jal	80002000 <forward>
+    80002800:	b0002b73          	csrr	s6,mcycle
+"""
+
+
+def test_the_window_is_the_mcycle_reads_around_the_call():
+    window = counter_window(MAIN)
+    assert (window["begin_pc"], window["end_pc"]) == (0x800027E0, 0x80002800)
+    assert window["lines"] == ["800027e0:\tcsrr\ts0,mcycle", "800027fc:\tjal\t80002000 <forward>",
+                               "80002800:\tcsrr\ts6,mcycle"]  # fmt: skip
+    assert (counter_window(RAW)["begin_pc"], counter_window(RAW)["end_pc"]) == (0x800027E0, 0x80002800)
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        (MAIN.replace("<main>:", "<start>:"), "no function <main>"),
+        (MAIN.replace("jal\t80002000 <forward>", "nop"), "calls <forward> 0 times"),
+        (MAIN.replace("80002804:\tsub", "80002804:\tjal\t80002000 <forward>\n    80002806:\tsub"), "2 times"),
+        (MAIN.replace("800027e0:\tcsrr\ts0,mcycle", "800027e0:\tcsrr\ts0,minstret"), "no csrr mcycle"),
+    ],
+)
+def test_no_single_timed_window_is_refused(text, message):
+    with pytest.raises(ScopeError, match=message):
+        counter_window(text)
+
+
+def test_the_binding_names_its_evidence():
+    window = counter_window(MAIN)
+    binding, evidence = scope_binding(window, elf_sha256="e" * 64, scope_sha256="5" * 64)
+    assert set(binding) == {"schema", "elf_sha256", "input_sha256", "scope_sha256", "begin_pc", "end_pc",
+                            "occurrence", "evidence_sha256"}  # the observer refuses any other key  # fmt: skip
+    assert binding["schema"] == "merlin.spike_scope_binding.v1" and binding["occurrence"] == 0
+    assert binding["input_sha256"] == binding["elf_sha256"] == "e" * 64  # the inputs are inside the ELF
+    assert binding["begin_pc"] == 0x800027E0 and binding["end_pc"] == 0x80002800
+    assert evidence["lines"] == window["lines"] and evidence["elf_sha256"] == "e" * 64
+    assert binding["evidence_sha256"] == hashlib.sha256(spike_timing._canonical(evidence)).hexdigest()
+
+
+def report(**changes) -> dict:
+    """A merlin.annotated_spike_report.v2 report, cut down from a real run of a harness ELF."""
+    base = {
+        "schema": "merlin.annotated_spike_report.v2", "profile": "phase1-public", "model_sha256": "9c" * 32,
+        "timing_complete": True, "estimated_cycles": 4627, "engine_qualification": "not_established",
+        "functional_status": "PASS", "instructions": 10000,
+        "feature_observation": {"complete": True, "scope_instructions": 2412, "unresolved": [],
+                                "primary_cpu_features": ["cpu.branch", "cpu.custom", "cpu.integer", "cpu.load"]},
+        "feature_counts": {"cpu.branch": 338, "cpu.branch_taken": 257, "cpu.custom": 0, "cpu.integer": 1241,
+                           "cpu.load": 512, "modeled.cache.l1d.hits": 570},
+        "unresolved": [],
+        "scoped_resource_activity": {"resources": [
+            {"resource_id": 0, "name": "cpu.issue", "busy_unit_cycles": 2412},
+            {"resource_id": 2, "name": "cpu.muldiv", "busy_unit_cycles": 2048},
+            {"resource_id": 7, "name": "accelerator.controller.execute", "busy_unit_cycles": 0}]},
+        "scope_binding": {"begin_pc": 2147493856, "end_pc": 2147493888, "occurrence": 0},
+        "counter_windows": [{"begin_pc": 2147493856, "end_pc": 2147493888, "instructions": 2412,
+                             "estimated_cycles": 4627}],
+    }  # fmt: skip
+    return base | changes
+
+
+def test_a_complete_report_gives_the_window_estimate_and_its_profile(tmp_path):
+    profile = summarize(report(), tmp_path / "r.json")
+    assert profile["estimated_cycles"] == 4627 and profile["timing_complete"]
+    assert profile["engine_qualification"] == "not_established" and profile["instructions"] == 2412
+    assert profile["busy_cycles"] == {"cpu.issue": 2412, "cpu.muldiv": 2048}  # zeros left out
+    assert profile["instruction_classes"] == {"cpu.branch": 338, "cpu.integer": 1241, "cpu.load": 512}
+    assert profile["report"] == str(tmp_path / "r.json") and "unresolved" not in profile
+
+
+def test_an_incomplete_report_has_no_estimate_and_says_why():
+    reasons = ["posted_target:fsm_instruction", "price:unknown.latency_cycles"]
+    profile = summarize(report(timing_complete=False, estimated_cycles=None, unresolved=reasons))
+    assert profile["estimated_cycles"] is None and not profile["timing_complete"]
+    assert profile["unresolved"] == reasons
+    # A complete-looking number in an incomplete report is not an estimate.
+    assert summarize(report(timing_complete=False))["estimated_cycles"] is None
+    with pytest.raises(ValueError, match="annotated_spike_report"):
+        summarize({"schema": "something.else"})
+
+
+# ---- the engine, with stand-ins for spike and objdump --------------------------------------------
+
+
+def _script(path: Path, body: str) -> Path:
+    path.write_text("#!/usr/bin/env python3\n" + body)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+FAKE_SPIKE = """import json, sys
+args = dict(a.split("=", 1) for a in sys.argv[1:-1] if a.startswith("--") and "=" in a)
+print("merlin-oot-run cycles=2412 mismatches=0")
+if "--timing-report" in args:
+    report = json.loads(open(sys.argv[0] + ".report").read())
+    report["argv"] = sys.argv[1:]
+    open(args["--timing-report"], "w").write(json.dumps(report))
+"""
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    build, bin_ = tmp_path / "build", tmp_path / "bin"
+    build.mkdir(), bin_.mkdir()
+    spike = _script(build / "spike", FAKE_SPIKE)
+    spike.with_name("spike.report").write_text(json.dumps(report()))
+    for name in ("libtiming_provider.so", "libgemmini.so"):
+        (build / name).write_bytes(b"\x7fELF")
+    (build / "model.json").write_text(json.dumps({"cpu": {"isa": "rv64imafdc_zicntr"},
+                                                  "domain": {"scope_sha256": "5" * 64}}))  # fmt: skip
+    _script(bin_ / spike_timing.OBJDUMP, f"print({MAIN!r})\n")
+    monkeypatch.setenv(spike_timing.ENV, str(build))
+
+    class Tools:
+        bin = bin_
+
+    return Tools(), build
+
+
+def _job(tmp_path) -> Job:
+    dest = tmp_path / "prog"
+    dest.mkdir()
+    (dest / "prog.elf").write_bytes(b"elf bytes")
+    return Job(dest / "prog.elf", dest, "gemmini", Outcome("prog", "matmul", {}, False))
+
+
+def test_the_engine_times_the_window_and_reports_the_estimate(fake, tmp_path):
+    tools, build = fake
+    engine = engines.get("spike-timing")
+    assert engine.fidelity == "approximate"
+    job = _job(tmp_path)
+    engine.run_one(tools, job, 30)
+    outcome = job.outcome
+    assert outcome.passed and outcome.cycles == 4627  # the estimate, not the guest's mcycle (2412)
+    assert outcome.detail == "4627 cycles (approximate)"
+    assert outcome.profile["busy_cycles"]["cpu.muldiv"] == 2048
+    binding = json.loads((job.dest / spike_timing.SCOPE).read_text())
+    assert binding["elf_sha256"] == hashlib.sha256(b"elf bytes").hexdigest() and binding["begin_pc"] == 0x800027E0
+    argv = json.loads((job.dest / spike_timing.REPORT).read_text())["argv"]
+    assert argv[:2] == [f"--extlib={build / 'libgemmini.so'}", f"--extlib={build / 'libtiming_provider.so'}"]
+    assert "--isa=rv64imafdc_zicntr" in argv and f"--timing-input-sha256={binding['elf_sha256']}" in argv
+
+
+def test_untimeable_code_is_still_checked_but_has_no_cycles(fake, tmp_path):
+    tools, build = fake
+    reasons = ["posted_target:fsm_instruction", "price:unknown.latency_cycles"]
+    (build / "spike.report").write_text(json.dumps(report(timing_complete=False, unresolved=reasons)))
+    job = _job(tmp_path)
+    engines.get("spike-timing").run_one(tools, job, 30)
+    assert job.outcome.passed and job.outcome.cycles is None
+    assert (
+        job.outcome.detail == "correct; no cycle estimate: posted_target:fsm_instruction (+1 more in spike-timing.json)"
+    )
+
+
+def test_an_elf_without_a_timed_window_runs_functionally(fake, tmp_path):
+    tools, _ = fake
+    _script(tools.bin / spike_timing.OBJDUMP, f"print({MAIN.replace('<forward>', '<other>')!r})\n")
+    job = _job(tmp_path)
+    engines.get("spike-timing").run_one(tools, job, 30)
+    assert job.outcome.passed and job.outcome.cycles is None
+    assert "calls <forward> 0 times" in job.outcome.detail
+    assert not (job.dest / spike_timing.REPORT).exists() and job.outcome.profile["report"] is None
+
+
+def test_no_build_is_tools_missing(monkeypatch):
+    monkeypatch.setattr(spike_timing, "config_env", lambda key, default=None: None)
+    with pytest.raises(ToolsMissing, match="MERLIN_EXT_SPIKE_TIMING"):
+        engines.get("spike-timing").command(None, Path("forward.elf"), "gemmini")
