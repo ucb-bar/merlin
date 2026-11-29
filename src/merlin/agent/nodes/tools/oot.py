@@ -1,11 +1,12 @@
 """The out-of-tree repository format: check the layout, probe the compiler and execute its output (``merlin oot``).
 
-The broker serves these actions through :func:`register`: ``check`` and ``probe`` are
-``merlin oot``'s own subcommands, and ``run`` is bounded for the agent. It executes at
-most :data:`MAX_COUNT` small programs, compiled under ``codex sandbox``, and draws them
-from the agent's own seed space, so no call reproduces a grader's held-out programs. The
-variables that select held-out programs or the baseline are removed from its environment
-(:data:`HIDDEN_ENV`), and it never reads them.
+The broker serves these actions through :func:`register`: ``check`` is ``merlin oot``'s
+own subcommand; ``probe`` and ``run`` are bounded for the agent. Both compile under
+``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
+agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
+executes at most :data:`MAX_COUNT` small programs. The variables that select held-out
+programs or the baseline are removed from their environment (:data:`HIDDEN_ENV`), and
+they never read them.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
 PUBLIC_SEED = 0
-# Agent seeds draw from [2^30, 2^31); evaluation seeds stay below 2^30 by convention.
+# Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
 SEED_SPACE = 2**30
 HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_BASELINE", "MERLIN_FINAL")
 
@@ -73,7 +74,21 @@ def register(commands) -> None:
     from merlin.oot import cli
 
     cli.register(commands)
+    commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
+
+
+def agent_seed(seed: int | None) -> int:
+    """Map the agent's seed into [2^30, 2^31), where no evaluation seed lies (config refuses them)."""
+    return SEED_SPACE + (PUBLIC_SEED if seed is None else seed) % SEED_SPACE
+
+
+def _probe(args) -> int:
+    from merlin.oot.cli import _probe as probe
+
+    args.seed, args.sandbox = agent_seed(args.seed), True
+    with _without(HIDDEN_ENV):
+        return probe(args)
 
 
 @contextlib.contextmanager
@@ -96,7 +111,7 @@ def _run(args) -> int:
     with _without(HIDDEN_ENV):
         try:
             report = execution.run(
-                _repo(args), engine=args.engine, count=args.count, seed=SEED_SPACE + args.seed % SEED_SPACE,
+                _repo(args), engine=args.engine, count=args.count, seed=agent_seed(args.seed),
                 families=_families(args), sandbox=True, out=out, timeout_s=TIMEOUT_S, max_dim=args.max_dim,
                 isa=args.isa,
             )  # fmt: skip

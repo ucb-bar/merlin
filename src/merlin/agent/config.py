@@ -165,6 +165,9 @@ class RunConfig:
                 raise ConfigError("oot.levels must name at least one dialect level")
         if self.seed is not None and self.workspace_template is not None:
             raise ConfigError("give either seed or workspace_template, not both")
+        # The agent's oot tools draw from [2^30, 2^31), so they can never reproduce an evaluation draw.
+        if self.eval_seed is not None and not 0 <= self.eval_seed < 2**30:
+            raise ConfigError("eval.seed must be in [0, 2^30): larger seeds are the agent's own")
 
 
 def _oot(data: dict | None, rel) -> OotSpec | None:

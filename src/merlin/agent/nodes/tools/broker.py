@@ -20,6 +20,7 @@ import contextlib
 import importlib
 import io
 import json
+import os
 import sys
 import time
 import traceback
@@ -163,6 +164,8 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [n for n in names if n not in TOOLS]
     if unknown:
         parser.error(f"unknown tools: {', '.join(unknown)}")
+    # Tools that run the agent's code under codex sandbox hide the same paths the agent cannot read.
+    os.environ["MERLIN_LOOP_DENY"] = os.pathsep.join(str(p.resolve()) for p in args.deny)
     Broker([TOOLS[n] for n in names], args.workspace, args.deny, args.log).serve()
     return 0
 

@@ -120,6 +120,7 @@ def arm_config(study: Study, experiment: Experiment, run_dir: Path) -> RunConfig
     config = dataclasses.replace(config, experiment=experiment, workspace=run_dir / "workspace")
     if study.eval_seed is not None:
         config = dataclasses.replace(config, eval_seed=study.eval_seed)
+        config.validate()
     return config
 
 
