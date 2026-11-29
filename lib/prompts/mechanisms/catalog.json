@@ -1,0 +1,1202 @@
+{
+  "schema": "merlin.prompt_mechanisms.v1",
+  "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json",
+  "mechanisms": [
+    {
+      "id": "capacity_tiles",
+      "facet": "storage",
+      "title": "Choose tile geometry from operand and accumulator capacities",
+      "requires": [
+        "systolic"
+      ],
+      "any": [
+        "scratchpad",
+        "register_file"
+      ],
+      "facts": [
+        "Machine.array_edge",
+        "Design.software.mappings.*.tile",
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Machine.memories[].banks",
+        "Design.numerics.formats"
+      ],
+      "evidence": "Chosen tile, store capacities, bytes actually allocated, and padded edge work.",
+      "summary": "Picks tile extents so the operand stripes and the partial-sum tile fit their stores at the declared element widths, in multiples of the primitive shape.",
+      "applies_when": "Formats, physical capacities and the primitive compute shape are all declared.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#capacity_tiles"
+    },
+    {
+      "id": "resident_rhs",
+      "facet": "storage",
+      "title": "Keep a reusable right-hand operand resident across output tiles",
+      "requires": [
+        "scratchpad"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Design.software.mappings.*.operand_storage",
+        "Design.software.mappings.*.retained_inputs"
+      ],
+      "evidence": "Loads eliminated, checked against loads decoded from the emitted program.",
+      "summary": "Loads the complete right-hand operand (or a full-reduction panel of it) once and reuses it for every left-hand and output tile.",
+      "applies_when": "The operand fits completely alongside disjoint left-hand staging space.",
+      "program_prerequisites": [
+        "immutable weights or an operand reused by every output tile"
+      ],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#resident_rhs"
+    },
+    {
+      "id": "sibling_input_reuse",
+      "facet": "storage",
+      "title": "Share one input stripe across sibling contractions",
+      "requires": [
+        "scratchpad"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Design.software.mappings.*.operand_storage"
+      ],
+      "evidence": "Source value identities, load bytes before and after, and live ranges.",
+      "summary": "Loads the shared input stripe once and computes every sibling contraction that reads it before evicting it.",
+      "applies_when": "The siblings read the exact same value (identity, not equal shape), produce independent outputs, and each keeps its own zero-seed or accumulate semantics.",
+      "program_prerequisites": [
+        "one value feeding several independent contractions (fan-out)"
+      ],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#sibling_input_reuse"
+    },
+    {
+      "id": "temporary_reuse",
+      "facet": "storage",
+      "title": "Reuse local storage across disjoint temporary lifetimes",
+      "requires": [],
+      "any": [
+        "scratchpad",
+        "accumulator",
+        "register_file"
+      ],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Machine.memories[].banks",
+        "Machine.syncs[].orders"
+      ],
+      "evidence": "Peak live bytes, placements and the address offsets in the emitted program.",
+      "summary": "Places temporaries whose lifetimes do not overlap at the same local addresses, reducing peak footprint.",
+      "applies_when": "Each command's read and write effects, the bank layout and real completion events are known.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#temporary_reuse"
+    },
+    {
+      "id": "device_spills",
+      "facet": "storage",
+      "title": "Spill and reload exactly when local capacity is exceeded",
+      "requires": [
+        "register_file"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Machine.units[].lanes"
+      ],
+      "evidence": "Spill bytes, inserted transfers, and unchanged numerical results.",
+      "summary": "Inserts exact spills to memory and reloads when live values exceed register or local capacity, instead of failing the lowering.",
+      "applies_when": "Register classes, spill semantics and liveness are explicit and refreshed after each change.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#device_spills"
+    },
+    {
+      "id": "operand_vs_accumulator_lifetimes",
+      "facet": "storage",
+      "title": "Keep operand staging lifetime separate from partial-sum lifetime",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].accumulates",
+        "Machine.syncs[].orders",
+        "Design.software.mappings.*.operand_storage",
+        "Design.software.mappings.*.result_storage"
+      ],
+      "evidence": "Independent operand and partial-sum live intervals in the emitted schedule.",
+      "summary": "Tracks operand slots (free after the last compute that reads them completes) separately from accumulator tiles (live across the whole reduction until readout completes).",
+      "applies_when": "Operand reads and accumulator updates have distinct, observable completion points.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#operand_vs_accumulator_lifetimes"
+    },
+    {
+      "id": "array_weight_retention",
+      "facet": "storage",
+      "title": "Retain the array-resident stationary operand across consecutive output tiles",
+      "requires": [
+        "systolic",
+        "scratchpad"
+      ],
+      "any": [],
+      "facts": [
+        "Design.software.mappings.*.stages",
+        "Design.software.mappings.*.retained_inputs",
+        "Design.software.mappings.*.weight_slots",
+        "Machine.array_edge"
+      ],
+      "evidence": "Stationary-operand preload count, array load cycles and exact outputs.",
+      "summary": "Skips re-loading the stationary operand into the array when the next compute uses the same block with the same depth and width.",
+      "applies_when": "The stationary operand identity, depth and width are invariant over the run and the block stays resident in local storage.",
+      "program_prerequisites": [
+        "consecutive output tiles reusing the same stationary operand block"
+      ],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#array_weight_retention"
+    },
+    {
+      "id": "quantized_spatial_readout_cache",
+      "facet": "storage",
+      "title": "Keep narrowed readout rows local for windowed consumers",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Design.software.readout_bindings",
+        "Design.numerics.readouts"
+      ],
+      "evidence": "Readout rows reloaded versus retained, local store occupancy and exact window outputs.",
+      "summary": "Keeps rows read out and narrowed from the accumulator in local storage for a following windowed operation instead of writing them to memory and reloading them.",
+      "applies_when": "The producer's spatial plan is packed, consumer windows are disjoint and caller-owned, and reloading would be exact.",
+      "program_prerequisites": [
+        "window consumers (pooling-like) of a convolution output"
+      ],
+      "prompt": "mechanisms/storage",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#quantized_spatial_readout_cache"
+    },
+    {
+      "id": "preparation_cse",
+      "facet": "packing",
+      "title": "Deduplicate identical preparation views and exact casts",
+      "requires": [],
+      "any": [],
+      "facts": [],
+      "evidence": "Preparation count and bytes before and after.",
+      "summary": "Shares layout transforms, packings and exact casts computed from the same immutable source.",
+      "applies_when": "Provenance is pure and immutable and the cast is exact.",
+      "program_prerequisites": [
+        "immutable tensor views prepared more than once"
+      ],
+      "prompt": "mechanisms/packing",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#preparation_cse"
+    },
+    {
+      "id": "persistent_prepack",
+      "facet": "packing",
+      "title": "Prepare fixed weights once across calls",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Design.software.memories.*.address_unit",
+        "Design.software.address_spaces"
+      ],
+      "evidence": "Preparation lifetime, one-time setup cost and the amortization horizon (calls needed to repay it).",
+      "summary": "Packs weights into the device layout once at load time and reuses the prepared buffer for every call.",
+      "applies_when": "The session proves the weights do not change between calls.",
+      "program_prerequisites": [
+        "immutable weights",
+        "repeated invocation"
+      ],
+      "prompt": "mechanisms/packing",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#persistent_prepack"
+    },
+    {
+      "id": "borrowed_preparation",
+      "facet": "packing",
+      "title": "Reuse prepared storage through checked borrows",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Design.software.address_spaces"
+      ],
+      "evidence": "Borrow scope, producer identity, and checks that no borrowed byte is overwritten.",
+      "summary": "Lets a consumer read a prepared buffer in place under a scoped borrow with producer identity checks, instead of copying it.",
+      "applies_when": "Producer and consumer layouts are physically validated and the plan is captured before execution.",
+      "program_prerequisites": [
+        "explicit buffer ownership between producer and consumer"
+      ],
+      "prompt": "mechanisms/packing",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#borrowed_preparation"
+    },
+    {
+      "id": "direct_padding_gather",
+      "facet": "packing",
+      "title": "Pack windows directly from logically padded inputs",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Design.software.memories.*.address_unit"
+      ],
+      "evidence": "Intermediate bytes removed and packing instructions before and after.",
+      "summary": "Gathers convolution windows straight from the unpadded input, writing zeros for padded positions, instead of materializing a padded copy first.",
+      "applies_when": "The gather and zero-fill are exact and static.",
+      "program_prerequisites": [
+        "padded convolution"
+      ],
+      "prompt": "mechanisms/packing",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#direct_padding_gather"
+    },
+    {
+      "id": "cold_warm_state_policy",
+      "facet": "packing",
+      "title": "Separate one-time setup, cold invocation and warm steady state",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Design.software.programming.completion"
+      ],
+      "evidence": "Setup cost, first-call cost, the repeated-call distribution, persistent bytes and invalidation events.",
+      "summary": "Accounts and optimizes setup, the first call and repeated calls separately, keeping persistent state with explicit invalidation.",
+      "applies_when": "Stored arguments are immutable and persistent state has an explicit invalidation rule.",
+      "program_prerequisites": [
+        "repeated invocation",
+        "persistent state across calls"
+      ],
+      "prompt": "mechanisms/packing",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#cold_warm_state_policy"
+    },
+    {
+      "id": "dma_coalescing",
+      "facet": "movement",
+      "title": "Merge adjacent transfers into wider ones",
+      "requires": [
+        "explicit_dma"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.units[].in_flight",
+        "Design.software.memories.*.address_unit",
+        "Design.software.address_spaces"
+      ],
+      "evidence": "Requested versus actual transfer count and bytes.",
+      "summary": "Merges adjacent compatible transfer requests into fewer, larger transfers.",
+      "applies_when": "The original merge legality, fault behavior and per-request bounds are known; adjacency alone grants nothing.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/movement",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dma_coalescing"
+    },
+    {
+      "id": "strided_tile_loads",
+      "facet": "movement",
+      "title": "Load contiguous columns into strided local tile rows",
+      "requires": [
+        "explicit_dma",
+        "scratchpad"
+      ],
+      "any": [],
+      "facts": [
+        "Design.software.memories.*.address_unit",
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Machine.array_edge"
+      ],
+      "evidence": "Decoded extents and strides, and checks that loaded rows do not overlap live data.",
+      "summary": "Replaces many per-row transfers with one strided transfer that fills a tile's local rows.",
+      "applies_when": "The local stride and load geometry are declared.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/movement",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#strided_tile_loads"
+    },
+    {
+      "id": "rhs_load_elimination",
+      "facet": "movement",
+      "title": "Eliminate redundant reloads of a resident operand",
+      "requires": [],
+      "any": [
+        "scratchpad",
+        "register_file"
+      ],
+      "facts": [
+        "Machine.memories[].rows",
+        "Design.software.mappings.*.retained_inputs"
+      ],
+      "evidence": "Retained-operand epochs and emitted load counts.",
+      "summary": "Removes reloads of an operand panel whose exact local cells are still live and unmodified.",
+      "applies_when": "Resident identity is preserved through every intervening compute and clobber.",
+      "program_prerequisites": [
+        "an operand already resident from an earlier stage"
+      ],
+      "prompt": "mechanisms/movement",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#rhs_load_elimination"
+    },
+    {
+      "id": "copy_prefetch",
+      "facet": "overlap",
+      "title": "Prefetch transfers ahead of their consumer",
+      "requires": [
+        "explicit_dma"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.units[].in_flight",
+        "Machine.syncs[].orders",
+        "Machine.latencies[].completion"
+      ],
+      "evidence": "Issue and completion ordering, and time-window evidence that transfer and compute coincide.",
+      "summary": "Moves transfers earlier so they complete before the work that consumes them.",
+      "applies_when": "Completion, aliasing and movement permissions are known; an unknown transfer dependency stays blocked.",
+      "program_prerequisites": [
+        "independent buffers"
+      ],
+      "prompt": "mechanisms/overlap",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#copy_prefetch"
+    },
+    {
+      "id": "copy_pipeline",
+      "facet": "overlap",
+      "title": "Pipeline transfer stages through fixed buffer slots",
+      "requires": [
+        "explicit_dma"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.units[].in_flight",
+        "Machine.syncs[].orders",
+        "Machine.syncs[].depth",
+        "Machine.units[].executes_on"
+      ],
+      "evidence": "Slot ownership, fences, queue occupancy and complete-call timing.",
+      "summary": "Issues transfers into a fixed set of buffer slots so several are in flight at once.",
+      "applies_when": "Concurrent transfers are admitted by the hardware and dependencies are tracked by tokens or tagged waits.",
+      "program_prerequisites": [
+        "several outstanding transfers"
+      ],
+      "prompt": "mechanisms/overlap",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#copy_pipeline"
+    },
+    {
+      "id": "double_buffer_ownership",
+      "facet": "overlap",
+      "title": "Make load, issue, consume and readout lifetimes explicit for double buffering",
+      "requires": [
+        "scratchpad"
+      ],
+      "any": [
+        "queued_dependency",
+        "explicit_dma"
+      ],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.syncs[].orders",
+        "Machine.units[].in_flight",
+        "Machine.units[].queue",
+        "Machine.units[].executes_on"
+      ],
+      "evidence": "Planned versus emitted stages, live intervals and dependency waits.",
+      "summary": "Represents each buffer slot's load issue, load completion, consumption and release separately so alternating slots can overlap.",
+      "applies_when": "Command issue is separate from completion and both are observable.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/overlap",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#double_buffer_ownership"
+    },
+    {
+      "id": "pipeline_phases",
+      "facet": "overlap",
+      "title": "Separate prologue, steady state and drain with rotating buffers",
+      "requires": [],
+      "any": [
+        "queued_dependency",
+        "explicit_dma"
+      ],
+      "facts": [
+        "Machine.units[].in_flight",
+        "Machine.syncs[].orders",
+        "Machine.memories[].rows"
+      ],
+      "evidence": "Stage count, slot identity, prologue and drain costs, and final completion.",
+      "summary": "Splits a pipelined loop into a prologue that fills the pipeline, a steady state that rotates buffer ownership, and a drain.",
+      "applies_when": "Stage lifetimes are finite and explicit and completion events are independent.",
+      "program_prerequisites": [
+        "rotating buffers across loop iterations"
+      ],
+      "prompt": "mechanisms/overlap",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#pipeline_phases"
+    },
+    {
+      "id": "final_k_accumulator_readout_frontier",
+      "facet": "overlap",
+      "title": "Read out each accumulator tile at its final reduction step",
+      "requires": [
+        "accumulator",
+        "scratchpad"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.syncs[].orders",
+        "Design.software.programming.hazard_policy",
+        "Design.software.readout_bindings",
+        "Machine.memories[].accumulates"
+      ],
+      "evidence": "Readout issue points relative to final reduction commits, accumulator stall cycles and exact outputs.",
+      "summary": "Issues each output tile's readout as soon as its last reduction step commits, instead of after the whole reduction.",
+      "applies_when": "The design declares when an accumulator read is safe after its pending writes, and producer retirement can overlap readout.",
+      "program_prerequisites": [
+        "tiled reduction"
+      ],
+      "prompt": "mechanisms/overlap",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#final_k_accumulator_readout_frontier"
+    },
+    {
+      "id": "accumulator_readout_compute_overlap",
+      "facet": "overlap",
+      "title": "Overlap readout of finished tiles with compute into disjoint accumulator space",
+      "requires": [
+        "accumulator",
+        "scratchpad"
+      ],
+      "any": [
+        "queued_dependency",
+        "explicit_dma"
+      ],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].accumulates",
+        "Machine.syncs[].orders",
+        "Machine.units[].executes_on"
+      ],
+      "evidence": "Accumulator busy cycles, overlapped readout epochs and exact outputs before and after.",
+      "summary": "Splits the accumulator into regions so finished tiles drain while the next tiles accumulate elsewhere.",
+      "applies_when": "Readout, backpressure and full-drain completion rules are separate and the regions are disjoint.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/overlap",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#accumulator_readout_compute_overlap"
+    },
+    {
+      "id": "segmented_k_retained_operand_pipeline",
+      "facet": "overlap",
+      "title": "Pipeline segmented reductions with a retained operand",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Machine.units[].in_flight",
+        "Machine.syncs[].orders"
+      ],
+      "evidence": "Load and compute overlap, accumulator and local store occupancy, and exact outputs.",
+      "summary": "Keeps one operand resident while loads for future reduction segments overlap the commits of the current one.",
+      "applies_when": "Reduction commits are ordered and future loads target disjoint storage.",
+      "program_prerequisites": [
+        "reduction split into segments"
+      ],
+      "prompt": "mechanisms/overlap",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#segmented_k_retained_operand_pipeline"
+    },
+    {
+      "id": "tile_traversal",
+      "facet": "scheduling",
+      "title": "Choose output-tile traversal order to expose reuse",
+      "requires": [
+        "systolic"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.array_edge",
+        "Machine.memories[].rows",
+        "Design.software.mappings.*.retained_inputs"
+      ],
+      "evidence": "Per-shape packing, traffic and complete-call cost.",
+      "summary": "Orders output tiles (row-major, column-major, blocked) so the operand that is reused stays resident longest.",
+      "applies_when": "Output semantics are unchanged and storage effects stay legal.",
+      "program_prerequisites": [
+        "tiled contraction"
+      ],
+      "prompt": "mechanisms/scheduling",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#tile_traversal"
+    },
+    {
+      "id": "block_order",
+      "facet": "scheduling",
+      "title": "Order tile load, preload, compute and store",
+      "requires": [
+        "systolic"
+      ],
+      "any": [
+        "scratchpad",
+        "register_file"
+      ],
+      "facts": [
+        "Machine.array_edge",
+        "Design.software.mappings.*.tile",
+        "Design.software.mappings.*.stages",
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes"
+      ],
+      "evidence": "Schedule IR, physical mapping and the decoded command sequence.",
+      "summary": "Chooses the order of block loads, stationary-operand preloads, computes and stores for a contraction over the on-chip stores.",
+      "applies_when": "Geometry, capacities and the contraction shape are declared.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/scheduling",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#block_order"
+    },
+    {
+      "id": "convolution_tiles",
+      "facet": "scheduling",
+      "title": "Tile convolution without materializing the full window matrix",
+      "requires": [],
+      "any": [
+        "scratchpad",
+        "register_file"
+      ],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Machine.array_edge",
+        "Design.software.memories.*.address_unit"
+      ],
+      "evidence": "Window reuse, buffer sizes and packing cost.",
+      "summary": "Keeps output panels live while streaming bounded, reusable reduction panels, instead of building the whole window matrix in memory.",
+      "applies_when": "Windows, dilation, padding and the primitive geometry are exact.",
+      "program_prerequisites": [
+        "convolution"
+      ],
+      "prompt": "mechanisms/scheduling",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_tiles"
+    },
+    {
+      "id": "source_axis_loop_transforms",
+      "facet": "scheduling",
+      "title": "Split, reorder and unroll loops over axes from the source operands",
+      "requires": [
+        "systolic"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.array_edge",
+        "Design.software.mappings.*.tile",
+        "Machine.memories[].rows"
+      ],
+      "evidence": "Chosen axis order and unroll factors, command count and cycles per variant.",
+      "summary": "Discovers loop axes from the source operands and applies typed split, reorder and unroll transforms.",
+      "applies_when": "Axes come from the original operands and every transformed schedule is re-verified against source, storage and effects.",
+      "program_prerequisites": [
+        "tiled loop nest"
+      ],
+      "prompt": "mechanisms/scheduling",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#source_axis_loop_transforms"
+    },
+    {
+      "id": "configuration_cse",
+      "facet": "issue",
+      "title": "Remove redundant configuration commands",
+      "requires": [],
+      "any": [
+        "rocc",
+        "mmio_csr"
+      ],
+      "facts": [
+        "Design.software.programming.ingress",
+        "Design.software.mappings.*.stages",
+        "Design.software.programming.hazard_policy"
+      ],
+      "evidence": "Configuration counts, decoded state checks and host issue cost.",
+      "summary": "Drops a configuration command whose fields equal the decoded persistent state at that point.",
+      "applies_when": "Persistent state, clobbers and ordering are decoded independently of the generator's intent.",
+      "program_prerequisites": [
+        "persistent configuration state"
+      ],
+      "prompt": "mechanisms/issue",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#configuration_cse"
+    },
+    {
+      "id": "dead_private_writes",
+      "facet": "issue",
+      "title": "Delete private writes nothing observes",
+      "requires": [],
+      "any": [
+        "scratchpad",
+        "accumulator",
+        "register_file"
+      ],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.syncs[].orders"
+      ],
+      "evidence": "Writes removed and unchanged observable outputs.",
+      "summary": "Removes writes to private local storage that are overwritten before any read.",
+      "applies_when": "Deletion is permitted by the source and every effect on the storage is exact and private.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/issue",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dead_private_writes"
+    },
+    {
+      "id": "command_loops",
+      "facet": "issue",
+      "title": "Compact static command streams into counted host loops",
+      "requires": [],
+      "any": [
+        "rocc",
+        "mmio_csr"
+      ],
+      "facts": [
+        "Design.software.programming.ingress"
+      ],
+      "evidence": "Code size, loop bounds, and equivalence of the dynamic command sequence.",
+      "summary": "Rewrites long straight-line command streams with affine operand progressions as counted host loops.",
+      "applies_when": "Every dynamic command and operand stays equal and in order.",
+      "program_prerequisites": [
+        "affine tile nests"
+      ],
+      "prompt": "mechanisms/issue",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#command_loops"
+    },
+    {
+      "id": "encoded_reroll",
+      "facet": "issue",
+      "title": "Recover counted loops from periodic encoded command runs",
+      "requires": [],
+      "any": [
+        "rocc",
+        "mmio_csr"
+      ],
+      "facts": [
+        "Design.software.programming.ingress"
+      ],
+      "evidence": "Static bytes versus dynamic instructions executed.",
+      "summary": "Folds periodic runs of already-encoded commands back into counted loops.",
+      "applies_when": "The operand progression across repetitions is closed and exact.",
+      "program_prerequisites": [
+        "periodic encoded command stream"
+      ],
+      "prompt": "mechanisms/issue",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#encoded_reroll"
+    },
+    {
+      "id": "host_address_arithmetic",
+      "facet": "issue",
+      "title": "Reduce repeated host address arithmetic",
+      "requires": [],
+      "any": [
+        "rocc",
+        "mmio_csr"
+      ],
+      "facts": [
+        "Design.software.address_spaces",
+        "Design.software.memories.*.address_unit"
+      ],
+      "evidence": "Host integer instructions, pointer materialization and the command-submission window.",
+      "summary": "Strength-reduces and hoists the integer address and field-packing work that builds command payloads.",
+      "applies_when": "Index expressions are closed integer expressions and storage bounds are valid.",
+      "program_prerequisites": [
+        "integer index expressions in command payloads"
+      ],
+      "prompt": "mechanisms/issue",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#host_address_arithmetic"
+    },
+    {
+      "id": "counted_configuration_cleanup",
+      "facet": "issue",
+      "title": "Hoist loop-invariant configuration out of counted loops",
+      "requires": [],
+      "any": [
+        "rocc",
+        "mmio_csr"
+      ],
+      "facts": [
+        "Design.software.programming.ingress",
+        "Design.software.mappings.*.stages",
+        "Design.software.programming.hazard_policy"
+      ],
+      "evidence": "Configuration commands per inner iteration, issue cycles and exact outputs.",
+      "summary": "Moves configuration commands that are invariant across a counted loop body to the preheader.",
+      "applies_when": "Configuration values and their visibility are invariant across the loop body.",
+      "program_prerequisites": [
+        "configuration inside counted loops"
+      ],
+      "prompt": "mechanisms/issue",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#counted_configuration_cleanup"
+    },
+    {
+      "id": "barrier_cleanup",
+      "facet": "synchronization",
+      "title": "Remove redundant barriers and configuration",
+      "requires": [
+        "queued_dependency"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.syncs[].orders",
+        "Machine.syncs[].scope",
+        "Machine.syncs[].depth",
+        "Design.software.programming.hazard_policy"
+      ],
+      "evidence": "Fence counts and retained dependency paths.",
+      "summary": "Proposes barriers and configuration writes that are redundant given complete command effects; never moves or inserts work.",
+      "applies_when": "The complete effects of every command and the original ordering law are known.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/synchronization",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#barrier_cleanup"
+    },
+    {
+      "id": "convolution_compute_epochs",
+      "facet": "synchronization",
+      "title": "Group convolution computes into epochs drained only at boundaries",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Design.software.programming.hazard_policy",
+        "Design.software.programming.issue_order",
+        "Machine.syncs[].orders",
+        "Machine.syncs[].scope"
+      ],
+      "evidence": "Fences per compute, commands before and after, a completion-order check with zero hazard pairs, exact outputs and cycles on the same cases.",
+      "summary": "Drains the device at epoch boundaries and before stores instead of after every compute.",
+      "applies_when": "Hardware orders a load before the compute reading its rows, a later write after the compute or readout reading them, and accumulator results before readout, each from command-ordering facts.",
+      "program_prerequisites": [
+        "convolution"
+      ],
+      "prompt": "mechanisms/synchronization",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_compute_epochs"
+    },
+    {
+      "id": "dense_panel_epochs",
+      "facet": "synchronization",
+      "title": "Merge the reduction steps of each output block into one epoch",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Design.software.programming.hazard_policy",
+        "Design.software.programming.issue_order",
+        "Machine.syncs[].orders",
+        "Machine.syncs[].scope"
+      ],
+      "evidence": "Fences per output tile, commands before and after, completion-order check with zero hazard pairs, exact outputs and cycles.",
+      "summary": "Drains once per output block instead of after every reduction step of a two-window panel pipeline.",
+      "applies_when": "A compute waits in hardware for the older load into its rows, a load waits for older computes reading its rows, and accumulator updates land in order, each from command-ordering facts.",
+      "program_prerequisites": [
+        "dense contraction on a two-window panel pipeline"
+      ],
+      "prompt": "mechanisms/synchronization",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dense_panel_epochs"
+    },
+    {
+      "id": "shared_rhs_epochs",
+      "facet": "synchronization",
+      "title": "Retain a shared right operand across sibling products with checked epochs",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Design.software.programming.hazard_policy",
+        "Machine.syncs[].orders",
+        "Design.software.readout_bindings"
+      ],
+      "evidence": "Member and output roster, transfer rectangles and bytes per operand, configuration and completion counts, ordering verdict, exact outputs and cycles across neighboring shapes.",
+      "summary": "Keeps the shared operand resident, loads each full-reduction left panel once across output columns, and composes per-member completion epochs.",
+      "applies_when": "Siblings share the same immutable complete operand, external buffers are disjoint, every output stays live, and full-reduction panels fit.",
+      "program_prerequisites": [
+        "sibling dense contractions sharing one immutable right operand"
+      ],
+      "prompt": "mechanisms/synchronization",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#shared_rhs_epochs"
+    },
+    {
+      "id": "convolution_readout_epochs",
+      "facet": "synchronization",
+      "title": "Order a convolution's final producer and readouts by declared dependencies",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Design.software.programming.hazard_policy",
+        "Machine.syncs[].orders",
+        "Machine.syncs[].depth",
+        "Design.software.readout_bindings"
+      ],
+      "evidence": "Emitted operand, store and final-drain sequence, all outputs, and complete-call cycles.",
+      "summary": "Lets readouts follow their final producer by declared dependencies, keeping a full drain at each private column-block boundary.",
+      "applies_when": "Accumulator read-after-write and result visibility, ordered store snapshots and finite queue progress are separately declared.",
+      "program_prerequisites": [
+        "convolution"
+      ],
+      "prompt": "mechanisms/synchronization",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_readout_epochs"
+    },
+    {
+      "id": "epilogue_fusion",
+      "facet": "fusion",
+      "title": "Fuse a per-output epilogue into the producing reduction",
+      "requires": [],
+      "any": [
+        "accumulator",
+        "int8_int32acc"
+      ],
+      "facts": [
+        "Design.numerics.readouts",
+        "Design.software.readout_bindings",
+        "Design.numerics.policy",
+        "Design.numerics.formats"
+      ],
+      "evidence": "Intermediate bytes, launches or commands, and exact output comparison.",
+      "summary": "Applies the epilogue during readout or inside the reduction loop instead of as a separate pass over memory.",
+      "applies_when": "The fused arithmetic is exactly the original ordered arithmetic and the output mapping is unchanged.",
+      "program_prerequisites": [
+        "pointwise epilogue (bias, scale, activation, narrowing) after a reduction"
+      ],
+      "prompt": "mechanisms/fusion",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#epilogue_fusion"
+    },
+    {
+      "id": "connected_multioutput",
+      "facet": "fusion",
+      "title": "Compile a connected pointwise composition with several live outputs",
+      "requires": [],
+      "any": [],
+      "facts": [],
+      "evidence": "Source coverage, emitted regions and boundary tensors.",
+      "summary": "Emits one region for a connected pointwise subgraph that produces more than one live output.",
+      "applies_when": "The composition is qualified against the source and the instruction allocator can hold it.",
+      "program_prerequisites": [
+        "connected pointwise graph with several live outputs"
+      ],
+      "prompt": "mechanisms/fusion",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#connected_multioutput"
+    },
+    {
+      "id": "physical_composition",
+      "facet": "fusion",
+      "title": "Select a qualified fused hardware operation for adjacent elementwise ops",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Design.numerics.formats",
+        "Design.numerics.readouts"
+      ],
+      "evidence": "Original versus fused arithmetic and the decoded instructions.",
+      "summary": "Maps a sequence of adjacent elementwise operations to one hardware operation whose arithmetic is verified to match.",
+      "applies_when": "Elements are adjacent and synchronous and the hardware arithmetic is exact for them.",
+      "program_prerequisites": [
+        "adjacent elementwise operations"
+      ],
+      "prompt": "mechanisms/fusion",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#physical_composition"
+    },
+    {
+      "id": "independent_sibling_epilogues",
+      "facet": "fusion",
+      "title": "Keep independent epilogue state for each sibling output",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Design.software.readout_bindings",
+        "Design.numerics.readouts"
+      ],
+      "evidence": "Per-result epilogue provenance and decoded state before each readout.",
+      "summary": "Retains each sibling's scale, activation, bias and readout configuration separately when siblings are grouped.",
+      "applies_when": "The source keeps each result and its own epilogue semantics.",
+      "program_prerequisites": [
+        "siblings sharing an input, each with its own epilogue"
+      ],
+      "prompt": "mechanisms/fusion",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#independent_sibling_epilogues"
+    },
+    {
+      "id": "requant_proof",
+      "facet": "numeric_formats",
+      "title": "Prove exact rescale and output saturation",
+      "requires": [
+        "int8_int32acc"
+      ],
+      "any": [],
+      "facts": [
+        "Design.numerics.formats",
+        "Design.numerics.reductions",
+        "Design.numerics.policy",
+        "Design.numerics.readouts"
+      ],
+      "evidence": "Scale proof, overflow bounds and exact boundary values.",
+      "summary": "Synthesizes and proves the scale, rounding and saturation that narrow accumulator values to the output format exactly.",
+      "applies_when": "The accumulator domain is stated completely and the scale arithmetic's semantics are ordered and exact.",
+      "program_prerequisites": [
+        "quantized outputs narrowed from wide accumulators"
+      ],
+      "prompt": "mechanisms/numeric-formats",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#requant_proof"
+    },
+    {
+      "id": "ordered_reductions",
+      "facet": "numeric_formats",
+      "title": "Preserve reduction seed and order",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Design.numerics.reductions",
+        "Design.numerics.formats"
+      ],
+      "evidence": "Reduction order, accumulator width and exceptional-value behavior.",
+      "summary": "Keeps the original seed and evaluation order of reductions.",
+      "applies_when": "The reduction is closed and supported and its original order is known.",
+      "program_prerequisites": [
+        "floating-point reductions"
+      ],
+      "prompt": "mechanisms/numeric-formats",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#ordered_reductions"
+    },
+    {
+      "id": "row_normalization",
+      "facet": "numeric_formats",
+      "title": "Schedule chunked full-row normalization",
+      "requires": [],
+      "any": [
+        "scratchpad",
+        "register_file"
+      ],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Design.numerics.formats"
+      ],
+      "evidence": "Row working set, passes over the data and the numerical error contract.",
+      "summary": "Chunks a row normalization over local storage while computing over the complete row domain.",
+      "applies_when": "The exponential law, accumulation tree, masking and resources are explicit.",
+      "program_prerequisites": [
+        "row reductions such as normalization"
+      ],
+      "prompt": "mechanisms/numeric-formats",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#row_normalization"
+    },
+    {
+      "id": "partial_sum_initialization",
+      "facet": "numeric_formats",
+      "title": "Initialize partial sums once and keep accumulate-versus-overwrite semantics",
+      "requires": [],
+      "any": [
+        "accumulator",
+        "int8_int32acc"
+      ],
+      "facts": [
+        "Design.software.mappings.*.stages",
+        "Design.software.readout_bindings",
+        "Machine.memories[].accumulates"
+      ],
+      "evidence": "Initialization count, accumulation epochs, bias identity and tail checks.",
+      "summary": "Seeds each output tile once (with zero or bias) and accumulates every later reduction tile.",
+      "applies_when": "The original seed and the update order across reduction tiles are exact.",
+      "program_prerequisites": [
+        "reduction split into tiles"
+      ],
+      "prompt": "mechanisms/numeric-formats",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#partial_sum_initialization"
+    },
+    {
+      "id": "sync_legality",
+      "facet": "legality",
+      "title": "Check synchronization against the machine's ordering semantics",
+      "requires": [
+        "queued_dependency"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.syncs[].orders",
+        "Machine.syncs[].scope",
+        "Machine.syncs[].depth",
+        "Machine.hazard_resolution",
+        "Machine.latencies[].completion"
+      ],
+      "evidence": "Happens-before paths, outstanding work and the visibility boundary.",
+      "summary": "Checks every producer-consumer pair for a happens-before path through syncs whose orders discharge the dependence.",
+      "applies_when": "The machine's event and visibility rules are declared.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/legality",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#sync_legality"
+    },
+    {
+      "id": "placement_legality",
+      "facet": "legality",
+      "title": "Check live local operands for placement and clobber hazards",
+      "requires": [
+        "scratchpad",
+        "accumulator"
+      ],
+      "any": [],
+      "facts": [
+        "Machine.memories[].rows",
+        "Machine.memories[].row_bytes",
+        "Machine.memories[].banks",
+        "Design.software.memories.*.address_unit"
+      ],
+      "evidence": "Address ranges, live operands and refused overlaps.",
+      "summary": "Refuses schedules that place a live operand where another write lands before its last read.",
+      "applies_when": "Storage geometry and access effects are explicit.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/legality",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#placement_legality"
+    },
+    {
+      "id": "schedule_tokens",
+      "facet": "legality",
+      "title": "Represent stages, dependencies and counted loops explicitly",
+      "requires": [],
+      "any": [
+        "queued_dependency",
+        "explicit_dma"
+      ],
+      "facts": [
+        "Machine.syncs[].orders",
+        "Machine.units[].in_flight"
+      ],
+      "evidence": "IR plus selected pass order and the lowering's record of consuming it.",
+      "summary": "Keeps stages, dependency tokens and bounded counted loops as typed structure in the schedule IR.",
+      "applies_when": "Kernel, call, loop and stage structure and token ownership are typed.",
+      "program_prerequisites": [
+        "explicit buffer ownership"
+      ],
+      "prompt": "mechanisms/legality",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#schedule_tokens"
+    },
+    {
+      "id": "scalar_loop_outline",
+      "facet": "host_compute",
+      "title": "Outline large generated host loops",
+      "requires": [],
+      "any": [],
+      "facts": [],
+      "evidence": "Compile latency, code size and runtime cost.",
+      "summary": "Extracts large generated host loops into separate functions.",
+      "applies_when": "The host compiler preserves accesses and operation order.",
+      "program_prerequisites": [
+        "large generated host functions"
+      ],
+      "prompt": "mechanisms/host-compute",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#scalar_loop_outline"
+    },
+    {
+      "id": "owned_scalar_host",
+      "facet": "host_compute",
+      "title": "Lower host tensor regions with compiler-generated host code",
+      "requires": [],
+      "any": [],
+      "facts": [],
+      "evidence": "Host operation coverage and host/accelerator seam costs.",
+      "summary": "Generates host code for tensor regions that legally stay on the host.",
+      "applies_when": "The original operations are supported by the host profile.",
+      "program_prerequisites": [
+        "mixed graphs with regions the accelerator cannot run"
+      ],
+      "prompt": "mechanisms/host-compute",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#owned_scalar_host"
+    },
+    {
+      "id": "descriptor_transport",
+      "facet": "host_interface",
+      "title": "Pass ranked tensor descriptors exactly across the call boundary",
+      "requires": [],
+      "any": [
+        "rocc",
+        "mmio_csr"
+      ],
+      "facts": [
+        "Design.software.address_spaces",
+        "Design.software.programming.ingress"
+      ],
+      "evidence": "Descriptor overhead, copies, and pointer and lifetime checks.",
+      "summary": "Constructs the exact descriptor layout (base, offset, sizes, strides) the callee expects, without implied copies.",
+      "applies_when": "Descriptor layouts and buffer ownership are observed, not assumed.",
+      "program_prerequisites": [
+        "ranked tensors crossing the host/device ABI"
+      ],
+      "prompt": "mechanisms/host-interface",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#descriptor_transport"
+    },
+    {
+      "id": "host_stack_arena",
+      "facet": "host_memory",
+      "title": "Move oversized static stack temporaries to a module arena",
+      "requires": [],
+      "any": [],
+      "facts": [],
+      "evidence": "Frame and arena bytes before and after, with the program otherwise unchanged.",
+      "summary": "Rewrites provable static stack allocations of an entry function into one module-level arena.",
+      "applies_when": "Allocations are static and the entry function's stack limit is known.",
+      "program_prerequisites": [
+        "large static temporaries in an entry function"
+      ],
+      "prompt": "mechanisms/host-memory",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#host_stack_arena"
+    },
+    {
+      "id": "checked_pipeline",
+      "facet": "compiler_control",
+      "title": "Choose pass order through to final decoded output",
+      "requires": [],
+      "any": [],
+      "facts": [],
+      "evidence": "Transformed IR actually consumed by emission and per-pass validation records.",
+      "summary": "Runs selected schedule passes in a chosen order and validates the result down to the decoded emitted bytes.",
+      "applies_when": "Encoding and decoding are qualified and budgets are explicit.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/compiler-control",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#checked_pipeline"
+    },
+    {
+      "id": "cost_kind",
+      "facet": "feedback",
+      "title": "Label costs as exact, estimated or lower bound",
+      "requires": [],
+      "any": [],
+      "facts": [
+        "Machine.latencies[].issue",
+        "Machine.latencies[].result",
+        "Machine.latencies[].contended",
+        "Machine.units[].in_flight"
+      ],
+      "evidence": "Scope and model identity, uncertainty, and non-additive resources.",
+      "summary": "Prices a schedule on the machine model and reports which kind of claim the number is.",
+      "applies_when": "A machine service model and a complete scope are available.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/feedback",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#cost_kind"
+    },
+    {
+      "id": "compiler_observation",
+      "facet": "feedback",
+      "title": "Expose planned-versus-emitted packing, lifetime and fusion evidence",
+      "requires": [],
+      "any": [],
+      "facts": [],
+      "evidence": "Bounded diagnostics with references to emitted artifacts; unknown stays unknown.",
+      "summary": "Produces bounded diagnostics comparing what the compiler planned with what it emitted.",
+      "applies_when": "Source and compiler products are pinned.",
+      "program_prerequisites": [],
+      "prompt": "mechanisms/feedback",
+      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#compiler_observation"
+    }
+  ]
+}
