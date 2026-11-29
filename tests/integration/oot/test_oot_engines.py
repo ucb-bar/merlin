@@ -49,7 +49,8 @@ def _compiler(root: Path, cheat: str | None = None) -> Path:
 
 @needs_spike
 def test_a_correct_compiler_passes_on_spike(tmp_path):
-    report = execution.run(_compiler(tmp_path / "r"), engine="spike", count=3, seed=5, out=tmp_path / "out")
+    report = execution.run(_compiler(tmp_path / "r"), engine="spike", count=3, seed=5, out=tmp_path / "out",
+                           keep=True)  # fmt: skip
     verdict = execution.verdict(report)
     assert verdict["passed"], verdict["checks"]
     assert [p["family"] for p in verdict["programs"]] == ["matmul", "matmul_bias", "matmul"]
@@ -107,7 +108,7 @@ def test_gsim_and_verilator_agree_cycle_for_cycle(tmp_path):
     """The exact RTL engines share the RTL and the memory model, so either can grade: the same ELF, the same cycles."""
     # unpinned: this test is about agreement, and must not fail on a host whose builds differ from the pins
     report = execution.run(_compiler(tmp_path / "r"), engine="verilator", count=2, seed=11, max_dim=8,
-                           out=tmp_path / "out", timeout_s=300, unpinned=True)  # fmt: skip
+                           out=tmp_path / "out", timeout_s=300, unpinned=True, keep=True)  # fmt: skip
     assert report.passed, [r.detail for r in report.results]
     jobs = []
     for r in report.results:  # the very same ELFs, on gsim
