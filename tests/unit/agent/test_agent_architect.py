@@ -275,7 +275,7 @@ def test_final_tiers_grade_once_after_the_run_stops(tmp_path):
     final = result.state.final
     assert final["passed"] is True and final["fraction"] == 1.0 and final["seed"] == 1 and final["round"] == 1
     assert set(final["graders"]) == {"final"} and len(final["graders"]["final"]) == 64
-    assert len(final["verdict"]["checks"]) == 6 and (arch.run_dir / "final" / "verdict.json").is_file()
+    assert len(final["verdict"]["checks"]) == 24 and (arch.run_dir / "final" / "verdict.json").is_file()
     summary = json.loads((arch.run_dir / "summary.json").read_text())
     assert summary["final_passed"] is True and summary["final_fraction"] == 1.0 and summary["final_skipped"] is None
     assert result.final_passed is True

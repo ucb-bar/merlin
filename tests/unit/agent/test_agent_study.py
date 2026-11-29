@@ -155,6 +155,7 @@ def test_eval_seed_reaches_every_arm_and_the_results(tmp_path):
 def test_plan_warns_about_weak_studies_without_blocking(tmp_path):
     study = _study(tmp_path, [{"level": 1}])
     run = json.loads(study.run_config.read_text())
+    run.pop("eval", None)
     run["grader"]["tiers"].append({**run["grader"]["tiers"][0], "name": "final", "final": True})
     study.run_config.write_text(json.dumps(run))
     problems = plan(study)[1]
