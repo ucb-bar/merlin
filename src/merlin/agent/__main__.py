@@ -4,4 +4,5 @@ import sys
 
 from merlin.agent.cli import main
 
-sys.exit(main())
+if __name__ == "__main__":  # a study's spawned run processes import this module too
+    sys.exit(main())

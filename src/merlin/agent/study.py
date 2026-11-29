@@ -16,6 +16,15 @@ of the grant id (``EL3@performance~unused-tools``). Each run
 goes to ``<out>/<grant id>/rep-<k>``. Running a study again skips finished runs
 and resumes interrupted ones, so a study can be stopped and restarted at will.
 
+``"parallel": N`` (or ``--parallel N``) runs up to N runs at once, each in its own process
+(spawned, so no run shares another's working directory, environment, logging or CPU-pool state),
+with its console going to ``<run dir>/console.txt`` while the study prints one line per start and
+finish. A run that fails is reported and the others carry on; it resumes on the next start. Runs
+start in plan order and results are aggregated in plan order, so the results, and what a restart
+resumes, do not depend on N. The heavy work inside each run (grading) takes slots of the shared
+CPU allowance (:mod:`merlin.common.cpu_pool`), so N mainly bounds how many agent sessions run.
+The default, 1, runs one after another in this process, with the console on the terminal.
+
 ``"eval_seed": N`` grades every arm's final tiers on the same programs, and
 ``"price"`` (see :mod:`merlin.agent.prices`) turns tokens into cost. The finished
 runs are reported per grant id in ``results.json`` and ``results.md`` (pass rates
@@ -34,7 +43,13 @@ import csv
 import dataclasses
 import hashlib
 import json
+import logging
+import multiprocessing
+import multiprocessing.connection
+import os
 import statistics
+import sys
+import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +67,10 @@ from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.stats import quartiles, wilson
 from merlin.common import disk
 
+log = logging.getLogger("merlin.agent")
+# A parallel run's stdout, stderr and log, inside its own run directory; a .txt, so the run's own
+# end-of-run compression (disk.finish_run) leaves it alone while it is still being written.
+CONSOLE = "console.txt"
 # Problems that make a study weak rather than invalid: it still runs.
 ADVISORY = ("is not pinned", "no eval_seed", "repeats per arm")
 # Settings every run of a study should share; the report flags any that differ.
@@ -68,6 +87,8 @@ class Study:
     arms: tuple[Experiment, ...]
     eval_seed: int | None = None
     price: Price | None = None
+    # Runs at once (``"parallel"``, ``--parallel``); 1 runs them one after another in this process.
+    parallel: int = 1
 
 
 @dataclass(frozen=True)
@@ -115,6 +136,9 @@ def load_study(path: Path, *, out: Path | None = None) -> Study:
         path.parent / raw["out"] if raw.get("out") else Path.cwd() / "out" / "agent" / "studies" / name
     )
     seed = raw.get("eval_seed")
+    parallel = raw.get("parallel", 1)
+    if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
+        raise ConfigError(f"{path}: parallel must be a whole number of at least 1")
     return Study(
         name,
         path,
@@ -124,6 +148,7 @@ def load_study(path: Path, *, out: Path | None = None) -> Study:
         arms,
         eval_seed=None if seed is None else int(seed),
         price=Price.from_dict(raw.get("price")),
+        parallel=parallel,
     )
 
 
@@ -172,7 +197,14 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
     return runs, sorted(set(problems))
 
 
-def run_study(study: Study, *, only: str | None = None, architect=Architect) -> list[dict[str, Any]]:
+def run_study(
+    study: Study, *, only: str | None = None, architect=Architect, parallel: int | None = None
+) -> list[dict[str, Any]]:
+    """Run what is new, resume what was interrupted, up to ``parallel`` (default ``study.parallel``) at once.
+
+    A run that raises is logged and left resumable; the others still run. ``architect`` must be
+    picklable (a module-level class or function) when runs go to processes.
+    """
     runs, problems = plan(study)
     if blocking(problems):
         raise RunError("; ".join(blocking(problems)))
@@ -180,16 +212,106 @@ def run_study(study: Study, *, only: str | None = None, architect=Architect) -> 
         disk.guard(study.out, what=f"study {study.out.name}")
     except disk.DiskFull as exc:
         raise RunError(str(exc)) from None
-    for planned in runs:
-        if only and planned.grant != only:
-            continue
-        status = planned.status
-        if status == "done":
-            continue
-        config = arm_config(study, planned.experiment, planned.run_dir)
-        others = [r.run_dir for r in runs if r.run_dir != planned.run_dir]  # no arm may read another's work
-        architect(config, extra_deny=others).run(resume=status == "resume")
+    todo = [(r, r.status) for r in runs if not only or r.grant == only]
+    todo = [(r, status) for r, status in todo if status != "done"]
+    width = parallel or study.parallel
+    run = _in_processes if width > 1 and len(todo) > 1 else _in_turn
+    failed = run(study, runs, todo, architect, width)
+    for planned, why in failed:
+        log.error("run %s rep %d failed: %s", planned.grant, planned.repeat, why)
+    if failed:
+        log.error("%d of %d runs failed; starting the study again resumes them", len(failed), len(todo))
     return write_results(study, runs)
+
+
+def _others(runs: list[PlannedRun], planned: PlannedRun) -> list[Path]:
+    """Every other run directory: no arm may read another's work."""
+    return [r.run_dir for r in runs if r.run_dir != planned.run_dir]
+
+
+def _in_turn(study, runs, todo, architect, width) -> list[tuple[PlannedRun, str]]:
+    failed = []
+    for planned, status in todo:
+        config = arm_config(study, planned.experiment, planned.run_dir)
+        try:
+            architect(config, extra_deny=_others(runs, planned)).run(resume=status == "resume")
+        except Exception as exc:  # noqa: BLE001 - one run's failure must not stop the others
+            failed.append((planned, f"{type(exc).__name__}: {exc}"))
+    return failed
+
+
+def _in_processes(study, runs, todo, architect, width) -> list[tuple[PlannedRun, str]]:
+    """Up to ``width`` runs at once, each in a spawned process, started in plan order."""
+    context = multiprocessing.get_context("spawn")
+    pending, live, failed = list(todo), {}, []
+    try:
+        while pending or live:
+            while pending and len(live) < width:
+                planned, status = pending.pop(0)
+                args = (study, planned, status == "resume", _others(runs, planned), architect)
+                proc = context.Process(target=_arm, args=args, name=f"{planned.grant}-rep-{planned.repeat}")
+                proc.start()
+                live[proc.sentinel] = (proc, planned, time.monotonic())
+                log.info("started %s rep %d (%s); console: %s", planned.grant, planned.repeat, status,
+                         planned.run_dir / CONSOLE)  # fmt: skip
+            for sentinel in multiprocessing.connection.wait(list(live)):
+                proc, planned, started = live.pop(sentinel)
+                proc.join()
+                took = f"{(time.monotonic() - started) / 60:.1f} min"
+                if proc.exitcode == 0:
+                    log.info("finished %s rep %d in %s: %s", planned.grant, planned.repeat, took, _stopped(planned))
+                else:
+                    failed.append((planned, f"exit {proc.exitcode} after {took}: {_last_line(planned)}"))
+                    log.info("failed %s rep %d in %s; see %s", planned.grant, planned.repeat, took,
+                             planned.run_dir / CONSOLE)  # fmt: skip
+                _compress_console(planned)
+    finally:
+        for proc, planned, _ in live.values():  # interrupted: stop what is still running; it resumes next time
+            proc.terminate()
+        for proc, planned, _ in live.values():
+            proc.join(30)
+            if proc.is_alive():
+                proc.kill()
+                proc.join()
+    return failed
+
+
+def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], architect) -> None:
+    """One run in its own process, its stdout, stderr and log appended to ``<run dir>/console.txt``."""
+    planned.run_dir.mkdir(parents=True, exist_ok=True)
+    with (planned.run_dir / CONSOLE).open("a") as console:
+        os.dup2(console.fileno(), 1)  # the file descriptors, so tools the run starts write there too
+        os.dup2(console.fileno(), 2)
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", force=True)
+    config = arm_config(study, planned.experiment, planned.run_dir)
+    architect(config, extra_deny=others).run(resume=resume)
+
+
+def _stopped(planned: PlannedRun) -> str:
+    try:
+        return RunState.load(planned.run_dir).stop_reason or "no stop reason"
+    except (OSError, ValueError, KeyError):
+        return "no state"
+
+
+def _last_line(planned: PlannedRun) -> str:
+    """The console's last line: for a run that raised, the exception."""
+    try:
+        lines = (planned.run_dir / CONSOLE).read_text(errors="replace").strip().splitlines()
+    except OSError:
+        return "no console"
+    return lines[-1] if lines else "no output"
+
+
+def _compress_console(planned: PlannedRun) -> None:
+    path = planned.run_dir / CONSOLE
+    try:
+        if path.stat().st_size >= disk.EVIDENCE_MIN:
+            disk.compress(path)
+    except OSError as exc:
+        log.warning("could not compress %s: %s", path, exc)
 
 
 # ---- results ------------------------------------------------------------------------------
