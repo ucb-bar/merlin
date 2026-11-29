@@ -23,6 +23,18 @@ Final tiers (``"final": true``) also see ``MERLIN_FINAL=1`` and, when the run se
 ``artifacts`` (``[{"path", "sha256", "run"}]``, a path relative to the tier's
 directory or absolute).
 
+Measurements stay with the tier that made them: the combined verdict keeps each
+tier's ``metrics`` in ``metrics_by_tier``, so an approximate engine's cycles and an
+RTL simulator's cycles never overwrite each other. ``metrics`` is the flat view older
+readers use: the tiers' metrics merged in order, except that a tier reporting
+``cycles`` replaces everything an earlier cycle-reporting tier put there, so one
+tier's measurement is never mixed with another's.
+
+Advisory tiers (``"advisory": true``) run every round after the ladder, even when
+it stopped at a failing tier. Their verdicts go to ``Verdict.advisory`` by tier name
+and never change ``passed``, ``checks``, ``score`` or ``tier``, so they decide no stop
+and no plateau; a grader error in one is recorded there, not as the round's error.
+
 An argument written ``{python}`` is replaced by the interpreter running the
 architect, and Merlin's source directory is put first on ``PYTHONPATH``, so a
 grader can use Merlin (``{python} -m merlin.oot check``) from any directory.
@@ -66,6 +78,10 @@ class Verdict:
     # ([{"path": ..., "sha256": ..., "run": "fpga-run-elf ..."}]).
     metrics: dict[str, Any] = field(default_factory=dict)
     artifacts: tuple[dict[str, Any], ...] = ()
+    # Each tier's own metrics, by tier name (a combined verdict; see the module docstring).
+    metrics_by_tier: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Advisory tiers' verdicts (as dicts), by tier name: recorded and shown, never deciding.
+    advisory: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def n_passed(self) -> int:
@@ -92,6 +108,8 @@ class Verdict:
             error=data.get("error"),
             metrics=dict(data.get("metrics") or {}),
             artifacts=tuple(data.get("artifacts") or ()),
+            metrics_by_tier={str(k): dict(v) for k, v in (data.get("metrics_by_tier") or {}).items()},
+            advisory={str(k): dict(v) for k, v in (data.get("advisory") or {}).items()},
         )
 
 
@@ -185,27 +203,38 @@ class Ladder:
     graders: Sequence[CommandGrader]
     # Run every tier even after one fails, so the verdict covers every check (final grading).
     complete: bool = False
+    # Advisory tiers: run after the ladder whatever it decided, recorded in Verdict.advisory.
+    advisory: Sequence[CommandGrader] = ()
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
-        """Run tiers in order and stop at the first that fails (unless ``complete``).
+        """Run tiers in order and stop at the first that fails (unless ``complete``), then the advisory tiers.
 
         The combined score is the number of tiers passed plus the partial score of
         each failing tier, so climbing a rung always counts as progress. ``tier`` is
-        the last tier of the unbroken run of passes. Metrics of all tiers are merged
-        (a later tier wins a name clash) and artifacts are concatenated.
+        the last tier of the unbroken run of passes. Each tier's metrics are kept in
+        ``metrics_by_tier`` and merged into ``metrics`` (see the module docstring);
+        artifacts are concatenated.
         """
+        verdict = self._ladder(workspace, round_index, run_dir)
+        advisory = {g.tier.name: _advisory(g, workspace, round_index, run_dir) for g in self.advisory}
+        return replace(verdict, advisory=advisory) if advisory else verdict
+
+    def _ladder(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         checks: list[Check] = []
         reached: str | None = None
         summaries: list[str] = []
         metrics: dict[str, Any] = {}
+        by_tier: dict[str, dict[str, Any]] = {}
+        measured: set[str] = set()  # keys of ``metrics`` that a cycle-reporting tier put there
         artifacts: list[dict[str, Any]] = []
         score, passed = 0.0, True
 
         def verdict(error: str | None = None) -> Verdict:
             summary = "\n".join(summaries)
             return Verdict(
-                passed and not error, tuple(checks), score, reached, summary, error, metrics, tuple(artifacts)
-            )
+                passed and not error, tuple(checks), score, reached, summary, error, metrics, tuple(artifacts),
+                by_tier,
+            )  # fmt: skip
 
         for grader in self.graders:
             name = grader.tier.name
@@ -213,7 +242,15 @@ class Ladder:
             checks += [Check(f"{name}/{c.name}", c.passed, c.detail) for c in v.checks]
             if v.summary:
                 summaries.append(f"{name}: {v.summary}")
-            metrics.update(v.metrics)
+            if v.metrics:
+                by_tier[name] = dict(v.metrics)
+                if "cycles" in v.metrics:  # a new measurement replaces the last one whole
+                    for key in measured:
+                        metrics.pop(key, None)
+                    measured = set(v.metrics)
+                else:
+                    measured -= set(v.metrics)
+                metrics.update(v.metrics)
             artifacts += v.artifacts
             if v.error:
                 return verdict(v.error)
@@ -231,8 +268,19 @@ class Ladder:
         return verdict()
 
 
+def _advisory(grader: CommandGrader, workspace: Path, round_index: int, run_dir: Path) -> dict[str, Any]:
+    """One advisory tier's verdict as a dict; whatever goes wrong is recorded as its error, nothing more."""
+    try:
+        v = grader.grade(workspace, round_index, run_dir)
+    except Exception as exc:  # an advisory tier must never break the round
+        v = Verdict(False, error=f"tier {grader.tier.name}: {type(exc).__name__}: {exc}")
+    return replace(v, tier=grader.tier.name).to_dict()
+
+
 def ladder_from_tiers(tiers: Sequence[GradeTier], *, complete: bool = False) -> Ladder:
-    return Ladder([CommandGrader(t) for t in tiers], complete)
+    """A ladder of the gating tiers, with the advisory ones run after it."""
+    gating = [CommandGrader(t) for t in tiers if not t.advisory]
+    return Ladder(gating, complete, [CommandGrader(t) for t in tiers if t.advisory])
 
 
 @dataclass(frozen=True)

@@ -120,7 +120,9 @@ def resolve_grant(config: RunConfig) -> Grant:
         if unknown:
             raise ValueError(f"task.tools names unknown tools {unknown}")
         extra = [skill_tool(p) for p in config.skills] + [TOOLS[n] for n in config.task_tools]
-        return experiments.resolve(e.level, add=e.add, drop=e.drop, extra=extra, feedback=e.feedback)
+        return experiments.resolve(
+            e.level, add=e.add, drop=e.drop, extra=extra, feedback=e.feedback, feedback_level=e.feedback_level
+        )
     except ValueError as exc:
         raise RunError(str(exc)) from exc
 
@@ -157,7 +159,9 @@ class Architect:
         graded = (self.run_dir / "rounds", self.baseline_dir)
         grading_deny = os.pathsep.join(str(p) for p in self.deny if p not in graded)
         final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (*graded, self.final_dir))
-        for tier in getattr(self.grader, "graders", ()):
+        # Advisory tiers grade the same round snapshot as the ladder, so they get the same environment.
+        in_loop = (*getattr(self.grader, "graders", ()), *getattr(self.grader, "advisory", ()))
+        for tier in in_loop:
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
         for tier in getattr(self.final_grader, "graders", ()):
             tier.env.setdefault("MERLIN_LOOP_DENY", final_deny)
@@ -167,7 +171,7 @@ class Architect:
         # A seeded run is compared with where it started: every tier may read the seed version
         # (merlin oot run --baseline-from-env). Without a seed there is no baseline.
         if config.seed is not None:
-            for tier in (*getattr(self.grader, "graders", ()), *getattr(self.final_grader, "graders", ())):
+            for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
                 tier.env.setdefault("MERLIN_BASELINE", str(self.baseline_dir))
         self.merlin_tools = {
             t.name: tuple(a.name for a in t.actions) for t in self.grant.tools if t.transport is Transport.BROKER
@@ -511,6 +515,7 @@ class Architect:
         cfg, c, e = self.config, self.config.codex, self.config.experiment
         last = state.last.verdict_obj if state.last else None
         flags = [f"--level {e.level}", *(f"--with {t}" for t in e.add), *(f"--without {t}" for t in e.drop)]
+        flags += [f"--feedback-level {e.feedback_level}", *(f"--feedback {f}" for f in e.feedback)]
         # Spell out what the command line can override, so the command repeats this run exactly.
         flags += [f"--loop {self.loop.name}", f"--runner {c.runner}", f"--max-rounds {cfg.budget.max_rounds}"]
         grader = [
@@ -519,6 +524,7 @@ class Architect:
                 "argv": list(t.argv),
                 "timeout_s": t.timeout_s,
                 "final": t.final,
+                "advisory": t.advisory,
                 "directory_sha256": provenance.digest(t.cwd),
             }
             for t in cfg.tiers
