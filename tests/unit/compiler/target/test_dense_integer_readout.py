@@ -13,7 +13,7 @@ from merlin.compiler.schedule.blocks import Store
 from merlin.compiler.target.systolic.dense.source import DenseSourceUnavailable
 from merlin.compiler.linalg.linalg_mlir import parse_mlir_text
 
-QUALIFICATION = "neutral-independent-i32-clamp-i8-readout-v1"
+QUALIFICATION = "neutral-independent-i32-clamp-i8-readout"
 SCALAR_IR = """module {func.func @readout(%x:i32)->i8 {
  %zero=arith.constant 0:i32
  %high=arith.constant 127:i32
@@ -33,7 +33,7 @@ def readout_inputs(tmp_path, *, mutate=None, **kwargs):
         narrow["encoding"][0]["fixed"]["fact"][-1] = 5
         software["isa"]["instructions"].append(narrow)
         dense["output_readout"] = dict(
-            schema="merlin.dense_integer_readout.v1",
+            schema="merlin.dense_integer_readout",
             scalar_ir=SCALAR_IR,
             output=dict(dtype="i8", bits={"fact": ["facts", "output_bits"]}),
             instruction="store_i8",

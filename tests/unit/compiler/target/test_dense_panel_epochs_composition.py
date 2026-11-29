@@ -33,7 +33,7 @@ class CheckedWrapper:
             raise ValueError("wrapper actual kernel changed")
 
 
-def retained(shape=(32, 64, 80), *, segment=1, legacy=False):
+def retained(shape=(32, 64, 80), *, segment=1, two_window=False):
     p, r, s = fixture(shape=shape, tile=(16, 16, 16))
     # Shared operand backing, distinct byte intervals, nonzero bases; ACC is separate.
     s = replace(s, lhs=replace(s.lhs, backing="operands", base=16, capacity=512),
@@ -51,7 +51,7 @@ def retained(shape=(32, 64, 80), *, segment=1, legacy=False):
             dtypes=("i8", "i8", "i32"), static_budget=128,
             block_tiles=(block.m, block.k, block.n),
             pipeline_kind="retained_lhs_segmented_k", pipeline_prefetch=True)
-    if not legacy:
+    if not two_window:
         reduction = DenseRetainedReductionAdmission(ADAPTER.configuration_identity,
             ADAPTER.numerical_policy_identity, "synthetic-combined-source-conjunction",
             a.max_issued_compute_pairs, a.max_issued_loads, 2, 2, **kw)
@@ -86,9 +86,9 @@ def run(values, **kwargs):
 
 
 @pytest.mark.parametrize("m", [16, 24, 32, 48, 64])
-@pytest.mark.parametrize("legacy,segment", [(True, 1), (False, 1), (False, 2)])
-def test_retained_owner_and_combined_segmented_large_rows_preserve_actual_effects_and_numerics(m, legacy, segment):
-    values = retained((m, 64, 80), legacy=legacy, segment=segment)
+@pytest.mark.parametrize("two_window,segment", [(True, 1), (False, 1), (False, 2)])
+def test_retained_owner_and_combined_segmented_large_rows_preserve_actual_effects_and_numerics(m, two_window, segment):
+    values = retained((m, 64, 80), two_window=two_window, segment=segment)
     p, r, s, b, a, original, source = values
     result = run(values)
     assert _serial_projection(result.kernel) == _serial_projection(original.kernel)
@@ -138,12 +138,12 @@ def test_unknown_premise_keeps_every_original_boundary(flag):
 
 
 def test_wrapper_binding_and_context_mutations_refuse():
-    values = retained(legacy=True)
+    values = retained(two_window=True)
     p, r, s, b, a, original, source = values
     before = (original.kernel.digest(), _digest(original.realization))
     with pytest.raises(ValueError, match="explicit supported checked source"):
         schedule_dense_panel_epochs(original, p, b, r, s, ADAPTER, a, law())
-    changed = retained((48,64,80), legacy=True)[-1]
+    changed = retained((48,64,80), two_window=True)[-1]
     with pytest.raises(ValueError, match="differs"):
         schedule_dense_panel_epochs(original, p, b, r, s, ADAPTER, a, law(), checked_source=changed)
     with pytest.raises(ValueError, match="admission"):

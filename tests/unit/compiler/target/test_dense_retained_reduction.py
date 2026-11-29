@@ -28,7 +28,7 @@ def inputs(shape=(9, 14, 25), tile=(2, 3, 4)):
     a = DenseRetainedReductionAdmission(
         ADAPTER.configuration_identity,
         ADAPTER.numerical_policy_identity,
-        "independent-neutral-ordered-commit-interpreter-v1",
+        "independent-neutral-ordered-commit-interpreter",
         b.m * b.k * b.n,
         (b.m + b.n) * b.k,
         2,
@@ -117,7 +117,7 @@ def test_actual_reduction_executes_exact_source_with_ordered_tails(monkeypatch):
         a = DenseRetainedReductionAdmission(
             ADAPTER.configuration_identity,
             ADAPTER.numerical_policy_identity,
-            "independent-neutral-ordered-commit-interpreter-v1",
+            "independent-neutral-ordered-commit-interpreter",
             b.m * b.k * b.n,
             (b.m + b.n) * b.k,
             2,
@@ -288,7 +288,7 @@ def test_final_wide_lhs_k_bands_and_rhs_n_bands_use_retained_hazard_checker(batc
     assert projection["expanded_logical_tile_bands"] == sum(
         original.realization["source"][key] for key in ("lhs_loads", "rhs_loads")
     )
-    assert result.realization["schema"] == "merlin.dense_retained_reduction.v1"
+    assert result.realization["schema"] == "merlin.dense_retained_reduction"
     assert result.realization["dynamic_epoch_drains"] == original.realization["dynamic_epoch_drains"]
     result.materialize_scf().verify()
     result.revalidate()
@@ -339,7 +339,7 @@ def test_residency_choice_transfer_estimates_equal_independently_checked_actual_
     a = DenseRetainedReductionAdmission(
         ADAPTER.configuration_identity,
         ADAPTER.numerical_policy_identity,
-        "independent-neutral-ordered-commit-interpreter-v1",
+        "independent-neutral-ordered-commit-interpreter",
         b.m * b.k * b.n,
         (b.m + b.n) * b.k,
         2,

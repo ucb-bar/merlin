@@ -419,7 +419,7 @@ class GeneratedPrivateWorkspace:
 
     def record(self):
         return dict(
-            schema="merlin.generated_quantized_workspace.v1",
+            schema="merlin.generated_quantized_workspace",
             source_sha256=self.source_sha256,
             reference_sha256=self.reference_sha256,
             composition_identity=self.composition.identity,

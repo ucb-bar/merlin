@@ -139,18 +139,12 @@ TRANSFORM_SCOPES = {
     ),
 }
 
-V2_KINDS = frozenset({"scalar_redundancy_elimination", "scalar_loop_invariant_motion", "ordered_loop_unrolling"})
-
-
 def _witness_kinds(schema: str) -> dict:
-    kinds = dict(_WITNESS_KINDS)
-    if schema == "merlin.shared_transform.v2":
-        from merlin.compiler.global_opt.transforms.structural_rewrites import ScalarRewriteWitness, UnrollWitness
-
-        kinds.update({ScalarRewriteWitness: "scalar_rewrite", UnrollWitness: "unroll"})
-    elif schema != "merlin.shared_transform.v1":
+    if schema != "merlin.shared_transform":
         raise ValueError("unknown transformation certificate schema")
-    return kinds
+    from merlin.compiler.global_opt.transforms.structural_rewrites import ScalarRewriteWitness, UnrollWitness
+
+    return {**_WITNESS_KINDS, ScalarRewriteWitness: "scalar_rewrite", UnrollWitness: "unroll"}
 
 
 @dataclass(frozen=True)
@@ -160,7 +154,7 @@ class ChangeCertificate:
     after_ir_sha256: str
     witnesses: tuple[Witness, ...]
     scope: tuple[str, ...]
-    schema: str = "merlin.shared_transform.v1"
+    schema: str = "merlin.shared_transform"
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
@@ -272,6 +266,5 @@ def make_change(
             ir_digest(rendered),
             witnesses,
             scope,
-            "merlin.shared_transform.v2" if kind in V2_KINDS else "merlin.shared_transform.v1",
         ),
     )
