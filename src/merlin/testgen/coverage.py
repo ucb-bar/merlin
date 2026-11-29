@@ -8,17 +8,7 @@ from merlin.api import prepare
 from merlin.compiler.global_opt import discover
 
 
-def coverage(design, inventory, bundles, executions=()):
-    catalog = json.loads(inventory.read_text())
-    if catalog.get("schema") != "m2m.aten_coverage":
-        raise ValueError("requires a model2MLIR ATen inventory")
-    expected = {row["bundle_sha256"] for row in catalog["captures"]}
-    sites = {
-        (s["bundle_sha256"], s["program"], s["site"]): dict(
-            s, status="observed", regions=[]
-        )
-        for s in catalog["sites"]
-    }
+def read_witnesses(design, expected, executions):
     witnesses = [json.loads(path.read_text()) for path in executions]
     for w in witnesses:
         if (
@@ -30,6 +20,32 @@ def coverage(design, inventory, bundles, executions=()):
             or not w.get("instructions")
         ):
             raise ValueError("invalid or unrelated evaluator execution receipt")
+    return witnesses
+
+
+def matching_witnesses(witnesses, digest, program, region):
+    return [
+        j
+        for j, w in enumerate(witnesses)
+        if w["bundle_sha256"] == digest
+        and w["program"] == program.name
+        and w["prepared_sha256"] == program.prepared_sha256
+        and w["region"] == region
+    ]
+
+
+def coverage(design, inventory, bundles, executions=()):
+    catalog = json.loads(inventory.read_text())
+    if catalog.get("schema") != "m2m.aten_coverage":
+        raise ValueError("requires a model2MLIR ATen inventory")
+    expected = {row["bundle_sha256"] for row in catalog["captures"]}
+    sites = {
+        (s["bundle_sha256"], s["program"], s["site"]): dict(
+            s, status="observed", regions=[]
+        )
+        for s in catalog["sites"]
+    }
+    witnesses = read_witnesses(design, expected, executions)
     consumed = set()
     seen, programs = set(), []
     deployed_sites = []
@@ -55,15 +71,8 @@ def coverage(design, inventory, bundles, executions=()):
             }
             deployed_sites.extend(deployed.values())
             for index, region in enumerate(result["regions"]):
-                witness = dict(bundle_sha256=digest, program=program.name, region=index)
-                receipts = [
-                    j
-                    for j, w in enumerate(witnesses)
-                    if w["bundle_sha256"] == digest
-                    and w["program"] == program.name
-                    and w["prepared_sha256"] == program.prepared_sha256
-                    and w["region"] == region
-                ]
+                witness = {"bundle_sha256": digest, "program": program.name, "region": index}
+                receipts = matching_witnesses(witnesses, digest, program, region)
                 consumed.update(receipts)
                 witness["execution_receipts"] = receipts
                 reverse[region["mapping"]].append(witness)

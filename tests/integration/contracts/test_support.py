@@ -27,6 +27,9 @@ def test_registry_search_and_design_obligations(tmp_path):
     assert set(mapping["unbound_readouts"]) == {"requant_half_up", "shift_rne"}
     (floor,) = [o for o in mapping["obligations"] if o["form"] == "floor"]
     case = report["cases"][floor["case"]]
+    space = json.loads((out / case["directory"] / "placement.json").read_text())
+    assert any("math.floor" in op["body_ops"] and op["placement"] == "host_under_current_rules"
+               for op in space["operations"])
     assert not floor["expect_match"] and satisfies(case, floor)
     assert not satisfies(dict(case, regions=[]), floor)
     raw_case = next(
