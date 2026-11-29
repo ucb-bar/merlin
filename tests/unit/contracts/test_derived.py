@@ -103,6 +103,10 @@ def test_fused_readout(design):
     result = discover(design, source)
     assert [r["exit"] for r in result["regions"]] == ["raw", "scaled"]
     assert result["partitions"] == [[], [0], [1]]
+    batched = (source.replace("tensor<", "tensor<2x").replace("(m, n, k) -> (", "(b,m,n,k) -> (b,")
+               .replace('["parallel", "parallel", "reduction"]', '["parallel", "parallel", "parallel", "reduction"]')
+               .replace("(i,j)->(i,j)", "(b,i,j)->(b,i,j)").replace('["parallel","parallel"]', '["parallel","parallel","parallel"]'))
+    assert discover(design, batched)["regions"][-1]["parameters"] == {"batch": 2, "scale": 0.5}
     changed = source.replace("math.roundeven", "math.floor")
     remaining = discover(design, changed)
     assert [r["exit"] for r in remaining["regions"]] == ["raw"]
@@ -167,6 +171,9 @@ def test_shared_rhs_partitions(design):
     assert {f"arg:{i}" for i in range(3)} <= set(space["region_boundaries"][2]["inputs"])
     assert sum(op["placement"] == "device_candidate" for op in space["operations"]) == 2
     assert sorted(report["partitions"]) == sorted([[], [0], [1], [0, 1], [2]])
+    computed = (source.replace("    %result =", "    %weight = tensor.cast %rhs : tensor<33x19xi8> to tensor<33x19xi8>\n    %result =", 1)
+                .replace("ins(%lhs, %rhs", "ins(%lhs, %weight").replace("ins(%other, %rhs", "ins(%other, %weight"))
+    assert discover(design, computed, regions_only=True)["regions"][-1]["parameters"] == {"retain": "rhs"}
 
 
 def test_pinned_quality_cohort(design, tmp_path):
