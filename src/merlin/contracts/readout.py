@@ -200,7 +200,7 @@ def recipe(
     )
     preload = any(b.get("bias_preload") for b in exits.values())
     result = dict(
-        schema="quant_recipe_v1",
+        schema="quant_recipe",
         status="derived",
         target=design.name,
         unit=mapping,
@@ -228,7 +228,7 @@ def recipe(
     # calibrated scale; RNE and signed saturation are monotone and preserve zero.
     if preload and "relu_after_narrow" in binding:
         result["epilogue"] = {
-            "schema": "integer_epilogue_v1",
+            "schema": "integer_epilogue",
             "order": ["activation", "convert", "scale", "requant"],
             "activation": {"function": "relu", "domain": "accumulator"},
             "convert": {"to": "fp32", "rounding": "half_even"},
@@ -251,13 +251,13 @@ def recipe(
     if attention := options.get("runtime_products"):
         result["families"].append("activation_contraction")
         result["dynamic"] = {
-            "schema": "dynamic_contractions_v1",
+            "schema": "dynamic_contractions",
             "families": ["activation_contraction"],
             "scales": "static_heads",
             "planes": attention["planes"],
             "smooth": None,
             "site_agreement": {
-                "schema": "dynamic_site_agreement_v1",
+                "schema": "dynamic_site_agreement",
                 "cosine_min": attention["site_cosine_min"],
                 "rel_rmse_max": attention["site_rel_rmse_max"],
             },

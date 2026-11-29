@@ -47,37 +47,37 @@
       "baremetal/mxgemmini/gen/golden_moe_mx.py"
     ]
   },
-  "public_format": "merlin.design.v1",
+  "public_format": "merlin.design",
   "source_commit": "aa81d543115b2f30ad14f4847e59f97d4140dc49",
   "status": "Standalone public descriptions. MX numerical execution, native lowering and hardware bindings are not implemented by this consumer.",
   "files": [
     {
       "path": "spec/sw.py",
-      "sha256": "4bc0d589da62ad67a4cd1bd29650233926a29c857c73a5c771028c11bc8af405",
+      "sha256": "4897896b03dca32942076f4074efe4fe67e007f16d287a2572a9152f39b5139f",
       "source_path": "examples/designs/mx_gemmini/spec/sw.py",
       "source_sha256": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b"
     },
     {
       "path": "spec/nums.py",
-      "sha256": "379ebcc4282e3a7b9aa0775d7c26561beed19693c3728fc2c32c67b3cecdc7fc",
+      "sha256": "6f8d50507a8313e005af23aeb12520f06085471d29ddd7a52c58a1051894c832",
       "source_path": "examples/designs/mx_gemmini/spec/nums.py",
       "source_sha256": "6fad7dc5bf7a401da26fb675bfe0e28c95e00c2eaeed770e596546a40ad7c863"
     },
     {
       "path": "spec/isa.py",
-      "sha256": "07211be542deb12a73b3164f79190c870973fc95259d048764a544683a3aaaea",
+      "sha256": "18cf3e795db5dd92b6badd751db05c3b5fb88a3dcebb3b13e9b759392ec59406",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a"
     },
     {
       "path": "spec/app.py",
-      "sha256": "3d8a76dd5d696ca171bd2edf7d8195ba8b646c71e26c146dfe3b213a6befd5f9",
+      "sha256": "871a5e94cff25a39742637ff54101bd1403dc0c40939ff637fc1e8e2fae606b2",
       "source_path": "examples/designs/mx_gemmini/spec/app.py",
       "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
     },
     {
       "path": "spec/config.py",
-      "sha256": "edd8a12fcaf35af79a7ed0bdca9578478eda8e4a675fb7324476c6a0bcc5e474",
+      "sha256": "1716ff98e3b1be7eedfb29232420dee979ac5a5fd64237958243aa9ac70a8b29",
       "source_paths": [
         "examples/designs/mx_gemmini/spec/sw.py",
         "examples/designs/mx_gemmini/spec/nums.py",
