@@ -7,7 +7,8 @@ the run that produced a version:
   history, the seed, and the repository of every task input), with commit,
   branch, remote and whether its working tree was dirty;
 - ``agent``: runner, Codex CLI and SDK versions, model, reasoning effort, sandbox;
-- ``experiment``: level, ablation and the granted tools with how each is enforced;
+- ``experiment``: level, ablation, feedback level and treatments, and the granted
+  tools with how each is enforced;
 - ``budget``, ``loop`` and roles;
 - ``task``: digests of the task text, instructions, grader and skills (the grader's
   contents are hidden from the author, so only its digest is recorded);
@@ -157,6 +158,8 @@ def report_markdown(rec: dict[str, Any], rounds: list[dict[str, Any]], checks: d
         "|---|---|",
         f"| outcome | **{o.get('stop_reason')}** after {o.get('rounds')} rounds |",
         f"| experiment | `{e.get('grant')}` ({e.get('level_name')}) |",
+        f"| feedback | level `{e.get('feedback_level') or 'checks'}`, treatments "
+        f"{', '.join(f'`{f}`' for f in e.get('feedback') or ()) or 'none'} |",
         f"| loop / roles | `{rec.get('loop')}` / {', '.join(rec.get('roles', []))} |",
         f"| model / effort | `{a.get('model') or 'Codex default (not pinned)'}` / `{a.get('effort') or 'default'}` |",
         f"| runner | `{a.get('runner')}` ({cli or 'codex version unknown'}, helpers {a.get('helpers', 0)}) |",
@@ -213,10 +216,14 @@ def _final_lines(final: dict[str, Any] | None) -> list[str]:
     ]  # fmt: skip
     if verdict.get("summary"):
         lines.append(f"| summary | {' / '.join(verdict['summary'].splitlines())} |")
-    metrics = verdict.get("metrics") or {}
-    for key in ("cycles", "speedup"):
-        if isinstance(metrics.get(key), (int, float)):
-            lines.append(f"| {key} (geomean) | {metrics[key]:,} |")
+    # Each tier's measurement on its own row, labelled with its fidelity and engine; never one merged number.
+    by_tier = verdict.get("metrics_by_tier") or {"": verdict.get("metrics") or {}}
+    for tier, metrics in by_tier.items():
+        basis = ", ".join(str(metrics[k]) for k in ("fidelity", "engine") if metrics.get(k))
+        where = " ".join(p for p in (f"`{tier}`" if tier else "", f"({basis})" if basis else "") if p)
+        for key in ("cycles", "speedup"):
+            if isinstance(metrics.get(key), (int, float)):
+                lines.append(f"| {key} (geomean){' ' + where if where else ''} | {metrics[key]:,} |")
     artifacts = verdict.get("artifacts") or []
     if artifacts:
         lines += ["", "Executables (self-checking; each runs on FireSim with the command shown):", ""]

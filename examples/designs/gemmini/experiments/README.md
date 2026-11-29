@@ -48,7 +48,7 @@ Copy `raw-matmul/` and change these parts:
 | `starter/` | the workspace the agent starts from | Copied once per run. Keep it small; the agent edits it. |
 | `grader/` | the independent grader | One command per tier that prints `{"passed", "score", "summary", "checks"}`. Must not import the agent's code into its own process: run it in a child process with a time limit, as `grade.py` does. Keep held-out cases in a mode (`grade.py final`) that only a final tier runs. |
 | `run.json` | the run config | Pin `codex.model` and `codex.effort`. Put the grader directory in `codex.deny_read` and name it in `audit.forbidden`. Use `{python}` in grader commands that need Merlin. Mark the held-out tier `"final": true` and set `"eval": {"seed": N}`. |
-| `study.json` | the arms and repeats | Each arm is `{"level": N, "with": [...], "without": [...]}`. Every arm shares the task, grader, budget, model and effort, so only the grant varies. |
+| `study.json` | the arms and repeats | Each arm is `{"level": N, "with": [...], "without": [...]}`, optionally with `"feedback": [...]` and `"feedback_level"`. Every arm shares the task, grader, budget, model and effort, so only the grant varies. |
 | `skills/` (optional) | task-specific helper scripts with a `SKILL.md` | Listed in `task.skills`. Granted at every level, removable with `"without": ["<skill name>"]`. |
 
 ## What makes a study valid
@@ -62,9 +62,22 @@ Copy `raw-matmul/` and change these parts:
 - **Repeat.** One run per arm says little. Set `repeats` to at least 3 before comparing arms, and report the solved count, not only the mean.
 - **Budgets are part of the treatment.** Keep `budget` identical across arms; a larger budget is a different experiment.
 
-## Held-out grading, seeds, notices and cost
+## Held-out grading, advisory tiers, feedback levels, seeds, notices and cost
 
 **Final tiers.** Each experiment's grader has two kinds of tier. The `public` tier runs after every round, and its failures go back to the agent in the next brief. The `final` tier (`"final": true` in `run.json`) holds the held-out cases. It never runs during the run, so the agent never learns how many of them fail and cannot tune its work against them. When the run stops, the architect runs the final tier once on the last graded round and records the result: `final_passed` and `final_fraction` in `summary.json`, the full verdict in `state.json`, and for compiler runs a `final` section in `experiment/reproduce.json`. Report both: "solved" means the public tiers pass, and the final result says whether the solution holds on cases the agent never saw. The final result never changes how the run stopped. To grade a stopped run's final tier again (for example after fixing the grader), run `python -m merlin.agent final <run.json> --run-dir <run dir>`; it runs no agent turns.
+
+**Advisory tiers.** A tier marked `"advisory": true` runs every round after the gating tiers, even when they stopped at a failure. Its result is recorded in the round verdict under `advisory` and shown in the brief under "Advisory tiers (do not gate)", but it never decides whether the round passes, its score, the plateau or the stop; a grader error in it is only noted. Use it for checks the author should hear about without being graded on them, such as RTL checks (the historical EL4 treatment; its checker is ported separately as a grader command). A tier cannot be both advisory and final.
+
+**Feedback levels.** `"experiment": {"feedback_level": ...}` (or a study arm's `"feedback_level"`) sets how much the brief tells the author between rounds, an experiment axis next to the tool levels EL1-EL4. Each level adds to the one before:
+
+| Level | The brief gives |
+| --- | --- |
+| `verdict` | per round: passed or not and how many checks pass; no check names or details, regressions only as a count |
+| `checks` (default) | the failing checks with details, regressions, the grader summary and advisory tiers |
+| `performance` | plus the last round's cycles per tier, each labelled with fidelity and engine ("4,627 cycles (approximate, spike-timing)"), per-program cycles, speedup over the baseline, and a cycles column per tier in the round table; a change of engine or fidelity between rounds is stated, never compared |
+| `profile` | plus the engines' profile measurements (busy cycles per unit, utilization, instruction classes, trace files), capped |
+
+A level other than `checks` is part of the grant id (`EL3@performance`), so arms at different levels never compare as equal; `reproduce.json` and `REPORT.md` record it. The study report notes when arms differ in feedback level, warns when they also differ in tools, summarises cycles per tier, fidelity and engine without pooling them, and warns when a tier's fidelity or engine build differs between runs. Final tiers stay invisible at every level. The author's own `oot_run` action is a tool grant, not feedback: its output does not depend on the level.
 
 **Eval seed.** `"eval": {"seed": 1}` in `run.json` is passed to final tiers as `MERLIN_EVAL_SEED` (with `MERLIN_FINAL=1`). A grader that draws random held-out programs uses it, so every arm and repeat of a study is graded on the same programs. Change the seed only between studies, never between arms.
 

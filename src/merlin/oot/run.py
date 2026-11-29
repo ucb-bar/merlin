@@ -35,14 +35,18 @@ For each program drawn (as the probe draws them), ``run``:
 4. runs the ELF on the engine with a time limit.
 
 Engines live in :mod:`merlin.oot.engines`, each with a fidelity (functional,
-approximate, rtl, fpga) that the verdict reports beside the cycle counts.
+approximate, rtl, fpga) that the verdict reports beside the cycle counts. Before any
+work the engine's build is checked against its pin (:mod:`merlin.oot.engines.pins`);
+a mismatch is a grader error unless ``unpinned``, and the verdict records the result
+as ``metrics.engine_build``.
 
 The ELFs are self-checking, so the same files run on FireSim with ``fpga-run-elf``.
 Tools come from the chipyard checkout ``$MERLIN_EXT_CHIPYARD`` (environment or
 ``.env``): the toolchain in ``$RISCV`` or its ``.conda-env/riscv-tools``, and Spike
 from there, with ``--extension=<target>`` when ``lib<target>.so`` is installed beside
 it. The Verilator simulator is ``$MERLIN_<TARGET>_VERILATOR``, else
-``sims/verilator/simulator-chipyard.harness-<Target>RocketConfig``.
+``sims/verilator/simulator-chipyard.harness-<Target>RocketConfig``; the gsim emulator is
+``$MERLIN_<TARGET>_GSIM`` (or ``$MERLIN_GSIM_EMU_<TARGET>``).
 """
 
 from __future__ import annotations
@@ -64,7 +68,7 @@ from merlin.common.paths import env as config_env
 from merlin.common.paths import target_env_name
 from merlin.oot import engines
 from merlin.oot.composition import resolve
-from merlin.oot.engines import MARKER, Job, ToolsMissing, read_result
+from merlin.oot.engines import MARKER, Job, ToolsMissing, pins, read_result
 from merlin.oot.manifest import load
 from merlin.oot.probe import ABIS, Program, _check_record, _jail, _run, draw, eval_seed
 from merlin.verification import reference
@@ -284,6 +288,8 @@ class RunReport:
     results: list[Outcome] = field(default_factory=list)
     build_error: str | None = None
     out: str = ""
+    # How the engine build compares with its pin (merlin.oot.engines.pins.check).
+    engine_build: dict | None = None
 
     @property
     def passed(self) -> bool:
@@ -306,18 +312,24 @@ def run(
     max_dim: int = 96,
     isa: str | None = None,
     tools: Tools | None = None,
+    unpinned: bool = False,
 ) -> RunReport:
-    """Compile, link and execute ``count`` fresh programs on ``engine``; check every output element."""
+    """Compile, link and execute ``count`` fresh programs on ``engine``; check every output element.
+
+    Raises ToolsMissing when this host lacks the engine, and PinMismatch when its build is not
+    the pinned one (unless ``unpinned``), both before any work.
+    """
     runner = engines.get(engine)
     manifest = load(repo)
     plan = resolve(repo)
     tools = tools or Tools.find()
     tools.command(engine, Path("forward.elf"), manifest.target, isa=isa)  # raises ToolsMissing before any work
+    engine_build = pins.check(runner, tools, manifest.target, unpinned=unpinned)
     seed = eval_seed(seed)
     programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim)
     out = (out or default_out(engine, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    report = RunReport(engine, seed, [p.describe() for p in programs], out=str(out))
+    report = RunReport(engine, seed, [p.describe() for p in programs], out=str(out), engine_build=engine_build)
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
     if manifest.build:
@@ -338,7 +350,9 @@ def run(
     for index, program in enumerate(programs):
         outcome, job = _build(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
         report.results.append(outcome)
-        jobs += [job] if job else []
+        if job:
+            job.unpinned = unpinned
+            jobs.append(job)
     for first in range(0, len(jobs), runner.batch):
         start = time.monotonic()
         group = jobs[first : first + runner.batch]
@@ -450,9 +464,9 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
         if baseline is not None:
             b = others.get(r.program)
             passed = passed and b is not None and b.passed
-            if b is not None and not b.passed:
-                detail += f"; baseline failed: {b.detail}"
-            if passed and r.cycles:
+            if b is not None and not b.passed:  # a failing check is shown at every level: no cycles in it
+                detail = f"{'correct' if r.passed else detail}; baseline failed: {b.detail}"
+            if passed and r.cycles and b.cycles:  # an approximate engine may have no estimate for either
                 speedups[r.program] = round(b.cycles / r.cycles, 4)
                 detail += f", baseline {b.cycles} cycles, speedup {speedups[r.program]}x"
         checks.append({"name": r.program, "passed": passed, "detail": detail})
@@ -460,8 +474,9 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
         if failed:
             checks.insert(0, {"name": name, "passed": False, "detail": failed})
     fidelity = engines.get(report.engine).fidelity
+    engine_build = report.engine_build or {"pinned": False, "state": "unchecked"}
     metrics = {"cycles": geomean(cycles.values()), "cycles_by_program": cycles, "engine": report.engine,
-               "fidelity": fidelity}  # fmt: skip
+               "fidelity": fidelity, "engine_build": engine_build}  # fmt: skip
     if profiles:
         metrics["profile_by_program"] = profiles
     if baseline is not None:
@@ -471,11 +486,11 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
                  for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)
     correct = sum(c["passed"] for c in checks)
+    # The summary says only what is correct: the agent's brief shows it at every feedback level, while
+    # cycles and speedups (in metrics) reach the agent only at the performance level.
     summary = f"{correct}/{len(checks)} programs correct on {report.engine} (seed {report.seed})"
-    if metrics["cycles"]:
-        summary += f", geomean {metrics['cycles']:.0f} cycles ({fidelity})"
-    if baseline is not None and metrics.get("speedup"):
-        summary += f", geomean speedup {metrics['speedup']}x over the baseline"
+    if report.engine_build is not None and not engine_build["pinned"]:
+        summary += f"; engine build {engine_build['state']}, not pinned"
     return {"passed": passed, "summary": summary, "checks": checks, "metrics": metrics, "artifacts": artifacts,
             "seed": report.seed, "engine": report.engine, "programs": report.programs}  # fmt: skip
 

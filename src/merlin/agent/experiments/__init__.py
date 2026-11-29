@@ -5,7 +5,10 @@ A level describes what the author *receives*, never a result. An experiment is a
 level plus an ablation, written ``EL3+web_search-cca``: ``--with`` adds tools the
 level lacks, ``--without`` removes tools it has. A feedback treatment the run
 turns on (``experiment.feedback``) is appended as ``~name``, as in
-``EL3~unused-tools``, because it changes what the author is told. :func:`resolve` turns that into
+``EL3~unused-tools``, because it changes what the author is told. For the same reason a
+feedback level other than the default (``experiment.feedback_level``, see
+:data:`merlin.agent.config.FEEDBACK_LEVELS`) is appended as ``@level``, as in
+``EL3@performance``. :func:`resolve` turns that into
 a :class:`Grant`, which the architect records with the run, so two runs are
 comparable exactly when their grant ids match.
 
@@ -21,6 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL
 from merlin.agent.nodes.tools import TOOLS, ToolSpec
 
 
@@ -66,6 +70,7 @@ class Grant:
     added: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
     feedback: tuple[str, ...] = ()
+    feedback_level: str = DEFAULT_FEEDBACK_LEVEL
 
     @property
     def id(self) -> str:
@@ -73,6 +78,7 @@ class Grant:
             self.level.id
             + "".join(f"+{n}" for n in self.added)
             + "".join(f"-{n}" for n in self.removed)
+            + ("" if self.feedback_level == DEFAULT_FEEDBACK_LEVEL else f"@{self.feedback_level}")
             + "".join(f"~{n}" for n in self.feedback)
         )
 
@@ -92,6 +98,7 @@ class Grant:
             "added": list(self.added),
             "removed": list(self.removed),
             "feedback": list(self.feedback),
+            "feedback_level": self.feedback_level,
         }
 
 
@@ -102,8 +109,9 @@ def resolve(
     drop: Iterable[str] = (),
     extra: Iterable[ToolSpec] = (),
     feedback: Iterable[str] = (),
+    feedback_level: str = DEFAULT_FEEDBACK_LEVEL,
 ) -> Grant:
-    """The tools for ``level`` with ``add`` and ``drop`` applied, and the feedback treatments on.
+    """The tools for ``level`` with ``add`` and ``drop`` applied, the feedback treatments on, and the feedback level.
 
     ``extra`` are task-provided tools (skills) granted at every level; they can be
     dropped by name like any other. Contradictions are errors, not no-ops: adding
@@ -128,7 +136,8 @@ def resolve(
         if name not in base:
             raise ValueError(f"{_level(level).id} does not grant {name!r}")
     names = [n for n in base if n not in drop] + list(add)
-    return Grant(_level(level), tuple(available[n] for n in names), add, drop, tuple(dict.fromkeys(feedback)))
+    tools = tuple(available[n] for n in names)
+    return Grant(_level(level), tools, add, drop, tuple(dict.fromkeys(feedback)), feedback_level)
 
 
 def _level(number: int) -> Level:

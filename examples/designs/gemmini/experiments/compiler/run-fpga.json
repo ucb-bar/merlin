@@ -1,0 +1,253 @@
+{
+  "name": "gemmini-compiler",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "tools": [
+      "oot"
+    ],
+    "paths": {
+      "DESIGN": "../../spec"
+    }
+  },
+  "loop": "compiler",
+  "oot": {
+    "target": "gemmini",
+    "flavor": "xdsl",
+    "design_input": "DESIGN",
+    "levels": [
+      "tile",
+      "isa"
+    ]
+  },
+  "experiment": {
+    "level": 1
+  },
+  "codex": {
+    "runner": "exec",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "thread": "continue",
+    "cli_version": "0.167.1"
+  },
+  "grader": {
+    "snapshot": true,
+    "tiers": [
+      {
+        "name": "format",
+        "cwd": "grader",
+        "timeout_s": 120,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "check",
+          "--verdict",
+          "--forbid",
+          "three_panels",
+          "--forbid",
+          "partial_tiles",
+          "--forbid",
+          "declared_workload"
+        ]
+      },
+      {
+        "name": "probe",
+        "cwd": "grader",
+        "timeout_s": 900,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "probe",
+          "--verdict",
+          "--count",
+          "6",
+          "--families",
+          "matmul,matmul_chain",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "rtl",
+        "cwd": "grader",
+        "timeout_s": 900,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--engine",
+          "verilator",
+          "--count",
+          "3",
+          "--families",
+          "matmul,matmul_chain",
+          "--max-dim",
+          "16",
+          "--timeout",
+          "240",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "public-phase",
+        "cwd": "../../../../../tests/fixtures/frontend/int8",
+        "timeout_s": 1200,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--bundle",
+          ".",
+          "--whole-phase",
+          "--verdict",
+          "--engine",
+          "verilator",
+          "--timeout",
+          "900",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "rtl-checks",
+        "cwd": "grader",
+        "timeout_s": 600,
+        "advisory": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "rtl-checks",
+          "--verdict",
+          "--min-level",
+          "4",
+          "--count",
+          "3",
+          "--families",
+          "matmul",
+          "--max-dim",
+          "16",
+          "--timeout",
+          "120",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "probe-final",
+        "cwd": "grader",
+        "timeout_s": 3600,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "probe",
+          "--verdict",
+          "--count",
+          "32",
+          "--families",
+          "matmul,matmul_bias,matmul_chain",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "verilator",
+        "cwd": "grader",
+        "timeout_s": 2400,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--engine",
+          "verilator",
+          "--count",
+          "4",
+          "--families",
+          "matmul,matmul_bias,matmul_chain",
+          "--max-dim",
+          "24",
+          "--timeout",
+          "480",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "model",
+        "cwd": "grader",
+        "timeout_s": 2400,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--verdict",
+          "--engine",
+          "verilator",
+          "--sites",
+          "3",
+          "--max-macs",
+          "2097152",
+          "--timeout",
+          "900",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "whole-phase",
+        "cwd": "grader",
+        "timeout_s": 21600,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--whole-phase",
+          "--verdict",
+          "--engine",
+          "verilator",
+          "--timeout",
+          "18000",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "fpga",
+        "cwd": "grader",
+        "timeout_s": 2400,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--engine",
+          "firesim",
+          "--count",
+          "3",
+          "--families",
+          "matmul,matmul_bias",
+          "--max-dim",
+          "32",
+          "--timeout",
+          "1800",
+          "--sandbox"
+        ]
+      }
+    ]
+  },
+  "budget": {
+    "max_rounds": 8,
+    "min_rounds": 2,
+    "round_timeout_s": 1800,
+    "plateau_rounds": 3
+  }
+}

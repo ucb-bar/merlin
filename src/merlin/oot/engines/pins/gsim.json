@@ -1,0 +1,41 @@
+{
+  "engine": "gsim",
+  "fidelity": "rtl",
+  "sources": [
+    {
+      "name": "gsim",
+      "repo": "git@github.com:copparihollmann/gsim.git",
+      "commit": "f38de1704dac25b540d1552fbe1d23fc48463212",
+      "env": "MERLIN_EXT_GSIM"
+    }
+  ],
+  "build": {
+    "config": "GemminiRocketConfig",
+    "harness": "chipyard.harness.TestHarness (gsim chipyard_harness)",
+    "memory_model": "mm_magic",
+    "plusargs": [
+      "+loadmem=<elf>",
+      "+max-cycles=200000000"
+    ],
+    "firrtl_sha256": "da2c38c1bdc5c7ddf1c12c0d4a10a41323bf420c869351e52f796d41db325485",
+    "emitter_sha256": "0f9151d180ef1566700e5a335ff0e5cee6fb6485a201f6b945e913bc3080586b",
+    "cxx_compiler_sha256": "db19bad939a900b7635c4b19bc3b5029a888d02551da1f60e87745056a354d10",
+    "emitter_flags": [
+      "--dynamic-clocks",
+      "--log-level=1",
+      "--supernode-max-size=65",
+      "--cpp-max-size-KB=8192",
+      "--comb-extmod=EICG_wrapper"
+    ],
+    "inputs_sha256": "dc5d86f740af65993e13b8d5ddccb3c6addff45cd014fc97459ab109a3d98960",
+    "receipt_schema": "merlin.gsim-model-build.v3"
+  },
+  "binaries": {
+    "gemmini": {
+      "env": "MERLIN_GSIM_EMU_GEMMINI",
+      "path": "",
+      "sha256": "62649718c4a5e8e93d84adb20533a055a92f8b427059847dbb6cd23227747ab0"
+    }
+  },
+  "remote": null
+}

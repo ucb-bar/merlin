@@ -77,11 +77,13 @@ architect.run
  ├─ open one session per role in the loop (own sandbox, tools, thread, developer instructions)
  └─ round k:
      ├─ budget left? (rounds, wall time, tokens, cost) ── no ──► stop: max_rounds / wall_budget / token_budget / cost_budget
-     ├─ brief: rebuilt from recorded rounds (checks failing now, regressions, last report, reviewer findings),
+     ├─ brief: rebuilt from recorded rounds at the run's feedback level (checks failing now, regressions,
+     │         advisory tiers, cycles, profiles, last report, reviewer findings),
      │         plus an operator notice and the unused-tools treatment, when present
      ├─ author turn ── rate limited, no work done ──► wait, rerun round k (or stop: rate_limited)
      │              ── never ran / quota ──► stop: agent_did_not_run / quota_exhausted (resumable)
-     ├─ snapshot workspace ─► grade ladder of non-final tiers (cheapest first, stop at first failure)
+     ├─ snapshot workspace ─► grade ladder of gating tiers (cheapest first, stop at first failure),
+     │                        then every advisory tier (recorded and shown, never deciding)
      ├─ audit transcript for hidden paths
      ├─ [review loop] reviewer turn, read-only; findings go into the next brief, never into the decision
      ├─ record round, checkpoint
@@ -108,6 +110,14 @@ A tier marked `"final": true` holds the held-out checks. It never runs in a roun
 - If no round was graded (for example the agent never ran), final grading is skipped and `state.final.skipped` says why. A resumed run that stops without grading a new round keeps its final grade; one that graded new rounds is graded again on its new last round.
 - `python -m merlin.agent final CONFIG [--run-dir DIR]` grades a stopped run's final tiers again without agent turns. It updates `state.json` and `summary.json`, not the version tag.
 - `"hidden": true` tiers are refused at load: they ran every round and told the agent how many hidden checks failed, which is tuning against the test set.
+
+### Advisory tiers
+
+A tier marked `"advisory": true` runs every round after the ladder, even when the ladder stopped at a failing tier, on the same snapshot and with the same environment. Its verdict is recorded in the round verdict under `advisory` (by tier name) and shown in the brief at feedback level `checks` and above, under "Advisory tiers (do not gate)". It never changes `passed`, the checks, the score, the top tier, the plateau counter or any stop decision. A grader error in an advisory tier is noted in the brief and recorded in its entry; it is not the round's grader error. A tier cannot be both advisory and final, and a config needs at least one tier that is neither. This is how an RTL-checks treatment (the historical EL4 feedback) plugs in: add the checker's grader command as an advisory tier.
+
+### Measurements per tier
+
+A verdict's `metrics` may carry measurements (`cycles`, `cycles_by_program`, `engine`, `fidelity`, `engine_build`, `profile_by_program`, `speedup`; see `merlin oot run`). The combined round verdict keeps each tier's metrics under `metrics_by_tier`, so an approximate engine tier and an RTL tier that both report `cycles` never overwrite each other. `metrics` stays as the flat view older readers use; a tier that reports `cycles` replaces everything an earlier cycle-reporting tier put there, so it never mixes two tiers' measurements.
 
 ### Operator notice
 
@@ -168,7 +178,7 @@ A level says what the author *receives*, never a result. Levels are a nested lad
 | EL1 | raw baseline | none | Codex's shell and `apply_patch` only |
 | EL2 | Merlin infrastructure | `design`, `frontend` | **remapped**: the historical EL2 granted the C++ out-of-tree generators, which this branch lacks; runs are not comparable with historical EL2 |
 | EL3 | Merlin-assisted | `cca` | |
-| EL4 | RTL-informed | `circt` | the historical EL4's advisory RTL-check feedback is not migrated, so feedback matches EL3 |
+| EL4 | RTL-informed | `circt` | the historical EL4 advisory RTL-check feedback is `merlin oot rtl-checks`, an advisory grader tier; a run config carries it for every arm with `--min-level 4`, so only EL4 arms get findings |
 
 An ablation is a level plus `--with TOOL` / `--without TOOL`. The run records it as a grant id such as `EL3+web_search-cca` in `grant.json`, `state.json` and `summary.json`. Two runs are comparable exactly when their grant ids match. Contradictions are errors: adding a tool the level already has, or removing one it lacks, would make the id misreport what changed. Task skills (`task.skills`) are granted at every level and can be removed by name like any tool.
 
@@ -177,6 +187,17 @@ A feedback treatment changes what the brief tells the author without changing th
 | Treatment | Adds to the brief |
 | --- | --- |
 | `unused-tools` | the granted Merlin tools the author did not call last round (from `RoundRecord.tool_calls`) |
+
+The feedback level (`"experiment": {"feedback_level": "performance"}`, or `--feedback-level`) sets how much the brief says between rounds. Each level adds to the one before; an unknown level is a config error. A level other than the default is part of the grant id (`EL3@performance`, `EL3@verdict~unused-tools`) and is recorded in `grant.json`, `reproduce.json` and `REPORT.md`. Treatments are independent of the level.
+
+| Level | The brief gives |
+| --- | --- |
+| `verdict` | per round: passed or not and how many checks pass. No check names, details or grader summary; regressions only as a count |
+| `checks` (default) | the round table with score and top tier, the grader summary, failing checks with clipped details, regressions by name, advisory tiers |
+| `performance` | plus the last round's cycles per tier (geomean, per program, speedup over the baseline), each labelled with fidelity and engine ("4,627 cycles (approximate, spike-timing)"), and a cycles column per measuring tier in the round table. Only correct programs have cycles. Numbers of different fidelity or engine are never set against each other, and a change of engine or fidelity between rounds is stated |
+| `profile` | plus the engines' profile measurements (`metrics.profile_by_program`: busy cycles per unit, utilization, instruction classes, trace files), capped |
+
+Final tiers stay invisible at every level. The author's own `oot` tool (`oot_run`) is part of the grant, not of the feedback: what it prints does not depend on the feedback level.
 
 The 16 grantable tools:
 
@@ -260,7 +281,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
   "task": {"prompt_file": "task.md", "instructions_file": "instructions.md", "skills": ["skills/public-check"]},
   "workspace_template": "starter",
   "loop": "improve",
-  "experiment": {"level": 1, "with": [], "without": [], "feedback": []},
+  "experiment": {"level": 1, "with": [], "without": [], "feedback": [], "feedback_level": "checks"},
   "codex": {"runner": "exec", "effort": "low", "thread": "continue", "deny_read": ["grader"]},
   "grader": {"snapshot": true, "tiers": [
     {"name": "public", "argv": ["python3", "grade.py", "public"], "cwd": "grader", "timeout_s": 60},
@@ -275,7 +296,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
 - Relative paths resolve against the config file.
 - `workspace` defaults to `<run_dir>/workspace`, and `run_dir` to `./out/agent/<name>`.
 - A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`, optionally `"metrics"` and `"artifacts"`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND`, `MERLIN_LOOP_RUN_DIR` and `MERLIN_LOOP_DENY`; final tiers also `MERLIN_FINAL` and `MERLIN_EVAL_SEED`.
-- A crash, timeout or missing verdict is a `grader_error`, never a failing grade.
+- A crash, timeout or missing verdict is a `grader_error`, never a failing grade (in an advisory tier it is only noted). A tier may be `"final": true` or `"advisory": true`, not both.
 - `price` is USD per million tokens (Merlin ships no prices). With it, `summary.json` and `reproduce.json` record `cost_usd`, and `budget.max_cost_usd` stops the run before a round once the cost reaches it (`cost_budget`). `max_cost_usd` without `price` is a config error. When some turn's usage is unknown, the cost is a lower bound (`usage_complete: false`).
 
 ## Relation to the earlier harnesses
@@ -301,4 +322,4 @@ Not ported:
 - certification repair
 - Phase-2 search
 - the bwrap outer sandbox
-- the historical EL2 C++ generators and the EL4 RTL-check feedback treatment
+- the historical EL2 C++ generators

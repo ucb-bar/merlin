@@ -1,16 +1,35 @@
 """The round brief: the loop's memory, handed to the agent at the start of each round.
 
 It is rebuilt from the recorded rounds every time, so it never drifts from what
-was actually graded. It holds the progress table, the checks failing now, the
-checks that used to pass (regressions), and the agent's own last report. Final
-tiers never appear: they run only after the run stops.
+was actually graded. How much it says is the experiment's feedback level
+(``experiment.feedback_level``, see :data:`merlin.agent.config.FEEDBACK_LEVELS`);
+each level adds to the one before:
+
+``verdict``      a table of rounds with passed or not and how many checks pass; no
+                 check names, details or grader summary, and regressions only as a count.
+``checks``       the default: the table with score and top tier, the grader summary,
+                 the checks failing now with their details, the checks that used to
+                 pass (regressions), and the advisory tiers' results under a heading
+                 that says they do not gate.
+``performance``  the last round's cycles per tier (geomean, per program, speedup over
+                 the baseline), each labelled with its fidelity and engine, and a cycles
+                 column per measuring tier in the table. Only correct programs have
+                 cycles. Numbers of different fidelity or engine are never set against
+                 each other; a change of engine or fidelity between rounds is stated.
+``profile``      the engines' profile measurements (``metrics.profile_by_program``:
+                 busy cycles per unit, utilization, instruction mix, trace files), capped.
+
+Every level keeps the agent's own last report, the reviewer's findings and the
+timeout note. Final tiers never appear at any level: they run only after the run
+stops. What the agent learns from its own tools (the ``oot`` tool's ``oot_run``
+action) is part of its grant, not of this feedback, and no level changes it.
 
 Two additions do not come from the rounds:
 
 - an operator notice: ``<run_dir>/notice.md``, if present, is appended once and
   then moved into the round directory, which records that it was delivered;
 - the ``unused-tools`` feedback treatment (``experiment.feedback``): the granted
-  Merlin tools the author did not call last round.
+  Merlin tools the author did not call last round. Treatments are independent of the level.
 """
 
 from __future__ import annotations
@@ -19,10 +38,12 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from merlin.agent import prompts
 from merlin.agent.codex.transcript import clip
+from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS
+from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
 
 if TYPE_CHECKING:
@@ -31,37 +52,69 @@ if TYPE_CHECKING:
 MAX_FAILURES = 12
 DETAIL_CAP = 1200
 NOTICE = "notice.md"
+MAX_CYCLE_COLUMNS = 3
+MAX_PROGRAMS = 8
+MAX_PROFILE_PROGRAMS = 6
+MAX_PROFILE_ITEMS = 8
+PROFILE_LINE_CAP = 600
+PROFILE_CAP = 4000
 
 
-def build(state: RunState) -> str | None:
+def _at_least(level: str, floor: str) -> bool:
+    order = list(FEEDBACK_LEVELS)
+    return order.index(level) >= order.index(floor)
+
+
+def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL) -> str | None:
     """The feedback brief from the recorded rounds (or the seed's grade before round 0)."""
     if not state.rounds:
-        return seed_brief(state.seed) if state.seed else None
-    lines = ["# Grading feedback", "", "| round | passed | checks | score | top tier |", "|---|---|---|---|---|"]
+        return seed_brief(state.seed, level) if state.seed else None
+    names = _at_least(level, "checks")
+    columns = _cycle_columns(state) if _at_least(level, "performance") else []
+    if names:
+        head = "| round | passed | checks | score | top tier |" + "".join(f" {c.header} |" for c in columns)
+        lines = ["# Grading feedback", "", head, "|---|---|---|---|---|" + "---|" * len(columns)]
+    else:
+        lines = ["# Grading feedback", "", "| round | passed | checks |", "|---|---|---|"]
     for r in state.rounds:
         v = r.verdict_obj
         status = "error" if v.error else ("yes" if v.passed else "no")
+        if not names:
+            lines.append(f"| {r.index} | {status} | {v.n_passed}/{len(v.checks)} |")
+            continue
         lines.append(
             f"| {r.index} | {status} | {v.n_passed}/{len(v.checks)} | "
             f"{'' if v.score is None else f'{v.score:.3g}'} | {v.tier or '-'} |"
+            + "".join(f" {c.cell(r.index)} |" for c in columns)
         )
+    if columns:
+        lines += _column_legend(columns)
 
     last = state.rounds[-1]
     v = last.verdict_obj
     if v.error:
         # Grader failures are infrastructure problems; their detail may name hidden paths.
         lines += ["", "The last grade could not be computed. Treat the earlier feedback as current."]
-    if v.summary:
-        lines += ["", "## Grader summary", "", v.summary]
-    failing = v.failing()
-    if failing:
-        lines += ["", f"## Failing checks after round {last.index}", ""]
-        lines += _check_lines(failing)
-
     regressed = _regressions(state)
-    if regressed:
-        lines += ["", "## Regressions", "", "These passed in an earlier round and fail now:", ""]
-        lines += [f"- `{name}`" for name in regressed]
+    if names:
+        if v.summary:
+            lines += ["", "## Grader summary", "", v.summary]
+        failing = v.failing()
+        if failing:
+            lines += ["", f"## Failing checks after round {last.index}", ""]
+            lines += _check_lines(failing)
+        if regressed:
+            lines += ["", "## Regressions", "", "These passed in an earlier round and fail now:", ""]
+            lines += [f"- `{name}`" for name in regressed]
+        lines += _advisory_lines(v)
+    elif regressed:
+        n = len(regressed)
+        counted = "1 check that passed in an earlier round fails" if n == 1 else f"{n} checks that passed earlier fail"
+        lines += ["", "## Regressions", "", f"{counted} now."]
+    if _at_least(level, "performance"):
+        lines += _performance_lines(state)
+    if _at_least(level, "profile"):
+        lines += _profile_lines(last.index, v)
 
     report = last.report or {}
     if report.get("summary"):
@@ -80,10 +133,8 @@ def build(state: RunState) -> str | None:
     return "\n".join(lines) + "\n"
 
 
-def seed_brief(seed: dict) -> str:
+def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL) -> str:
     """The first brief of a seeded run: where it starts, and the seed's grade before round 0."""
-    from merlin.agent.nodes.steps.grade import Verdict
-
     verdict = Verdict.from_dict(seed["verdict"])
     if verdict.error:
         grade = "The grader could not score it (grader error)."
@@ -91,7 +142,7 @@ def seed_brief(seed: dict) -> str:
         state = "passed" if verdict.passed else "failed"
         grade = f"It {state} {verdict.n_passed}/{len(verdict.checks)} checks."
         failing = verdict.failing()
-        if failing:
+        if failing and _at_least(level, "checks"):
             grade += "\n\n" + "\n".join(_check_lines(failing))
     text = prompts.render("turns/seed", source=seed["source"], commit=seed["commit"][:12], grade=grade)
     return text + "\n"
@@ -144,6 +195,210 @@ def _regressions(state: RunState) -> list[str]:
     return [c.name for c in state.rounds[-1].verdict_obj.failing() if c.name in ever_passed]
 
 
+# ---- advisory tiers ------------------------------------------------------------------------
+
+
+def _advisory_lines(v: Verdict) -> list[str]:
+    if not v.advisory:
+        return []
+    lines = [
+        "", "## Advisory tiers (do not gate)", "",
+        "These run every round after the grading ladder. They never decide whether a round passes, "
+        "its score, or when the run stops.", "",
+    ]  # fmt: skip
+    for name, data in v.advisory.items():
+        a = Verdict.from_dict(data)
+        if a.error:
+            lines.append(f"- `{name}`: could not be computed (grader error); it does not affect the run.")
+            continue
+        count = f"{a.n_passed}/{len(a.checks)} checks pass" if a.checks else ("passed" if a.passed else "failed")
+        lines.append(f"- `{name}`: {count}" + (f". {clip(a.summary, DETAIL_CAP)}" if a.summary else ""))
+        failing = [Check(f"{name}/{c.name}", c.passed, c.detail) for c in a.failing()]
+        lines += ["  " + line for line in _check_lines(failing)]
+    return lines
+
+
+# ---- performance ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Measure:
+    """One tier's measurement in one round: its metrics, which carry cycles, engine and fidelity."""
+
+    tier: str
+    metrics: dict[str, Any]
+    advisory: bool = False
+
+    @property
+    def name(self) -> str:
+        return f"`{self.tier}`" + (" (advisory)" if self.advisory else "")
+
+    @property
+    def cycles(self) -> float | None:
+        c = self.metrics.get("cycles")
+        return c if isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0 else None
+
+    @property
+    def basis(self) -> tuple[Any, ...]:
+        """What must match for two measurements to be comparable: fidelity, engine and engine binary."""
+        build = self.metrics.get("engine_build")
+        binary = build.get("sha256") if isinstance(build, dict) else None
+        return (self.metrics.get("fidelity"), self.metrics.get("engine"), binary)
+
+    @property
+    def label(self) -> str:
+        fidelity, engine = self.metrics.get("fidelity"), self.metrics.get("engine")
+        parts = [str(fidelity or "fidelity not reported"), str(engine or "engine not reported")]
+        build = self.metrics.get("engine_build")
+        if isinstance(build, dict) and build.get("pinned") is False:
+            parts.append("unpinned build")
+        return ", ".join(parts)
+
+
+def _measures(v: Verdict) -> list[Measure]:
+    """Every tier of a round verdict that reported cycles, gating tiers first, then advisory tiers."""
+    found = [Measure(t, m) for t, m in v.metrics_by_tier.items()]
+    if not v.metrics_by_tier and v.metrics:  # a verdict recorded before metrics were kept per tier
+        found.append(Measure("all tiers", v.metrics))
+    found += [Measure(t, a["metrics"], True) for t, a in v.advisory.items() if a.get("metrics")]
+    return [m for m in found if "cycles" in m.metrics]
+
+
+@dataclass
+class _Column:
+    """The cycles of one tier across rounds, for the round table."""
+
+    tier: str
+    advisory: bool
+    by_round: dict[int, Measure]
+
+    @property
+    def header(self) -> str:
+        return f"{self.tier} cycles" + (" (advisory)" if self.advisory else "")
+
+    def cell(self, index: int) -> str:
+        m = self.by_round.get(index)
+        return "-" if m is None or m.cycles is None else f"{m.cycles:,.0f}"
+
+
+def _cycle_columns(state: RunState) -> list[_Column]:
+    columns: dict[tuple[str, bool], _Column] = {}
+    for r in state.rounds:
+        for m in _measures(r.verdict_obj):
+            key = (m.tier, m.advisory)
+            columns.setdefault(key, _Column(m.tier, m.advisory, {})).by_round[r.index] = m
+    return list(columns.values())[:MAX_CYCLE_COLUMNS]
+
+
+def _column_legend(columns: list[_Column]) -> list[str]:
+    lines = ["", "Cycles are the geomean over the programs whose output was correct; - means not measured."]
+    for c in columns:
+        spans: list[tuple[int, Measure]] = []
+        for index, m in sorted(c.by_round.items()):
+            if not spans or spans[-1][1].basis != m.basis:
+                spans.append((index, m))
+        if len(spans) == 1:
+            lines.append(f"- {c.header}: {spans[0][1].label}")
+            continue
+        parts = "; ".join(f"{m.label} from round {index}" for index, m in spans)
+        lines.append(f"- {c.header}: {parts}. The engine or fidelity changed, so these rounds are not comparable.")
+    return lines
+
+
+def _performance_lines(state: RunState) -> list[str]:
+    last = state.rounds[-1]
+    measures = _measures(last.verdict_obj)
+    lines = ["", f"## Performance after round {last.index}", ""]
+    if not measures:
+        return lines + ["No grading tier reported cycles in this round."]
+    lines.append(
+        "Cycles count only programs whose output was correct. Each number names its fidelity and engine; "
+        "numbers of different fidelity or engine are not comparable."
+    )
+    for m in measures:
+        lines += ["", f"### {m.name}", ""]
+        by_program = m.metrics.get("cycles_by_program") or {}
+        if m.cycles is None:
+            lines.append(f"- no correct program, so no cycles ({m.label})")
+        else:
+            n = len(by_program)
+            over = f"{n} correct program{'' if n == 1 else 's'}"
+            lines.append(f"- geomean: {m.cycles:,.0f} cycles ({m.label}) over {over}")
+        lines += _previous(state, m)
+        speedup, baseline = m.metrics.get("speedup"), m.metrics.get("baseline_cycles")
+        if isinstance(speedup, (int, float)) and speedup:
+            base = f"; baseline geomean {baseline:,.0f} cycles" if isinstance(baseline, (int, float)) else ""
+            lines.append(f"- speedup over the baseline: {speedup:.3g}x geomean (same engine{base})")
+        if by_program:
+            speedups = m.metrics.get("speedup_by_program") or {}
+            shown = [
+                f"`{p}` {c:,.0f}" + (f" ({speedups[p]:.3g}x)" if isinstance(speedups.get(p), (int, float)) else "")
+                for p, c in list(by_program.items())[:MAX_PROGRAMS]
+                if isinstance(c, (int, float))
+            ]
+            more = f"; ... and {len(by_program) - MAX_PROGRAMS} more" if len(by_program) > MAX_PROGRAMS else ""
+            lines.append(f"- per program (cycles): {'; '.join(shown)}{more}")
+    return lines
+
+
+def _previous(state: RunState, m: Measure) -> list[str]:
+    """The same tier's last earlier measurement, or a warning that it was taken on another basis."""
+    for r in reversed(state.rounds[:-1]):
+        for earlier in _measures(r.verdict_obj):
+            if (earlier.tier, earlier.advisory) != (m.tier, m.advisory) or earlier.cycles is None:
+                continue
+            if earlier.basis != m.basis:
+                return [
+                    f"- the engine or fidelity changed since round {r.index} (then {earlier.label}); "
+                    "do not compare with earlier rounds"
+                ]
+            return [f"- round {r.index}: {earlier.cycles:,.0f} cycles (same fidelity and engine)"]
+    return []
+
+
+# ---- profile -------------------------------------------------------------------------------
+
+
+def _profile_lines(index: int, v: Verdict) -> list[str]:
+    lines = ["", f"## Engine profile after round {index}", ""]
+    found = [(m, m.metrics.get("profile_by_program")) for m in _measures(v)]
+    found = [(m, p) for m, p in found if isinstance(p, dict) and p]
+    if not found:
+        return lines + ["No engine reported profile measurements in this round."]
+    body: list[str] = []
+    for m, profiles in found:
+        correct = set(m.metrics.get("cycles_by_program") or {})
+        body += ["", f"### {m.name} ({m.label})", ""] if body else [f"### {m.name} ({m.label})", ""]
+        for program, profile in list(profiles.items())[:MAX_PROFILE_PROGRAMS]:
+            note = "" if program in correct else " (output not correct)"
+            body.append(clip(f"- `{program}`{note}: {_value(profile)}", PROFILE_LINE_CAP))
+        if len(profiles) > MAX_PROFILE_PROGRAMS:
+            body.append(f"- ... and {len(profiles) - MAX_PROFILE_PROGRAMS} more programs")
+    return lines + clip("\n".join(body), PROFILE_CAP).splitlines()
+
+
+def _value(value: Any) -> str:
+    """A profile value in one line: numbers with separators, mappings largest first, capped."""
+    if isinstance(value, bool) or value is None:
+        return str(value).lower()
+    if isinstance(value, int):
+        return f"{value:,}"
+    if isinstance(value, float):
+        return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.3g}"
+    if isinstance(value, Mapping):
+        items = list(value.items())
+        if all(isinstance(x, (int, float)) and not isinstance(x, bool) for _, x in items):
+            items.sort(key=lambda kv: -kv[1])
+        shown = [f"{k} {{{_value(x)}}}" if isinstance(x, Mapping) else f"{k} {_value(x)}"
+                 for k, x in items[:MAX_PROFILE_ITEMS]]  # fmt: skip
+        more = f", +{len(items) - MAX_PROFILE_ITEMS} more" if len(items) > MAX_PROFILE_ITEMS else ""
+        return ", ".join(shown) + more
+    if isinstance(value, (list, tuple)):
+        more = f", +{len(value) - MAX_PROFILE_ITEMS} more" if len(value) > MAX_PROFILE_ITEMS else ""
+        return "[" + ", ".join(_value(x) for x in value[:MAX_PROFILE_ITEMS]) + more + "]"
+    return str(value)
+
+
 @dataclass(frozen=True)
 class Brief:
     """Rebuild the feedback brief from the recorded rounds and keep a copy in the round directory."""
@@ -151,7 +406,7 @@ class Brief:
     name: str = "brief"
 
     def run(self, ctx: RoundContext) -> None:
-        parts = [build(ctx.state)]
+        parts = [build(ctx.state, ctx.config.experiment.feedback_level)]
         if "unused-tools" in ctx.config.experiment.feedback:
             parts.append(unused_tools(ctx.state, ctx.merlin_tools))
         parts.append(take_notice(ctx.run_dir, ctx.round_dir))
