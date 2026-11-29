@@ -1,0 +1,487 @@
+"""The hooks between a target repository and Merlin: what the repository declares, and what Merlin does with it.
+
+Each hook is one file at a fixed place in the repository, with a schema. ``merlin oot check``
+validates all of them; nothing outside these files is read by Merlin.
+
+======================================  ===========================  ==========================================
+repository declares                     schema                       Merlin
+======================================  ===========================  ==========================================
+``merlin-oot.json`` ``input``           ``merlin.prepared.v1`` or    what the compiler receives: the prepared
+                                        ``merlin_iface.v1``          program, or the placed interface program
+``merlin-oot.json`` ``accepts``         program classes or dispatch  the probe draws exactly these; ``merlin oot
+                                        forms (:mod:`.forms`)        lower`` refuses a dispatch of another form
+``global-opt/plan.json``                ``merlin.plan.v1``           Merlin's library transforms (global
+                                                                     optimization) and the choice among legal
+                                                                     alternatives per contraction (fusion), when
+                                                                     Merlin lowers a model for this repository
+``global-opt/pipeline.json``            ``merlin.oot.pipeline.v1``   the repository's own passes, run by its driver
+                                                                     after Merlin's phases; each must be reported
+                                                                     in ``compile.json``
+``global-opt/quantization/schemes.json`` ``merlin.oot.quantization.v1`` the recipes the compiler consumes; a bundle
+                                                                     whose recipe is outside them is refused
+                                                                     before lowering
+``global-opt/heuristics/knobs.json``    ``merlin.oot.knobs.v1``      declared knobs with domain, default and the
+                                                                     facts they rest on; values are checked,
+                                                                     handed to the driver and must be reported
+``merlin-oot.json`` ``families``        library family names         checked against the design's traits
+``{context}`` in ``compiler.compile``   ``merlin.oot.context.v1``    written by Merlin for every compile: input
+                                                                     form, knob values, quantization recipe
+======================================  ===========================  ==========================================
+
+Who decides what follows ``docs/lowering.md``: anything that decides what the program
+computes (numerics, legality, normalization) is fixed by model2MLIR and Merlin; the
+repository chooses among exact alternatives (plan), implements its own passes, and
+states its costs (knobs). A plan cannot make an illegal region legal; a scheme cannot
+change a recipe, only accept or refuse it.
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import hashlib
+import json
+import re
+import tempfile
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from merlin.oot.manifest import IFACE, Manifest
+
+PLAN = "global-opt/plan.json"
+SCHEMES = "global-opt/quantization/schemes.json"
+KNOBS = "global-opt/heuristics/knobs.json"
+PIPELINE_SCHEMA = "merlin.oot.pipeline.v1"
+SCHEMES_SCHEMA = "merlin.oot.quantization.v1"
+KNOBS_SCHEMA = "merlin.oot.knobs.v1"
+CONTEXT_SCHEMA = "merlin.oot.context.v1"
+LOWERING_SCHEMA = "merlin.oot.lowering.v1"
+
+#: Recipe fields a scheme declaration may constrain. ``dynamic`` and ``epilogue`` change what the
+#: compiler must implement, so a recipe that uses one the schemes do not declare is refused.
+SCHEME_FIELDS = ("activation", "weight", "accumulator_dtype", "bias_domain", "families", "epilogue", "dynamic")
+SCHEME_REQUIRED = ("recipes", "activation", "weight", "accumulator_dtype")
+RECIPE_FEATURES = ("dynamic", "epilogue")
+KNOB_TYPES = {"int": int, "float": (int, float), "bool": bool, "str": str}
+_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+class HookRefusal(ValueError):
+    """Merlin will not hand this input to the repository: the reasons are in ``problems``."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+@dataclass(frozen=True)
+class Pass:
+    name: str
+    module: str | None = None
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class Knob:
+    name: str
+    type: str
+    default: Any
+    facts: tuple[str, ...]
+    values: tuple[Any, ...] = ()
+    minimum: float | None = None
+    maximum: float | None = None
+    summary: str = ""
+
+    def admits(self, value: Any) -> bool:
+        kind = KNOB_TYPES[self.type]
+        if not isinstance(value, kind) or (self.type != "bool" and isinstance(value, bool)):
+            return False
+        if self.values and value not in self.values:
+            return False
+        return not ((self.minimum is not None and value < self.minimum)
+                    or (self.maximum is not None and value > self.maximum))
+
+
+@dataclass
+class Hooks:
+    root: Path
+    manifest: Manifest
+    passes: tuple[Pass, ...] = ()
+    plan: dict[str, Any] | None = None
+    schemes: dict[str, Any] | None = None
+    knobs: tuple[Knob, ...] = ()
+    values: dict[str, Any] = field(default_factory=dict)
+    problems: list[tuple[str, str]] = field(default_factory=list)  # (code, message): errors
+    warnings: list[tuple[str, str]] = field(default_factory=list)
+
+    def knob_values(self) -> dict[str, Any]:
+        """Every declared knob's value: the selected one, else its default."""
+        return {k.name: self.values.get(k.name, k.default) for k in self.knobs}
+
+
+def _read(path: Path, hooks: Hooks, code: str) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as exc:
+        hooks.problems.append((code, f"{path.relative_to(hooks.root)} is not valid JSON: {exc}"))
+        return None
+
+
+def load(repo: Path, manifest: Manifest) -> Hooks:
+    """Read and validate every hook of a compiler repository; problems are collected, not raised."""
+    hooks = Hooks(repo, manifest)
+    _pipeline(hooks)
+    _plan(hooks)
+    _schemes(hooks)
+    _knobs(hooks)
+    return hooks
+
+
+def _pipeline(hooks: Hooks) -> None:
+    path = hooks.root / hooks.manifest.pipeline
+    raw = _read(path, hooks, "pipeline")
+    if raw is None:
+        if not path.is_file():
+            hooks.problems.append(("pipeline", f"the global pipeline {hooks.manifest.pipeline} is missing"))
+        return
+    if not isinstance(raw, dict) or raw.get("schema") != PIPELINE_SCHEMA or set(raw) - {"schema", "passes"}:
+        hooks.problems.append(("pipeline", f"{hooks.manifest.pipeline} is {{schema: {PIPELINE_SCHEMA}, passes}}"))
+        return
+    xdsl = hooks.manifest.flavor == "xdsl"
+    allowed = {"name", "module", "summary"} if xdsl else {"name", "summary"}
+    passes = []
+    for i, entry in enumerate(raw.get("passes", [])):
+        where = f"{hooks.manifest.pipeline} passes[{i}]"
+        required = {"name", "module"} if xdsl else {"name"}
+        if not isinstance(entry, dict) or set(entry) - allowed or not required <= set(entry):
+            keys = "{name, module, summary}" if xdsl else "{name, summary}"
+            hooks.problems.append(("pipeline", f"{where}: an entry is {keys}"))
+            continue
+        passes.append(Pass(str(entry["name"]), entry.get("module"), str(entry.get("summary", ""))))
+        if xdsl:
+            module = str(entry["module"])
+            directory = hooks.root / "global-opt" / "passes"
+            source = directory / f"{module}.py"
+            if not source.is_file():
+                source = directory / module / "__init__.py"
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", module) or not source.is_file():
+                hooks.problems.append(("pipeline", f"{where}: global-opt/passes/{module}.py is missing"))
+            elif not re.search(r"^def run\(", source.read_text(), re.M):
+                hooks.problems.append(("pipeline", f"{where}: {source.relative_to(hooks.root)} defines no run(text)"))
+    names = [p.name for p in passes]
+    if len(set(names)) != len(names):
+        hooks.problems.append(("pipeline", f"{hooks.manifest.pipeline}: pass names must be unique"))
+    conversions = {c.pass_name for c in hooks.manifest.conversions}
+    if conversions & set(names):
+        reused = sorted(conversions & set(names))
+        hooks.problems.append(("pipeline", f"global passes may not reuse conversion pass names: {reused}"))
+    hooks.passes = tuple(passes)
+
+
+def _plan(hooks: Hooks) -> None:
+    path = hooks.root / PLAN
+    raw = _read(path, hooks, "plan")
+    if hooks.manifest.input != IFACE:
+        if path.is_file():
+            hooks.warnings.append(("plan", f"{PLAN} is unused: Merlin lowers to {IFACE} only for repositories "
+                                           "that take it"))
+        return
+    if raw is None:
+        if not path.is_file():
+            hooks.problems.append(("plan", f"{PLAN} is missing: an {IFACE} repository states the plan Merlin "
+                                           "lowers with"))
+        return
+    from merlin.compiler.pipeline import PlanError, load_plan
+
+    try:
+        hooks.plan = load_plan(raw)
+    except (PlanError, TypeError, AttributeError) as exc:
+        hooks.problems.append(("plan", f"{PLAN}: {exc}"))
+        return
+    units = {hooks.manifest.target, *hooks.manifest.units}
+    named = hooks.plan["placement"].get("units", [])
+    if isinstance(named, list) and set(named) - units:
+        hooks.problems.append(("plan", (f"{PLAN} places work on {sorted(set(named) - units)}, which this "
+                                        f"repository does not have (target and units: {sorted(units)})")))
+
+
+def _leaves(declared: Any, where: str, problems: list[str]) -> None:
+    """A scheme declaration is nested objects whose leaves are non-empty lists of allowed values."""
+    if isinstance(declared, dict):
+        for key, value in declared.items():
+            _leaves(value, f"{where}.{key}", problems)
+    elif not isinstance(declared, list) or not declared or any(isinstance(v, (dict, list)) for v in declared):
+        problems.append(f"{where}: give the allowed values as a non-empty list")
+
+
+def _schemes(hooks: Hooks) -> None:
+    path = hooks.root / SCHEMES
+    raw = _read(path, hooks, "quantization")
+    if raw is None:
+        if not path.is_file():
+            hooks.problems.append(("quantization", f"{SCHEMES} is missing: declare the recipes this compiler consumes"))
+        return
+    problems: list[str] = []
+    if not isinstance(raw, dict) or raw.get("schema") != SCHEMES_SCHEMA:
+        problems.append(f"schema must be {SCHEMES_SCHEMA}")
+    else:
+        unknown = set(raw) - {"schema", "summary", *SCHEME_FIELDS, "recipes"}
+        if unknown:
+            problems.append(f"unknown fields {sorted(unknown)}; a scheme constrains {SCHEME_FIELDS}")
+        missing = [k for k in SCHEME_REQUIRED if k not in raw]
+        if missing:
+            problems.append(f"missing {missing}")
+        for key in ("recipes", *SCHEME_FIELDS):
+            if key in raw:
+                _leaves(raw[key], key, problems)
+    hooks.problems.extend(("quantization", f"{SCHEMES}: {p}") for p in problems)
+    if not problems:
+        hooks.schemes = raw
+
+
+def _knobs(hooks: Hooks) -> None:
+    path = hooks.root / KNOBS
+    raw = _read(path, hooks, "knobs")
+    if raw is None:
+        if not path.is_file():
+            hooks.problems.append(("knobs", f"{KNOBS} is missing: declare the knobs (an empty list is fine)"))
+        return
+    if not isinstance(raw, dict) or raw.get("schema") != KNOBS_SCHEMA or set(raw) - {"schema", "knobs", "values"}:
+        hooks.problems.append(("knobs", f"{KNOBS} is {{schema: {KNOBS_SCHEMA}, knobs, values}}"))
+        return
+    knobs = []
+    for i, entry in enumerate(raw.get("knobs", [])):
+        where = f"{KNOBS} knobs[{i}]"
+        allowed = {"name", "type", "default", "facts", "values", "min", "max", "summary"}
+        needed = {"name", "type", "default", "facts"}
+        if not isinstance(entry, dict) or set(entry) - allowed or not needed <= set(entry):
+            hooks.problems.append(("knobs", f"{where}: a knob is "
+                                            "{name, type, default, facts[, values, min, max, summary]}"))
+            continue
+        if not _NAME.fullmatch(str(entry["name"])) or entry["type"] not in KNOB_TYPES:
+            hooks.problems.append(("knobs", f"{where}: name is lower_snake_case and type one of {sorted(KNOB_TYPES)}"))
+            continue
+        facts = entry["facts"]
+        if not isinstance(facts, list) or not facts or not all(isinstance(f, str) and f.strip() for f in facts):
+            hooks.problems.append(("knobs", (f"{where} ({entry['name']}): facts must name what the value rests "
+                                             "on (design fields, RTL facts, measurements)")))
+            continue
+        knob = Knob(entry["name"], entry["type"], entry["default"], tuple(facts), tuple(entry.get("values", ())),
+                    entry.get("min"), entry.get("max"), str(entry.get("summary", "")))
+        if not knob.admits(knob.default):
+            hooks.problems.append(("knobs", f"{where} ({knob.name}): the default {knob.default!r} is outside "
+                                            "its domain"))
+            continue
+        knobs.append(knob)
+    names = [k.name for k in knobs]
+    if len(set(names)) != len(names):
+        hooks.problems.append(("knobs", f"{KNOBS}: knob names must be unique"))
+    values = raw.get("values", {})
+    if not isinstance(values, dict):
+        hooks.problems.append(("knobs", f"{KNOBS}: values maps a knob name to its selected value"))
+        values = {}
+    declared = {k.name: k for k in knobs}
+    for name, value in values.items():
+        if name not in declared:
+            hooks.problems.append(("knobs", f"{KNOBS}: a value for {name!r}, which is not declared"))
+        elif not declared[name].admits(value):
+            hooks.problems.append(("knobs", f"{KNOBS}: {name}={value!r} is outside its domain"))
+    hooks.knobs, hooks.values = tuple(knobs), {k: v for k, v in values.items() if k in declared}
+
+
+# ---- library families --------------------------------------------------------------------------------
+
+
+def family_requirements() -> dict[str, tuple[str, ...]]:
+    """Every library schedule family (``lib/transformations/target/<family>``) and the traits it requires."""
+    from merlin.compiler import target
+
+    families = {}
+    for package in sorted(Path(target.__file__).resolve().parent.iterdir()):
+        if not (package / "__init__.py").is_file():
+            continue
+        doc = ast.get_docstring(ast.parse((package / "__init__.py").read_text())) or ""
+        match = re.search(r"^Requires: (.+)\.$", doc, re.M)
+        families[package.name] = tuple(match.group(1).split(", ")) if match else ()
+    return families
+
+
+def check_families(manifest: Manifest, design: Path | None) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for the manifest's ``families`` against the library and, given one, the design."""
+    if not manifest.families:
+        return [], []
+    known = family_requirements()
+    errors = [f"family {f!r} is not a library family ({', '.join(sorted(known))})"
+              for f in manifest.families if f not in known]
+    if errors:
+        return errors, []
+    if design is None:
+        return [], ["families are not checked against a design: pass --design or set $MERLIN_OOT_DESIGN"]
+    from merlin.contracts import load_design
+    from merlin.contracts.traits import derive
+
+    traits = derive(load_design(design))
+    for family in manifest.families:
+        missing = sorted(set(known[family]) - traits.present)
+        if missing:
+            errors.append(f"family {family!r} requires {', '.join(missing)}, which {traits.design} does not have"
+                          + (f" (undetermined: {traits.unknown})" if traits.unknown else ""))
+    return errors, []
+
+
+# ---- what Merlin checks around a compile ---------------------------------------------------------------
+
+
+def recipe_of(bundle: Path) -> dict[str, Any] | None:
+    """``{path, sha256, recipe}`` for a bundle's quantization recipe, or None for a bundle without one."""
+    record = json.loads((Path(bundle) / "bundle.json").read_text())
+    reference = (record.get("quantization") or {}).get("recipe") or {}
+    if not reference.get("path"):
+        return None
+    path = Path(bundle) / reference["path"]
+    return {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "recipe": json.loads(path.read_text())}
+
+
+def _admit(declared: Any, actual: Any, where: str, problems: list[str]) -> None:
+    if isinstance(declared, dict):
+        if not isinstance(actual, dict):
+            if actual is not None:
+                problems.append(f"{where} is {actual!r}, where the schemes expect an object")
+            return
+        for key, allowed in declared.items():
+            if key in actual:
+                _admit(allowed, actual[key], f"{where}.{key}", problems)
+        return
+    values = actual if isinstance(actual, list) else [actual]
+    outside = [v for v in values if v not in declared]
+    if outside:
+        problems.append(f"{where} = {actual!r}; this compiler consumes {declared}")
+
+
+def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list[str]:
+    """Why a recipe is outside the declared schemes (empty when it is admitted). No recipe: nothing to admit."""
+    if recipe is None:
+        return []
+    body = recipe.get("recipe", recipe)
+    problems: list[str] = []
+    if body.get("schema") not in schemes["recipes"]:
+        problems.append(f"recipe schema {body.get('schema')!r}; this compiler consumes {schemes['recipes']}")
+    for key in SCHEME_FIELDS:
+        if key in schemes and key in body:
+            _admit(schemes[key], body[key], key, problems)
+    for feature in RECIPE_FEATURES:
+        if body.get(feature) and feature not in schemes:
+            problems.append(f"the recipe uses {feature}, which {SCHEMES} does not declare")
+    return problems
+
+
+def admit_forms(accepts: tuple[str, ...], text: str) -> list[dict[str, Any]]:
+    """The dispatches of a ``merlin_iface`` v1 program whose form is not in ``accepts``."""
+    from merlin.oot.forms import forms_of
+
+    return [row for row in forms_of(text) if row["form"] not in accepts]
+
+
+def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) -> str:
+    """What ``compile.json`` must say about the hooks: every global pass reported in pipeline order, and
+    every declared knob with the value Merlin handed the driver. Returns "" or the problem."""
+    reported = [str(p) for p in record.get("passes") or []]
+    roots = [hooks]
+    base = getattr(composition, "base", None)
+    while base is not None:
+        roots.append(load(base.root, base.manifest))
+        base = base.base
+    for owner in roots:
+        names = [p.name for p in owner.passes]
+        missing = [n for n in names if n not in reported]
+        if missing:
+            return f"global passes not reported in compile.json: {', '.join(missing)}"
+        if [reported.index(n) for n in names] != sorted(reported.index(n) for n in names):
+            return f"global passes must run in pipeline.json order: {names}"
+    want = hooks.knob_values()
+    if want:
+        got = record.get("knobs")
+        if not isinstance(got, dict):
+            return f"compile.json must report knobs: {want}"
+        wrong = {k: got.get(k) for k, v in want.items() if got.get(k) != v}
+        if wrong:
+            return f"compile.json reports knobs {wrong}; Merlin handed the driver {want}"
+    return ""
+
+
+def context(hooks: Hooks, *, recipe: dict[str, Any] | None = None, candidates: str | None = None) -> dict[str, Any]:
+    """What Merlin hands the driver beside the program (``{context}``)."""
+    return {"schema": CONTEXT_SCHEMA, "input": hooks.manifest.input, "knobs": hooks.knob_values(),
+            "quantization": recipe, "dispatch_candidates": candidates}
+
+
+@contextlib.contextmanager
+def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | None = None,
+                 candidates: str | None = None) -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(prefix="merlin-oot-context-") as temporary:
+        path = Path(temporary) / "context.json"
+        path.write_text(json.dumps(context(load(repo, manifest), recipe=recipe, candidates=candidates), indent=1))
+        yield path
+
+
+# ---- lowering a model for a repository ----------------------------------------------------------------
+
+
+def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_level: str = "final") -> dict[str, Any]:
+    """Lower ``bundle`` the way this repository asked, and check that it can take the result.
+
+    The recipe must be within ``schemes.json`` (else :class:`HookRefusal` before any work), the
+    repository's ``plan.json`` steers ``merlin.compiler.pipeline.lower``, and every dispatch
+    must have a form the manifest accepts. Writes the lowering (``interface.mlir``,
+    ``placement.json``, ``lowering.json`` per program), each program's ``context.json`` and
+    ``hooks.json`` (``merlin.oot.lowering.v1``); returns that record, ``ok`` false on a refused
+    dispatch.
+    """
+    from merlin.compiler.pipeline import digest, write
+    from merlin.compiler.pipeline import lower as pipeline_lower
+    from merlin.oot.manifest import load as load_manifest
+
+    manifest = load_manifest(repo)
+    if manifest.input != IFACE:
+        raise HookRefusal([f"{repo} takes {manifest.input}; merlin oot lower produces {IFACE}"])
+    hooks = load(repo, manifest)
+    if hooks.problems:
+        raise HookRefusal([f"{code}: {message}" for code, message in hooks.problems])
+    recipe = recipe_of(bundle)
+    problems = admit_recipe(hooks.schemes, recipe)
+    if problems:
+        raise HookRefusal(problems)
+    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level)
+    write(lowered, out, hooks.plan)
+    programs = {}
+    for result in lowered:
+        from merlin.oot.forms import forms_of
+
+        rows = forms_of(result.text)
+        census: dict[str, int] = {}
+        for row in rows:
+            census[row["form"]] = census.get(row["form"], 0) + 1
+        refused = [row for row in rows if row["form"] not in manifest.accepts]
+        (out / result.name / "context.json").write_text(json.dumps(context(hooks, recipe=recipe), indent=1) + "\n")
+        programs[result.name] = {"forms": census, "refused": refused,
+                                 "check": result.record.get("check", {}).get("final", {}).get("ok")}
+    record = {"schema": LOWERING_SCHEMA, "repo": str(repo), "target": manifest.target,
+              "accepts": list(manifest.accepts),
+              "plan_sha256": digest(hooks.plan), "knobs": hooks.knob_values(),
+              "quantization": None if recipe is None else {"path": recipe["path"], "sha256": recipe["sha256"],
+                                                           "admitted": True},
+              "programs": programs, "ok": not any(p["refused"] for p in programs.values())}
+    (out / "hooks.json").write_text(json.dumps(record, indent=1) + "\n")
+    return record
+
+
+__all__ = [
+    "CONTEXT_SCHEMA", "KNOBS", "KNOBS_SCHEMA", "PIPELINE_SCHEMA", "PLAN", "SCHEMES", "SCHEMES_SCHEMA", "HookRefusal",
+    "Hooks", "Knob", "Pass", "admit_forms", "admit_recipe", "check_families", "check_record", "context",
+    "context_file", "family_requirements", "load", "lower", "recipe_of",
+]

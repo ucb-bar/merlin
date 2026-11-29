@@ -28,11 +28,11 @@ import numpy as np
 
 from merlin.api import load_bundle, prepare
 from merlin.compiler.frontend import ir
-from merlin.oot import engines
+from merlin.oot import engines, forms
 from merlin.oot import run as execution
 from merlin.oot.composition import resolve
 from merlin.oot.engines import pins
-from merlin.oot.manifest import load
+from merlin.oot.manifest import IFACE, load
 from merlin.oot.probe import Program, _jail, _run, eval_seed, matmul_program
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
@@ -134,6 +134,15 @@ def capture(bundle: Path, program: str, module, chosen: list[Site], seed: int) -
             s.inputs, s.data = execution.inputs_for(params, seed, i), "random"
 
 
+def _refused_recipe(repo: Path, manifest, bundle: Path) -> list[str]:
+    """Why the bundle's recipe is outside the repository's ``quantization/schemes.json`` (empty: admitted)."""
+    from merlin.oot.hooks import admit_recipe, recipe_of
+    from merlin.oot.hooks import load as load_hooks
+
+    hooks = load_hooks(repo, manifest)
+    return admit_recipe(hooks.schemes, recipe_of(bundle)) if hooks.schemes else []
+
+
 def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int = 3, seed: int | None = None,
             engine: str = "spike", max_macs: int = 1 << 21, sandbox: bool = False, out: Path | None = None,
             timeout_s: float = 600.0, isa: str | None = None, tools=None, unpinned: bool = False,
@@ -158,11 +167,14 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
                                  engine_build=engine_build)  # fmt: skip
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
-    if manifest.build:
+    refused = _refused_recipe(repo, manifest, admitted.path)
+    if manifest.build and not refused:
         report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
-    for index, site in enumerate(chosen if not report.build_error else ()):
+    for index, site in enumerate(chosen if not (report.build_error or refused) else ()):
         m, k, n = site.shape
-        case = Program(site.name, matmul_program(m, k, n), {"m": m, "k": k, "n": n})
+        text = (forms.program("dispatch", m, k, n, unit=manifest.target) if manifest.input == IFACE
+                else matmul_program(m, k, n))
+        case = Program(site.name, text, {"m": m, "k": k, "n": n})
         start = time.monotonic()
         outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / site.name, tools=tools,
                                  engine=engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
@@ -171,6 +183,9 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
         outcome.seconds = round(time.monotonic() - start, 2)
         report.results.append(outcome)
     result = execution.verdict(report)
+    if refused:
+        result["checks"].append({"name": "quantization", "passed": False, "detail": "; ".join(refused)})
+        result["passed"] = False
     if not chosen:
         result["checks"].append({"name": "sites", "passed": False, "detail": f"no site is eligible (--max-macs "
                                  f"{max_macs}, batched sites skipped)"})  # fmt: skip

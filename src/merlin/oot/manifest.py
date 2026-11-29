@@ -5,7 +5,8 @@
     {"schema": "merlin.oot.v1",
      "target": "gemmini",
      "flavor": "xdsl",                       # or "cpp"
-     "input": "merlin.prepared.v1",          # what Merlin hands the compiler
+     "input": "merlin_iface.v1",             # what Merlin hands the compiler (or "merlin.prepared.v1")
+     "accepts": ["dispatch", "dispatch_bias_relu_scale"],  # dispatch forms (merlin.oot.forms)
      "dialects": [                           # ordered from the input side down to the machine
        {"level": "tile", "name": "gemmini_tile", "path": "dialect/tile", "summary": "..."},
        {"level": "isa",  "name": "gemmini_isa",  "path": "dialect/isa",  "summary": "..."}],
@@ -25,8 +26,13 @@ Optional fields:
 
 - ``kind``: ``"compiler"`` (default; the dialect chain above) or ``"kernels"`` (a
   declared kernel library: ``kernels`` lists each kernel, no chain is required).
-- ``accepts``: program classes the compiler takes (default ``["matmul"]``); the probe
-  draws only these (see :data:`merlin.oot.probe.PROGRAMS`).
+- ``accepts``: what the compiler takes, and what the probe draws. For ``merlin.prepared.v1``,
+  program classes (:data:`merlin.oot.probe.PROGRAMS`, default ``["matmul"]``); for
+  ``merlin_iface.v1``, dispatch forms (:mod:`merlin.oot.forms`, default ``["dispatch"]``),
+  and ``merlin oot lower`` refuses a dispatch of any other form.
+- ``families``: the library schedule families the compiler uses
+  (``lib/transformations/target/<family>``); ``merlin oot check --design`` checks the
+  traits each requires.
 - ``extends``: inherit a base repository vendored at ``path`` (``base/<target>-mlir``),
   pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.composition`.
 - ``units``: hardware units this repository adds (an SoC's accelerators).
@@ -34,6 +40,10 @@ Optional fields:
   implements; in an extension, what it claims on its units
   (``add`` / ``replace`` / ``alternative`` / ``disable``). Unclaimed base operations
   stay with the base.
+
+Any other key is refused. ``compiler.compile`` may use the placeholders ``{python}``,
+``{repo}``, ``{input}``, ``{out}`` and ``{context}`` (a ``merlin.oot.context.v1`` file
+Merlin writes for every compile: :mod:`merlin.oot.hooks`).
 """
 
 from __future__ import annotations
@@ -47,9 +57,13 @@ from typing import Any
 SCHEMA = "merlin.oot.v1"
 MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")
-# What Merlin can hand a compiler today. "merlin.prepared.v1" is the frontend's prepared
-# linalg-on-tensors (src/merlin/compiler/frontend); the interface IR will be added when migrated.
-INPUTS = ("merlin.prepared.v1",)
+# What Merlin can hand a compiler. "merlin.prepared.v1" is the frontend's prepared linalg-on-tensors
+# (src/merlin/compiler/frontend); "merlin_iface.v1" is the placed program (src/merlin/compiler/interface).
+PREPARED, IFACE = "merlin.prepared.v1", "merlin_iface.v1"
+INPUTS = (PREPARED, IFACE)
+KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
+        "families", "extends", "units", "operations", "kernels", "summary"}
+PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
 KINDS = ("compiler", "kernels")
 ACTIONS = ("add", "replace", "alternative", "disable")
@@ -114,6 +128,7 @@ class Manifest:
     build: tuple[str, ...] = ()
     kind: str = "compiler"
     accepts: tuple[str, ...] = ("matmul",)
+    families: tuple[str, ...] = ()
     extends: Extends | None = None
     units: tuple[str, ...] = ()
     operations: tuple[Operation, ...] = ()
@@ -145,6 +160,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
 
     if raw.get("schema") != SCHEMA:
         raise ManifestError(f"schema must be {SCHEMA!r}, not {raw.get('schema')!r}")
+    unknown = set(raw) - KEYS
+    if unknown:
+        raise ManifestError(f"unknown keys {sorted(unknown)}; a manifest has {sorted(KEYS)}")
     kind = raw.get("kind", "compiler")
     if kind not in KINDS:
         raise ManifestError(f"kind {kind!r} is not one of {KINDS}")
@@ -187,17 +205,25 @@ def parse(raw: dict[str, Any]) -> Manifest:
     compile_argv = tuple(str(a) for a in need(compiler, "compile", "compiler"))
     if "{input}" not in compile_argv or "{out}" not in compile_argv:
         raise ManifestError("compiler.compile must contain the placeholders {input} and {out}")
+    used = {name for arg in compile_argv for name in re.findall(r"\{(\w*)\}", arg)}
+    if used - PLACEHOLDERS:
+        raise ManifestError(f"compiler.compile uses unknown placeholders {sorted(used - PLACEHOLDERS)}; "
+                            f"known: {sorted(PLACEHOLDERS)}")
+    global_opt = need(raw, "global_opt", "manifest")
+    if not isinstance(global_opt, dict) or set(global_opt) != {"pipeline"}:
+        raise ManifestError("global_opt is {\"pipeline\": path}; the other hooks live at fixed paths under global-opt/")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
         input=source,
         dialects=dialects,
         conversions=conversions,
-        pipeline=str(need(need(raw, "global_opt", "manifest"), "pipeline", "global_opt")),
+        pipeline=str(global_opt["pipeline"]),
         compile=compile_argv,
         build=tuple(str(a) for a in compiler.get("build", ())),
         kind="compiler",
-        accepts=tuple(str(a) for a in raw.get("accepts", ("matmul",))),
+        accepts=_accepts(raw.get("accepts"), source),
+        families=_families(raw.get("families", ())),
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
         operations=_operations(raw.get("operations", ()), need),
@@ -205,6 +231,35 @@ def parse(raw: dict[str, Any]) -> Manifest:
     )
     _check_chain(manifest)
     return manifest
+
+
+def _accepts(items, source: str) -> tuple[str, ...]:
+    """Program classes (prepared input) or dispatch forms (interface input); each must be known."""
+    if items is None:
+        return ("dispatch",) if source == IFACE else ("matmul",)
+    if not isinstance(items, list) or not items or len(set(items)) != len(items):
+        raise ManifestError("accepts is a non-empty list of distinct names")
+    if source == IFACE:
+        from merlin.oot.forms import FormError, parse_form
+
+        for name in items:
+            try:
+                parse_form(str(name))
+            except FormError as exc:
+                raise ManifestError(f"accepts: {exc}") from None
+    else:
+        from merlin.oot.probe import PROGRAMS
+
+        unknown = [n for n in items if n not in PROGRAMS]
+        if unknown:
+            raise ManifestError(f"accepts names program classes {unknown} that do not exist; known: {sorted(PROGRAMS)}")
+    return tuple(str(a) for a in items)
+
+
+def _families(items) -> tuple[str, ...]:
+    if not isinstance(items, list | tuple) or not all(isinstance(f, str) and _NAME.fullmatch(f) for f in items):
+        raise ManifestError("families is a list of library family names")
+    return tuple(items)
 
 
 def _extends(data: dict | None, need) -> Extends | None:
