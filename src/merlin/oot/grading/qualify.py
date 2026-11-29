@@ -146,10 +146,11 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
             engine: str | None = None, fidelity: str | None = None, max_macs: int = 1 << 21, sandbox: bool = False,
             out: Path | None = None, timeout_s: float = 600.0, isa: str | None = None, tools=None,
             unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
-            jobs: int | None = None) -> dict:  # fmt: skip
+            jobs: int | None = None, priority: int | None = None) -> dict:  # fmt: skip
     """Compile and execute ``count`` of the bundle's contraction sites on the chosen engine; return a verdict.
 
-    ``jobs`` sites are worked on at once (:func:`merlin.oot.grading.run.jobs_for`).
+    Up to ``jobs`` sites are worked on at once (:func:`merlin.oot.grading.run.jobs_for`), the largest
+    first, each holding CPU slots at ``priority`` (see :mod:`merlin.oot.grading.run`).
     """
     manifest, plan = load(repo), resolve(repo)
     tools = tools or execution.Tools.find()
@@ -184,13 +185,13 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
         start = time.monotonic()
         outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / site.name, tools=tools,
                                  engine=choice.engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
-                                 isa=isa, inputs=site.inputs)  # fmt: skip
+                                 isa=isa, inputs=site.inputs, priority=priority)  # fmt: skip
         outcome.detail = f"{m}x{k}x{n} ({site.data} operands): {outcome.detail}"
         outcome.seconds = round(time.monotonic() - start, 2)
         return outcome
 
     report.jobs = execution.jobs_for(len(todo), jobs) if choice.engine.batch == 1 else 1
-    report.results.extend(execution.ordered(one, todo, report.jobs))
+    report.results.extend(execution.ordered(one, todo, report.jobs, cost=lambda item: item[1].macs))
     result = execution.verdict(report)
     if refused:
         result["checks"].append({"name": "quantization", "passed": False, "detail": "; ".join(refused)})
