@@ -22,7 +22,10 @@ each level adds to the one before:
 Every level keeps the agent's own last report, the reviewer's findings and the
 timeout note. Final tiers never appear at any level: they run only after the run
 stops. What the agent learns from its own tools (the ``oot`` tool's ``oot_run``
-action) is part of its grant, not of this feedback, and no level changes it.
+action, and ``oot_status`` / ``oot_result`` for runs it sends to the background) is part of
+its grant, not of this feedback, and no level changes it. The brief lists no tools: the
+agent sees each granted action's description in its tool list and its guide in
+``prompts/tools/``.
 
 Two additions do not come from the rounds:
 

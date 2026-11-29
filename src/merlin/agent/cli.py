@@ -9,6 +9,7 @@ study is one config and a list of flag sets::
     python -m merlin.agent run loop.json --level 3 --without cca --run-dir out/agent/el3-cca
     python -m merlin.agent study study.json --plan     # every run, its directory and status; runs nothing
     python -m merlin.agent study study.json            # runs what is new, resumes what was interrupted
+    python -m merlin.agent study study.json --parallel 4   # the same, four runs at once
     python -m merlin.agent study study.json --report   # rebuilds results.* from the run directories; runs nothing
 
 Exit codes: 0 solved, 1 stopped without solving, 2 bad config or run directory,
@@ -59,6 +60,13 @@ def _command(func):
     return wrapper
 
 
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
 def _experiment_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--level", type=int, help="override experiment.level")
     parser.add_argument("--with", dest="add", action="append", default=[], metavar="TOOL", help="grant a tool")
@@ -104,7 +112,7 @@ def _study(args: argparse.Namespace) -> int:
     study = load_study(args.study, out=args.out)
     runs, problems = plan(study)
     if args.plan:
-        print(f"{study.name}: {len(runs)} runs in {study.out}")
+        print(f"{study.name}: {len(runs)} runs in {study.out}, {args.parallel or study.parallel} at once")
         for run in runs:
             print(f"  {run.status:<6} {run.grant:<28} rep {run.repeat}  {run.run_dir}")
         for problem in problems:
@@ -119,7 +127,7 @@ def _study(args: argparse.Namespace) -> int:
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    rows = run_study(study, only=args.only)
+    rows = run_study(study, only=args.only, parallel=args.parallel)
     print((study.out / "results.md").read_text())
     selected = [r for r in rows if not args.only or r["grant"] == args.only]
     return 0 if all(r["finished"] == r["planned"] for r in selected) else 3
@@ -248,6 +256,8 @@ def register(commands) -> None:
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
     study.add_argument("--out", type=Path, help="override the study's output directory")
+    study.add_argument("--parallel", type=_positive, metavar="N",
+                       help="runs at once, each in its own process (default: the study's \"parallel\", else 1)")  # fmt: skip
     study.set_defaults(func=_study)
     status = commands.add_parser("status", help="summarize a run directory")
     status.add_argument("run_dir", type=Path)
