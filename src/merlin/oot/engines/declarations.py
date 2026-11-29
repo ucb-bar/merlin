@@ -2,9 +2,9 @@
 
 Each fidelity level a design has a simulator for is one file, ``functional.json``,
 ``cycle-approx.json``, ``cycle-accurate.json`` or ``fpga-sim.json``, listing every option
-for that level in preference order (``merlin.oot.sims.v1``)::
+for that level in preference order (``merlin.oot.sims``)::
 
-    {"schema": "merlin.oot.sims.v1", "target": "gemmini", "fidelity": "cycle-accurate", "about": "...",
+    {"schema": "merlin.oot.sims", "target": "gemmini", "fidelity": "cycle-accurate", "about": "...",
      "options": [
        {"name": "verilator", "driver": "verilator", "about": "...",
         "sources": [{"name": "chipyard", "repo": "...", "commit": "<sha>", "env": "MERLIN_EXT_CHIPYARD"}],
@@ -53,7 +53,7 @@ from merlin.common.paths import env as config_env
 from merlin.oot import designs
 from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, driver_names
 
-SCHEMA = "merlin.oot.sims.v1"
+SCHEMA = "merlin.oot.sims"
 SIMS = "sims"
 CACHE_ENV = "MERLIN_SHA256_CACHE"
 OPTION_KEYS = ("name", "driver", "about", "sources", "build", "binaries", "run", "remote")

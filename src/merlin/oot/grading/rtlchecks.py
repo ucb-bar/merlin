@@ -6,7 +6,7 @@ each bound taken from the RTL facts (CIRCT-extracted, ``MERLIN_RTL_FACTS`` or
 ``--facts``). They are advisory: a grade never passes or fails on them, and a clean
 result means the stream is hardware-legal, not that its numbers are right. This is the
 historical EL4 ``rtlchecks`` feedback treatment, moved from command buffers to what an
-out-of-tree compiler emits (an object file under ``merlin.c.v1``).
+out-of-tree compiler emits (an object file under ``merlin.c``).
 
 Recovering the stream. For each program drawn (as ``merlin oot run`` draws them, with
 the same seeded inputs), the repository's driver compiles it and ``forward.o`` is
@@ -23,7 +23,7 @@ not computed: the trace is what ``forward()`` issues, which is all the checks re
 address forms the RTL accepts, see ``examples/designs/gemmini/experiments/compiler/grader/README.md``.)
 
 What the commands mean is the target's *protocol*, declared as data in its design,
-``<design>/rtl-checks.json`` (``merlin.oot.rtl_checks_protocol.v1``; found like the
+``<design>/rtl-checks.json`` (``merlin.oot.rtl_checks_protocol``; found like the
 design's simulators, :mod:`merlin.oot.designs`): the decoder's command names and their
 classes, the configuration each class must follow, which operands carry local addresses
 and which commands store to host memory. A target without one is a grader error.
@@ -71,8 +71,8 @@ from merlin.oot.grading.run import Param, Tools, _array, default_out, inputs_for
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
 
-SCHEMA = "merlin.oot.rocc_trace.v1"
-PROTOCOL_SCHEMA = "merlin.oot.rtl_checks_protocol.v1"
+SCHEMA = "merlin.oot.rocc_trace"
+PROTOCOL_SCHEMA = "merlin.oot.rtl_checks_protocol"
 PROTOCOL_FILE = "rtl-checks.json"
 NM = "riscv64-unknown-elf-nm"
 CUSTOM = {0x0B: 0, 0x2B: 1, 0x5B: 2, 0x7B: 3}  # RISC-V custom-N major opcodes
@@ -224,7 +224,7 @@ class Protocol:
 
     @classmethod
     def read(cls, path: Path) -> Protocol:
-        """A ``merlin.oot.rtl_checks_protocol.v1`` file; raises FactsMissing when it is not one."""
+        """A ``merlin.oot.rtl_checks_protocol`` file; raises FactsMissing when it is not one."""
         try:
             raw = json.loads(path.read_text())
             if raw.get("schema") != PROTOCOL_SCHEMA:

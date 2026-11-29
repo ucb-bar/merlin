@@ -117,7 +117,7 @@ def test_a_kernels_repository_is_declared_not_probed(tmp_path):
     (repo / "kernels" / "gemm.c").write_text("void gemm(void) {}\n")
     (repo / "README.md").write_text("kernels\n")
     (repo / "merlin-oot.json").write_text(json.dumps({
-        "schema": "merlin.oot.v1", "target": "vme", "kind": "kernels", "units": [{"name": "saturn_vme"}],
+        "schema": "merlin.oot", "target": "vme", "kind": "kernels", "units": [{"name": "saturn_vme"}],
         "kernels": [{"name": "gemm_i8", "unit": "saturn_vme", "abi": "void(int32_t*, const int8_t*, const int8_t*)",
                      "path": "kernels/gemm.c"}]}))  # fmt: skip
     report = layout.check(repo)

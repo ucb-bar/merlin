@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.oot.sims.v1",
+  "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "fpga-sim",
   "about": "The Gemmini SoC on an FPGA, with that platform's memory system (4 MB LLC, DDR3). Final grader tiers only: the machine has one F2 and a job holds it for minutes. Cycle counts do not compare with cycle-accurate ones.",

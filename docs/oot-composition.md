@@ -1,6 +1,6 @@
 # Composing out-of-tree compilers: a base and the SoCs built on it
 
-Many targets share a core and differ in their accelerators. Chipyard SoCs pair RVV cores (Saturn) with matrix units: iris adds Saturn's VME, kodiak adds an outer-product unit, and the same pattern fits Gemmini. In Merlin each such target is a compiler repository in the [`merlin.oot.v1`](oot-repository-format.md) layout. An SoC repository *extends* a base repository instead of copying it.
+Many targets share a core and differ in their accelerators. Chipyard SoCs pair RVV cores (Saturn) with matrix units: iris adds Saturn's VME, kodiak adds an outer-product unit, and the same pattern fits Gemmini. In Merlin each such target is a compiler repository in the [`merlin.oot`](oot-repository-format.md) layout. An SoC repository *extends* a base repository instead of copying it.
 
 ## How the repositories are organized
 

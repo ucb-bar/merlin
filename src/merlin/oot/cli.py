@@ -59,7 +59,7 @@ def _check(args) -> int:
         checks = [{"name": f"{f.severity}/{f.code}", "passed": f.severity != "error", "detail": f.message}
                   for f in report.findings] or [{"name": "layout", "passed": True}]  # fmt: skip
         errors, warnings = len(report.errors), len(report.findings) - len(report.errors)
-        summary = f"merlin.oot.v1 layout: {errors} errors, {warnings} warnings"
+        summary = f"merlin.oot layout: {errors} errors, {warnings} warnings"
         print(json.dumps({"passed": report.ok, "summary": summary, "checks": checks}))
         return 0
     for f in report.findings:
@@ -333,7 +333,7 @@ def _export(args) -> int:
 
 
 def register(commands) -> None:
-    check = commands.add_parser("check", help="check the merlin.oot.v1 layout and compiler-not-library rules")
+    check = commands.add_parser("check", help="check the merlin.oot layout and compiler-not-library rules")
     check.add_argument("repo", type=Path, nargs="?")
     check.add_argument(
         "--forbid", action="append", default=[], metavar="NAME", help="a case/model name code must not use"
@@ -345,7 +345,7 @@ def register(commands) -> None:
     check.set_defaults(func=_check)
     lo = commands.add_parser("lower", help="lower a bundle to merlin_iface on a repository's terms, and admit it")
     lo.add_argument("repo", type=Path, nargs="?")
-    lo.add_argument("--bundle", type=Path, required=True, help="an m2m.bundle.v1 directory")
+    lo.add_argument("--bundle", type=Path, required=True, help="an m2m.bundle directory")
     lo.add_argument("--design", type=Path, action="append",
                     help="a unit's design (repeatable; default $MERLIN_OOT_DESIGN)")
     lo.add_argument("--out", type=Path, required=True)
@@ -388,7 +388,7 @@ def register(commands) -> None:
     ex.set_defaults(func=_run)
     qu = commands.add_parser("qualify", help="compile and run a model's own contraction sites, checked per site")
     qu.add_argument("repo", type=Path, nargs="?")
-    qu.add_argument("--bundle", type=Path, help="an m2m.bundle.v1 directory (default: $MERLIN_QUALIFY_BUNDLE)")
+    qu.add_argument("--bundle", type=Path, help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE)")
     qu.add_argument("--program", help="one program of the bundle (default: all)")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--sites", type=int, default=3, help="how many contraction sites to run")
@@ -421,7 +421,7 @@ def register(commands) -> None:
     comp.add_argument("--sandbox", action="store_true", help="run the repository's code under codex sandbox")
     comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
     comp.set_defaults(func=_compile)
-    new = commands.add_parser("new", help="create a repository in the merlin.oot.v1 layout")
+    new = commands.add_parser("new", help="create a repository in the merlin.oot layout")
     new.add_argument("dest", type=Path)
     new.add_argument("--target", required=True)
     new.add_argument("--flavor", choices=FLAVORS, required=True)

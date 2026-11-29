@@ -1,4 +1,4 @@
-"""Check that a repository follows ``merlin.oot.v1`` and looks like a compiler, not a kernel library.
+"""Check that a repository follows ``merlin.oot`` and looks like a compiler, not a kernel library.
 
 The layout is the same for both flavors; only the file types inside differ::
 
@@ -9,11 +9,11 @@ The layout is the same for both flavors; only the file types inside differ::
       conversion/<a>_to_<b>/   one directory per step: input -> level ... -> llvm
       global-opt/              everything above the dialects (the hooks: merlin.oot.repository.hooks)
         plan.json              merlin.plan: Merlin's transforms and the fusion choices (merlin_iface input)
-        pipeline.json          merlin.oot.pipeline.v1: the repository's own passes, run by its driver
+        pipeline.json          merlin.oot.pipeline: the repository's own passes, run by its driver
         fusion/                how this compiler lowers the dispatch forms it accepts
         passes/                the passes pipeline.json names
-        heuristics/knobs.json  merlin.oot.knobs.v1: knobs with domain, default and the facts they rest on
-        quantization/schemes.json  merlin.oot.quantization.v1: the recipes this compiler consumes
+        heuristics/knobs.json  merlin.oot.knobs: knobs with domain, default and the facts they rest on
+        quantization/schemes.json  merlin.oot.quantization: the recipes this compiler consumes
       tools/                   the compiler driver named in compiler.compile
       tests/                   tests per dialect level and per conversion
       experiment/              written by Merlin for each version, never by the author

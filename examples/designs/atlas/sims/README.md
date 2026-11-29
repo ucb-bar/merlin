@@ -1,6 +1,6 @@
 # Atlas simulators
 
-One file per fidelity level. Each file lists every simulator for that level in preference order (`merlin.oot.sims.v1`; see `../../gemmini/sims/README.md` for how a level is chosen). Every Atlas option is declared with `"driver": null`. Merlin lists it with its pin state but never chooses it, because no driver can yet turn what an Atlas compiler emits into input for the simulator. A run that asks for an Atlas level therefore stops with a grader error, and the error says "no driver yet".
+One file per fidelity level. Each file lists every simulator for that level in preference order (`merlin.oot.sims`; see `../../gemmini/sims/README.md` for how a level is chosen). Every Atlas option is declared with `"driver": null`. Merlin lists it with its pin state but never chooses it, because no driver can yet turn what an Atlas compiler emits into input for the simulator. A run that asks for an Atlas level therefore stops with a grader error, and the error says "no driver yet".
 
 | level | file | options, in order | status on this host |
 |---|---|---|---|

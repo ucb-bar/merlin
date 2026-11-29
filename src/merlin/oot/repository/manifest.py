@@ -2,7 +2,7 @@
 
 ::
 
-    {"schema": "merlin.oot.v1",
+    {"schema": "merlin.oot",
      "target": "gemmini",
      "flavor": "xdsl",                       # or "cpp"
      "input": "merlin_iface",             # what Merlin hands the compiler (or "merlin.prepared")
@@ -42,7 +42,7 @@ Optional fields:
   stay with the base.
 
 Any other key is refused. ``compiler.compile`` may use the placeholders ``{python}``,
-``{repo}``, ``{input}``, ``{out}`` and ``{context}`` (a ``merlin.oot.context.v1`` file
+``{repo}``, ``{input}``, ``{out}`` and ``{context}`` (a ``merlin.oot.context`` file
 Merlin writes for every compile: :mod:`merlin.oot.repository.hooks`).
 """
 
@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "merlin.oot.v1"
+SCHEMA = "merlin.oot"
 MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")
 # What Merlin can hand a compiler. "merlin.prepared" is the frontend's prepared linalg-on-tensors

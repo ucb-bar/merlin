@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.oot.sims.v1",
+  "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "cycle-accurate",
   "about": "The AtlasCore RTL, cycle by cycle. Declared, not runnable yet: no driver loads the arcilator model and feeds it a compiled program. Results from it are a fresh elaboration (5a0e200a), never the pinned gold AtlasCore dialect.",

@@ -1,6 +1,6 @@
 """Qualify a compiler on a real model's contraction sites: ``merlin oot qualify``.
 
-``probe`` and ``run`` draw synthetic programs. This module takes an ``m2m.bundle.v1``
+``probe`` and ``run`` draw synthetic programs. This module takes an ``m2m.bundle``
 capture, prepares it with Merlin's frontend and lists its integer contractions
 (``i8 x i8 -> i32`` matmuls; convolutions appear here already in im2col form). It
 chooses a few sites, seeded and preferring distinct shapes, and skips batched sites

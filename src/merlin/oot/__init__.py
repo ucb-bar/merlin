@@ -1,7 +1,7 @@
 """Out-of-tree (OOT) MLIR compiler repositories: one format for C++ and xDSL targets.
 
 A target compiler lives in its own repository, ``<target>-mlir``, laid out as
-``merlin.oot.v1`` (see ``docs/oot-repository-format.md``). This package is how
+``merlin.oot`` (see ``docs/oot-repository-format.md``). This package is how
 Merlin works with such a repository, in three parts:
 
 - :mod:`.repository`  the contract with a repository: its manifest, layout, hooks, the

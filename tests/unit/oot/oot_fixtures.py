@@ -40,7 +40,7 @@ def convert(text: str) -> str:
     return {body}
 """
 
-# The fixture's code generation: C for the program the carried signature describes, under merlin.c.v1.
+# The fixture's code generation: C for the program the carried signature describes, under merlin.c.
 EMIT = """
 
 C_SOURCE = '''#include <stdint.h>

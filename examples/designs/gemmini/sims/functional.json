@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.oot.sims.v1",
+  "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "functional",
   "about": "The ISA's semantics only: every output checked, no timing. The cycle count is Spike's instruction-retirement count, not a measurement.",

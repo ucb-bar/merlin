@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.oot.sims.v1",
+  "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "cycle-accurate",
   "about": "The elaborated GemminiRocketConfig RTL, cycle by cycle, with SimDRAM's mm_magic memory. Both options report identical cycles for the same ELF: verilator first (the engine grading tiers have used), gsim as its fallback.",

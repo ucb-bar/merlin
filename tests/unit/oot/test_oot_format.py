@@ -1,4 +1,4 @@
-"""merlin.oot.v1: manifest, layout checks, probe, scaffold."""
+"""merlin.oot: manifest, layout checks, probe, scaffold."""
 
 import copy
 import json
