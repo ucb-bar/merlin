@@ -8,6 +8,7 @@ from oot_fixtures import make_compiler
 from merlin.api import prepare
 from merlin.oot import cli, qualify
 from merlin.oot import run as execution
+from merlin.oot.engines import pins
 from merlin.verification import reference
 
 BUNDLE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "int8"
@@ -69,6 +70,7 @@ def test_the_verdict_names_model_sites_and_feeds_their_operands(tmp_path, monkey
         return execution.Outcome(program.name, program.family, program.shape, True, "100 cycles", cycles=100)
 
     monkeypatch.setattr(execution, "_one", one)
+    monkeypatch.setattr(pins, "PINS", tmp_path / "no-pins")  # a fake engine host: nothing to compare with a pin
     result = qualify.qualify(repo, BUNDLE, count=2, seed=3, out=tmp_path / "out", tools=Tools())
     assert result["passed"] and [c["name"] for c in result["checks"]] == list(seen)
     assert all(c["detail"].endswith("(model operands): 100 cycles") for c in result["checks"])
