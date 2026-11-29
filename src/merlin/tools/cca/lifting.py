@@ -7,6 +7,11 @@ specific named pattern wins. Each command records the values of its register ope
 writes that produced them, its operand fields (each linked to the RTL slices that read those
 bits), and the loops it sits in. Execution stops at a return from the entry, a halt, a branch
 on an unknown value, or the step budget, and the stop reason is part of the result.
+
+A command the target declares as writing memory makes the bytes it may have written unknown
+(``effects.py``), so a later branch on them stops instead of following a path the program never
+took. A declared branch assumption replaces that stop with a fixed direction; every assumption
+used is part of the result.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from merlin.tools.cca.effects import EffectError, footprints, local_addresses, write_note
 from merlin.tools.cca.loops import natural_loops
 from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Machine, State, decode, execute,
                                     expand_compressed, field_of, text, written_registers)
@@ -78,6 +84,9 @@ class Target:
     description: str
     facts_dir: str
     spec: dict | None = None  # the design description the layouts came from, and where it and the RTL differ
+    memory_writes: dict = field(default_factory=dict)  # command name -> effects.Footprint
+    local: object = None  # effects.LocalAddresses
+    constants: dict = field(default_factory=dict)  # "sw.<key>" -> the spec's selected configuration
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -188,7 +197,7 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
         info["delay_slots"] = design.isa["stream"]["delay_slots"]
     for p in patterns:
         layouts.setdefault(p.name, Layout())
-    return layouts, patterns, design.isa["xlen"], info
+    return layouts, patterns, design, info
 
 
 def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
@@ -232,17 +241,24 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
             continue
         patterns.append(Pattern(row["name"], field_mask | fixed_mask, word | fixed_match, catalog.id, where.get(row["name"])))
     names = {p.name for p in patterns}
-    spec_info, xlen = None, m.get("xlen")
+    spec_info, xlen, design = None, m.get("xlen"), None
     if "spec" in doc:
         if "formats" in doc or "registers" in doc or cmd.get("opcode") is not None or "writes_rd_bit" in cmd:
             raise LiftError(f"{description}: with a spec, formats, registers, opcode and writes_rd_bit come from it")
-        layouts, patterns, spec_xlen, spec_info = _spec_layouts(doc["spec"], description, patterns,
-                                                                ((1 << width) - 1) << low)
-        if xlen is not None and xlen != spec_xlen:
-            raise LiftError(f"{description}: machine xlen {xlen} differs from the description's {spec_xlen}")
-        xlen = spec_xlen
+        layouts, patterns, design, spec_info = _spec_layouts(doc["spec"], description, patterns,
+                                                             ((1 << width) - 1) << low)
+        if xlen is not None and xlen != design.isa["xlen"]:
+            raise LiftError(f"{description}: machine xlen {xlen} differs from the description's {design.isa['xlen']}")
+        xlen = design.isa["xlen"]
     else:
         layouts = _declared_layouts(doc, names, catalog.id)
+    try:
+        writes = footprints(doc.get("memory_writes", {}), layouts, names, design)
+        local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
+    except (EffectError, KeyError) as error:
+        raise LiftError(f"{description}: {error}") from None
+    if local is not None:
+        spec_info["local_memories"] = {mem.name: mem.to_json() for mem in local.memories}
     csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
                                                              for r in m.get("csr_storage", ())))
     slots = m.get("delay_slots", (spec_info or {}).get("delay_slots", 0))
@@ -255,9 +271,11 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         port = fact.value["source"].rpartition(":")[2]
         slices.setdefault(port, []).append({"id": fact.id, "low": fact.value["low"], "width": fact.value["width"],
                                             "names": fact.value["names"]})
+    constants = {f"sw.{k}": v for k, v in design.software["configuration"].items() if type(v) is int} if design else {}
     return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
-                  str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info)
+                  str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
+                  writes, local, constants)
 
 
 # ---- programs ---------------------------------------------------------------------------------
@@ -271,6 +289,7 @@ class Program:
     symbols: dict  # name -> address
     words: list | None = None  # for word-addressed programs
     lines: dict = field(default_factory=dict)  # pc -> (source file:line, text)
+    code: list = field(default_factory=list)  # (first, end) of each executable section
 
     def symbol_at(self, address: int) -> str | None:
         return next((n for n, a in self.symbols.items() if a == address), None)
@@ -297,14 +316,16 @@ def load_elf(path: Path) -> Program:
         if p_type == 1:  # PT_LOAD
             body = bytearray(data[p_offset : p_offset + p_filesz]) + bytearray(p_memsz - p_filesz)
             segments.append((p_vaddr, body, f"segment@0x{p_vaddr:x}"))
-    sections = []
+    sections, code = [], []
     for i in range(shnum):
         off = shoff + i * shentsize
         if is64:
-            _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, sh_entsize = struct.unpack_from("<IIQQQQIIQQ", data, off)
+            _, sh_type, flags, addr, sh_offset, sh_size, sh_link, _, _, sh_entsize = struct.unpack_from("<IIQQQQIIQQ", data, off)
         else:
-            _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, sh_entsize = struct.unpack_from("<IIIIIIIIII", data, off)
+            _, sh_type, flags, addr, sh_offset, sh_size, sh_link, _, _, sh_entsize = struct.unpack_from("<IIIIIIIIII", data, off)
         sections.append((sh_type, sh_offset, sh_size, sh_link, sh_entsize))
+        if flags & 0x6 == 0x6 and sh_size:  # SHF_ALLOC | SHF_EXECINSTR
+            code.append((addr, addr + sh_size))
     symbols = {}
     for sh_type, sh_offset, sh_size, sh_link, sh_entsize in sections:
         if sh_type != 2:  # SHT_SYMTAB
@@ -319,7 +340,7 @@ def load_elf(path: Path) -> Program:
             if name and (info & 0xF) in (0, 1, 2):
                 start = strtab[1] + name
                 symbols[data[start : data.index(b"\0", start)].decode()] = value
-    return Program(str(path), _sha256(data), "elf", segments, symbols)
+    return Program(str(path), _sha256(data), "elf", segments, symbols, code=sorted(code))
 
 
 _LABEL = re.compile(r"^\s*[A-Za-z_.][\w.]*:\s*$")
@@ -418,6 +439,24 @@ def _chain(state: State, roots, limit: int = 40) -> list[int]:
     return order
 
 
+def _origins(state: State, roots) -> list[str]:
+    """Why the values behind ``roots`` are unknown: the notes of the unknown writes no other write produced.
+
+    Only unknown values are followed back, so known inputs (and the program image) are not origins.
+    """
+    seen, notes, todo = set(), set(), [r for r in roots if r]
+    while todo:
+        wid = todo.pop()
+        w = state.log.get(wid)
+        if wid in seen or w is None or w.value is not None:
+            continue
+        seen.add(wid)
+        if not w.sources and not w.note.startswith("initial contents of"):
+            notes.add(w.note or "unknown")
+        todo.extend(w.sources)
+    return sorted(notes)
+
+
 def rtl_slices(target: Target, name: str, source: str, low: int, width: int) -> list[dict]:
     """RTL operand slices reading bits inside a field of command ``name``, the exact range first, then the widest.
 
@@ -481,18 +520,25 @@ def _entry_pc(program: Program, entry) -> int:
 
 
 def lift(program: Program, target: Target, *, entry: str | int | None = None, registers: dict | None = None,
-         budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000) -> dict:
-    """Run ``program`` from ``entry`` and return its commands, loops and operand provenance."""
+         budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000,
+         assume_branches: dict[int, bool] | None = None) -> dict:
+    """Run ``program`` from ``entry`` and return its commands, loops and operand provenance.
+
+    ``assume_branches`` maps a branch's pc to the direction (taken or not) to follow when its operands
+    are unknown. A branch with known operands runs as computed.
+    """
     m = target.machine
     state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32, image=program.segments)
+    stack_top = None
 
-    def setup(reg: int, value: int, why: str) -> None:
-        state.set_reg(reg, value, state.new_write(0, (), value, why))
+    def setup(reg: int, value: int, why: str, relative: bool = False) -> None:
+        state.set_reg(reg, value, state.new_write(0, (), value, why, relative))
         state.pinned.add(state.reg_ids[reg])
 
     if program.kind == "elf":
         top = max((b + len(d) for b, d, _ in program.segments), default=0)
-        setup(2, (top + (1 << 20) + 0xFFF) & ~0xFFF, "initial stack pointer")
+        stack_top = (top + (1 << 20) + 0xFFF) & ~0xFFF
+        setup(2, stack_top, "initial stack pointer (chosen by the lift)", relative=True)
         if "__global_pointer$" in program.symbols:
             setup(3, program.symbols["__global_pointer$"], "__global_pointer$")
         setup(1, RETURN_SENTINEL, "return address of the entry")
@@ -509,6 +555,10 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     callees: dict[int, int] = defaultdict(int)  # function entry -> times entered
     events, sites, skipped, clobbers = [], {}, {}, {}
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
+    assumed = {pc_: [taken, 0] for pc_, taken in (assume_branches or {}).items()}  # pc -> [taken, times applied]
+    latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
+    outside: dict[tuple[int, str], dict] = {}  # (pc, field) -> a local row outside its memory
+    written = {"commands": 0, "bytes": 0, "unbounded": 0}
     while stop is None:
         if pc == RETURN_SENTINEL:
             stop = {"reason": "returned from the entry", "pc": pc}
@@ -540,8 +590,44 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             if inst is None and pattern is None:
                 stop = {"reason": f"word 0x{word:08x} is neither a scalar instruction nor a decoded command", "pc": pc}
                 break
-            _record(state, target, program, pc, word, pattern, asm, inst is not None, sites, events, max_events)
+            event, values, fields = _record(state, target, program, pc, word, pattern, asm, inst is not None, sites,
+                                            events, max_events)
             if inst is None and pattern is not None:
+                env = {**target.constants, **latest, **{r: v[0] for r, v in values.items()}, **fields}
+                if target.local is not None:
+                    local, bad = target.local.decode(fields)
+                    for name, memory in bad:
+                        row = outside.setdefault((pc, name), {
+                            "pc": pc, "command": pattern.name, "field": name, "memory": memory.name,
+                            "message": f"{name} names a row outside the {memory.name} ({memory.rows} rows)",
+                            "count": 0, "values": []})
+                        row["count"] += 1
+                        if len(row["values"]) < Stats.LIMIT and fields[name] not in row["values"]:
+                            row["values"].append(fields[name])
+                    if event is not None and local:
+                        event["local"] = local
+                footprint = target.memory_writes.get(pattern.name)
+                if footprint is not None:
+                    effect = footprint.evaluate(env, m.mask)
+                    keep = _kept(program, state, stack_top) if "unbounded" in effect else []
+                    if effect.get("ranges") and any(state.relative(wid) for _, wid, _ in values.values()):
+                        # an operand comes from the chosen stack pointer: state the bytes relative to it
+                        shown = {**effect, "ranges": [[lo - stack_top, hi - stack_top] for lo, hi in effect["ranges"]],
+                                 "relative_to": "the initial stack pointer"}
+                    else:
+                        shown = effect
+                    if "unbounded" in effect or effect["ranges"]:
+                        wid = state.new_write(pc, (), None, write_note(pattern.name, shown, keep))
+                        if "unbounded" in effect:
+                            state.memory.forget(keep, wid)
+                            written["unbounded"] += 1
+                        else:
+                            state.forget_bytes(effect["ranges"], wid)
+                            written["bytes"] += sum(hi - lo for lo, hi in effect["ranges"])
+                        written["commands"] += 1
+                    if event is not None:
+                        event["memory"] = shown
+                latest.update({f"{pattern.name}.{k}": v for k, v in fields.items()})
                 for low, width, enable in target.layouts[pattern.name].writes:
                     if enable is None or (word >> enable) & 1:
                         state.set_reg(field_of(word, low, width), None, state.new_write(pc, (), None, "accelerator response"))
@@ -550,7 +636,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             if inst.kind == "jal" and inst.rd != 0:
                 callee = pc + (inst.imm if m.pc_unit == "byte" else inst.imm >> 1)
                 if callee in stops:
-                    stop = {"reason": f"the program called {stops[callee]}", "pc": pc}
+                    stop = {"reason": f"the program called {stops[callee]}", "pc": pc,
+                            "argument": None if state.relative(state.reg_ids[10]) else state.regs[10]}
                     break
                 if callee in skip:
                     regs, fregs = clobbers.setdefault(callee, _clobbers(program, state, callee))
@@ -563,10 +650,14 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             if result.halt:
                 stop = {"reason": result.halt, "pc": pc}
                 break
-            if result.unknown_branch:
+            if result.unknown_branch and pc in assumed:
+                assumed[pc][1] += 1
+                result.next_pc = pc + (inst.imm if m.pc_unit == "byte" else inst.imm >> 1) if assumed[pc][0] else nxt
+            elif result.unknown_branch:
                 roots = (state.reg_ids[inst.rs1], state.reg_ids[inst.rs2])
                 state.pinned.update(roots)
-                stop = {"reason": f"branch on an unknown value ({asm})", "pc": pc, "writes": _chain(state, roots, 12)}
+                stop = {"reason": f"branch on an unknown value ({asm})", "pc": pc, "writes": _chain(state, roots, 12),
+                        "unknown": _origins(state, roots)}
                 break
             to = result.next_pc
             if result.taken and (result.call or result.ret):
@@ -613,8 +704,13 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                                "extensions": m.extensions, "reset_zero": m.reset_zero,
                                "csr_storage": [f"0x{lo:x}-0x{hi:x}" for lo, hi in m.csr_storage]}},
         "status": {**stop, "steps": steps, "commands": sum(s_["count"] for s_ in sites.values()),
-                   "registers": {_reg_name(target, r): v for r, v in enumerate(state.regs) if r and v is not None},
-                   "events_kept": len(events), "truncated": len(events) >= max_events, "skipped_calls": skipped},
+                   "registers": {_reg_name(target, r): v for r, v in enumerate(state.regs)
+                                 if r and v is not None and not state.relative(state.reg_ids[r])},
+                   "events_kept": len(events), "truncated": len(events) >= max_events, "skipped_calls": skipped,
+                   "assumptions": [{"kind": "branch direction", "pc": a, "text": texts.get(a),
+                                    "taken": taken, "applied": n} for a, (taken, n) in sorted(assumed.items())],
+                   "memory_writes": written},
+        "findings": list(outside.values()),
         "commands": _command_table(target, sites),
         "sites": site_rows,
         "loops": [{"id": lp["id"], "parent": lp["parent"], "header": lp["header"], "back_edges": lp["back_edges"],
@@ -623,7 +719,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                    "text": texts.get(lp["header"])} for lp in loops],
         "events": events,
         "writes": {str(wid): {"pc": w.pc, "text": texts.get(w.pc, w.note), "sources": list(w.sources),
-                              "value": w.value, "note": w.note} for wid, w in sorted(writes.items())},
+                              "value": None if w.relative else w.value, "note": w.note,
+                              **({"relative": True} if w.relative else {})} for wid, w in sorted(writes.items())},
     }
 
 
@@ -660,8 +757,25 @@ def _form(layout: Layout, word: int, values: dict) -> str | None:
     return None
 
 
-def _record(state, target, program, pc, word, pattern, asm, native, sites, events, max_events) -> None:
-    """Account one command execution at its site, and keep it as an event while under the limit."""
+def _kept(program: Program, state: State, stack_top: int | None) -> list:
+    """Memory a command with an unbounded footprint is taken not to write: the code, and the stack above sp."""
+    sp = state.regs[2]
+    stack = [(sp, stack_top)] if stack_top is not None and sp is not None and sp < stack_top else []
+    kept = []
+    for lo, hi in sorted(program.code + stack):
+        if kept and lo <= kept[-1][1]:
+            kept[-1] = (kept[-1][0], max(hi, kept[-1][1]))
+        else:
+            kept.append((lo, hi))
+    return kept
+
+
+def _record(state, target, program, pc, word, pattern, asm, native, sites, events, max_events):
+    """Account one command execution at its site, and keep it as an event while under the limit.
+
+    Returns the event (``None`` past the limit), the register operand values and the field values. A
+    value computed from the stack pointer the lift chose is used for effects but recorded as unknown.
+    """
     name = pattern.name if pattern else asm.split()[0]
     site = sites.get(pc)
     layout = target.layouts.get(name, Layout())
@@ -672,29 +786,36 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
                             "operands": {r: (_reg_name(target, field_of(word, *b)), Stats()) for r, b in registers.items()},
                             "fields": [(f, Stats()) for f in layout.fields]}
     site["count"] += 1
-    values = {}
+    values, relative = {}, set()
     for r, bits in registers.items():
         index = field_of(word, *bits)
         values[r] = (state.regs[index], state.reg_ids[index], _reg_name(target, index))
-        site["operands"][r][1].add(state.regs[index])
+        if state.relative(state.reg_ids[index]):
+            relative.add(r)
+        site["operands"][r][1].add(None if r in relative else state.regs[index])
     form = _form(layout, word, values)
     if layout.forms:
         site["forms"][form or "unknown"] += 1
-    field_values = {}
+    field_values, shown = {}, {}
     for spec, stats in site["fields"]:
         if spec["form"] is not None and spec["form"] != form:
             continue
         low, width = spec["bits"] or [0, target.machine.xlen]
         whole = word if spec["from"] == "word" else values.get(spec["from"], (None,))[0]
         value = None if whole is None else field_of(whole, low, width)
-        stats.add(value)
         field_values[spec["name"]] = value
+        shown[spec["name"]] = None if spec["from"] in relative else value
+        stats.add(shown[spec["name"]])
+    event = None
     if len(events) < max_events:
         for _, wid, _ in values.values():
             state.pinned.add(wid)
-        events.append({"seq": len(events), "pc": pc, "name": name, "form": form,
-                       "operands": {r: {"register": n, "value": v, "write": w} for r, (v, w, n) in values.items()},
-                       "fields": field_values})
+        event = {"seq": len(events), "pc": pc, "name": name, "form": form,
+                 "operands": {r: {"register": n, "value": None if r in relative else v, "write": w,
+                                  **({"relative": True} if r in relative else {})} for r, (v, w, n) in values.items()},
+                 "fields": shown}
+        events.append(event)
+    return event, values, field_values
 
 
 def _reg_name(target: Target, index: int) -> str:

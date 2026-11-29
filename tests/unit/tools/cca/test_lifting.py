@@ -209,3 +209,123 @@ def test_a_payload_form_is_chosen_by_its_selector_and_unknown_when_the_selector_
     assert _form(layout, 0, {"rs1": (0x40, 1, "t1")}) == "execute"
     assert _form(layout, 0, {"rs1": (None, 1, "t1")}) is None
     assert _form(layout, 0, {"rs1": (3, 1, "t1")}) is None
+
+
+def s_type(imm, rs2, rs1, f3):
+    return ((imm >> 5 & 0x7F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 31) << 7) | 0x23
+
+
+MVOUT_WRITES = {"STORE_CMD": {
+    "address": "host_address",
+    "rows": "source_rows",
+    "row_bytes": "source_columns * element_bytes",
+    "row_stride": "LOAD_CMD.host_address",  # the latest LOAD_CMD's rs1 stands in for a configured stride
+    "element_bytes": [{"when": "source_is_accumulator and source_read_full", "format": "accumulator"}, {"format": "operand"}]}}
+MVOUT_RS2 = (2 << 48) | (4 << 32) | (1 << 31) | (1 << 29)  # 2 rows of 4 full-width accumulator elements
+
+
+def _spec_target(target, writes):
+    from pathlib import Path
+    spec = Path(__file__).resolve().parents[4] / "examples" / "designs" / "gemmini" / "spec"
+    doc = {k: v for k, v in TARGET.items() if k not in ("formats", "registers")}
+    doc["commands"] = {"catalog": "command.io_cmd_funct", "field": [25, 7]}
+    doc["machine"] = {"pc_unit": "word", "delay_slots": 0, "extensions": "", "reset_zero": True}
+    doc["spec"] = {"path": str(spec), "host_registers": "host_gpr"}
+    doc["memory_writes"] = writes
+    target.write_text(json.dumps(doc))
+
+
+def _mvout_program(tmp, with_stride: bool):
+    words = [
+        i_type(0x100, 0, 0, 5, 0x13),     # 0: addi x5, x0, 0x100     host address
+        i_type(0x7F, 0, 0, 6, 0x13),      # 1: addi x6, x0, 0x7f
+        s_type(0, 6, 5, 3),               # 2: sd x6, 0(x5)           inside the MVOUT footprint
+        s_type(0x40, 6, 5, 3),            # 3: sd x6, 0x40(x5)        outside it
+        command(2, 8, 0) if with_stride else 0x13,  # 4: LOAD_CMD rs1 = x8 (0x20), or nop
+        command(3, 5, 7),                 # 5: STORE_CMD rs1 = x5, rs2 = x7
+        i_type(0, 5, 3, 9, 0x03),         # 6: ld x9, 0(x5)
+        i_type(0x40, 5, 3, 10, 0x03),     # 7: ld x10, 0x40(x5)
+        b_type(8, 6, 10, 1),              # 8: bne x10, x6, word 12
+        b_type(4, 6, 9, 0),               # 9: beq x9, x6, word 11
+        0x00000073,                       # 10: ecall
+        0x00000073,                       # 11: ecall
+    ]
+    program = tmp / f"mvout{int(with_stride)}.hex"
+    program.write_text("".join(f"{w:08x}\n" for w in words))
+    return program
+
+
+def test_a_command_that_writes_memory_makes_its_footprint_unknown(setup):
+    tmp, facts, _, target = setup
+    _spec_target(target, MVOUT_WRITES)
+    regs = {"x7": MVOUT_RS2, "x8": 0x20}
+    lifted = api.lift(target=target, facts=facts, out=tmp / "w", words=_mvout_program(tmp, True), registers=regs)
+    store = lifted["events"][1]
+    assert store["memory"] == {"ranges": [[0x100, 0x110], [0x120, 0x130]], "rows": 2, "row_bytes": 16,
+                               "row_stride": 0x20, "element_bytes": 4}
+    st = lifted["status"]
+    assert st["reason"].startswith("branch on an unknown value") and st["pc"] == 9  # x10 kept its stored value
+    notes = [lifted["writes"][str(w)]["note"] for w in st["writes"]]
+    assert "accelerator wrote memory [0x100, 0x130) (STORE_CMD, 2 rows of 16 bytes every 32)" in notes
+    assert st["memory_writes"] == {"commands": 1, "bytes": 32, "unbounded": 0} and st["assumptions"] == []
+
+    # assumed taken, the branch goes to word 11; the assumption is part of the result
+    lifted = api.lift(target=target, facts=facts, out=tmp / "a", words=_mvout_program(tmp, True), registers=regs,
+                      assume_branches={9: True})
+    st = lifted["status"]
+    assert (st["reason"], st["pc"]) == ("ecall", 11)
+    assert st["assumptions"] == [{"kind": "branch direction", "pc": 9, "text": "beq s1, t1, +4", "taken": True, "applied": 1}]
+    assert "branch at 0x9 (beq s1, t1, +4) taken" in (tmp / "a" / "report.html").read_text()
+
+    # without an earlier LOAD_CMD the stride is unknown: every byte may have been written
+    lifted = api.lift(target=target, facts=facts, out=tmp / "u", words=_mvout_program(tmp, False), registers=regs)
+    st = lifted["status"]
+    assert st["pc"] == 8 and st["memory_writes"]["unbounded"] == 1
+    assert lifted["events"][0]["memory"] == {"unbounded": "row_stride LOAD_CMD.host_address is unknown"}
+    notes = [lifted["writes"][str(w)]["note"] for w in st["writes"]]
+    assert ("accelerator may have written any memory except nothing "
+            "(STORE_CMD: row_stride LOAD_CMD.host_address is unknown)") in notes
+
+
+def test_values_computed_from_the_chosen_stack_pointer_are_not_stated(setup):
+    from merlin.tools.cca.lifting import Program, lift
+    _, facts, _, target = setup
+    doc = json.loads(target.read_text())
+    doc["machine"]["pc_unit"] = "byte"
+    target.write_text(json.dumps(doc))
+    words = [i_type(-64, 2, 0, 10, 0x13),  # addi x10, sp, -64
+             command(2, 10, 0),            # LOAD_CMD rs1 = x10
+             0x00000073]
+    image = bytearray(b"".join(w.to_bytes(4, "little") for w in words))
+    program = Program("p.elf", "", "elf", [(0x1000, image, "text")], {"main": 0x1000})
+    lifted = lift(program, load_target(target, facts))
+    load = lifted["events"][0]
+    assert (load["operands"]["rs1"]["value"], load["operands"]["rs1"]["relative"]) == (None, True)
+    assert load["fields"]["rows"] is None and lifted["sites"][0]["operands"]["rs1"]["unknown"] == 1
+    assert "x10" not in lifted["status"]["registers"] and "x2" not in lifted["status"]["registers"]
+    # a given stack pointer is the program's own, and values from it are stated
+    lifted = lift(program, load_target(target, facts), registers={"x2": 0x8000})
+    assert lifted["events"][0]["operands"]["rs1"]["value"] == 0x8000 - 64
+
+
+def test_memory_writes_must_name_spec_fields_and_decoded_commands(setup):
+    _, facts, _, target = setup
+    _spec_target(target, {"STORE_CMD": {**MVOUT_WRITES["STORE_CMD"], "address": "host_adress"}})
+    with pytest.raises(LiftError, match="host_adress is not a field"):
+        load_target(target, facts)
+    _spec_target(target, {"NOT_DECODED": {"unbounded": "-"}})
+    with pytest.raises(LiftError, match="does not decode"):
+        load_target(target, facts)
+
+
+def test_local_memories_must_agree_with_the_rtl_storage(setup):
+    from merlin.tools.circt.facts import FactSet
+    _, facts, _, target = setup
+    _spec_target(target, {})
+    doc = json.loads(target.read_text())
+    storage = next(f.id for f in FactSet.read(facts / "facts.json").of_kind("storage"))
+    doc["local_addresses"] = {"row": "_row", "select": "_is_accumulator", "memories": [["scratchpad", storage]]}
+    target.write_text(json.dumps(doc))
+    # the fixture has 2 banks of 1024 64-bit rows; the Gemmini spec's scratchpad has 4 banks of 4096 128-bit rows
+    with pytest.raises(LiftError, match=r"banks 4 \(spec\) vs 2 \(RTL\); rows per bank 4096 \(spec\) vs 1024"):
+        load_target(target, facts)
