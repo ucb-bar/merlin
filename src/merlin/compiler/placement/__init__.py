@@ -27,7 +27,7 @@ from merlin.compiler.frontend import ir
 
 HOST = "host"
 PREFERENCES = ("largest", "smallest")
-PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites"}
+PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic"}
 
 
 class PlacementError(ValueError):
@@ -57,12 +57,16 @@ class Placement:
     shared: list[dict[str, Any]]
     units: dict[str, str]  # unit -> design sha256
 
+    search: dict[str, Any] | None = None
+
     def record(self) -> dict[str, Any]:
         placed: dict[str, int] = {}
         for site in self.sites:
             placed[site.unit] = placed.get(site.unit, 0) + 1
         return {"schema": "merlin.placement", "units": self.units, "sites_by_placement": placed,
-                "dispatches": len(self.regions), "shared_operand_dispatches": len(self.shared),
+                "dispatches": len(self.regions),
+                "shared_operand_dispatches": sum("retain" in r or "row_stack" in r for r in self.shared),
+                **({"grouped_dispatches": self.shared} if self.shared else {}),
                 "sites": [s.record() for s in self.sites]}
 
 
@@ -95,11 +99,20 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError("shared_operands is true or false")
     if not isinstance(plan.get("sites", {}), dict):
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
-    return {"units": order, "prefer": plan.get("prefer", "largest"),
+    auto = plan.get("automatic")
+    if auto is not None:
+        if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "cost_models"}:
+            raise PlacementError("automatic accepts limit, selections and cost_models")
+        if not isinstance(auto.get("cost_models", {}), dict):
+            raise PlacementError("cost_models must map a program key to its cycle model")
+        limit = auto.get("limit", 64)
+        if type(limit) is not int or not 1 <= limit <= 4096 or not isinstance(auto.get("selections", {}), dict):
+            raise PlacementError("automatic requires a limit in [1,4096] and a selections mapping")
+    return {"automatic": auto, "units": order, "prefer": plan.get("prefer", "largest"),
             "shared_operands": plan.get("shared_operands", False), "sites": plan.get("sites", {})}
 
 
-def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None) -> Placement:
+def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None, identity=None) -> Placement:
     """Place every contraction site of a normalized (and transformed) program."""
     from merlin.compiler.global_opt import discover
 
@@ -107,17 +120,24 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None) -> 
     if len(set(names)) != len(names) or HOST in names:
         raise PlacementError(f"units must have distinct names other than {HOST!r}: {names}")
     plan = _validate(plan or {}, names)
-    ops = list(ir.entry_function(ir.parse(text)).body.block.ops)
+    module = ir.parse(text)
+    ops = list(ir.entry_function(module).body.block.ops)
     indices = [i for i, op in enumerate(ops) if ir.integer_contraction(op) or ir.float_contraction(op)]
     site_name = _site_names(ops, indices)
     sites = {i: Site(site_name[i], i, "integer" if ir.integer_contraction(ops[i]) else "float",
                      [d for v in ops[i].inputs for d in v.type.get_shape()]) for i in indices}
     menus: dict[int, dict[str, list[dict[str, Any]]]] = {i: {} for i in indices}
     pairs: list[tuple[str, dict[str, Any]]] = []
+    stacks = []
+    refusals = []
     for design in designs:
-        found = discover(design, text)
+        found = discover(design, module, regions_only=True)
+        refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
         base = [r for r in found["regions"] if "retain" not in r["parameters"]]
         pairs.extend((design.name, r) for r in found["regions"] if "retain" in r["parameters"])
+        if plan["automatic"] is not None:
+            from merlin.compiler.global_opt.residency import grouped_product_regions
+            stacks.extend((design.name, r) for r in grouped_product_regions(ops, base))
         for region in base:
             root = region["ops"][0]
             menus[root].setdefault(design.name, []).append(region)
@@ -158,6 +178,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None) -> 
     if plan["shared_operands"]:
         for unit, pair in pairs:
             first, second = pair["ops"]
+            if plan["automatic"] is not None and any(sites[i].site in plan["sites"] for i in (first, second)):
+                continue
             if not all(i in chosen and chosen[i][0] == unit and chosen[i][1]["ops"] == [i]
                        and chosen[i][1]["mapping"] == pair["mapping"] and chosen[i][1]["exit"] == pair["exit"]
                        for i in (first, second)):
@@ -177,7 +199,14 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None) -> 
             raise PlacementError(f"regions overlap at {sites[index].site}")
         covered.update(region["ops"])
         regions.append((unit, region, [sites[i].site for i in region["ops"] if i in sites]))
-    return Placement([sites[i] for i in indices], regions, shared, {d.name: d.sha256 for d in designs})
+    units = {d.name: d.sha256 for d in designs}
+    result = Placement(list(sites.values()), regions, shared, units)
+    auto = plan["automatic"]
+    if auto is None:
+        return result
+
+    from .automatic import select
+    return select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
 
 
 __all__ = ["HOST", "Placement", "PlacementError", "Site", "place"]

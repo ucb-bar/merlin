@@ -61,7 +61,7 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
     """Per product (lhs, rhs, bias or None, epilogue, scale, anchor), the region's outputs, and its operations."""
     members = [ops[i] for i in region["ops"]]
     parameters = region["parameters"]
-    if "retain" in parameters:  # two bare products sharing one stored operand
+    if parameters.keys() & {"retain", "row_stack", "batch_products"}:  # raw products with independent output tensors
         products = [[m.inputs[0], m.inputs[1], None, [], None, None] for m in members]
         return products, [m.results[0] for m in members], members
     contraction = members[0]
@@ -72,7 +72,7 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
     return [product], [members[-1].results[0]], members
 
 
-def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, outputs, kinds) -> Operation:
+def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, output_types, kinds) -> Operation:
     operands: list[Any] = []
     for value in (v for p in products for v in p[:3] if v is not None):
         if all(value is not o for o in operands):
@@ -80,8 +80,8 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
     block = Block(arg_types=[v.type for v in operands])
     inner = {id(v): a for v, a in zip(operands, block.args, strict=True)}
     yielded = []
-    for (lhs, rhs, bias, epilogue, scale, anchor), output in zip(products, outputs, strict=True):
-        acc_type = _with_element(output.type, "i32")
+    for (lhs, rhs, bias, epilogue, scale, anchor), output_type in zip(products, output_types, strict=True):
+        acc_type = _with_element(output_type, "i32")
         args = [inner[id(lhs)], inner[id(rhs)]] + ([inner[id(bias)]] if bias is not None else [])
         matmul = _op(MATMUL, operands=args, result_types=[acc_type])
         attributes: dict[str, Any] = {"epilogue": _strings(epilogue)}
@@ -89,7 +89,7 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
             attributes["scale"] = FloatAttr(scale, Float32Type())
         if anchor is not None:
             attributes[ANCHOR] = anchor
-        commit = _op(COMMIT, operands=[matmul.results[0]], result_types=[output.type], attributes=attributes)
+        commit = _op(COMMIT, operands=[matmul.results[0]], result_types=[output_type], attributes=attributes)
         block.add_ops([matmul, commit])
         yielded.append(commit.results[0])
     block.add_op(_op(YIELD, operands=yielded))
@@ -98,8 +98,48 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
                   "resident": DenseArrayBase.from_list(i64, resident),
                   "resident_results": DenseArrayBase.from_list(i64, []),
                   "prov.original_sites": _strings(region["original_sites"])}
-    return _op(DISPATCH, operands=operands, result_types=[o.type for o in outputs], attributes=attributes,
+    return _op(DISPATCH, operands=operands, result_types=output_types, attributes=attributes,
                regions=[Region(block)])
+
+
+def _group_products(unit, region, sites, products, outputs, kinds, point):
+    from xdsl.dialects import tensor
+    from xdsl.dialects.builtin import IntegerAttr
+
+    def insert(op):
+        Rewriter.insert_op(op, point)
+        return op.results[0]
+
+    batch = len(products)
+    batched = "batch_products" in region["parameters"]
+    groups = ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in axes]) for axes in ((0,1), (2,))])
+
+    def pack(values):
+        first = values[0].type
+        flat = TensorType(first.element_type, (sum(v.type.get_shape()[0] for v in values), first.get_shape()[1]))
+        packed = insert(tensor.ConcatOp(values, 0, flat))
+        if batched:
+            shape = (batch, *first.get_shape())
+            return insert(tensor.ExpandShapeOp(packed, [], groups, shape, TensorType(first.element_type, shape)))
+        return packed
+
+    lhs = pack([product[0] for product in products])
+    rhs = pack([product[1] for product in products]) if batched else products[0][1]
+    output_shape = (*lhs.type.get_shape()[:-1], rhs.type.get_shape()[-1])
+    output_type = TensorType(outputs[0].type.element_type, output_shape)
+    dispatch = _dispatch(unit, region, sites, [[lhs, rhs, None, [], None, None]], [output_type], kinds)
+    flat = insert(dispatch)
+    if batched:
+        flat_type = TensorType(output_type.element_type, (batch*output_shape[1], output_shape[2]))
+        flat = insert(tensor.CollapseShapeOp.create(operands=[flat], result_types=[flat_type],
+                                                   properties={"reassociation": groups}))
+    results = []
+    offset = 0
+    for output in outputs:
+        size = output.type.get_shape()
+        results.append(insert(tensor.ExtractSliceOp.from_static_parameters(flat, [offset, 0], size)))
+        offset += size[0]
+    return dispatch, results
 
 
 def _with_element(value_type: Any, element: str) -> Any:
@@ -131,13 +171,19 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                     raise OutlineError(f"{sites}: {member.name} is read outside its region")
                 if any(position[id(_top(r, function))] < last for r in outside):
                     raise OutlineError(f"{sites}: a result is read before the region's last operation")
-        plans.append((unit, region, sites, products, outputs, members))
+        plans.append((unit, region, sites))
     dispatches = []
-    for unit, region, sites, products, outputs, members in plans:
-        dispatch = _dispatch(unit, region, sites, products, outputs, kinds)
-        last = max(members, key=lambda m: position[id(m)])
-        Rewriter.insert_op(dispatch, InsertPoint.before(last))
-        for output, result in zip(outputs, dispatch.results, strict=True):
+    for unit, region, sites in plans:
+        # Earlier dispatches may have replaced inputs of this region.
+        products, outputs, members = _computation(ops, region)
+        point = InsertPoint.before(max(members, key=lambda m: position[id(m)]))
+        if region["parameters"].keys() & {"row_stack", "batch_products"}:
+            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point)
+        else:
+            dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+        for output, result in zip(outputs, results, strict=True):
             output.replace_all_uses_with(result)
         for member in sorted(members, key=lambda m: position[id(m)], reverse=True):
             Rewriter.erase_op(member)

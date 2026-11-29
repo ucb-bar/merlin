@@ -129,6 +129,7 @@ class Lowered:
     placement: dict[str, Any]
     record: dict[str, Any]
     stages: dict[str, str] = field(default_factory=dict)
+    dispatch_search: dict[str, Any] | None = None
 
 
 def _run(text: str, arguments: list[np.ndarray]) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
@@ -169,8 +170,35 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
             "differing_conversions": differing[:20]}
 
 
+def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference):
+    from merlin.compiler.interface import verify
+    from merlin.compiler.interface.materialize import outline, stamp
+    from merlin.compiler.normalize.check import _arguments
+
+    verified = set()
+
+    def measure(candidate):
+        nonlocal reference
+        trial = ir.parse(text)
+        outline(ir.entry_function(trial), candidate.regions, kinds)
+        stamp(trial, prepared.name, candidate.units)
+        trial.verify()
+        verify(trial)
+        trial_text = ir.print_generic(trial)
+        pin = hashlib.sha256(trial_text.encode()).hexdigest()
+        if pin not in verified:
+            reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name))
+            if not check(bundle.path, prepared, normalized, trial_text, before=reference)["ok"]:
+                raise ValueError("dispatch alternative failed the independent interface check")
+            verified.add(pin)
+        return runner.measure(bundle.path, prepared.name, candidate.units, trial_text,
+                              normalized.record(), text, candidate.regions)
+
+    return measure, runner.budget, runner.repeats
+
+
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
-          check_level: str = "final", keep_stages: bool = False) -> list[Lowered]:
+          check_level: str = "final", keep_stages: bool = False, dispatch_runner=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from merlin.api import _bundle
     from merlin.compiler.frontend import prepare
@@ -184,6 +212,8 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     if check_level not in CHECKS:
         raise ValueError(f"check_level is one of {CHECKS}")
     plan = load_plan(plan)
+    if dispatch_runner and plan["placement"].get("automatic") is None:
+        raise PlanError("a dispatch runner requires automatic placement")
     bundle = _bundle(bundle)
     results = []
     start = time.perf_counter()
@@ -221,9 +251,16 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         lap("cleanup")
         if keep_stages and applied:
             stages["transformed"] = text
-        placement = place(text, designs, plan["placement"])  # region indices are into the ops of ``text``
-        lap("place")
         kinds = {a.index: a.kind for a in prepared.program.arguments}
+        benchmark = None
+        if dispatch_runner is not None:
+            benchmark = _dispatch_benchmark(dispatch_runner, bundle, prepared, normalized, text, kinds, reference)
+        identity = None
+        if plan["placement"].get("automatic") is not None:
+            from merlin.common.digest import sha256_file
+            identity = [sha256_file(bundle.path / "bundle.json"), prepared.name, normalized.record()["weight_layouts"]]
+        placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity)
+        lap("place")
         outline(function, placement.regions, kinds)
         stamp(module, prepared.name, placement.units)
         module.verify()
@@ -245,7 +282,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")
         lap("check")
         record["timing"] = timing
-        results.append(Lowered(prepared.name, text, placement.record(), record, stages))
+        results.append(Lowered(prepared.name, text, placement.record(), record, stages, placement.search))
     return results
 
 
@@ -259,10 +296,34 @@ def write(lowered: list[Lowered], out: str | Path, plan: dict[str, Any] | str | 
         (directory / "interface.mlir").write_text(result.text)
         (directory / "placement.json").write_text(json.dumps(result.placement, indent=1) + "\n")
         (directory / "lowering.json").write_text(json.dumps(result.record, indent=1) + "\n")
+        if result.dispatch_search is not None:
+            (directory / "dispatch-search.json").write_text(json.dumps(result.dispatch_search, indent=1) + "\n")
+        elif (directory / "dispatch-search.json").is_file():
+            (directory / "dispatch-search.json").unlink()
         for stage, text in result.stages.items():
             (directory / f"{stage}.mlir").write_text(text)
     resolved = load_plan(plan)
     (out / "plan.json").write_text(json.dumps(resolved, indent=1) + "\n")
+    replay_path = out / "selected-plan.json"
+    if lowered and all(result.dispatch_search is not None for result in lowered):
+        selections = {result.dispatch_search["program_key"]: result.dispatch_search["selected"] for result in lowered}
+        replay = {**resolved, "placement": {**resolved["placement"], "automatic": {
+            **resolved["placement"].get("automatic", {}), "selections": selections}}}
+        replay_path.write_text(json.dumps(replay, indent=1) + "\n")
+        lines = ["# Dispatch selection", "", ("Each program links to its legal alternatives, representative comparisons, "
+                 "selected cover and timing receipts. Use the selected plan to reproduce the emitted interface."), "",
+                 "| Program | Sites | Components | Representative comparisons | Selected dispatches | Status |",
+                 "| --- | ---: | ---: | ---: | ---: | --- |"]
+        for result in lowered:
+            search = result.dispatch_search
+            count = sum(len(row["alternatives"]) for row in search["representatives"])
+            lines.append(f"| [{result.name}]({result.name}/dispatch-search.json) | {len(result.placement['sites'])} "
+                         f"| {len(search['components'])} | {count} | {result.placement['dispatches']} | {search['status']} |")
+        lines.extend(["", "[Replayable plan](selected-plan.json) · [Numerical checks](lowering.json)", ""])
+        (out / "dispatch-selection.md").write_text("\n".join(lines))
+    elif replay_path.is_file():
+        replay_path.unlink()
+        (out / "dispatch-selection.md").unlink(missing_ok=True)
     summary = {"schema": "merlin.lowering_summary", "plan_sha256": digest(resolved),
                "programs": {r.name: {"interface": r.record["interface"], "placement": r.record["placement"],
                                      "check": r.record.get("check", {}).get("final", {}).get("ok"),

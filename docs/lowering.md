@@ -165,3 +165,5 @@ Matching the form is the next legality rule, and it brings back the previous bac
 - Device regions other than contractions (pooling, residual sums, window means). No design description declares one.
 - Repository side: `merlin oot` repositories accept `merlin_iface` (`"input": "merlin_iface"`). Each one declares its plan (`global-opt/plan.json`), its dispatch forms (`accepts`), its quantization schemes and its knobs; `merlin oot lower` lowers a bundle on those terms ([oot-repository-format.md](oot-repository-format.md#hooks-what-a-repository-declares-and-what-merlin-does-with-it)). No repository yet lowers a whole interface program; the probe and `qualify` hand it single dispatches.
 - Nothing here executes on a unit. The check is the reference interpreter.
+
+[Automatic dispatch selection](dispatch-selection.md) describes representative comparisons, numerical checks, bounded cost search, OOT timing and replay through `merlin lower --auto-dispatch`.
