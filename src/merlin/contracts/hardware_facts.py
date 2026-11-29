@@ -37,8 +37,12 @@ does not decode under its name with another encoding, has no ``instructions.<i>`
 reference to it is refused. ``sources["not_decoded"]`` lists it with the reason. An instruction
 the RTL decodes under its name with a different encoding is a :class:`FactDisagreement`.
 
-Imports only the standard library and the contracts package, so the library, the scheduling
-core and tools can all consume it.
+At import it needs only the standard library and the contracts package, so the library, the
+scheduling core and tools can all consume it. :func:`load` also imports the design reader
+(``.io``) and ``merlin.tools.circt.facts``, both standard-library only, and reads only the
+directories it is given. The shared library roster (``target/common/library_sources.py``)
+lists this module, so changing it changes the source identity of every scheduling contract
+that resolves a reference through it.
 """
 
 from __future__ import annotations

@@ -14,6 +14,14 @@ ALLOWED = {
     ("src/merlin/compiler/ir/certificates.py", "merlin.compiler.global_opt.transforms.structural_rewrites"):
         "decoding a change certificate needs the witness types that pass defines",
 }
+#: Load-time imports of shared library roster members that are not on the roster, each with the
+#: reason; the list may only shrink.
+OUTSIDE_ROSTER = {
+    ("merlin.compiler.schedule", "merlin.compiler.schedule.derive"):
+        "the scheduling core package re-exports the design-to-Machine derivation, which no roster member uses",
+    ("merlin.compiler.lower.source.dense", "merlin.compiler.lower.host.borrowed_buffer_calls"):
+        "migrated with dense source lowering; its import closure has not been reviewed for the roster",
+}
 #: Workloads of the release studies; behavior may not depend on them.
 WORKLOADS = ("resnet", "llama", "smolvla", "bert", "mobilenet", "vit")
 #: Products and vendor interfaces the hardware-class prompts must describe generically.
@@ -46,6 +54,54 @@ def test_core_does_not_import_the_library():
              for m in imported_modules(p) if m.startswith(LIBRARY_PACKAGES)
              and (p.relative_to(ROOT).as_posix(), m) not in ALLOWED]
     assert not found, f"core modules reach the library directly: {found}"
+
+
+def load_time_imports(module):
+    """The Merlin modules ``module`` imports as it loads (not function bodies or TYPE_CHECKING blocks).
+
+    ``from package import name`` counts as importing ``package.name`` when that is a module.
+    """
+    import importlib.util
+
+    spec = importlib.util.find_spec(module)
+    package = module if spec.submodule_search_locations else module.rpartition(".")[0]
+
+    def is_module(name):
+        try:
+            return importlib.util.find_spec(name) is not None
+        except ModuleNotFoundError:
+            return False
+
+    def body(nodes):
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+                yield from body(node.orelse)
+            elif isinstance(node, ast.Import):
+                yield from (a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                if node.level:
+                    parent = package.rsplit(".", node.level - 1)[0] if node.level > 1 else package
+                    base = parent + ("." + base if base else "")
+                submodules = [f"{base}.{a.name}" for a in node.names
+                              if base.startswith("merlin") and is_module(f"{base}.{a.name}")]
+                yield from submodules or [base]
+            else:
+                yield from body(ast.iter_child_nodes(node))
+
+    return {m for m in body(ast.parse(Path(spec.origin).read_text()).body) if m.split(".")[0] == "merlin"}
+
+
+def test_library_roster_is_closed_under_load_time_imports():
+    from merlin.compiler.target.common.library_sources import library_modules
+
+    roster = set(library_modules())
+    found = {(member, m) for member in roster for m in load_time_imports(member) if m not in roster}
+    allowed = set(OUTSIDE_ROSTER)
+    assert found <= allowed, f"roster members load modules off the roster: {sorted(found - allowed)}"
+    assert allowed <= found, f"no longer outside the roster, remove: {sorted(allowed - found)}"
 
 
 def test_library_and_core_name_no_design_or_workload():
