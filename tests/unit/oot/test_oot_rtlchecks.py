@@ -1,0 +1,269 @@
+"""Advisory RTL checks on recorded Gemmini command streams (``merlin oot rtl-checks``).
+
+The traces in ``data/rtlchecks`` were captured by ``merlin oot rtl-checks`` from the Gemmini
+fixture compiler (``gemmini_fixture.py``), whose programs are correct on the GemminiRocketConfig
+RTL; ``spike-commit.log`` is a slice of a real ``spike -l --log-commits`` log of a trace harness.
+Faults are injected into the recorded streams.
+"""
+
+import copy
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gemmini_fixture import make_gemmini_compiler  # noqa: E402
+
+from merlin.oot import cli  # noqa: E402
+from merlin.oot import rtlchecks as R  # noqa: E402
+from merlin.oot.run import Param  # noqa: E402
+
+DATA = Path(__file__).resolve().parent / "data" / "rtlchecks"
+NAMES = {0: "CONFIG_CMD", 1: "LOAD2_CMD", 2: "LOAD_CMD", 3: "STORE_CMD", 4: "COMPUTE_AND_FLIP_CMD",
+         5: "COMPUTE_AND_STAY_CMD", 6: "PRELOAD_CMD", 7: "FLUSH_CMD"}  # fmt: skip
+# The GemminiRocketConfig values of /work/merlin/inputs/gemmini/source-1/facts.json, in both formats.
+INTROSPECT = {
+    "schema_version": "2.0",
+    "facts": {
+        "arrays": [{"name": "mesh", "rows": 16, "cols": 16}],
+        "memories": [{"name": "scratchpad.mem", "banks": 4, "depth": 4096, "elem_bits": 8}],
+        "memory_address_spaces": [{"name": "accumulator", "banks": 2, "depth": 512, "lane_bits": 32}],
+        "datapaths": [{"name": "input", "dtype": "i8"}, {"name": "accumulator", "dtype": "i32"}],
+        "interfaces": [{"name": "funct_decode_table", "legal_funct": list(range(26)), "custom_opcode": 123,
+                        "funct3": 3, "names": {str(k): v for k, v in NAMES.items()}}],
+    },
+}  # fmt: skip
+V1 = {
+    "schema": "merlin.circt_facts.v1", "design": "Gemmini", "top": "Gemmini", "inputs": {},
+    "facts": [
+        {"id": "command.io_cmd_bits_inst_funct", "kind": "command", "summary": "", "evidence": [],
+         "value": {"accepted": [{"value": v, "name": NAMES.get(v)} for v in [*range(26), 126]]}},
+        {"id": "storage.ScratchpadBank.mem", "kind": "storage", "summary": "", "evidence": [],
+         "value": {"paths": [f"Gemmini/spad/spad_mems_{i}" for i in range(4)], "instances": 4, "banks": 1,
+                   "depth": 4096, "width": 128}},
+        {"id": "storage.TwoPortSyncMem.mem", "kind": "storage", "summary": "", "evidence": [],
+         "value": {"paths": ["Gemmini/spad/acc_mems_0/mem", "Gemmini/spad/acc_mems_1/mem"], "instances": 2,
+                   "banks": 1, "depth": 512, "width": 512}},
+        {"id": "compute.MacUnit.mesh", "kind": "compute", "summary": "", "evidence": [],
+         "value": {"unit": "MacUnit", "shape": [16, 16]}},
+    ],
+}  # fmt: skip
+
+
+@pytest.fixture
+def facts(tmp_path) -> R.RtlFacts:
+    path = tmp_path / "facts.json"
+    path.write_text(json.dumps(INTROSPECT))
+    return R.load_facts(path, R.GEMMINI)
+
+
+def recorded(name: str) -> R.Trace:
+    return R.Trace.from_json(json.loads((DATA / f"{name}.json").read_text()))
+
+
+def statuses(trace: R.Trace, facts: R.RtlFacts) -> dict[str, str]:
+    return {c.id: c.status for c in R.screen(trace, facts, R.GEMMINI)}
+
+
+def failing(trace: R.Trace, facts: R.RtlFacts) -> dict[str, R.Check]:
+    return {c.id: c for c in R.screen(trace, facts, R.GEMMINI) if c.status != "pass"}
+
+
+def commands(trace: R.Trace, facts: R.RtlFacts, cls: str) -> list[dict]:
+    """The recorded events of every command of class ``cls``."""
+    return [trace.events[c.event] for c in R.decode(trace, facts, R.GEMMINI) if c.cls == cls]
+
+
+def test_both_facts_formats_give_the_same_bounds(tmp_path, facts):
+    path = tmp_path / "v1.json"
+    path.write_text(json.dumps(V1))
+    v1 = R.load_facts(path, R.GEMMINI)
+    for key in ("scratchpad_rows", "accumulator_rows", "dim", "input_bytes", "accumulator_bytes"):
+        assert getattr(v1, key) == getattr(facts, key), key
+    assert (facts.scratchpad_rows, facts.accumulator_rows, facts.dim) == (16384, 1024, 16)
+    assert (facts.input_bytes, facts.accumulator_bytes, facts.custom_opcode) == (1, 4, 0x7B)
+    assert set(facts.functs) == set(range(26)) and set(v1.functs) == {*range(26), 126}
+    (tmp_path / "bad.json").write_text("{}")
+    with pytest.raises(R.FactsMissing):
+        R.load_facts(tmp_path / "bad.json", R.GEMMINI)
+
+
+def test_the_commit_log_gives_each_command_its_operands():
+    params = [Param("lhs", "i8", (16,)), Param("rhs", "i8", (16,)), Param("out", "i32", (4,), output=True)]
+    with (DATA / "spike-commit.log").open() as lines:
+        trace = R.parse_log(lines, 0x800020D6, params, "trial")
+    assert trace.returned and not trace.error
+    assert [p["address"] for p in trace.params] == [0x800029C0, 0x80002980, 0x80002B40]
+    rocc = [e for e in trace.events if e["op"] == "rocc"]
+    assert [(e["insn"], e["rs1"], e["rs2"]) for e in rocc] == [
+        (0x00E7B07B, 0x3F80000000010004, 1 << 48),
+        (0x04F5307B, 0x800029C0, 0xE0007FFF | 4 << 32 | 4 << 48),
+    ]
+    # The skipped commands' handler is not part of forward(); its fence, then its one store to out, are.
+    assert [e["op"] for e in trace.events] == ["rocc", "rocc", "fence", "store"]
+    assert trace.events[-1] == {"op": "store", "pc": 0x80002106, "addr": 0x80002B40, "size": 4}
+
+
+@pytest.mark.parametrize("name", ["matmul_0_40x17x23", "matmul_bias_0_2x5x5"])
+def test_a_correct_stream_passes(facts, name):
+    trace = recorded(name)
+    assert set(statuses(trace, facts).values()) == {"pass"}, failing(trace, facts)
+
+
+def test_a_bad_funct_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    trace.events[5]["insn"] = (trace.events[5]["insn"] & 0x1FFFFFF) | (30 << 25)
+    bad = failing(trace, facts)
+    assert list(bad) == ["funct_legal"] and "funct [30]" in bad["funct_legal"].message
+
+
+def test_an_out_of_bounds_scratchpad_row_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    mvin = commands(trace, facts, "MVIN")[0]
+    mvin["rs2"] = (mvin["rs2"] & ~0xFFFFFFFF) | 16380  # 16 rows from row 16380
+    bad = failing(trace, facts)
+    assert list(bad) == ["local_address_bounds"]
+    assert "scratchpad access reaches row 16396 of 16384" in bad["local_address_bounds"].message
+
+
+def test_an_accumulator_row_past_its_depth_aliases(facts):
+    trace = recorded("matmul_0_40x17x23")
+    preload = commands(trace, facts, "PRELOAD")[0]
+    preload["rs2"] |= 1 << 12  # an accumulator row bit the 1024-row accumulator drops
+    assert "aliases a lower row" in failing(trace, facts)["local_address_bounds"].message
+
+
+def test_the_no_op_address_is_not_an_access(facts):
+    trace = recorded("matmul_0_40x17x23")
+    for preload in commands(trace, facts, "PRELOAD"):
+        preload["rs2"] = (preload["rs2"] & ~0xFFFFFFFF) | 0xE0007FFF  # accumulator flags, every row bit set
+    assert statuses(trace, facts)["local_address_bounds"] == "pass"
+
+
+def test_a_missing_fence_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    trace.events = [e for e in trace.events if e["op"] != "fence"]
+    bad = failing(trace, facts)
+    assert (
+        list(bad) == ["fence_before_return"]
+        and "no fence follows the last command" in bad["fence_before_return"].message
+    )
+
+
+def test_host_reads_before_the_fence_are_found(facts):
+    trace = recorded("matmul_bias_0_2x5x5")
+    fence = next(i for i, e in enumerate(trace.events) if e["op"] == "fence")
+    trace.events.append(trace.events.pop(fence))  # the bias is added before the fence
+    message = failing(trace, facts)["fence_before_return"].message
+    assert "host access(es) to an output while MVOUT" in message and "no fence follows" not in message
+
+
+def test_a_missing_store_configuration_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    config = commands(trace, facts, "CONFIG_ST")[0]
+    trace.events.remove(config)
+    bad = failing(trace, facts)
+    assert bad["config_before_use"].status == "fail"
+    assert "MVOUT #" in bad["config_before_use"].message and "CONFIG_ST" in bad["config_before_use"].fix_hint
+    assert bad["output_store_coverage"].status == "not_run"  # the pitch is unknown, which is not a pass
+    assert set(bad) == {"config_before_use", "output_store_coverage"}
+
+
+def test_a_load_state_needs_its_own_configuration(facts):
+    trace = recorded("matmul_0_40x17x23")
+    state1 = commands(trace, facts, "CONFIG_LD#1")[0]
+    state1["rs1"] &= ~(3 << 3)  # configures state 0 twice; MVIN2 reads state 1
+    assert "MVIN2 #" in failing(trace, facts)["config_before_use"].message
+
+
+def test_compute_before_any_preload_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    preloads = commands(trace, facts, "PRELOAD")
+    trace.events = [e for e in trace.events if e not in preloads]
+    assert failing(trace, facts)["preload_before_compute"].status == "fail"
+
+
+def test_uncovered_outputs_are_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    trace.events.remove(commands(trace, facts, "MVOUT")[-1])
+    check = failing(trace, facts)["output_store_coverage"]
+    assert check.status == "fail" and check.ratio < 1 and "first unstored" in check.message
+
+
+def test_int8_readout_of_int32_results_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    for mvout in commands(trace, facts, "MVOUT"):
+        mvout["rs2"] &= ~(1 << 29)  # not full accumulator rows: one byte per element
+    check = failing(trace, facts)["output_store_coverage"]
+    assert check.ratio < 0.5 and "full accumulator rows" in check.fix_hint  # a quarter of each row
+
+
+def test_a_store_past_the_output_is_found(facts):
+    trace = recorded("matmul_0_40x17x23")
+    mvout = commands(trace, facts, "MVOUT")[-1]
+    mvout["rs2"] = (mvout["rs2"] & ~(0xFFFF << 48)) | (16 << 48)  # 16 rows from the last tile's first row
+    assert "run past its end" in failing(trace, facts)["output_store_coverage"].message
+
+
+def test_no_accelerator_command_is_a_finding(facts):
+    trace = recorded("matmul_bias_0_2x5x5")
+    trace.events = [e for e in trace.events if e["op"] != "rocc"]
+    bad = failing(trace, facts)
+    assert list(bad) == ["decode_clean"] and "no accelerator command" in bad["decode_clean"].message
+
+
+def test_the_verdict_is_advisory_and_answer_free(facts):
+    good, bad = recorded("matmul_bias_0_2x5x5"), recorded("matmul_0_40x17x23")
+    bad.events = [e for e in bad.events if e["op"] != "fence"]
+    report = R.Report("gemmini", 7, facts, results=[
+        R.ProgramChecks(good.program, "matmul_bias", {}, R.screen(good, facts, R.GEMMINI), commands=9),
+        R.ProgramChecks(bad.program, "matmul", {}, R.screen(bad, facts, R.GEMMINI), commands=58),
+        R.ProgramChecks("matmul_2", "matmul", {}, error="compile: boom"),
+    ])  # fmt: skip
+    verdict = R.verdict(report)
+    assert verdict["advisory"] is True and verdict["passed"] is False and verdict["seed"] == 7
+    names = {c["name"]: c for c in verdict["checks"]}
+    assert names["matmul_bias_0_2x5x5/output_store_coverage"]["passed"]
+    fence = names["matmul_0_40x17x23/fence_before_return"]
+    assert not fence["passed"] and "expected" in fence["detail"] and "fix:" in fence["detail"]
+    assert names["matmul_2/trace"]["detail"] == "not run: compile: boom"
+    assert verdict["metrics"]["findings"] == 1 and verdict["metrics"]["not_run"] == 1
+    assert [e["verdict"] for e in verdict["rtl_checks"]] == ["pass", "fail", "error"]
+    assert "Does NOT gate" in verdict["rtl_checks_note"]
+    assert verdict["facts"]["sha256"] == facts.sha256
+
+
+def test_traces_round_trip(facts):
+    trace = recorded("matmul_bias_0_2x5x5")
+    assert R.Trace.from_json(copy.deepcopy(trace.to_json())) == trace
+
+
+def _repo(tmp_path) -> Path:
+    return make_gemmini_compiler(tmp_path / "r")
+
+
+def test_missing_facts_are_a_grader_error(tmp_path, capsys):
+    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--facts", str(tmp_path / "none.json")]
+    assert cli.main(argv) == 2
+    assert "RTL facts" in capsys.readouterr().err
+
+
+def test_a_target_without_a_protocol_is_a_grader_error(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    raw = json.loads((repo / "merlin-oot.json").read_text())
+    raw["target"] = "radiance"
+    (repo / "merlin-oot.json").write_text(json.dumps(raw))
+    (tmp_path / "facts.json").write_text(json.dumps(INTROSPECT))
+    assert cli.main(["rtl-checks", str(repo), "--verdict", "--facts", str(tmp_path / "facts.json")]) == 2
+    assert "no RTL-check protocol" in capsys.readouterr().err
+
+
+def test_below_its_level_the_tier_checks_nothing(tmp_path, capsys, monkeypatch):
+    (tmp_path / "grant.json").write_text(json.dumps({"level": "EL2"}))
+    monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path))
+    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--min-level", "4", "--facts", str(tmp_path / "x")]
+    assert cli.main(argv) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["advisory"] and verdict["passed"] and verdict["checks"] == [] and "EL2" in verdict["summary"]
