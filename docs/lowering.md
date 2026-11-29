@@ -131,9 +131,16 @@ Dispatches run through `verification/interface.py`, which implements the semanti
 
 These runs use full depth, real weights, and the Gemmini description, with no plan. Times are on one thread of this machine.
 
-| Program | Sites on Gemmini / host | Dispatches | Host ops | Check | Lower + check |
-| --- | --- | --- | --- | --- | --- |
-| ResNet-50 int8 forward | 54 / 0 | 54 | 1879 | bit-exact | 11 s + 21 s |
+| Program | Sites on Gemmini / host | Dispatches | Host ops | Int8 conversions compared | Check | Lower (normalize to emit) | Check time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ResNet-50 forward | 54 / 0 | 54 | 1879 | 50 | bit-exact | 4.6 s | 22 s |
+| TinyLlama prefill | 3675 / 0 | 3675 | 16992 | 221 | bit-exact | 71 s | 274 s |
+| TinyLlama decode | 3675 / 0 | 3675 | 17218 | 221 | bit-exact | 76 s | 77 s |
+| SmolVLA prefix_encode | 3134 / 0 | 3134 | 16057 | 328 | bit-exact | 68 s | 736 s |
+| SmolVLA flow_denoise | 2036 / 0 | 2036 | 9746 | 212 | bit-exact | 44 s | 66 s |
+| SmolVLA action_decode | 0 / 0 | 0 | 0 | 0 | bit-exact | 0 s | 0.3 s |
+
+Intake (admitting and preparing every program of the bundle) takes 3 s for ResNet-50, 110 s for TinyLlama and 99 s for SmolVLA. A whole TinyLlama run with its check takes 10 min and needs 4 GB of memory. SmolVLA prefix_encode has 3134 sites rather than its 3259 captured contractions because normalization merges 125 duplicate contractions.
 
 Every dispatch is a bare contraction. The protocol recipes' integer epilogue reaches the contraction's output path as follows:
 
@@ -143,10 +150,20 @@ Every dispatch is a bare contraction. The protocol recipes' integer epilogue rea
 - an `f32` bias code added per channel;
 - one multiplier per 16 columns.
 
-Discovery today matches only a uniform scalar scale and an `i32` bias argument (`global_opt.contraction`), so it offers no fused variant for these exits. Matching this exit form is the next legality rule, and it is where the previous backend's absorbed epilogues (`bias_add`, `acc_scale_by_column`, `relu`) come back. The dispatch and commit operations would then need a per-column scale operand.
+Gemmini's description already declares a matching readout:
+- `readout_bindings.matmul.scaled` with `scale_columns = 16`;
+- an `i32` bias preload;
+- `relu_after_narrow`.
+
+The protocol recipes are derived from it. Discovery (`global_opt.contraction`) only recognizes a uniform scalar scale and an `i32` bias argument, so it offers no fused variant for this IR form.
+
+Matching the form is the next legality rule, and it brings back the previous backend's absorbed epilogues (`bias_add`, `acc_scale_by_column`, `relu`). The rule needs three things:
+- matching through the layout change;
+- a bound, from the stored bias codes and the reduction length, showing that the `f32` bias add equals the unit's `i32` preload;
+- a per-column scale operand on `commit`.
 
 ## Not covered yet
 
 - Device regions other than contractions (pooling, residual sums, window means). No design description declares one.
-- `merlin oot` repositories still accept `merlin.prepared.v1`. Accepting `merlin_iface` v1 as an input is the next step on the repository side.
+- Accepting `merlin_iface` v1 as an input of `merlin oot` repositories (the repository's own `plan.json`, dispatch forms in `accepts`) is being added on the repository side.
 - Nothing here executes on a unit. The check is the reference interpreter.
