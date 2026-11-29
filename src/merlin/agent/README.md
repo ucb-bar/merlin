@@ -53,7 +53,7 @@ For a whole study (several levels and ablations, repeated), see [`examples/desig
 
 ## Building a compiler
 
-A run whose config has an `oot` section and `"loop": "compiler"` builds an out-of-tree compiler repository in the [`merlin.oot.v1`](../../../docs/oot-repository-format.md) layout. The format is the same for C++ and xDSL and is checked by `merlin oot check` and `merlin oot probe`.
+A run whose config has an `oot` section and `"loop": "compiler"` builds an out-of-tree compiler repository in the [`merlin.oot`](../../../docs/oot-repository-format.md) layout. The format is the same for C++ and xDSL and is checked by `merlin oot check` and `merlin oot probe`.
 
 | Question | Answer |
 | --- | --- |

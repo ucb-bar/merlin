@@ -1,5 +1,4 @@
 {
-  "schema_version": 1,
   "source_project": "SpecIR",
   "source_commit": "adec55144393418abbcf6191513d768d58c58f9f",
   "source_selection": "Derived from current specification declarations and the assembled instruction export, including uncommitted source changes.",

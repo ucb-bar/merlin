@@ -24,7 +24,7 @@ def git(repo: Path, *args: str) -> bytes:
 
 def load_sources() -> dict:
     data = json.loads(LOCK.read_text(encoding="utf-8"))
-    if data.get("schema_version") != 1 or not isinstance(data.get("sources"), dict):
+    if not isinstance(data.get("sources"), dict):
         raise ValueError("unsupported source lock format")
     for name, source in data["sources"].items():
         for field in ("commit", "tree"):
