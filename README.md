@@ -51,7 +51,7 @@ pytest tests/unit
 ## Frontend: model2MLIR bundles
 
 model2MLIR captures PyTorch and TorchAO programs (fp32, or static int8 from a
-quantization recipe) and writes `m2m.bundle.v1` bundles: generic-form linalg-on-tensors
+quantization recipe) and writes `m2m.bundle` bundles: generic-form linalg-on-tensors
 MLIR, every argument tensor, inputs, golden outputs and, for sessions, the bindings
 between programs. `src/merlin/compiler/frontend` consumes them without importing
 model2MLIR or torch:
@@ -82,9 +82,7 @@ The same steps are `merlin.api.load_bundle`, `prepare`, `verify` and `inspect` i
 `merlin frontend inspect [--verify] [--native]` writes `out/frontend/<workload>/<format>/`: the received,
 validated and prepared stages of every program, censuses, contraction shapes, rule
 findings, a snippet per op family, an optional diff against a previous MLIR file
-(`--baseline PROGRAM=FILE`) and the contraction shapes of the previous pipeline's
-interface modules (`--interfaces PROGRAM=DIR`, parsed by
-`compiler/frontend/interface_v01.py`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/frontend/INDEX.md`
+(`--baseline PROGRAM=FILE`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/frontend/INDEX.md`
 lists every inspected bundle. `tests/integration/compiler` checks the release bundles
 listed in `MERLIN_TEST_BUNDLES`.
 

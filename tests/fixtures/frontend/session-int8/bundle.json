@@ -49,7 +49,7 @@
   "quant_dialect": "quant_ext (m2m.ir.quant)"
  },
  "m2m": {
-  "git_commit": "256247d38f0ed7e4038efe06676f7e18c0bea1d3",
+  "git_commit": "c3eb306d87def202de7476610ac920f96237a581",
   "version": "0.1.0"
  },
  "programs": [
@@ -1690,16 +1690,16 @@
  "quantization": {
   "recipe": {
    "path": "recipe.json",
-   "schema": "quant_recipe_v1",
-   "sha256": "8ba5f6dd8b0db29ec287417cc64a3ff0713f86142f9eacf4f81e42f2b631ac2e"
+   "schema": "quant_recipe",
+   "sha256": "fb18eb32b535832fb5dd7fe722044d150a32a92d06fe9f5ccf3a042223eb7cb6"
   }
  },
- "schema": "m2m.bundle.v1",
+ "schema": "m2m.bundle",
  "timing": {
-  "build_s": 0.001,
+  "build_s": 0.002,
   "encode": {
-   "convert_s": 0.497,
-   "reference_and_quantize_s": 0.441,
+   "convert_s": 0.472,
+   "reference_and_quantize_s": 0.397,
    "write_s": 0.002
   },
   "head": {
@@ -1708,13 +1708,13 @@
    "write_s": 0.001
   },
   "step": {
-   "convert_s": 0.29,
-   "reference_and_quantize_s": 0.038,
+   "convert_s": 0.289,
+   "reference_and_quantize_s": 0.037,
    "write_s": 0.001
   }
  },
  "workload": {
-  "config_sha256": "5d97fe43d562c766cf05507b41d5d9c0309dc15fc117c8b0015bc67c4e0357ba",
+  "config_sha256": "442fb64bc318ffdd123f08b54b1f70ddf1be73f5783bab7f1f1229e13cba231e",
   "name": "tiny_session",
   "params": {
    "width": 8
