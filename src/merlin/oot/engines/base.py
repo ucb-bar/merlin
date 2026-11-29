@@ -149,6 +149,8 @@ def build(option: Option, **kwargs: Any) -> Engine:
     """The engine for a declared option; raises ToolsMissing when it names no known driver."""
     if option.driver is None:
         raise ToolsMissing(f"{option.name}: no driver yet (declared in {option.where}; Merlin cannot run it)")
+    if option.unavailable:
+        raise ToolsMissing(f"{option.name}: not available yet ({option.where}): {option.unavailable}")
     if option.driver not in _DRIVERS:
         raise ToolsMissing(f"{option.name} ({option.file}): driver {option.driver!r} is not one of {driver_names()}")
     return _DRIVERS[option.driver](option, **kwargs)

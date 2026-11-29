@@ -191,13 +191,15 @@ def test_a_level_falls_back_in_order_and_never_across_levels(tmp_path, monkeypat
     absent = _option("fake-absent", run={"absent": True})
     stale = _option("fake-stale", digest="0" * 64)
     unbuilt = {**_option("fake-null"), "driver": None}
-    _level(sims, "cycle-accurate", absent, unbuilt, stale, _option("fake-a"))
+    no_image = {**_option("fake-image"), "unavailable": "no image built yet"}
+    _level(sims, "cycle-accurate", absent, unbuilt, no_image, stale, _option("fake-a"))
     choice = declarations.choose("t", fidelity="cycle-accurate", sims=sims)
     assert choice.engine.name == "fake-a" and choice.engine_build["pinned"]
-    assert choice.choice["preferred"] == "fake-absent" and choice.choice["rank"] == 3
+    assert choice.choice["preferred"] == "fake-absent" and choice.choice["rank"] == 4
     reasons = {s["name"]: s["reason"] for s in choice.choice["skipped"]}
-    assert list(reasons) == ["fake-absent", "fake-null", "fake-stale"]
+    assert list(reasons) == ["fake-absent", "fake-null", "fake-image", "fake-stale"]
     assert "no fake-absent" in reasons["fake-absent"] and "no driver yet" in reasons["fake-null"]
+    assert "not available yet" in reasons["fake-image"] and "no image built yet" in reasons["fake-image"]
     assert "not its pinned build" in reasons["fake-stale"]
     unpinned = declarations.choose("t", fidelity="cycle-accurate", sims=sims, unpinned=True)
     assert unpinned.engine.name == "fake-stale" and unpinned.engine_build["unpinned"]  # available is enough
@@ -245,6 +247,7 @@ def test_the_listing_and_repin(tmp_path, monkeypatch, capsys):
     source = declarations.option(sims, "fake-a").sources
     _level(sims, "cycle-accurate", _option(sources=source), _option("fake-b"))
     _level(sims, "cycle-approx", {**_option("fake-null"), "driver": None})
+    _level(sims, "fpga-sim", {**_option("fake-image"), "unavailable": "no image built yet"})
     monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls: (_ for _ in ()).throw(
         engines.ToolsMissing("no toolchain"))))  # fmt: skip
     assert cli.main(["sims", "--sims", str(sims), "--check"]) == 0
@@ -252,6 +255,7 @@ def test_the_listing_and_repin(tmp_path, monkeypatch, capsys):
     assert "design       cycle-accurate  0  fake-a                 yes        match     <-" in out
     assert "design       cycle-accurate  1  fake-b                 yes        match     \n" in out
     assert "fake-null" in out and "no driver yet" in out
+    assert "fake-image" in out and "not available yet: no image built yet" in out
     binary.write_bytes(b"simulator v2")
     assert cli.main(["sims", "--sims", str(sims), "--check", "--json"]) == 1
     rows = {r["engine"]: r for r in json.loads(capsys.readouterr().out)["options"]}
@@ -367,8 +371,13 @@ def test_the_shipped_declarations_are_well_formed():
             assert all(len(s["commit"]) == 40 for s in o.sources)
     accurate = gemmini["cycle-accurate"].options
     assert accurate[0].build["memory_model"] == accurate[1].build["memory_model"] == "mm_magic"
-    atlas = declarations.levels(DESIGNS / "atlas" / "sims")
-    assert [lv.fidelity for lv in atlas] == ["functional", "cycle-approx", "cycle-accurate"]
-    assert all(o.driver is None and o.target == "atlas" for lv in atlas for o in lv.options)
+    atlas = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "atlas" / "sims")}
+    assert {f: [o.name for o in lv.options] for f, lv in atlas.items()} == {
+        "functional": ["npu-model-functional"], "cycle-approx": ["npu-model"],
+        "cycle-accurate": ["verilator", "atlas-arc"], "fpga-sim": ["firesim"]}  # fmt: skip
+    assert all(o.target == "atlas" for lv in atlas.values() for o in lv.options)
+    runnable = [o for lv in atlas.values() for o in lv.options if o.driver is not None and not o.unavailable]
+    assert [o.name for o in runnable] == ["verilator"] and engines.build(runnable[0]).fidelity == "cycle-accurate"
+    assert atlas["fpga-sim"].options[0].unavailable and atlas["fpga-sim"].options[0].remote is None
     assert declarations.levels(DESIGNS / "mx_gemmini" / "sims") == []
     assert all((d / "sims" / "README.md").is_file() for d in (DESIGNS / n for n in ("gemmini", "atlas", "mx_gemmini")))
