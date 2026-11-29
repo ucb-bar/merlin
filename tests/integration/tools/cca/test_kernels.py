@@ -55,7 +55,8 @@ def test_gemmini_matmul_ws_commands_match_the_test_source(tmp_path):
     # MVOUT of C[0]: 16 rows of 16 one-byte elements (accumulator read narrowed), CONFIG_ST stride 16
     store = next(e for e in lifted["events"] if e["name"] == "STORE_CMD")
     (lo, hi), = store["memory"]["ranges"]
-    assert (lo, hi - lo, store["memory"]["element_bytes"]) == (store["fields"]["host_address"], 256, 1)
+    (region,) = store["memory"]["regions"]
+    assert (lo, hi - lo, region["element_bytes"]) == (store["fields"]["host_address"], 256, 1)
     # the self-check reads C, which only the accelerator wrote: the lift stops there instead of calling exit
     status = lifted["status"]
     assert status["reason"].startswith("branch on an unknown value (bne") and status["assumptions"] == []

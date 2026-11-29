@@ -99,12 +99,20 @@
  },
  "memory_writes": {
   "DMA_LOAD_ANY": {
-   "address": "bits(local_address_register, 3, 16) * sw.vmem_line_bytes",
-   "row_bytes": "(bits(size_register, 0, 13) + sw.vmem_line_bytes - 1) // sw.vmem_line_bytes * sw.vmem_line_bytes"
+   "regions": [
+    {
+     "address": "bits(local_address_register, 3, 16) * sw.vmem_line_bytes",
+     "row_bytes": "(bits(size_register, 0, 13) + sw.vmem_line_bytes - 1) // sw.vmem_line_bytes * sw.vmem_line_bytes"
+    }
+   ]
   },
   "VSTORE": {
-   "address": "bits(rs1 + sext(immediate, 12) * 32, 3, 16) * sw.vmem_line_bytes",
-   "row_bytes": "sw.tile * sw.vmem_line_bytes"
+   "regions": [
+    {
+     "address": "bits(rs1 + sext(immediate, 12) * 32, 3, 16) * sw.vmem_line_bytes",
+     "row_bytes": "sw.tile * sw.vmem_line_bytes"
+    }
+   ]
   }
  }
 }
