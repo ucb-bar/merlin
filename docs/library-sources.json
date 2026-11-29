@@ -6,6 +6,20 @@
  },
  "files": [
   {
+   "path": "lib/transformations/global-opt/layout/islands.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/host/layout.py",
+   "donor_sha256": "9ae3121ca4660cf79461d149d94563ed12c6deb45f477afd407bc2b852b0b7da",
+   "module": "merlin.compiler.global_opt.layout.islands"
+  },
+  {
+   "path": "lib/transformations/global-opt/layout/propagation.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/host/propagation.py",
+   "donor_sha256": "43ab9e5bc500b6086756e42faed316ece708c98b2ca06305a65b3cfd83212085",
+   "module": "merlin.compiler.global_opt.layout.propagation"
+  },
+  {
    "path": "lib/transformations/global-opt/transforms/exploration/branch_policy.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/transforms/exploration/branch_policy.py",
@@ -510,6 +524,20 @@
    "module": "merlin.common.paths"
   },
   {
+   "path": "src/merlin/compiler/analysis/programs/physical_layout.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/analysis/programs/physical_layout.py",
+   "donor_sha256": "56a280730e7aa5e9ca2b4f6d98c42986ef5406977fc2e6f2a4a0f488f21f77b2",
+   "module": "merlin.compiler.analysis.programs.physical_layout"
+  },
+  {
+   "path": "src/merlin/compiler/analysis/programs/storage_encoding.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/analysis/programs/storage_encoding.py",
+   "donor_sha256": "bd7dd76895e1bb060169c4a53f026299065d61ecbd88a9c223194a4872212100",
+   "module": "merlin.compiler.analysis.programs.storage_encoding"
+  },
+  {
    "path": "src/merlin/compiler/checks/references/epilogue_applicability.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/verification/references/epilogue_applicability.py",
@@ -819,6 +847,16 @@
   }
  ],
  "tests": [
+  {
+   "path": "tests/unit/compiler/global_opt/test_layout_propagation.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_layout_propagation.py"
+  },
+  {
+   "path": "tests/unit/compiler/global_opt/test_reduction_layout.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_reduction_layout.py"
+  },
   {
    "path": "tests/unit/compiler/schedule/test_reroll.py",
    "donor": "merlin-full-model@e7df771e8",
