@@ -8,6 +8,7 @@ to a target (which binaries, plusargs, memory map, bitstream) comes from the dec
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 #: What an engine's cycle counts mean, cheapest first; a design's ``sims/<level>.json`` per level.
 FIDELITIES = ("functional", "cycle-approx", "cycle-accurate", "fpga-sim")
 MARKER = "merlin-oot-run"
+#: How much of an engine's report file a profile keeps.
+REPORT_CHARS = 4000
 
 
 class ToolsMissing(RuntimeError):
@@ -69,6 +72,13 @@ class Engine:
         """The declaration's ``run.args`` with ``{elf}`` filled in (default: the ELF alone)."""
         return [str(a).format(elf=elf) for a in self.option.run.get("args", ["{elf}"])]
 
+    def env(self, job: Job) -> dict[str, str] | None:
+        """The process environment: this one plus the declaration's ``run.env`` (``{dest}`` is the job's directory)."""
+        extra = self.option.run.get("env") or {}
+        if not extra:
+            return None
+        return os.environ | {str(k): str(v).format(dest=job.dest) for k, v in extra.items()}
+
     def execute(self, tools: Tools | None, jobs: list[Job], timeout_s: float) -> None:
         for job in jobs:
             self.run_one(tools, job, timeout_s)
@@ -78,7 +88,7 @@ class Engine:
         try:
             command = self.command(tools, job.elf, isa=job.isa)
             proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, timeout=timeout_s,
-                                  stdin=subprocess.DEVNULL)  # fmt: skip
+                                  stdin=subprocess.DEVNULL, env=self.env(job))  # fmt: skip
         except subprocess.TimeoutExpired:
             outcome.detail = f"{self.name}: timed out after {timeout_s:.0f}s"
             return
@@ -88,8 +98,17 @@ class Engine:
         outcome.profile.update(self.profile(job, log))
 
     def profile(self, job: Job, log: str) -> dict[str, Any]:
-        """Measurements beyond the harness's cycle count, from the engine's output."""
-        return {}
+        """Measurements beyond the harness's cycle count, from the engine's output.
+
+        By default: the text of the report file the declaration's ``run.report`` names in the job's
+        directory (a timing model's summary), capped at :data:`REPORT_CHARS`.
+        """
+        name = self.option.run.get("report")
+        path = job.dest / str(name) if name else None
+        if path is None or not path.is_file():
+            return {}
+        text = path.read_text(errors="replace")
+        return {"report": text[:REPORT_CHARS], "report_path": str(path)}
 
     # ---- pinning (merlin.oot.engines.declarations) ----
 

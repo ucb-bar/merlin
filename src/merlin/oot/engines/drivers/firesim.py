@@ -21,7 +21,7 @@ wrapper is a grader error (:class:`EngineUnavailable`, a ``ToolsMissing``); a pr
 the stall watchdog kills is a failing program. The wrapper runs in its own session and is
 never killed, so it always tears the F2 down itself.
 
-Cycle counts are the harness's ``mcycle`` delta on the FPGA's memory system; they do not
+Cycle counts are the harness's cycle-counter delta on the FPGA's memory system; they do not
 compare with cycle-accurate ones.
 """
 

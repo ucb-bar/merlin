@@ -29,8 +29,8 @@ For each program drawn (as the probe draws them), ``run``:
    ``RISCV`` and the RISC-V GCC toolchain on ``PATH``;
 2. computes the expected outputs with ``merlin.verification.reference`` on seeded
    random inputs;
-3. writes a harness that embeds inputs and expected outputs, reads ``mcycle`` around
-   one call to ``forward``, compares every element, prints the result and exits
+3. writes a harness that embeds inputs and expected outputs, reads the ``cycle`` counter
+   (``rdcycle``) around one call to ``forward``, compares every element, prints the result and exits
    through ``tohost``, and links it with riscv-tests' ``crt.S``, ``syscalls.c`` and
    ``test.ld``;
 4. runs the ELF on the engine with a time limit.
@@ -133,23 +133,25 @@ def inputs_for(params: list[Param], seed: int, index: int) -> list[np.ndarray]:
     return arrays
 
 
-HARNESS = """/* merlin oot run: {name}. Calls forward() once, timed with mcycle, and checks every output element. */
+HARNESS = """/* merlin oot run: {name}. Calls forward() once, timed with rdcycle, and checks every output element. */
 #include <stdint.h>
 #include <stdio.h>
 
 {prototype};
 
 {arrays}
-static inline uint64_t mcycle(void) {{
+// The user cycle counter: mcycle's read-only shadow on the cores, and the CSR a simulator's timing model
+// answers (a Spike extension with a timing model returns modelled time for rdcycle).
+static inline uint64_t cycle(void) {{
   uint64_t value;
-  __asm__ volatile("csrr %0, mcycle" : "=r"(value));
+  __asm__ volatile("rdcycle %0" : "=r"(value));
   return value;
 }}
 
 int main(void) {{
-  uint64_t start = mcycle();
+  uint64_t start = cycle();
   forward({call});
-  uint64_t cycles = mcycle() - start;
+  uint64_t cycles = cycle() - start;
   __asm__ volatile("fence" ::: "memory");
   long bad = 0;
 {checks}  printf("{marker} cycles=%lu mismatches=%ld\\n", (unsigned long)cycles, bad);

@@ -7,7 +7,7 @@
     {
       "name": "spike-timing",
       "driver": "annotated-spike",
-      "about": "Annotated Spike: a Spike fork that observes every executed instruction, and each Gemmini command through a provider library, against a resource and price model, and estimates the cycles between the harness's two mcycle reads around forward().",
+      "about": "Annotated Spike: a Spike fork that observes every executed instruction, and each Gemmini command through a provider library, against a resource and price model, and estimates the cycles between the harness's two cycle-counter reads around forward().",
       "sources": [
         {
           "name": "spike-timing",
