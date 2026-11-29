@@ -34,8 +34,8 @@ def find(target: str, relative: str, design: Path | None = None) -> tuple[Path |
 
 
 def shipped() -> list[Path]:
-    """Every design under ``examples/designs``."""
-    return sorted(p for p in root().iterdir() if p.is_dir()) if root().is_dir() else []
+    """Every design under ``examples/designs``: a directory with a ``spec/`` description."""
+    return sorted(p for p in root().iterdir() if (p / "spec").is_dir()) if root().is_dir() else []
 
 
 __all__ = ["ENV", "candidates", "find", "root", "shipped"]
