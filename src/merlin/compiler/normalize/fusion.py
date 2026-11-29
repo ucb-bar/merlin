@@ -1,0 +1,155 @@
+"""Fuse a pointwise producer into its only pointwise consumer.
+
+Both operations are all-parallel ``linalg.generic`` ops, so the fused op evaluates
+the producer's scalar body and then the consumer's, element by element, with the
+same operations in the same order: the rewrite is exact. A producer is fused only
+when
+
+* its single result has exactly one use, an input of the consumer, so nothing is
+  evaluated twice;
+* its output indexing map is a permutation and every map involved is a projected
+  permutation, so the composed maps index the same elements;
+* its body does not read its output (a pure map over its inputs);
+* neither operation is a verifier anchor (``prov.int8_conversion``) or part of the
+  single-use pointwise chain leaving a contraction. That chain is where a target
+  may absorb the exit into its readout, so its boundaries are left to the target.
+
+The fused op keeps the consumer's provenance and lists the absorbed operations'
+``prov.op`` values in ``prov.fused``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, StringAttr
+from xdsl.dialects.linalg.ops import GenericOp
+from xdsl.ir import Block, Operation, Region
+from xdsl.ir.affine import AffineMap
+from xdsl.rewriter import InsertPoint, Rewriter
+
+from merlin.compiler.frontend import ir
+
+ANCHOR = "prov.int8_conversion"
+
+
+def _count(uses) -> int:
+    return sum(1 for _ in uses)
+
+
+def parallel(op: Operation) -> bool:
+    return op.name == "linalg.generic" and all(i.data.value == "parallel" for i in op.iterator_types)
+
+
+def contraction(op: Operation) -> bool:
+    return ir.integer_contraction(op) or ir.float_contraction(op)
+
+
+def exit_chains(function: Any) -> set[int]:
+    """Ids of the pointwise ops on the single-use chain leaving each contraction.
+
+    The ops stay in the function while fusion runs, so their ids are not reused."""
+    protected: set[int] = set()
+    for op in function.body.block.ops:
+        if not contraction(op):
+            continue
+        value = op.results[0]
+        while _count(value.uses) == 1:
+            user = next(iter(value.uses)).operation
+            if not parallel(user) or len(user.results) != 1 or id(user) in protected:
+                break
+            protected.add(id(user))
+            value = user.results[0]
+    return protected
+
+
+def _maps(op) -> list[AffineMap]:
+    return [m.data for m in op.indexing_maps]
+
+
+def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> int | None:
+    """The consumer input index the producer feeds, when the pair may be fused."""
+    if not (parallel(producer) and parallel(consumer)) or len(producer.results) != 1 or len(producer.outputs) != 1:
+        return None
+    if any(ANCHOR in op.attributes or id(op) in protected for op in (producer, consumer)):
+        return None
+    result = producer.results[0]
+    if _count(result.uses) != 1:
+        return None
+    positions = [i for i, v in enumerate(consumer.inputs) if v is result]
+    if len(positions) != 1 or any(v is result for v in consumer.outputs):
+        return None
+    out_map = _maps(producer)[-1]
+    if out_map.num_symbols or len(out_map.results) != out_map.num_dims or not out_map.is_projected_permutation():
+        return None
+    if not all(m.is_projected_permutation() and not m.num_symbols for m in (*_maps(producer), *_maps(consumer))):
+        return None
+    if producer.body.block.args[len(producer.inputs)].uses:
+        return None
+    return positions[0]
+
+
+def _fuse(producer: GenericOp, consumer: GenericOp, j: int) -> GenericOp:
+    p_maps, c_maps = _maps(producer), _maps(consumer)
+    to_producer = p_maps[-1].inverse_permutation().compose(c_maps[j])
+    inputs = [*consumer.inputs[:j], *producer.inputs, *consumer.inputs[j + 1:]]
+    maps = [*c_maps[:j], *(m.compose(to_producer) for m in p_maps[:-1]), *c_maps[j + 1:]]
+    p_block, c_block = producer.body.block, consumer.body.block
+    p_args, c_args = list(p_block.args), list(c_block.args)
+    n_p = len(producer.inputs)
+    block = Block(arg_types=[a.type for a in (*c_args[:j], *p_args[:n_p], *c_args[j + 1:])])
+    mapper: dict = {}
+    new_args = list(block.args)
+    for k in range(n_p):
+        mapper[p_args[k]] = new_args[j + k]
+    for i, arg in enumerate(c_args):
+        if i < j:
+            mapper[arg] = new_args[i]
+        elif i > j:
+            mapper[arg] = new_args[i - 1 + n_p]
+    for op in p_block.ops:
+        if op.name == "linalg.yield":
+            mapper[c_args[j]] = mapper.get(op.operands[0], op.operands[0])
+            continue
+        block.add_op(op.clone(value_mapper=mapper))
+    for op in c_block.ops:
+        block.add_op(op.clone(value_mapper=mapper))
+    fused = GenericOp(inputs, list(consumer.outputs), Region(block), [AffineMapAttr(m) for m in maps],
+                      consumer.iterator_types, [r.type for r in consumer.results])
+    fused.attributes.update(consumer.attributes)
+    absorbed = [*(a.data for a in producer.attributes.get("prov.fused", ArrayAttr([])).data),
+                *([producer.attributes["prov.op"].data] if "prov.op" in producer.attributes else []),
+                *(a.data for a in consumer.attributes.get("prov.fused", ArrayAttr([])).data)]
+    if absorbed:
+        fused.attributes["prov.fused"] = ArrayAttr([StringAttr(s) for s in absorbed])
+    return fused
+
+
+def fuse_pointwise(function: Any) -> int:
+    block = function.body.block
+    protected = exit_chains(function)
+    count = 0
+    for op in list(block.ops):
+        if op.parent_block() is not block:
+            continue
+        current = op
+        changed = True
+        while changed:
+            changed = False
+            for value in list(current.inputs) if parallel(current) else ():
+                producer = value.owner
+                if not isinstance(producer, Operation):
+                    continue
+                j = _fusable(producer, current, protected)
+                if j is None:
+                    continue
+                fused = _fuse(producer, current, j)
+                Rewriter.insert_op(fused, InsertPoint.before(current))
+                for old, new in zip(current.results, fused.results, strict=True):
+                    old.replace_all_uses_with(new)
+                Rewriter.erase_op(current)
+                Rewriter.erase_op(producer)
+                current, changed = fused, True
+                count += 1
+                break
+    return count

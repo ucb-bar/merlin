@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 LIB = ROOT / "lib"
-CORE = [ROOT / "src/merlin/compiler" / d for d in ("schedule", "dialects", "ir")] + [ROOT / "src/merlin/contracts"]
+CORE = [ROOT / "src/merlin/compiler" / d for d in ("schedule", "dialects", "ir", "normalize")] + [ROOT / "src/merlin/contracts"]
 LIBRARY_PACKAGES = ("merlin.compiler.global_opt", "merlin.compiler.target")
 #: Core-to-library imports that remain, each with the reason; the list may only shrink.
 ALLOWED = {
@@ -50,13 +50,13 @@ def test_core_does_not_import_the_library():
 
 def test_library_and_core_name_no_design_or_workload():
     pattern = forbidden_names()
-    found = [(p.relative_to(ROOT).as_posix(), m.group(0)) for p in python_files(LIB, *CORE[:3])
+    found = [(p.relative_to(ROOT).as_posix(), m.group(0)) for p in python_files(LIB, *CORE[:4])
              for m in pattern.finditer(p.read_text())]
     assert not found, f"design or workload names in target-agnostic code: {found[:20]}"
 
 
 def test_library_assumes_no_hardware_constant():
-    found = [(p.relative_to(ROOT).as_posix(), m.group(0).strip()) for p in python_files(LIB, *CORE[:3])
+    found = [(p.relative_to(ROOT).as_posix(), m.group(0).strip()) for p in python_files(LIB, *CORE[:4])
              for m in ASSUMED.finditer(p.read_text())]
     assert not found, f"hardware quantities assigned as literals: {found}"
 
