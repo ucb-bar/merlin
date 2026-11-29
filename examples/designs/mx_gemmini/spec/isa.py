@@ -835,7 +835,8 @@ ISA = {
          {"name": 'mx_read_smem',
           'effect': 'Drain BF16 values to host memory.',
           'selector': None,
-          'requirement': None,
+          'requirement': 'The selected RTL decodes no funct 28: GemminiISA.scala names it, but no controller compares against it and the reservation station accepts no such command.',
+          'availability': 'disabled',
           "registers": [
               {"register": 'rs1', "width": 64, "fields": MX_READ_SMEM_MX_READ_SMEM_RS1_FIELDS},
               {"register": 'rs2', "width": 64, "fields": MX_READ_SMEM_MX_READ_SMEM_RS2_FIELDS},

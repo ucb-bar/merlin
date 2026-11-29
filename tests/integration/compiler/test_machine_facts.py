@@ -48,7 +48,7 @@ def test_atlas_vector_memory_arrays_and_commands_agree_with_its_rtl():
     assert not m.unknowns
 
 
-def test_gemmini_mx_accumulator_rows_are_words_of_two_memories_and_one_command_undecoded():
+def test_gemmini_mx_accumulator_rows_are_words_of_two_memories_and_one_command_is_disabled():
     m = machine("mx_gemmini", "MERLIN_GEMMINI_MX_FACTS")
     scratchpad, accumulator = m.memory("scratchpad"), m.memory("accumulator")
     assert (scratchpad.banks, scratchpad.rows_per_bank) == (4, 4096)
@@ -59,5 +59,6 @@ def test_gemmini_mx_accumulator_rows_are_words_of_two_memories_and_one_command_u
         "rtl:storage.AsymmetricTwoPortSyncMem.banks (2 instance(s) x 1 bank(s) x 256 x 1024 bits, "
         "each word 2 memories side by side)")
     assert m.provenance["memory.accumulator.row_bits"].startswith("1024 = ")
+    # the design marks MX_READ_SMEM disabled: no module of this elaboration decodes funct 28
     assert [i for i in m.decoded if not m.decodes(i)] == ["MX_READ_SMEM"]
     assert {u.quantity for u in m.unknowns} == {"unit.kind"}
