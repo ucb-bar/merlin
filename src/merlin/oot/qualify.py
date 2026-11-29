@@ -23,7 +23,6 @@ import random
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 
@@ -160,11 +159,9 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
         m, k, n = site.shape
         case = Program(site.name, matmul_program(m, k, n), {"m": m, "k": k, "n": n})
         start = time.monotonic()
-        # run._one draws seeded inputs itself; give it the site's operands instead.
-        with mock.patch.object(execution, "inputs_for", lambda *_, site=site: site.inputs):
-            outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / site.name, tools=tools,
-                                     engine=engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
-                                     isa=isa)  # fmt: skip
+        outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / site.name, tools=tools,
+                                 engine=engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
+                                 isa=isa, inputs=site.inputs)  # fmt: skip
         outcome.detail = f"{m}x{k}x{n} ({site.data} operands): {outcome.detail}"
         outcome.seconds = round(time.monotonic() - start, 2)
         report.results.append(outcome)
