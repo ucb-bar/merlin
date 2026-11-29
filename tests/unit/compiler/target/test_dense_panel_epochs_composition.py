@@ -106,20 +106,20 @@ def test_ragged_domains_keep_exact_source_and_real_completion_callback(shape):
     from xdsl.dialects import llvm
     from xdsl.dialects.builtin import ModuleOp
     from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
-    from merlin.compiler.lower.host.builder import FnBuilder
     values = retained(shape, segment=2)
     result = run(values)
     actual, expected = ordered_execution(result.kernel, ADAPTER, values[0], values[2], visibility=False)
     np.testing.assert_array_equal(actual, expected)
-    builder, effects, completions = FnBuilder([]), [], []
+    from test_scf_commands import pointer_entry
+    (builder, tensors, signature), effects, completions = pointer_entry(result.kernel), [], []
     def issue(tag, operands):
         effects.append(tag)
         builder.add(llvm.InlineAsmOp("", "~{memory}", [], has_side_effects=True))
     def complete():
         completions.append(True)
         builder.add(llvm.InlineAsmOp("fence", "~{memory}", [], has_side_effects=True))
-    receipt = result.emit_index_program(FnBuilderIndexAdapter(builder), issue, complete_epoch=complete)
-    module = ModuleOp([llvm.FuncOp("entry", llvm.LLVMFunctionType([], llvm.LLVMVoidType()), body=builder.finish())])
+    receipt = result.emit_index_program(FnBuilderIndexAdapter(builder), issue, complete_epoch=complete, tensors=tensors)
+    module = ModuleOp([llvm.FuncOp("entry", signature, body=builder.finish())])
     module.verify()
     assert len(completions) == receipt["completion_mapping"]["emitted_static_drains"]
     assert {"preload", "compute", "lhs_load", "weight_load", "store"} <= set(effects)

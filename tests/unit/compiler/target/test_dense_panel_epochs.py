@@ -302,7 +302,7 @@ def test_one_option_on_the_dense_entry_emits_only_the_remaining_drains():
 
     from merlin.compiler.target.systolic.panels.ready_schedule import schedule_dense_pipeline
     from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
-    from merlin.compiler.lower.host.builder import FnBuilder
+    from test_scf_commands import pointer_entry
 
     p, r, s, b, a = setup()
     a = replace(
@@ -339,7 +339,7 @@ def test_one_option_on_the_dense_entry_emits_only_the_remaining_drains():
     selected = schedule_dense_pipeline(p, r, s, ADAPTER, **common, epoch_law=law())
     assert type(selected) is DensePanelEpochResult and selected.original.kernel == default.kernel
     for result in (default, selected):
-        builder, effects, completions = FnBuilder([]), [], []
+        (builder, tensors, signature), effects, completions = pointer_entry(result.kernel), [], []
 
         def issue(tag, values, builder=builder, effects=effects):
             effects.append(tag)
@@ -349,8 +349,10 @@ def test_one_option_on_the_dense_entry_emits_only_the_remaining_drains():
             completions.append(True)
             builder.add(llvm.InlineAsmOp("fence", "~{memory}", [], has_side_effects=True))
 
-        receipt = result.emit_index_program(FnBuilderIndexAdapter(builder), issue, complete_epoch=complete)
-        ModuleOp([llvm.FuncOp("entry", llvm.LLVMFunctionType([], llvm.LLVMVoidType()), body=builder.finish())]).verify()
+        receipt = result.emit_index_program(
+            FnBuilderIndexAdapter(builder), issue, complete_epoch=complete, tensors=tensors
+        )
+        ModuleOp([llvm.FuncOp("entry", signature, body=builder.finish())]).verify()
         assert len(completions) == receipt["completion_mapping"]["emitted_static_drains"]
         assert {"preload", "compute", "lhs_load", "weight_load", "store"} <= set(effects)
     assert sum(1 for c, _ in instances(selected.kernel) if c.instr == DRAIN) < sum(

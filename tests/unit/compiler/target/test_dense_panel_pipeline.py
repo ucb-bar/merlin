@@ -224,8 +224,8 @@ def test_typed_decision_source_custody_and_pointer_operands_lower_through_scf(tm
     "shape,block_tiles",
     [((5, 14, 13), (2, 1, 2)), ((8, 6, 8), (2, 1, 2)), ((9, 7, 11), (2, 1, 2)), ((6, 9, 8), (1, 1, 1))],
 )
-def test_pointer_operands_reach_scf_llvm_and_c_at_identical_byte_addresses(tmp_path, shape, block_tiles):
-    from test_scf_commands import concrete_stream, native_streams, record
+def test_pointer_operands_reach_llvm_and_c_at_identical_byte_addresses(tmp_path, shape, block_tiles):
+    from test_scf_commands import concrete_stream, index_llvm, native_streams, record, scf_llvm
 
     _, result = pointer_panel(tmp_path, shape=shape, block_tiles=block_tiles)
     # Distinct, unaligned bases: an offset scaled or applied to the wrong tensor cannot coincide.
@@ -233,8 +233,19 @@ def test_pointer_operands_reach_scf_llvm_and_c_at_identical_byte_addresses(tmp_p
     expected = concrete_stream(result.kernel, bases)
     assert any(v >= bases["output"] for name, args in expected if name == "store" for v in args.values())
     assert record(result.materialize_scf(), bases) == expected
-    emitted, lowered = native_streams(result.kernel, bases, tmp_path)
-    assert emitted == lowered == expected
+    streams = native_streams(
+        result.kernel,
+        bases,
+        tmp_path,
+        {
+            "scf": scf_llvm,
+            "index": index_llvm,
+            # The checked result's own LLVM entry, through the raw index emitter.
+            "pipeline": lambda kernel, builder, lower, tensors: result.emit_llvm(builder, lower, tensors=tensors),
+        },
+    )
+    assert set(streams) == {"c", "scf", "index", "pipeline"}
+    assert all(stream == expected for stream in streams.values())
 
 
 def test_pointer_operand_abi_and_refusals():
@@ -259,6 +270,32 @@ def test_pointer_operand_abi_and_refusals():
     for value in (NULL, 1.5, Ptr("missing", Const(0))):
         with pytest.raises(ValueError, match="never payload|no tensor argument|checked closed"):
             materialize_scf_commands(Kernel("bad", tensors, (Call("copy", (("src", value),)),)))
+
+
+def test_index_emitter_binds_pointers_with_the_same_contract():
+    from test_scf_commands import ExecuteIndices
+
+    from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_program
+    from merlin.compiler.schedule.kernel_ir.ir import NULL, Call, Const, Kernel, Loop, Ptr, TensorArg, Var
+
+    tensors = (TensorArg("a", (4,), "i8", "read"), TensorArg("b", (4,), "i32", "write"))
+    copy = Call("copy", (("src", Ptr("a", Var("i"))), ("n", Const(1)), ("dst", Ptr("b", Var("i") * 4))))
+    kernel = Kernel("copy", tensors, (Loop("i", 4, (copy,)),))
+    calls = []
+    emit_index_program(kernel, ExecuteIndices(), lambda name, args: calls.append(args), tensors={"a": 100, "b": 200})
+    assert calls == [{"src": 100 + i, "n": 1, "dst": 200 + 4 * i} for i in range(4)]
+    for bound in (None, {"a": 100}, {"a": 100, "b": 200, "c": 300}):
+        with pytest.raises(ValueError, match="one actual base for every tensor"):
+            emit_index_program(kernel, ExecuteIndices(), lambda *_: None, tensors=bound)
+
+    class NoPointer(ExecuteIndices):
+        pointer = None
+
+    with pytest.raises(ValueError, match="base-plus-byte-offset"):
+        emit_index_program(kernel, NoPointer(), lambda *_: None, tensors={"a": 100, "b": 200})
+    with pytest.raises(ValueError, match="explicit integer instruction operands"):
+        emit_index_program(Kernel("bad", tensors, (Call("copy", (("src", NULL),)),)), ExecuteIndices(),
+                           lambda *_: None, tensors={"a": 100, "b": 200})
 
 
 def test_old_synchronous_service_cannot_ignore_pipeline_decision():

@@ -479,7 +479,7 @@ class DenseLoadedSumComposition:
             ):
                 raise ValueError("connected loaded sum changed the original ordered residual numerical stages")
 
-    def emit(self, builder, producer_lower, consumer_lower, complete):
+    def emit(self, builder, producer_lower, consumer_lower, complete, *, tensors):
         from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
 
         self.revalidate()
@@ -516,7 +516,7 @@ class DenseLoadedSumComposition:
             consumer_lower("end_consumer", fields)
 
         report = emit_index_effect_program(
-            self.kernel, builder, lower, complete_epoch=complete, completion_instruction=DRAIN
+            self.kernel, builder, lower, complete_epoch=complete, completion_instruction=DRAIN, tensors=tensors
         )
         self.revalidate()
         return dict(

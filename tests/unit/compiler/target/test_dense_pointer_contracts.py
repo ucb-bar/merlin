@@ -134,3 +134,26 @@ def test_synthesized_pointer_keeps_original_isa_operand_position(tmp_path):
         assert tuple(key for key, _ in actual.args) == tuple(arg.name for arg in declared)
         assert type(actual.args[2][1]) is Ptr
         assert adapter.project(actual) == model[3].project(model[3].encode(operation))
+
+
+@pytest.mark.parametrize("shape", [(5, 14, 13), (9, 7, 11)])
+def test_compact_llvm_entry_issues_bound_pointers_at_the_c_emitter_addresses(tmp_path, shape):
+    from test_scf_commands import concrete_stream, index_llvm, native_streams
+    from test_selected_dense_contracts import schedule
+
+    from merlin.compiler.schedule.kernel_ir.ir import instances
+
+    result = schedule(inputs(tmp_path, shape=shape))
+    assert any(type(v) is Ptr for call, _ in instances(result.kernel) for _, v in call.args)
+    bases = {t.name: 0x10000003 + i * 0x10000002 for i, t in enumerate(result.kernel.args)}
+    streams = native_streams(
+        result.kernel,
+        bases,
+        tmp_path,
+        {
+            "index": index_llvm,
+            # The checked compact result's own LLVM entry.
+            "compact": lambda kernel, builder, lower, tensors: result.emit_llvm(builder, lower, tensors=tensors),
+        },
+    )
+    assert streams["c"] == streams["index"] == streams["compact"] == concrete_stream(result.kernel, bases)
