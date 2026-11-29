@@ -107,7 +107,7 @@ def stage(selected: list[Prompt], out: Path) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(prompt.path, target)
         files[prompt.id] = hashlib.sha256(target.read_bytes()).hexdigest()
-    return {"schema": "merlin.prompt_selection.v1", "prompts": files}
+    return {"schema": "merlin.prompt_selection", "prompts": files}
 
 
 # ---- command line ------------------------------------------------------------------------------

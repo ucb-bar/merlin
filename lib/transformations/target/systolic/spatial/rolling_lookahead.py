@@ -566,7 +566,7 @@ def verify_lookahead_rolling_window(
     )
     return {
         **base,
-        "schema": "merlin.rolling_lookahead.v1",
+        "schema": "merlin.rolling_lookahead",
         "actual_ir_sha256": hashlib.sha256(actual.encode()).hexdigest(),
         "actual_counted_ir_operations": sum(1 for _ in module.walk()),
         "live_source_row_union": live,

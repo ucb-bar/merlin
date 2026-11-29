@@ -338,7 +338,7 @@ def expand_panel_tile_loads(kernel, *, project, encode_band, max_static_nodes=40
         raise ValueError("panel band projection changed valid completion scopes")
     check_integer_domain(expanded, 64)
     return expanded, dict(
-        schema="merlin.panel_tile_load_projection.v1",
+        schema="merlin.panel_tile_load_projection",
         actual_kernel_sha256=kernel.digest(),
         expanded_kernel_sha256=expanded.digest(),
         actual_mapping_sha256=_digest(accesses),

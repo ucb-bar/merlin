@@ -181,7 +181,7 @@ class SpatialProducerBand:
         producer_x = wide * self.width + ((last - 1) * sw + kw if last else 0)
         pixels = p.window.input_shape[0] * producer_y * producer_x
         return dict(
-            schema="merlin.spatial_producer_band.v1",
+            schema="merlin.spatial_producer_band",
             band_sha256=self.identity,
             original_plan_sha256=self.source.identity,
             output_rows=self.output_rows,
@@ -698,7 +698,7 @@ def emit_packed_spatial_producer(plan, builder, lower, *, synchronous_completion
     if identity != plan.identity:
         raise ValueError("packed spatial source or private storage changed during emission")
     return dict(
-        schema="merlin.packed_spatial_producer_emission.v1",
+        schema="merlin.packed_spatial_producer_emission",
         plan_sha256=identity,
         original_plan_sha256=original.identity,
         original_readout_chains=[asdict(c) for c in original.readouts],
@@ -927,7 +927,7 @@ def _emit_spatial_producer(plan, builder, lower, *, synchronous_completion, outp
     if plan.identity != identity:
         raise ValueError("spatial producer source or private resources changed during emission")
     return dict(
-        schema="merlin.spatial_producer_emission.v1",
+        schema="merlin.spatial_producer_emission",
         plan_sha256=identity,
         readout_proofs=(
             [prove_spatial_readout(chain) for chain in plan.readouts] if plan.readout_mode == "single_readout" else []
