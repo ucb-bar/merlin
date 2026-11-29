@@ -168,7 +168,7 @@ A level says what the author *receives*, never a result. Levels are a nested lad
 | EL1 | raw baseline | none | Codex's shell and `apply_patch` only |
 | EL2 | Merlin infrastructure | `design`, `frontend` | **remapped**: the historical EL2 granted the C++ out-of-tree generators, which this branch lacks; runs are not comparable with historical EL2 |
 | EL3 | Merlin-assisted | `cca` | |
-| EL4 | RTL-informed | `circt` | the historical EL4's advisory RTL-check feedback is not migrated, so feedback matches EL3 |
+| EL4 | RTL-informed | `circt` | the historical EL4 advisory RTL-check feedback is `merlin oot rtl-checks`, an advisory grader tier; a run config carries it for every arm with `--min-level 4`, so only EL4 arms get findings |
 
 An ablation is a level plus `--with TOOL` / `--without TOOL`. The run records it as a grant id such as `EL3+web_search-cca` in `grant.json`, `state.json` and `summary.json`. Two runs are comparable exactly when their grant ids match. Contradictions are errors: adding a tool the level already has, or removing one it lacks, would make the id misreport what changed. Task skills (`task.skills`) are granted at every level and can be removed by name like any tool.
 
@@ -301,4 +301,4 @@ Not ported:
 - certification repair
 - Phase-2 search
 - the bwrap outer sandbox
-- the historical EL2 C++ generators and the EL4 RTL-check feedback treatment
+- the historical EL2 C++ generators

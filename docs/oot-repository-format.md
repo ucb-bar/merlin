@@ -161,6 +161,35 @@ On this host, with the Verilator simulation of Gemmini: the int8 frontend fixtur
 
 This qualifies the model's contraction layer, not the model. Each site runs alone, on operands Merlin's reference computed; no other op (quantize, requantize, normalization, activation, layout) is compiled and nothing passes from one site to the next. Whole-model execution still needs either a compiler that handles every op of the prepared program, or a host runtime that runs the other ops itself and dispatches each contraction to the compiled code.
 
+## Advisory RTL checks (`merlin oot rtl-checks`)
+
+`run` says whether the numbers are right; it does not say why a stream that is wrong is wrong, or flag a hardware rule that a correct-looking run broke (a missing fence before `forward()` returns still passes, because the harness fences before it compares). `merlin oot rtl-checks` reads the accelerator command stream a compiled program issues and checks it against the RTL facts. It is advisory: its verdict says `"advisory": true` and a grade never passes or fails on it.
+
+```
+merlin oot rtl-checks [REPO] [--facts FACTS] [--count N] [--seed S] [--families ...] [--max-dim D]
+                             [--sandbox] [--verdict] [--min-level L] [--isa ...] [--out DIR]
+```
+
+Programs are drawn as `run` draws them (same seed rules, same seeded inputs; `--max-dim` defaults to 16). Each is compiled, and its artifact is linked into a trace harness that calls `forward()` once and holds no expected values. The ELF runs on Spike with `-l --log-commits` and without the accelerator model: each RoCC instruction (custom-0..3) traps as illegal and the harness's handler skips it. Replaying the log's register writes gives every command its `rs1`/`rs2` values; RISC-V fences and host loads and stores that touch an output stay in order. Only `forward()` is traced. Each program's directory under `--out` keeps the compiler output, `trace.c`, the ELF and `trace.json` (`merlin.oot.rocc_trace.v1`). Gemmini's own Spike model is not used, because it rejects address forms the RTL accepts.
+
+The bounds come from RTL facts: `--facts`, else `MERLIN_RTL_FACTS` (environment or `.env`), either `merlin circt extract` output (`merlin.circt_facts.v1`) or the earlier introspection facts. What each command means (classes, which operands are local addresses, which configuration each command reads) is a per-target protocol in `merlin.oot.rtlchecks`; Gemmini has one. Checks, per program:
+
+| check | finds |
+| --- | --- |
+| `decode_clean` | no accelerator command at all; a command on another custom opcode; a command that does not send both source registers |
+| `funct_legal` | a funct the RTL decoder does not accept |
+| `local_address_bounds` | a scratchpad or accumulator access whose rows (and column blocks) run past the memory's depth, or that sets row bits the RTL drops; Gemmini's no-op address (`0xE0007FFF`, `0xFFFFFFFF`) is not an access |
+| `preload_before_compute` | a `COMPUTE_PRELOADED` before any `PRELOAD` |
+| `config_before_use` | a command before the configuration it reads (each `MVIN` state after its own load configuration, `MVOUT` after the store configuration, compute after the execute configuration, loops after their loop configurations) |
+| `fence_before_return` | no fence after the last command, or a host access to an output while an accelerator store may be in flight |
+| `output_store_coverage` | an output element no store writes (accelerator or host), or a store that runs past an output |
+
+A check that cannot be decided (a bound the facts lack, a store with native pooling, a loop command whose stores are not modelled) is reported as not run with its reason, never as a pass. The verdict has one check per program and rule, named `<program>/<rule>`, whose detail gives the message, `expected`, `got` and a fix hint for a finding; `rtl_checks` repeats the historical per-program entries (`findings: [{id, severity, message, expected, got, ratio, fix_hint}]`, `not_run: [{id, reason}]`); `metrics` counts findings, checks not run and commands per program. No golden value appears anywhere. No facts, no toolchain or Spike, or a target without a protocol makes `--verdict` exit 2 (a grader error). `--min-level L` makes the command a no-op inside an agent run whose grant is below level L (read from `$MERLIN_LOOP_RUN_DIR/grant.json`), so one grader config can carry the EL4 treatment for every arm.
+
+Measured on this host: about 0.3 s per program for a compiler that uses Gemmini (compile, link and trace), and 5 s for a 58x72x60 matmul computed on the Rocket core alone (a 2.5-million-instruction log).
+
+Not ported from the historical treatment: the FileCheck over a rendered trace (it asserted the same decode facts as `decode_clean` and `funct_legal`), and the opening fence of the old fence bracket (the inputs are in memory before `forward()` is called, and the accelerator's DMA reads memory coherently with the host core).
+
 ## Versions and experiment records
 
 An agent run that builds a compiler (`loop: "compiler"`, `oot: {...}` in its config) works in `<run_dir>/workspace`, which is the repository. Its history lives in `<run_dir>/oot.git`, outside the author's sandbox, so only the grader's view is recorded and the author cannot rewrite it:
