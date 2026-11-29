@@ -457,7 +457,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
             passed = passed and b is not None and b.passed
             if b is not None and not b.passed:
                 detail += f"; baseline failed: {b.detail}"
-            if passed and r.cycles:
+            if passed and r.cycles and b.cycles:  # an approximate engine may have no estimate for either
                 speedups[r.program] = round(b.cycles / r.cycles, 4)
                 detail += f", baseline {b.cycles} cycles, speedup {speedups[r.program]}x"
         checks.append({"name": r.program, "passed": passed, "detail": detail})
