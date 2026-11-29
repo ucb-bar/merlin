@@ -1,13 +1,13 @@
 # Atlas simulators
 
-One file per fidelity level. Each file lists every simulator for that level in preference order (`merlin.oot.sims`; see `../../gemmini/sims/README.md` for how a level is chosen). An option with `"driver": null` is declared but not runnable: Merlin lists it with its pin state and never chooses it. An option with `unavailable` has a driver but no build yet (an FPGA image not built); it is listed with that reason and never chosen either.
+One file per fidelity level. Each file lists every simulator for that level in preference order (`merlin.oot.sims`; see `../../gemmini/sims/README.md` for how a level is chosen). Option names are unique across designs, so `--engine` names one simulator anywhere. An option with `"driver": null` is declared but not runnable: Merlin lists it with its pin state and never chooses it. An option with `unavailable` has a driver but no build yet (an FPGA image not built); it is listed with that reason and never chosen either.
 
 | level | file | options, in order | status on this host |
 |---|---|---|---|
 | functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declared, no driver yet; the checkout matches its pin |
 | cycle-approx | `cycle-approx.json` | `npu-model`: npu_model's tick-based performance model (`scripts/run.py --hardware_config DefaultHardwareConfig`) | declared, no driver yet; the checkout matches its pin |
-| cycle-accurate | `cycle-accurate.json` | 1. `verilator`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator` runs and matches its pin (chosen); `atlas-arc` declared, no driver yet |
-| fpga-sim | `fpga-sim.json` | `firesim`: the same SoC on an AWS F2 through FireSim (`EE290SimConfigFast`, FASED LLC + DDR3) | unavailable: no Atlas AGFI exists yet |
+| cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` runs and matches its pin (chosen); `atlas-arc` declared, no driver yet |
+| fpga-sim | `fpga-sim.json` | `firesim-atlas`: the same SoC on an AWS F2 through FireSim (`EE290SimConfigFast`, FASED LLC + DDR3) | unavailable: no Atlas AGFI exists yet |
 
 ## cycle-accurate: the Verilator simulation
 
@@ -39,8 +39,8 @@ Once an AGFI exists, record it in `fpga-sim.json`: set `remote` to `{"hw_config"
 
 | variable | used by | points to |
 |---|---|---|
-| `MERLIN_EXT_ATLAS_CHIPYARD` | `verilator`, `firesim` (source check) | the bringup-chipyard checkout above |
-| `MERLIN_ATLAS_VERILATOR` | `verilator` (optional) | the simulator binary itself, overriding the checkout's `sims/verilator/simulator-chipyard.harness-EE290SimConfig` |
+| `MERLIN_EXT_ATLAS_CHIPYARD` | `verilator-atlas`, `firesim-atlas` (source check) | the bringup-chipyard checkout above |
+| `MERLIN_ATLAS_VERILATOR` | `verilator-atlas` (optional) | the simulator binary itself, overriding the checkout's `sims/verilator/simulator-chipyard.harness-EE290SimConfig` |
 | `MERLIN_EXT_NPU_MODEL` | `npu-model-functional`, `npu-model` | an npu_model checkout at the pinned commit |
 | `MERLIN_EXT_ATLAS_ARC` | `atlas-arc` | the arc build directory (`mlc-overlay/runs/circt-arc/atlas/native_run/` holds the model) |
 

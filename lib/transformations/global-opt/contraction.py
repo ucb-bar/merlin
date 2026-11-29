@@ -4,48 +4,8 @@ import math
 from itertools import product
 
 from merlin.compiler.frontend import ir
-from merlin.contracts import scalar
+from merlin.contracts.arithmetic import bounded_signed_dot
 from merlin.contracts.readout import SCALED
-
-
-def _bounded_dot(design, mapping, k):
-    row = design.software["mappings"][mapping]
-    rule = design.numerics["reductions"][row["reduction"]]
-    if rule["unsupported"] or not design.tile_storage(mapping)["fits"]:
-        return False
-    formats = design.numerics["formats"]
-    if [formats[rule[key]]["bits"] for key in ("operand", "accumulator", "result")] != [
-        8,
-        32,
-        32,
-    ]:
-        return False
-    functions = design.numerics["functions"]
-    partial = formats[rule["partial_sum"]]["bits"]
-    if min(k, row["tile"][2]) * 128**2 >= 2 ** (partial - 1) or k * 128**2 >= 2**31:
-        return False
-    # Recognize addition and MAC modulo the declared return width. Compare
-    # expression trees with the actual port names and constants of this design.
-    for role, equations in {
-        "mac": ["{C} + {A} * {B}", "(({C} + {A} * {B} + sign) & mask) - sign"],
-        "add": ["{A} + {B}"],
-        "readout": ["{A}"],
-    }.items():
-        fn = functions[rule[role]]
-        names = dict(zip(("A", "B", "C"), (arg[0] for arg in fn["arguments"])))
-        if not any(
-            scalar(
-                fn["name"],
-                fn["arguments"],
-                fn["result"],
-                eq.format(**names),
-                constants={"sign": 1 << (partial - 1), "mask": (1 << partial) - 1},
-            )["expression"]
-            == fn["expression"]
-            for eq in equations
-        ):
-            return False
-    return True
 
 
 def _const(value):
@@ -244,7 +204,7 @@ def discover(design, text, *, limit=256):
             ).items():
                 guard = (mapping, shape[-1])
                 if guard not in guards:
-                    guards[guard] = _bounded_dot(design, *guard)
+                    guards[guard] = bounded_signed_dot(design, *guard)
                 if not guards[guard]:
                     continue
                 starts = [(op, [index], {})]

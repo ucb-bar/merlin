@@ -52,6 +52,20 @@ def test_legal_partitions(design):
     assert not discover(wrong, source)["regions"]
 
 
+def test_raw_integer_tile_uses_the_same_arithmetic_guard_as_discovery(design, tmp_path):
+    from merlin.contracts.tile_runner import run
+    from merlin.contracts.virtual import virtual_files
+
+    root = tmp_path / "oot"
+    generate_machine(design, root)
+    m, n, k = design.software["mappings"]["matmul"]["tile"]
+    value = run(root, root / "tests/tile/matmul.mlir", "matmul", bytes([128]) * (m*k), bytes([127]) * (k*n))
+    assert value == (-128 * 127 * k).to_bytes(4, "little", signed=True) * (m*n)
+    wrong = deepcopy(design)
+    wrong.numerics["functions"]["readout"]["expression"] = ["const", 0]
+    assert not virtual_files(wrong)
+
+
 def test_fused_readout(design):
     source = generate_matmul(design, "three_panels")["program"]
     shape = "tensor<16x16xi32>"
