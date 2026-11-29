@@ -344,7 +344,10 @@ def _dedupe(directory: Path, threshold: int, dry_run: bool, result: Dedupe, seen
         if not stat.S_ISREG(info.st_mode) or info.st_size < threshold:
             continue
         result.files += 1
-        digest = sha256(path)
+        try:
+            digest = sha256(path)
+        except OSError:  # unreadable (permissions): left as it is
+            continue
         target = object_path(digest)
         if target.exists() and os.path.samefile(target, path):
             result.already += 1
