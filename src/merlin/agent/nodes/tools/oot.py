@@ -32,7 +32,7 @@ HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_BASELINE", "MERLIN_FINAL", "MERLIN_ALL
 TOOLS = (
     ToolSpec(
         name="oot",
-        summary="Check the merlin.oot.v1 layout of the compiler repository, compile unseen programs through it "
+        summary="Check the merlin.oot layout of the compiler repository, compile unseen programs through it "
         "and execute what it generates.",
         transport=Transport.BROKER,
         module=__name__,
