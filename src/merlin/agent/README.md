@@ -51,6 +51,16 @@ Merlin tools need Merlin's declared dependencies (numpy, xdsl) in the Python tha
 
 For a whole study (several levels and ablations, repeated), see [`examples/designs/gemmini/experiments`](../../../examples/designs/gemmini/experiments/README.md), which explains how to set one up, check it with `study --plan`, run it, and read `results.md`.
 
+## Sharing the machine
+
+Several things can run at once on one host. They all share one CPU allowance, `merlin.common.cpu_pool`: work waits for free CPUs, and graders go first.
+
+- **Study runs.** `study study.json --parallel N`, or `"parallel": N` in the study file, runs up to N runs at once. Each run is its own process. Its output goes to `<run dir>/console.txt`, and the terminal shows one line when a run starts and one when it ends. If a run fails, the study says so and carries on with the others; start the study again to retry it. Runs start in plan order, so `results.*` come out the same whatever N is, and so does what a restart resumes. The default is 1: runs go one after another, with their output on the terminal. Grading takes its own CPUs from the allowance, so N mainly sets how many agent sessions run at once.
+- **The author's own runs.** `oot_run` blocks until it finishes, as before. Called with `wait: false`, it queues the run as a background job and returns a job id right away, so the agent can keep working. The job compiles a copy of the workspace taken when it was submitted. `oot_status` shows whether a job is queued (and its place in the queue), running or done. `oot_result` returns the same reply a blocking `oot_run` gives, or the job's status if it does not finish within `wait_s` seconds. At most `codex.jobs` jobs (default 2) run at once per session. Later ones wait their turn; none is refused. Jobs end with the session (for the `exec` runner, the turn). When the session ends, any running job is killed, along with everything it started. The session's files go too: job snapshots, run outputs and the scratch directory. A job's snapshot is deleted as soon as the job finishes.
+- **Helpers.** `codex.helpers` now defaults to 3: up to three Codex helper sub-agents beside the lead (`0` turns them off). They use the same broker, so their `oot_run` calls take the allowance at the agent's class. Each helper spends its own tokens. A helper starts with a copy of its parent's conversation, mostly cached input, and in one measured turn a single helper added 24k input tokens to the lead's 34k (see `codex/README.md`). Merlin ships no prices (`prices.py`): set `price` to turn tokens into USD. Helper usage is read back from Codex's session files and counted in every token and cost figure and in `max_total_tokens` and `max_cost_usd`. So a run can reach those budgets in fewer rounds; set `"helpers": 0` to compare with older runs. `helpers` is part of the thread fingerprint and of `reproduce.json`.
+
+Each process learns its class from `$MERLIN_CPU_PRIORITY` (`AGENT`, `GRADE`, `PREPARE`, `CHECK`, or a number; `nodes/cpu.py`), and child processes inherit it. Grader tiers get `GRADE`, which a tier's own `env` can override. The broker, and so the author's and helpers' `oot_run` calls and jobs, gets `CHECK`. `doctor` reports the allowance, helpers, jobs and parallel runs on its `cpu allowance` line.
+
 ## Building a compiler
 
 A run whose config has an `oot` section and `"loop": "compiler"` builds an out-of-tree compiler repository in the [`merlin.oot`](../../../docs/oot-repository-format.md) layout. The format is the same for C++ and xDSL and is checked by `merlin oot check` and `merlin oot probe`.
@@ -198,7 +208,7 @@ The feedback level (`"experiment": {"feedback_level": "performance"}`, or `--fee
 | `performance` | plus the last round's cycles per tier (geomean, per program, speedup over the baseline), each labelled with fidelity and engine ("4,627 cycles (cycle-approx, spike-timing)"; "fallback: gsim not usable" when the level's preferred simulator was not usable and a later option ran), and a cycles column per measuring tier in the round table. Only correct programs have cycles. Numbers of different fidelity or engine are never set against each other, and a change of engine or fidelity between rounds is stated |
 | `profile` | plus the engines' profile measurements (`metrics.profile_by_program`: busy cycles per unit, utilization, instruction classes, trace files), capped |
 
-Final tiers stay invisible at every level. The author's own `oot` tool (`oot_run`) is part of the grant, not of the feedback: what it prints does not depend on the feedback level.
+Final tiers stay invisible at every level. The author's own `oot` tool (`oot_run`, with `oot_status` and `oot_result` for background runs) is part of the grant, not of the feedback: what it prints does not depend on the feedback level.
 
 The 16 grantable tools:
 
@@ -233,6 +243,7 @@ Removing works the same way: delete the module, or drop the name from the level.
 - **Merlin's source is hidden from every agent at every level.** The architect adds the `merlin` package directory to the sandbox's deny list. A check with `codex sandbox` under that profile gave `Permission denied` for both listing and reading it, while `examples/` stayed readable.
 - **Merlin tools go through the broker.** `nodes/tools/broker.py` is one MCP server named `merlin`, which Codex starts outside the sandbox. It serves only the granted actions (`enabled_tools`). Every action runs the tool's own `merlin` command group in-process. The broker refuses a `path` argument inside a hidden path and an `out` argument outside the workspace, and logs every call to `broker/<role>.jsonl`. The audit also checks MCP call arguments.
 - **Some inputs come from the run, not the agent.** `task.tool_inputs` binds tool parameters, such as `cca_lift`'s `target` and `facts`, to files. The broker supplies them (`--bind TOOL.PARAM=PATH`) to granted tools only, leaves them out of the schema the agent sees, refuses a call that gives one, and writes `<param>` where its output names one. An action that `produces` a bound input is not served: with `circt.facts` bound, EL4 gets `circt_show` and no `circt_extract`. The bound files are hidden in every arm, and the tool guide in `prompts/tools/bound/` replaces the usual one.
+- **Slow actions can run in the background.** An `Action` marked `background` (`oot_run`) also takes `wait`. With `wait: false` the broker copies the repository and queues the action as a job (`nodes/tools/jobs.py`): one child process that runs the action exactly as the broker would have, at most `--jobs` at once. The tool's `_status` and `_result` actions (`Action(job=...)`) answer from those jobs; they run no command. Path checks and bound inputs apply before anything is queued, and every submission and query is logged.
 - **Skills run inside the sandbox**, copied into `<workspace>/.agents/skills/`.
 - **Codex capabilities** are switches; everything not granted is switched off explicitly.
 
@@ -265,7 +276,8 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
   notice.md           an operator notice waiting for the next brief (then moved into that round)
   workspace/          the agents' working tree, copied once from workspace_template
     .agents/skills/   granted skills, refreshed at every start
-  broker/<role>.jsonl every Merlin tool call: arguments, argv, exit code, refusals
+  broker/<role>.jsonl every Merlin tool call: arguments, argv, exit code, refusals, background job ids
+  console.txt         a parallel study run's stdout, stderr and log (compressed once the run ends, if large)
   toolsets/<thread>.json  tools and skills Codex exposed in that thread, and any it should not have
   rounds/<NNN>/
     brief.md          feedback given at the start of the round
@@ -284,7 +296,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
   "workspace_template": "starter",
   "loop": "improve",
   "experiment": {"level": 1, "with": [], "without": [], "feedback": [], "feedback_level": "checks"},
-  "codex": {"runner": "exec", "effort": "low", "thread": "continue", "deny_read": ["grader"]},
+  "codex": {"runner": "exec", "effort": "low", "thread": "continue", "deny_read": ["grader"], "helpers": 3, "jobs": 2},
   "grader": {"snapshot": true, "tiers": [
     {"name": "public", "argv": ["python3", "grade.py", "public"], "cwd": "grader", "timeout_s": 60},
     {"name": "final", "argv": ["python3", "grade.py", "final"], "cwd": "grader", "timeout_s": 60, "final": true}]},
@@ -320,7 +332,7 @@ Changed:
 
 Not ported:
 
-- background grading during a turn
+- background grading during a turn (the author's own `oot_run` can now run in the background; round grading still runs between turns)
 - campaign and joint modes
 - certification repair
 - Phase-2 search
