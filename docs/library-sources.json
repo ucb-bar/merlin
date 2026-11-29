@@ -6,6 +6,517 @@
  },
  "files": [
   {
+   "path": "lib/transformations/global-opt/transforms/exploration/branch_policy.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/transforms/exploration/branch_policy.py",
+   "donor_sha256": "71e1e7e8d3406cf49a31d2b1cf0bb9819f93356090c93c5cc968c8340e451cc0",
+   "module": "merlin.compiler.global_opt.transforms.exploration.branch_policy"
+  },
+  {
+   "path": "lib/transformations/global-opt/transforms/exploration/pass_orders.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/transforms/exploration/pass_orders.py",
+   "donor_sha256": "dcbc880600e2d5ea83db787a6275157327809eee3f14ab9afdb6e02fa3c531c0",
+   "module": "merlin.compiler.global_opt.transforms.exploration.pass_orders"
+  },
+  {
+   "path": "lib/transformations/global-opt/transforms/structural_rewrites.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/transforms/structural_rewrites.py",
+   "donor_sha256": "645d8d9a056fe84f1275896eb2c8c5019ebd6119d564f39d7822bdb3c8e3436f",
+   "module": "merlin.compiler.global_opt.transforms.structural_rewrites"
+  },
+  {
+   "path": "lib/transformations/target/common/device/device_shim.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/device/device_shim.py",
+   "donor_sha256": "4456a8d87533fea35d9cea6293196f1b5de9eca39e35fb06945390d21754f090",
+   "module": "merlin.compiler.target.common.device.device_shim"
+  },
+  {
+   "path": "lib/transformations/target/common/device/logical_borrowed_abi.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/device/logical_borrowed_abi.py",
+   "donor_sha256": "f73aa4b3d8f7004a257bd89019cc1c1792cc3ac9c8ecf7e0b1498745d7a5bf2e",
+   "module": "merlin.compiler.target.common.device.logical_borrowed_abi"
+  },
+  {
+   "path": "lib/transformations/target/common/device/shim.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/device/shim.py",
+   "donor_sha256": "4f2e861506919ef1bdc27d96d57bb6ee07aa0b2687d0865118f59aeb670c27a5",
+   "module": "merlin.compiler.target.common.device.shim"
+  },
+  {
+   "path": "lib/transformations/target/common/export.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/export.py",
+   "donor_sha256": "ec08455c019d83a5ef1bb0d877d4e065a668a32cdfbdce07b27bf3df03df32d3",
+   "module": "merlin.compiler.target.common.export"
+  },
+  {
+   "path": "lib/transformations/target/common/library_sources.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/library_sources.py",
+   "donor_sha256": "f3411c825f6dc9b52a3243b5946b4fc166e0bcf6863b17853fe9dbc3bb6ea10a",
+   "module": "merlin.compiler.target.common.library_sources"
+  },
+  {
+   "path": "lib/transformations/target/common/loops/completion_events.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/loops/completion_events.py",
+   "donor_sha256": "be863fd78d830891302b056c3a41b67c3bd6096d0375856612d3dab2d260561c",
+   "module": "merlin.compiler.target.common.loops.completion_events"
+  },
+  {
+   "path": "lib/transformations/target/common/loops/configuration.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/loops/configuration.py",
+   "donor_sha256": "d63d3a41eca9e220545be499477d0424ee231f7251d4d0ea83aac2aad6bbe594",
+   "module": "merlin.compiler.target.common.loops.configuration"
+  },
+  {
+   "path": "lib/transformations/target/common/loops/scf_commands.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/loops/scf_commands.py",
+   "donor_sha256": "42ae1976f697525cc82ff432dcb8bf21c5d0582e39c4f54972190779a3044eab",
+   "module": "merlin.compiler.target.common.loops.scf_commands"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/actions.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/actions.py",
+   "donor_sha256": "e4a27bb70649d8045ab55e557e09e030d597b214a9c15d50a4a38cdca5b390d0",
+   "module": "merlin.compiler.target.common.pipeline.actions"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/contracts.py",
+   "donor_sha256": "ee34843a3ff14881fc212d26abe0356ba9365b937fbc8e422db671b973d1c639",
+   "module": "merlin.compiler.target.common.pipeline.contracts"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/fusion_contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/fusion_contracts.py",
+   "donor_sha256": "6d334b052bd009c4e1123aab47ac12675fd4d3460bd085ca2f797952fef47f08",
+   "module": "merlin.compiler.target.common.pipeline.fusion_contracts"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/program_contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/program_contracts.py",
+   "donor_sha256": "2e4ccab9c33be7dbf477148290535fef8e9c28b387a7597a34f70a87712f20de",
+   "module": "merlin.compiler.target.common.pipeline.program_contracts"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/program_limits.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/program_limits.py",
+   "donor_sha256": "bb5a432469609fd1f0f1dea98d29d5817a48bd3f0484a65a79651d3929dccf60",
+   "module": "merlin.compiler.target.common.pipeline.program_limits"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/row_contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/row_contracts.py",
+   "donor_sha256": "69ff6b5e29ed1d498bc4577e465bbc6d4567f635c53628002297631a829cff71",
+   "module": "merlin.compiler.target.common.pipeline.row_contracts"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/selected_contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/selected_contracts.py",
+   "donor_sha256": "15adeac2fa907e605190c487734afc5f652bea21b8dfca810348349809688f57",
+   "module": "merlin.compiler.target.common.pipeline.selected_contracts"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/spill_contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/spill_contracts.py",
+   "donor_sha256": "485b9239f167a043654edf9be7435e2a6115ca6229cb062886c253b9c345e60e",
+   "module": "merlin.compiler.target.common.pipeline.spill_contracts"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/stages.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/stages.py",
+   "donor_sha256": "353e3f53debe16e09cccf7dda701cbffc602652c2482ebaac821c70176f2680e",
+   "module": "merlin.compiler.target.common.pipeline.stages"
+  },
+  {
+   "path": "lib/transformations/target/common/pipeline/storage_contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/pipeline/storage_contracts.py",
+   "donor_sha256": "1b884774f52ce2dbd45179a1ba16feeefd3d70402ccce10908e4f2854cd62928",
+   "module": "merlin.compiler.target.common.pipeline.storage_contracts"
+  },
+  {
+   "path": "lib/transformations/target/common/storage/spills.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/storage/spills.py",
+   "donor_sha256": "bd11ad6c709aeddcacb689b883ff8075852a93df607e3ba29462114b1e61a3a7",
+   "module": "merlin.compiler.target.common.storage.spills"
+  },
+  {
+   "path": "lib/transformations/target/common/storage/temporaries.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/storage/temporaries.py",
+   "donor_sha256": "c5640aec26be51e4309ec00eaae92ea6e8da553f0f8553500abcf71a6a04bfe7",
+   "module": "merlin.compiler.target.common.storage.temporaries"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/choices.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/choices.py",
+   "donor_sha256": "5e97dde07db3ee83e50fc85da19d50ac261c0ec7170c2ee736cfb32ef575e302",
+   "module": "merlin.compiler.target.systolic.convolution.choices"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/dense_views.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/dense_views.py",
+   "donor_sha256": "4dbe02e3fba418a7bb5364024f5d07e09fb37a082f117a4ab896523e0676b5be",
+   "module": "merlin.compiler.target.systolic.convolution.dense_views"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/exploration.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/exploration.py",
+   "donor_sha256": "1553e390b8f104e3cf9022de820ecdb8281d0953346a40a1de2f4a9c3c3f947d",
+   "module": "merlin.compiler.target.systolic.convolution.exploration"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/input_rows.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/input_rows.py",
+   "donor_sha256": "abf61afbf2ff08f4d93d93470efa5d635aab5af28687f84c38ff1a1b24c4e291",
+   "module": "merlin.compiler.target.systolic.convolution.input_rows"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/output_groups.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/output_groups.py",
+   "donor_sha256": "439ce39fb730770f6283a797896c18ad83df0b10892c450836252c5cd774c06f",
+   "module": "merlin.compiler.target.systolic.convolution.output_groups"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/realization.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/realization.py",
+   "donor_sha256": "3cd3a0b8a0869526636956c4ddbd3b52e0bc8a30278155edaff0813394a11193",
+   "module": "merlin.compiler.target.systolic.convolution.realization"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/storage.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/storage.py",
+   "donor_sha256": "fc5b5011b34c1543b32c321735c9f0ce43fdc9dba1426bc72dee2feddefba4b2",
+   "module": "merlin.compiler.target.systolic.convolution.storage"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/tile_transfers.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/tile_transfers.py",
+   "donor_sha256": "83e903357a637fe241c3e2a64c5947129da4e8210e8ec3b3df981ee079859d60",
+   "module": "merlin.compiler.target.systolic.convolution.tile_transfers"
+  },
+  {
+   "path": "lib/transformations/target/systolic/convolution/windows.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/convolution/windows.py",
+   "donor_sha256": "ccf0b62c7a515d108e61208521b72ea197bef4fe73166e74f642e5c5e636bd4c",
+   "module": "merlin.compiler.target.systolic.convolution.windows"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/__init__.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/__init__.py",
+   "donor_sha256": "b906c5ca613663d38393b7a30376ad6ef4501cb610acc138103fc2bf2c95f1dd",
+   "module": "merlin.compiler.target.systolic.dense"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/batched.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/batched.py",
+   "donor_sha256": "96c9ba2977d0deb001146bd00ccbd0e14def57370bc6f116646998d732e81606",
+   "module": "merlin.compiler.target.systolic.dense.batched"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/capabilities.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/capabilities.py",
+   "donor_sha256": "6733aedc11979ef55457a6c02bf2bc7e447628ea8687f319a4199da9bd365100",
+   "module": "merlin.compiler.target.systolic.dense.capabilities"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/compact.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/compact.py",
+   "donor_sha256": "f8d57c07a3e0e08d580ea2fcc89faf9d70ef1c47a51ae4ab8cbcca43d55c8b77",
+   "module": "merlin.compiler.target.systolic.dense.compact"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/contracts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/contracts.py",
+   "donor_sha256": "db5178299dbaec4c08f3a85a1be8de11c6f3b3e466fd1de4764b4b5cedf013d4",
+   "module": "merlin.compiler.target.systolic.dense.contracts"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/loaded_sums.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/loaded_sums.py",
+   "donor_sha256": "f5b0e862349456e28ea426a950b5bcb1c23fda7a8dbfd1d89232bd54bd39ebd5",
+   "module": "merlin.compiler.target.systolic.dense.loaded_sums"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/plans.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/plans.py",
+   "donor_sha256": "2c11ef092adcf4dc52c5258a734a67fdae0688f89ee05b4a72a72fb7cb614314",
+   "module": "merlin.compiler.target.systolic.dense.plans"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/source.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/source.py",
+   "donor_sha256": "ad0054a0d62de6634abd06af7eb9f96a5713b5e616d3779f5a8cdc66547a0f4b",
+   "module": "merlin.compiler.target.systolic.dense.source"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/staged.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/staged.py",
+   "donor_sha256": "f626984d2a9d874e1ba1540178bd51de29e7b12e225aa52e2fe72b0c8bde3401",
+   "module": "merlin.compiler.target.systolic.dense.staged"
+  },
+  {
+   "path": "lib/transformations/target/systolic/dense/verification.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/dense/verification.py",
+   "donor_sha256": "43c70f5ea3523ea6bfd224c838e1b81568aa6df63c4609234b4c48a165a58e07",
+   "module": "merlin.compiler.target.systolic.dense.verification"
+  },
+  {
+   "path": "lib/transformations/target/systolic/elementwise/fusion.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/elementwise/fusion.py",
+   "donor_sha256": "9cc6c1a9417f320548a9054fb95184706aff885b7f30fd1589da6d12e494dbef",
+   "module": "merlin.compiler.target.systolic.elementwise.fusion"
+  },
+  {
+   "path": "lib/transformations/target/systolic/elementwise/row_softmax_checks.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/elementwise/row_softmax_checks.py",
+   "donor_sha256": "3f3d5882e8997c18ebd1d7d274163dab14c140c27470c8458fbc460e92946d0b",
+   "module": "merlin.compiler.target.systolic.elementwise.row_softmax_checks"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/__init__.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/__init__.py",
+   "donor_sha256": "21ab8011e8faf6e413c3b32f6cbb41f8a5e6de1501d7fc2c3fce62061cd581be",
+   "module": "merlin.compiler.target.systolic.panels"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/array_retention.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/array_retention.py",
+   "donor_sha256": "2378f517706e32e7219f9e755d9d87ea0d62bed3ad6514b581f6bf9a94becc85",
+   "module": "merlin.compiler.target.systolic.panels.array_retention"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/construction.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/construction.py",
+   "donor_sha256": "9992f4cb6ef9097b360f8ed6cd23061bca4fe474c75cd68d070a9379f46d36f8",
+   "module": "merlin.compiler.target.systolic.panels.construction"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/epochs.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/epochs.py",
+   "donor_sha256": "5cab767b0067d03cedfa59b3871e4d90400a30674ddb45079ac24ec27327ee88",
+   "module": "merlin.compiler.target.systolic.panels.epochs"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/load_coalescing.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/load_coalescing.py",
+   "donor_sha256": "793ef30bab5960486ec1d18280854d7c752d48ed1183cae1af793d0d9db9e74c",
+   "module": "merlin.compiler.target.systolic.panels.load_coalescing"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/loaded_sums.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/loaded_sums.py",
+   "donor_sha256": "87aacff2b407183bbd018b3ed0c6653c69f39328a2ac3b8fb8bb2a51d54785cb",
+   "module": "merlin.compiler.target.systolic.panels.loaded_sums"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/pipeline.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/pipeline.py",
+   "donor_sha256": "d200e04b5d9855b13a198b73746c6b96931adf00b37304d739847a659c1458e2",
+   "module": "merlin.compiler.target.systolic.panels.pipeline"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/readouts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/readouts.py",
+   "donor_sha256": "ec4aff2c08ab74fe1c114d377350c638183f5d398054ea8d48152dd1389eb57c",
+   "module": "merlin.compiler.target.systolic.panels.readouts"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/ready_readout.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/ready_readout.py",
+   "donor_sha256": "2577e4a5ce466e93710a536bbf9b4874ecaad3b99505583f6e3c23463067e3c7",
+   "module": "merlin.compiler.target.systolic.panels.ready_readout"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/ready_schedule.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/ready_schedule.py",
+   "donor_sha256": "1595e371682c2cac68f429cc47d292913d8382a55393b9fc1771d0eead6867c0",
+   "module": "merlin.compiler.target.systolic.panels.ready_schedule"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/retained.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/retained.py",
+   "donor_sha256": "59514e68916017a87371a70817ca3f53860d7a7e07b46f09ee03763f1711418e",
+   "module": "merlin.compiler.target.systolic.panels.retained"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/segmented_pipeline.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/segmented_pipeline.py",
+   "donor_sha256": "65bb21e67563419a0223b5e45e1a1175649935e8ddfa8e13b3a1cd782994b6e5",
+   "module": "merlin.compiler.target.systolic.panels.segmented_pipeline"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/tile_loads.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/tile_loads.py",
+   "donor_sha256": "5d1d39e991b50783c78de4e4737dc3398919f1036a06662efb05b2605291d2b7",
+   "module": "merlin.compiler.target.systolic.panels.tile_loads"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/transfers.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/transfers.py",
+   "donor_sha256": "94311650585f321c19f3ae6e7a46eb5db925ff83e52f6b939203ad564f09f669",
+   "module": "merlin.compiler.target.systolic.panels.transfers"
+  },
+  {
+   "path": "lib/transformations/target/systolic/panels/verification.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/panels/verification.py",
+   "donor_sha256": "08ddf78574eccab910ac371037341387e351a3ddc5c2d136a0ab500d266f7007",
+   "module": "merlin.compiler.target.systolic.panels.verification"
+  },
+  {
+   "path": "lib/transformations/target/systolic/planning.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/transforms/dense/planning.py",
+   "donor_sha256": "3de33f71fafc9474547bc5ab93f39a1b255954e1fb613c0b2e848487d1a90725",
+   "module": "merlin.compiler.target.systolic.planning"
+  },
+  {
+   "path": "lib/transformations/target/systolic/shared_operands/projections.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/shared_operands/projections.py",
+   "donor_sha256": "7b26c6f7cf5e4f3c85a7423ce5b171c268318471221f4cc7a3e192025db8f5eb",
+   "module": "merlin.compiler.target.systolic.shared_operands.projections"
+  },
+  {
+   "path": "lib/transformations/target/systolic/shared_operands/shared_inputs.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/shared_operands/shared_inputs.py",
+   "donor_sha256": "34cfcd229539d52b6f7a53b17ec355605b0b93ac2619662a4b30a2f73e20b19b",
+   "module": "merlin.compiler.target.systolic.shared_operands.shared_inputs"
+  },
+  {
+   "path": "lib/transformations/target/systolic/shared_operands/shared_lhs.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/shared_operands/shared_lhs.py",
+   "donor_sha256": "420a1b0ac156ac9c5b072dcf460fbb95c1a225d91583380bdd2294cc56aee6fa",
+   "module": "merlin.compiler.target.systolic.shared_operands.shared_lhs"
+  },
+  {
+   "path": "lib/transformations/target/systolic/shared_operands/shared_lhs_checks.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/shared_operands/shared_lhs_checks.py",
+   "donor_sha256": "fdd847cc6ab6d65e20ac639feaa22a1499585c12e5be502a9c8d3f7adcc399d0",
+   "module": "merlin.compiler.target.systolic.shared_operands.shared_lhs_checks"
+  },
+  {
+   "path": "lib/transformations/target/systolic/shared_operands/shared_rhs.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/shared_operands/shared_rhs.py",
+   "donor_sha256": "6ffe0a7232192dd1db9dffee094d9c76ac8b90776704567d897aca5a303987ca",
+   "module": "merlin.compiler.target.systolic.shared_operands.shared_rhs"
+  },
+  {
+   "path": "lib/transformations/target/systolic/shared_operands/shared_rhs_checks.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/shared_operands/shared_rhs_checks.py",
+   "donor_sha256": "f704503755ffc8da120d6cc5e972f2150206466b67f1c11607bcbe2aaa7b473c",
+   "module": "merlin.compiler.target.systolic.shared_operands.shared_rhs_checks"
+  },
+  {
+   "path": "lib/transformations/target/systolic/spatial/producer.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/spatial/producer.py",
+   "donor_sha256": "f254d8c2c81c23db5772616bfa44f20bc66eb4c94b916a496c5c9b595884870c",
+   "module": "merlin.compiler.target.systolic.spatial.producer"
+  },
+  {
+   "path": "lib/transformations/target/systolic/spatial/readouts.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/spatial/readouts.py",
+   "donor_sha256": "5228f0c7ba99944decc122d23ba9980a390a0787308cf4b47f17fbc37a5417c7",
+   "module": "merlin.compiler.target.systolic.spatial.readouts"
+  },
+  {
+   "path": "lib/transformations/target/systolic/spatial/rolling_lookahead.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/spatial/rolling_lookahead.py",
+   "donor_sha256": "01755fd540263e4688e2bfea28defeb8096c7d797248fbb7d08e180a53c3e6e4",
+   "module": "merlin.compiler.target.systolic.spatial.rolling_lookahead"
+  },
+  {
+   "path": "lib/transformations/target/systolic/spatial/rolling_window.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/spatial/rolling_window.py",
+   "donor_sha256": "9323b40379e78603fc34eb252a228177482243495ca41876c3a8ae4c412f4307",
+   "module": "merlin.compiler.target.systolic.spatial.rolling_window"
+  },
+  {
+   "path": "src/merlin/common/digest.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/common/digest.py",
+   "donor_sha256": "f508ade34a8b7c3c6be74b99bffa9d5b12f64e6cef63dd69c197771660585d16",
+   "module": "merlin.common.digest"
+  },
+  {
+   "path": "src/merlin/common/paths.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/common/paths.py",
+   "donor_sha256": "0f2b9c4c8573ea2f12099e3d672809316bd8769f14faeefe128c9f11b74e64f5",
+   "module": "merlin.common.paths"
+  },
+  {
+   "path": "src/merlin/compiler/checks/references/epilogue_applicability.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/verification/references/epilogue_applicability.py",
+   "donor_sha256": "0114f88e0ad44be404f8be55d45d86e3afa3966f5392a8c553cfa16e105bd86b",
+   "module": "merlin.compiler.checks.references.epilogue_applicability"
+  },
+  {
    "path": "src/merlin/compiler/dialects/contract.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/dialects/contract.py",
@@ -18,6 +529,13 @@
    "donor_path": "src/merlin/compiler/transforms/dense/ir.py",
    "donor_sha256": "90fd394637ed054950fcd0bdf8fb66e5da11b1351a657b9263fe9d6c39a3d3f8",
    "module": "merlin.compiler.dialects.dense_schedule"
+  },
+  {
+   "path": "src/merlin/compiler/dialects/runtime.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/dialects/runtime.py",
+   "donor_sha256": "29402e21f0e2402f57788ba2eb7ee2805566789df0de7d96fa0b60f2f0ae1fde",
+   "module": "merlin.compiler.dialects.runtime"
   },
   {
    "path": "src/merlin/compiler/dialects/schedule.py",
@@ -41,11 +559,109 @@
    "module": "merlin.compiler.dialects.xdsl_context"
   },
   {
+   "path": "src/merlin/compiler/hardware/isa/dialect_generation.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/target/isa/dialect_generation.py",
+   "donor_sha256": "95dd6331ae86372d60db9693328387ac902f796898eba4b6b07b3096593057cd",
+   "module": "merlin.compiler.hardware.isa.dialect_generation"
+  },
+  {
+   "path": "src/merlin/compiler/hardware/isa/spec.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/target/isa/spec.py",
+   "donor_sha256": "8570a8315b0e09df0778e4a366cb968cf5bfcc0a4ee58d791099d45841280228",
+   "module": "merlin.compiler.hardware.isa.spec"
+  },
+  {
+   "path": "src/merlin/compiler/ir/certificates.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/transforms/certificates.py",
+   "donor_sha256": "cdd31daa3daf256847e898c55c6b34c26cf33df5f152156406adfa167815514f",
+   "module": "merlin.compiler.ir.certificates"
+  },
+  {
+   "path": "src/merlin/compiler/ir/mlir_query.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/ir/mlir_query.py",
+   "donor_sha256": "06461b3eeca08f10823cd526925c294b2c2dda13eb3643ebc935cf64ef864ffa",
+   "module": "merlin.compiler.ir.mlir_query"
+  },
+  {
+   "path": "src/merlin/compiler/ir/pipeline_state.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/transforms/pipeline_state.py",
+   "donor_sha256": "a0408a49870a8d789a78e269ff739548b1924b0cc38cf9463458bd8c5b9b7cf9",
+   "module": "merlin.compiler.ir.pipeline_state"
+  },
+  {
    "path": "src/merlin/compiler/ir/xdsl_io.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/ir/xdsl_io.py",
    "donor_sha256": "88d0a04a794c8e6b25ef3bc59e98bd046b6163e00ee241a4f6f309433afc0c3f",
    "module": "merlin.compiler.ir.xdsl_io"
+  },
+  {
+   "path": "src/merlin/compiler/linalg/linalg_mlir.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/frontend/linalg_mlir.py",
+   "donor_sha256": "1102a46bac16c642077bb9c7c1157889530c0e6b92a06ffc9f90ce512922c49e",
+   "module": "merlin.compiler.linalg.linalg_mlir"
+  },
+  {
+   "path": "src/merlin/compiler/lower/host/borrowed_buffer_calls.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/host/borrowed_buffer_calls.py",
+   "donor_sha256": "735f8766ad66d2def3d22e0b514168f0af00f07674734d9ac85f95c9fe4e4223",
+   "module": "merlin.compiler.lower.host.borrowed_buffer_calls"
+  },
+  {
+   "path": "src/merlin/compiler/lower/host/borrowed_effects.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/host/borrowed_effects.py",
+   "donor_sha256": "0ea1b7c47b23f6e63f69886fcf59b6d3eec024a3a6ac412f36921859073423b7",
+   "module": "merlin.compiler.lower.host.borrowed_effects"
+  },
+  {
+   "path": "src/merlin/compiler/lower/host/builder.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/host/builder.py",
+   "donor_sha256": "54f2e38581d4be4ba143f2a0672a582df4022a7d6281c435175766b5acf54abd",
+   "module": "merlin.compiler.lower.host.builder"
+  },
+  {
+   "path": "src/merlin/compiler/lower/host/writers.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/host/writers.py",
+   "donor_sha256": "2daa6927a02f2a3a836b20d8f74ee2aae58c7c969d1493297bf7053fee69014c",
+   "module": "merlin.compiler.lower.host.writers"
+  },
+  {
+   "path": "src/merlin/compiler/lower/quant/readout.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/quant/readout.py",
+   "donor_sha256": "c5cae99275142838ca69f239985c2e021dac1f2bfa29ceffb5f68c13c0613524",
+   "module": "merlin.compiler.lower.quant.readout"
+  },
+  {
+   "path": "src/merlin/compiler/lower/quant/requantization.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/quant/requantization.py",
+   "donor_sha256": "60e7df7963f12e0f31370c86aa05f8b0cebe5c9ede99f8564c7abf52840afb2a",
+   "module": "merlin.compiler.lower.quant.requantization"
+  },
+  {
+   "path": "src/merlin/compiler/lower/source/dense.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/source/dense.py",
+   "donor_sha256": "a5862c29162fd2aad92ff086fad2467f61a540fa1b317aca0c77bac09c3b3b0e",
+   "module": "merlin.compiler.lower.source.dense"
+  },
+  {
+   "path": "src/merlin/compiler/lower/source/dense_group.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/source/dense_group.py",
+   "donor_sha256": "cfbf32b477fb65320e0f8a4c995c95c7bd9df99f8864e6a9479955608b9b0ddd",
+   "module": "merlin.compiler.lower.source.dense_group"
   },
   {
    "path": "src/merlin/compiler/schedule/blocks.py",
@@ -151,6 +767,55 @@
    "donor_path": "src/merlin/compiler/schedule/nests/model.py",
    "donor_sha256": "5037b798595513d978fa41f85baedf45e7b3b1e7b1d1993b7184e6113148be53",
    "module": "merlin.compiler.schedule.nests.model"
+  },
+  {
+   "path": "src/merlin/compiler/semantic/allocation_types.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/semantic/allocation_types.py",
+   "donor_sha256": "d866634ff4bf9b45a26a461ca83bf32da1f3594a892a5606600d715308d94cb1",
+   "module": "merlin.compiler.semantic.allocation_types"
+  },
+  {
+   "path": "src/merlin/compiler/semantic/instruction.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/semantic/instruction.py",
+   "donor_sha256": "663842fe0ed654b4185146c2349620efae2daa786957bc22a725e686b3e113c3",
+   "module": "merlin.compiler.semantic.instruction"
+  },
+  {
+   "path": "src/merlin/compiler/semantic/model.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/semantic/model.py",
+   "donor_sha256": "d41be7a66d47803bb4d066301f202be456b796d7e60627bb21e0d24b7c7c9509",
+   "module": "merlin.compiler.semantic.model"
+  },
+  {
+   "path": "src/merlin/compiler/semantic/rules.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/semantic/rules.py",
+   "donor_sha256": "9d904ede5b85a86597aee392f2e0c5e1abd236c2f7961f7bf309db45cfaaf6c9",
+   "module": "merlin.compiler.semantic.rules"
+  },
+  {
+   "path": "src/merlin/compiler/semantic/search/allocation.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/semantic/search/allocation.py",
+   "donor_sha256": "740f32b8a2d62687745f82b0c05bac978d79599ef7c7841663ad39097a256581",
+   "module": "merlin.compiler.semantic.search.allocation"
+  },
+  {
+   "path": "src/merlin/compiler/semantic/search/allocation_schedule.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/semantic/search/allocation_schedule.py",
+   "donor_sha256": "28447a340ecdd4a60827f545e3816c4233a4ad6e1784d8f6b45251bf2907e924",
+   "module": "merlin.compiler.semantic.search.allocation_schedule"
+  },
+  {
+   "path": "src/merlin/compiler/semantic/view_descriptors.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/semantic/view_descriptors.py",
+   "donor_sha256": "b7778514c78b695be508a084ffed344ddff99a60ca4b37d4ef008d5f4a2f4912",
+   "module": "merlin.compiler.semantic.view_descriptors"
   }
  ],
  "tests": [
@@ -193,6 +858,311 @@
    "path": "tests/unit/compiler/schedule/test_schedule_dialect.py",
    "donor": "merlin-full-model@e7df771e8",
    "donor_path": "merlin/tests/ir/test_xdsl_schedule.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_batched_dense_phases.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_batched_dense_phases.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_block_column_bias.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_block_column_bias.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_compact_defined_witness.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_compact_defined_witness.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_compact_dense.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_compact_dense.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_compact_dense_bias.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_compact_dense_bias.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_compact_dense_group.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_compact_dense_group.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_compact_dense_group_readout.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_compact_dense_group_readout.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_convolution_column_retention.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_convolution_column_retention.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_convolution_load_issue.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_convolution_load_issue.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_convolution_output_groups.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_convolution_output_groups.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_convolution_resident_panel.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_convolution_resident_panel.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_counted_convolution.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_counted_convolution.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_array_retention.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_array_retention.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_epoch_emission.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_epoch_emission.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_initializer_batch.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_initializer_batch.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_integer_readout.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_integer_readout.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_m_panels.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_m_panels.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_panel_epochs.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_panel_epochs.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_panel_epochs_composition.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_panel_epochs_composition.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_panel_pipeline.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_panel_pipeline.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_panel_readout.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_panel_readout.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_panel_stripes.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_panel_stripes.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_panel_windows.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_panel_windows.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_pointer_contracts.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_pointer_contracts.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_readout_chain.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_readout_chain.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_readout_overlap.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_readout_overlap.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_ready_input_bias.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_ready_input_bias.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_retained_reduction.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_retained_reduction.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_rhs_residency.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_rhs_residency.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_segmented_blocks.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_segmented_blocks.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_segmented_pipeline.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_segmented_pipeline.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_shared_rhs.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_shared_rhs.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_source.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_source.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_dense_source_catalog.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_dense_source_catalog.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_group_pointer_scopes.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_group_pointer_scopes.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_logical_borrowed_abi.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_logical_borrowed_abi.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_loop_schedule.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_loop_schedule.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_loop_tiling_composition.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_loop_tiling_composition.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_loop_tiling_tails.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_loop_tiling_tails.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_packed_spatial_producer.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_packed_spatial_producer.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_panel_tile_loads.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_panel_tile_loads.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_panel_transfers.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_panel_transfers.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_pointwise_convolution.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_pointwise_convolution.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_private_copy_elimination.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_private_copy_elimination.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_program_limits.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_program_limits.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_projection_dense.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_projection_dense.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_rolling_spatial.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_rolling_spatial.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_scf_commands.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_scf_commands.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_schedule_dense_ir.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_schedule_dense_ir.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_schedule_lifetime.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_schedule_lifetime.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_scheduling_contract_construction.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_scheduling_contract_construction.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_segmented_loop_transforms.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_segmented_loop_transforms.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_selected_dense_contracts.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_selected_dense_contracts.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_shared_input_schedule.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_shared_input_schedule.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_shared_lhs_provider.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_shared_lhs_provider.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_shared_lhs_source.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_shared_lhs_source.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_source_dense_group_custody.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_source_dense_group_custody.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_source_dense_group_freshness.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_source_dense_group_freshness.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_spatial_block_readout.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_spatial_block_readout.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_spatial_producer.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_spatial_producer.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_spatial_readout_cache.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/ir/test_spatial_readout_cache.py"
   }
  ]
 }

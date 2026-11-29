@@ -1,7 +1,6 @@
 """Rules for the library (``lib/``) and the scheduling core, checked over the source tree."""
 
 import ast
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -10,8 +9,15 @@ ROOT = Path(__file__).resolve().parents[3]
 LIB = ROOT / "lib"
 CORE = [ROOT / "src/merlin/compiler" / d for d in ("schedule", "dialects", "ir")] + [ROOT / "src/merlin/contracts"]
 LIBRARY_PACKAGES = ("merlin.compiler.global_opt", "merlin.compiler.target")
+#: Core-to-library imports that remain, each with the reason; the list may only shrink.
+ALLOWED = {
+    ("src/merlin/compiler/ir/certificates.py", "merlin.compiler.global_opt.transforms.structural_rewrites"):
+        "decoding a v2 change certificate needs the witness types that pass defines",
+}
 #: Workloads of the release studies; behavior may not depend on them.
 WORKLOADS = ("resnet", "llama", "smolvla", "bert", "mobilenet", "vit")
+#: Products and vendor interfaces the hardware-class prompts must describe generically.
+PRODUCTS = ("nvdla", "tpu", "cuda", "rocm", "hip", "opencl", "amx", "sme", "radiance", "saturn", "muon")
 #: Hardware quantities that must come from a design or RTL facts, never a literal.
 ASSUMED = re.compile(r"^\s*(DIM|MESH\w*|\w*SCRATCHPAD\w*|\w*SPAD\w*|\w*ACC(?:UMULATOR)?_ROWS|VLEN|LMUL|WARP\w*)\s*=\s*\d+",
                      re.I | re.M)
@@ -37,7 +43,8 @@ def imported_modules(path):
 
 def test_core_does_not_import_the_library():
     found = [(p.relative_to(ROOT).as_posix(), m) for p in python_files(*CORE) if p.name != "cli.py"
-             for m in imported_modules(p) if m.startswith(LIBRARY_PACKAGES)]
+             for m in imported_modules(p) if m.startswith(LIBRARY_PACKAGES)
+             and (p.relative_to(ROOT).as_posix(), m) not in ALLOWED]
     assert not found, f"core modules reach the library directly: {found}"
 
 
@@ -64,3 +71,23 @@ def test_migrated_files_record_their_donor():
         assert re.fullmatch("[0-9a-f]{64}", record["donor_sha256"])
     for record in doc["tests"]:
         assert (ROOT / record["path"]).read_text().startswith(f"# Migrated from {record['donor']}: "), record["path"]
+
+
+def test_prompts_name_no_design_workload_or_product():
+    pattern = forbidden_names()
+    products = re.compile(r"\b(" + "|".join(PRODUCTS) + r")\b", re.I)
+    found = [(p.relative_to(ROOT).as_posix(), m.group(0)) for p in sorted((LIB / "prompts").rglob("*.md"))
+             for regex in (pattern, products) for m in regex.finditer(p.read_text())]
+    assert not found, f"named designs, workloads or products in prompts: {found[:20]}"
+
+
+def test_each_architecture_class_states_the_traits_it_requires():
+    from merlin.contracts.traits import TRAITS
+
+    for package in sorted(p for p in (LIB / "transformations" / "target").iterdir() if (p / "__init__.py").is_file()):
+        if package.name == "common":
+            continue
+        doc = ast.get_docstring(ast.parse((package / "__init__.py").read_text())) or ""
+        match = re.search(r"^Requires: (.+)\.$", doc, re.M)
+        assert match, f"{package.name} does not state the traits it requires"
+        assert set(match.group(1).split(", ")) <= TRAITS, match.group(1)

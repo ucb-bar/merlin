@@ -15,7 +15,40 @@ from __future__ import annotations
 
 from typing import Any
 
-from merlin.compiler.schedule.blocks import BlockScheduleError, Geometry, Knobs
+from merlin.compiler.schedule.blocks import (
+    AXES,
+    BANK_ALIGNED,
+    CONTIGUOUS,
+    GROUPINGS,
+    LHS,
+    NEST,
+    OPPOSITE_END,
+    PLACEMENTS,
+    ROLE,
+    ROLES,
+    WEIGHT,
+    BlockSchedule,
+    BlockScheduleError,
+    Compute,
+    Contraction,
+    ConvContraction,
+    GatherRun,
+    Geometry,
+    K,
+    Knobs,
+    Load,
+    M,
+    N,
+    Op,
+    Preload,
+    Store,
+    check_residency,
+    execute,
+    gather_runs,
+    schedule_contraction,
+    schedule_convolution,
+    schedule_interface_program,
+)
 from merlin.compiler.schedule.derive import from_design
 
 
@@ -64,4 +97,39 @@ def geometry_from_machine(machine: Any) -> Geometry:
     )
 
 
-__all__ = ["BlockScheduleError", "Geometry", "Knobs", "from_design", "geometry_from_machine"]
+__all__ = [
+    "AXES",
+    "BANK_ALIGNED",
+    "BlockSchedule",
+    "BlockScheduleError",
+    "CONTIGUOUS",
+    "Compute",
+    "Contraction",
+    "ConvContraction",
+    "GROUPINGS",
+    "GatherRun",
+    "Geometry",
+    "K",
+    "Knobs",
+    "LHS",
+    "Load",
+    "M",
+    "N",
+    "NEST",
+    "OPPOSITE_END",
+    "Op",
+    "PLACEMENTS",
+    "Preload",
+    "ROLE",
+    "ROLES",
+    "Store",
+    "WEIGHT",
+    "check_residency",
+    "execute",
+    "from_design",
+    "gather_runs",
+    "geometry_from_machine",
+    "schedule_contraction",
+    "schedule_convolution",
+    "schedule_interface_program",
+]
