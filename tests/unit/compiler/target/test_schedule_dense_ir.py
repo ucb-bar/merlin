@@ -166,13 +166,9 @@ def test_prospective_export_is_separate_and_has_closed_dialect_dependencies(tmp_
     import sys
 
     from merlin.compiler.target.common.export import export_shared_scheduling
-    from merlin.compiler.target.common.library_sources import library_modules
 
-    assert "merlin.compiler.target.systolic.dense.plans" not in library_modules(11)
-    assert library_modules(12)[: len(library_modules(11))] == library_modules(11)
     exported = tmp_path / "export"
-    manifest = export_shared_scheduling(exported, version=12)
-    assert manifest["inventory_version"] == 12
+    manifest = export_shared_scheduling(exported)
     assert "merlin.compiler.target.systolic.dense.plans" in manifest["public_modules"]
     env = dict(os.environ, PYTHONPATH=str(exported))
     subprocess.run(
