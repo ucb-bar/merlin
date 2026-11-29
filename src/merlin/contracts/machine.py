@@ -9,7 +9,7 @@ import json
 import re
 from pathlib import Path
 
-from . import isa
+from . import isa, stream, virtual
 from .isa import encode, encode_payload
 
 
@@ -100,6 +100,14 @@ def machine_files(design) -> dict[str, str]:
         + target
         + '"; }',
     ]
+    rules = stream.stream_rules(design.isa)
+    if rules:
+        table.extend([
+            'include "mlir/IR/AttrTypeBase.td"',
+            'def State : TypeDef<Machine, "State"> { let mnemonic = "state"; let assemblyFormat = ""; }',
+            'def Start : Op<Machine, "start"> { let results = (outs State:$state); }',
+        ])
+        table[2] = table[2].replace("; }", "; let useDefaultTypePrinterParser = 1; }")
     module = [
         "from xdsl.dialects.builtin import IntegerAttr, IntegerType, Signedness",
         "from xdsl.ir import Dialect",
@@ -116,17 +124,33 @@ def machine_files(design) -> dict[str, str]:
         )),
         "",
     ]
+    if rules:
+        module.extend([
+            "from xdsl.ir import ParametrizedAttribute, TypeAttribute",
+            "from xdsl.irdl import irdl_attr_definition, opt_operand_def, opt_result_def, result_def",
+            "@irdl_attr_definition",
+            "class State(ParametrizedAttribute, TypeAttribute):",
+            f'    name = "{target}.state"',
+            "@irdl_op_definition",
+            "class Start(IRDLOperation):",
+            f'    name = "{target}.start"',
+            "    state = result_def(State)",
+            inspect.getsource(stream.verify_stream),
+        ])
     catalog_modes = design.isa["instructions"]
     fixtures = []
+    straight_line = []
     for name, op in ops.items():
         cls = "Inst_" + name
         attrs = op["attributes"]
         table.append(f'def Op_{cls} : Op<Machine, "{name}"> {{')
         table.append(
             "  let arguments = (ins "
-            + ", ".join("UI64Attr:$" + key for key in attrs)
+            + ", ".join((["Optional<State>:$before"] if rules else []) + ["UI64Attr:$" + key for key in attrs])
             + ");"
         )
+        if rules:
+            table.append("  let results = (outs Optional<State>:$after);")
         # Both interfaces run the same field and decode-priority obligations.
         checks = []
         word = str(op["match"]) + "ULL"
@@ -172,6 +196,7 @@ def machine_files(design) -> dict[str, str]:
                 "@irdl_op_definition",
                 f"class {cls}(IRDLOperation):",
                 f'    name = "{target}.{name}"',
+                *(["    before = opt_operand_def(State)", "    after = opt_result_def(State)"] if rules else []),
                 *(f"    {key} = attr_def(IntegerAttr[U64])" for key in attrs),
                 "    def encoded(self):",
                 f'        op = catalog["operations"]["{name}"]',
@@ -189,10 +214,12 @@ def machine_files(design) -> dict[str, str]:
         encode_operation(design.isa["instructions"], op, values)
         fields = ", ".join(f"{k} = {v} : ui64" for k, v in values.items())
         fixtures.append(f'  "{target}.{name}"() {{{fields}}} : () -> ()')
+        if rules and not rules[op["mode"]].get("access"):
+            straight_line.append((f'"{target}.{name}"', fields, rules[op["mode"]].get("redirect", False)))
     module.append(
         f'Machine = Dialect("{target}", ['
         + ", ".join("Inst_" + n for n in ops)
-        + "], [])"
+        + (" , Start], [State])" if rules else "], [])")
     )
     catalog = dict(
         schema="merlin.machine.v1",
@@ -201,6 +228,8 @@ def machine_files(design) -> dict[str, str]:
         instructions=design.isa["instructions"],
         operations=ops,
     )
+    if rules:
+        catalog.update(delay_slots=design.isa["stream"]["delay_slots"], stream_rules=rules)
     native = [
         '#include "mlir/Parser/Parser.h"',
         '#include "mlir/IR/BuiltinOps.h"',
@@ -209,13 +238,16 @@ def machine_files(design) -> dict[str, str]:
         '#include "mlir/IR/DialectImplementation.h"',
         '#include "mlir/Tools/mlir-opt/MlirOptMain.h"',
         '#include "MachineDialect.h.inc"',
+        *(['#include "llvm/ADT/TypeSwitch.h"', '#include "mlir/IR/OpImplementation.h"',
+           "#define GET_TYPEDEF_CLASSES", '#include "MachineTypes.h.inc"',
+           "#define GET_TYPEDEF_CLASSES", '#include "MachineTypes.cpp.inc"'] if rules else []),
         "#define GET_OP_CLASSES",
         '#include "MachineOps.h.inc"',
         '#include "MachineDialect.cpp.inc"',
         "#define GET_OP_CLASSES",
         '#include "MachineOps.cpp.inc"',
         f"using namespace {target};",
-        "void Machine::initialize() { addOperations<",
+        "void Machine::initialize() {", *(["addTypes<StateType>();"] if rules else []), "addOperations<",
         "#define GET_OP_LIST",
         '#include "MachineOps.cpp.inc"',
         ">(); }",
@@ -223,9 +255,11 @@ def machine_files(design) -> dict[str, str]:
             f"mlir::LogicalResult Inst_{n}::verify() {{ return verifyFields(); }}"
             for n in ops
         ),
+        *([stream.native_stream(target, ops, rules, catalog["delay_slots"])] if rules else []),
         "int main(int argc, char **argv) { mlir::DialectRegistry r; r.insert<Machine>();",
-        'if (argc == 3 && llvm::StringRef(argv[1]) == "--encode") { mlir::MLIRContext ctx(r);',
+        'if (argc == 3 && (llvm::StringRef(argv[1]) == "--encode" || llvm::StringRef(argv[1]) == "--encode-words")) { mlir::MLIRContext ctx(r);',
         "auto module = mlir::parseSourceFile<mlir::ModuleOp>(argv[2], &ctx); if (!module) return 1;",
+        *(['if (llvm::StringRef(argv[1]) == "--encode" && !verifyStream(*module)) return 1;'] if rules else []),
         "module->walk([&](mlir::Operation *op) { llvm::SmallVector<uint64_t> words;",
         *(
             f"if (auto inst = llvm::dyn_cast<Inst_{n}>(op)) words = inst.encodeWords();"
@@ -240,9 +274,28 @@ def machine_files(design) -> dict[str, str]:
         "dialect/isa/machine.py": "\n".join(module),
         "dialect/isa/machine.json": json.dumps(catalog, indent=1),
         "dialect/isa/machine-opt.cpp": "\n".join(native),
-        "dialect/isa/CMakeLists.txt": CMAKE,
+        "dialect/isa/CMakeLists.txt": CMAKE.replace("add_public_tablegen_target", (
+            "mlir_tablegen(MachineTypes.h.inc -gen-typedef-decls)\n"
+            "mlir_tablegen(MachineTypes.cpp.inc -gen-typedef-defs)\n" if rules else ""
+        ) + "add_public_tablegen_target"),
         "tests/machine/all.mlir": "module {\n" + "\n".join(fixtures) + "\n}",
     }
+    if straight_line:
+        state = "!" + target + ".state"
+        ordinary = next((inst for inst in straight_line if not inst[2]), None)
+        transfer = next((inst for inst in straight_line if inst[2]), None)
+        if ordinary:
+            sequence = [transfer, *([ordinary] * catalog["delay_slots"])] if transfer else [ordinary]
+            lines = ['module {', f'  %s0 = "{target}.start"() : () -> {state}']
+            for i, (op, fields, _) in enumerate(sequence):
+                lines.append(f"  %s{i+1} = {op}(%s{i}) {{{fields}}} : ({state}) -> {state}")
+            files["tests/machine/stream.mlir"] = "\n".join([*lines, "}"])
+    tiles = virtual.virtual_files(design)
+    if tiles:
+        files.update(tiles)
+        files["tools/run_tile.py"] = Path(__file__).with_name("tile_runner.py").read_text()
+        files["dialect/tile/tile-opt.cpp"] = virtual.native_driver(design.name)
+        files["dialect/isa/CMakeLists.txt"] += '\nif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../tile/Tile.td")\n' + virtual.TILE_CMAKE + "endif()\n"
     # The agent can run the generated fixture in a standalone OOT checkout.
     checker = Path(__file__).with_name("machine_check.py").read_text()
     files["tests/machine/test_machine.py"] = checker + (

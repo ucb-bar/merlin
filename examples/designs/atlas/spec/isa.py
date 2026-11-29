@@ -184,7 +184,16 @@ VTRPOSE_XLU_WORD_FIELDS = fields([
 ])
 
 ISA = {
-    "schema": "merlin.design.isa.v1", "target": "atlas", "xlen": 32,
+    "schema": "merlin.design.isa.v2", "target": "atlas", "xlen": 32,
+    "stream": {
+        "delay_slots": 1, "redirect_offset_unit": "instruction_word",
+        "aligned_register_files": ["mreg"],
+        "register_access": {
+            "index_unit": "csr_index",
+            "writable": [0xc00, 0xc01, 0xc10, 0xc11], "read_only": [0xc02, 0xc03],
+            "zero_source_reads": {"CSRRS": "rs1", "CSRRC": "rs1", "CSRRSI": "immediate", "CSRRCI": "immediate"},
+        },
+    },
     "instructions": [
     {"id": 'ADD', "priority": 0, "encoding": "word",
      "width": 32, "mask": 0xfe00707f, "match": 0x33,

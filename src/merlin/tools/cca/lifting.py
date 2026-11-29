@@ -184,6 +184,8 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
             "described_not_decoded": [i["id"] for i in instructions if i["id"] not in joined],
             "decoded_not_described": sorted({p.name for p in patterns} - set(layouts)),
             "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
+    if "stream" in design.isa:
+        info["delay_slots"] = design.isa["stream"]["delay_slots"]
     for p in patterns:
         layouts.setdefault(p.name, Layout())
     return layouts, patterns, design.isa["xlen"], info
@@ -242,7 +244,10 @@ def load_target(description: Path, facts_dir: Path) -> Target:
         layouts = _declared_layouts(doc, names, catalog.id)
     csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
                                                              for r in m.get("csr_storage", ())))
-    machine = Machine(xlen, m.get("pc_unit", "byte"), m.get("delay_slots", 0), m.get("extensions", ""),
+    slots = m.get("delay_slots", (spec_info or {}).get("delay_slots", 0))
+    if slots not in (0, 1):
+        raise LiftError(f"{description}: scalar lifting supports zero or one branch delay slot")
+    machine = Machine(xlen, m.get("pc_unit", "byte"), slots, m.get("extensions", ""),
                       m.get("reset_zero", False), csrs)
     slices: dict[str, list[dict]] = {}
     for fact in facts.of_kind("operand"):

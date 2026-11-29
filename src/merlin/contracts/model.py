@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from .arithmetic import validate_scalar
 from .isa import validate_modes
+from .stream import stream_rules
 
 SCHEMA = "merlin.design.v1"
 VIEWS = {"sw": "SOFTWARE", "nums": "NUMERICS", "isa": "ISA", "app": "APPLICATION"}
@@ -57,7 +58,7 @@ class Design:
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
             schema = view.get("schema") if isinstance(view, dict) else None
-            extra = {"sw": {"readout_bindings"}, "nums": {"readouts", "regression"}}.get(key, set())
+            extra = {"sw": {"readout_bindings"}, "isa": {"stream"}, "nums": {"readouts", "regression"}}.get(key, set())
             version2 = bool(extra and schema == f"merlin.design.{key}.v2")
             fields = set(view) if isinstance(view, dict) else set()
             if version2 and key == "nums":
@@ -117,6 +118,8 @@ class Design:
         if self.isa["xlen"] > 64:
             raise ValueError("host register width exceeds the supported domain")
         validate_modes(self.isa["instructions"])
+        if "stream" in self.isa:
+            stream_rules(self.isa)
         instructions = {row["id"]: row for row in self.isa["instructions"]}
         for name, reduction in self.numerics["reductions"].items():
             if set(reduction) != {"operand", "partial_sum", "accumulator", "result", "mac", "add", "readout", "unsupported"}:

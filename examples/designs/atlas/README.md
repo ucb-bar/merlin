@@ -2,9 +2,33 @@
 
 The four files in `spec/` use the same [public format](../../../docs/design-format.md) as Gemmini: software resources, numerical policy, instructions and application requirements. No private specIR import is required. The instruction catalog contains all 99 selected encodings, and the matrix mapping records the MXU0 path and its controls.
 
-`merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The FP8/BF16 matrix reference is not implemented by Merlin's public integer evaluator, so test generation refuses it explicitly. MXU1 arithmetic, MREG allocation, software dependency rules and platform memory visibility remain separate obligations. An instruction encoding round-trip does not qualify a schedule or a hardware implementation.
+`merlin design inspect examples/designs/atlas/spec` validates and summarizes the description. The integer capsule generator accepts integer reductions. The tile dialect generator implements the selected FP8/BF16 MXU0 contract.
 
 `provenance/sources.json` records the source identities and current description hashes. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
+
+## Generate and run the two dialect levels
+
+```sh
+oot="$TMPDIR/atlas-oot"
+merlin oot new "$oot" --target atlas --flavor xdsl --levels tile,isa --design examples/designs/atlas/spec
+cd "$oot"
+cmake -G Ninja -S dialect/isa -B build -DMLIR_DIR="$MLIR_DIR"
+cmake --build build
+build/machine-opt --encode tests/machine/stream.mlir
+build/machine-opt --encode-words tests/machine/all.mlir
+build/tile-opt tests/tile/mxu0_matmul.mlir
+MACHINE_OPT="$PWD/build/machine-opt" python -m pytest tests/machine tests/tile
+```
+
+The machine level takes the instruction fields, decoder priority, register spans and operand units from `isa.py`. One stream declaration adds the delay-slot count, the control-transfer offset unit, the aligned register file and the scalar CSR access domains. The generated native and xDSL stream verifiers require one leading state and a linear sequence of instructions. Word-only encoding is available for probing individual fields.
+
+The functional level takes activation and weight as SSA values. The mapping in `sw.py` selects the unit, shape and weight orientation. The policy in `nums.py` selects the operand domain and accumulation semantics. For MXU0 the result is a 32-by-32 BF16 tile. Each output is the sequential dot product of an activation row and a weight row, rounded to BF16 after each MAC. Exponent-zero FP8 inputs flush to zero and exponent 15 is outside the selected domain. Run a tile with two row-major 1,024-byte input files:
+
+```sh
+python tools/run_tile.py tests/tile/mxu0_matmul.mlir mxu0_matmul activation.bin weight.bin result.bf16le.bin
+```
+
+Handwritten Atlas at `4ecd6947` uses opaque virtual FP8 and BF16 tile types and a unit attribute. The generated MXU0 specialization uses ranked MLIR tensors and an implicit unit. The experiment compared type acceptance, ordinary physical stream acceptance and emitted words against the handwritten tools. For numerical execution it compared the generated xDSL result with a separate exact-rational oracle and the donor program running on a CIRCT model of AtlasCore. The generated OOT leaves virtual-to-machine lowering, allocation and schedule timing to the backend. LLVM block target proofs and MXU1 virtual semantics are outside this comparison.
 
 ## RTL facts
 
