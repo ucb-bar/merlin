@@ -10,7 +10,8 @@ engine is pinned by ``pins/<engine>.json``::
      "binaries": {"gemmini": {"env": "MERLIN_GSIM_EMU_GEMMINI", "path": "", "sha256": "<sha256>"}},
      "remote": null}
 
-``binaries`` maps a target (or ``"*"``, every target) to the file this host runs: ``env``
+``binaries`` maps a target (or ``"*"``, every target) to the file this host runs, and
+``"<target>:<name>"`` to further files that run with it (a plugin library, a timing model): ``env``
 names a config variable (:func:`merlin.common.paths.env`: environment, else ``.env``) and
 ``path`` is relative to it (``""`` when the variable names the file; an absolute ``path``
 when ``env`` is empty). The engine's own :meth:`~merlin.oot.engines.Engine.binaries` says
@@ -224,7 +225,7 @@ def status(engine: Engine, tools, target: str, root: Path | None = None) -> Stat
                 reasons.append(f"source {source['name']}: {local} has uncommitted changes: "
                                f"{', '.join(c.strip() for c in changes[:3])}{more}")  # fmt: skip
         result.sources.append(seen)
-    wanted = {k: v for k, v in pin.binaries.items() if k in ("*", target)}
+    wanted = {k: v for k, v in pin.binaries.items() if k.split(":", 1)[0] in ("*", target)}
     for key in sorted(set(actual) - set(wanted)):
         reasons.append(f"binary {key}: {actual[key]} is not pinned (pins/{engine.name}.json has no {key!r} entry)")
     for key, entry in sorted(wanted.items()):

@@ -350,7 +350,9 @@ def run(
     for index, program in enumerate(programs):
         outcome, job = _build(repo, manifest.compile, plan, program, index, seed, out / program.name, **options)
         report.results.append(outcome)
-        jobs += [job] if job else []
+        if job:
+            job.unpinned = unpinned
+            jobs.append(job)
     for first in range(0, len(jobs), runner.batch):
         start = time.monotonic()
         group = jobs[first : first + runner.batch]

@@ -4,8 +4,9 @@ The broker serves these actions through :func:`register`: ``check`` is ``merlin 
 own subcommand; ``probe`` and ``run`` are bounded for the agent. Both compile under
 ``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
-executes at most :data:`MAX_COUNT` small programs, on any registered engine (``spike-timing``
-gives approximate cycles mid-turn; graded cycles come from the RTL). The variables that select held-out
+executes at most :data:`MAX_COUNT` small programs, on any registered local engine (``spike-timing``
+gives approximate cycles mid-turn; graded cycles come from the RTL); an ``fpga`` engine is
+refused, since the machine's one FPGA serves final tiers only. The variables that select held-out
 programs or the baseline are removed from their environment (:data:`HIDDEN_ENV`), and
 they never read them.
 """
@@ -24,7 +25,7 @@ MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
 SEED_SPACE = 2**30
-HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_BASELINE", "MERLIN_FINAL")
+HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_BASELINE", "MERLIN_FINAL", "MERLIN_ALLOW_FPGA")
 
 TOOLS = (
     ToolSpec(
@@ -112,6 +113,11 @@ def _run(args) -> int:
 
     if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
         print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
+        return 2
+    from merlin.oot import engines
+
+    if args.engine in engines.names() and engines.get(args.engine).fidelity == "fpga":
+        print(f"error: {args.engine} runs on the machine's single FPGA, in final grader tiers only")
         return 2
     out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     with _without(HIDDEN_ENV):

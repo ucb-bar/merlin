@@ -41,7 +41,6 @@ WRAPPER = "fpga-run-elf"
 BUSY = (3, 4, 75)
 PIN = Path(__file__).parent / "pins" / "firesim.json"
 ALLOW_ENV = "MERLIN_ALLOW_FPGA"
-UNPINNED_ENV = "MERLIN_UNPINNED"
 MAX_CYCLES_ENV = "MERLIN_FIRESIM_MAX_CYCLES"
 # FireSim reads +max-cycles with atoi, so the backstop must fit an int. 2e9 target cycles is under 30 s of FPGA time.
 MAX_CYCLES_LIMIT = 2**31 - 1
@@ -329,7 +328,7 @@ class FireSim(Engine):
                 "position": position, "max_cycles": limit, "wall_s": run.seconds, **found,
                 **measurements(uartlog),
             })  # fmt: skip
-        if mismatches and os.environ.get(UNPINNED_ENV) != "1":
+        if mismatches and not any(job.unpinned for job in jobs):
             for job in jobs:
                 job.outcome.profile["pinned"] = False
             raise PinMismatch(f"FireSim platform differs from pins/firesim.json: {'; '.join(sorted(set(mismatches)))}")
@@ -349,6 +348,11 @@ class FireSim(Engine):
             if slots:
                 return prefix, keys, slots
         return (candidates[0] if candidates else None), [], {}
+
+    def check_remote(self, remote: dict[str, Any], target: str) -> list[str]:
+        """Nothing to compare before a run: the platform reports its identifiers in each run's results,
+        which ``_submit`` compares with the pin."""
+        return []
 
     def engine_build(self) -> dict[str, Any]:
         """The identifiers a verdict's engine build carries for this engine: the pin and what the last run reported."""
