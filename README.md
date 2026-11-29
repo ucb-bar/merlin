@@ -88,6 +88,18 @@ findings, a snippet per op family, an optional diff against a previous MLIR file
 lists every inspected bundle. `tests/integration/compiler` checks the release bundles
 listed in `MERLIN_TEST_BUNDLES`.
 
+## Lowering to `merlin_iface` v1
+
+`merlin lower BUNDLE --design SPEC [--plan plan.json] --out DIR` runs the fixed phases from
+an admitted bundle to the placed, target-agnostic program a target compiler receives:
+intake, normalization, the library transforms a plan selects, cleanup, placement of every
+contraction site on a unit or the host, dispatch materialization, the `merlin_iface` v1
+rules, and a bit-exact check against the prepared program by the independent interpreter.
+Legality comes from the design descriptions; a `merlin.plan.v1` plan (written by an agent
+experiment or by hand) chooses only among legal alternatives. Per program it writes
+`interface.mlir`, `placement.json` (every site's legal alternatives, the choice and why) and
+`lowering.json`. See [docs/lowering.md](docs/lowering.md).
+
 ## Migrate a component
 
 Follow [MIGRATION.md](MIGRATION.md). Each change should bring one usable component, its required dependencies, a small example, and its behavior checks. Until that component passes its checks, its source remains a reference rather than an implemented capability of this branch.

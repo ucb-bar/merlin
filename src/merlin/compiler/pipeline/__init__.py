@@ -1,0 +1,286 @@
+"""From a model2MLIR bundle to ``merlin_iface`` v1: the phases, which of them a plan steers, and the checks.
+
+    lowered = lower(bundle, [load_design(spec)], plan)     # one Lowered per program
+    write(lowered, out)                                    # interface.mlir, placement.json, lowering.json
+
+The phases run in this order, always:
+
+==============  ==============================================================  ===============
+phase           what it does                                                    decided by
+==============  ==============================================================  ===============
+intake          admit and prepare the bundle (``merlin.compiler.frontend``)      Merlin
+normalize       exact cleanup every program receives (``merlin.compiler.normalize``)  Merlin
+transform       exact library passes from ``TRANSFORMS``                        the plan: which, order, options
+cleanup         unread values and duplicate work the transforms left            Merlin
+place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
+materialize     each placed region becomes a dispatch; residency intent         Merlin
+emit            the v1 rules (``merlin.compiler.interface.verify``)             Merlin
+check           independent interpreter: bit-exact with the prepared program    Merlin
+==============  ==============================================================  ===============
+
+A plan (``merlin.plan.v1``) is data an agent experiment or a person writes; it cannot add a
+phase, skip one, or choose an alternative that legality did not offer::
+
+    {"schema": "merlin.plan.v1",
+     "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
+     "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false, "sites": {}},
+     "why": "free text, recorded"}
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from merlin.compiler.frontend import ir
+
+SCHEMA = "merlin.plan.v1"
+PHASES = ("intake", "normalize", "transform", "cleanup", "place", "materialize", "emit", "check")
+CHECKS = ("final", "each", "none")
+
+
+class PlanError(ValueError):
+    """A plan that names something the pipeline does not offer."""
+
+
+@dataclass(frozen=True)
+class Transform:
+    """An exact library pass a plan may select: ``apply(module, **options)`` returns its rewrite count."""
+
+    apply: Callable[..., int]
+    options: dict[str, Any]
+    summary: str
+
+
+def _propagate(module, *, pointwise_only, reduction_channel_block):
+    from merlin.compiler.global_opt.layout import propagation
+
+    return propagation.rewrite_module(module, pointwise_only=pointwise_only,
+                                      reduction_channel_block=reduction_channel_block).requested
+
+
+def _islands(module, *, connected, maximum_added_operations):
+    from merlin.compiler.global_opt.layout import islands
+
+    plan = islands.plan_islands(module, connected=connected)
+    islands.rewrite_module(module, islands=plan, maximum_added_operations=maximum_added_operations)
+    return len(plan)
+
+
+#: The selectable passes. Each is exact; whether it pays depends on the target.
+TRANSFORMS: dict[str, Transform] = {
+    "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0},
+                                  "carry demanded permutations through pointwise ops, slices and reductions"),
+    "layout.islands": Transform(_islands, {"connected": False, "maximum_added_operations": 1 << 20},
+                                "choose one permutation per same-rank region and realize it"),
+}
+
+
+def load_plan(plan: dict[str, Any] | str | Path | None) -> dict[str, Any]:
+    """Read and check a plan; ``None`` is the default plan (no transforms, default placement)."""
+    if plan is None:
+        plan = {"schema": SCHEMA}
+    elif not isinstance(plan, dict):
+        plan = json.loads(Path(plan).read_text())
+    unknown = set(plan) - {"schema", "transforms", "placement", "why"}
+    if plan.get("schema") != SCHEMA or unknown:
+        raise PlanError(f"a plan is {SCHEMA} with transforms, placement and why; got {sorted(plan)}")
+    transforms = plan.get("transforms", [])
+    if not isinstance(transforms, list):
+        raise PlanError("transforms is a list")
+    for row in transforms:
+        if not isinstance(row, dict) or set(row) - {"pass", "options"} or row.get("pass") not in TRANSFORMS:
+            raise PlanError(f"{row!r}: a transform is {{pass, options}} with pass one of {sorted(TRANSFORMS)}")
+        defaults = TRANSFORMS[row["pass"]].options
+        for key, value in row.get("options", {}).items():
+            if key not in defaults or type(value) is not type(defaults[key]):
+                raise PlanError(f"{row['pass']}: option {key}={value!r}; options are {defaults}")
+    if not isinstance(plan.get("placement", {}), dict):
+        raise PlanError("placement is an object")
+    return {"schema": SCHEMA, "transforms": transforms, "placement": plan.get("placement", {}),
+            **({"why": plan["why"]} if "why" in plan else {})}
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class _Clock:
+    def __init__(self, timing: dict[str, float]) -> None:
+        self.timing, self.last = timing, time.perf_counter()
+
+    def lap(self, phase: str) -> None:
+        now = time.perf_counter()
+        self.timing[f"{phase}_s"] = round(now - self.last, 3)
+        self.last = now
+
+
+@dataclass
+class Lowered:
+    name: str
+    text: str
+    placement: dict[str, Any]
+    record: dict[str, Any]
+    stages: dict[str, str] = field(default_factory=dict)
+
+
+def _run(text: str, arguments: list[np.ndarray]) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
+    """Outputs and every recorded int8 conversion, including those committed inside dispatches."""
+    from merlin.verification import reference
+    from merlin.verification.interface import evaluate_dispatch
+    from merlin.verification.numerical import conversion_index
+
+    conversions: dict[int, np.ndarray] = {}
+
+    def record(op, value):
+        if (k := conversion_index(op)) is not None:
+            conversions[k] = np.array(value, copy=True)
+
+    def substitute(op, _index, results, env):
+        if op.name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
+            evaluate_dispatch(op, env, observe=record)
+        elif results:
+            record(op, results[0])
+
+    return reference.evaluate(reference.parse(text), arguments, substitute=substitute), conversions
+
+
+def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None) -> dict[str, Any]:
+    """``text`` (on the normalized signature) against the prepared program, bit for bit."""
+    from merlin.compiler.normalize.check import _arguments, read_conversions
+
+    arguments = _arguments(bundle_dir, prepared.name)
+    before = before or _run(prepared.prepared_text, arguments)
+    after = _run(text, normalized.bind(arguments))
+    outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
+               for a, b in zip(before[0], after[0], strict=True)]
+    read = read_conversions(prepared.prepared_text)
+    differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
+                       if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
+    return {"ok": all(outputs) and not differing, "outputs_bit_exact": outputs,
+            "conversions_compared": len(read | (set(after[1]) & set(before[1]))),
+            "differing_conversions": differing[:20]}
+
+
+def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
+          check_level: str = "final", keep_stages: bool = False) -> list[Lowered]:
+    """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
+    from merlin.api import _bundle
+    from merlin.compiler.frontend import prepare
+    from merlin.compiler.interface import verify as verify_interface
+    from merlin.compiler.interface.materialize import outline, stamp
+    from merlin.compiler.normalize import normalize
+    from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
+    from merlin.compiler.normalize.cse import eliminate_common
+    from merlin.compiler.placement import place
+
+    if check_level not in CHECKS:
+        raise ValueError(f"check_level is one of {CHECKS}")
+    plan = load_plan(plan)
+    bundle = _bundle(bundle)
+    results = []
+    start = time.perf_counter()
+    programs = prepare(bundle)
+    intake_s = time.perf_counter() - start
+    for prepared in programs:
+        clock = _Clock({"intake_s": round(intake_s, 3)})
+        lap, timing = clock.lap, clock.timing
+        stages: dict[str, str] = {}
+        normalized = normalize(prepared)
+        lap("normalize")
+        if keep_stages:
+            stages["normalized"] = normalized.text
+        module = normalized.module  # the transforms rewrite it in place; normalized.text keeps the original
+        function = ir.entry_function(module)
+        applied, checks = [], []
+        reference = None
+        for row in plan["transforms"]:
+            options = {**TRANSFORMS[row["pass"]].options, **row.get("options", {})}
+            count = TRANSFORMS[row["pass"]].apply(module, **options)
+            module.verify()
+            applied.append({"pass": row["pass"], "options": options, "rewrites": count})
+            if check_level == "each":
+                from merlin.compiler.normalize.check import _arguments
+
+                reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name))
+                report = check(bundle.path, prepared, normalized, ir.print_generic(module), before=reference)
+                checks.append({"after": row["pass"], **report})
+                if not report["ok"]:
+                    raise ValueError(f"{prepared.name}: {row['pass']} changed a value: {report}")
+        lap("transform")
+        cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
+                   "eliminate-dead": eliminate_dead(function)}
+        text = ir.print_generic(module)
+        lap("cleanup")
+        if keep_stages and applied:
+            stages["transformed"] = text
+        placement = place(text, designs, plan["placement"])  # region indices are into the ops of ``text``
+        lap("place")
+        kinds = {a.index: a.kind for a in prepared.program.arguments}
+        outline(function, placement.regions, kinds)
+        stamp(module, prepared.name, placement.units)
+        module.verify()
+        lap("materialize")
+        census = verify_interface(module)
+        text = ir.print_generic(module)
+        lap("emit")
+        record: dict[str, Any] = {
+            "schema": "merlin.lowering.v1", "program": prepared.name, "bundle": str(bundle.path),
+            "phases": list(PHASES), "plan_sha256": digest(plan), "units": placement.units,
+            "normalized": normalized.record(), "transforms": applied, "cleanup": cleanup,
+            "interface": {"version": "1", "sha256": hashlib.sha256(text.encode()).hexdigest(), **census},
+            "placement": {k: v for k, v in placement.record().items() if k != "sites"},
+        }
+        if check_level != "none":
+            report = check(bundle.path, prepared, normalized, text, before=reference)
+            record["check"] = {"transforms": checks, "final": report}
+            if not report["ok"]:
+                raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")
+        lap("check")
+        record["timing"] = timing
+        results.append(Lowered(prepared.name, text, placement.record(), record, stages))
+    return results
+
+
+def write(lowered: list[Lowered], out: str | Path, plan: dict[str, Any] | str | Path | None = None) -> Path:
+    """``out/<program>/{interface.mlir, placement.json, lowering.json}`` plus ``out/lowering.json``."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    for result in lowered:
+        directory = out / result.name
+        directory.mkdir(exist_ok=True)
+        (directory / "interface.mlir").write_text(result.text)
+        (directory / "placement.json").write_text(json.dumps(result.placement, indent=1) + "\n")
+        (directory / "lowering.json").write_text(json.dumps(result.record, indent=1) + "\n")
+        for stage, text in result.stages.items():
+            (directory / f"{stage}.mlir").write_text(text)
+    resolved = load_plan(plan)
+    (out / "plan.json").write_text(json.dumps(resolved, indent=1) + "\n")
+    summary = {"schema": "merlin.lowering_summary.v1", "plan_sha256": digest(resolved),
+               "programs": {r.name: {"interface": r.record["interface"], "placement": r.record["placement"],
+                                     "check": r.record.get("check", {}).get("final", {}).get("ok"),
+                                     "timing": r.record["timing"]} for r in lowered}}
+    (out / "lowering.json").write_text(json.dumps(summary, indent=1) + "\n")
+    return out
+
+
+__all__ = [
+    "CHECKS",
+    "PHASES",
+    "SCHEMA",
+    "TRANSFORMS",
+    "Lowered",
+    "PlanError",
+    "Transform",
+    "check",
+    "load_plan",
+    "lower",
+    "write",
+]

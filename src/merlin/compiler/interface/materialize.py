@@ -1,0 +1,169 @@
+"""Make each placed region a ``merlin_iface.dispatch`` and record what crosses the boundary.
+
+A region's operations are replaced, at the position of its last operation, by one dispatch
+whose operands are the values the region reads (activations, stored weights, a bias) and
+whose results are the values the rest of the program reads. Its body states the region's
+computation in ``merlin_iface`` operations, derived from the matched parameters, not copied
+from the captured operations. Everything else stays on the host as it was.
+
+A region is outlined only when that is exact as a program transformation: none of its
+intermediate values is read outside it, and every reader of its results comes after it. A
+region that fails this is refused before anything is changed.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from xdsl.dialects.builtin import (
+    ArrayAttr,
+    DenseArrayBase,
+    DictionaryAttr,
+    Float32Type,
+    FloatAttr,
+    IntegerType,
+    StringAttr,
+    TensorType,
+    i64,
+)
+from xdsl.ir import Block, BlockArgument, Operation, Region
+from xdsl.rewriter import InsertPoint, Rewriter
+
+from merlin.compiler.frontend import ir
+from merlin.compiler.interface import COMMIT, DISPATCH, MATMUL, VERSION, YIELD, op_name
+from merlin.compiler.normalize.canonical import eliminate_dead
+
+#: Bundle argument kinds stored in the bundle. A program is a pure function (state such as a
+#: cache arrives as an ``input`` through a session binding), so these never change between calls.
+STORED = ("parameter", "buffer", "constant")
+ANCHOR = "prov.int8_conversion"
+
+
+class OutlineError(ValueError):
+    """A placed region whose outlining would not be exact."""
+
+
+_CONTEXT = None
+
+
+def _op(name: str, **fields: Any) -> Operation:
+    global _CONTEXT
+    if _CONTEXT is None:
+        _CONTEXT = ir.context()
+    return _CONTEXT.get_op(name).create(**fields)
+
+
+def _strings(values: list[str]) -> ArrayAttr:
+    return ArrayAttr([StringAttr(v) for v in values])
+
+
+def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]], list[Any], list[Any]]:
+    """Per product (lhs, rhs, bias or None, epilogue, scale, anchor), the region's outputs, and its operations."""
+    members = [ops[i] for i in region["ops"]]
+    parameters = region["parameters"]
+    if "retain" in parameters:  # two bare products sharing one stored operand
+        products = [[m.inputs[0], m.inputs[1], None, [], None, None] for m in members]
+        return products, [m.results[0] for m in members], members
+    contraction = members[0]
+    bias = members[1].inputs[1] if "bias_argument" in parameters else None
+    epilogue = (["relu"] if parameters.get("relu") else []) + (["scale"] if "scale" in parameters else [])
+    anchor = members[-1].attributes.get(ANCHOR) if "scale" in parameters else None
+    product = [contraction.inputs[0], contraction.inputs[1], bias, epilogue, parameters.get("scale"), anchor]
+    return [product], [members[-1].results[0]], members
+
+
+def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, outputs, kinds) -> Operation:
+    operands: list[Any] = []
+    for value in (v for p in products for v in p[:3] if v is not None):
+        if all(value is not o for o in operands):
+            operands.append(value)
+    block = Block(arg_types=[v.type for v in operands])
+    inner = {id(v): a for v, a in zip(operands, block.args, strict=True)}
+    yielded = []
+    for (lhs, rhs, bias, epilogue, scale, anchor), output in zip(products, outputs, strict=True):
+        acc_type = _with_element(output.type, "i32")
+        args = [inner[id(lhs)], inner[id(rhs)]] + ([inner[id(bias)]] if bias is not None else [])
+        matmul = _op(MATMUL, operands=args, result_types=[acc_type])
+        attributes: dict[str, Any] = {"epilogue": _strings(epilogue)}
+        if scale is not None:
+            attributes["scale"] = FloatAttr(scale, Float32Type())
+        if anchor is not None:
+            attributes[ANCHOR] = anchor
+        commit = _op(COMMIT, operands=[matmul.results[0]], result_types=[output.type], attributes=attributes)
+        block.add_ops([matmul, commit])
+        yielded.append(commit.results[0])
+    block.add_op(_op(YIELD, operands=yielded))
+    resident = [i for i, v in enumerate(operands) if kinds.get(_argument_index(v)) in STORED]
+    attributes = {"unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "sites": _strings(sites),
+                  "resident": DenseArrayBase.from_list(i64, resident),
+                  "resident_results": DenseArrayBase.from_list(i64, []),
+                  "prov.original_sites": _strings(region["original_sites"])}
+    return _op(DISPATCH, operands=operands, result_types=[o.type for o in outputs], attributes=attributes,
+               regions=[Region(block)])
+
+
+def _with_element(value_type: Any, element: str) -> Any:
+    return TensorType(IntegerType(int(element[1:])), value_type.get_shape())
+
+
+def _argument_index(value: Any) -> int | None:
+    return value.index if isinstance(value, BlockArgument) else None
+
+
+def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str]) -> list[Operation]:
+    """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
+
+    ``placed`` holds (unit, region, site names), with region op indices into the function's
+    top-level operations as they are now; ``kinds`` maps an argument index to its bundle kind.
+    """
+    ops = list(function.body.block.ops)
+    position = {id(op): i for i, op in enumerate(ops)}
+    plans = []
+    for unit, region, sites in placed:
+        products, outputs, members = _computation(ops, region)
+        inside = {id(m) for m in members}
+        last = max(position[id(m)] for m in members)
+        for member in members:
+            for result in member.results:
+                readers = [use.operation for use in result.uses]
+                outside = [r for r in readers if id(_top(r, function)) not in inside]
+                if outside and all(result is not o for o in outputs):
+                    raise OutlineError(f"{sites}: {member.name} is read outside its region")
+                if any(position[id(_top(r, function))] < last for r in outside):
+                    raise OutlineError(f"{sites}: a result is read before the region's last operation")
+        plans.append((unit, region, sites, products, outputs, members))
+    dispatches = []
+    for unit, region, sites, products, outputs, members in plans:
+        dispatch = _dispatch(unit, region, sites, products, outputs, kinds)
+        last = max(members, key=lambda m: position[id(m)])
+        Rewriter.insert_op(dispatch, InsertPoint.before(last))
+        for output, result in zip(outputs, dispatch.results, strict=True):
+            output.replace_all_uses_with(result)
+        for member in sorted(members, key=lambda m: position[id(m)], reverse=True):
+            Rewriter.erase_op(member)
+        dispatches.append(dispatch)
+    eliminate_dead(function)
+    for dispatch in dispatches:
+        unit = dispatch.attributes["unit"].data
+        kept = [i for i, result in enumerate(dispatch.results)
+                if result.uses and all(op_name(use.operation) == DISPATCH
+                                       and use.operation.attributes["unit"].data == unit for use in result.uses)]
+        dispatch.attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
+    return dispatches
+
+
+def _top(op: Any, function: Any) -> Any:
+    block = function.body.block
+    while op.parent_block() is not block:
+        op = op.parent_op()
+    return op
+
+
+def stamp(module: Any, program: str, units: dict[str, str]) -> None:
+    """The module attributes of a ``merlin_iface`` v1 module."""
+    module.attributes["merlin_iface.version"] = StringAttr(VERSION)
+    module.attributes["merlin_iface.program"] = StringAttr(program)
+    module.attributes["merlin_iface.units"] = DictionaryAttr({u: StringAttr(s) for u, s in units.items()})
+
+
+__all__ = ["OutlineError", "outline", "stamp"]

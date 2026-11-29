@@ -16,6 +16,7 @@ GROUPS = {
     "circt": "merlin.tools.circt.cli",
     "cca": "merlin.tools.cca.cli",
     "verify": "merlin.compiler.frontend.verify_command",
+    "lower": "merlin.compiler.pipeline.cli",
     "lib": "merlin.library",
     "oot": "merlin.oot.cli",
     "agent": "merlin.agent.cli",
