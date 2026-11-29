@@ -30,6 +30,10 @@ class RoundRecord:
     notes: dict[str, Any] = field(default_factory=dict)
     # The commit of this round's graded snapshot in <run_dir>/oot.git, for compiler runs.
     commit: str | None = None
+    # Seconds spent grading this round (duration_s is the agent's turn).
+    grade_s: float | None = None
+    # Tool calls the agent made this round, by tool name (shows whether a granted tool was used).
+    tool_calls: dict[str, int] = field(default_factory=dict)
 
     @property
     def verdict_obj(self) -> Verdict:
@@ -56,6 +60,8 @@ class RunState:
     best_progress: list[float] | None = None
     stalled_rounds: int = 0
     stop_reason: str | None = None
+    # The final tiers' result, graded once after the run stopped: verdict, seed, grader digests.
+    final: dict[str, Any] | None = None
     started_at: float = field(default_factory=time.time)
 
     def add_usage(self, usage: Usage | None) -> None:

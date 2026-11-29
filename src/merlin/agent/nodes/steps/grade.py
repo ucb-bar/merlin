@@ -55,6 +55,10 @@ class Verdict:
     tier: str | None = None
     summary: str = ""
     error: str | None = None
+    # Measurements a tier reports (e.g. {"cycles": 1234}) and files it produced
+    # ([{"path": ..., "sha256": ..., "run": "fpga-run-elf ..."}]).
+    metrics: dict[str, Any] = field(default_factory=dict)
+    artifacts: tuple[dict[str, Any], ...] = ()
 
     @property
     def n_passed(self) -> int:
@@ -79,6 +83,8 @@ class Verdict:
             tier=data.get("tier"),
             summary=str(data.get("summary", "")),
             error=data.get("error"),
+            metrics=dict(data.get("metrics") or {}),
+            artifacts=tuple(data.get("artifacts") or ()),
         )
 
 
@@ -92,14 +98,23 @@ def parse_verdict(stdout: str) -> Verdict:
             continue
         if isinstance(data, dict) and isinstance(data.get("passed"), bool):
             checks = tuple(
-                Check(str(c.get("name", f"check{i}")), bool(c.get("passed")), str(c.get("detail", "")))
+                Check(
+                    str(c.get("name", f"check{i}")),
+                    bool(c.get("passed")),
+                    str(c.get("detail", "")),
+                )
                 for i, c in enumerate(data.get("checks") or ())
                 if isinstance(c, dict)
             )
             score = data.get("score")
             if not isinstance(score, (int, float)) or isinstance(score, bool):
                 score = (sum(c.passed for c in checks) / len(checks)) if checks else float(data["passed"])
-            return Verdict(data["passed"], checks, float(score), summary=str(data.get("summary", "")))
+            metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
+            artifacts = tuple(a for a in data.get("artifacts") or () if isinstance(a, dict))
+            return Verdict(
+                data["passed"], checks, float(score), summary=str(data.get("summary", "")),
+                metrics=metrics, artifacts=artifacts,
+            )  # fmt: skip
     raise ValueError("no JSON verdict with a boolean 'passed' field on stdout")
 
 
@@ -127,14 +142,20 @@ class CommandGrader:
                 timeout=self.tier.timeout_s,
             )
         except subprocess.TimeoutExpired:
-            return Verdict(False, error=f"tier {self.tier.name} timed out after {self.tier.timeout_s:.0f}s")
+            return Verdict(
+                False,
+                error=f"tier {self.tier.name} timed out after {self.tier.timeout_s:.0f}s",
+            )
         except OSError as exc:
             return Verdict(False, error=f"tier {self.tier.name} could not start: {exc}")
         try:
             verdict = parse_verdict(proc.stdout)
         except ValueError as exc:
             detail = clip(proc.stderr.strip() or proc.stdout.strip(), 2000)
-            return Verdict(False, error=f"tier {self.tier.name} (exit {proc.returncode}): {exc}\n{detail}")
+            return Verdict(
+                False,
+                error=f"tier {self.tier.name} (exit {proc.returncode}): {exc}\n{detail}",
+            )
         return verdict
 
 
@@ -167,7 +188,14 @@ class Ladder:
             if v.summary:
                 summaries.append(f"{name}: {v.summary}")
             if v.error:
-                return Verdict(False, tuple(checks), float(passed_tiers), reached, "\n".join(summaries), v.error)
+                return Verdict(
+                    False,
+                    tuple(checks),
+                    float(passed_tiers),
+                    reached,
+                    "\n".join(summaries),
+                    v.error,
+                )
             if not v.passed:
                 if not v.checks:
                     checks.append(Check(f"{name}/passed", False, v.summary))
