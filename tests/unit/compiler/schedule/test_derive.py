@@ -1,10 +1,12 @@
 """A machine and block geometry from each shared design description, and their refusals."""
 
+import json
 from pathlib import Path
 
 import pytest
 
-from merlin.compiler.schedule import BlockScheduleError, from_design, geometry_from_machine
+from merlin.compiler.schedule import (BlockScheduleError, DecodeDisagreement, from_design, geometry_from_machine,
+                                      load_facts)
 from merlin.compiler.schedule.kernel_ir.machine import GeometryDisagreement
 from merlin.contracts import load_design
 from merlin.tools.circt.facts import Fact, FactSet
@@ -47,10 +49,96 @@ def facts(*items):
     return FactSet("test", "Top", {}, [Fact(i, k, "", v) for i, k, v in items])
 
 
+def storage(instances, banks, depth, width, authored=True):
+    return {"instances": instances, "banks": banks, "depth": depth, "width": width, "authored": authored,
+            "total_bytes": instances * banks * depth * width // 8}
+
+
 def test_rtl_facts_confirm_or_contradict_the_declared_geometry():
-    store = {"banks": 4, "instances": 1, "total_bytes": 262144}
-    agreeing = machine("gemmini", facts(("storage.sp", "storage", store), ("compute.mesh", "compute", {"shape": [16, 16]})))
-    assert agreeing.provenance["memory.scratchpad"] == "rtl:storage.sp"
+    agreeing = machine("gemmini", facts(("storage.sp", "storage", storage(4, 1, 4096, 128)),
+                                        ("compute.mesh", "compute", {"shape": [16, 16]})))
+    assert agreeing.provenance["memory.scratchpad"] == "rtl:storage.sp (262144 bytes)"
+    assert agreeing.provenance["memory.scratchpad.banks"].startswith("software.memories.scratchpad.banks = rtl:storage.sp")
     assert agreeing.provenance["array_edge.rtl"] == "compute.mesh"
     with pytest.raises(GeometryDisagreement, match="8x8"):
         machine("gemmini", facts(("compute.mesh", "compute", {"shape": [8, 8]})))
+
+
+def test_rtl_storage_banks_agree_disagree_or_stay_unknown():
+    # one RTL word per declared row: the arrays are the banks and the word is the row's element width
+    agreeing = machine("gemmini", facts(("storage.acc", "storage", storage(2, 1, 512, 512))))
+    assert agreeing.memory("accumulator").banks == 2
+    assert agreeing.provenance["memory.accumulator.row_bits"].startswith(
+        "512 = software.memories.accumulator.row_elements x numerics.formats.accumulator.bits")
+    with pytest.raises(GeometryDisagreement, match=r"declares 4 banks .* 8 arrays of 2048 rows"):
+        machine("gemmini", facts(("storage.sp", "storage", storage(8, 1, 2048, 128))))
+    # an undeclared partition is taken from the RTL when one RTL word is one row
+    derived = machine("mx_gemmini", facts(("storage.acc", "storage", storage(4, 1, 128, 1024))))
+    assert (derived.memory("accumulator").banks, derived.memory("accumulator").rows_per_bank) == (4, 128)
+    assert derived.provenance["memory.accumulator.banks"] == "rtl:storage.acc (4 instance(s) x 1 bank(s) x 128 x 1024 bits)"
+    assert ("memory.banks", "accumulator") not in {(u.quantity, u.where) for u in derived.unknowns}
+    # a row spanning several RTL words, or no authored memory of the declared capacity, decides nothing
+    spanning = machine("mx_gemmini", facts(("storage.acc", "storage", storage(2, 2, 256, 512))))
+    reason = next(u.reason for u in spanning.unknowns if u.quantity == "memory.banks")
+    assert "declared row is 1024 bits" in reason and spanning.memory("accumulator").banks is None
+    absent = machine("gemmini", facts(("storage.q", "storage", storage(4, 1, 4096, 128, authored=False))))
+    assert absent.memory("scratchpad").banks == 4
+    assert absent.provenance["memory.scratchpad"] == "rtl: no authored storage fact holds 262144 bytes"
+
+
+def test_rtl_compute_arrays_of_another_shape_are_recorded_not_compared():
+    m = machine("gemmini", facts(("compute.a", "compute", {"shape": [16, 32]}),
+                                 ("compute.b", "compute", {"shape": [16, 16]})))
+    assert m.provenance["array_edge.rtl"] == "compute.b"
+    m = machine("gemmini", facts(("compute.a", "compute", {"shape": [16, 16, 2, 2]})))
+    assert m.provenance["array_edge.rtl"].startswith("no square two-dimensional RTL compute array")
+    assert m.array_edge == 16
+
+
+def binding(tmp_path, design, drop=(), *extra):
+    """RTL facts whose command catalog decodes ``design``'s instruction words, and a command binding."""
+    spec = load_design(DESIGNS / design / "spec")
+    entries = [{"compare": "==", "pattern": "b" + format(ins["match"] >> 25, "07b"), "value": ins["match"] >> 25,
+                "name": ins["id"], "defined_at": None, "decoded_in": ["Decoder"]}
+               for ins in spec.isa["instructions"] if ins["id"] not in drop]
+    rtl = facts(("command.funct", "command", {"source": "Top:funct", "field_width": 7, "entries": entries}), *extra)
+    description = tmp_path / "cca.json"
+    description.write_text(json.dumps({
+        "schema": "merlin.cca_target.v1", "spec": {"path": str(DESIGNS / design / "spec"), "host_registers": "host_gpr"},
+        "machine": {}, "commands": {"catalog": "command.funct", "field": [25, 7]}}))
+    return rtl, description
+
+
+def test_decoded_instructions_agree_disagree_or_stay_unknown(tmp_path):
+    gemmini = load_design(DESIGNS / "gemmini" / "spec")
+    rtl, description = binding(tmp_path, "gemmini", ("CLKGATE_EN",))
+    m = from_design(gemmini, rtl, description)
+    assert (m.decodes("PRELOAD"), m.decodes("CLKGATE_EN")) == (True, False)
+    assert m.provenance["instructions"].startswith("26/27 decoded by rtl:command.funct")
+    assert "not decoded by the RTL: CLKGATE_EN" in m.text()
+    with pytest.raises(DecodeDisagreement, match="joins RTL commands with design"):
+        from_design(load_design(DESIGNS / "mx_gemmini" / "spec"), rtl, description)
+    rtl, description = binding(tmp_path, "gemmini", ("PRELOAD",))
+    with pytest.raises(DecodeDisagreement, match=r"use \['PRELOAD'\]"):
+        from_design(gemmini, rtl, description)
+    unbound = machine("gemmini", rtl)
+    assert unbound.decodes("PRELOAD") is None
+    assert "instructions.decoded" in {u.quantity for u in unbound.unknowns}
+    assert machine("gemmini").decodes("PRELOAD") is None and not machine("gemmini").unknowns
+    with pytest.raises(ValueError, match="pass facts"):
+        from_design(gemmini, None, description)
+
+
+def test_facts_load_from_a_directory_or_file_and_reach_the_design_command_line(tmp_path, capsys):
+    from merlin.contracts.cli import main
+
+    rtl, description = binding(tmp_path, "gemmini", (), ("storage.sp", "storage", storage(4, 1, 4096, 128)))
+    rtl.write(tmp_path / "facts.json")
+    assert load_facts(tmp_path).facts == rtl.facts == load_facts(tmp_path / "facts.json").facts
+    assert load_facts(rtl) is rtl and load_facts(None) is None
+    assert machine("gemmini", tmp_path).provenance["memory.scratchpad"] == "rtl:storage.sp (262144 bytes)"
+    assert not main(["inspect", str(DESIGNS / "gemmini" / "spec"), "--facts", str(tmp_path),
+                     "--commands", str(description)])
+    shown = json.loads(capsys.readouterr().out)["machine"]
+    assert shown["provenance"]["memory.scratchpad"] == "rtl:storage.sp (262144 bytes)"
+    assert shown["decoded"]["MVIN"] == "MVIN"

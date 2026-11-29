@@ -15,7 +15,7 @@ from .config import (
 
 ARRAY_DIM = MESH_DIM
 
-SOFTWARE = {'schema': 'merlin.design.sw.v2',
+SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'gemmini',
  'configuration': CONFIG["parameters"],
  'memories': {'scratchpad': {'bytes': SCRATCHPAD_BYTES,

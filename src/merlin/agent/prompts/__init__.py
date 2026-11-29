@@ -7,6 +7,8 @@ developer/harness.md   rules every role follows                     once per thr
 roles/<role>.md        what one role does and how it reports        once per thread
 developer/tools.md     the "tools granted for this run" section     once per thread
 tools/<tool>.md        how to use one tool; only if it is granted   once per thread
+tools/bound/<tool>.md  the guide when the run supplies its inputs   once per thread
+tools/_bound.md        which inputs the run supplies to a tool      once per thread
 turns/task.md          the task, at the start of a thread           first turn of a thread
 turns/continue.md      the nudge after the feedback brief           later turns
 review/*.md            the pieces of a review request               each review turn
@@ -39,10 +41,16 @@ def render(name: str, **values: object) -> str:
     return Template(text(name)).substitute({k: str(v) for k, v in values.items()})
 
 
-def tool_guide(tool: str) -> str | None:
-    """How to use ``tool``, or None when it needs no more than its own description."""
-    path = ROOT / "tools" / f"{tool}.md"
-    return path.read_text().strip() if path.is_file() else None
+def tool_guide(tool: str, bound: bool = False) -> str | None:
+    """How to use ``tool``, or None when it needs no more than its own description.
+
+    ``bound``: the run supplies some of the tool's inputs; ``tools/bound/<tool>.md`` replaces the
+    guide when the binding changes which actions the tool offers.
+    """
+    for path in ([ROOT / "tools" / "bound" / f"{tool}.md"] if bound else []) + [ROOT / "tools" / f"{tool}.md"]:
+        if path.is_file():
+            return path.read_text().strip()
+    return None
 
 
 __all__ = ["ROOT", "render", "text", "tool_guide"]

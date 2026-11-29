@@ -37,12 +37,12 @@ def fixture(width=1, *, same_shape=False):
         partial_output_tiles=True,
         partial_output_blocks=True,
     )
-    adapter = replace(ADAPTER, qualification_identity="independent-neutral-group-byte-machine-v1")
+    adapter = replace(ADAPTER, qualification_identity="independent-neutral-group-byte-machine")
     law = DenseLHSReuseLaw(
         adapter.configuration_identity,
         adapter.numerical_policy_identity,
         adapter.qualification_identity,
-        "independent-neutral-retention-and-interleaving-v1",
+        "independent-neutral-retention-and-interleaving",
         lhs_unchanged_by_member_operations=True,
         independent_member_interleaving=True,
         suppressed_loads_no_faults=True,
@@ -271,7 +271,7 @@ def test_original_inputs_and_code_stale_after_success_refuse():
 
 
 def selected_fixture(tmp_path, *, mutate=None):
-    from test_dense_pointer_contracts import pointer_inputs
+    from test_selected_dense_contracts import inputs
 
     def union(facts, software, dense):
         for name in ("right", "sums"):
@@ -304,7 +304,7 @@ def selected_fixture(tmp_path, *, mutate=None):
         if mutate is not None:
             mutate(facts, software, dense)
 
-    selected, p, s, adapter = pointer_inputs(tmp_path, shape=(5, 5, 5), mutate=union)
+    selected, p, s, adapter = inputs(tmp_path, shape=(5, 5, 5), mutate=union)
     model = fixture()
     p2 = replace(p, n=9)
     storages = tuple(
@@ -326,7 +326,7 @@ def selected_fixture(tmp_path, *, mutate=None):
     return selected, actual
 
 
-def test_selected_v2_multi_buffer_boundary_is_consumed(tmp_path):
+def test_selected_multi_buffer_boundary_is_consumed(tmp_path):
     selected, actual = selected_fixture(tmp_path)
     result = schedule(actual, selected_contracts=selected)
     assert result is not None

@@ -71,7 +71,7 @@ def generate_matmul(design, case_name: str, *, max_elements: int = 1_000_000) ->
   }}
 }}
 '''
-    return {"schema": "merlin.design_test.v1", "design_sha256": design.sha256, "case": dict(case),
+    return {"schema": "merlin.design_test", "design_sha256": design.sha256, "case": dict(case),
             "inputs": {"lhs": lhs, "rhs": rhs}, "expected": expected, "program": program,
             "checks": {"numerical": "exact_integer", "reference_matches_mathematical_product": True,
                        "device_execution": "not_checked"},

@@ -12,7 +12,7 @@ LIBRARY_PACKAGES = ("merlin.compiler.global_opt", "merlin.compiler.target")
 #: Core-to-library imports that remain, each with the reason; the list may only shrink.
 ALLOWED = {
     ("src/merlin/compiler/ir/certificates.py", "merlin.compiler.global_opt.transforms.structural_rewrites"):
-        "decoding a v2 change certificate needs the witness types that pass defines",
+        "decoding a change certificate needs the witness types that pass defines",
 }
 #: Workloads of the release studies; behavior may not depend on them.
 WORKLOADS = ("resnet", "llama", "smolvla", "bert", "mobilenet", "vit")

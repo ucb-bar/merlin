@@ -5,7 +5,7 @@ EVALUATION = {'source': 'merlin-full-model@e7df771e8d21a51d4a21a6eeaa50c1baa17a0
               'manifest_sha256': 'aa913c17afdc885a6c51648f2e298ede60f41bd599b883e6fd6630270da91b95',
               'selection': 'examples/gemmini/numerics/sources.yaml'}
 
-APPLICATION = {'schema': 'merlin.design.app.v1',
+APPLICATION = {'schema': 'merlin.design.app',
  'target': 'gemmini',
  'matmuls': [{'name': 'three_panels',
               'mapping': 'matmul',

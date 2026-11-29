@@ -21,7 +21,7 @@ POLICY = {'model': {'engine': 'finite_binary_reference'},
  'output_domain': {'nonfinite': 'forbid'}}
 
 NUMERICS = {
-    "schema": "merlin.design.nums.v1", "target": "atlas", "formats": FORMATS, "functions": {},
+    "schema": "merlin.design.nums", "target": "atlas", "formats": FORMATS, "functions": {},
     "reductions": {'fp8_bf16_systolic': {'operand': 'operand', 'partial_sum': 'partial_sum', 'accumulator': 'accumulator', 'result': 'result', 'mac': None, 'add': None, 'readout': None, 'unsupported': 'FP8/BF16 matrix arithmetic is not implemented by the public integer reference.'}},
     "policy": POLICY,
     "unresolved": ["Anchored MXU1 arithmetic, vector numerics and application quality limits are not migrated."],

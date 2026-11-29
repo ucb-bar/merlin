@@ -115,7 +115,7 @@ def prove_spatial_readout(chain: SpatialReadoutChain):
             )
     second_identity = all(quantized(value, chain.pool.scales, chain.pool.relu) == value for value in range(-128, 128))
     return dict(
-        schema="merlin.spatial_readout_composition.v1",
+        schema="merlin.spatial_readout_composition",
         chain_sha256=chain.identity,
         domain=[low, high],
         checked_partition_endpoints=len(points),
@@ -439,7 +439,7 @@ def emit_rolling_spatial_producer(plan, builder, lower, *, synchronous_completio
     split(ow, source.output_tile_width, stripe)
     plan.__post_init__()
     return dict(
-        schema="merlin.rolling_spatial_producer_emission.v1",
+        schema="merlin.rolling_spatial_producer_emission",
         original_plan_sha256=source.identity,
         packed_plan_sha256=packed.identity,
         original_readout_chains=[asdict(c) for c in source.readouts],
@@ -548,7 +548,7 @@ class SpatialReadoutCache:
         halo_columns = whole * self.width + ((tail - 1) * 2 + 3 if tail else 0)
         factor = p.window.input_shape[0] * halo_columns * p.output_channels
         return dict(
-            schema="merlin.spatial_readout_cache.v1",
+            schema="merlin.spatial_readout_cache",
             identity=self.identity,
             original_source_identity=source.identity,
             producer_window=asdict(self.producer),

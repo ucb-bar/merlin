@@ -15,8 +15,8 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import sys
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from merlin.agent.codex.tools import McpServer, Toolset, skill_name
@@ -64,21 +64,40 @@ def unavailable(tool: ToolSpec) -> str | None:
     return None
 
 
+def unbindable(tool: str, param: str) -> str | None:
+    """Why a run cannot bind ``tool``'s parameter ``param`` (``task.tool_inputs``), or None if it can."""
+    spec = TOOLS.get(tool)
+    if spec is None or spec.transport is not Transport.BROKER:
+        return f"task.tool_inputs {tool}.{param}: {tool!r} is not a Merlin broker tool"
+    if param not in spec.bindable():
+        known = ", ".join(sorted(spec.bindable())) or "none"
+        return f"task.tool_inputs {tool}.{param}: {tool} has no input {param!r} (inputs: {known})"
+    return None
+
+
 @dataclass(frozen=True)
 class BrokerLaunch:
-    """How the Merlin broker is started for one session. It runs outside the sandbox."""
+    """How the Merlin broker is started for one session. It runs outside the sandbox.
+
+    ``bindings`` (tool -> parameter -> path) are the inputs the run supplies; only those of the
+    tools being served reach the broker.
+    """
 
     workspace: Path
     deny: tuple[Path, ...]
     log: Path
     python: str = sys.executable
     design: Path | None = None
+    bindings: Mapping[str, Mapping[str, Path]] = field(default_factory=dict)
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
         command += ["--tools", ",".join(t.name for t in tools), "--log", str(self.log)]
         for path in self.deny:
             command += ["--deny", str(path)]
+        for tool in tools:
+            for param, path in sorted(self.bindings.get(tool.name, {}).items()):
+                command += ["--bind", f"{tool.name}.{param}={path}"]
         src = Path(importlib.import_module("merlin").__file__).resolve().parents[1]
         env = {"PYTHONPATH": str(src)}
         if self.design is not None:
@@ -88,7 +107,7 @@ class BrokerLaunch:
             command=tuple(command),
             env=env,
             cwd=self.workspace,
-            tools=tuple(a.name for t in tools for a in t.actions),
+            tools=tuple(a.name for t in tools for a in t.served(self.bindings.get(t.name, {}))),
             timeout_s=600.0,
         )
 
@@ -115,4 +134,5 @@ __all__ = [
     "skill_tool",
     "toolset",
     "unavailable",
+    "unbindable",
 ]

@@ -1,4 +1,4 @@
-schema = "m2m.workload.v1"
+schema = "m2m.workload"
 name = "tiny_session"
 description = "Two bound programs and one without contractions, for session capture tests"
 entry = "model:build"

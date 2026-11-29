@@ -229,7 +229,7 @@ def split_event_loop(kernel, path, factor, names):
 
 
 # ---- loop_handles ------------------------------------------------------------------------------
-# Digest-bound loop occurrences and capture-free names for legacy cursors.
+# Digest-bound loop occurrences and capture-free names for path cursors.
 #
 # Handles identify an occurrence, not a binder spelling. They expire after any
 # rewrite. Explicit result handles are returned for subsequent composition; no

@@ -472,7 +472,7 @@ class ConvolutionResidentInputRows:
     def record(self):
         self.revalidate()
         return dict(
-            schema="merlin.convolution_resident_input_rows.v1",
+            schema="merlin.convolution_resident_input_rows",
             source_sha256=self._source_sha256,
             layout=asdict(self),
             private_row_interval=[min(first for first, stop in self.physical_windows), self.end],

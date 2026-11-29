@@ -355,7 +355,7 @@ def schedule_dense_ready_readout(
         readout_source_projection=projection,
     )
     report.update(
-        schema="merlin.dense_ready_readout.v1",
+        schema="merlin.dense_ready_readout",
         transformations=changes,
         original_schedule=result.realization,
         source_identity=result.source_identity,

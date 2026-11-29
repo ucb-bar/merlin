@@ -34,7 +34,7 @@ def write_workload(
             raise ValueError("a scaled, bias-preload and rectified readout is required")
     destination.mkdir(parents=True, exist_ok=False)
     config = (
-        'schema = "m2m.workload.v1"\nname = "design_matmul"\nentry = "model:build"\n'
+        'schema = "m2m.workload"\nname = "design_matmul"\nentry = "model:build"\n'
         f"seed = {case['seed']}\n[params]\n"
     )
     for key in ("m", "k", "n", "input_bound"):
