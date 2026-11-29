@@ -1,0 +1,1 @@
+Merlin tool `verify_bundle(bundle, min_cosine, max_rel_l2, json)` checks a bundle's prepared programs numerically against the captured reference, independently of any compiler. It prints the result for each program; `json` writes the full report.

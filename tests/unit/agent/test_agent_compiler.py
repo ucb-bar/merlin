@@ -1,0 +1,141 @@
+"""Compiler runs: scaffold, a commit per graded round, a tagged version with its records, and seeding."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from merlin.agent import Architect, StopReason, load_config
+from merlin.agent.codex import TurnOutcome, TurnStatus, Usage
+from merlin.oot import versions
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "oot"))
+from oot_fixtures import fill  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture(autouse=True)
+def _codex_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setenv("PYTHONPATH", str(REPO / "src"))
+
+
+def _config(tmp_path, name, seed=None):
+    grader = tmp_path / "grader"
+    grader.mkdir(exist_ok=True)
+    (tmp_path / "task.md").write_text("Build a Gemmini compiler in the merlin.oot.v1 layout.")
+    raw = {
+        "name": name,
+        "task": {"prompt_file": "task.md", "tools": ["oot"]},
+        "loop": "compiler",
+        "oot": {"target": "gemmini", "flavor": "xdsl", "levels": ["tile", "isa"]},
+        "experiment": {"level": 1},
+        "codex": {"model": "pinned", "effort": "low", "deny_read": ["grader"]},
+        "grader": {
+            "tiers": [
+                {"name": "format", "argv": ["{python}", "-m", "merlin.oot", "check", "--verdict"], "cwd": "grader"},
+                {
+                    "name": "probe",
+                    "argv": ["{python}", "-m", "merlin.oot", "probe", "--verdict", "--count", "2", "--seed", "5"],
+                    "cwd": "grader",
+                },
+            ]
+        },  # fmt: skip
+        "budget": {"max_rounds": 2, "plateau_rounds": 0},
+    }
+    if seed:
+        raw["seed"] = {"from": str(seed)}
+    (tmp_path / f"{name}.json").write_text(json.dumps(raw))
+    return load_config(tmp_path / f"{name}.json", run_dir=tmp_path / name)
+
+
+class Author:
+    """Round 0 does nothing; round 1 writes a working compiler (or only notes, when already compiled)."""
+
+    def __init__(self, workspace):
+        self.workspace, self.prompts, self.turn = workspace, [], 0
+
+    def run_turn(self, request):
+        self.prompts.append(request.prompt)
+        if self.turn == 1:
+            fill(self.workspace)
+            (self.workspace / "NOTES.md").write_text("two levels, trivial conversions\n")
+        self.turn += 1
+        report = json.dumps({"status": "continue", "summary": f"turn {self.turn}", "next_steps": []})
+        usage = Usage(100, 50, 10, 0)
+        return TurnOutcome(TurnStatus.COMPLETED, request.thread_id or "T", [], report, usage, usage, duration_s=1.0)
+
+    def close(self):
+        pass
+
+
+def test_a_compiler_run_is_versioned_with_its_records(tmp_path):
+    config = _config(tmp_path, "first")
+    arch = Architect(config, runners={"author": Author(config.workspace)})
+    result = arch.run()
+    assert result.reason is StopReason.SOLVED and result.grant.id == "EL1"
+    # The scaffold was committed, then each graded round, then the version.
+    history = arch.run_dir / "oot.git"
+    log = versions.git(history, "log", "--format=%s").splitlines()
+    assert log[-1].startswith("start: merlin.oot.v1 scaffold") and log[0].startswith("version-1: solved")
+    assert [r.commit for r in result.state.rounds] and all(r.commit for r in result.state.rounds)
+    assert result.state.versions[0]["version"] == "version-1"
+    tagged = tmp_path / "tagged"
+    versions.extract(history, "version-1", tagged)
+    record = json.loads((tagged / "experiment" / "reproduce.json").read_text())
+    assert record["agent"]["model"] == "pinned" and record["agent"]["effort"] == "low"
+    assert record["budget"]["max_rounds"] == 2 and record["experiment"]["grant"] == "EL1"
+    assert record["repositories"]["merlin"]["commit"] and record["outcome"]["stop_reason"] == "solved"
+    assert [t["name"] for t in record["experiment"]["tools"]] == ["oot"]
+    assert "--level 1" in record["reproduce"]["command"] and "--max-rounds 2" in record["reproduce"]["command"]
+    report = (tagged / "experiment" / "REPORT.md").read_text()
+    assert "**solved**" in report and "merlin.oot.v1 layout**: ok" in report
+    assert (config.workspace / "experiment" / "REPORT.md").is_file()
+
+
+def test_a_seeded_run_starts_from_the_last_version_and_is_told_so(tmp_path):
+    first = _config(tmp_path, "first")
+    Architect(first, runners={"author": Author(first.workspace)}).run()
+    second = _config(tmp_path, "second", seed=first.run_dir)
+    author = Author(second.workspace)
+    author.turn = 2  # the seed already compiles; this author only takes notes
+    result = Architect(second, runners={"author": author}).run()
+    seed = result.state.seed
+    assert seed["ref"] == "version-1" and seed["verdict"]["passed"] is True
+    assert (second.workspace / "NOTES.md").is_file()  # the seed's files, including the notes
+    assert "# Starting point" in author.prompts[0] and seed["commit"][:12] in author.prompts[0]
+    # The history continues the seed's: the new version is version-2.
+    assert result.state.versions[0]["version"] == "version-2"
+    record = json.loads((second.workspace / "experiment" / "reproduce.json").read_text())
+    assert record["seed"]["ref"] == "version-1" and record["repositories"]["seed"] is None  # a run dir, not a repo
+
+
+def test_an_soc_run_extends_a_base_run(tmp_path):
+    """The showcase: one run builds a base compiler, the next builds an SoC compiler on top of its version."""
+    from oot_fixtures import fill_extension
+
+    base_config = _config(tmp_path, "rvv")
+    Architect(base_config, runners={"author": Author(base_config.workspace)}).run()
+
+    raw = json.loads((tmp_path / "rvv.json").read_text())
+    raw.update(name="soc", oot={"target": "saturn_gemmini", "flavor": "xdsl", "levels": ["matrix"], "unit": "gemmini",
+                                "extends": {"from": str(base_config.run_dir)}})  # fmt: skip
+    (tmp_path / "soc.json").write_text(json.dumps(raw))
+    soc = load_config(tmp_path / "soc.json", run_dir=tmp_path / "soc")
+
+    class SocAuthor(Author):
+        def run_turn(self, request):
+            if self.turn == 0:
+                assert (self.workspace / "base" / "gemmini-mlir" / "SOURCE.json").is_file()
+                fill_extension(self.workspace)
+            return super().run_turn(request)
+
+    result = Architect(soc, runners={"author": SocAuthor(soc.workspace)}).run()
+    assert result.reason is StopReason.SOLVED, result.state.rounds[-1].verdict
+    assert result.state.base["ref"] == "version-1" and result.state.base["target"] == "gemmini"
+    manifest = json.loads((soc.workspace / "merlin-oot.json").read_text())
+    assert manifest["extends"]["commit"] == result.state.base["commit"]
+    record = json.loads((soc.workspace / "experiment" / "reproduce.json").read_text())
+    assert record["base"]["commit"] == result.state.base["commit"]

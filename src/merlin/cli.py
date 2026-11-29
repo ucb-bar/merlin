@@ -17,6 +17,8 @@ GROUPS = {
     "cca": "merlin.tools.cca.cli",
     "verify": "merlin.compiler.frontend.verify_command",
     "lib": "merlin.library",
+    "oot": "merlin.oot.cli",
+    "agent": "merlin.agent.cli",
 }
 
 

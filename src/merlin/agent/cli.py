@@ -1,0 +1,232 @@
+"""Commands: ``run``, ``study``, ``status``, ``tools``, ``levels``, ``loops`` and ``doctor``.
+
+``register(commands)`` follows the ``merlin`` command's group convention (see
+``merlin/cli.py``); ``python -m merlin.agent`` runs the same commands on their own.
+Experiment flags on ``run`` and ``tools`` override the config, so an ablation
+study is one config and a list of flag sets::
+
+    python -m merlin.agent run loop.json --level 3
+    python -m merlin.agent run loop.json --level 3 --without cca --run-dir out/agent/el3-cca
+    python -m merlin.agent study study.json --plan     # every run, its directory and status; runs nothing
+    python -m merlin.agent study study.json            # runs what is new, resumes what was interrupted
+
+Exit codes: 0 solved, 1 stopped without solving, 2 bad config or run directory,
+3 interrupted (rate limit, quota, agent did not run, grader error) and resumable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import functools
+import json
+import logging
+import sys
+from pathlib import Path
+
+from merlin.agent.architect import Architect, RunError, merlin_source, resolve_grant
+from merlin.agent.codex.overrides import toml_value
+from merlin.agent.codex.settings import RUNNERS
+from merlin.agent.codex.tools import config_entries
+from merlin.agent.config import ConfigError, RunConfig, load_config
+from merlin.agent.experiments import LEVELS, level_tools
+from merlin.agent.loops import LOOPS
+from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, toolset
+from merlin.agent.state import STATE_FILE, RunState
+from merlin.agent.study import load_study, plan, run_study
+from merlin.agent.subagents import ROLES
+
+
+def _command(func):
+    """Report config and run-directory errors as exit status 2 instead of a traceback."""
+
+    @functools.wraps(func)
+    def wrapper(args: argparse.Namespace) -> int:
+        try:
+            return func(args)
+        except (ConfigError, RunError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    return wrapper
+
+
+def _experiment_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--level", type=int, help="override experiment.level")
+    parser.add_argument("--with", dest="add", action="append", default=[], metavar="TOOL", help="grant a tool")
+    parser.add_argument("--without", dest="drop", action="append", default=[], metavar="TOOL", help="remove a tool")
+
+
+def _configured(args: argparse.Namespace) -> RunConfig:
+    config = load_config(args.config, run_dir=getattr(args, "run_dir", None))
+    e = config.experiment
+    experiment = dataclasses.replace(
+        e,
+        level=args.level if args.level is not None else e.level,
+        add=(*e.add, *args.add),
+        drop=(*e.drop, *args.drop),
+    )
+    config = dataclasses.replace(config, experiment=experiment)
+    if getattr(args, "loop", None):
+        config = dataclasses.replace(config, loop=args.loop)
+    if getattr(args, "runner", None):
+        config = dataclasses.replace(config, codex=dataclasses.replace(config.codex, runner=args.runner))
+    if getattr(args, "max_rounds", None):
+        config = dataclasses.replace(config, budget=dataclasses.replace(config.budget, max_rounds=args.max_rounds))
+    return config
+
+
+@_command
+def _run(args: argparse.Namespace) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    config = _configured(args)
+    result = Architect(config).run(resume=args.resume)
+    print(json.dumps(json.loads((config.run_dir / "summary.json").read_text()), indent=2))
+    return result.exit_code
+
+
+@_command
+def _study(args: argparse.Namespace) -> int:
+    study = load_study(args.study, out=args.out)
+    runs, problems = plan(study)
+    if args.plan:
+        print(f"{study.name}: {len(runs)} runs in {study.out}")
+        for run in runs:
+            print(f"  {run.status:<6} {run.grant:<28} rep {run.repeat}  {run.run_dir}")
+        for problem in problems:
+            print(f"  ! {problem}")
+        return 1 if any("not pinned" not in p for p in problems) else 0
+    if args.only and args.only not in {r.grant for r in runs}:
+        raise RunError(f"no arm has grant {args.only}; see --plan")
+    for problem in problems:
+        print(f"warning: {problem}", file=sys.stderr)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    rows = run_study(study, only=args.only)
+    print((study.out / "results.md").read_text())
+    selected = [r for r in rows if not args.only or r["grant"] == args.only]
+    return 0 if all(r["finished"] == r["planned"] for r in selected) else 3
+
+
+@_command
+def _status(args: argparse.Namespace) -> int:
+    if not (args.run_dir / STATE_FILE).is_file():
+        raise RunError(f"no run in {args.run_dir}")
+    state = RunState.load(args.run_dir)
+    print(
+        f"{state.name}: {state.grant or '-'}, {len(state.rounds)} rounds, "
+        f"stop={state.stop_reason or 'running/interrupted'}, "
+        f"tokens={state.total_tokens:,}{'' if state.usage_complete else '+ (lower bound)'}"
+    )
+    for r in state.rounds:
+        v = r.verdict_obj
+        verdict = "error" if v.error else ("PASS" if v.passed else "fail")
+        status = (r.report or {}).get("status", "-")
+        review = (r.notes.get("reviewer") or {}).get("verdict")
+        print(
+            f"  round {r.index}: {r.turn_status:<10} {verdict:<5} {v.n_passed}/{len(v.checks)} "
+            f"tier={v.tier or '-'} agent={status} audit={'clean' if r.audit.get('clean', True) else 'FLAGGED'}"
+            + (f" review={review}" if review else "")
+        )
+    for path in sorted((args.run_dir / "toolsets").glob("*.json")):
+        seen = json.loads(path.read_text())
+        role, skills = seen.get("role", "thread"), seen["skills"] or "-"
+        print(f"  {role} {seen['thread_id']}: {len(seen['tools'])} tools, skills={skills}")
+        if seen["unexpected"]:
+            print(f"    switched off but exposed: {', '.join(seen['unexpected'])}")
+    return 0
+
+
+@_command
+def _tools(args: argparse.Namespace) -> int:
+    """Show the grant a config resolves to and the Codex config each role gets. Runs nothing."""
+    config = _configured(args)
+    grant = resolve_grant(config)
+    print(f"{grant.id} ({grant.level.name})")
+    if grant.level.note:
+        print(f"  note: {grant.level.note}")
+    for tool in grant.tools:
+        actions = ", ".join(a.name for a in tool.actions)
+        print(
+            f"  {tool.name:<17} {tool.transport.value:<6} {tool.summary}"
+            + (f"\n{'':26}actions: {actions}" if actions else "")
+        )
+    deny = (*config.codex.deny_read, merlin_source())
+    broker = BrokerLaunch(config.workspace, deny, config.run_dir / "broker" / "<role>.jsonl")
+    entries = config_entries(toolset(grant.tools, broker))
+    print("\ncodex config:")
+    for key, value in entries:
+        print(f"  -c {key}={toml_value(value)}")
+    return 0
+
+
+@_command
+def _levels(args: argparse.Namespace) -> int:
+    for number, level in LEVELS.items():
+        print(f"{level.id}  {level.name:<24} {', '.join(level_tools(number)) or '(no Merlin tools)'}")
+        if level.note:
+            print(f"     note: {level.note}")
+    print("\ntools:", ", ".join(sorted(TOOLS)))
+    return 0
+
+
+@_command
+def _loops(args: argparse.Namespace) -> int:
+    for loop in LOOPS.values():
+        print(f"{loop.name}: {loop.summary}")
+        print(f"  steps: {' -> '.join(s.name + (f'({s.role})' if hasattr(s, 'role') else '') for s in loop.steps)}")
+        for role in loop.roles:
+            print(f"  {role}: {ROLES[role].summary}")
+    return 0
+
+
+@_command
+def _doctor(args: argparse.Namespace) -> int:
+    from merlin.agent import doctor
+
+    checks = doctor.run(args.config)
+    for c in checks:
+        print(f"  {c.status:<5} {c.name:<36} {c.detail}")
+    failed = [c for c in checks if c.status == "fail"]
+    print(f"\n{len(failed)} failing check(s)" if failed else "\nready")
+    return 1 if failed else 0
+
+
+def register(commands) -> None:
+    run = commands.add_parser("run", help="run or resume an experiment")
+    run.add_argument("config", type=Path)
+    run.add_argument("--run-dir", type=Path, help="override the config's run directory")
+    run.add_argument("--loop", help="override the config's loop")
+    run.add_argument("--runner", choices=RUNNERS, help="override codex.runner")
+    run.add_argument("--max-rounds", type=int, help="override budget.max_rounds")
+    run.add_argument("--resume", action="store_true", help="continue an interrupted run in the same run directory")
+    _experiment_flags(run)
+    run.set_defaults(func=_run)
+    study = commands.add_parser("study", help="run every arm of a study, resuming where it stopped")
+    study.add_argument("study", type=Path)
+    study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
+    study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
+    study.add_argument("--out", type=Path, help="override the study's output directory")
+    study.set_defaults(func=_study)
+    status = commands.add_parser("status", help="summarize a run directory")
+    status.add_argument("run_dir", type=Path)
+    status.set_defaults(func=_status)
+    tools = commands.add_parser("tools", help="show the tools a config grants, without running anything")
+    tools.add_argument("config", type=Path)
+    _experiment_flags(tools)
+    tools.set_defaults(func=_tools)
+    levels = commands.add_parser("levels", help="list the experiment levels and the tools each grants")
+    levels.set_defaults(func=_levels)
+    loops = commands.add_parser("loops", help="list the loops with their steps and roles")
+    loops.set_defaults(func=_loops)
+    doctor = commands.add_parser("doctor", help="check this machine (and a run config) before spending tokens")
+    doctor.add_argument("config", type=Path, nargs="?")
+    doctor.set_defaults(func=_doctor)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m merlin.agent", description="Run Codex agents in Merlin experiments."
+    )
+    register(parser.add_subparsers(dest="command", required=True))
+    args = parser.parse_args(argv)
+    return args.func(args)

@@ -1,0 +1,47 @@
+"""Kernel analysis: lift accelerator commands from machine code and compare implementations (``merlin cca``)."""
+
+from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
+
+LIFTED = Param("out", "path", "directory written by cca_lift", required=True, positional=True)
+
+TOOLS = (
+    ToolSpec(
+        name="cca",
+        summary="Recover the accelerator commands a program issues, with operands and provenance; diff two programs.",
+        transport=Transport.BROKER,
+        module="merlin.tools.cca.cli",
+        actions=(
+            Action(
+                "cca_lift",
+                "Recover accelerator commands and their operands from a program (give elf or words).",
+                ("lift",),
+                (
+                    Param("elf", "path", "linked RISC-V executable"),
+                    Param("words", "path", "one hexadecimal instruction word per line"),
+                    Param("source", "path", "assembly the words were assembled from"),
+                    Param("target", "path", "design description (cca.json)", required=True),
+                    Param("facts", "path", "directory written by circt_extract", required=True),
+                    Param("entry", "str", "entry symbol (default main for ELF files)"),
+                    Param("set", "list", "initial register values as REG=VALUE"),
+                    Param("out", "out", "directory to write the lifted program into", required=True),
+                ),
+            ),
+            Action(
+                "cca_show",
+                "Print a lifted program, or one command with its provenance.",
+                ("show",),
+                (LIFTED, Param("event", "int", "command index to show in detail")),
+            ),
+            Action(
+                "cca_compare",
+                "List the differences between two lifted implementations.",
+                ("compare",),
+                (
+                    Param("a", "path", "first lifted directory", required=True, positional=True),
+                    Param("b", "path", "second lifted directory", required=True, positional=True),
+                    Param("out", "out", "write the comparison as JSON here"),
+                ),
+            ),
+        ),
+    ),
+)

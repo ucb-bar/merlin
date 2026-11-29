@@ -1,0 +1,286 @@
+"""``merlin-oot.json``: what a target repository declares about itself.
+
+::
+
+    {"schema": "merlin.oot.v1",
+     "target": "gemmini",
+     "flavor": "xdsl",                       # or "cpp"
+     "input": "merlin.prepared.v1",          # what Merlin hands the compiler
+     "dialects": [                           # ordered from the input side down to the machine
+       {"level": "tile", "name": "gemmini_tile", "path": "dialect/tile", "summary": "..."},
+       {"level": "isa",  "name": "gemmini_isa",  "path": "dialect/isa",  "summary": "..."}],
+     "conversions": [                        # exactly one per step of the chain
+       {"from": "input", "to": "tile", "path": "conversion/input_to_tile", "pass": "convert-input-to-gemmini-tile"},
+       {"from": "tile",  "to": "isa",  "path": "conversion/tile_to_isa",   "pass": "lower-gemmini-tile-to-isa"},
+       {"from": "isa",   "to": "llvm", "path": "conversion/isa_to_llvm",   "pass": "convert-gemmini-isa-to-llvm"}],
+     "global_opt": {"pipeline": "global-opt/pipeline.json"},
+     "compiler": {"build": [], "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}"]}}
+
+The chain ``input -> dialects[0] -> ... -> dialects[-1] -> llvm`` must be complete
+and may not skip a level, so every program the compiler accepts passes through
+every declared dialect. ``compiler.compile`` is the one command Merlin runs; it is
+the same process interface for both flavors (see :mod:`merlin.oot.probe`).
+
+Optional fields:
+
+- ``kind``: ``"compiler"`` (default; the dialect chain above) or ``"kernels"`` (a
+  declared kernel library: ``kernels`` lists each kernel, no chain is required).
+- ``accepts``: program classes the compiler takes (default ``["matmul"]``); the probe
+  draws only these (see :data:`merlin.oot.probe.PROGRAMS`).
+- ``extends``: inherit a base repository vendored at ``path`` (``base/<target>-mlir``),
+  pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.composition`.
+- ``units``: hardware units this repository adds (an SoC's accelerators).
+- ``operations``: operations this repository owns. In a base, every operation it
+  implements; in an extension, what it claims on its units
+  (``add`` / ``replace`` / ``alternative`` / ``disable``). Unclaimed base operations
+  stay with the base.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+SCHEMA = "merlin.oot.v1"
+MANIFEST = "merlin-oot.json"
+FLAVORS = ("cpp", "xdsl")
+# What Merlin can hand a compiler today. "merlin.prepared.v1" is the frontend's prepared
+# linalg-on-tensors (src/merlin/compiler/frontend); the interface IR will be added when migrated.
+INPUTS = ("merlin.prepared.v1",)
+INPUT, OUTPUT = "input", "llvm"
+KINDS = ("compiler", "kernels")
+ACTIONS = ("add", "replace", "alternative", "disable")
+_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+class ManifestError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Dialect:
+    level: str
+    name: str
+    path: str
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class Conversion:
+    source: str
+    target: str
+    path: str
+    pass_name: str
+
+
+@dataclass(frozen=True)
+class Extends:
+    target: str
+    path: str
+    commit: str | None = None
+    tree_sha256: str | None = None
+    repo: str | None = None
+
+
+@dataclass(frozen=True)
+class Operation:
+    name: str
+    action: str = "add"
+    unit: str | None = None
+    target: str | None = None  # the base operation a replace / alternative / disable acts on
+    summary: str = ""
+
+
+@dataclass(frozen=True)
+class Kernel:
+    name: str
+    unit: str
+    abi: str
+    path: str
+
+
+@dataclass(frozen=True)
+class Manifest:
+    target: str
+    flavor: str
+    input: str
+    dialects: tuple[Dialect, ...]
+    conversions: tuple[Conversion, ...]
+    pipeline: str
+    compile: tuple[str, ...]
+    build: tuple[str, ...] = ()
+    kind: str = "compiler"
+    accepts: tuple[str, ...] = ("matmul",)
+    extends: Extends | None = None
+    units: tuple[str, ...] = ()
+    operations: tuple[Operation, ...] = ()
+    kernels: tuple[Kernel, ...] = ()
+    raw: dict[str, Any] = field(default_factory=dict, compare=False)
+
+    @property
+    def chain(self) -> list[str]:
+        """``input``, every dialect level in order, then ``llvm``."""
+        return [INPUT, *(d.level for d in self.dialects), OUTPUT]
+
+
+def load(repo: Path) -> Manifest:
+    path = repo / MANIFEST
+    try:
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
+        raise ManifestError(f"{MANIFEST} is missing") from None
+    except json.JSONDecodeError as exc:
+        raise ManifestError(f"{MANIFEST} is not valid JSON: {exc}") from exc
+    return parse(raw)
+
+
+def parse(raw: dict[str, Any]) -> Manifest:
+    def need(obj: dict, key: str, where: str) -> Any:
+        if key not in obj:
+            raise ManifestError(f"{where}: missing {key!r}")
+        return obj[key]
+
+    if raw.get("schema") != SCHEMA:
+        raise ManifestError(f"schema must be {SCHEMA!r}, not {raw.get('schema')!r}")
+    kind = raw.get("kind", "compiler")
+    if kind not in KINDS:
+        raise ManifestError(f"kind {kind!r} is not one of {KINDS}")
+    if kind == "kernels":
+        return _kernels(raw, need)
+    flavor = need(raw, "flavor", "manifest")
+    if flavor not in FLAVORS:
+        raise ManifestError(f"flavor {flavor!r} is not one of {FLAVORS}")
+    source = need(raw, "input", "manifest")
+    if source not in INPUTS:
+        raise ManifestError(f"input {source!r} is not one of {INPUTS}")
+    dialects = tuple(
+        Dialect(
+            str(need(d, "level", f"dialects[{i}]")),
+            str(need(d, "name", f"dialects[{i}]")),
+            str(need(d, "path", f"dialects[{i}]")),
+            str(d.get("summary", "")),
+        )  # fmt: skip
+        for i, d in enumerate(need(raw, "dialects", "manifest"))
+    )
+    if not dialects:
+        raise ManifestError("declare at least one dialect level")
+    for d in dialects:
+        if not _NAME.fullmatch(d.level) or not _NAME.fullmatch(d.name):
+            raise ManifestError(f"dialect {d.name!r} / level {d.level!r}: use lower_snake_case")
+        if d.level in (INPUT, OUTPUT):
+            raise ManifestError(f"level name {d.level!r} is reserved")
+    if len({d.level for d in dialects}) != len(dialects) or len({d.name for d in dialects}) != len(dialects):
+        raise ManifestError("dialect levels and names must be unique")
+    conversions = tuple(
+        Conversion(
+            str(need(c, "from", f"conversions[{i}]")),
+            str(need(c, "to", f"conversions[{i}]")),
+            str(need(c, "path", f"conversions[{i}]")),
+            str(need(c, "pass", f"conversions[{i}]")),
+        )  # fmt: skip
+        for i, c in enumerate(need(raw, "conversions", "manifest"))
+    )
+    compiler = need(raw, "compiler", "manifest")
+    compile_argv = tuple(str(a) for a in need(compiler, "compile", "compiler"))
+    if "{input}" not in compile_argv or "{out}" not in compile_argv:
+        raise ManifestError("compiler.compile must contain the placeholders {input} and {out}")
+    manifest = Manifest(
+        target=str(need(raw, "target", "manifest")),
+        flavor=flavor,
+        input=source,
+        dialects=dialects,
+        conversions=conversions,
+        pipeline=str(need(need(raw, "global_opt", "manifest"), "pipeline", "global_opt")),
+        compile=compile_argv,
+        build=tuple(str(a) for a in compiler.get("build", ())),
+        kind="compiler",
+        accepts=tuple(str(a) for a in raw.get("accepts", ("matmul",))),
+        extends=_extends(raw.get("extends"), need),
+        units=tuple(str(u["name"]) for u in raw.get("units", ())),
+        operations=_operations(raw.get("operations", ()), need),
+        raw=raw,
+    )
+    _check_chain(manifest)
+    return manifest
+
+
+def _extends(data: dict | None, need) -> Extends | None:
+    if not data:
+        return None
+    return Extends(
+        target=str(need(data, "target", "extends")),
+        path=str(need(data, "path", "extends")),
+        commit=data.get("commit"),
+        tree_sha256=data.get("tree_sha256"),
+        repo=data.get("repo"),
+    )
+
+
+def _operations(items, need) -> tuple[Operation, ...]:
+    operations = []
+    for i, op in enumerate(items):
+        action = str(op.get("action", "add"))
+        if action not in ACTIONS:
+            raise ManifestError(f"operations[{i}]: action {action!r} is not one of {ACTIONS}")
+        target = op.get("replaces") or op.get("alongside") or op.get("disables")
+        if action != "add" and not target:
+            key = {"replace": "replaces", "alternative": "alongside", "disable": "disables"}[action]
+            raise ManifestError(f"operations[{i}]: a {action} needs {key!r}, the base operation it acts on")
+        if action == "disable" and not op.get("reason"):
+            raise ManifestError(f"operations[{i}]: a disable needs a reason")
+        if action in ("add", "replace", "alternative") and not op.get("unit"):
+            raise ManifestError(f"operations[{i}]: an {action} must name the unit that runs it")
+        name = str(need(op, "name", f"operations[{i}]")) if action != "disable" else str(op.get("name", target))
+        operations.append(Operation(name, action, op.get("unit"), target, str(op.get("summary", ""))))
+    names = [o.name for o in operations]
+    if len(set(names)) != len(names):
+        raise ManifestError("operation names must be unique")
+    return tuple(operations)
+
+
+def _kernels(raw: dict, need) -> Manifest:
+    """A kernel library: kernels on units, each with an ABI. No dialect chain."""
+    kernels = tuple(
+        Kernel(
+            str(need(k, "name", f"kernels[{i}]")),
+            str(need(k, "unit", f"kernels[{i}]")),
+            str(need(k, "abi", f"kernels[{i}]")),
+            str(need(k, "path", f"kernels[{i}]")),
+        )  # fmt: skip
+        for i, k in enumerate(need(raw, "kernels", "manifest"))
+    )
+    if not kernels:
+        raise ManifestError("a kernels repository must list at least one kernel")
+    units = tuple(str(u["name"]) for u in raw.get("units", ()))
+    for k in kernels:
+        if units and k.unit not in units:
+            raise ManifestError(f"kernel {k.name}: unit {k.unit!r} is not declared in units")
+    return Manifest(
+        target=str(need(raw, "target", "manifest")),
+        flavor=str(raw.get("flavor", "cpp")),
+        input="",
+        dialects=(),
+        conversions=(),
+        pipeline="",
+        compile=(),
+        kind="kernels",
+        accepts=(),
+        units=units,
+        kernels=kernels,
+        raw=raw,
+    )
+
+
+def _check_chain(m: Manifest) -> None:
+    steps = list(zip(m.chain, m.chain[1:], strict=False))
+    declared = [(c.source, c.target) for c in m.conversions]
+    missing = [f"{a} -> {b}" for a, b in steps if (a, b) not in declared]
+    extra = [f"{a} -> {b}" for a, b in declared if (a, b) not in steps]
+    if missing or extra:
+        detail = (f"missing {', '.join(missing)}" if missing else "") + (
+            f"{'; ' if missing else ''}not on the chain {', '.join(extra)}" if extra else ""
+        )
+        raise ManifestError(f"conversions must be exactly {' -> '.join(m.chain)}: {detail}")

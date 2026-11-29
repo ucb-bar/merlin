@@ -1,0 +1,75 @@
+{
+  "name": "gemmini-compiler",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "tools": [
+      "oot"
+    ],
+    "paths": {
+      "DESIGN": "../../spec"
+    }
+  },
+  "loop": "compiler",
+  "oot": {
+    "target": "gemmini",
+    "flavor": "xdsl",
+    "levels": [
+      "tile",
+      "isa"
+    ]
+  },
+  "experiment": {
+    "level": 1
+  },
+  "codex": {
+    "runner": "exec",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "thread": "continue"
+  },
+  "grader": {
+    "snapshot": true,
+    "tiers": [
+      {
+        "name": "format",
+        "cwd": "grader",
+        "timeout_s": 120,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "check",
+          "--verdict",
+          "--forbid",
+          "three_panels",
+          "--forbid",
+          "partial_tiles",
+          "--forbid",
+          "declared_workload"
+        ]
+      },
+      {
+        "name": "probe",
+        "cwd": "grader",
+        "timeout_s": 900,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "probe",
+          "--verdict",
+          "--count",
+          "6",
+          "--sandbox"
+        ]
+      }
+    ]
+  },
+  "budget": {
+    "max_rounds": 8,
+    "min_rounds": 2,
+    "round_timeout_s": 1800,
+    "plateau_rounds": 3
+  }
+}

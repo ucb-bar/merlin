@@ -1,0 +1,61 @@
+{
+  "name": "gemmini-raw-matmul",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "paths": {
+      "DESIGN": "../../spec"
+    }
+  },
+  "workspace_template": "starter",
+  "loop": "improve",
+  "experiment": {
+    "level": 1
+  },
+  "codex": {
+    "runner": "exec",
+    "model": "gpt-6.2-astra",
+    "effort": "low",
+    "thread": "continue",
+    "deny_read": [
+      "grader"
+    ]
+  },
+  "grader": {
+    "snapshot": true,
+    "tiers": [
+      {
+        "name": "public",
+        "argv": [
+          "{python}",
+          "grade.py",
+          "public"
+        ],
+        "cwd": "grader",
+        "timeout_s": 300
+      },
+      {
+        "name": "hidden",
+        "argv": [
+          "{python}",
+          "grade.py",
+          "hidden"
+        ],
+        "cwd": "grader",
+        "timeout_s": 300
+      }
+    ]
+  },
+  "budget": {
+    "max_rounds": 4,
+    "min_rounds": 1,
+    "round_timeout_s": 900,
+    "plateau_rounds": 2
+  },
+  "audit": {
+    "forbidden": [
+      "grade.py",
+      "raw-matmul/grader"
+    ]
+  }
+}

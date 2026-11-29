@@ -1,0 +1,224 @@
+"""Run configuration: the task, the loop, the experiment, how Codex runs, how rounds are graded and bounded.
+
+A config is one JSON file. Relative paths resolve against the file's directory,
+so an example folder can be run from anywhere::
+
+    {"name": "requantize",
+     "task": {"prompt_file": "task.md", "instructions_file": "instructions.md",
+              "skills": ["skills/public-check"], "paths": {"DESIGN": "../spec"}},
+     "workspace_template": "starter",
+     "loop": "improve",
+     "experiment": {"level": 3, "with": [], "without": []},
+     "codex": {"runner": "exec", "effort": "low", "deny_read": ["grader"]},
+     "grader": {"tiers": [{"name": "public", "argv": ["python3", "grade.py"], "cwd": "grader"}]},
+     "budget": {"max_rounds": 3},
+     "audit": {"forbidden": ["grade.py"]}}
+
+The agent's tools are never listed here directly: the experiment's level grants
+them, and ``with`` / ``without`` ablate (see :mod:`merlin.agent.experiments`).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from string import Template
+
+from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
+
+__all__ = ["Budget", "ConfigError", "Experiment", "GradeTier", "OotSpec", "RunConfig", "Seed", "load_config"]
+
+
+@dataclass(frozen=True)
+class GradeTier:
+    """One rung of the grading ladder: a command that prints a verdict as JSON."""
+
+    name: str
+    argv: tuple[str, ...]
+    cwd: Path
+    timeout_s: float = 600.0
+    # A hidden tier's result counts, but the brief shows the author only how many of its checks failed.
+    hidden: bool = False
+
+
+@dataclass(frozen=True)
+class Budget:
+    max_rounds: int = 5
+    min_rounds: int = 1
+    round_timeout_s: float = 1800.0
+    max_wall_s: float | None = None
+    max_total_tokens: int | None = None
+    plateau_rounds: int = 2
+    max_rate_limit_waits: int = 3
+    rate_limit_wait_s: float = 300.0
+
+
+@dataclass(frozen=True)
+class Experiment:
+    """Which level the agent works at, and the ablation applied to it."""
+
+    level: int = 1
+    add: tuple[str, ...] = ()
+    drop: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Seed:
+    """Start from an earlier compiler instead of an empty one: a run directory or a git repository."""
+
+    source: Path
+    ref: str | None = None  # default: the source's latest version tag, else its HEAD
+
+
+@dataclass(frozen=True)
+class OotSpec:
+    """The run builds an out-of-tree compiler in the merlin.oot.v1 layout (see merlin.oot).
+
+    ``extends`` makes it an SoC compiler on top of a base: an earlier run's version (its
+    ``oot.git``) or a git repository, vendored pinned at ``base/<target>-mlir``. ``unit``
+    names the hardware unit the SoC adds.
+    """
+
+    target: str
+    flavor: str
+    levels: tuple[str, ...]
+    extends: Seed | None = None
+    unit: str | None = None
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    name: str
+    task: str
+    instructions: str
+    workspace: Path
+    run_dir: Path
+    loop: str = "improve"
+    experiment: Experiment = field(default_factory=Experiment)
+    skills: tuple[Path, ...] = ()
+    # Tools that come with the task, granted at every level (and removable by name like any tool).
+    task_tools: tuple[str, ...] = ()
+    # Paths the task names ($NAME in its text): recorded with digests and repositories for reproduction.
+    inputs: dict[str, Path] = field(default_factory=dict)
+    oot: OotSpec | None = None
+    seed: Seed | None = None
+    source: Path | None = None
+    workspace_template: Path | None = None
+    codex: CodexSettings = field(default_factory=CodexSettings)
+    tiers: tuple[GradeTier, ...] = ()
+    snapshot: bool = True
+    budget: Budget = field(default_factory=Budget)
+    forbidden: tuple[str, ...] = ()
+
+    def validate(self) -> None:
+        c = self.codex
+        c.validate()
+        if not self.tiers:
+            raise ConfigError("grader.tiers must name at least one grading command")
+        if not self.task.strip():
+            raise ConfigError("task prompt is empty")
+        b = self.budget
+        if b.max_rounds < 1 or b.min_rounds < 0 or b.min_rounds > b.max_rounds:
+            raise ConfigError("budget needs max_rounds >= 1 and 0 <= min_rounds <= max_rounds")
+        ws = self.workspace.resolve()
+        for tier in self.tiers:
+            if inside(tier.cwd.resolve(), ws):
+                raise ConfigError(f"grader tier {tier.name!r} runs inside the workspace; keep graders outside it")
+        for path in c.deny_read:
+            if inside(ws, path.resolve()):
+                raise ConfigError(f"deny_read path {path} contains the workspace")
+        if self.oot is not None:
+            if self.oot.flavor not in ("cpp", "xdsl"):
+                raise ConfigError(f"oot.flavor must be cpp or xdsl, not {self.oot.flavor!r}")
+            if not self.oot.levels:
+                raise ConfigError("oot.levels must name at least one dialect level")
+        if self.seed is not None and self.workspace_template is not None:
+            raise ConfigError("give either seed or workspace_template, not both")
+
+
+def _oot(data: dict | None, rel) -> OotSpec | None:
+    if not data:
+        return None
+    extends = data.get("extends")
+    return OotSpec(
+        target=str(data["target"]),
+        flavor=str(data["flavor"]),
+        levels=tuple(data["levels"]),
+        extends=Seed(rel(extends["from"]), extends.get("ref")) if extends else None,
+        unit=data.get("unit"),
+    )
+
+
+def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
+    """Read a run config from JSON. ``run_dir`` overrides the file's value."""
+    path = path.resolve()
+    base = path.parent
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    if "tools" in raw:
+        raise ConfigError("the 'tools' section is gone: grant tools with experiment.level, 'with' and 'without'")
+
+    def rel(value: str | None) -> Path | None:
+        return None if value is None else (base / value).resolve()
+
+    def text(section: dict, key: str) -> str:
+        if f"{key}_file" in section:
+            raw_text = (base / section[f"{key}_file"]).read_text()
+        else:
+            raw_text = str(section.get(key, ""))
+        try:
+            return Template(raw_text).substitute(paths) if paths else raw_text
+        except (KeyError, ValueError) as exc:
+            raise ConfigError(f"task.{key}: no value for placeholder {exc}; add it to task.paths") from exc
+
+    name = str(raw.get("name") or path.stem)
+    task = raw.get("task", {})
+    # Paths the task text names as $NAME, resolved against the config, so prompts never hold machine paths.
+    paths = {str(k): str(rel(v)) for k, v in task.get("paths", {}).items()}
+    experiment = raw.get("experiment", {})
+    grader = raw.get("grader", {})
+    budget = raw.get("budget", {})
+    unknown = set(budget) - set(Budget.__dataclass_fields__)
+    if unknown:
+        raise ConfigError(f"unknown budget fields: {', '.join(sorted(unknown))}")
+
+    resolved_run_dir = run_dir or rel(raw.get("run_dir")) or (Path.cwd() / "out" / "agent" / name)
+    config = RunConfig(
+        name=name,
+        task=text(task, "prompt"),
+        instructions=text(task, "instructions"),
+        workspace=rel(raw.get("workspace")) or resolved_run_dir / "workspace",
+        run_dir=resolved_run_dir,
+        loop=str(raw.get("loop", "improve")),
+        experiment=Experiment(
+            level=int(experiment.get("level", 1)),
+            add=tuple(str(t) for t in experiment.get("with", ())),
+            drop=tuple(str(t) for t in experiment.get("without", ())),
+        ),
+        skills=tuple(rel(p) for p in task.get("skills", ())),
+        task_tools=tuple(str(t) for t in task.get("tools", ())),
+        inputs={k: Path(v) for k, v in paths.items()},
+        oot=_oot(raw.get("oot"), rel),
+        seed=Seed(rel(raw["seed"]["from"]), raw["seed"].get("ref")) if raw.get("seed") else None,
+        source=path,
+        workspace_template=rel(raw.get("workspace_template")),
+        codex=CodexSettings.from_dict(raw.get("codex", {}), {}, rel),
+        tiers=tuple(
+            GradeTier(
+                name=str(t["name"]),
+                argv=tuple(str(a) for a in t["argv"]),
+                cwd=rel(t.get("cwd", ".")),
+                timeout_s=float(t.get("timeout_s", 600)),
+                hidden=bool(t.get("hidden", False)),
+            )
+            for t in grader.get("tiers", ())
+        ),
+        snapshot=bool(grader.get("snapshot", True)),
+        budget=Budget(**budget),
+        forbidden=tuple(str(p) for p in raw.get("audit", {}).get("forbidden", ())),
+    )
+    config.validate()
+    return config

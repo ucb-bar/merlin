@@ -1,0 +1,92 @@
+# Gemmini agent experiments
+
+Each folder here is one experiment: a task an agent attempts on the Gemmini design, an independent grader, and a study that runs the task at several experiment levels. The machinery is `merlin.agent` (see [`src/merlin/agent/README.md`](../../../../src/merlin/agent/README.md)).
+
+| Experiment | What the agent does | What it tests |
+| --- | --- | --- |
+| [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot.v1`](../../../../docs/oot-repository-format.md) layout, as a versioned repository | the layout and the compiler-not-library rules (`merlin oot check`), and compiling random unseen programs through every level (`merlin oot probe`). Numerical execution on a Gemmini model is not graded yet (see `compiler/grader/README.md`). |
+| [`raw-matmul/`](raw-matmul) | implements Gemmini's raw signed-i8 → i32 matrix path in Python | that the harness, the grader and the level ladder work on a real design. With int8 operands and 16-wide panels the declared 20-bit partial sum never overflows, so the task is an exact integer matrix product: too easy to separate the levels. Use it as a setup check and a template. |
+
+## Before the first run
+
+1. **Codex.** Install the Codex CLI and log in (`codex login`). For the SDK runner, also `pip install openai-codex`.
+2. **Python.** The interpreter that runs `python -m merlin.agent` must have Merlin's dependencies (`pip install -e .`, or numpy and xdsl with `PYTHONPATH=src`). The Merlin tool broker and graders written with `{python}` run under it. A level whose tools cannot be imported refuses to start.
+3. **Check the setup without spending tokens:**
+
+   ```sh
+   export PYTHONPATH=src
+   python -m merlin.agent levels                                    # the ladder and its tools
+   python -m merlin.agent tools  examples/designs/gemmini/experiments/raw-matmul/run.json --level 3
+   python -m merlin.agent study  examples/designs/gemmini/experiments/raw-matmul/study.json --plan
+   ```
+
+   `python -m merlin.agent doctor <run.json>` runs the live checks: the sandbox hides Merlin's source, the tool broker answers, graders can import Merlin, each level's tools load, model and effort are pinned, and private grader directories are hidden.
+
+   `--plan` lists every run with its directory and status, and the problems that would make the study invalid: an unknown tool, two arms with the same grant, a tool that cannot be served, or an unpinned model or effort.
+
+## Run
+
+```sh
+python -m merlin.agent study examples/designs/gemmini/experiments/raw-matmul/study.json         # every arm
+python -m merlin.agent study examples/designs/gemmini/experiments/raw-matmul/study.json --only EL3
+python -m merlin.agent run   examples/designs/gemmini/experiments/raw-matmul/run.json --level 2  # one run
+python -m merlin.agent status out/agent/studies/gemmini-raw-matmul-levels/EL2/rep-0
+```
+
+- Runs go to `out/agent/studies/<study>/<grant id>/rep-<k>/`.
+- Running the study again skips finished runs and resumes interrupted ones, such as after a rate limit or quota stop (exit code 3).
+- When it finishes, `results.md` and `results.json` in the study directory give, per arm: runs finished, runs solved, mean rounds, tokens and active time, and stop reasons.
+
+## Make a new experiment
+
+Copy `raw-matmul/` and change these parts:
+
+| File | Holds | Rules |
+| --- | --- | --- |
+| `task.md` | what the agent must achieve | Write the goal and the interface, not the method. Name inputs with `$NAME` placeholders and map them in `run.json` under `task.paths`, so the prompt never holds a machine path. |
+| `instructions.md` | constraints that hold every turn (language, libraries, signature) | Becomes part of the developer instructions, which are fixed for the whole run. |
+| `starter/` | the workspace the agent starts from | Copied once per run. Keep it small; the agent edits it. |
+| `grader/` | the independent grader | One command per tier that prints `{"passed", "score", "summary", "checks"}`. Must not import the agent's code into its own process: run it in a child process with a time limit, as `grade.py` does. |
+| `run.json` | the run config | Pin `codex.model` and `codex.effort`. Put the grader directory in `codex.deny_read` and name it in `audit.forbidden`. Use `{python}` in grader commands that need Merlin. |
+| `study.json` | the arms and repeats | Each arm is `{"level": N, "with": [...], "without": [...]}`. Every arm shares the task, grader, budget, model and effort, so only the grant varies. |
+| `skills/` (optional) | task-specific helper scripts with a `SKILL.md` | Listed in `task.skills`. Granted at every level, removable with `"without": ["<skill name>"]`. |
+
+## What makes a study valid
+
+- **One thing varies.** Arms differ only in level and ablation. The architect records each arm's grant id (`EL3-cca`, `EL2+verify`), and two runs are comparable exactly when their grant ids match.
+- **The grader is independent.** It runs outside the agent's sandbox, on a snapshot taken after the turn. Its expected values come from a reference that does not depend on the agent, here Merlin's design reference. A grader crash or timeout is a `grader_error`, never a failing grade.
+- **Hidden means hidden.** Files the agent must not read go in `deny_read`. The sandbox refuses them, and the audit fails any round whose commands, file edits or tool calls name them. Merlin's own source is always hidden; agents use Merlin only through granted tools.
+- **Runs cannot see each other.** Each arm's run directory is hidden from every other arm. Put reference compilers that would answer the task in `MERLIN_AGENT_DENY` (colon-separated paths) on the machine that runs the study.
+- **Grade agent code in the sandbox.** Use `--sandbox` on `merlin oot probe` tiers so the code under test cannot read the answers or touch the run.
+- **Self-reports are not evidence.** An agent's summary can describe commands it never ran. Use the grade, the audit, `broker/<role>.jsonl` and the transcripts in `rounds/`.
+- **Repeat.** One run per arm says little. Set `repeats` to at least 3 before comparing arms, and report the solved count, not only the mean.
+- **Budgets are part of the treatment.** Keep `budget` identical across arms; a larger budget is a different experiment.
+
+## Compiler experiments: versions, resume, seeds
+
+A compiler experiment (`"loop": "compiler"` with an `oot` section) keeps every graded round in `<run_dir>/oot.git` and tags a `version-<n>` when it stops. Each version contains `experiment/REPORT.md` and `experiment/reproduce.json`, which record:
+
+- every repository's commit and dirty state;
+- the task, grader and prompt digests;
+- the level and tools;
+- model, effort and budget;
+- the seed, the outcome and the environment.
+
+- **Continue an interrupted run:** run it again with `--resume`.
+- **Start a new run from an earlier compiler:** add `"seed": {"from": "<earlier run dir>", "ref": "version-1"}` to its config. The new run is graded fresh before round 0, so it inherits no results. Its history continues as `version-2`.
+- **Review or publish a compiler:** `python -m merlin.oot export <run_dir> <dest>`.
+
+## What a run records
+
+Per run directory:
+
+- `grant.json`: the level, the ablation, and each tool with how it is enforced.
+- `prompts/<role>.md`: the exact developer instructions each role received.
+- `rounds/<NNN>/`: the brief, each turn's prompt and transcript, the graded snapshot, the verdict and the audit.
+- `broker/<role>.jsonl`: every Merlin tool call, including refusals.
+- `toolsets/<thread>.json`: the tools Codex actually exposed, checked against the grant.
+- `summary.json`: the outcome.
+
+## What these experiments do not cover
+
+The raw-matmul grader checks numerical results on the host. It does not compile for Gemmini or run on Spike, Verilator or FireSim. A backend experiment needs a grader tier that builds the agent's output for the target and runs it on a simulator. It also needs the RTL facts directory (`merlin circt extract`, see [`../README.md`](../README.md)) staged for EL4's `circt` and EL3's `cca` tools. FPGA runs go through `fpga-run-elf` only; graders must never start or stop the FPGA manager themselves.
