@@ -74,7 +74,7 @@ Support the families import came along into `src/`: semantic allocation and rule
 
 Adaptations to donor behavior:
 
-- The library roster that every scheduling call hashes for its source identity (`target/common/library_sources.py`) lists only migrated modules, so source digests differ from donor receipts.
+- The library roster that every scheduling call hashes for its source identity (`target/common/library_sources.py`) lists only migrated modules and `contracts.hardware_facts`, which scheduling contracts resolve hardware references through, so source digests differ from donor receipts.
 - One core-to-library import remains: decoding a v2 change certificate needs the witness types of `global_opt.transforms.structural_rewrites`. The layout test lists it explicitly.
 
 Known gaps carried over from the donors: several `schedule` dialect ops have no executable consumer, some op fields are free-form strings, and there is no adapter to the upstream Transform dialect.
