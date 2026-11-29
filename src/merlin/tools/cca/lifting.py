@@ -12,6 +12,13 @@ A command the target declares as writing memory makes the bytes it may have writ
 (``effects.py``), so a later branch on them stops instead of following a path the program never
 took. A declared branch assumption replaces that stop with a fixed direction; every assumption
 used is part of the result.
+
+A hardware loop (``hardware_loops``) is a command the accelerator unrolls into primitive commands
+from configuration that earlier commands set. The RTL keeps that configuration in ``slots`` banks
+and launches loops into them in turn, so each configuration command fills the bank the next launch
+uses. A launch is recorded as a loop operation: its configuration and the pc of each command that
+set it, the declared shape, addresses and strides, the bytes it writes and reads, the primitive
+commands it unrolls into, and which values are unknown or never configured.
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from merlin.tools.cca.effects import EffectError, footprints, local_addresses, write_note
+from merlin.tools.cca.effects import EffectError, Expr, constants, footprints, local_addresses, write_note
 from merlin.tools.cca.loops import natural_loops
 from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Machine, State, decode, execute,
                                     expand_compressed, field_of, text, written_registers)
@@ -68,6 +75,69 @@ class Layout:
     spec: str | None = None
 
 
+@dataclass(frozen=True)
+class HardwareLoop:
+    """A command the accelerator unrolls from the configuration in one of ``slots`` banks.
+
+    ``values`` are named expressions, in order, over the launch's fields, its bank's configuration
+    (``<command>.<field>``) and the target's constants; ``shape``, ``addresses`` and ``strides`` name
+    the values a loop operation shows. ``unrolls_to`` counts primitive commands by name, when
+    ``unrolls_when`` holds. After a launch, the latest values of each ``overwrites`` prefix are
+    unknown when its condition holds or is unknown.
+    """
+
+    name: str
+    configured_by: tuple[str, ...]
+    slots: int
+    values: tuple[tuple[str, Expr], ...]
+    shape: tuple[str, ...] = ()
+    addresses: tuple[str, ...] = ()
+    strides: tuple[str, ...] = ()
+    unrolls_to: tuple[tuple[str, Expr], ...] = ()
+    unrolls_when: Expr | None = None
+    overwrites: tuple[tuple[str, Expr], ...] = ()
+    source: str = ""
+
+
+def _bank_names(banks: dict, layouts: dict) -> set[str]:
+    """``<command>.<form>.<selector><value>.<field>`` for each selector value of each banked form."""
+    out = set()
+    for prefix, selector in banks.items():
+        name, _, form = prefix.partition(".")
+        fields = [f for f in layouts.get(name, Layout()).fields if f["name"].startswith(form + ".")]
+        sel = next((f for f in fields if f["name"] == f"{form}.{selector}"), None)
+        if sel is None:
+            raise LiftError(f"config_banks: {prefix} has no field {selector!r}")
+        out |= {f"{prefix}.{selector}{v}.{f['name'][len(form) + 1:]}" for v in range(1 << sel["bits"][1]) for f in fields}
+    return out
+
+
+def _hardware_loops(doc: dict, layouts: dict, names: set[str], common: set[str]) -> dict[str, HardwareLoop]:
+    out = {}
+    for name, d in doc.items():
+        where = f"hardware_loops.{name}"
+        for n in [name, *d["configured_by"], *d.get("unrolls_to", {})]:
+            if n not in names:
+                raise LiftError(f"{where} names {n!r}, which the RTL catalog does not decode")
+        own = {f["name"] for f in layouts[name].fields} | set(layouts[name].registers)
+        scope, values = own | common, []
+        for key, text in d.get("values", {}).items():
+            if key in own:
+                raise LiftError(f"{where}: value {key!r} is also a field of {name}")
+            values.append((key, Expr(text, scope)))
+            scope = scope | {key}
+        shown = {k: tuple(d.get(k, ())) for k in ("shape", "addresses", "strides")}
+        for key in (k for keys in shown.values() for k in keys):
+            if key not in scope:
+                raise LiftError(f"{where} shows {key!r}, which is not one of its values")
+        out[name] = HardwareLoop(name, tuple(d["configured_by"]), d.get("slots", 1), tuple(values), **shown,
+                                 unrolls_to=tuple((k, Expr(t, scope)) for k, t in d.get("unrolls_to", {}).items()),
+                                 unrolls_when=Expr(d["unrolls_when"], scope) if "unrolls_when" in d else None,
+                                 overwrites=tuple((k, Expr(t, scope)) for k, t in d.get("overwrites", {}).items()),
+                                 source=d.get("source", ""))
+    return out
+
+
 @dataclass
 class Target:
     """A design's machine, command catalog, operand layouts and roles."""
@@ -86,7 +156,10 @@ class Target:
     spec: dict | None = None  # the design description the layouts came from, and where it and the RTL differ
     memory_writes: dict = field(default_factory=dict)  # command name -> effects.Footprint
     local: object = None  # effects.LocalAddresses
-    constants: dict = field(default_factory=dict)  # "sw.<key>" -> the spec's selected configuration
+    constants: dict = field(default_factory=dict)  # "sw.<key>", "config.<KEY>", "bytes.<format>" -> value
+    memory_reads: dict = field(default_factory=dict)  # command name -> effects.Footprint
+    hardware_loops: dict = field(default_factory=dict)  # command name -> HardwareLoop
+    banks: dict = field(default_factory=dict)  # "<command>.<form>" -> the field whose value keys its latest values
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -253,7 +326,14 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
     else:
         layouts = _declared_layouts(doc, names, catalog.id)
     try:
-        writes = footprints(doc.get("memory_writes", {}), layouts, names, design)
+        banks = doc.get("config_banks", {})
+        banked = _bank_names(banks, layouts)
+        common = ({f"{n}.{f['name']}" for n, layout in layouts.items() for f in layout.fields}
+                  | set(constants(design)) | banked)
+        loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
+        values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
+        writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
+        reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
         local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
     except (EffectError, KeyError) as error:
         raise LiftError(f"{description}: {error}") from None
@@ -271,11 +351,10 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         port = fact.value["source"].rpartition(":")[2]
         slices.setdefault(port, []).append({"id": fact.id, "low": fact.value["low"], "width": fact.value["width"],
                                             "names": fact.value["names"]})
-    constants = {f"sw.{k}": v for k, v in design.software["configuration"].items() if type(v) is int} if design else {}
     return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
-                  writes, local, constants)
+                  writes, local, constants(design), reads, loops, banks)
 
 
 # ---- programs ---------------------------------------------------------------------------------
@@ -557,6 +636,12 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
     assumed = {pc_: [taken, 0] for pc_, taken in (assume_branches or {}).items()}  # pc -> [taken, times applied]
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
+    latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
+    launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
+    banks = {n: [{"values": {}, "relative": set(), "pcs": {}} for _ in range(hl.slots)]
+             for n, hl in target.hardware_loops.items()}
+    configures = {c: n for n, hl in target.hardware_loops.items() for c in hl.configured_by}
+    operations = []  # hardware loop launches, as loop operations
     outside: dict[tuple[int, str], dict] = {}  # (pc, field) -> a local row outside its memory
     written = {"commands": 0, "bytes": 0, "unbounded": 0}
     while stop is None:
@@ -590,45 +675,74 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             if inst is None and pattern is None:
                 stop = {"reason": f"word 0x{word:08x} is neither a scalar instruction nor a decoded command", "pc": pc}
                 break
-            event, values, fields = _record(state, target, program, pc, word, pattern, asm, inst is not None, sites,
-                                            events, max_events)
+            event, values, fields, relative = _record(state, target, program, pc, word, pattern, asm, inst is not None,
+                                                      sites, events, max_events)
             if inst is None and pattern is not None:
+                name = pattern.name
                 env = {**target.constants, **latest, **{r: v[0] for r, v in values.items()}, **fields}
+                relative |= latest_relative
+                hl = target.hardware_loops.get(name)
+                if hl is not None:
+                    in_slot = launches[name] % hl.slots
+                    bank = banks[name][in_slot]
+                    env, relative = _loop_env(hl, bank, env, relative)
                 if target.local is not None:
                     local, bad = target.local.decode(fields)
-                    for name, memory in bad:
-                        row = outside.setdefault((pc, name), {
-                            "pc": pc, "command": pattern.name, "field": name, "memory": memory.name,
-                            "message": f"{name} names a row outside the {memory.name} ({memory.rows} rows)",
+                    for field_name, memory in bad:
+                        row = outside.setdefault((pc, field_name), {
+                            "pc": pc, "command": name, "field": field_name, "memory": memory.name,
+                            "message": f"{field_name} names a row outside the {memory.name} ({memory.rows} rows)",
                             "count": 0, "values": []})
                         row["count"] += 1
-                        if len(row["values"]) < Stats.LIMIT and fields[name] not in row["values"]:
-                            row["values"].append(fields[name])
+                        if len(row["values"]) < Stats.LIMIT and fields[field_name] not in row["values"]:
+                            row["values"].append(fields[field_name])
                     if event is not None and local:
                         event["local"] = local
-                footprint = target.memory_writes.get(pattern.name)
+                footprint = target.memory_writes.get(name)
+                effect = read = None
                 if footprint is not None:
                     effect = footprint.evaluate(env, m.mask)
                     keep = _kept(program, state, stack_top) if "unbounded" in effect else []
-                    if effect.get("ranges") and any(state.relative(wid) for _, wid, _ in values.values()):
-                        # an operand comes from the chosen stack pointer: state the bytes relative to it
-                        shown = {**effect, "ranges": [[lo - stack_top, hi - stack_top] for lo, hi in effect["ranges"]],
-                                 "relative_to": "the initial stack pointer"}
-                    else:
-                        shown = effect
+                    effect = _shown(effect, relative & footprint.names, stack_top)
                     if "unbounded" in effect or effect["ranges"]:
-                        wid = state.new_write(pc, (), None, write_note(pattern.name, shown, keep))
+                        wid = state.new_write(pc, (), None, write_note(name, effect, keep))
                         if "unbounded" in effect:
                             state.memory.forget(keep, wid)
                             written["unbounded"] += 1
                         else:
-                            state.forget_bytes(effect["ranges"], wid)
-                            written["bytes"] += sum(hi - lo for lo, hi in effect["ranges"])
+                            ranges = effect.get("absolute", effect["ranges"])
+                            state.forget_bytes(ranges, wid)
+                            written["bytes"] += sum(hi - lo for lo, hi in ranges)
                         written["commands"] += 1
+                    effect.pop("absolute", None)
                     if event is not None:
-                        event["memory"] = shown
-                latest.update({f"{pattern.name}.{k}": v for k, v in fields.items()})
-                for low, width, enable in target.layouts[pattern.name].writes:
+                        event["memory"] = effect
+                if name in target.memory_reads:
+                    footprint = target.memory_reads[name]
+                    read = _shown(footprint.evaluate(env, m.mask), relative & footprint.names, stack_top)
+                    read.pop("absolute", None)
+                    if event is not None:
+                        event["reads"] = read
+                if hl is not None:
+                    if len(operations) < max_events:
+                        if event is not None:
+                            event["loop"] = len(operations)
+                        operations.append(_loop_operation(hl, len(operations), pc, event and event["seq"], in_slot, bank,
+                                                          env, relative, fields, effect, read))
+                    for prefix, condition in hl.overwrites:
+                        if condition(env) != 0:  # holds, or unknown
+                            for key in [k for k in latest if k.startswith(prefix + ".")]:
+                                del latest[key]
+                    launches[name] += 1
+                owner = configures.get(name)
+                if owner is not None:
+                    bank = banks[owner][launches[owner] % target.hardware_loops[owner].slots]
+                    bank["values"].update({f"{name}.{k}": v for k, v in fields.items()})
+                    bank["relative"] = {k for k in bank["relative"] if not k.startswith(name + ".")}
+                    bank["relative"] |= {f"{name}.{k}" for k in fields if k in relative}
+                    bank["pcs"][name] = pc
+                _remember(target, latest, latest_relative, name, fields, relative)
+                for low, width, enable in target.layouts[name].writes:
                     if enable is None or (word >> enable) & 1:
                         state.set_reg(field_of(word, low, width), None, state.new_write(pc, (), None, "accelerator response"))
             to = nxt
@@ -709,8 +823,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                    "events_kept": len(events), "truncated": len(events) >= max_events, "skipped_calls": skipped,
                    "assumptions": [{"kind": "branch direction", "pc": a, "text": texts.get(a),
                                     "taken": taken, "applied": n} for a, (taken, n) in sorted(assumed.items())],
-                   "memory_writes": written},
+                   "memory_writes": written, "hardware_loops": dict(launches)},
         "findings": list(outside.values()),
+        "hardware_loops": operations,
         "commands": _command_table(target, sites),
         "sites": site_rows,
         "loops": [{"id": lp["id"], "parent": lp["parent"], "header": lp["header"], "back_edges": lp["back_edges"],
@@ -770,11 +885,94 @@ def _kept(program: Program, state: State, stack_top: int | None) -> list:
     return kept
 
 
+def _remember(target: Target, latest: dict, relative_keys: set, name: str, fields: dict, relative: set) -> None:
+    """Keep a command's field values as the latest, and a banked form's also under its selector value."""
+    keys = {f"{name}.{k}": k for k in fields}  # latest key -> field
+    for prefix, selector in target.banks.items():
+        command, _, form = prefix.partition(".")
+        if command != name or f"{form}.{selector}" not in fields:
+            continue
+        value, head = fields[f"{form}.{selector}"], f"{prefix}.{selector}"
+        if value is None:  # any bank may have changed
+            for key in [k for k in latest if k.startswith(head) and k[len(head):len(head) + 1].isdigit()]:
+                del latest[key]
+            continue
+        keys |= {f"{head}{value}.{k[len(form) + 1:]}": k for k in fields if k.startswith(form + ".")}
+    for key, f in keys.items():
+        latest[key] = fields[f]
+        (relative_keys.add if f in relative else relative_keys.discard)(key)
+
+
+def _loop_env(hl: HardwareLoop, bank: dict, env: dict, relative: set) -> tuple[dict, set]:
+    """A launch's environment: its bank's configuration in place of the latest, then its values in order."""
+    own = set(hl.configured_by)
+    env = {k: v for k, v in env.items() if k.split(".", 1)[0] not in own} | bank["values"]
+    relative = {k for k in relative if k.split(".", 1)[0] not in own} | bank["relative"]
+    for key, expr in hl.values:
+        env[key] = expr(env)
+        if expr.names & relative:
+            relative = relative | {key}
+    return env, relative
+
+
+def _shown(effect: dict, relative: set, stack_top: int | None) -> dict:
+    """An effect as recorded: relative to the chosen stack pointer when an input comes from it.
+
+    ``absolute`` keeps the ranges the lift applies; the caller drops it once applied.
+    """
+    if not relative or not effect.get("ranges") or stack_top is None:
+        return effect
+    return {**effect, "absolute": effect["ranges"],
+            "ranges": [[lo - stack_top, hi - stack_top] for lo, hi in effect["ranges"]],
+            "regions": [{**r, "address": r["address"] - stack_top} for r in effect["regions"]],
+            "relative_to": "the initial stack pointer"}
+
+
+def _inputs(hl: HardwareLoop, key: str) -> set[str]:
+    """The names a loop value depends on, through other values."""
+    values, out, todo = dict(hl.values), set(), [key]
+    while todo:
+        name = todo.pop()
+        if name in values:
+            todo += [n for n in values[name].names if n not in out]
+        out.add(name)
+    return out
+
+
+def _loop_operation(hl: HardwareLoop, index: int, pc: int, seq, slot: int, bank: dict, env: dict, relative: set,
+                    fields: dict, writes: dict | None, reads: dict | None) -> dict:
+    """One launch of a hardware loop, built from the configuration its bank held."""
+    missing = [c for c in hl.configured_by if c not in bank["pcs"]]
+    unknown = {}
+    for key in (*hl.shape, *hl.addresses, *hl.strides):
+        if key in relative:
+            unknown[key] = "computed from the stack pointer the lift chose"
+        elif env.get(key) is None:
+            gone = sorted({n.split(".", 1)[0] for n in _inputs(hl, key)} & set(missing))
+            unknown[key] = f"{', '.join(gone)} not issued for this slot" if gone else "an input is unknown"
+
+    def show(keys):
+        return {k: None if k in unknown else env[k] for k in keys}
+
+    exact = 1 if hl.unrolls_when is None else hl.unrolls_when(env)
+    counts = {k: None if not exact or expr.names & relative else expr(env) for k, expr in hl.unrolls_to}
+    if hl.unrolls_to and not exact:
+        unknown["unrolls_to"] = f"{hl.unrolls_when.text} {'is unknown' if exact is None else 'does not hold'}"
+
+    return {"index": index, "command": hl.name, "pc": pc, "event": seq, "slot": slot,
+            "configured_by": {c: bank["pcs"].get(c) for c in hl.configured_by}, "missing": missing,
+            "shape": show(hl.shape), "addresses": show(hl.addresses), "strides": show(hl.strides),
+            "flags": {k: None if k in relative else v for k, v in fields.items()}, "unknown": unknown,
+            "writes": writes, "reads": reads,
+            "unrolls_to": counts, "derived_from": hl.source}
+
+
 def _record(state, target, program, pc, word, pattern, asm, native, sites, events, max_events):
     """Account one command execution at its site, and keep it as an event while under the limit.
 
-    Returns the event (``None`` past the limit), the register operand values and the field values. A
-    value computed from the stack pointer the lift chose is used for effects but recorded as unknown.
+    Returns the event (``None`` past the limit), the register operand values, the field values, and
+    the names of the operands and fields computed from the stack pointer the lift chose, which are
+    used for effects but recorded as unknown.
     """
     name = pattern.name if pattern else asm.split()[0]
     site = sites.get(pc)
@@ -815,7 +1013,7 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
                                   **({"relative": True} if r in relative else {})} for r, (v, w, n) in values.items()},
                  "fields": shown}
         events.append(event)
-    return event, values, field_values
+    return event, values, field_values, relative | {f["name"] for f, _ in site["fields"] if f["from"] in relative}
 
 
 def _reg_name(target: Target, index: int) -> str:
