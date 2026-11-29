@@ -34,6 +34,9 @@ class RoundRecord:
     grade_s: float | None = None
     # Tool calls the agent made this round, by tool name (shows whether a granted tool was used).
     tool_calls: dict[str, int] = field(default_factory=dict)
+    # Codex helper threads the agent spawned; their tokens are in usage. False: usage is a lower bound.
+    helper_threads: int = 0
+    usage_complete: bool = True
 
     @property
     def verdict_obj(self) -> Verdict:

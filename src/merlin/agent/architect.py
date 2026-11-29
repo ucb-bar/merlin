@@ -36,6 +36,7 @@ from pathlib import Path
 
 from merlin.agent import experiments, loops
 from merlin.agent.codex import Runner, create_runner
+from merlin.agent.codex import version as codex_version
 from merlin.agent.codex.tools import Toolset, install_skills
 from merlin.agent.codex.transcript import write_json
 from merlin.agent.config import RunConfig
@@ -510,6 +511,10 @@ class Architect:
             "roles": list(self.loop.roles),
             "agent": {
                 "runner": c.runner,
+                # The CLI the runner actually launches (the SDK runner bundles its own), and the pin if any.
+                "cli": codex_version.detect(codex_version.binary(c)),
+                "cli_version_pin": c.cli_version,
+                "helpers": c.helpers,
                 "model": c.model,
                 "effort": c.effort,
                 "thread": c.thread,
