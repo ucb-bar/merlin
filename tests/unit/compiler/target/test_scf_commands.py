@@ -43,6 +43,17 @@ def record(module, bases=None):
     return calls
 
 
+def pointer_entry(kernel):
+    """An LLVM builder taking one pointer per kernel tensor argument, its binding and its function type."""
+    from xdsl.dialects import llvm
+
+    from merlin.compiler.lower.host.builder import PTR, FnBuilder
+
+    builder = FnBuilder([PTR] * len(kernel.args))
+    tensors = dict(zip((t.name for t in kernel.args), builder.entry.args, strict=True))
+    return builder, tensors, llvm.LLVMFunctionType([PTR] * len(kernel.args), llvm.LLVMVoidType())
+
+
 def concrete_stream(kernel, bases):
     """The kernel IR's own stream, each ``ConcretePtr`` at ``bases[tensor] + offset``."""
     from merlin.compiler.schedule.kernel_ir.ir import ConcretePtr, concretize
@@ -54,12 +65,32 @@ def concrete_stream(kernel, bases):
     ]
 
 
-def native_streams(kernel, bases, tmp_path):
-    """Compile the C emitter's function and the SCF program lowered to LLVM; run both; return their streams.
+def scf_llvm(kernel, builder, lower, tensors):
+    """Lower ``kernel`` through the checked SCF bridge into ``builder``."""
+    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
 
-    Both link one recorder per instruction taking i64 indices and pointer
-    operands as actual pointers, so each path's calls are the commands a target
-    callback would receive, at the concrete tensor addresses in ``bases``.
+    module = materialize_scf_commands(kernel)
+    assert scf_command_tensors(module) == tuple(t.name for t in kernel.args)
+    emit_scf_commands(module, FnBuilderIndexAdapter(builder), lambda name, args, meta: lower(name, args),
+                      tensors=tensors)
+
+
+def index_llvm(kernel, builder, lower, tensors):
+    """Lower ``kernel`` through the raw counted-loop index emitter into ``builder``."""
+    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+
+    emit_index_program(kernel, FnBuilderIndexAdapter(builder), lower, tensors=tensors)
+
+
+def native_streams(kernel, bases, tmp_path, emitters=None):
+    """Compile the C emitter's function and each LLVM emitter's function; run all; return their streams.
+
+    ``emitters`` maps a name to ``emit(kernel, builder, lower, tensors)``; the
+    default is the SCF bridge and the raw index emitter. Every function links
+    one recorder per instruction taking i64 indices and pointer operands as
+    actual pointers, so each path's calls are the commands a target callback
+    would receive, at the concrete tensor addresses in ``bases``. The result
+    maps ``"c"`` and each emitter name to its stream.
     """
     import ctypes
     import subprocess
@@ -115,24 +146,25 @@ def native_streams(kernel, bases, tmp_path):
         + emit_c_function(kernel, iset, symbol="emitted", index_bits=64)
         + f"void run_c({parameters}) {{ emitted({', '.join(f'p{i}' for i in range(len(names)))}); }}\n"
     )
-    module = materialize_scf_commands(kernel)
-    assert scf_command_tensors(module) == names
-    builder = FnBuilder([PTR] * len(names))
-    bridge = FnBuilderIndexAdapter(builder)
-
-    def lower(instruction, operands, metadata):
-        builder.add(llvm.CallOp(f"cmd_{ids[instruction]}", *(
-            value if tensor is not None else bridge.value(value)
-            for (_, tensor), value in zip(metadata.args, operands.values(), strict=True))))
-
-    emit_scf_commands(module, bridge, lower, tensors=dict(zip(names, builder.entry.args, strict=True)))
     external = llvm.LinkageAttr("external")
+    functions = []
+    for entry, emit in (emitters or {"scf": scf_llvm, "index": index_llvm}).items():
+        builder = FnBuilder([PTR] * len(names))
+        bridge = FnBuilderIndexAdapter(builder)
+
+        def lower(instruction, operands, builder=builder, bridge=bridge):
+            pointers = dict(signatures[instruction])
+            builder.add(llvm.CallOp(f"cmd_{ids[instruction]}", *(
+                value if pointers[key] else bridge.value(value) for key, value in operands.items())))
+
+        emit(kernel, builder, lower, dict(zip(names, builder.entry.args, strict=True)))
+        functions.append(llvm.FuncOp(f"run_{entry}", llvm.LLVMFunctionType([PTR] * len(names), llvm.LLVMVoidType()),
+                                     external, body=builder.finish()))
     lowered = builtin.ModuleOp([
         *(llvm.FuncOp(f"cmd_{ids[name]}", llvm.LLVMFunctionType([PTR if ptr else builtin.i64 for _, ptr in sig],
                                                                 llvm.LLVMVoidType()), external)
           for name, sig in signatures.items()),
-        llvm.FuncOp("run_llvm", llvm.LLVMFunctionType([PTR] * len(names), llvm.LLVMVoidType()), external,
-                    body=builder.finish()),
+        *functions,
     ])
     lowered.verify()
     text, ir, library = (tmp_path / f"streams{suffix}" for suffix in (".mlir", ".ll", ".so"))
@@ -158,7 +190,7 @@ def native_streams(kernel, bases, tmp_path):
             position += 1 + len(keys)
         return stream
 
-    return run("run_c"), run("run_llvm")
+    return {f.sym_name.data.removeprefix("run_"): run(f.sym_name.data) for f in functions} | {"c": run("run_c")}
 
 
 def test_existing_scf_unroller_changes_actual_ir_but_preserves_every_index_and_tail():
@@ -330,7 +362,8 @@ def test_periodic_dense_uses_exact_original_macro_operands_after_scf_transform(s
     kernel = build_periodic_staged_dense(problem, contract, prefetch=prefetch)
     verify_periodic_staged_dense(kernel, problem, contract, prefetch=prefetch)
     expected = []
-    emit_index_program(kernel, ExecuteIndices(), lambda name, args: expected.append((name, args)))
+    tensors = dict(zip((t.name for t in kernel.args), BASES))
+    emit_index_program(kernel, ExecuteIndices(), lambda name, args: expected.append((name, args)), tensors=tensors)
     actual = unroll_small_command_loops(materialize_scf_commands(kernel))
     assert record(actual) == expected
 

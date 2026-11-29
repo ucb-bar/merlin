@@ -214,14 +214,19 @@ class DenseReadyReadoutResult:
         self.revalidate()
         return module
 
-    def emit_index_program(self, control, lower_effect, *, complete_epoch):
+    def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Emit actual checked effects with the same encoder and full-drain callback."""
         from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
         from merlin.compiler.target.systolic.panels.pipeline import DRAIN
 
         self.revalidate()
         report = emit_index_effect_program(
-            self.kernel, control, lower_effect, complete_epoch=complete_epoch, completion_instruction=DRAIN
+            self.kernel,
+            control,
+            lower_effect,
+            complete_epoch=complete_epoch,
+            completion_instruction=DRAIN,
+            tensors=tensors,
         )
         self.revalidate()
         return report
