@@ -8,8 +8,6 @@ import threading
 import time
 from pathlib import Path
 
-import pytest
-
 from merlin.common import cpu_pool
 
 SRC = str(Path(cpu_pool.__file__).resolve().parents[2])
