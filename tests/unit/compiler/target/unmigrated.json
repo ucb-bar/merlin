@@ -41,7 +41,7 @@
  "test_dense_source.py::test_dense_shim_and_runtime_preserve_standard_signed_integer_widths": "needs merlin.compiler.lower.c, which is not migrated",
  "test_dense_source.py::test_loop_return_allocations_require_the_existing_owned_deallocation_pipeline": "needs merlin.compiler.lower.native, which is not migrated",
  "test_scf_commands.py::test_print_parse_preserves_real_event_edges_and_full_stage_payload": "needs merlin.xdsl_dialects, which is not migrated",
- "test_schedule_dense_ir.py::test_prospective_export_is_separate_and_has_closed_dialect_dependencies": "selects an SDK roster that the refactored donor retired",
+ "test_schedule_dense_ir.py::test_prospective_export_is_separate_and_has_closed_dialect_dependencies": "needs merlin.compiler.target.common.api_catalog, which is not migrated",
  "test_shared_lhs_source.py::test_ordinary_shared_lhs_group_runs_complete_native_model[case0]": "needs merlin.compiler.lower.native, which is not migrated",
  "test_shared_lhs_source.py::test_ordinary_shared_lhs_group_runs_complete_native_model[case1]": "needs merlin.compiler.lower.native, which is not migrated",
  "test_source_dense_group_custody.py::test_actual_checked_groups_have_distinct_source_or_resource_contexts": "needs merlin.compiler.lower.source.model, which is not migrated",

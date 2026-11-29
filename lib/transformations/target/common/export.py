@@ -13,15 +13,13 @@ from pathlib import Path
 
 from merlin.common.paths import module_source_path, python_source_dir
 from merlin.compiler.target.common.library_sources import (
-    CURRENT_SDK_VERSION,
     library_modules,
-    require_current_sdk,
     shared_library_sources,
 )
 
 # ---- export ------------------------------------------------------------------------------------
 
-SCHEMA = "merlin.shared_scheduling_library.v21"
+SCHEMA = "merlin.shared_scheduling_library"
 
 PUBLIC_MODULES = (
     "merlin.compiler.records",
@@ -204,19 +202,17 @@ NAMESPACES = {
     "merlin.compiler.build": '"""Selected callback compilation leaves; no operator build or evaluator."""\n',
 }
 
-SOURCE_BINDING_PROTOCOL = "merlin.shared_source_binding.v1"
+SOURCE_BINDING_PROTOCOL = "merlin.shared_source_binding"
 SOURCE_BINDING_MODULES = ("merlin.compiler.target.common.source_binding",)
 
 
-def public_modules(version=CURRENT_SDK_VERSION):
-    """The current release's public API modules."""
-    require_current_sdk(version, what="shared compiler public API")
+def public_modules():
+    """The library's public API modules."""
     return PUBLIC_MODULES
 
 
-def namespace_replacements(version=CURRENT_SDK_VERSION):
-    """The current release's reviewed namespace initializer replacements."""
-    require_current_sdk(version, what="shared compiler namespace")
+def namespace_replacements():
+    """The library's reviewed namespace initializer replacements."""
     return dict(NAMESPACES)
 
 
@@ -251,7 +247,6 @@ def export_shared_scheduling(
     directory: Path,
     *,
     license_directory: Path | None = None,
-    version=CURRENT_SDK_VERSION,
     source_binding: bool = False,
 ) -> dict:
     """Write one declared source set, without granting candidate import access.
@@ -261,11 +256,8 @@ def export_shared_scheduling(
     calibration record is discovered or included. Namespace glue is the only
     source replacement; every algorithm/checker file is copied byte for byte.
 
-    Only the current SDK release is exported; retired releases are never
-    regenerated from current sources. Import closure and candidate grants still
-    need independent host review.
+    Import closure and candidate grants still need independent host review.
     """
-    require_current_sdk(version, what="shared compiler export")
     modules, namespaces = library_modules(), namespace_replacements()
     if type(source_binding) is not bool:
         raise ValueError("shared source-binding export requires an explicit Boolean")
@@ -311,8 +303,8 @@ def export_shared_scheduling(
         "external_package_versions": {name: package_version(name) for name in ("xdsl", "numpy", "PyYAML", "z3-solver")},
         "dependency_qualification": "versions_only; external implementations and optional native resources unqualified",
         "interface_compiler_api": {
-            "schema": "merlin.interface_sdk.v1",
-            "source_kind": "merlin.interface.v1",
+            "schema": "merlin.interface_sdk",
+            "source_kind": "merlin.interface",
             "parser": "merlin.compiler.ir.interface_contract.parse_interface",
             "declarations": "merlin.compiler.backend.interface",
             "records": "merlin.compiler.records",
@@ -321,7 +313,6 @@ def export_shared_scheduling(
         "admission": "requires_separate_host_review_and_explicit_compiler_library_contract",
         "review_resources": ["shared-library.json"],
     }
-    manifest["inventory_version"] = CURRENT_SDK_VERSION
     if source_binding:
         manifest["source_binding_protocol"] = SOURCE_BINDING_PROTOCOL
     from merlin.compiler.target.common.api_catalog import scheduling_capabilities
@@ -360,7 +351,7 @@ def export_dense_planner(directory: Path, *, include_block_schedule: bool = Fals
         destination.write_bytes(source)
         files[destination.name] = hashlib.sha256(source).hexdigest()
     return {
-        "schema": "merlin.dense_planner.v2" if include_block_schedule else "merlin.dense_planner.v1",
+        "schema": "merlin.dense_planner",
         "files_sha256": files,
     }
 
@@ -369,12 +360,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--include-block-schedule", action="store_true")
-    parser.add_argument(
-        "--library-version",
-        type=int,
-        choices=(CURRENT_SDK_VERSION,),
-        default=CURRENT_SDK_VERSION,
-    )
     parser.add_argument(
         "--shared-library", action="store_true", help="export all shared scheduling families for host review"
     )
@@ -393,7 +378,6 @@ def main(argv=None):
         identity = export_shared_scheduling(
             args.output_dir,
             license_directory=args.license_directory,
-            version=args.library_version,
             source_binding=args.source_binding,
         )
     else:
