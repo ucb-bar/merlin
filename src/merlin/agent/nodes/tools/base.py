@@ -12,6 +12,10 @@ A broker tool is a set of :class:`Action` s. Each action is one subcommand of a
 ``merlin`` command group, described by typed :class:`Param` s, so the agent sees
 a JSON schema and the broker can check every path before Merlin touches it.
 
+An action marked ``background`` also takes ``wait``: ``false`` makes the broker run it as a
+background job and return a job id at once (:mod:`merlin.agent.nodes.tools.jobs`). An action
+with ``job`` set (``"status"`` or ``"result"``) runs no command: the broker answers it from its jobs.
+
 A run may *bind* input parameters of a tool (``task.tool_inputs``): the broker supplies
 them, they leave the schema the agent sees, and an action that ``produces`` a bound input
 is not served, since the run already provides what it would make.
@@ -82,6 +86,12 @@ class Param:
         return {"type": types[self.kind], "description": self.help}
 
 
+WAIT = Param(
+    "wait", "bool", "true (default): return the result when done; false: start it as a background job and return "
+    "its job id at once, then keep working and collect it with the matching _result action"
+)
+
+
 @dataclass(frozen=True)
 class Action:
     """One MCP tool: ``merlin <group> <subcommand> ...`` with typed parameters."""
@@ -93,13 +103,20 @@ class Action:
     # The input parameter (of this tool's other actions) whose value this action makes; when the run
     # binds that input, this action is not served.
     produces: str | None = None
+    # The broker may run it as a background job (``wait: false``).
+    background: bool = False
+    # Answered by the broker from its background jobs ("status" or "result"), not a merlin subcommand.
+    job: str | None = None
 
     def input_schema(self, bound: Collection[str] = ()) -> dict[str, Any]:
         """The JSON schema the agent sees; ``bound`` parameters are supplied by the run and left out."""
         params = [p for p in self.params if p.name not in bound]
+        properties = {p.name: p.schema() for p in params}
+        if self.background:
+            properties[WAIT.name] = WAIT.schema()
         return {
             "type": "object",
-            "properties": {p.name: p.schema() for p in params},
+            "properties": properties,
             "required": [p.name for p in params if p.required],
             "additionalProperties": False,
         }

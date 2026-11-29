@@ -20,11 +20,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from merlin.agent.codex.tools import McpServer, Toolset, skill_name
+from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
-from merlin.common import cache
+from merlin.common import cache, cpu_pool
 
 BROKER_SERVER = "merlin"
-_NOT_TOOLS = {"base", "broker"}
+_NOT_TOOLS = {"base", "broker", "jobs"}
 
 
 def _discover() -> dict[str, ToolSpec]:
@@ -90,17 +91,20 @@ class BrokerLaunch:
     python: str = sys.executable
     design: Path | None = None
     bindings: Mapping[str, Mapping[str, Path]] = field(default_factory=dict)
+    # Background jobs (oot_run with wait=false) the session runs at once (codex.jobs).
+    jobs: int = 2
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
-        command += ["--tools", ",".join(t.name for t in tools), "--log", str(self.log)]
+        command += ["--tools", ",".join(t.name for t in tools), "--log", str(self.log), "--jobs", str(self.jobs)]
         for path in self.deny:
             command += ["--deny", str(path)]
         for tool in tools:
             for param, path in sorted(self.bindings.get(tool.name, {}).items()):
                 command += ["--bind", f"{tool.name}.{param}={path}"]
         src = Path(importlib.import_module("merlin").__file__).resolve().parents[1]
-        env = {**cache.env(), "PYTHONPATH": str(src)}
+        # The agent's own runs (its helpers' too) take the CPU allowance behind graders.
+        env = {**cache.env(), "PYTHONPATH": str(src), **cpu.env(cpu_pool.CHECK)}
         if self.design is not None:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         return McpServer(

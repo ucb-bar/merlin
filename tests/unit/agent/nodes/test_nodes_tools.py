@@ -152,6 +152,7 @@ def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     monkeypatch.setattr(execution, "run", fake_run)
     monkeypatch.setenv("MERLIN_EVAL_SEED", "1")
     monkeypatch.setenv("MERLIN_BASELINE", str(tmp_path / "seed"))
+    monkeypatch.setenv("MERLIN_AGENT_SCRATCH", str(tmp_path))  # outputs stay in the test's directory
     broker = _broker(tmp_path, "oot")
     text, error = broker.call("oot_run", {"engine": "verilator", "count": 1})
     assert not error, text

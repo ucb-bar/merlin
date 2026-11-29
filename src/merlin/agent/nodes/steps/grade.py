@@ -17,6 +17,8 @@ The command sees these environment variables:
 ``MERLIN_LOOP_ROUND``      round index
 ``MERLIN_LOOP_RUN_DIR``    the run directory
 ``MERLIN_LOOP_DENY``       paths the code under test must not read (for sandboxed graders)
+``MERLIN_CPU_PRIORITY``    ``GRADE``: the class of the shared CPU allowance its work takes
+                           (:mod:`merlin.agent.nodes.cpu`; a tier's own ``env`` may override it)
 
 Final tiers (``"final": true``) also see ``MERLIN_FINAL=1`` and, when the run sets
 ``eval.seed``, ``MERLIN_EVAL_SEED``. A verdict may add ``metrics`` (a dict) and
@@ -54,7 +56,8 @@ from typing import TYPE_CHECKING, Any
 
 from merlin.agent.codex.transcript import clip
 from merlin.agent.config import GradeTier
-from merlin.common import cache
+from merlin.agent.nodes import cpu
+from merlin.common import cache, cpu_pool
 
 if TYPE_CHECKING:
     from merlin.agent.nodes.steps.base import RoundContext
@@ -154,6 +157,7 @@ class CommandGrader:
             **os.environ,
             **cache.env(),
             **_merlin_path(),
+            **cpu.env(cpu_pool.GRADE),
             **self.env,
             "MERLIN_LOOP_WORKSPACE": str(workspace),
             "MERLIN_LOOP_ROUND": str(round_index),
