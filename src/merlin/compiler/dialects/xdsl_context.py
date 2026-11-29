@@ -172,6 +172,11 @@ else:  # pragma: no cover - exercised only when xDSL is absent
 FP8_TYPE_NAMES = ("f8E4M3FN", "f8E5M2")
 
 if HAS_XDSL:
+    from xdsl.dialects import builtin as _builtin
+
+# A custom type with the same printed name fails exact type constraints on
+# modern xDSL. Install the compatibility hooks only for the older interface kit.
+if HAS_XDSL and not all(hasattr(_builtin, name) for name in FP8_TYPE_NAMES):
     from xdsl.dialects.builtin import _FloatType  # noqa: PLC2701 - builtin float base
     from xdsl.ir import ParametrizedAttribute
     from xdsl.irdl import irdl_attr_definition
@@ -338,8 +343,11 @@ if HAS_XDSL:
     register_fp8_types()
     register_fp8_float_constraints()
 
-else:  # pragma: no cover - exercised only when xDSL is absent
-    _FP8_BY_NAME = {}
+else:
+    if HAS_XDSL:
+        from xdsl.dialects.builtin import Float8E4M3FNType, Float8E5M2Type
+
+    _FP8_BY_NAME = {name: getattr(_builtin, name) for name in FP8_TYPE_NAMES} if HAS_XDSL else {}
 
     def register_fp8_types() -> None:
         return

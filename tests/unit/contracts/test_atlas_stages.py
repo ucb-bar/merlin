@@ -50,6 +50,9 @@ def test_checked_stream(generated):
 
 
 def test_numeric_witnesses_and_typed_ssa(generated):
+    from merlin.compiler.dialects.xdsl_context import make_context
+
+    make_context()  # Merlin's frontend and the OOT must share the builtin FP8 type.
     path = generated / "tests/tile/mxu0_matmul.mlir"
     a, w = bytearray(1024), bytearray(1024)
     a[:3] = w[:3] = bytes([0x38, 0x18, 0x18])  # 1, 1/16, 1/16
