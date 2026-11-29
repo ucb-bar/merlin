@@ -3,7 +3,7 @@
     bundle = load_bundle("out/tiny_llama/int8")   # an m2m.bundle.v1 directory
     programs = prepare(bundle)                     # admitted, checked and prepared programs
     normalized = normalize(bundle)                 # the exact rewrites every program receives
-    lowered = lower(bundle, [load_design(spec)])   # merlin_iface v1 per program (docs/lowering.md)
+    lowered = lower(bundle, [load_design(spec)])   # merlin_iface per program (docs/lowering.md)
     report = verify(bundle)                        # independent numerical checks
     inspect(bundle, verify=True)                   # out/frontend/<workload>/<format>/REPORT.md
 """
@@ -52,8 +52,8 @@ def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:
 
 
 def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, check: str = "final") -> list[Any]:
-    """Lower every program to ``merlin_iface`` v1 for the units ``designs`` describe, steered by a
-    ``merlin.plan.v1`` plan (``merlin.compiler.pipeline``); each result is checked bit for bit
+    """Lower every program to ``merlin_iface`` for the units ``designs`` describe, steered by a
+    ``merlin.plan`` plan (``merlin.compiler.pipeline``); each result is checked bit for bit
     against its prepared program unless ``check`` is ``"none"``."""
     from merlin.compiler.pipeline import lower as _lower
 

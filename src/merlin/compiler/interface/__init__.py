@@ -1,4 +1,4 @@
-"""``merlin_iface`` v1: the placed, target-agnostic program a target compiler receives.
+"""``merlin_iface``: the placed, target-agnostic program a target compiler receives.
 
 One module per program, in generic MLIR (upstream ``mlir-opt --allow-unregistered-dialect``
 and xDSL parse it without a dialect definition)::
@@ -17,7 +17,7 @@ and xDSL parse it without a dialect definition)::
         ... host operations ...
         "func.return"(...) : (...) -> ()
       }) : () -> ()
-    }) {merlin_iface.version = "1", merlin_iface.program = "forward",
+    }) {merlin_iface.program = "forward",
         merlin_iface.units = {gemmini = "<design sha256>"}} : () -> ()
 
 Everything outside a dispatch runs on the host. The function's signature is the
@@ -46,14 +46,13 @@ from __future__ import annotations
 
 from typing import Any
 
-VERSION = "1"
 DIALECT = "merlin_iface"
 DISPATCH, MATMUL, COMMIT, YIELD = (f"{DIALECT}.{name}" for name in ("dispatch", "matmul", "commit", "yield"))
 EPILOGUE = ("relu", "scale")
 
 
 class InterfaceError(ValueError):
-    """A module that breaks the ``merlin_iface`` v1 rules."""
+    """A module that breaks the ``merlin_iface`` rules."""
 
 
 def op_name(op: Any) -> str:
@@ -142,11 +141,11 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
 
 
 def verify(module: Any) -> dict[str, Any]:
-    """Check a parsed module against the v1 rules; returns its census or raises ``InterfaceError``."""
+    """Check a parsed module against these rules; returns its census or raises ``InterfaceError``."""
     attributes = module.attributes
-    if attributes.get(f"{DIALECT}.version") is None or attributes[f"{DIALECT}.version"].data != VERSION:
-        raise InterfaceError(f"not a {DIALECT} v{VERSION} module")
-    units = set(attributes[f"{DIALECT}.units"].data) if f"{DIALECT}.units" in attributes else set()
+    if f"{DIALECT}.program" not in attributes or f"{DIALECT}.units" not in attributes:
+        raise InterfaceError(f"a {DIALECT} module names its program and units")
+    units = set(attributes[f"{DIALECT}.units"].data)
     functions = [op for op in module.ops if op.name == "func.func" and op.body.blocks]
     if len(functions) != 1:
         raise InterfaceError("one function with a body")
@@ -166,4 +165,4 @@ def verify(module: Any) -> dict[str, Any]:
     return {"dispatches": dispatches, "contractions": contractions, "host_ops": host - 1}
 
 
-__all__ = ["COMMIT", "DISPATCH", "EPILOGUE", "MATMUL", "VERSION", "YIELD", "InterfaceError", "op_name", "verify"]
+__all__ = ["COMMIT", "DISPATCH", "EPILOGUE", "MATMUL", "YIELD", "InterfaceError", "op_name", "verify"]

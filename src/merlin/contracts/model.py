@@ -32,6 +32,7 @@ class Design:
     isa: dict
     application: dict
     source_hashes: dict
+    configuration: dict | None = None
 
     def __post_init__(self):
         self.validate()
@@ -45,8 +46,11 @@ class Design:
         return hashlib.sha256(canonical(self.record())).hexdigest()
 
     def record(self):
-        return {"schema": SCHEMA, "sw": self.software, "nums": self.numerics,
-                "isa": self.isa, "app": self.application}
+        record = {"schema": SCHEMA, "sw": self.software, "nums": self.numerics,
+                  "isa": self.isa, "app": self.application}
+        if self.configuration is not None:
+            record["config"] = self.configuration
+        return record
 
     def validate(self):
         targets = set()
@@ -61,9 +65,10 @@ class Design:
             extra = {"sw": {"readout_bindings"}, "isa": {"stream"}, "nums": {"readouts", "regression"}}.get(key, set())
             version2 = bool(extra and schema == f"merlin.design.{key}.v2")
             fields = set(view) if isinstance(view, dict) else set()
+            binding = {"configuration_sha256"} if key == "isa" and "configuration_sha256" in fields else set()
             if version2 and key == "nums":
                 fields.add("regression")  # absent budgets select exact comparison
-            if fields != required[key] | (extra if version2 else set()) | {"schema", "target", "unresolved"}:
+            if fields != required[key] | (extra if version2 else set()) | binding | {"schema", "target", "unresolved"}:
                 raise ValueError(f"{key}: invalid view fields")
             if not version2 and view["schema"] != f"merlin.design.{key}.v1":
                 raise ValueError(f"{key}: unsupported schema")
@@ -76,6 +81,26 @@ class Design:
             raise ValueError("the four views describe different targets")
         if not isinstance(self.software["configuration"], dict) or not self.software["configuration"]:
             raise ValueError("selected hardware configuration is missing")
+        if self.configuration is not None:
+            cfg = self.configuration
+            if (set(cfg) != {"schema", "target", "parameters", "constants", "domains", "unresolved"}
+                    or cfg["schema"] != "merlin.design.config.v1" or cfg["target"] != self.name
+                    or cfg["parameters"] != self.software["configuration"]):
+                raise ValueError("config.py and the software view disagree on the selected configuration")
+            if not isinstance(cfg["constants"], dict) or not cfg["constants"]:
+                raise ValueError("configuration constants are missing")
+            for name, domain in cfg["domains"].items():
+                if (set(domain) != {"role", "values"} or domain["role"] not in
+                        ("architectural", "microarchitectural", "derived", "fixed")
+                        or not isinstance(domain["values"], list)):
+                    raise ValueError("invalid configuration parameter domain")
+                if domain["values"] and cfg["parameters"].get(name) not in domain["values"]:
+                    raise ValueError(f"{name}: selected configuration is outside its declared domain")
+            expected = hashlib.sha256(canonical(cfg["constants"])).hexdigest()
+            if self.isa.get("configuration_sha256") != expected:
+                raise ValueError("configuration changed relative to the ISA snapshot; regenerate and check its instruction layouts")
+        elif "configuration_sha256" in self.isa:
+            raise ValueError("the ISA snapshot requires config.py")
         for name, fmt in self.numerics["formats"].items():
             if not isinstance(name, str) or not name or not isinstance(fmt, dict):
                 raise ValueError("invalid numerical format")

@@ -202,7 +202,7 @@ SCHEMES = {
     "bias_domain": ["accumulator", "float"],
     "families": ["contraction"],
 }
-PLAN = {"schema": "merlin.plan.v1", "transforms": [], "placement": {"prefer": "largest"},
+PLAN = {"schema": "merlin.plan", "transforms": [], "placement": {"prefer": "largest"},
         "why": "scaffold default: no library transforms; each site takes its largest legal region"}
 
 FUSION = """# Fusion
@@ -298,7 +298,7 @@ A Merlin out-of-tree compiler for {raw["target"]} ({raw["flavor"]} flavor, `merl
 ## Global optimization
 
 `global-opt/`: the hooks Merlin reads (`docs/oot-repository-format.md` in Merlin):
-`plan.json` (Merlin's transforms and fusion choices, for `merlin_iface.v1` input),
+`plan.json` (Merlin's transforms and fusion choices, for `merlin_iface` input),
 `pipeline.json` (this repository's own passes), `heuristics/knobs.json` and
 `quantization/schemes.json`.
 

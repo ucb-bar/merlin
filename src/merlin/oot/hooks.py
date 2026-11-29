@@ -6,11 +6,11 @@ validates all of them; nothing outside these files is read by Merlin.
 ======================================  ===========================  ==========================================
 repository declares                     schema                       Merlin
 ======================================  ===========================  ==========================================
-``merlin-oot.json`` ``input``           ``merlin.prepared.v1`` or    what the compiler receives: the prepared
-                                        ``merlin_iface.v1``          program, or the placed interface program
+``merlin-oot.json`` ``input``           ``merlin.prepared`` or       what the compiler receives: the prepared
+                                        ``merlin_iface``             program, or the placed interface program
 ``merlin-oot.json`` ``accepts``         program classes or dispatch  the probe draws exactly these; ``merlin oot
                                         forms (:mod:`.forms`)        lower`` refuses a dispatch of another form
-``global-opt/plan.json``                ``merlin.plan.v1``           Merlin's library transforms (global
+``global-opt/plan.json``                ``merlin.plan``              Merlin's library transforms (global
                                                                      optimization) and the choice among legal
                                                                      alternatives per contraction (fusion), when
                                                                      Merlin lowers a model for this repository
@@ -381,7 +381,7 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
 
 
 def admit_forms(accepts: tuple[str, ...], text: str) -> list[dict[str, Any]]:
-    """The dispatches of a ``merlin_iface`` v1 program whose form is not in ``accepts``."""
+    """The dispatches of a ``merlin_iface`` program whose form is not in ``accepts``."""
     from merlin.oot.forms import forms_of
 
     return [row for row in forms_of(text) if row["form"] not in accepts]

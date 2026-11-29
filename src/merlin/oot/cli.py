@@ -289,7 +289,7 @@ def register(commands) -> None:
     check.add_argument("--design", type=Path,
                        help="check the manifest's families against this design (default: $MERLIN_OOT_DESIGN)")
     check.set_defaults(func=_check)
-    lo = commands.add_parser("lower", help="lower a bundle to merlin_iface v1 on a repository's terms, and admit it")
+    lo = commands.add_parser("lower", help="lower a bundle to merlin_iface on a repository's terms, and admit it")
     lo.add_argument("repo", type=Path, nargs="?")
     lo.add_argument("--bundle", type=Path, required=True, help="an m2m.bundle.v1 directory")
     lo.add_argument("--design", type=Path, action="append",
