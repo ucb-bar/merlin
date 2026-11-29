@@ -871,10 +871,20 @@ class FnBuilderControlAdapter(FnBuilderIndexAdapter):
         self.builder.blk = after
 
 
-def emit_index_program(kernel, builder, lower_call):
+def emit_index_program(kernel, builder, lower_call, *, tensors=None):
+    """Emit counted loops and each call's operands through ``builder``.
+
+    ``tensors`` binds every kernel tensor argument name to the builder's base
+    value for it, as for the checked SCF bridge. A ``Ptr`` operand reaches
+    ``lower_call`` as ``builder.pointer(base, byte_offset)``, the C emitter's
+    ``(uint8_t *)base + offset``; an index operand as the builder's index.
+    """
     errors = check_structure(kernel)
     if errors:
         raise ValueError("invalid counted-loop program: " + "; ".join(errors))
+    names = {t.name for t in kernel.args}
+    if type(tensors) not in (dict, type(None)) or set(tensors or ()) != names:
+        raise ValueError("index emission needs one actual base for every tensor argument")
 
     def validate(body):
         for statement in body:
@@ -893,6 +903,11 @@ def emit_index_program(kernel, builder, lower_call):
                 )
             ):
                 raise ValueError("LLVM index bridge cannot erase execution or configuration annotations")
+            elif any(isinstance(v, Ptr) for _, v in statement.args):
+                if any(isinstance(v, Ptr) and v.tensor not in names for _, v in statement.args):
+                    raise ValueError("pointer operand names no tensor argument of the kernel")
+                if not callable(getattr(builder, "pointer", None)):
+                    raise ValueError("pointer operands require the builder's actual base-plus-byte-offset lowering")
 
     validate(kernel.body)
 
@@ -915,12 +930,17 @@ def emit_index_program(kernel, builder, lower_call):
             return builder.select(condition, value(expression.then, env), value(expression.other, env))
         raise ValueError("LLVM index bridge needs explicit integer instruction operands")
 
+    def operand(expression, env):
+        if isinstance(expression, Ptr):
+            return builder.pointer(tensors[expression.tensor], value(expression.offset, env))
+        return value(expression, env)
+
     def emit(body, env):
         for statement in body:
             if isinstance(statement, Loop):
                 builder.loop(0, statement.extent, 1, lambda index: emit(statement.body, {**env, statement.var: index}))
             else:
-                lower_call(statement.instr, {name: value(expr, env) for name, expr in statement.args})
+                lower_call(statement.instr, {name: operand(expr, env) for name, expr in statement.args})
 
     emit(kernel.body, {})
     return {
@@ -930,7 +950,7 @@ def emit_index_program(kernel, builder, lower_call):
     }
 
 
-def emit_index_effect_program(kernel, control, lower_effect, *, complete_epoch, completion_instruction):
+def emit_index_effect_program(kernel, control, lower_effect, *, complete_epoch, completion_instruction, tensors=None):
     """Use one target effect encoder with explicit schedule-owned completion.
 
     This only separates an original completion instruction from payload effects;
@@ -939,6 +959,7 @@ def emit_index_effect_program(kernel, control, lower_effect, *, complete_epoch, 
     persistent-state annotations retain the raw emitter's conservative refusal;
     use the checked SCF bridge when those annotations need actual lowering.
     Checked scheduling owners revalidate source/effect premises around this call.
+    ``tensors`` binds pointer operands exactly as in ``emit_index_program``.
     """
     if (
         not callable(lower_effect)
@@ -959,7 +980,7 @@ def emit_index_effect_program(kernel, control, lower_effect, *, complete_epoch, 
         else:
             lower_effect(tag, values)
 
-    receipt = emit_index_program(kernel, control, lower)
+    receipt = emit_index_program(kernel, control, lower, tensors=tensors)
     return {
         **receipt,
         "completion_mapping": {

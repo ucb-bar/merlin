@@ -245,15 +245,19 @@ class CompactDenseResult:
         self.revalidate()
         return source
 
-    def emit_llvm(self, builder, lower_call):
+    def emit_llvm(self, builder, lower_call, *, tensors):
         """Emit the checked counted program through the ordinary LLVM builder.
 
         ``lower_call(instruction, arguments)`` receives i64 SSA operands, including
-        exact tail extents, accumulation flags and assigned rows. It owns target
+        exact tail extents, accumulation flags and assigned rows, and each pointer
+        operand as an ``!llvm.ptr`` at its tensor's base (``tensors``, name to
+        LLVM pointer) plus its byte offset. It owns target
         encoding and completion; it must not reconstruct outer loops or move
         stores. On any exception discard the partially populated builder.
         This is conditional emission, not an independent machine qualification.
         """
+        from xdsl.dialects import llvm
+
         from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
@@ -266,8 +270,13 @@ class CompactDenseResult:
             self.kernel,
             bridge,
             lambda instruction, arguments: lower_call(
-                instruction, {key: bridge.value(value) for key, value in arguments.items()}
+                instruction,
+                {
+                    key: value if getattr(value, "type", None) == llvm.LLVMPointerType() else bridge.value(value)
+                    for key, value in arguments.items()
+                },
             ),
+            tensors=tensors,
         )
         self.revalidate()
         return {
