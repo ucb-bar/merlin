@@ -1,0 +1,67 @@
+"""``merlin cca check``: the commands of a lifted program that a design forbids a compiler to emit."""
+
+import json
+from pathlib import Path
+
+from merlin.cli import main
+from merlin.contracts import load_design
+from merlin.tools.cca import api
+from merlin.tools.circt.facts import Fact, FactSet
+
+DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
+
+
+def command(funct, rs1=0, rs2=0):
+    return (funct << 25) | (rs2 << 20) | (rs1 << 15) | (3 << 12) | 0x7B
+
+
+def binding(tmp_path, design="gemmini"):
+    """RTL facts whose command catalog decodes ``design``'s words under the RTL names, and a target."""
+    spec = load_design(DESIGNS / design / "spec")
+    rtl = {"MVIN": "LOAD_CMD", "MVOUT": "STORE_CMD"}
+    entries = [{"compare": "==", "pattern": "b" + format(ins["match"] >> 25, "07b"), "value": ins["match"] >> 25,
+                "name": rtl.get(ins["id"], ins["id"]), "defined_at": None, "decoded_in": ["Decoder"]}
+               for ins in spec.isa["instructions"]]
+    facts = tmp_path / "facts"
+    facts.mkdir()
+    FactSet("test", "Top", {}, [Fact("command.funct", "command", "", {"source": "Top:funct", "field_width": 7,
+                                                                       "entries": entries})]).write(facts / "facts.json")
+    target = tmp_path / "cca.json"
+    target.write_text(json.dumps({
+        "schema": "merlin.cca_target", "spec": {"path": str(DESIGNS / design / "spec"), "host_registers": "host_gpr"},
+        "machine": {"pc_unit": "word"}, "commands": {"catalog": "command.funct", "field": [25, 7]}}))
+    return target, facts
+
+
+def words(tmp_path, *program):
+    path = tmp_path / "program.hex"
+    path.write_text("".join(f"{w:08x}\n" for w in program))
+    return path
+
+
+def test_forbidden_commands_are_reported_with_pc_class_and_rule(tmp_path):
+    target, facts = binding(tmp_path)
+    program = words(tmp_path, command(2), command(9), command(8), command(3))  # MVIN, LOOP_WS config, LOOP_WS, MVOUT
+    r = api.check(target=target, facts=facts, words=program)
+    assert [(f["pc"], f["class"], f["instruction"], f["executed"]) for f in r["findings"]] == [
+        (1, "LOOP_WS_CONFIG_BOUNDS", "LOOP_WS_CONFIG_BOUNDS", 1), (2, "LOOP_WS", "LOOP_WS", 1)]
+    assert {f["rule"] for f in r["findings"]} == {"software.forbidden_instructions.hardware_loop"}
+    assert r["lift"]["commands"] == 4 and len(r["forbidden"]) == 15
+
+
+def test_a_program_without_them_is_clean_and_the_command_exits_accordingly(tmp_path, capsys):
+    target, facts = binding(tmp_path)
+    clean = words(tmp_path, command(2), command(3))
+    assert api.check(target=target, facts=facts, words=clean)["findings"] == []
+    argv = ["cca", "check", "--target", str(target), "--facts", str(facts)]
+    assert main([*argv, "--words", str(clean)]) == 0
+    assert "0 forbidden command(s)" in capsys.readouterr().out
+    assert main([*argv, "--words", str(words(tmp_path, command(15)))]) == 1
+    assert "LOOP_CONV_WS" in capsys.readouterr().out
+
+
+def test_the_policy_comes_from_the_given_design(tmp_path):
+    target, facts = binding(tmp_path)
+    program = words(tmp_path, command(8))
+    r = api.check(target=target, facts=facts, words=program, design=DESIGNS / "atlas" / "spec")
+    assert (r["target"], r["forbidden"], r["findings"]) == ("atlas", [], [])
