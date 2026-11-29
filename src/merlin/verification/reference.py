@@ -817,6 +817,10 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
     name = op.name
     if name == "builtin.unregistered" and op.op_name.data == QUANTIZE:
         return [quantize_per_tensor(op, env)]
+    if name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
+        from merlin.verification.interface import evaluate_dispatch
+
+        return evaluate_dispatch(op, env)
     if name == "linalg.generic":
         return _generic(op, env)
     if name == "linalg.reduce":

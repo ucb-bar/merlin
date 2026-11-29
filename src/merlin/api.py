@@ -3,6 +3,7 @@
     bundle = load_bundle("out/tiny_llama/int8")   # an m2m.bundle.v1 directory
     programs = prepare(bundle)                     # admitted, checked and prepared programs
     normalized = normalize(bundle)                 # the exact rewrites every program receives
+    lowered = lower(bundle, [load_design(spec)])   # merlin_iface v1 per program (docs/lowering.md)
     report = verify(bundle)                        # independent numerical checks
     inspect(bundle, verify=True)                   # out/frontend/<workload>/<format>/REPORT.md
 """
@@ -50,6 +51,15 @@ def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:
     return results
 
 
+def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, check: str = "final") -> list[Any]:
+    """Lower every program to ``merlin_iface`` v1 for the units ``designs`` describe, steered by a
+    ``merlin.plan.v1`` plan (``merlin.compiler.pipeline``); each result is checked bit for bit
+    against its prepared program unless ``check`` is ``"none"``."""
+    from merlin.compiler.pipeline import lower as _lower
+
+    return _lower(_bundle(bundle), designs, plan, check_level=check)
+
+
 def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3,
            native: bool = False, workdir: str | Path | None = None) -> dict[str, Any]:
     """Prepare and run the independent numerical checks of every program and binding.
@@ -84,4 +94,4 @@ def inspect(bundle: Bundle | str | Path, **options: Any) -> Path:
     return inspect_bundle(_bundle(bundle).path, **options)
 
 
-__all__ = ["inspect", "load_bundle", "normalize", "prepare", "verify"]
+__all__ = ["inspect", "load_bundle", "lower", "normalize", "prepare", "verify"]
