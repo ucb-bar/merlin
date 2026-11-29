@@ -1,0 +1,150 @@
+"""Select the library's optimization guidance for a design, and list what the library holds.
+
+Each prompt in ``lib/prompts`` (imported as ``merlin.prompts``) starts with a frontmatter
+block whose values are JSON::
+
+    ---
+    id: compute/systolic
+    title: Systolic arrays
+    requires: ["systolic"]
+    any: []
+    facts: ["Machine.array_edge"]
+    sources: []
+    ---
+
+A prompt applies to a design when the design has every ``requires`` trait and, when ``any``
+is non-empty, at least one of its ``any`` traits. Traits come from
+:func:`merlin.contracts.traits.derive`; no prompt is selected by design name.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+
+from merlin.contracts.traits import TRAITS, Traits
+
+FIELDS = ("id", "title", "requires", "any", "facts", "sources")
+
+
+@dataclass(frozen=True)
+class Prompt:
+    id: str
+    title: str
+    requires: tuple[str, ...]
+    any: tuple[str, ...]
+    facts: tuple[str, ...]
+    sources: tuple[str, ...]
+    body: str
+    path: Path
+
+    def applies(self, traits: Traits) -> bool:
+        return set(self.requires) <= traits.present and (not self.any or bool(set(self.any) & traits.present))
+
+    def reason(self, traits: Traits) -> str:
+        if not self.applies(traits):
+            missing = sorted(set(self.requires) - traits.present)
+            return f"missing {missing}" if missing else f"none of {list(self.any)}"
+        parts = [f"requires {list(self.requires)}"] if self.requires else []
+        if self.any:
+            parts.append(f"has {sorted(set(self.any) & traits.present)} of {list(self.any)}")
+        return "; ".join(parts) or "applies to every design"
+
+
+def parse(path: Path, root: Path) -> Prompt:
+    """Read one prompt file; malformed frontmatter or an unknown trait is an error."""
+    text = path.read_text()
+    lines = text.splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        raise ValueError(f"{path}: missing frontmatter")
+    end = lines.index("---", 1)
+    meta = {}
+    for line in lines[1:end]:
+        key, sep, value = line.partition(":")
+        if not sep or key not in FIELDS or key in meta:
+            raise ValueError(f"{path}: frontmatter line {line!r}")
+        meta[key] = value.strip() if key in ("id", "title") else json.loads(value)
+    if set(meta) != set(FIELDS):
+        raise ValueError(f"{path}: frontmatter needs {list(FIELDS)}, has {sorted(meta)}")
+    expected = path.relative_to(root).with_suffix("").as_posix()
+    if meta["id"] != expected:
+        raise ValueError(f"{path}: id {meta['id']!r} is not its path {expected!r}")
+    for key in ("requires", "any"):
+        unknown = set(meta[key]) - TRAITS
+        if unknown:
+            raise ValueError(f"{path}: {key} names {sorted(unknown)}, which are not traits")
+    return Prompt(meta["id"], meta["title"], *(tuple(meta[k]) for k in FIELDS[2:]),
+                  body="\n".join(lines[end + 1:]).strip() + "\n", path=path)
+
+
+def prompt_root() -> Path:
+    return Path(str(resources.files("merlin.prompts")))
+
+
+def load(root: Path | None = None) -> list[Prompt]:
+    root = root or prompt_root()
+    return [parse(p, root) for p in sorted(root.rglob("*.md")) if p.name != "README.md"]
+
+
+def select(traits: Traits, prompts: list[Prompt] | None = None) -> list[Prompt]:
+    return [p for p in (load() if prompts is None else prompts) if p.applies(traits)]
+
+
+def stage(selected: list[Prompt], out: Path) -> dict:
+    """Copy the selected prompts into ``out`` and return the record of what was copied."""
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"{out} is not empty")
+    import hashlib
+
+    files = {}
+    for prompt in selected:
+        target = out / f"{prompt.id}.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(prompt.path, target)
+        files[prompt.id] = hashlib.sha256(target.read_bytes()).hexdigest()
+    return {"schema": "merlin.prompt_selection.v1", "prompts": files}
+
+
+# ---- command line ------------------------------------------------------------------------------
+
+
+def register(subparsers):
+    prompts = subparsers.add_parser("prompts", help="select the optimization guidance that applies to a design")
+    prompts.add_argument("spec", type=Path, help="design description directory (sw.py, nums.py, isa.py, app.py)")
+    prompts.add_argument("--all", action="store_true", help="also list the prompts that do not apply, and why")
+    prompts.add_argument("--json", action="store_true")
+    prompts.add_argument("--out", type=Path, help="copy the selected prompts into this new directory")
+    prompts.set_defaults(func=_prompts)
+
+
+def _prompts(args) -> int:
+    from merlin.contracts import load_design
+    from merlin.contracts.traits import derive
+
+    traits = derive(load_design(args.spec))
+    every = load()
+    chosen = select(traits, every)
+    if args.json:
+        rows = [{"id": p.id, "applies": p.applies(traits), "reason": p.reason(traits)}
+                for p in (every if args.all else chosen)]
+        print(json.dumps({"traits": traits.record(), "prompts": rows}, indent=2))
+    else:
+        print(f"{traits.design}: {', '.join(sorted(traits.present))}")
+        for axis, why in sorted(traits.unknown.items()):
+            print(f"  unknown {axis}: {why}")
+        for p in every if args.all else chosen:
+            print(f"{'+' if p.applies(traits) else '-'} {p.id:40s} {p.reason(traits)}")
+    if args.out:
+        record = stage(chosen, args.out)
+        record["traits"] = traits.record()
+        (args.out / "selection.json").write_text(json.dumps(record, indent=2) + "\n")
+        print(f"wrote {len(chosen)} prompts to {args.out}", file=sys.stderr)
+    return 0
+
+
+__all__ = ["Prompt", "load", "parse", "select", "stage"]

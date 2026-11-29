@@ -1,0 +1,62 @@
+"""Prompt frontmatter, trait-based selection and staging."""
+
+from pathlib import Path
+
+import pytest
+
+from merlin import library
+from merlin.contracts import load_design
+from merlin.contracts.traits import derive
+
+DESIGNS = Path(__file__).resolve().parents[2] / "examples" / "designs"
+
+
+def write(root, rel, requires=(), any_=(), body="Guidance.\n"):
+    path = root / f"{rel}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    front = [f"id: {rel}", f"title: {rel}", f"requires: {list(requires)!r}".replace("'", '"'),
+             f"any: {list(any_)!r}".replace("'", '"'), "facts: []", "sources: []"]
+    path.write_text("---\n" + "\n".join(front) + "\n---\n" + body)
+    return path
+
+
+def test_selection_follows_requires_and_any(tmp_path):
+    write(tmp_path, "compute/systolic", ["systolic"])
+    write(tmp_path, "communication/mmio", ["mmio_csr"])
+    write(tmp_path, "numerics/float", any_=["bf16", "fp8"])
+    write(tmp_path, "method/evidence")
+    prompts = library.load(tmp_path)
+    gemmini = derive(load_design(DESIGNS / "gemmini" / "spec"))
+    atlas = derive(load_design(DESIGNS / "atlas" / "spec"))
+    assert [p.id for p in library.select(gemmini, prompts)] == ["compute/systolic", "method/evidence"]
+    assert [p.id for p in library.select(atlas, prompts)] == [
+        "communication/mmio", "compute/systolic", "method/evidence", "numerics/float"]
+    mmio = next(p for p in prompts if p.id == "communication/mmio")
+    assert mmio.reason(gemmini) == "missing ['mmio_csr']"
+
+
+@pytest.mark.parametrize("front, message", [
+    ('id: other\ntitle: t\nrequires: []\nany: []\nfacts: []\nsources: []', "is not its path"),
+    ('id: x\ntitle: t\nrequires: ["gemmini"]\nany: []\nfacts: []\nsources: []', "not traits"),
+    ('id: x\ntitle: t\nrequires: []\nany: []\nfacts: []', "needs"),
+])
+def test_malformed_frontmatter_is_refused(tmp_path, front, message):
+    path = tmp_path / "x.md"
+    path.write_text(f"---\n{front}\n---\nbody\n")
+    with pytest.raises(ValueError, match=message):
+        library.parse(path, tmp_path)
+
+
+def test_staging_copies_the_selection_with_digests(tmp_path):
+    write(tmp_path / "src", "compute/systolic", ["systolic"])
+    prompts = library.load(tmp_path / "src")
+    record = library.stage(prompts, tmp_path / "out")
+    assert (tmp_path / "out" / "compute" / "systolic.md").read_text() == (tmp_path / "src/compute/systolic.md").read_text()
+    assert set(record["prompts"]) == {"compute/systolic"}
+    with pytest.raises(FileExistsError):
+        library.stage(prompts, tmp_path / "out")
+
+
+def test_every_library_prompt_parses():
+    for prompt in library.load():
+        assert prompt.body.strip(), prompt.id
