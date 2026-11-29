@@ -2,6 +2,23 @@
 
 import inspect
 
+from .arithmetic import bounded_signed_dot
+
+
+def integer_tile_product(activation, weight, m, n, k, transposed):
+    """Evaluate a single signed-i8 tile whose exact i32 result was proven at generation."""
+    if not isinstance(activation, bytes) or not isinstance(weight, bytes):
+        raise ValueError("expected two raw signed-byte tiles")
+    if len(activation) != m * k or len(weight) != n * k:
+        raise ValueError("operand byte counts differ from the declared tiles")
+    a, w = memoryview(activation).cast("b"), memoryview(weight).cast("b")
+    out = bytearray()
+    for row in range(m):
+        for col in range(n):
+            dot = sum(a[row * k + i] * w[col * k + i if transposed else i * n + col] for i in range(k))
+            out.extend(dot.to_bytes(4, "little", signed=True))
+    return bytes(out)
+
 
 def _fp8_units(bits):
     """Decode E4M3 into integer multiples of 2^-9 on the finite-normal-or-zero domain."""
@@ -55,7 +72,8 @@ def tile_product(activation, weight, m, n, k, transposed):
 
 def virtual_files(design):
     policy = design.numerics["policy"]
-    if (policy.get("model") != {"engine": "finite_binary_reference"}
+    integer = policy.get("model") == {"engine": "integer_reference"}
+    if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
             or policy.get("internal_arithmetic") != {
                 "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
                 "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
@@ -66,13 +84,16 @@ def virtual_files(design):
             or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
         return {}
     dialect = design.name + "_tile"
+    element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
+    impl = integer_tile_product if integer else tile_product
+    helpers = (integer_tile_product,) if integer else (_fp8_units, _round_acc, _bf16_word, tile_product)
     module = [
-        'from xdsl.dialects.builtin import TensorType, bf16, f8E4M3FN',
+        f'from xdsl.dialects.builtin import TensorType, {element}, {result}',
         'from xdsl.ir import Dialect',
         'from xdsl.irdl import IRDLOperation, irdl_op_definition, operand_def, result_def, traits_def',
         'from xdsl.traits import Pure',
         'from xdsl.interpreter import InterpreterFunctions, impl, register_impls',
-        *(inspect.getsource(f) for f in (_fp8_units, _round_acc, _bf16_word, tile_product)),
+        *(inspect.getsource(f) for f in helpers),
     ]
     td = [
         'include "mlir/IR/OpBase.td"',
@@ -83,12 +104,15 @@ def virtual_files(design):
     for name, mapping in design.software["mappings"].items():
         reduction = design.numerics["reductions"][mapping["reduction"]]
         formats = [design.numerics["formats"][reduction[r]] for r in ("operand", "partial_sum", "accumulator", "result")]
-        if ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
-                [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3):
-            continue
-        if (mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-                or [s["role"] for s in mapping["stages"]] !=
-                    ["load_weights", "first_product", "next_product", "readout"]):
+        if integer:
+            if (mapping["result"].get("readout") != {"dtype": "sint", "bits": 32}
+                    or not bounded_signed_dot(design, name, mapping["tile"][2])):
+                continue
+        elif ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
+              [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
+              or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
+              or [s["role"] for s in mapping["stages"]] !=
+                 ["load_weights", "first_product", "next_product", "readout"]):
             continue
         if not name.isascii() or not name.isidentifier():
             raise ValueError("invalid virtual mapping identifier")
@@ -98,13 +122,13 @@ def virtual_files(design):
         cls = "Tile_" + name
         classes.append(cls)
         module.extend(["@irdl_op_definition", f"class {cls}(IRDLOperation):", f'    name = "{dialect}.{name}"',
-                       f'    lhs = operand_def(TensorType(f8E4M3FN, {shapes[0]}))',
-                       f'    rhs = operand_def(TensorType(f8E4M3FN, {shapes[1]}))',
-                       f'    value = result_def(TensorType(bf16, {shapes[2]}))', '    traits = traits_def(Pure())'])
+                       f'    lhs = operand_def(TensorType({element}, {shapes[0]}))',
+                       f'    rhs = operand_def(TensorType({element}, {shapes[1]}))',
+                       f'    value = result_def(TensorType({result}, {shapes[2]}))', '    traits = traits_def(Pure())'])
         impls.extend([f"    @impl({cls})", f"    def eval_{name}(self, interpreter, op, args):",
-                      f"        return (tile_product(*args, {m}, {n}, {k}, {transposed}),)"])
+                      f"        return ({impl.__name__}(*args, {m}, {n}, {k}, {transposed}),)"])
         types = []
-        for index, ((rows, cols), dtype) in enumerate(zip(shapes, ["F8E4M3FN", "F8E4M3FN", "BF16"], strict=True)):
+        for index, ((rows, cols), dtype) in enumerate(zip(shapes, [element.upper(), element.upper(), result.upper()], strict=True)):
             ty = f"{cls}_T{index}"
             ranked = "::llvm::cast<::mlir::RankedTensorType>($_self)"
             constraint = f"!{ranked}.getEncoding() && {ranked}.getShape() == ::llvm::ArrayRef<int64_t>({{{rows}, {cols}}})"
@@ -113,13 +137,15 @@ def virtual_files(design):
         td.extend([f'def {cls} : Op<Tile, "{name}", [Pure]> {{',
                    f'  let arguments = (ins {types[0]}:$lhs, {types[1]}:$rhs);',
                    f'  let results = (outs {types[2]}:$value);', '}'])
-        lhs, rhs, out = [f'tensor<{r}x{c}x{t}>' for (r, c), t in zip(shapes, ["f8E4M3FN", "f8E4M3FN", "bf16"], strict=True)]
+        lhs, rhs, out = [f'tensor<{r}x{c}x{t}>' for (r, c), t in zip(shapes, [element, element, result], strict=True)]
         files[f"tests/tile/{name}.mlir"] = (
             f'module {{\n  func.func @{name}(%a: {lhs}, %w: {rhs}) -> {out} {{\n'
             f'    %v = "{dialect}.{name}"(%a, %w) : ({lhs}, {rhs}) -> {out}\n    func.return %v : {out}\n  }}\n}}'
         )
         # One nonzero pair picks out a single output cell, giving the OOT an
         # executable oracle independent of the implementation of the reduction.
+        positive_one, negative_two = (1, 0xfe) if integer else (0x38, 0xc0)
+        expected_word = (-2).to_bytes(4, "little", signed=True) if integer else (0xc000).to_bytes(2, "little")
         files[f"tests/tile/test_{name}.py"] = f'''import subprocess
 import sys
 from pathlib import Path
@@ -128,14 +154,14 @@ from pathlib import Path
 def test_product(tmp_path):
     root = Path(__file__).resolve().parents[2]
     activation, weight = bytearray({m * k}), bytearray({k * n})
-    activation[{(m - 1) * k}] = 0x38  # +1
-    weight[{(n - 1) * k if transposed else n - 1}] = 0xc0  # -2
+    activation[{(m - 1) * k}] = {hex(positive_one)}  # +1
+    weight[{(n - 1) * k if transposed else n - 1}] = {hex(negative_two)}  # -2
     a, w, out = [tmp_path / f for f in ("a.bin", "w.bin", "result.bin")]
     a.write_bytes(activation)
     w.write_bytes(weight)
     subprocess.run([sys.executable, root / "tools/run_tile.py",
                     root / "tests/tile/{name}.mlir", "{name}", a, w, out], check=True)
-    assert out.read_bytes() == bytes({2 * (m*n - 1)}) + (0xc000).to_bytes(2, "little")
+    assert out.read_bytes() == bytes({len(expected_word) * (m * n - 1)}) + {expected_word!r}
 '''
     if not classes:
         return {}
