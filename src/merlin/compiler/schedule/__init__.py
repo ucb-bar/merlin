@@ -49,7 +49,7 @@ from merlin.compiler.schedule.blocks import (
     schedule_convolution,
     schedule_interface_program,
 )
-from merlin.compiler.schedule.derive import from_design
+from merlin.compiler.schedule.derive import DecodeDisagreement, from_design, load_facts
 
 
 # Adapted from merlin-refactored@2451b8134: src/merlin/compiler/schedule/__init__.py (geometry_from_machine)
@@ -106,6 +106,7 @@ __all__ = [
     "Compute",
     "Contraction",
     "ConvContraction",
+    "DecodeDisagreement",
     "GROUPINGS",
     "GatherRun",
     "Geometry",
@@ -129,6 +130,7 @@ __all__ = [
     "from_design",
     "gather_runs",
     "geometry_from_machine",
+    "load_facts",
     "schedule_contraction",
     "schedule_convolution",
     "schedule_interface_program",
