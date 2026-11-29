@@ -78,10 +78,6 @@
  ],
  "memory_writes": {
   "STORE_CMD": {
-   "address": "host_address",
-   "rows": "source_rows",
-   "row_bytes": "source_columns * element_bytes",
-   "row_stride": "CONFIG_CMD.store.host_stride_bytes",
    "element_bytes": [
     {
      "when": "source_is_accumulator and source_read_full",
@@ -91,7 +87,15 @@
      "format": "operand"
     }
    ],
-   "requires": "CONFIG_CMD.store.pool_stride == 0 and CONFIG_CMD.store.pool_size == 0"
+   "requires": "CONFIG_CMD.store.pool_stride == 0 and CONFIG_CMD.store.pool_size == 0",
+   "regions": [
+    {
+     "address": "host_address",
+     "rows": "source_rows",
+     "row_bytes": "source_columns * element_bytes",
+     "row_stride": "CONFIG_CMD.store.host_stride_bytes"
+    }
+   ]
   },
   "LOOP_WS": {
    "unbounded": "the spec does not give the host addresses of the loop's C stores"

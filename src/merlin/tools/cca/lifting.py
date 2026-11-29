@@ -24,7 +24,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from merlin.tools.cca.effects import EffectError, footprints, local_addresses, write_note
+from merlin.tools.cca.effects import EffectError, constants, footprints, local_addresses, write_note
 from merlin.tools.cca.loops import natural_loops
 from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Machine, State, decode, execute,
                                     expand_compressed, field_of, text, written_registers)
@@ -86,7 +86,7 @@ class Target:
     spec: dict | None = None  # the design description the layouts came from, and where it and the RTL differ
     memory_writes: dict = field(default_factory=dict)  # command name -> effects.Footprint
     local: object = None  # effects.LocalAddresses
-    constants: dict = field(default_factory=dict)  # "sw.<key>" -> the spec's selected configuration
+    constants: dict = field(default_factory=dict)  # "sw.<key>", "config.<KEY>", "bytes.<format>" -> value
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -271,11 +271,10 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         port = fact.value["source"].rpartition(":")[2]
         slices.setdefault(port, []).append({"id": fact.id, "low": fact.value["low"], "width": fact.value["width"],
                                             "names": fact.value["names"]})
-    constants = {f"sw.{k}": v for k, v in design.software["configuration"].items() if type(v) is int} if design else {}
     return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
-                  writes, local, constants)
+                  writes, local, constants(design))
 
 
 # ---- programs ---------------------------------------------------------------------------------

@@ -216,11 +216,12 @@ def s_type(imm, rs2, rs1, f3):
 
 
 MVOUT_WRITES = {"STORE_CMD": {
-    "address": "host_address",
-    "rows": "source_rows",
-    "row_bytes": "source_columns * element_bytes",
-    "row_stride": "LOAD_CMD.host_address",  # the latest LOAD_CMD's rs1 stands in for a configured stride
-    "element_bytes": [{"when": "source_is_accumulator and source_read_full", "format": "accumulator"}, {"format": "operand"}]}}
+    "element_bytes": [{"when": "source_is_accumulator and source_read_full", "format": "accumulator"}, {"format": "operand"}],
+    "regions": [{
+        "address": "host_address",
+        "rows": "source_rows",
+        "row_bytes": "source_columns * element_bytes",
+        "row_stride": "LOAD_CMD.host_address"}]}}  # the latest LOAD_CMD's rs1 stands in for a configured stride
 MVOUT_RS2 = (2 << 48) | (4 << 32) | (1 << 31) | (1 << 29)  # 2 rows of 4 full-width accumulator elements
 
 
@@ -261,8 +262,8 @@ def test_a_command_that_writes_memory_makes_its_footprint_unknown(setup):
     regs = {"x7": MVOUT_RS2, "x8": 0x20}
     lifted = api.lift(target=target, facts=facts, out=tmp / "w", words=_mvout_program(tmp, True), registers=regs)
     store = lifted["events"][1]
-    assert store["memory"] == {"ranges": [[0x100, 0x110], [0x120, 0x130]], "rows": 2, "row_bytes": 16,
-                               "row_stride": 0x20, "element_bytes": 4}
+    assert store["memory"] == {"ranges": [[0x100, 0x110], [0x120, 0x130]], "regions": [
+        {"address": 0x100, "rows": 2, "row_bytes": 16, "row_stride": 0x20, "element_bytes": 4, "bytes": 32}]}
     st = lifted["status"]
     assert st["reason"].startswith("branch on an unknown value") and st["pc"] == 9  # x10 kept its stored value
     notes = [lifted["writes"][str(w)]["note"] for w in st["writes"]]
@@ -310,7 +311,8 @@ def test_values_computed_from_the_chosen_stack_pointer_are_not_stated(setup):
 
 def test_memory_writes_must_name_spec_fields_and_decoded_commands(setup):
     _, facts, _, target = setup
-    _spec_target(target, {"STORE_CMD": {**MVOUT_WRITES["STORE_CMD"], "address": "host_adress"}})
+    store = MVOUT_WRITES["STORE_CMD"]
+    _spec_target(target, {"STORE_CMD": {**store, "regions": [{**store["regions"][0], "address": "host_adress"}]}})
     with pytest.raises(LiftError, match="host_adress is not a field"):
         load_target(target, facts)
     _spec_target(target, {"NOT_DECODED": {"unbounded": "-"}})
@@ -329,3 +331,4 @@ def test_local_memories_must_agree_with_the_rtl_storage(setup):
     # the fixture has 2 banks of 1024 64-bit rows; the Gemmini spec's scratchpad has 4 banks of 4096 128-bit rows
     with pytest.raises(LiftError, match=r"banks 4 \(spec\) vs 2 \(RTL\); rows per bank 4096 \(spec\) vs 1024"):
         load_target(target, facts)
+
