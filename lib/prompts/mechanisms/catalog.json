@@ -1,5 +1,5 @@
 {
-  "schema": "merlin.prompt_mechanisms.v1",
+  "schema": "merlin.prompt_mechanisms",
   "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json",
   "mechanisms": [
     {

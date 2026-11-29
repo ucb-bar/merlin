@@ -622,7 +622,7 @@ def interleave_dense_segmented_frontier(kernel, adapter, *, issue_order="prefetc
         raise ValueError("frontier interleaving changed loop scope or completion ownership")
     check_integer_domain(actual, adapter.index_bits)
     return actual, dict(
-        schema="merlin.segmented_frontier_issue.v1",
+        schema="merlin.segmented_frontier_issue",
         source_kernel_sha256=kernel.digest(),
         actual_kernel_sha256=actual.digest(),
         regions=records,
@@ -679,7 +679,7 @@ def verify_dense_segmented_pipeline(
         source_phase_fission=True,
     )
     report.update(
-        schema="merlin.dense_segmented_pipeline.v1",
+        schema="merlin.dense_segmented_pipeline",
         admission=asdict(admission),
         ordered_accumulator_commits=admission.qualification_identity,
         retained_operand="lhs",
@@ -835,7 +835,7 @@ def schedule_dense_segmented_pipeline(
     issue_report = None
     if decision.pipeline_issue_order == OUTPUT_GROUP_PREFETCH:
         issue_report = dict(
-            schema="merlin.segmented_output_group_lookahead.v1",
+            schema="merlin.segmented_output_group_lookahead",
             rhs_slots=2,
             lhs_slots=1,
             full_k_tiles=decision.block.k,

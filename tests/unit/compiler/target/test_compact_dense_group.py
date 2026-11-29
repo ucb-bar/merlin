@@ -37,12 +37,12 @@ def fixture(width=1, *, same_shape=False):
         partial_output_tiles=True,
         partial_output_blocks=True,
     )
-    adapter = replace(ADAPTER, qualification_identity="independent-neutral-group-byte-machine-v1")
+    adapter = replace(ADAPTER, qualification_identity="independent-neutral-group-byte-machine")
     law = DenseLHSReuseLaw(
         adapter.configuration_identity,
         adapter.numerical_policy_identity,
         adapter.qualification_identity,
-        "independent-neutral-retention-and-interleaving-v1",
+        "independent-neutral-retention-and-interleaving",
         lhs_unchanged_by_member_operations=True,
         independent_member_interleaving=True,
         suppressed_loads_no_faults=True,
@@ -326,7 +326,7 @@ def selected_fixture(tmp_path, *, mutate=None):
     return selected, actual
 
 
-def test_selected_v2_multi_buffer_boundary_is_consumed(tmp_path):
+def test_selected_multi_buffer_boundary_is_consumed(tmp_path):
     selected, actual = selected_fixture(tmp_path)
     result = schedule(actual, selected_contracts=selected)
     assert result is not None

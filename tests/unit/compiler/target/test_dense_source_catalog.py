@@ -171,7 +171,7 @@ class Catalog:
 
     def __init__(self, model, *, streaming=False, lose_continuation=False):
         self.selected, _, self.storage, adapter = model
-        self.adapter = replace(adapter, qualification_identity="neutral-source-catalog-byte-machine-v1")
+        self.adapter = replace(adapter, qualification_identity="neutral-source-catalog-byte-machine")
         self.streaming, self.lose_continuation = streaming, lose_continuation
         self.results, self.commands = [], []
         self.manifest = None

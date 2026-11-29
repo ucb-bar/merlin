@@ -443,7 +443,7 @@ def verify_fusion_step(
     if graph.expression(arguments) != consumer:
         raise ValueError("actual fused arithmetic changes operation order, conversion, rounding or saturation")
     return name, {
-        "schema": "merlin.physical_fusion_step.v1",
+        "schema": "merlin.physical_fusion_step",
         "source_sha256": original.digest(),
         "realized_sha256": realized.digest(),
         "capability": capability.record(),

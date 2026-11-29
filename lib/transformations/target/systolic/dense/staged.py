@@ -1,9 +1,10 @@
 # Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/staged.py
 """Finite staged contraction proposals under independently checked effects.
 
-Unlike dense-v1, a descriptor issue is not synchronous completion. The target
-must independently bind these logical effects to its current emitted program;
-this library supplies no target lookup, adapter admission or timing authority.
+Unlike the synchronous dense family (``dense.verification``), a descriptor
+issue is not synchronous completion. The target must independently bind these
+logical effects to its current emitted program; this library supplies no
+target lookup, adapter admission or timing authority.
 """
 
 from __future__ import annotations
@@ -32,11 +33,11 @@ class StagedDenseContract:
     external_buffers_disjoint: bool
     rhs_immutable: bool
     retained_weights: bool
-    schema: str = "merlin.staged_dense.v1"
+    schema: str = "merlin.staged_dense"
 
     def __post_init__(self):
-        if self.schema != "merlin.staged_dense.v1":
-            raise ValueError("unknown staged dense contract version")
+        if self.schema != "merlin.staged_dense":
+            raise ValueError("unknown staged dense contract schema")
         if any(
             type(value) is not str or not value or len(value) > 512
             for value in (self.hardware, self.software, self.numerical_policy, self.execution)
@@ -215,7 +216,7 @@ def rewrite_staged_dense(operations, *, problem, contract, rewrites=(), max_comm
         )
         operations = proposal
     return operations, {
-        "schema": "merlin.checked_staged_dense_proposal.v1",
+        "schema": "merlin.checked_staged_dense_proposal",
         "rewrite_order": [rewrite.name for rewrite in rewrites],
         "before_commands": len(original),
         "after_commands": len(operations),
@@ -723,7 +724,7 @@ def verify_periodic_staged_dense(
     call(body[cursor + 2], "store", dict(acc_row=0, output_row=mi * d, output_col=ni * d, rows=mr, cols=nr), domains)
     call(body[cursor + 3], "drain", {}, domains)
     return {
-        "schema": "merlin.periodic_staged_dense_check.v1",
+        "schema": "merlin.periodic_staged_dense_check",
         "status": "proved_periodic_macro_effects_conditional_on_target_contract",
         "kernel_sha256": kernel.digest(),
         "static_calls": sites,

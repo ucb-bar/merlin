@@ -33,8 +33,8 @@ from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 
 # ---- rolling_window ----------------------------------------------------------------------------
 
-SCHEMA = "merlin.rolling_window.v1"
-GROUP_SCHEMA = "merlin.grouped_rolling_window.v1"
+SCHEMA = "merlin.rolling_window"
+GROUP_SCHEMA = "merlin.grouped_rolling_window"
 
 
 @dataclass(frozen=True)

@@ -30,7 +30,7 @@ from merlin.compiler.target.common.loops.configuration import ConfigurationEffec
 
 # ---- scf_carried_events ------------------------------------------------------------------------
 
-CARRIED_EVENTS = "merlin.scf_commands.carried_events.v1"
+CARRIED_EVENTS = "merlin.scf_commands.carried_events"
 
 
 def loop_event_names(op):
@@ -66,7 +66,7 @@ def verify_carried_events(module, *, max_operations, allow_persistent_state):
     from merlin.compiler.target.common.loops import scf_commands as C
 
     if type(module.attributes.get(CARRIED_EVENTS)) is not builtin.UnitAttr:
-        raise ValueError("loop-carried completion requires the explicit versioned program marker")
+        raise ValueError("loop-carried completion requires the explicit program marker")
     entry = C._entry(module)
     declarations = {op.sym_name.data: op for op in module.body.block.ops if not op.body.blocks}
     work = 0
@@ -478,7 +478,7 @@ def fuse_completion_streams(
     checked = materialize_scf_commands(actual, allow_persistent_state=allow_persistent_state)
     proof = hashlib.sha256(json.dumps([asdict(x) for x in (*left, *right)], sort_keys=True).encode()).hexdigest()
     report = dict(
-        schema="merlin.completion_stream_fusion.v1",
+        schema="merlin.completion_stream_fusion",
         path=path,
         source_kernel_sha256=kernel.digest(),
         actual_kernel_sha256=actual.digest(),

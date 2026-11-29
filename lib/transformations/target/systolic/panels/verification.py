@@ -400,7 +400,7 @@ def _verify_dense_epochs(
         bias_source=bias_source,
     )
     return {
-        "schema": "merlin.dense_panel_pipeline.v1",
+        "schema": "merlin.dense_panel_pipeline",
         "kernel_sha256": kernel.digest(),
         "source": source,
         **({"readout_checking_projection": readout_projection} if readout_projection is not None else {}),
