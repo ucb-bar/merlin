@@ -253,3 +253,27 @@ def test_the_shipped_pins_are_well_formed():
         assert all(len(e["sha256"]) == 64 and "env" in e for e in pin.binaries.values())
         assert all(len(s["commit"]) == 40 for s in pin.sources)
     assert pins.load("verilator").build["memory_model"] == pins.load("gsim").build["memory_model"] == "mm_magic"
+
+
+def test_a_pin_may_list_further_files_per_target(tmp_path, monkeypatch):
+    from merlin.oot import engines
+    from merlin.oot.engines import pins
+
+    files = {name: tmp_path / name for name in ("spike", "model.json", "other.json")}
+    for path in files.values():
+        path.write_text(path.name)
+    monkeypatch.setenv("MERLIN_TEST_TIMING", str(tmp_path))
+    entry = lambda name, digest=None: {"env": "MERLIN_TEST_TIMING", "path": name,  # noqa: E731
+                                       "sha256": digest or pins.sha256(files[name])}  # fmt: skip
+    root = tmp_path / "pins"
+    root.mkdir()
+    pin = {"engine": "spike", "fidelity": "functional", "binaries": {
+        "*": entry("spike"), "*:model": entry("model.json"), "rvv:extra": entry("other.json", "0" * 64)}}  # fmt: skip
+    (root / "spike.json").write_text(json.dumps(pin))
+    engine = engines.get("spike")
+    monkeypatch.setattr(type(engine), "binaries", lambda self, tools, target: {})
+    assert pins.status(engine, None, "gemmini", root).state == "match"
+    files["model.json"].write_text("changed")
+    found = pins.status(engine, None, "gemmini", root)
+    assert found.state == "mismatch" and "binary *:model" in found.reason
+    assert "rvv:extra" not in found.reason

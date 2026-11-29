@@ -49,6 +49,8 @@ class Job:
     target: str
     outcome: Any
     isa: str | None = None
+    # The run accepts a build that differs from its pin (an engine that learns its build while running checks this).
+    unpinned: bool = False
 
 
 class Engine:

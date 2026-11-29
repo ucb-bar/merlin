@@ -79,7 +79,6 @@ def passing(slot, file, cycles=678):
 def engine_with(make_log, monkeypatch, *, hw=HW, watchdog=None, returncode=0, results=True):
     """A FireSim engine whose wrapper and bucket are fakes; ``make_log(slot, file)`` gives each ELF's uartlog."""
     monkeypatch.setenv("MERLIN_FINAL", "1")
-    monkeypatch.delenv("MERLIN_UNPINNED", raising=False)
     holder = {}
 
     def logs_for(files):
@@ -243,8 +242,8 @@ def test_a_platform_other_than_the_pinned_one_is_a_grader_error(tmp_path, monkey
         engine.execute(None, batch, 300)
     assert batch[0].outcome.profile["pinned"] is False and engine.engine_build()["pinned"] is False
     engine, _ = engine_with(passing, monkeypatch, hw=other)
-    monkeypatch.setenv("MERLIN_UNPINNED", "1")
     batch = jobs(tmp_path / "b", 1)
+    batch[0].unpinned = True  # merlin oot run --unpinned
     engine.execute(None, batch, 300)
     assert batch[0].outcome.passed and batch[0].outcome.profile["pinned"] is False
 

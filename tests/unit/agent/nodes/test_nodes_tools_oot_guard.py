@@ -62,3 +62,11 @@ def test_agent_run_offers_approximate_cycles_under_the_same_guard(monkeypatch, c
     assert reply["metrics"]["fidelity"] == "approximate" and "approximate" in reply["summary"]
     (action,) = [a for a in oot.TOOLS[0].actions if a.name == "oot_run"]
     assert "spike-timing" in action.summary and "APPROXIMATE" in action.summary
+
+
+def test_the_agent_cannot_reach_the_fpga(tmp_path, monkeypatch, capsys):
+    from merlin.agent.nodes.tools import oot
+
+    assert "MERLIN_ALLOW_FPGA" in oot.HIDDEN_ENV
+    args = type("A", (), {"count": 1, "max_dim": 8, "engine": "firesim"})()
+    assert oot._run(args) == 2 and "final grader tiers only" in capsys.readouterr().out
