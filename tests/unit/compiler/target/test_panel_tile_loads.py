@@ -73,6 +73,15 @@ def test_actual_wide_panel_keeps_source_products_drains_and_all_bands():
     result.revalidate()
 
 
+# Dense source verification reuses an identical proof within a process, so these
+# counters depend on which tests ran earlier in the same worker. Compare the facts.
+SOURCE_DIAGNOSTICS = {"solver_queries", "reused_solver_queries", "source_proof_reused"}
+
+
+def source_facts(result):
+    return {k: v for k, v in result.realization["source"].items() if k not in SOURCE_DIAGNOSTICS}
+
+
 def evaluated_calls(kernel):
     def value(item, env):
         if isinstance(item, Expr):
@@ -268,7 +277,7 @@ def test_explicit_affine_external_view_preserves_original_bands_and_live_address
                               project=physical_project, encode_band=physical_band)
     result = admit_panel_tile_loads(original, proposal, p, b, r, s, ADAPTER,
                                    project=physical_project, encode_band=physical_band, external_sources=declaration)
-    assert result.realization["source"] == original.realization["source"]
+    assert source_facts(result) == source_facts(original)
     assert result.realization["dynamic_epoch_drains"] == original.realization["dynamic_epoch_drains"]
     result.revalidate()
     # Caller dictionary changes cannot alter the captured declaration. Actual
@@ -362,10 +371,7 @@ def test_readout_batching_composes_with_final_wide_loads_in_either_order():
     assert first_wide.realization["dynamic_epoch_drains"] < wide.realization["dynamic_epoch_drains"]
     assert first_wide.realization["tile_load_projection"]["physical_load_commands"] < (
         first_wide.realization["tile_load_projection"]["expanded_logical_tile_bands"])
-    diagnostic = {"solver_queries", "reused_solver_queries", "source_proof_reused"}
-    assert {k: v for k, v in first_wide.realization["source"].items() if k not in diagnostic} == {
-        k: v for k, v in first_batch.realization["source"].items() if k not in diagnostic
-    }
+    assert source_facts(first_wide) == source_facts(first_batch)
     first_wide.materialize_scf().verify()
     first_wide.revalidate()
     with pytest.raises(ValueError, match="premises"):
