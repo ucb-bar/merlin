@@ -116,6 +116,10 @@ def names() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 
 
-from merlin.oot.engines import local  # noqa: E402,F401  (registers spike and verilator)
+# One line per engine module; each registers its engines on import.
+# isort: off
+from merlin.oot.engines import local  # noqa: E402,F401  (spike and verilator)
+from merlin.oot.engines import spike_timing  # noqa: E402,F401
+# isort: on
 
 __all__ = ["FIDELITIES", "MARKER", "Engine", "Job", "ToolsMissing", "get", "names", "read_result", "register"]
