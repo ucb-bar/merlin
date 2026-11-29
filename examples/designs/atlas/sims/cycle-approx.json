@@ -1,0 +1,27 @@
+{
+  "schema": "merlin.oot.sims.v1",
+  "target": "atlas",
+  "fidelity": "cycle-approx",
+  "about": "Atlas's performance model. Declared, not runnable yet: no driver turns a compiled Atlas program into the .S program text npu_model runs.",
+  "options": [
+    {
+      "name": "npu-model",
+      "driver": null,
+      "about": "npu_model's tick-based, execution-driven performance model (scripts/run.py --hardware_config DefaultHardwareConfig), upstream main.",
+      "sources": [
+        {
+          "name": "npu_model",
+          "repo": "git@github.com:ucb-ee194-tapeout/npu_model.git",
+          "commit": "b97b2f5a97e432141c4ef8504bec396651d77a8f",
+          "env": "MERLIN_EXT_NPU_MODEL"
+        }
+      ],
+      "build": {
+        "hardware_config": "DefaultHardwareConfig"
+      },
+      "binaries": {},
+      "run": {},
+      "remote": null
+    }
+  ]
+}

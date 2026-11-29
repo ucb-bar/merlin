@@ -1,0 +1,374 @@
+"""Simulator declarations without real simulators: levels, choice and fallback, pins, listing, gsim receipts."""
+
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from merlin.oot import cli, engines
+from merlin.oot.engines import base, declarations
+from merlin.oot.engines.drivers import gsim
+from merlin.oot.grading import run as execution
+
+DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
+
+
+@pytest.fixture(autouse=True)
+def _cache(tmp_path, monkeypatch):
+    monkeypatch.setenv(declarations.CACHE_ENV, str(tmp_path / "sha256.json"))
+    monkeypatch.setattr(declarations, "_MEMO", {})
+    monkeypatch.setitem(base._DRIVERS, "fake", Fake)
+
+
+class Fake(engines.Engine):
+    """A driver whose option's ``run`` says whether it is absent, adds a file or reports remote reasons."""
+
+    driver = "fake"
+
+    def command(self, tools, elf, *, isa=None):
+        if self.option.run.get("absent"):
+            raise engines.ToolsMissing(f"no {self.name} on this host")
+        return [str(self.binaries(tools).get("sim", "fake")), str(elf)]
+
+    def binaries(self, tools):
+        if self.option.run.get("absent"):
+            raise engines.ToolsMissing(f"no {self.name} on this host")
+        found = super().binaries(tools)
+        if self.option.run.get("extra"):
+            found["extra"] = Path(self.option.run["extra"])
+        return found
+
+    def check_remote(self, remote):
+        reasons = self.option.run.get("remote_reasons")
+        return list(reasons) if reasons is not None else super().check_remote(remote)
+
+
+def _git(path, *args):
+    subprocess.run(["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True,
+                   capture_output=True)  # fmt: skip
+    return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def _option(name="fake-a", *, run=None, digest=None, sources=(), remote=None, path="sim", driver="fake"):
+    return {"name": name, "driver": driver, "about": "", "sources": list(sources),
+            "build": {"memory_model": "mm_magic"},
+            "binaries": {"sim": {"env": "MERLIN_TEST_SIM_BIN", "path": path,
+                                 "sha256": digest or hashlib.sha256(b"simulator v1").hexdigest()}},
+            "run": run or {}, "remote": remote}  # fmt: skip
+
+
+def _level(sims: Path, fidelity: str, *options, target="t"):
+    sims.mkdir(parents=True, exist_ok=True)
+    doc = {"schema": declarations.SCHEMA, "target": target, "fidelity": fidelity, "about": "", "options": list(options)}
+    (sims / f"{fidelity}.json").write_text(json.dumps(doc, indent=2) + "\n")
+
+
+def _setup(tmp_path, monkeypatch, **option):
+    """A binary, a git checkout of its source and a cycle-accurate level naming both.
+
+    Returns (sims, binary, checkout, commit).
+    """
+    binary = tmp_path / "sim"
+    binary.write_bytes(b"simulator v1")
+    checkout = tmp_path / "src"
+    checkout.mkdir()
+    (checkout / "a.txt").write_text("a")
+    _git(checkout, "init", "-q")
+    _git(checkout, "add", "a.txt")
+    commit = _git(checkout, "commit", "-qm", "one")
+    monkeypatch.setenv("MERLIN_TEST_SIM_SRC", str(checkout))
+    monkeypatch.setenv("MERLIN_TEST_SIM_BIN", str(tmp_path))
+    sims = tmp_path / "design" / "sims"
+    source = {"name": "src", "repo": "r", "commit": commit, "env": "MERLIN_TEST_SIM_SRC"}
+    _level(sims, "cycle-accurate", _option(sources=[source], **option))
+    return sims, binary, checkout, commit
+
+
+def _engine(sims, name="fake-a"):
+    return engines.build(declarations.option(sims, name))
+
+
+def test_a_matching_build_is_pinned(tmp_path, monkeypatch):
+    sims, _, _, commit = _setup(tmp_path, monkeypatch)
+    record = declarations.check(_engine(sims), None)
+    assert record["pinned"] and record["state"] == "match" and "reasons" not in record
+    assert record["sha256"] == {"sim": hashlib.sha256(b"simulator v1").hexdigest()}
+    assert record["sources"][0]["commit"] == commit and record["build"] == {"memory_model": "mm_magic"}
+    assert record["declaration"] == "sims/cycle-accurate.json#fake-a"
+
+
+def test_a_different_binary_is_a_grader_error_unless_unpinned(tmp_path, monkeypatch):
+    sims, binary, _, _ = _setup(tmp_path, monkeypatch)
+    binary.write_bytes(b"simulator v2, rebuilt with other settings")
+    with pytest.raises(declarations.PinMismatch, match="binary sim: .* has sha256"):
+        declarations.check(_engine(sims), None)
+    assert issubclass(declarations.PinMismatch, engines.ToolsMissing)  # so --verdict exits 2
+    record = declarations.check(_engine(sims), None, unpinned=True)
+    assert not record["pinned"] and record["unpinned"] and record["state"] == "mismatch"
+    assert record["sha256"]["sim"] == hashlib.sha256(binary.read_bytes()).hexdigest()
+    (tmp_path / "elsewhere").write_bytes(b"x")
+    _level(sims, "cycle-accurate", _option(run={"extra": str(tmp_path / "elsewhere")}))
+    assert "binary extra: " in declarations.status(_engine(sims), None).reason  # a file the declaration omits
+
+
+def test_a_missing_binary_or_an_absent_engine(tmp_path, monkeypatch):
+    sims, binary, _, _ = _setup(tmp_path, monkeypatch)
+    binary.unlink()
+    found = declarations.status(_engine(sims), None)
+    assert found.state == "absent" and "sim is missing" in found.reason
+    monkeypatch.delenv("MERLIN_TEST_SIM_BIN")
+    assert "$MERLIN_TEST_SIM_BIN is not set" in declarations.status(_engine(sims), None).reason
+    _level(sims, "cycle-accurate", _option(run={"absent": True}))
+    found = declarations.status(_engine(sims), None)
+    assert found.state == "absent" and found.reason == "no fake-a on this host"
+    with pytest.raises(engines.ToolsMissing) as caught:
+        declarations.check(_engine(sims), None, unpinned=True)
+    assert not isinstance(caught.value, declarations.PinMismatch)
+
+
+def test_a_binary_may_be_found_in_several_places_and_be_optional(tmp_path, monkeypatch):
+    sims, binary, _, _ = _setup(tmp_path, monkeypatch)
+    entry = _option()["binaries"]["sim"]
+    entry |= {"env": "MERLIN_TEST_SIM_OVERRIDE", "path": "", "or": [{"env": "MERLIN_TEST_SIM_BIN", "path": "sim"}]}
+    raw = _option()
+    raw["binaries"] = {"sim": entry, "ext": {"env": "MERLIN_TEST_SIM_BIN", "path": "libx.so", "optional": True}}
+    _level(sims, "cycle-accurate", raw)
+    option = declarations.option(sims, "fake-a")
+    assert option.locate("sim") == binary and option.locate("ext") is None  # the override is unset: the next place
+    assert _engine(sims).binaries(None) == {"sim": binary}
+    other = tmp_path / "override"
+    other.write_bytes(b"other")
+    monkeypatch.setenv("MERLIN_TEST_SIM_OVERRIDE", str(other))
+    assert option.locate("sim") == other
+
+
+def test_a_source_checkout_must_be_at_the_commit_and_clean(tmp_path, monkeypatch):
+    sims, _, checkout, _ = _setup(tmp_path, monkeypatch)
+    (checkout / "__pycache__").mkdir()
+    (checkout / "__pycache__" / "x.pyc").write_bytes(b"")
+    assert declarations.status(_engine(sims), None).state == "match"  # untracked bytecode is not a change
+    (checkout / "notes.txt").write_text("n")
+    assert "uncommitted changes: ?? notes.txt" in declarations.status(_engine(sims), None).reason
+    (checkout / "notes.txt").unlink()
+    (checkout / "a.txt").write_text("edited")
+    assert "uncommitted changes: M a.txt" in declarations.status(_engine(sims), None).reason
+    _git(checkout, "commit", "-qam", "two")
+    assert "pinned" in declarations.status(_engine(sims), None).reason
+    monkeypatch.setenv("MERLIN_TEST_SIM_SRC", str(tmp_path / "not-a-checkout"))
+    assert declarations.status(_engine(sims), None).state == "match"  # no local checkout: not checked
+
+
+def test_remote_identifiers_are_compared_by_the_engine(tmp_path, monkeypatch):
+    sims = tmp_path / "sims"
+    remote = {"image": "agfi-1"}
+    raw = {**_option(remote=remote, run={"remote_reasons": []}), "binaries": {}}
+    _level(sims, "fpga-sim", raw)
+    assert declarations.check(_engine(sims), None)["remote"] == remote
+    reason = "platform image agfi-2, pinned agfi-1"
+    _level(sims, "fpga-sim", {**raw, "run": {"remote_reasons": [reason]}})
+    assert declarations.status(_engine(sims), None).reasons == [reason]
+    _level(sims, "fpga-sim", {**raw, "run": {}})
+    assert "cannot compare" in declarations.status(_engine(sims), None).reason
+
+
+def test_digests_are_cached_by_path_mtime_and_size(tmp_path):
+    f = tmp_path / "big"
+    f.write_bytes(b"abc")
+    assert declarations.sha256(f) == hashlib.sha256(b"abc").hexdigest()
+    cache = json.loads((tmp_path / "sha256.json").read_text())
+    cache[str(f.resolve())][2] = "cached"
+    (tmp_path / "sha256.json").write_text(json.dumps(cache))
+    declarations._MEMO.clear()
+    assert declarations.sha256(f) == "cached"  # a later process reads the cache instead of the file
+    f.write_bytes(b"abcd")
+    assert declarations.sha256(f) == hashlib.sha256(b"abcd").hexdigest()
+
+
+def test_a_level_falls_back_in_order_and_never_across_levels(tmp_path, monkeypatch):
+    sims, binary, _, _ = _setup(tmp_path, monkeypatch)
+    absent = _option("fake-absent", run={"absent": True})
+    stale = _option("fake-stale", digest="0" * 64)
+    unbuilt = {**_option("fake-null"), "driver": None}
+    _level(sims, "cycle-accurate", absent, unbuilt, stale, _option("fake-a"))
+    choice = declarations.choose("t", fidelity="cycle-accurate", sims=sims)
+    assert choice.engine.name == "fake-a" and choice.engine_build["pinned"]
+    assert choice.choice["preferred"] == "fake-absent" and choice.choice["rank"] == 3
+    reasons = {s["name"]: s["reason"] for s in choice.choice["skipped"]}
+    assert list(reasons) == ["fake-absent", "fake-null", "fake-stale"]
+    assert "no fake-absent" in reasons["fake-absent"] and "no driver yet" in reasons["fake-null"]
+    assert "not its pinned build" in reasons["fake-stale"]
+    unpinned = declarations.choose("t", fidelity="cycle-accurate", sims=sims, unpinned=True)
+    assert unpinned.engine.name == "fake-stale" and unpinned.engine_build["unpinned"]  # available is enough
+    binary.unlink()
+    with pytest.raises(engines.ToolsMissing, match="no usable cycle-accurate simulator for t") as caught:
+        declarations.choose("t", fidelity="cycle-accurate", sims=sims)
+    assert all(name in str(caught.value) for name in ("fake-absent", "fake-null", "fake-stale", "fake-a"))
+    with pytest.raises(engines.ToolsMissing, match="no cycle-approx simulator declared"):
+        declarations.choose("t", fidelity="cycle-approx", sims=sims)  # never another level
+    with pytest.raises(engines.ToolsMissing, match="declares simulators for t, not u"):
+        declarations.choose("u", fidelity="cycle-accurate", sims=sims)
+
+
+def test_a_named_engine_has_no_fallback(tmp_path, monkeypatch):
+    sims, _, _, _ = _setup(tmp_path, monkeypatch)
+    _level(sims, "cycle-accurate", _option("fake-absent", run={"absent": True}), _option("fake-stale", digest="0" * 64),
+           _option("fake-a"))  # fmt: skip
+    choice = declarations.choose("t", engine="fake-a", sims=sims)
+    assert choice.choice == {"by": "engine", "preferred": "fake-a", "rank": 2, "skipped": []}
+    with pytest.raises(engines.ToolsMissing, match="no fake-absent"):
+        declarations.choose("t", engine="fake-absent", sims=sims)
+    with pytest.raises(declarations.PinMismatch):
+        declarations.choose("t", engine="fake-stale", sims=sims)
+    with pytest.raises(engines.ToolsMissing, match="no simulator 'nope' declared"):
+        declarations.choose("t", engine="nope", sims=sims)
+    with pytest.raises(ValueError, match="not both or neither"):
+        declarations.choose("t", engine="fake-a", fidelity="cycle-accurate", sims=sims)
+
+
+def test_a_level_file_is_checked(tmp_path):
+    sims = tmp_path / "sims"
+    _level(sims, "functional", _option("same"))
+    _level(sims, "cycle-approx", _option("same"))
+    with pytest.raises(ValueError, match="appears twice"):
+        declarations.levels(sims)
+    (sims / "cycle-approx.json").rename(sims / "fast.json")
+    assert [lv.fidelity for lv in declarations.levels(sims)] == ["functional"]  # only the four level names count
+    (sims / "functional.json").write_text(json.dumps({"schema": declarations.SCHEMA, "fidelity": "rtl"}))
+    with pytest.raises(ValueError, match="must be one of"):
+        declarations.levels(sims)
+
+
+def test_the_listing_and_repin(tmp_path, monkeypatch, capsys):
+    sims, binary, checkout, _ = _setup(tmp_path, monkeypatch)
+    source = declarations.option(sims, "fake-a").sources
+    _level(sims, "cycle-accurate", _option(sources=source), _option("fake-b"))
+    _level(sims, "cycle-approx", {**_option("fake-null"), "driver": None})
+    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls: (_ for _ in ()).throw(
+        engines.ToolsMissing("no toolchain"))))  # fmt: skip
+    assert cli.main(["sims", "--sims", str(sims), "--check"]) == 0
+    out = capsys.readouterr().out
+    assert "design       cycle-accurate  0  fake-a                 yes        match     <-" in out
+    assert "design       cycle-accurate  1  fake-b                 yes        match     \n" in out
+    assert "fake-null" in out and "no driver yet" in out
+    binary.write_bytes(b"simulator v2")
+    assert cli.main(["sims", "--sims", str(sims), "--check", "--json"]) == 1
+    rows = {r["engine"]: r for r in json.loads(capsys.readouterr().out)["options"]}
+    assert (rows["fake-a"]["available"], rows["fake-a"]["pin"], rows["fake-a"]["fidelity"]) == (
+        True, "mismatch", "cycle-accurate")  # fmt: skip
+    assert "sha256" in rows["fake-a"]["reasons"][0] and not any(r["chosen"] for r in rows.values())
+    monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path / "run"))
+    assert cli.main(["sims", "--sims", str(sims), "--repin", "fake-a"]) == 2  # not from inside an agent's run
+    monkeypatch.delenv("MERLIN_LOOP_RUN_DIR")
+    capsys.readouterr()
+    assert cli.main(["sims", "--sims", str(sims), "--repin", "fake-a"]) == 0
+    diff = capsys.readouterr().out
+    assert "cycle-accurate.json" in diff.splitlines()[0] and hashlib.sha256(b"simulator v2").hexdigest() in diff
+    assert json.loads((sims / "cycle-accurate.json").read_text())["options"][1]["name"] == "fake-b"  # others kept
+    capsys.readouterr()
+    assert cli.main(["sims", "--sims", str(sims), "--json"]) == 0
+    rows = {r["engine"]: r for r in json.loads(capsys.readouterr().out)["options"]}
+    assert rows["fake-a"]["pin"] == "match" and rows["fake-b"]["pin"] == "mismatch"  # same file, own entry
+    (checkout / "a.txt").write_text("dirty")
+    assert cli.main(["sims", "--sims", str(sims), "--repin", "fake-a"]) == 2  # a dirty checkout cannot be pinned
+    assert "uncommitted changes" in capsys.readouterr().err
+    empty = tmp_path / "other" / "sims"
+    empty.mkdir(parents=True)
+    assert cli.main(["sims", "--design", str(empty.parent), "--design", str(tmp_path / "design")]) == 0
+    assert "other        no simulator declared" in capsys.readouterr().out
+
+
+def test_a_run_chooses_before_any_work_and_records_the_choice(tmp_path, monkeypatch, capsys):
+    sims, binary, _, _ = _setup(tmp_path, monkeypatch)
+    _level(sims, "cycle-accurate", _option(), _option("fake-b", path="sim-b"))
+    (tmp_path / "sim-b").write_bytes(b"simulator v1")
+    binary.write_bytes(b"simulator v2")
+    built = []
+
+    def one(repo, command, plan, program, index, seed, dest, **kwargs):
+        built.append(kwargs["engine"].name)
+        return execution.Outcome(program.name, program.family, program.shape, True, "7 cycles", cycles=7)
+
+    monkeypatch.setattr(execution, "_one", one)
+    monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "t", "accepts": ("matmul",),
+                                                                        "build": None, "compile": []})())  # fmt: skip
+    monkeypatch.setattr(execution, "resolve", lambda repo: None)
+    tools = type("Tools", (), {"compile_env": lambda self: {}})()
+    with pytest.raises(declarations.PinMismatch):
+        execution.run(tmp_path, engine="fake-a", count=2, seed=5, out=tmp_path / "o", tools=tools, sims=sims)
+    assert built == []
+    report = execution.run(tmp_path, fidelity="cycle-accurate", count=2, seed=5, out=tmp_path / "o", tools=tools,
+                           sims=sims)  # fmt: skip
+    verdict = execution.verdict(report)
+    assert built == ["fake-b", "fake-b"] and verdict["passed"]
+    metrics = verdict["metrics"]
+    assert (metrics["engine"], metrics["fidelity"]) == ("fake-b", "cycle-accurate")
+    assert metrics["engine_choice"]["preferred"] == "fake-a" and metrics["engine_choice"]["rank"] == 1
+    assert "not its pinned build" in metrics["engine_choice"]["skipped"][0]["reason"]
+    report = execution.run(tmp_path, engine="fake-a", count=2, seed=5, out=tmp_path / "o", tools=tools, sims=sims,
+                           unpinned=True)  # fmt: skip
+    verdict = execution.verdict(report)
+    assert verdict["passed"] and verdict["metrics"]["engine_build"]["pinned"] is False
+    assert verdict["summary"].endswith("; engine build mismatch, not pinned")
+    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls: tools))
+    common = [str(tmp_path), "--sims", str(sims), "--verdict", "--seed", "1"]
+    assert cli.main(["run", *common, "--engine", "fake-a", "--out", str(tmp_path / "o1")]) == 2
+    assert "not its pinned build" in capsys.readouterr().err
+    assert cli.main(["run", *common, "--fidelity", "cycle-accurate", "--out", str(tmp_path / "o2")]) == 0
+    assert json.loads(capsys.readouterr().out)["metrics"]["engine"] == "fake-b"
+    assert cli.main(["run", *common, "--fidelity", "functional", "--out", str(tmp_path / "o3")]) == 2
+    assert "no functional simulator declared" in capsys.readouterr().err
+
+
+def test_gsim_finds_its_emulator_and_honours_its_receipt(tmp_path, monkeypatch):
+    option = declarations.option(DESIGNS / "gemmini" / "sims", "gsim")
+    assert option.binaries["emulator"]["env"] == "MERLIN_GEMMINI_GSIM"
+    sims = tmp_path / "sims"
+    raw = option.to_dict() | {"binaries": {"emulator": {"env": "MERLIN_TESTCHIP_GSIM", "path": "",
+                                                        "or": [{"env": "MERLIN_GSIM_EMU_TESTCHIP", "path": ""}]}}}
+    _level(sims, "cycle-accurate", raw, target="testchip")
+    engine = _engine(sims, "gsim")
+    assert engine.fidelity == "cycle-accurate" and engine.driver == "gsim"
+    monkeypatch.delenv("MERLIN_TESTCHIP_GSIM", raising=False)
+    monkeypatch.delenv("MERLIN_GSIM_EMU_TESTCHIP", raising=False)
+    monkeypatch.setenv(gsim.REQUIRE_RECEIPT, "0")
+    with pytest.raises(engines.ToolsMissing, match=r"\$MERLIN_TESTCHIP_GSIM is not set"):
+        engine.command(None, Path("a.elf"))
+    emulator = tmp_path / "emulator"
+    emulator.write_bytes(b"model")
+    monkeypatch.setenv("MERLIN_GSIM_EMU_TESTCHIP", str(emulator))  # the second place
+    assert engine.command(None, Path("a.elf")) == [str(emulator), "a.elf", "+loadmem=a.elf", "+max-cycles=200000000"]
+    monkeypatch.setenv(gsim.REQUIRE_RECEIPT, "1")
+    with pytest.raises(engines.ToolsMissing, match="no build_receipt.json"):
+        engine.binaries(None)
+    receipt = {"artifacts": {"binary": {"sha256": hashlib.sha256(b"model").hexdigest()},
+                             "firrtl": {"sha256": "f" * 64}}, "schema_version": "merlin.gsim-model-build.v3",
+               "commands": [{"stage": "emit", "argv": ["gsim", "--dynamic-clocks", "--dir=/x", "T.fir"]}]}  # fmt: skip
+    (tmp_path / "build_receipt.json").write_text(json.dumps(receipt))
+    assert engine.binaries(None) == {"emulator": emulator}
+    observed = engine.observed_build(None)
+    assert observed["firrtl_sha256"] == "f" * 64 and observed["emitter_flags"] == ["--dynamic-clocks"]
+    emulator.write_bytes(b"another model")
+    with pytest.raises(engines.ToolsMissing, match="describes another binary"):
+        engine.binaries(None)
+
+
+def test_the_shipped_declarations_are_well_formed():
+    gemmini = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "gemmini" / "sims")}
+    assert {f: [o.name for o in lv.options] for f, lv in gemmini.items()} == {
+        "functional": ["spike"], "cycle-approx": ["spike-timing"], "cycle-accurate": ["verilator", "gsim"],
+        "fpga-sim": ["firesim"]}  # fmt: skip
+    for lv in gemmini.values():
+        assert lv.target == "gemmini"
+        for o in lv.options:
+            assert o.driver in engines.driver_names() and engines.build(o).fidelity == lv.fidelity
+            assert all(len(e["sha256"]) == 64 for e in o.binaries.values())
+            assert all(len(s["commit"]) == 40 for s in o.sources)
+    accurate = gemmini["cycle-accurate"].options
+    assert accurate[0].build["memory_model"] == accurate[1].build["memory_model"] == "mm_magic"
+    atlas = declarations.levels(DESIGNS / "atlas" / "sims")
+    assert [lv.fidelity for lv in atlas] == ["functional", "cycle-approx", "cycle-accurate"]
+    assert all(o.driver is None and o.target == "atlas" for lv in atlas for o in lv.options)
+    assert declarations.levels(DESIGNS / "mx_gemmini" / "sims") == []
+    assert all((d / "sims" / "README.md").is_file() for d in (DESIGNS / n for n in ("gemmini", "atlas", "mx_gemmini")))

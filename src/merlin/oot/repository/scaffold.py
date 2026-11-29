@@ -14,7 +14,18 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from merlin.oot.manifest import FLAVORS, IFACE, INPUT, INPUTS, MANIFEST, OUTPUT, PREPARED, SCHEMA, load, parse
+from merlin.oot.repository.manifest import (
+    FLAVORS,
+    IFACE,
+    INPUT,
+    INPUTS,
+    MANIFEST,
+    OUTPUT,
+    PREPARED,
+    SCHEMA,
+    load,
+    parse,
+)
 
 
 def _camel(*words: str) -> str:
@@ -160,7 +171,7 @@ def vendor(base: Path, dest: Path, *, commit: str | None = None) -> dict:
     import shutil
     import subprocess
 
-    from merlin.oot.composition import base_digest
+    from merlin.oot.repository.composition import base_digest
 
     target = load(base).target
     path = f"base/{target}-mlir"

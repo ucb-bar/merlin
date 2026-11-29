@@ -1,4 +1,4 @@
-"""FireSim: the Gemmini SoC on an AWS F2 FPGA, through this host's ``fpga-run-elf`` wrapper.
+"""FireSim: a SoC bitstream on an AWS F2 FPGA, through this host's ``fpga-run-elf`` wrapper.
 
 The machine has one F2 slot and no queue. ``fpga-run-elf [-n NAME] [--max-cycles N]
 ELF [ELF2] [ELF3]`` holds a local lock, refuses while another FireSim command is active
@@ -10,20 +10,23 @@ has kept; this run's ELFs are the ``<date>-elf-run/elf-run<slot>/`` directories 
 with a ``uartlog`` (the harness's output and FireSim's ``*** PASSED/FAILED ***`` line) and
 a ``HW_CFG_SUMMARY`` (hardware config and AGFI).
 
-The engine is for final tiers only. It refuses to run unless ``MERLIN_FINAL=1`` (set for
+The declaration's ``run`` names the ``wrapper``, the AWS ``region``, the ``results`` prefix,
+``batch`` (ELFs per submission) and ``max_cycles``; ``remote`` the platform identifiers a run
+must report (hardware config, AGFI, host clock).
+
+Fidelity ``fpga-sim`` is for final tiers only. It refuses to run unless ``MERLIN_FINAL=1`` (set for
 a final grader tier) or ``MERLIN_ALLOW_FPGA=1`` is in the process environment (never read
 from ``.env``), so an in-loop tier cannot hold the single F2. A busy slot or a failing
 wrapper is a grader error (:class:`EngineUnavailable`, a ``ToolsMissing``); a program
 the stall watchdog kills is a failing program. The wrapper runs in its own session and is
 never killed, so it always tears the F2 down itself.
 
-Cycle counts are the harness's ``mcycle`` delta on the FPGA's memory system (4 MB LLC,
-DDR3); they do not compare with Verilator's or gsim's.
+Cycle counts are the harness's ``mcycle`` delta on the FPGA's memory system; they do not
+compare with cycle-accurate ones.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -35,11 +38,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from merlin.oot.engines import Engine, Job, ToolsMissing, read_result, register
+from merlin.oot.engines.base import Engine, Job, ToolsMissing, read_result, register
 
-WRAPPER = "fpga-run-elf"
+WRAPPER = "fpga-run-elf"  # the default; a declaration may name another
 BUSY = (3, 4, 75)
-PIN = Path(__file__).parent / "pins" / "firesim.json"
 ALLOW_ENV = "MERLIN_ALLOW_FPGA"
 MAX_CYCLES_ENV = "MERLIN_FIRESIM_MAX_CYCLES"
 # FireSim reads +max-cycles with atoi, so the backstop must fit an int. 2e9 target cycles is under 30 s of FPGA time.
@@ -83,9 +85,10 @@ def submit(argv: list[str], timeout_s: float, log: Path) -> Submission:
             returncode = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             command = re.search(r"SSM cmd: (\S+)", log.read_text())
-            attach = f"; re-attach: {WRAPPER} --resume-command {command.group(1)}" if command else ""
+            attach = f"; re-attach: {Path(argv[0]).name} --resume-command {command.group(1)}" if command else ""
             raise EngineUnavailable(
-                f"{WRAPPER} still running after {timeout_s:.0f}s; left running so it tears the F2 down itself "
+                f"{Path(argv[0]).name} still running after {timeout_s:.0f}s; left running so it tears the F2 down "
+                "itself "
                 f"(log {log}{attach})"
             ) from None
     return Submission(returncode, log.read_text(), started, round(time.monotonic() - clock, 1))
@@ -119,10 +122,6 @@ class S3:
         return self._aws("s3", "cp", url, "-")
 
 
-def load_pin(path: Path = PIN) -> dict[str, Any]:
-    return json.loads(path.read_text())
-
-
 def _aws_ready() -> str | None:
     """Why AWS is unusable from this host, or None (checked once per process)."""
     if shutil.which("aws") is None:
@@ -141,8 +140,9 @@ def label(jobs: list[Job]) -> str:
     return clean[:48]
 
 
-def max_cycles() -> int:
-    value = int(os.environ.get(MAX_CYCLES_ENV) or DEFAULT_MAX_CYCLES)
+def max_cycles(declared: int | None = None) -> int:
+    """``$MERLIN_FIRESIM_MAX_CYCLES``, else the declaration's ``run.max_cycles``, capped at what FireSim reads."""
+    value = int(os.environ.get(MAX_CYCLES_ENV) or declared or DEFAULT_MAX_CYCLES)
     return max(1, min(value, MAX_CYCLES_LIMIT))
 
 
@@ -193,7 +193,7 @@ def interpret(uartlog: str, *, watchdog: bool, limit: int) -> tuple[bool, int | 
         passed, cycles, detail = read_result(uartlog, 1, "firesim")
         killed = watchdog or "Killed" in uartlog or 'COMMAND_EXIT_CODE="137"' in uartlog
         if killed and not passed:
-            return False, cycles, f"firesim: {STALL_WATCHDOG}, e.g. a Gemmini DMA wait that never completes)"
+            return False, cycles, f"firesim: {STALL_WATCHDOG}, e.g. an accelerator DMA wait that never completes)"
         return False, cycles, detail
     return read_result(uartlog, code, "firesim")
 
@@ -236,68 +236,70 @@ def watchdog_fired(s3, prefix: str, keys: list[str], since: datetime) -> bool:
 # ---- the engine -------------------------------------------------------------------------------
 
 
+@register
 class FireSim(Engine):
-    name = "firesim"
-    fidelity = "fpga"
-    batch = 3
+    driver = "firesim"
+    batch_default = 3
 
-    def __init__(self, *, submitter: Callable[[list[str], float, Path], Submission] = submit, s3=None,
-                 which: Callable[[str], str | None] = shutil.which, aws_check: Callable[[], str | None] | None = None,
-                 pin: dict[str, Any] | None = None):  # fmt: skip
+    def __init__(self, option, *, submitter: Callable[[list[str], float, Path], Submission] = submit, s3=None,
+                 which: Callable[[str], str | None] = shutil.which,
+                 aws_check: Callable[[], str | None] | None = None):  # fmt: skip
+        super().__init__(option)
         self.submitter = submitter
-        self.s3 = s3 if s3 is not None else S3()
+        self.s3 = s3 if s3 is not None else S3(option.run.get("region", "us-west-2"))
         self.which = which
         self._aws_check = aws_check or _aws_ready
         self._aws_problem: str | None | bool = False  # False: not checked yet
-        self.pin = pin if pin is not None else load_pin()
         self.last_reported: dict[str, Any] = {}
 
+    @property
+    def wrapper(self) -> str:
+        return self.option.run.get("wrapper", WRAPPER)
+
+    def limit(self) -> int:
+        return max_cycles(self.option.run.get("max_cycles"))
+
     # The single F2 serves the whole machine: refuse anything that is not a final tier or an explicit opt-in.
-    def check(self, target: str) -> str:
+    def check(self) -> str:
         if os.environ.get("MERLIN_FINAL") != "1" and os.environ.get(ALLOW_ENV) != "1":
             raise EngineUnavailable(
                 f"firesim runs only in final grader tiers (MERLIN_FINAL=1) or with {ALLOW_ENV}=1: the machine has one "
                 "F2 and a job holds it for minutes"
             )
-        wrapper = self.which(WRAPPER)
+        wrapper = self.which(self.wrapper)
         if wrapper is None:
-            raise ToolsMissing(f"no {WRAPPER} on PATH: this host cannot reach the FPGA")
-        want = self.pin.get("build", {}).get("target")
-        if want and target != want:
-            raise ToolsMissing(
-                f"firesim has only the {want} bitstream ({self.pin['remote']['hw_config']}), not {target}"
-            )
+            raise ToolsMissing(f"no {self.wrapper} on PATH: this host cannot reach the FPGA")
         if self._aws_problem is False:
             self._aws_problem = self._aws_check()
         if self._aws_problem:
             raise ToolsMissing(f"firesim: {self._aws_problem}")
         return wrapper
 
-    def command(self, tools, elf: Path, target: str, *, isa: str | None = None) -> list[str]:
-        wrapper = self.check(target)
+    def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
+        wrapper = self.check()
         name = re.sub(r"[^A-Za-z0-9._-]", "", elf.stem)[:48] or "merlin"
-        return [wrapper, "-n", name, "--max-cycles", str(max_cycles()), str(elf)]
+        return [wrapper, "-n", name, "--max-cycles", str(self.limit()), str(elf)]
 
     def execute(self, tools, jobs: list[Job], timeout_s: float) -> None:
         for first in range(0, len(jobs), self.batch):
             self._submit(jobs[first : first + self.batch], timeout_s)
 
     def _submit(self, jobs: list[Job], timeout_s: float) -> None:
-        wrapper = self.check(jobs[0].target)
-        name, limit = label(jobs), max_cycles()
+        wrapper = self.check()
+        name, limit = label(jobs), self.limit()
         argv = [wrapper, "-n", name, "--max-cycles", str(limit), *(str(j.elf.resolve()) for j in jobs)]
-        log = jobs[0].dest / f"{WRAPPER}.log"
+        log = jobs[0].dest / f"{self.wrapper}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         run = self.submitter(argv, max(timeout_s, MIN_WAIT_S), log)
         tail = " | ".join(line.strip() for line in run.stdout.strip().splitlines()[-3:])
         if run.returncode in BUSY:
-            raise FpgaBusy(f"the F2 is busy ({WRAPPER} exit {run.returncode}): {tail}; check with fpga-status")
+            raise FpgaBusy(f"the F2 is busy ({self.wrapper} exit {run.returncode}): {tail}; check with fpga-status")
         if run.returncode != 0:
-            raise EngineUnavailable(f"{WRAPPER} exit {run.returncode}: {tail}")
+            raise EngineUnavailable(f"{self.wrapper} exit {run.returncode}: {tail}")
         uploads = dict(re.findall(r">> upload (.+?) -> s3://\S+?/firesim-elfs/(\S+)", run.stdout))
         files = {id(j): uploads.get(str(j.elf.resolve())) for j in jobs}
         if not all(files.values()):
-            raise EngineUnavailable(f"{WRAPPER} printed no upload for some ELFs: {tail}")
+            raise EngineUnavailable(f"{self.wrapper} printed no upload for some ELFs: {tail}")
         command = m.group(1) if (m := re.search(r"SSM cmd: (\S+)", run.stdout)) else None
         status = m.group(1) if (m := re.search(r">> run: (\w+)", run.stdout)) else None
         prefix, keys, slots = self._results(run, list(files.values()))
@@ -319,7 +321,7 @@ class FireSim(Engine):
             outcome.passed, outcome.cycles, outcome.detail = interpret(uartlog, watchdog=fired, limit=limit)
             found = reported(uartlog, summary)
             self.last_reported = found
-            remote = self.pin.get("remote") or {}
+            remote = self.option.remote or {}
             mismatches += [
                 f"{k}: pinned {v!r}, reported {found[k]!r}" for k, v in remote.items() if not same(found.get(k, v), v)
             ]
@@ -331,7 +333,8 @@ class FireSim(Engine):
         if mismatches and not any(job.unpinned for job in jobs):
             for job in jobs:
                 job.outcome.profile["pinned"] = False
-            raise PinMismatch(f"FireSim platform differs from pins/firesim.json: {'; '.join(sorted(set(mismatches)))}")
+            differs = "; ".join(sorted(set(mismatches)))
+            raise PinMismatch(f"FireSim platform differs from {self.option.where}: {differs}")
         for job in jobs:
             job.outcome.profile["pinned"] = not mismatches
 
@@ -339,7 +342,7 @@ class FireSim(Engine):
         """The run's results prefix (as printed, else the first one created since submission), its objects, slots."""
         candidates = re.findall(r"results -> (s3://\S+?/firesim-runs/[^/\s]+/)", run.stdout)[-1:]
         if not candidates:
-            root = self.pin.get("build", {}).get("results", "")
+            root = self.option.run.get("results", "")
             stamp = run.started.strftime("%Y%m%dT%H%M%SZ")
             candidates = sorted(p for p in self.s3.prefixes(root) if p.rstrip("/").rsplit("/", 1)[-1] >= stamp)
         for prefix in candidates:
@@ -349,17 +352,14 @@ class FireSim(Engine):
                 return prefix, keys, slots
         return (candidates[0] if candidates else None), [], {}
 
-    def check_remote(self, remote: dict[str, Any], target: str) -> list[str]:
+    def check_remote(self, remote: dict[str, Any]) -> list[str]:
         """Nothing to compare before a run: the platform reports its identifiers in each run's results,
         which ``_submit`` compares with the pin."""
         return []
 
     def engine_build(self) -> dict[str, Any]:
         """The identifiers a verdict's engine build carries for this engine: the pin and what the last run reported."""
-        remote = self.pin.get("remote") or {}
+        remote = self.option.remote or {}
         pinned = all(same(self.last_reported.get(k, v), v) for k, v in remote.items())
-        return {"pinned": pinned, "sources": self.pin.get("sources", []), "remote": remote,
+        return {"pinned": pinned, "sources": list(self.option.sources), "remote": remote,
                 "reported": dict(self.last_reported)}  # fmt: skip
-
-
-register(FireSim())

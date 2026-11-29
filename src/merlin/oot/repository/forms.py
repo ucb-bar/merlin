@@ -2,7 +2,7 @@
 
 A repository whose input is ``merlin_iface.v1`` lists its forms under ``accepts`` in
 ``merlin-oot.json``. Merlin refuses to hand it a dispatch of any other form
-(:func:`merlin.oot.hooks.admit_forms`), and the probe and ``merlin oot run`` draw
+(:func:`merlin.oot.repository.hooks.admit_forms`), and the probe and ``merlin oot run`` draw
 programs of every listed form. A form is ``dispatch`` followed by the features it
 uses, in this order:
 

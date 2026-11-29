@@ -1,0 +1,25 @@
+{
+  "schema": "merlin.oot.sims.v1",
+  "target": "atlas",
+  "fidelity": "functional",
+  "about": "Atlas's instruction semantics only: correctness, no timing. Declared, not runnable yet: no driver turns a compiled Atlas program into the functional assembly npu_model reads.",
+  "options": [
+    {
+      "name": "npu-model-functional",
+      "driver": null,
+      "about": "npu_model's functional interpreter for functional assembly (.fs; docs/functional-assembly.md in the repository), upstream main.",
+      "sources": [
+        {
+          "name": "npu_model",
+          "repo": "git@github.com:ucb-ee194-tapeout/npu_model.git",
+          "commit": "b97b2f5a97e432141c4ef8504bec396651d77a8f",
+          "env": "MERLIN_EXT_NPU_MODEL"
+        }
+      ],
+      "build": {},
+      "binaries": {},
+      "run": {},
+      "remote": null
+    }
+  ]
+}

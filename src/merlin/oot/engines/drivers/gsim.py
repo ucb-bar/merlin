@@ -1,11 +1,10 @@
-"""gsim: the same elaborated RTL as the Verilator simulation, compiled to C++ by gsim.
+"""gsim: elaborated RTL compiled to C++ by gsim (``github.com/copparihollmann/gsim``).
 
-gsim (``github.com/copparihollmann/gsim``) emits a C++ model from the SoC's FIRRTL; the
-chipyard harness in that repository links it with the test chip's TSI loader, UART and
-``mm_magic`` memory. The binary for a target is ``$MERLIN_<TARGET>_GSIM``, else the older
-spelling ``$MERLIN_GSIM_EMU_<TARGET>`` (environment, else ``.env``). It runs
-``emulator <elf> +loadmem=<elf> +max-cycles=N``: the UART goes to stdout, the guest's exit
-code becomes the process's, and a run out of cycles exits 124.
+gsim emits a C++ model from the SoC's FIRRTL; the chipyard harness in that repository links
+it with the test chip's TSI loader, UART and ``mm_magic`` memory. Role: ``emulator``. The
+command is the emulator followed by ``run.args`` (e.g. ``["{elf}", "+loadmem={elf}",
+"+max-cycles=N"]``): the UART goes to stdout, the guest's exit code becomes the process's,
+and a run out of cycles exits 124.
 
 The builder writes ``build_receipt.json`` beside the binary (``merlin.gsim-model-build.v<N>``):
 the FIRRTL, emitter and compiler digests behind those bytes. A receipt that names another
@@ -20,17 +19,11 @@ from pathlib import Path
 from typing import Any
 
 from merlin.common.paths import env as config_env
-from merlin.common.paths import target_env_name
-from merlin.oot.engines import Engine, ToolsMissing, register
+from merlin.oot.engines.base import Engine, ToolsMissing, register
+from merlin.oot.engines.declarations import sha256
 
 RECEIPT = "build_receipt.json"
 REQUIRE_RECEIPT = "MERLIN_GSIM_REQUIRE_RECEIPT"
-MAX_CYCLES = 200_000_000
-
-
-def env_names(target: str) -> tuple[str, str]:
-    """The variables naming a target's emulator, in order: ``MERLIN_<TARGET>_GSIM``, ``MERLIN_GSIM_EMU_<TARGET>``."""
-    return target_env_name(target, "gsim"), f"MERLIN_GSIM_EMU_{target.upper()}"
 
 
 @lru_cache(maxsize=8)
@@ -49,19 +42,13 @@ def receipt(binary: Path) -> dict[str, Any] | None:
         raise ToolsMissing(f"gsim: unreadable {path}: {exc}") from exc
 
 
+@register
 class Gsim(Engine):
-    name = "gsim"
-    fidelity = "rtl"
+    driver = "gsim"
 
-    def emulator(self, target: str) -> Path:
-        """This target's emulator, checked against its receipt; raises ToolsMissing."""
-        from merlin.oot.engines.pins import sha256
-
-        names = env_names(target)
-        configured = next((value for value in map(config_env, names) if value), None)
-        if not configured or not Path(configured).is_file():
-            raise ToolsMissing(f"no gsim emulator for {target}: set {names[0]} (or {names[1]})")
-        binary = Path(configured)
+    def emulator(self) -> Path:
+        """The declared emulator, checked against its receipt; raises ToolsMissing."""
+        binary = self.option.locate("emulator")
         found = receipt(binary)
         if found is None:
             if (config_env(REQUIRE_RECEIPT) or "").strip().lower() in ("1", "true", "yes", "on"):
@@ -72,15 +59,14 @@ class Gsim(Engine):
             raise ToolsMissing(f"gsim: {binary.parent / RECEIPT} describes another binary (sha256 {bound})")
         return binary
 
-    def command(self, tools, elf: Path, target: str, *, isa: str | None = None) -> list[str]:
-        binary = self.emulator(target)
-        return [str(binary), str(elf), f"+loadmem={elf}", f"+max-cycles={MAX_CYCLES}"]
+    def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
+        return [str(self.emulator()), *self.args(elf)]
 
-    def binaries(self, tools, target: str) -> dict[str, Path]:
-        return {target: self.emulator(target)}
+    def binaries(self, tools) -> dict[str, Path]:
+        return {"emulator": self.emulator()}
 
-    def observed_build(self, tools, target: str) -> dict[str, Any]:
-        found = receipt(self.emulator(target)) or {}
+    def observed_build(self, tools) -> dict[str, Any]:
+        found = receipt(self.emulator()) or {}
         artifacts, emitters = found.get("artifacts") or {}, found.get("tools") or {}
         flags = next((c["argv"][1:-1] for c in found.get("commands", []) if c.get("stage") == "emit"), [])
         observed = {
@@ -92,6 +78,3 @@ class Gsim(Engine):
             "receipt_schema": found.get("schema_version"),
         }
         return {k: v for k, v in observed.items() if v}
-
-
-register(Gsim())

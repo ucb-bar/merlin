@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 from oot_fixtures import fill
 
-from merlin.oot import forms, hooks, layout, probe, scaffold
-from merlin.oot.manifest import IFACE, ManifestError, load, parse
+from merlin.oot.grading import probe
+from merlin.oot.repository import forms, hooks, layout, scaffold
+from merlin.oot.repository.manifest import IFACE, ManifestError, load, parse
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests" / "fixtures" / "frontend"
@@ -70,7 +71,7 @@ def test_form_names_follow_one_grammar():
 def test_drawn_programs_are_v1_and_mean_their_form(form):
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import verify
-    from merlin.oot.run import inputs_for, signature
+    from merlin.oot.grading.run import inputs_for, signature
 
     shape, extra = forms.draw_shape(random.Random(form), form, 12)
     text = forms.program(form, shape["m"], shape["k"], shape["n"], unit="gemmini", **extra)

@@ -15,7 +15,7 @@ program, compiled with ``riscv64-unknown-elf-gcc`` when that is on ``PATH`` (as
 
 from pathlib import Path
 
-from merlin.oot import scaffold
+from merlin.oot.repository import scaffold
 
 DIALECT = """from xdsl.irdl import IRDLOperation, irdl_op_definition
 
@@ -168,3 +168,27 @@ def fill_extension(root: Path) -> Path:
         EXT_FINISH.format(pass_name="convert-saturn-gemmini-matrix-to-llvm")
     )
     return root
+
+
+def fake_sims(directory: Path, monkeypatch, *levels: str) -> Path:
+    """A ``sims/`` directory with one option per level, ``fake-<level>``, run by a driver that runs nothing.
+
+    The option declares no binaries or sources, so it is available and matches its pin on any host.
+    """
+    import json
+
+    from merlin.oot.engines import Engine, base, declarations
+
+    class Fake(Engine):
+        driver = "fake-sims"
+
+        def command(self, tools, elf, *, isa=None):
+            return ["fake", str(elf)]
+
+    monkeypatch.setitem(base._DRIVERS, Fake.driver, Fake)
+    directory.mkdir(parents=True, exist_ok=True)
+    for level in levels:
+        option = {"name": f"fake-{level}", "driver": Fake.driver, "binaries": {}, "sources": []}
+        doc = {"schema": declarations.SCHEMA, "target": "gemmini", "fidelity": level, "options": [option]}
+        (directory / f"{level}.json").write_text(json.dumps(doc))
+    return directory

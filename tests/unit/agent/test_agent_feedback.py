@@ -11,7 +11,7 @@ from merlin.agent import Architect, ConfigError, Experiment, StopReason, load_co
 from merlin.agent.codex import TurnStatus
 from merlin.agent.config import GradeTier
 from merlin.agent.experiments import resolve
-from merlin.oot import provenance
+from merlin.oot.repository import provenance
 
 # A gating tier that always passes and measures on an approximate engine; its cycles fall each round.
 PERF = """import json, os

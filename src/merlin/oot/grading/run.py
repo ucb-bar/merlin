@@ -3,8 +3,9 @@
 ``check`` and ``probe`` confirm that a repository lowers fresh programs through
 every level; neither executes the output, so a well-formed but wrong instruction
 stream passes them. A cheap tier may eliminate; it may never certify. This module
-runs each compiled program on an engine (Spike, or the cycle-accurate Verilator
-simulation of the SoC) and compares every output element with Merlin's reference.
+runs each compiled program on a simulator the target's design declares (functional,
+cycle-approx, cycle-accurate or fpga-sim) and compares every output element with
+Merlin's reference.
 
 The C ABI ``merlin.c.v1``. The compiler's ``compile.json`` names an ``artifact``
 (an object file or assembly for RV64GC, ``lp64d``, ``medany``) that defines::
@@ -34,19 +35,16 @@ For each program drawn (as the probe draws them), ``run``:
    ``test.ld``;
 4. runs the ELF on the engine with a time limit.
 
-Engines live in :mod:`merlin.oot.engines`, each with a fidelity (functional,
-approximate, rtl, fpga) that the verdict reports beside the cycle counts. Before any
-work the engine's build is checked against its pin (:mod:`merlin.oot.engines.pins`);
-a mismatch is a grader error unless ``unpinned``, and the verdict records the result
-as ``metrics.engine_build``.
+A run asks for a fidelity level (``fidelity``) or one simulator by name (``engine``).
+The design's ``sims/<fidelity>.json`` lists the options for a level in preference order;
+the first that is on this host and matches its pin runs, and the verdict records which
+one, why any before it were skipped (``metrics.engine_choice``), its fidelity and its pin
+state (``metrics.engine_build``). See :mod:`merlin.oot.engines`. No usable option, or a
+named engine that is absent or differs from its pin (unless ``unpinned``), is a grader
+error raised before any work.
 
-The ELFs are self-checking, so the same files run on FireSim with ``fpga-run-elf``.
-Tools come from the chipyard checkout ``$MERLIN_EXT_CHIPYARD`` (environment or
-``.env``): the toolchain in ``$RISCV`` or its ``.conda-env/riscv-tools``, and Spike
-from there, with ``--extension=<target>`` when ``lib<target>.so`` is installed beside
-it. The Verilator simulator is ``$MERLIN_<TARGET>_VERILATOR``, else
-``sims/verilator/simulator-chipyard.harness-<Target>RocketConfig``; the gsim emulator is
-``$MERLIN_<TARGET>_GSIM`` (or ``$MERLIN_GSIM_EMU_<TARGET>``).
+The ELFs are self-checking, so the same files run on FireSim with ``fpga-run-elf``. The
+toolchain they are linked with is :class:`~merlin.oot.grading.toolchain.Tools`.
 """
 
 from __future__ import annotations
@@ -56,7 +54,6 @@ import json
 import math
 import os
 import shutil
-import subprocess
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
@@ -64,24 +61,17 @@ from pathlib import Path
 
 import numpy as np
 
-from merlin.common.paths import env as config_env
-from merlin.common.paths import target_env_name
-from merlin.oot import engines
-from merlin.oot.composition import resolve
-from merlin.oot.engines import MARKER, Job, ToolsMissing, pins, read_result
-from merlin.oot.manifest import load
-from merlin.oot.probe import ABIS, Program, _check_record, _jail, _run, draw, eval_seed
+from merlin.oot.engines import MARKER, Choice, Engine, Job, ToolsMissing, choose, read_result
+from merlin.oot.grading.probe import ABIS, Program, _check_record, _jail, _run, draw, eval_seed
+from merlin.oot.grading.toolchain import Tools
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import load
 from merlin.verification import reference
 
 ABI = ABIS[0]
-ENGINES = engines.names()
+#: What a run uses when it names neither a fidelity nor an engine.
+DEFAULT_FIDELITY = "functional"
 CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t"}
-GCC = "riscv64-unknown-elf-gcc"
-CFLAGS = (
-    "-march=rv64gc", "-mabi=lp64d", "-mcmodel=medany", "-static", "-nostdlib", "-nostartfiles", "-O2", "-std=gnu99",
-    "-fno-common", "-fno-builtin-printf", "-fno-tree-loop-distribute-patterns", "-DPREALLOCATE=1",
-    "-Wl,--no-warn-rwx-segments",
-)  # fmt: skip
 
 
 # ---- the ABI and the harness ------------------------------------------------------------------
@@ -196,72 +186,6 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
     )  # fmt: skip
 
 
-# ---- tools and engines ------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Tools:
-    """Where the toolchain, riscv-tests and the engines are on this host."""
-
-    bin: Path
-    tests: Path
-    chipyard: Path | None = None
-
-    @classmethod
-    def find(cls) -> Tools:
-        root = config_env("MERLIN_EXT_CHIPYARD")
-        chipyard = Path(root) if root else None
-        bins = [Path(r) / "bin" for r in [config_env("RISCV")] if r]
-        tests = []
-        if chipyard is not None:
-            bins.append(chipyard / ".conda-env" / "riscv-tools" / "bin")
-            gemmini = chipyard / "generators" / "gemmini" / "software" / "gemmini-rocc-tests"
-            tests = [chipyard / "toolchains" / "riscv-tools" / "riscv-tests", gemmini / "riscv-tests"]
-        found = next((b for b in bins if (b / GCC).is_file()), None)
-        common = next((t for t in tests if (t / "benchmarks" / "common" / "crt.S").is_file()), None)
-        if found is None or common is None:
-            raise ToolsMissing(
-                f"no {GCC} or riscv-tests: set MERLIN_EXT_CHIPYARD (environment or .env) to a chipyard checkout"
-            )
-        return cls(found, common, chipyard)
-
-    def compile_env(self) -> dict[str, str]:
-        """What a compile command sees: ``RISCV`` and the toolchain first on ``PATH``.
-
-        The chipyard toolchain ships an older ``llc``, so ``LLVM_BIN`` names Merlin's LLVM
-        (``$MERLIN_MLIR_INSTALL/bin``) for compilers that generate code with it, unless set.
-        """
-        env = {"RISCV": str(self.bin.parent), "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
-        mlir = config_env("MERLIN_MLIR_INSTALL")
-        if not os.environ.get("LLVM_BIN") and mlir and (Path(mlir) / "bin" / "llc").exists():
-            env["LLVM_BIN"] = str(Path(mlir) / "bin")
-        return env
-
-    def link(self, sources: list[Path], elf: Path) -> str:
-        common = self.tests / "benchmarks" / "common"
-        command = [
-            str(self.bin / GCC), *CFLAGS, f"-I{self.tests / 'env'}", f"-I{common}", "-T", str(common / "test.ld"),
-            *map(str, sources), str(common / "crt.S"), str(common / "syscalls.c"), "-lgcc", "-o", str(elf),
-        ]  # fmt: skip
-        proc = subprocess.run(command, capture_output=True, text=True)
-        return "" if proc.returncode == 0 else " | ".join(proc.stderr.strip().splitlines()[-3:])
-
-    def command(self, engine: str, elf: Path, target: str, *, isa: str | None = None) -> list[str]:
-        """The command ``engine`` runs ``elf`` with; raises ToolsMissing when this host lacks it."""
-        return engines.get(engine).command(self, elf, target, isa=isa)
-
-    def simulator(self, target: str) -> Path:
-        configured = config_env(target_env_name(target, "verilator"))
-        default = None
-        if self.chipyard is not None:
-            config = "".join(w.capitalize() for w in target.split("_")) + "RocketConfig"
-            default = self.chipyard / "sims" / "verilator" / f"simulator-chipyard.harness-{config}"
-        sim = Path(configured) if configured else default
-        if sim is None or not sim.is_file() or self.chipyard is None:
-            raise ToolsMissing(f"no Verilator simulator for {target}: set {target_env_name(target, 'verilator')}")
-        return sim
-
-
 # ---- running programs -------------------------------------------------------------------------
 
 
@@ -288,8 +212,16 @@ class RunReport:
     results: list[Outcome] = field(default_factory=list)
     build_error: str | None = None
     out: str = ""
-    # How the engine build compares with its pin (merlin.oot.engines.pins.check).
+    # How the engine build compares with its declaration (merlin.oot.engines.declarations.check).
     engine_build: dict | None = None
+    fidelity: str | None = None
+    # Which option of the level ran and why earlier ones were skipped (merlin.oot.engines.choose).
+    engine_choice: dict | None = None
+
+    @classmethod
+    def chosen(cls, choice: Choice, seed: int, programs: list[dict], out: str) -> RunReport:
+        return cls(choice.engine.name, seed, programs, out=out, engine_build=choice.engine_build,
+                   fidelity=choice.engine.fidelity, engine_choice=choice.choice)  # fmt: skip
 
     @property
     def passed(self) -> bool:
@@ -299,10 +231,19 @@ class RunReport:
         return {**asdict(self), "passed": self.passed}
 
 
+def select(target: str, *, fidelity: str | None = None, engine: str | None = None, tools: Tools | None = None,
+           unpinned: bool = False, sims: Path | None = None, design: Path | None = None) -> Choice:  # fmt: skip
+    """The engine a run of ``target`` uses: ``engine`` by name, else the first usable option of ``fidelity``."""
+    if engine is None and fidelity is None:
+        fidelity = DEFAULT_FIDELITY
+    return choose(target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims, design=design)
+
+
 def run(
     repo: Path,
     *,
-    engine: str = "spike",
+    engine: str | None = None,
+    fidelity: str | None = None,
     count: int = 4,
     seed: int | None = None,
     families: tuple[str, ...] | None = None,
@@ -313,30 +254,32 @@ def run(
     isa: str | None = None,
     tools: Tools | None = None,
     unpinned: bool = False,
+    sims: Path | None = None,
+    design: Path | None = None,
 ) -> RunReport:
-    """Compile, link and execute ``count`` fresh programs on ``engine``; check every output element.
+    """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
 
-    Raises ToolsMissing when this host lacks the engine, and PinMismatch when its build is not
-    the pinned one (unless ``unpinned``), both before any work.
+    Raises ToolsMissing when no option is usable (or the named engine is absent), and PinMismatch
+    when a named engine's build is not the pinned one (unless ``unpinned``), both before any work.
     """
-    runner = engines.get(engine)
     manifest = load(repo)
     plan = resolve(repo)
     tools = tools or Tools.find()
-    tools.command(engine, Path("forward.elf"), manifest.target, isa=isa)  # raises ToolsMissing before any work
-    engine_build = pins.check(runner, tools, manifest.target, unpinned=unpinned)
+    choice = select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims,
+                    design=design)  # fmt: skip
+    runner = choice.engine
     seed = eval_seed(seed)
     programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target)
-    out = (out or default_out(engine, seed)).resolve()
+    out = (out or default_out(runner.name, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    report = RunReport(engine, seed, [p.describe() for p in programs], out=str(out), engine_build=engine_build)
+    report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(out))
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
     if manifest.build:
         report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
         if report.build_error:
             return report
-    options = dict(tools=tools, engine=engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
+    options = dict(tools=tools, engine=runner, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
                    isa=isa)  # fmt: skip
     if runner.batch == 1:
         for index, program in enumerate(programs):
@@ -388,17 +331,17 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
     return Path(value) if value else None
 
 
-def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
+def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
          goldens: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
     outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
                           timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens)  # fmt: skip
     if job is not None:
-        engines.get(engine).execute(tools, [job], timeout_s)
+        engine.execute(tools, [job], timeout_s)
     return outcome
 
 
-def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: str,
+def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
            target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
            goldens: list[np.ndarray] | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
     """Compile ``program``, write its harness and link the ELF: the outcome so far, and the job to execute."""
@@ -431,7 +374,7 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
         sources = [dest / "harness.c"]
     else:
-        from merlin.oot.phase import harness as phase_harness
+        from merlin.oot.grading.phase import harness as phase_harness
 
         sources = phase_harness(dest, params, inputs, goldens)
     elf = dest / f"{program.name}.elf"
@@ -473,10 +416,11 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
     for name, failed in (("build", report.build_error), ("baseline build", baseline and baseline.build_error)):
         if failed:
             checks.insert(0, {"name": name, "passed": False, "detail": failed})
-    fidelity = engines.get(report.engine).fidelity
     engine_build = report.engine_build or {"pinned": False, "state": "unchecked"}
     metrics = {"cycles": geomean(cycles.values()), "cycles_by_program": cycles, "engine": report.engine,
-               "fidelity": fidelity, "engine_build": engine_build}  # fmt: skip
+               "fidelity": report.fidelity, "engine_build": engine_build}  # fmt: skip
+    if report.engine_choice is not None:
+        metrics["engine_choice"] = report.engine_choice
     if profiles:
         metrics["profile_by_program"] = profiles
     if baseline is not None:
@@ -497,7 +441,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
 
 __all__ = [
     "ABI",
-    "ENGINES",
+    "DEFAULT_FIDELITY",
     "MARKER",
     "Outcome",
     "Param",
@@ -510,6 +454,7 @@ __all__ = [
     "prototype",
     "read_result",
     "run",
+    "select",
     "signature",
     "verdict",
 ]

@@ -3,7 +3,7 @@
 import subprocess
 from pathlib import Path
 
-from merlin.oot import provenance, versions
+from merlin.oot.repository import provenance, versions
 
 
 def _tree(tmp_path: Path, text: str) -> Path:

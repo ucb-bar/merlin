@@ -16,8 +16,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from oot_fixtures import make_compiler  # noqa: E402
 
-from merlin.oot import cli, qualify  # noqa: E402
-from merlin.oot import run as execution  # noqa: E402
+from merlin.oot import cli, engines  # noqa: E402
+from merlin.oot.grading import qualify  # noqa: E402
+from merlin.oot.grading import run as execution  # noqa: E402
 
 BUNDLE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "int8"
 
@@ -35,7 +36,7 @@ needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_f
 
 def _has_simulator() -> bool:
     try:
-        return TOOLS is not None and TOOLS.simulator("gemmini").is_file()
+        return TOOLS is not None and bool(engines.engine("verilator", "gemmini").command(TOOLS, Path("forward.elf")))
     except execution.ToolsMissing:
         return False
 
@@ -81,8 +82,8 @@ def test_a_real_model_bundle_qualifies_on_spike(tmp_path):
 def test_capture_harness_checks_float_bytes_and_every_returned_tensor(tmp_path, broken):
     import numpy as np
 
-    from merlin.oot import phase
-    from merlin.oot.engines import Job, get
+    from merlin.oot.engines import Job
+    from merlin.oot.grading import phase
 
     params = [execution.Param("in", "f32", (2,)), execution.Param("copy", "f32", (2,), True),
               execution.Param("value", "i32", (), True)]
@@ -96,7 +97,7 @@ def test_capture_harness_checks_float_bytes_and_every_returned_tensor(tmp_path, 
     elf = tmp_path / "forward.elf"
     assert not TOOLS.link([*sources, implementation], elf)
     result = execution.Outcome("forward", "whole_phase", {}, False)
-    get("spike").execute(TOOLS, [Job(elf, tmp_path, "gemmini", result)], 60)
+    engines.engine("spike", "gemmini").execute(TOOLS, [Job(elf, tmp_path, "gemmini", result)], 60)
     assert result.passed is (not broken), result.detail
     if broken:
         assert "1 output elements wrong" in result.detail

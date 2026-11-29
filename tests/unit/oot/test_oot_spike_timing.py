@@ -8,9 +8,16 @@ from pathlib import Path
 import pytest
 
 from merlin.oot import engines
-from merlin.oot.engines import Job, ToolsMissing, spike_timing
-from merlin.oot.engines.spike_timing import ScopeError, counter_window, scope_binding, summarize
-from merlin.oot.run import Outcome
+from merlin.oot.engines import Job, ToolsMissing, declarations
+from merlin.oot.engines.drivers import annotated_spike as spike_timing
+from merlin.oot.engines.drivers.annotated_spike import ScopeError, counter_window, scope_binding, summarize
+from merlin.oot.grading.run import Outcome
+
+SIMS = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/sims"
+
+
+def _engine():
+    return engines.build(declarations.option(SIMS, "spike-timing"))
 
 # objdump -d --no-show-raw-insn of a harness's main (riscv64-unknown-elf-objdump, chipyard 1.14), shortened.
 MAIN = """
@@ -153,7 +160,7 @@ def fake(tmp_path, monkeypatch):
     (build / "model.json").write_text(json.dumps({"cpu": {"isa": "rv64imafdc_zicntr"},
                                                   "domain": {"scope_sha256": "5" * 64}}))  # fmt: skip
     _script(bin_ / spike_timing.OBJDUMP, f"print({MAIN!r})\n")
-    monkeypatch.setenv(spike_timing.ENV, str(build))
+    monkeypatch.setenv("MERLIN_EXT_SPIKE_TIMING", str(build))
 
     class Tools:
         bin = bin_
@@ -170,19 +177,20 @@ def _job(tmp_path) -> Job:
 
 def test_the_engine_times_the_window_and_reports_the_estimate(fake, tmp_path):
     tools, build = fake
-    engine = engines.get("spike-timing")
-    assert engine.fidelity == "approximate"
+    engine = _engine()
+    assert (engine.fidelity, engine.driver) == ("cycle-approx", "annotated-spike")
     job = _job(tmp_path)
     engine.run_one(tools, job, 30)
     outcome = job.outcome
     assert outcome.passed and outcome.cycles == 4627  # the estimate, not the guest's mcycle (2412)
-    assert outcome.detail == "4627 cycles (approximate)"
+    assert outcome.detail == "4627 cycles (cycle-approx)"
     assert outcome.profile["busy_cycles"]["cpu.muldiv"] == 2048
     binding = json.loads((job.dest / spike_timing.SCOPE).read_text())
     assert binding["elf_sha256"] == hashlib.sha256(b"elf bytes").hexdigest() and binding["begin_pc"] == 0x800027E0
     argv = json.loads((job.dest / spike_timing.REPORT).read_text())["argv"]
     assert argv[:2] == [f"--extlib={build / 'libgemmini.so'}", f"--extlib={build / 'libtiming_provider.so'}"]
     assert "--isa=rv64imafdc_zicntr" in argv and f"--timing-input-sha256={binding['elf_sha256']}" in argv
+    assert "--extension=gemmini" in argv and "-m0x80000000:0x400000000" in argv  # from the declaration's run
 
 
 def test_untimeable_code_is_still_checked_but_has_no_cycles(fake, tmp_path):
@@ -190,7 +198,7 @@ def test_untimeable_code_is_still_checked_but_has_no_cycles(fake, tmp_path):
     reasons = ["posted_target:fsm_instruction", "price:unknown.latency_cycles"]
     (build / "spike.report").write_text(json.dumps(report(timing_complete=False, unresolved=reasons)))
     job = _job(tmp_path)
-    engines.get("spike-timing").run_one(tools, job, 30)
+    _engine().run_one(tools, job, 30)
     assert job.outcome.passed and job.outcome.cycles is None
     assert (
         job.outcome.detail == "correct; no cycle estimate: posted_target:fsm_instruction (+1 more in spike-timing.json)"
@@ -201,13 +209,13 @@ def test_an_elf_without_a_timed_window_runs_functionally(fake, tmp_path):
     tools, _ = fake
     _script(tools.bin / spike_timing.OBJDUMP, f"print({MAIN.replace('<forward>', '<other>')!r})\n")
     job = _job(tmp_path)
-    engines.get("spike-timing").run_one(tools, job, 30)
+    _engine().run_one(tools, job, 30)
     assert job.outcome.passed and job.outcome.cycles is None
     assert "calls <forward> 0 times" in job.outcome.detail
     assert not (job.dest / spike_timing.REPORT).exists() and job.outcome.profile["report"] is None
 
 
 def test_no_build_is_tools_missing(monkeypatch):
-    monkeypatch.setattr(spike_timing, "config_env", lambda key, default=None: None)
+    monkeypatch.setattr(declarations, "config_env", lambda key, default=None: None)
     with pytest.raises(ToolsMissing, match="MERLIN_EXT_SPIKE_TIMING"):
-        engines.get("spike-timing").command(None, Path("forward.elf"), "gemmini")
+        _engine().command(None, Path("forward.elf"))

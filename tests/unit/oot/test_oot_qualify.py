@@ -3,12 +3,12 @@
 from pathlib import Path
 
 import numpy as np
-from oot_fixtures import make_compiler
+from oot_fixtures import fake_sims, make_compiler
 
 from merlin.api import prepare
-from merlin.oot import cli, qualify
-from merlin.oot import run as execution
-from merlin.oot.engines import pins
+from merlin.oot import cli
+from merlin.oot.grading import qualify
+from merlin.oot.grading import run as execution
 from merlin.verification import reference
 
 BUNDLE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "int8"
@@ -70,8 +70,8 @@ def test_the_verdict_names_model_sites_and_feeds_their_operands(tmp_path, monkey
         return execution.Outcome(program.name, program.family, program.shape, True, "100 cycles", cycles=100)
 
     monkeypatch.setattr(execution, "_one", one)
-    monkeypatch.setattr(pins, "PINS", tmp_path / "no-pins")  # a fake engine host: nothing to compare with a pin
-    result = qualify.qualify(repo, BUNDLE, count=2, seed=3, out=tmp_path / "out", tools=Tools())
+    sims = fake_sims(tmp_path / "sims", monkeypatch, "functional")
+    result = qualify.qualify(repo, BUNDLE, count=2, seed=3, out=tmp_path / "out", tools=Tools(), sims=sims)
     assert result["passed"] and [c["name"] for c in result["checks"]] == list(seen)
     assert all(c["detail"].endswith("(model operands): 100 cycles") for c in result["checks"])
     metrics = result["metrics"]
@@ -83,7 +83,8 @@ def test_the_verdict_names_model_sites_and_feeds_their_operands(tmp_path, monkey
     model = {s.name: s.inputs for s in found}
     assert all(np.array_equal(a, b) for name, xs in seen.items() for a, b in zip(xs, model[name], strict=True))
 
-    none = qualify.qualify(repo, BUNDLE, count=2, seed=3, max_macs=10, out=tmp_path / "out", tools=Tools())
+    none = qualify.qualify(repo, BUNDLE, count=2, seed=3, max_macs=10, out=tmp_path / "out", tools=Tools(),
+                           sims=sims)  # fmt: skip
     assert not none["passed"] and none["checks"][-1]["name"] == "sites" and len(none["skipped"]) == 3
 
 
@@ -94,7 +95,7 @@ def test_a_missing_bundle_is_a_grader_error(tmp_path, capsys, monkeypatch):
 
 
 def test_whole_phase_passes_one_module_with_the_captured_oracle(tmp_path, monkeypatch):
-    from merlin.oot.phase import qualify_phase
+    from merlin.oot.grading.phase import qualify_phase
     from merlin.verification.numerical import load_program
 
     repo = make_compiler(tmp_path / "r")
@@ -117,6 +118,8 @@ def test_whole_phase_passes_one_module_with_the_captured_oracle(tmp_path, monkey
         return execution.Outcome(program.name, program.family, {}, True, cycles=1)
 
     monkeypatch.setattr(execution, "_one", one)
-    result = qualify_phase(repo, BUNDLE, out=tmp_path / "out", tools=Tools())
+    sims = fake_sims(tmp_path / "sims", monkeypatch, "cycle-accurate")
+    result = qualify_phase(repo, BUNDLE, out=tmp_path / "out", tools=Tools(), sims=sims)
+    assert result["metrics"]["engine"] == "fake-cycle-accurate" and result["metrics"]["engine_build"]["pinned"]
     assert result["passed"] and len(result["checks"]) == 1
     assert result["programs"][0]["prepared_sha256"] == phase.prepared_sha256

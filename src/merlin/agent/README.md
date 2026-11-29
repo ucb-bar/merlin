@@ -57,7 +57,7 @@ A run whose config has an `oot` section and `"loop": "compiler"` builds an out-o
 
 | Question | Answer |
 | --- | --- |
-| Where is the repository generated? | `<run_dir>/workspace` is the repository: scaffolded by `merlin.oot.scaffold` for the configured target, flavor and dialect levels, copied from `workspace_template`, or extracted from a seed. |
+| Where is the repository generated? | `<run_dir>/workspace` is the repository: scaffolded by `merlin.oot.repository.scaffold` for the configured target, flavor and dialect levels, copied from `workspace_template`, or extracted from a seed. |
 | Where does its history live? | `<run_dir>/oot.git`, outside the author's sandbox. It holds a `start: …` commit, one commit per graded round (the graded snapshot), and a `version-<n>` tag per finished run. `merlin oot export RUN_DIR DEST` clones it. |
 | What does each version contain? | the compiler, plus `experiment/REPORT.md` and `experiment/reproduce.json`, written by the architect: repository commits, task and grader digests, level and tools, model, effort, budget, seed, outcome, environment |
 | How does a stopped run continue? | `run CONFIG --resume`: same workspace, same history, same Codex thread if its settings did not change |
@@ -117,7 +117,7 @@ A tier marked `"advisory": true` runs every round after the ladder, even when th
 
 ### Measurements per tier
 
-A verdict's `metrics` may carry measurements (`cycles`, `cycles_by_program`, `engine`, `fidelity`, `engine_build`, `profile_by_program`, `speedup`; see `merlin oot run`). The combined round verdict keeps each tier's metrics under `metrics_by_tier`, so an approximate engine tier and an RTL tier that both report `cycles` never overwrite each other. `metrics` stays as the flat view older readers use; a tier that reports `cycles` replaces everything an earlier cycle-reporting tier put there, so it never mixes two tiers' measurements.
+A verdict's `metrics` may carry measurements (`cycles`, `cycles_by_program`, `engine`, `fidelity`, `engine_choice`, `engine_build`, `profile_by_program`, `speedup`; see `merlin oot run`). The combined round verdict keeps each tier's metrics under `metrics_by_tier`, so a cycle-approx tier and a cycle-accurate tier that both report `cycles` never overwrite each other. `metrics` stays as the flat view older readers use; a tier that reports `cycles` replaces everything an earlier cycle-reporting tier put there, so it never mixes two tiers' measurements.
 
 ### Operator notice
 
@@ -194,7 +194,7 @@ The feedback level (`"experiment": {"feedback_level": "performance"}`, or `--fee
 | --- | --- |
 | `verdict` | per round: passed or not and how many checks pass. No check names, details or grader summary; regressions only as a count |
 | `checks` (default) | the round table with score and top tier, the grader summary, failing checks with clipped details, regressions by name, advisory tiers |
-| `performance` | plus the last round's cycles per tier (geomean, per program, speedup over the baseline), each labelled with fidelity and engine ("4,627 cycles (approximate, spike-timing)"), and a cycles column per measuring tier in the round table. Only correct programs have cycles. Numbers of different fidelity or engine are never set against each other, and a change of engine or fidelity between rounds is stated |
+| `performance` | plus the last round's cycles per tier (geomean, per program, speedup over the baseline), each labelled with fidelity and engine ("4,627 cycles (cycle-approx, spike-timing)"; "fallback: verilator not usable" when the level's preferred simulator was not usable and a later option ran), and a cycles column per measuring tier in the round table. Only correct programs have cycles. Numbers of different fidelity or engine are never set against each other, and a change of engine or fidelity between rounds is stated |
 | `profile` | plus the engines' profile measurements (`metrics.profile_by_program`: busy cycles per unit, utilization, instruction classes, trace files), capped |
 
 Final tiers stay invisible at every level. The author's own `oot` tool (`oot_run`) is part of the grant, not of the feedback: what it prints does not depend on the feedback level.

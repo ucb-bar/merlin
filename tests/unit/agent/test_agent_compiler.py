@@ -9,7 +9,7 @@ import pytest
 
 from merlin.agent import Architect, StopReason, load_config
 from merlin.agent.codex import TurnOutcome, TurnStatus, Usage
-from merlin.oot import versions
+from merlin.oot.repository import versions
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "oot"))
 from oot_fixtures import fill  # noqa: E402

@@ -6,8 +6,9 @@ from pathlib import Path
 import pytest
 from oot_fixtures import make_base, make_extension
 
-from merlin.oot import layout, probe
-from merlin.oot.composition import resolve
+from merlin.oot.grading import probe
+from merlin.oot.repository import layout
+from merlin.oot.repository.composition import resolve
 
 
 @pytest.fixture

@@ -137,7 +137,7 @@ def test_broker_runs_as_a_module(tmp_path):
 
 def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     from merlin.agent.nodes.tools import oot
-    from merlin.oot import run as execution
+    from merlin.oot.grading import run as execution
 
     seen = []
 

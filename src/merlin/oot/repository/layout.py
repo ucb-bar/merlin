@@ -3,11 +3,11 @@
 The layout is the same for both flavors; only the file types inside differ::
 
     <target>-mlir/
-      merlin-oot.json          the manifest (merlin.oot.manifest)
+      merlin-oot.json          the manifest (merlin.oot.repository.manifest)
       README.md
       dialect/<level>/         one directory per dialect level, from the input side down
       conversion/<a>_to_<b>/   one directory per step: input -> level ... -> llvm
-      global-opt/              everything above the dialects (the hooks: merlin.oot.hooks)
+      global-opt/              everything above the dialects (the hooks: merlin.oot.repository.hooks)
         plan.json              merlin.plan.v1: Merlin's transforms and the fusion choices (merlin_iface.v1 input)
         pipeline.json          merlin.oot.pipeline.v1: the repository's own passes, run by its driver
         fusion/                how this compiler lowers the dispatch forms it accepts
@@ -28,7 +28,7 @@ xdsl       Python with ``@irdl_op_definition`` ops     Python pass modules
 Structural problems are errors. Signs of a kernel library (per-shape dispatch,
 golden kernels, names of test cases or models) are warnings, except names listed
 with ``forbid``, which are errors. The decisive test is behavioral:
-:mod:`merlin.oot.probe` compiles programs the repository has never seen.
+:mod:`merlin.oot.grading.probe` compiles programs the repository has never seen.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from merlin.oot.manifest import MANIFEST, Manifest, ManifestError, load
+from merlin.oot.repository.manifest import MANIFEST, Manifest, ManifestError, load
 
 REQUIRED = ("README.md", "dialect", "conversion", "global-opt", "tools", "tests")
 GLOBAL_OPT = ("fusion", "passes", "heuristics", "quantization")
@@ -118,10 +118,10 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
 
 
 def _hooks(repo: Path, manifest: Manifest, report: Report, design: Path | None) -> None:
-    """Every hook file is present and valid (:mod:`merlin.oot.hooks`); families fit the design."""
+    """Every hook file is present and valid (:mod:`merlin.oot.repository.hooks`); families fit the design."""
     import os
 
-    from merlin.oot.hooks import check_families, load
+    from merlin.oot.repository.hooks import check_families, load
 
     hooks = load(repo, manifest)
     for code, message in hooks.problems:
@@ -138,8 +138,8 @@ def _hooks(repo: Path, manifest: Manifest, report: Report, design: Path | None) 
 
 
 def _composition(repo: Path, report: Report) -> None:
-    """Base pin, operation ownership and units: errors from :func:`merlin.oot.composition.resolve`."""
-    from merlin.oot.composition import resolve
+    """Base pin, operation ownership and units: errors from :func:`merlin.oot.repository.composition.resolve`."""
+    from merlin.oot.repository.composition import resolve
 
     comp = resolve(repo)
     for problem in comp.problems:

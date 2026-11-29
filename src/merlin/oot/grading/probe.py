@@ -18,7 +18,7 @@ format) and ``{out}`` (an empty directory). It must write ``{out}/compile.json``
 One stage per level of the chain, in order, each pointing at the IR after that
 step. The record may also name an ``artifact``: an object file or assembly
 (``.o``, ``.s``, ``.S``) for RISC-V that the compiler generated from the final
-stage, with ``"abi": "merlin.c.v1"`` (see :mod:`merlin.oot.run`). The probe checks
+stage, with ``"abi": "merlin.c.v1"`` (see :mod:`merlin.oot.grading.run`). The probe checks
 that it exists when named; ``merlin oot run`` links and executes it. The probe
 checks, for every program:
 
@@ -41,7 +41,7 @@ may write only the repository and temporary files, cannot reach the network, and
 cannot read the paths in ``deny`` or ``$MERLIN_LOOP_DENY`` (the grader, Merlin's
 source, other runs), so the code under test cannot read the answers or tamper with
 the run while it is being graded. The probe never executes what the compiler
-produced; ``merlin oot run`` (:mod:`merlin.oot.run`) does.
+produced; ``merlin oot run`` (:mod:`merlin.oot.grading.run`) does.
 """
 
 from __future__ import annotations
@@ -60,9 +60,9 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from merlin.oot import forms
-from merlin.oot.composition import resolve
-from merlin.oot.manifest import OUTPUT, Manifest, load
+from merlin.oot.repository import forms
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import OUTPUT, Manifest, load
 
 COMPILE_SCHEMA = "merlin.oot.compile.v1"
 
@@ -168,7 +168,7 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
          unit: str = "unit") -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
-    ``merlin_iface`` v1 dispatch forms (:mod:`merlin.oot.forms`, with ``unit`` as the dispatch's unit)."""
+    ``merlin_iface`` v1 dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if unknown or not kinds:
         raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)} and dispatch forms")
@@ -355,7 +355,7 @@ def _context(argv, repo: Path, values: dict, environment: dict):
     if not any("{context}" in a for a in argv) or "context" in values:
         yield values
         return
-    from merlin.oot.hooks import context_file, recipe_of
+    from merlin.oot.repository.hooks import context_file, recipe_of
 
     recipe = recipe_of(Path(values["bundle"])) if values.get("bundle") else None
     with context_file(repo, load(repo), recipe=recipe,
@@ -417,8 +417,8 @@ def _check_record(plan, out: Path) -> str:
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
-    from merlin.oot.hooks import check_record
-    from merlin.oot.hooks import load as load_hooks
+    from merlin.oot.repository.hooks import check_record
+    from merlin.oot.repository.hooks import load as load_hooks
 
     return check_record(load_hooks(plan.root, plan.manifest), record, plan) or _check_artifact(record, out)
 

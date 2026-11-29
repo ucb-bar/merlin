@@ -1,0 +1,51 @@
+{
+  "schema": "merlin.oot.sims.v1",
+  "target": "atlas",
+  "fidelity": "cycle-accurate",
+  "about": "The AtlasCore RTL, cycle by cycle. Declared, not runnable yet: no driver loads the arcilator model and feeds it a compiled program. Results from it are a fresh elaboration (5a0e200a), never the pinned gold AtlasCore dialect.",
+  "options": [
+    {
+      "name": "atlas-arc",
+      "driver": null,
+      "about": "A circt-arc (arcilator) model of AtlasCore: libatlas_model.so with its AtlasCore_model.h. Fresh elaboration 5a0e200a: same ports and memories as the gold AtlasCore, slightly different register and wire counts.",
+      "sources": [
+        {
+          "name": "atlas-npu",
+          "repo": "git@github.com:ucb-bar/atlas-npu.git",
+          "commit": "0079c0541111197741a231c002e3843fa6f545b2"
+        },
+        {
+          "name": "sp26-fp-units",
+          "repo": "git@github.com:ucb-ee194-tapeout/sp26-fp-units.git",
+          "commit": "9a0cc09c41ab918a3548580185f39cca8d559e0d"
+        },
+        {
+          "name": "fpEX",
+          "repo": "git@github.com:Sh-Anand/fpEX.git",
+          "commit": "ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4"
+        }
+      ],
+      "build": {
+        "elaboration": "fresh elaboration 5a0e200a (not the pinned gold dialect d0b4135a)",
+        "chisel": "6.7.0",
+        "firtool": "1.75",
+        "circt": "267e183e0 (circt-verilog -DSYNTHESIS, arcilator)",
+        "recipe": "$MERLIN_EXT_ATLAS_ARC/build_arc.sh; see its README.md"
+      },
+      "binaries": {
+        "model": {
+          "env": "MERLIN_EXT_ATLAS_ARC",
+          "path": "mlc-overlay/runs/circt-arc/atlas/native_run/libatlas_model.so",
+          "sha256": "49e61c0822ce35fdeadcaff082b7b2f7e9fdbab1364792498580e95d841c77c5"
+        },
+        "header": {
+          "env": "MERLIN_EXT_ATLAS_ARC",
+          "path": "mlc-overlay/runs/circt-arc/atlas/native_run/AtlasCore_model.h",
+          "sha256": "c4d9da7917994f658e559f74b99130a95046730f9b231065230af186461a2f0a"
+        }
+      },
+      "run": {},
+      "remote": null
+    }
+  ]
+}
