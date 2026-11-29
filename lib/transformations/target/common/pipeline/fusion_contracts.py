@@ -145,7 +145,7 @@ class SelectedFusionContract:
             replace(adapter, project=project),
             tuple(capabilities),
             {
-                "schema": "merlin.selected_fusion_binding.v1",
+                "schema": "merlin.selected_fusion_binding",
                 "qualification_identity": qualification_identity,
                 "admitted_instructions": sorted(admitted),
                 "unavailable_instructions": refusals,
@@ -158,8 +158,8 @@ class SelectedFusionContract:
 def resolve_fusion_contract(declaration, facts, isa, storage):
     """Resolve only explicit typed semantics, physical routes and structural bounds."""
     row = _fields(declaration, ("schema", "elementwise", "readouts"), "contract")
-    if row["schema"] != "merlin.physical_fusion_contract.v1" or storage is None:
-        raise ValueError("selected fusion requires its versioned contract and selected storage effects")
+    if row["schema"] != "merlin.physical_fusion_contract" or storage is None:
+        raise ValueError("selected fusion requires its declared contract and selected storage effects")
     effects = json.loads(storage.declarations_json)
     elementwise = row["elementwise"]
     if type(elementwise) is not dict or len(elementwise) > 4096:

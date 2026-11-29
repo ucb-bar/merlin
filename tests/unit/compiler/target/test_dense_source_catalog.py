@@ -14,7 +14,7 @@ from pathlib import Path
 
 from merlin.compiler.target.systolic.dense.source import DenseSourceUnavailable, schedule_source_dense
 from merlin.compiler.linalg.linalg_mlir import parse_mlir_file
-from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
+from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand, Ptr
 from merlin.compiler.target.systolic.planning import DenseResources
 
 
@@ -49,6 +49,21 @@ def implementation(
     ct = dict(i8="int8_t", i16="int16_t", i32="int32_t")
     output_dtype = dtypes[2] if output_dtype is None else output_dtype
     acc_bytes = int(dtypes[2][1:]) // 8
+    # A selected contract passes each external buffer as a declared pointer
+    # operand at the transfer's first element; otherwise the buffer base is appended.
+    pointers = {
+        call.instr for call, _ in instances(result.compiled.kernel) if any(type(v) is Ptr for _, v in call.args)
+    }
+
+    def buffer(instruction, dtype, name, origin):
+        if instruction in pointers:
+            return "void *at", f"{dtype} *{name} = ({dtype} *)at - ({origin});"
+        return f"{dtype} *{name}", ""
+
+    lhs_param, lhs_base = buffer("lhs_load", ct[dtypes[0]], "src", f"r*{problem.k}+c")
+    rhs_param, rhs_base = buffer("weight_load", ct[dtypes[1]], "src", f"r*{problem.n}+c")
+    out_param, out_base = buffer("store", ct[dtypes[2]], "dst", f"r*{problem.n}+c")
+    i8_param, i8_base = buffer("store_i8", "int8_t", "dst", f"r*{problem.n}+c")
     preamble = f"""
 #include <stdint.h>
 {declarations}
@@ -62,15 +77,15 @@ static int32_t get(const unsigned char *p,int bytes) {{
  if(bytes==1)return (int8_t)value;if(bytes==2)return (int16_t)value;return (int32_t)value;
 }}
 static void do_lhs_load(int64_t a,int64_t b,int64_t r,int64_t c,int64_t rows,int64_t cols,
- int64_t dst,int64_t step,{ct[dtypes[0]]} *src) {{
- command_count++;load_count+=rows*cols*sizeof(*src);
+ int64_t dst,int64_t step,{lhs_param}) {{
+ {lhs_base}command_count++;load_count+=rows*cols*sizeof(*src);
  for(int i=0;i<rows;i++)for(int j=0;j<cols;j++)
   put(({left})+(dst+i)*{storage.lhs.unit_bytes}+j*sizeof(*src),
       (uint32_t)src[(r+i*step)*{problem.k}+c+j],sizeof(*src));
 }}
 static void do_weight_load(int64_t a,int64_t b,int64_t r,int64_t c,int64_t rows,int64_t cols,
- int64_t dst,int64_t step,{ct[dtypes[1]]} *src) {{
- command_count++;load_count+=rows*cols*sizeof(*src);
+ int64_t dst,int64_t step,{rhs_param}) {{
+ {rhs_base}command_count++;load_count+=rows*cols*sizeof(*src);
  for(int i=0;i<rows;i++)for(int j=0;j<cols;j++)
   put(({right})+(dst+i)*{storage.rhs.unit_bytes}+j*sizeof(*src),
       (uint32_t)src[(r+i*step)*{problem.n}+c+j],sizeof(*src));
@@ -92,8 +107,8 @@ static void do_compute(int64_t lhs,int64_t m,int64_t k,int64_t rows,int64_t dept
   put(target,value,{acc_bytes});
  }}
 }}
-static void do_store(int64_t r,int64_t c,int64_t rows,int64_t cols,int64_t acc,{ct[dtypes[2]]} *dst) {{
- command_count++;store_count+=rows*cols*{acc_bytes};
+static void do_store(int64_t r,int64_t c,int64_t rows,int64_t cols,int64_t acc,{out_param}) {{
+ {out_base}command_count++;store_count+=rows*cols*{acc_bytes};
  for(int i=0;i<rows;i++)for(int j=0;j<cols;j++)
   dst[(r+i)*{problem.n}+c+j]=get(({sums})+(acc+i)*{storage.accumulator.unit_bytes}+j*{acc_bytes},{acc_bytes});
 }}
@@ -111,8 +126,8 @@ int {symbol}_guards(void) {{
     preamble += "return 1;}\n"
     if readout_body is not None:
         preamble += f"""
-static void do_store_i8(int64_t r,int64_t c,int64_t rows,int64_t cols,int64_t acc,int8_t *dst) {{
- command_count++;store_count+=rows*cols;
+static void do_store_i8(int64_t r,int64_t c,int64_t rows,int64_t cols,int64_t acc,{i8_param}) {{
+ {i8_base}command_count++;store_count+=rows*cols;
  for(int i=0;i<rows;i++)for(int j=0;j<cols;j++){{
   int32_t value=get(({sums})+(acc+i)*{storage.accumulator.unit_bytes}+j*{acc_bytes},{acc_bytes});
   {readout_body}
@@ -138,7 +153,9 @@ static void do_store_i8(int64_t r,int64_t c,int64_t rows,int64_t cols,int64_t ac
         if call.instr in definitions:
             continue
         suffix = (
-            ", lhs"
+            ""
+            if call.instr in pointers
+            else ", lhs"
             if call.instr == "lhs_load"
             else ", rhs"
             if call.instr == "weight_load"

@@ -271,7 +271,7 @@ def test_original_inputs_and_code_stale_after_success_refuse():
 
 
 def selected_fixture(tmp_path, *, mutate=None):
-    from test_dense_pointer_contracts import pointer_inputs
+    from test_selected_dense_contracts import inputs
 
     def union(facts, software, dense):
         for name in ("right", "sums"):
@@ -304,7 +304,7 @@ def selected_fixture(tmp_path, *, mutate=None):
         if mutate is not None:
             mutate(facts, software, dense)
 
-    selected, p, s, adapter = pointer_inputs(tmp_path, shape=(5, 5, 5), mutate=union)
+    selected, p, s, adapter = inputs(tmp_path, shape=(5, 5, 5), mutate=union)
     model = fixture()
     p2 = replace(p, n=9)
     storages = tuple(

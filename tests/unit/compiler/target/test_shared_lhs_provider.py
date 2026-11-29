@@ -372,39 +372,10 @@ def original_model(directory, case):
         else:
             facts["capacities"]["right"] = 27 * facts["row_bytes"]["rhs"]
             facts["capacities"]["sums"] = 25 * facts["row_bytes"]["accumulator"]
-        dense["schema"] = "merlin.dense_schedule"
-        dense["external_pointer_arguments"] = {
-            kind: {"argument": "buffer", "space": space}
-            for kind, space in (("lhs_load", "input_lhs"), ("rhs_load", "input_rhs"), ("store", "output"))
-        }
-        dense["logical_pointer_abi"] = {
-            "schema": "merlin.logical_pointer_abi",
-            "layout": "dense_row_major",
-            "alignment_bytes": [1, 1, 1],
-            "access": ["read_only", "read_only", "fully_written"],
-            "bounds": "logical_elements",
-            "completion": "synchronous",
-        }
-        facts["word_bits"] = 8 + 9 * 64
-        facts["offsets"] = [8 + 64 * i for i in range(9)]
-        facts["padding_offsets"] = [8 + 64 * i for i in range(10)]
-        facts["padding_widths"] = [64 * (9 - i) for i in range(10)]
+        # The fixture already passes each external buffer as a declared pointer;
+        # compute also names its group member.
         for instruction in software["isa"]["instructions"]:
             name = instruction["name"]
-            if name in ("lhs_load", "weight_load", "store"):
-                space = {"lhs_load": "input_lhs", "weight_load": "input_rhs", "store": "output"}[name]
-                instruction["operands"].append(
-                    {
-                        "name": "buffer",
-                        "unit": "bytes",
-                        "type": {
-                            "kind": "address",
-                            "signed": False,
-                            "bits": {"fact": ["facts", "arg_bits"]},
-                            "space": space,
-                        },
-                    }
-                )
             if name == "compute":
                 instruction["operands"].append(
                     {
