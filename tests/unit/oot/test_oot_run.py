@@ -154,3 +154,12 @@ def test_the_report_renders_the_final_evaluation():
     assert "## Final evaluation" in text and "| verdict | **pass** (100% of checks) |" in text
     assert "| seed | 42 |" in text and "probe-final `dddddddddddd`" in text and "1,234.5" in text
     assert "`fpga-run-elf /r/a.elf a`" in text
+
+
+def test_the_baseline_comes_from_the_environment_only_when_the_tier_asks(tmp_path, monkeypatch):
+    monkeypatch.delenv("MERLIN_BASELINE", raising=False)
+    assert execution.baseline_repo(None, True) is None  # an unseeded run has no baseline
+    monkeypatch.setenv("MERLIN_BASELINE", str(tmp_path / "seed"))
+    assert execution.baseline_repo(None, False) is None
+    assert execution.baseline_repo(None, True) == tmp_path / "seed"
+    assert execution.baseline_repo(tmp_path / "given", True) == tmp_path / "given"

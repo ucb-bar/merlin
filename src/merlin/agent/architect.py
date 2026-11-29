@@ -91,16 +91,15 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
 
     - the config's ``codex.deny_read`` (the grader and other task-private files);
     - Merlin's own source, so levels and ablations hold;
-    - this run's records: graded snapshots and verdicts, the compiler history, the state, the final grade;
+    - this run's records: graded snapshots and verdicts, the compiler history, the state, the final grade,
+      the baseline graders compare against;
     - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
       directory, which may not exist yet; the sandbox masks it all the same);
     - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task.
     """
     run = config.run_dir
-    own = [
-        run / name
-        for name in ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final")
-    ]
+    records = ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final", "baseline")
+    own = [run / name for name in records]
     siblings = []
     if run.parent.is_dir():
         siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
@@ -154,9 +153,10 @@ class Architect:
             ladder_from_tiers(self.final_tiers, complete=True) if self.final_tiers else None
         )
         # Sandboxed graders (merlin oot probe --sandbox) hide the same paths from the code under test,
-        # except where the graded tree lives: the round directories (and, for final tiers, final/).
-        grading_deny = os.pathsep.join(str(p) for p in self.deny if p != self.run_dir / "rounds")
-        final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (self.run_dir / "rounds", self.final_dir))
+        # except where graded trees live: the round directories, the baseline (and, for final tiers, final/).
+        graded = (self.run_dir / "rounds", self.baseline_dir)
+        grading_deny = os.pathsep.join(str(p) for p in self.deny if p not in graded)
+        final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (*graded, self.final_dir))
         for tier in getattr(self.grader, "graders", ()):
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
         for tier in getattr(self.final_grader, "graders", ()):
@@ -164,6 +164,11 @@ class Architect:
             tier.env.setdefault("MERLIN_FINAL", "1")
             if config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
+        # A seeded run is compared with where it started: every tier may read the seed version
+        # (merlin oot run --baseline-from-env). Without a seed there is no baseline.
+        if config.seed is not None:
+            for tier in (*getattr(self.grader, "graders", ()), *getattr(self.final_grader, "graders", ())):
+                tier.env.setdefault("MERLIN_BASELINE", str(self.baseline_dir))
         self.merlin_tools = {
             t.name: tuple(a.name for a in t.actions) for t in self.grant.tools if t.transport is Transport.BROKER
         }
@@ -176,6 +181,10 @@ class Architect:
     @property
     def final_dir(self) -> Path:
         return self.run_dir / "final"
+
+    @property
+    def baseline_dir(self) -> Path:
+        return self.run_dir / "baseline"
 
     # ---- setup ----------------------------------------------------------------------------
 
@@ -194,6 +203,7 @@ class Architect:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             state = RunState(name=cfg.name)
             self._init_workspace(state)
+        self._extract_baseline(state)
         if not cfg.workspace.is_dir():
             raise RunError(f"workspace {cfg.workspace} does not exist")
         if state.grant and state.grant != self.grant.id:
@@ -237,6 +247,16 @@ class Architect:
         if self.versioned and cfg.workspace.is_dir():
             versions.init(self.history)
             versions.commit(self.history, cfg.workspace, f"start: {origin}")
+
+    def _extract_baseline(self, state: RunState) -> None:
+        """Extract the seed version once into ``<run_dir>/baseline``, the repository graders compare against.
+
+        The seed record (source, ref, commit) already names it; ``baseline`` adds where it lies in the run.
+        """
+        if state.seed is None or self.baseline_dir.is_dir():
+            return
+        versions.extract(self.history, state.seed["commit"], self.baseline_dir)
+        state.seed["baseline"] = self.baseline_dir.name
 
     def _base(self, state: RunState) -> tuple[Path, str]:
         """Extract the base an SoC run extends (a run's version, or a git repository's ref) for vendoring."""

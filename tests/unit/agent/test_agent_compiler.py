@@ -1,6 +1,7 @@
 """Compiler runs: scaffold, a commit per graded round, a tagged version with its records, and seeding."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -165,3 +166,32 @@ def test_an_soc_run_extends_a_base_run(tmp_path):
     assert manifest["extends"]["commit"] == result.state.base["commit"]
     record = json.loads((soc.workspace / "experiment" / "reproduce.json").read_text())
     assert record["base"]["commit"] == result.state.base["commit"]
+
+
+def test_a_seeded_run_gives_every_tier_the_seed_version_as_its_baseline(tmp_path):
+    first = _config(tmp_path, "first")
+    unseeded = Architect(first, runners={"author": Author(first.workspace)})
+    assert not any("MERLIN_BASELINE" in t.env for t in unseeded.grader.graders)
+    unseeded.run()
+    assert not (first.run_dir / "baseline").exists()
+
+    second = _config(tmp_path, "second", seed=first.run_dir, final=True)
+    author = Author(second.workspace)
+    author.turn = 2  # the seed already compiles
+    arch = Architect(second, runners={"author": author})
+    baseline = second.run_dir / "baseline"
+    for tier in (*arch.grader.graders, *arch.final_grader.graders):
+        assert tier.env["MERLIN_BASELINE"] == str(baseline)
+        # Sandboxed graders may read the baseline (the seed the agent started from); the agent may not.
+        assert str(baseline.resolve()) not in tier.env["MERLIN_LOOP_DENY"].split(os.pathsep)
+    assert baseline.resolve() in arch.deny
+    assert all(t.env["MERLIN_EVAL_SEED"] == "3" for t in arch.final_grader.graders)
+    assert not any("MERLIN_EVAL_SEED" in t.env for t in arch.grader.graders)
+    result = arch.run()
+    seed = result.state.seed
+    assert seed["baseline"] == "baseline" and (baseline / "merlin-oot.json").is_file()
+    assert versions.extract(first.run_dir / "oot.git", "version-1", tmp_path / "v1") == seed["commit"]
+    assert (baseline / "NOTES.md").read_text() == (tmp_path / "v1" / "NOTES.md").read_text()
+    record = json.loads((second.workspace / "experiment" / "reproduce.json").read_text())
+    assert record["seed"] == {"source": str(first.run_dir), "ref": "version-1", "commit": seed["commit"],
+                              "baseline": "baseline"}  # fmt: skip
