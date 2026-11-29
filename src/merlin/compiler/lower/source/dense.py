@@ -316,7 +316,7 @@ def ordinary_dense_route_identity(stamp):
     """Identity of the unchanged ordinary dense route under this source/context."""
     from merlin.common.digest import canonical_sha256
 
-    return canonical_sha256({"schema": "merlin.original_dense_route.v1", "stamp": asdict(stamp)})
+    return canonical_sha256({"schema": "merlin.original_dense_route", "stamp": asdict(stamp)})
 
 
 def validate_offload_selection(selection):
@@ -607,9 +607,7 @@ def bind_direct_source_contraction(source: Path, command_buffer: dict, proof: di
     tensors = command_buffer.get("tensors")
     if (
         type(declaration) is not dict
-        or set(declaration) != {"version", "arguments"}
-        or type(declaration["version"]) is not int
-        or declaration["version"] != 1
+        or set(declaration) != {"arguments"}
         or type(declaration["arguments"]) is not list
         or len(declaration["arguments"]) != 3
         or any(type(name) is not str or not name for name in declaration["arguments"])

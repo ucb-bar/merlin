@@ -190,7 +190,7 @@ class Assessment:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema": "merlin_epilogue_applicability_v1",
+            "schema": "merlin_epilogue_applicability",
             "status": self.status,
             "detail": self.detail,
             "refusing": self.refusing,
