@@ -110,6 +110,10 @@ def create(
         if spec.name != target or flavor != "xdsl" or "isa" not in levels:
             raise ValueError("the design needs a matching target and an xDSL isa level")
         generated = machine_files(spec)
+        if "tile" not in levels:
+            generated = {p: text for p, text in generated.items() if not p.startswith(("dialect/tile/", "tests/tile/")) and p != "tools/run_tile.py"}
+        elif "dialect/tile/tile.py" in generated:
+            generated["dialect/tile/__init__.py"] = f"from .tile import Tile as {_camel(target, 'tile')}\n"
         generated["dialect/isa/__init__.py"] = f"from .machine import Machine as {_camel(target, 'isa')}\n"
     base_manifest = None
     pin = None

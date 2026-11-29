@@ -88,6 +88,19 @@ def test_delay_slot_runs_the_next_instruction_before_the_redirect(setup):
     assert lifted["commands"]["STORE_CMD"] and sum(s["count"] for s in lifted["sites"] if s["name"] == "STORE_CMD") == 3
 
 
+def test_delay_slot_count_from_bound_isa(setup):
+    from pathlib import Path
+
+    _, facts, _, target = setup
+    spec = Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec"
+    target.write_text(json.dumps({
+        "schema": "merlin.cca_target.v1", "machine": {"pc_unit": "word"},
+        "spec": {"path": str(spec), "host_registers": "scalar_register"},
+        "commands": {"catalog": "command.io_cmd_funct", "field": [0, 32]},
+    }))
+    assert load_target(target, facts).machine.delay_slots == 1
+
+
 def test_cli_show_and_compare(setup, capsys):
     tmp, facts, words, target = setup
     assert main(["cca", "lift", "--words", str(words), "--target", str(target), "--facts", str(facts),

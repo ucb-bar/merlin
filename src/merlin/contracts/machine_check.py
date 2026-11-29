@@ -22,12 +22,23 @@ def check(directory: Path, native=None):
     fixture = directory / "tests/machine/all.mlir"
     ir = Parser(ctx, fixture.read_text()).parse_module()
     ir.verify()
+    stream = directory / "tests/machine/stream.mlir"
+    if stream.is_file():
+        checked = Parser(ctx, stream.read_text()).parse_module()
+        module.verify_stream(checked, module.catalog)
+        if native:
+            result = subprocess.run([native, "--encode", stream], capture_output=True, text=True, check=True)
+            expected = [" ".join([op.name, *map(str, op.encoded().values())])
+                        for op in checked.body.block.ops if op.name != module.Machine.name + ".start"]
+            if result.stdout.splitlines() != expected:
+                raise ValueError("native and xDSL stream encodings differ")
     commands = []
     for op in ir.body.block.ops:
         commands.append(" ".join([op.name, *map(str, op.encoded().values())]))
+    flag = "--encode-words" if "stream_rules" in module.catalog else "--encode"
     if native:
         result = subprocess.run(
-            [native, "--encode", fixture], capture_output=True, text=True, check=True
+            [native, flag, fixture], capture_output=True, text=True, check=True
         )
         if commands != result.stdout.splitlines():
             raise ValueError("native and xDSL machine encodings differ")
@@ -74,7 +85,7 @@ def check(directory: Path, native=None):
                 "module {\n" + "\n".join(line for line, _ in accepted) + "\n}"
             )
             result = subprocess.run(
-                [native, "--encode", path], capture_output=True, text=True, check=True
+                [native, flag, path], capture_output=True, text=True, check=True
             )
             if result.stdout.splitlines() != [words for _, words in accepted]:
                 raise ValueError("boundary encoding mismatch")
