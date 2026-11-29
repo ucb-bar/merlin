@@ -17,14 +17,32 @@ from merlin.agent.codex.tools import config_entries as tool_entries
 
 
 def config_entries(settings: CodexSettings) -> list[tuple[str, Any]]:
-    """Permission profile, environment policy and toolset entries, in a stable order."""
+    """Permission profile, environment policy, helper and toolset entries, in a stable order."""
     return [
         (f"permissions.{PERMISSION_PROFILE}", permission_profile(settings)),
         ("default_permissions", PERMISSION_PROFILE),
         # Agent commands get only core variables (PATH, HOME, ...), not the launcher's
         # environment: no API keys, cloud credentials or PYTHONPATH into Merlin.
         ("shell_environment_policy.inherit", "core"),
+        *helper_entries(settings.helpers),
         *tool_entries(settings.tools),
+    ]
+
+
+def helper_entries(helpers: int) -> list[tuple[str, Any]]:
+    """Codex's multi-agent feature: off at 0, else at most ``helpers`` helper threads beside the lead.
+
+    Checked with ``codex debug prompt-input`` on 0.167.1: ``agents.enabled = false`` removes
+    ``spawn_agent`` and the other ``collaboration.*`` tools (``features.multi_agent = false``
+    alone does not), and ``agents.max_concurrent_threads_per_session = N`` tells the lead it
+    has N + 1 slots, itself included. Codex refuses N = 0, and its default is 3.
+    """
+    if helpers == 0:
+        return [("features.multi_agent", False), ("agents.enabled", False)]
+    return [
+        ("features.multi_agent", True),
+        ("agents.enabled", True),
+        ("agents.max_concurrent_threads_per_session", helpers),
     ]
 
 

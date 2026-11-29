@@ -43,17 +43,24 @@ class TurnOutcome:
     thread_id: str | None
     events: list[AgentEvent] = field(default_factory=list)
     final_message: str | None = None
-    usage: Usage | None = None  # this turn alone; None when unknown
+    usage: Usage | None = None  # this turn alone, helper threads included; None when unknown
     thread_usage: Usage | None = None  # the thread's running total after this turn
     error: str | None = None
     context_exhausted: bool = False
     duration_s: float = 0.0
     # Tool calls in this turn by tool name, helper threads included.
     tool_calls: dict[str, int] = field(default_factory=dict)
+    # Helper threads (Codex sub-agents) that worked in this turn.
+    helper_threads: int = 0
+    # False when ``usage`` is a lower bound: a helper ran whose usage could not be read.
+    usage_complete: bool = True
 
 
 class Runner(Protocol):
     """Runs one agent turn in the workspace and returns how it ended."""
+
+    # The Codex CLI version the runner launches (``codex --version``), when known.
+    cli_version: str | None
 
     def run_turn(self, request: TurnRequest) -> TurnOutcome: ...
 
