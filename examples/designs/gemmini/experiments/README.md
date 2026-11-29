@@ -4,7 +4,7 @@ Each folder here is one experiment: a task an agent attempts on the Gemmini desi
 
 | Experiment | What the agent does | What it tests |
 | --- | --- | --- |
-| [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot.v1`](../../../../docs/oot-repository-format.md) layout, as a versioned repository | the layout and the compiler-not-library rules (`merlin oot check`), and compiling random unseen programs through every level (`merlin oot probe`). Numerical execution on a Gemmini model is not graded yet (see `compiler/grader/README.md`). |
+| [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot.v1`](../../../../docs/oot-repository-format.md) layout, as a versioned repository | the layout and the compiler-not-library rules (`merlin oot check`), compiling random unseen programs through every level (`merlin oot probe`), and executing them on the Gemmini RTL with every output compared to Merlin's reference (`merlin oot run`; see `compiler/grader/README.md`). |
 | [`raw-matmul/`](raw-matmul) | implements Gemmini's raw signed-i8 → i32 matrix path in Python | that the harness, the grader and the level ladder work on a real design. With int8 operands and 16-wide panels the declared 20-bit partial sum never overflows, so the task is an exact integer matrix product: too easy to separate the levels. Use it as a setup check and a template. |
 
 ## Before the first run

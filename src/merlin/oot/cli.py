@@ -88,10 +88,11 @@ def _run(args) -> int:
     try:
         tools = execution.Tools.find()
         out = args.out or execution.default_out(args.engine, options["seed"])
-        report = execution.run(_repo(args), out=out / "candidate" if args.baseline else out, tools=tools, **options)
+        base = execution.baseline_repo(args.baseline, args.baseline_from_env)
+        report = execution.run(_repo(args), out=out / "candidate" if base else out, tools=tools, **options)
         baseline = None
-        if args.baseline:
-            baseline = execution.run(args.baseline.resolve(), out=out / "baseline", tools=tools, **options)
+        if base:
+            baseline = execution.run(base.resolve(), out=out / "baseline", tools=tools, **options)
     except execution.ToolsMissing as exc:
         if args.verdict:  # a host without the engine is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
@@ -157,6 +158,11 @@ def register(commands) -> None:
         "--out", type=Path, help="where ELFs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
     )
     ex.add_argument("--baseline", type=Path, help="a second repository: same programs, report speedups over it")
+    ex.add_argument(
+        "--baseline-from-env",
+        action="store_true",
+        help="without --baseline, compare with $MERLIN_BASELINE (a seeded run's seed version), when it is set",
+    )
     ex.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     ex.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
     ex.set_defaults(func=_run)
