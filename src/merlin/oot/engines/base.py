@@ -11,9 +11,13 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
+
+from merlin.common import cpu_pool
 
 if TYPE_CHECKING:
     from merlin.oot.engines.declarations import Option
@@ -64,6 +68,24 @@ class Engine:
     def batch(self) -> int:
         return int(self.option.run.get("batch", self.batch_default))
 
+    @property
+    def limits(self) -> tuple[int | None, int]:
+        """(``run.concurrency``, ``run.cpus``): runs of this engine at once host-wide (None: no cap), CPUs each holds."""
+        return run_limits(self.option.run, self.option.where)
+
+    @contextmanager
+    def hold(self, *, priority: int | None = None, label: str = "") -> Iterator[None]:
+        """The host's allowance for one run: a place under the engine's concurrency cap, then its CPU slot.
+
+        The cap is named by target and engine (:func:`merlin.common.cpu_pool.limit`), so every Merlin
+        process on the host shares it; it is taken first, so no CPU is held while waiting for it.
+        """
+        concurrency, cpus = self.limits
+        cap = (cpu_pool.limit(f"{self.option.target}-{self.name}", concurrency, priority=priority, label=label)
+               if concurrency else nullcontext())  # fmt: skip
+        with cap, cpu_pool.slot(cpus, priority=priority, label=label):
+            yield
+
     def command(self, tools: Tools | None, elf: Path, *, isa: str | None = None) -> list[str]:
         """The command that runs ``elf``; raises ToolsMissing when this host lacks the engine."""
         raise NotImplementedError
@@ -72,12 +94,13 @@ class Engine:
         """The declaration's ``run.args`` with ``{elf}`` filled in (default: the ELF alone)."""
         return [str(a).format(elf=elf) for a in self.option.run.get("args", ["{elf}"])]
 
-    def env(self, job: Job) -> dict[str, str] | None:
-        """The process environment: this one plus the declaration's ``run.env`` (``{dest}`` is the job's directory)."""
+    def env(self, job: Job) -> dict[str, str]:
+        """The process environment: this one plus the declaration's ``run.env`` (``{dest}`` is the job's directory).
+
+        Numeric-library thread counts default to the CPU slot the run holds (:func:`cpu_pool.child_env`).
+        """
         extra = self.option.run.get("env") or {}
-        if not extra:
-            return None
-        return os.environ | {str(k): str(v).format(dest=job.dest) for k, v in extra.items()}
+        return cpu_pool.child_env(os.environ | {str(k): str(v).format(dest=job.dest) for k, v in extra.items()})
 
     def execute(self, tools: Tools | None, jobs: list[Job], timeout_s: float) -> None:
         for job in jobs:
@@ -134,6 +157,17 @@ class Engine:
     def observed_build(self, tools: Tools | None) -> dict[str, Any]:
         """Build settings read from this host's installation, merged into the declaration by ``--repin``."""
         return {}
+
+
+def run_limits(run: dict[str, Any], where: str = "run") -> tuple[int | None, int]:
+    """``run.concurrency`` (a positive int, or absent: no cap) and ``run.cpus`` (a positive int, default 1); raises ValueError."""
+    found = []
+    for key, default in (("concurrency", None), ("cpus", 1)):
+        value = run.get(key, default)
+        if value is not default and (type(value) is not int or value < 1):
+            raise ValueError(f"{where}: run.{key} must be a positive integer, not {value!r}")
+        found.append(value)
+    return found[0], found[1]
 
 
 def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool, int | None, str]:
