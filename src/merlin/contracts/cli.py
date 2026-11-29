@@ -18,10 +18,14 @@ def register(subparsers):
     dispatch.add_argument("--limit", type=int, default=256)
     dispatch.add_argument("--out", required=True, type=Path)
     dispatch.set_defaults(func=_checked(_dispatch))
+    formats = subparsers.add_parser("quant-formats", help="infer numerical formats and admissible logical quantization grids")
+    formats.add_argument("spec", type=Path)
+    formats.set_defaults(func=_checked(_quant_formats))
     search = subparsers.add_parser("quant-search", help="capture and check design-derived TorchAO observer profiles")
     search.add_argument("spec", type=Path)
     search.add_argument("--workload", required=True, help="app.py workload ID or local model2MLIR workload")
     search.add_argument("--mapping", required=True)
+    search.add_argument("--format", help="inferred grid such as W4A8, or all (default: full port width)")
     search.add_argument("--calibration-count", type=int)
     search.add_argument("--set", action="append", default=[])
     search.add_argument("--oot", type=Path, help="check the OOT compiler's quantization schemes")
@@ -62,6 +66,7 @@ def register(subparsers):
     recipe.add_argument("--mapping", required=True)
     recipe.add_argument("--calibration-count", type=int)
     recipe.add_argument("--workload")
+    recipe.add_argument("--format", help="logical grid from quant-formats (default: full port width)")
     recipe.set_defaults(func=_checked(_recipe))
     workload = subparsers.add_parser("workload", help="generate a runnable model2MLIR workload")
     workload.add_argument("spec", type=Path)
@@ -108,12 +113,18 @@ def _dispatch(args):
     print(args.out / "README.md")
 
 
+def _quant_formats(args):
+    from .quant_formats import quant_formats
+
+    print(json.dumps(quant_formats(load_design(args.spec)), indent=2))
+
+
 def _quant_search(args):
     from merlin.testgen.quant_search import compare_profiles
 
     try:
         result = compare_profiles(load_design(args.spec), args.workload, args.mapping, args.calibration_count,
-                                  args.set, args.oot, args.limit, args.out)
+                                  args.set, args.oot, args.limit, args.out, quant_format=args.format)
     except ModuleNotFoundError as error:
         if error.name not in ("torch", "torchao", "m2m"):
             raise
@@ -163,7 +174,7 @@ def _candidates(args):
 
 def _recipe(args):
     from .readout import recipe
-    print(json.dumps(recipe(load_design(args.spec), args.mapping, calibration_count=args.calibration_count, workload=args.workload), indent=2))
+    print(json.dumps(recipe(load_design(args.spec), args.mapping, calibration_count=args.calibration_count, workload=args.workload, quant_format=args.format), indent=2))
 
 
 def _workload(args):

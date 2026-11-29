@@ -4,7 +4,6 @@ import hashlib
 import math
 import struct
 
-from .arithmetic import bounded_signed_dot
 from .model import canonical
 
 SCALED = ["convert_f32_rne", "multiply_f32_rne", "round_even", "saturate"]
@@ -162,7 +161,13 @@ ACTIVATION_OBSERVERS = ("histogram", "minmax")
 
 
 def recipe(
-    design, mapping, *, calibration_count=None, observer="histogram", workload=None
+    design,
+    mapping,
+    *,
+    calibration_count=None,
+    observer="histogram",
+    workload=None,
+    quant_format=None,
 ):
     """Derive the static stored-weight contraction profile accepted by PT2E."""
     options = {}
@@ -181,22 +186,14 @@ def recipe(
         or observer not in ACTIVATION_OBSERVERS
     ):
         raise ValueError("supply a positive calibration count and a supported observer")
-    row = design.software["mappings"][mapping]
-    exits = design.software.get("readout_bindings", {}).get(mapping, {})
-    choices = [
-        (key, binding)
-        for key, binding in exits.items()
-        if design.numerics["readouts"][key]["steps"] == SCALED
-    ]
-    if len(choices) != 1 or not bounded_signed_dot(design, mapping, row["tile"][2]):
-        raise ValueError("no unambiguous supported static W8A8 readout")
-    name, binding = choices[0]
-    rule = design.numerics["reductions"][row["reduction"]]
-    if design.numerics["readouts"][name]["output"] != rule["operand"]:
-        raise ValueError("narrowed readout must match the operand grid")
-    tensor = dict(
-        mode="static", dtype="int8", symmetric=True, block=None, quant_max=127
-    )
+    from .quant_formats import mapping_formats, select_grid
+
+    grid, name = select_grid(mapping_formats(design, mapping), quant_format)
+    exits = design.software["readout_bindings"][mapping]
+    binding = exits[name]
+    activation_min, activation_max = grid["activation_range"]
+    weight_min, weight_max = grid["weight_range"]
+    tensor = dict(mode="static", dtype="int8", symmetric=True, block=None)
     preload = any(b.get("bias_preload") for b in exits.values())
     result = dict(
         schema="quant_recipe",
@@ -204,14 +201,19 @@ def recipe(
         target=design.name,
         unit=mapping,
         activation=dict(
-            tensor, granularity="tensor", observer=observer, quant_min=-128
+            tensor,
+            granularity="tensor",
+            observer=observer,
+            quant_min=activation_min,
+            quant_max=activation_max,
         ),
         weight=dict(
             tensor,
             granularity="channel",
             channels_per_scale=binding["scale_columns"],
             observer="minmax",
-            quant_min=-127,
+            quant_min=weight_min,
+            quant_max=weight_max,
         ),
         families=["contraction"],
         accumulator_dtype="int32",
@@ -247,7 +249,17 @@ def recipe(
             "requant": {"to": "int8", "clamp": [-128, 127], "rounding": "half_even"},
             "exits": {"accumulator": True, "requant": True},
         }
+    if not grid["full_port_width"]:
+        result["why"]["logical_operand_grid"] = grid["format"]
+        if grid["activation_bits"] < grid["operand_port_bits"] and "epilogue" in result:
+            # The bound store saturates to the physical byte range. A narrower
+            # activation quantizer needs its own clamp after the accumulator exit.
+            result["epilogue"]["exits"]["requant"] = False
     if attention := options.get("runtime_products"):
+        if grid["activation_bits"] != grid["operand_port_bits"]:
+            raise ValueError(
+                "the model2MLIR static-head runtime-product policy requires full-width activations"
+            )
         result["families"].append("activation_contraction")
         result["dynamic"] = {
             "schema": "dynamic_contractions",

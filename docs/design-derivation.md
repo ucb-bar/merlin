@@ -153,3 +153,20 @@ merlin lower "$TMPDIR/linear-quantization/histogram/bundle" --design "$spec" \
 ```
 
 Read `forward/placement.json` for the selected contraction sites and `forward/interface.mlir` for the resulting device dispatches interleaved with host operations. This pipeline selects from legal alternatives on normalized IR. Its default checks the resulting interface program against the prepared program on the captured inputs. An OOT agent can supply a different `--plan` to select transforms and placement, then submit the resulting implementation for device evaluation.
+
+### Infer the quantization formats before calibration
+
+```sh
+merlin design quant-formats "$spec"
+merlin design recipe "$spec" --mapping matmul --format W4A8 --calibration-count 8
+merlin design quant-search "$spec" --mapping matmul --workload "$TMPDIR/linear-workload" \
+  --calibration-count 8 --format all --out "$TMPDIR/linear-format-sweep"
+```
+
+`quant-formats` only reads the spec. Each mapping in `sw.py` identifies its reduction in `nums.py`. Merlin resolves operand, partial-sum, accumulator and result types, matches the scalar multiply-add, sum and readout equations, and checks tile storage. It also follows the declared readout bindings to distinguish a mathematical conversion from an available instruction path. This requires no new entries in the target files.
+
+For the zero-point-zero integer quantizer, let `w` and `a` be logical weight and activation widths. Merlin enumerates every pair from 2 through the signed operand width. Stored weights use `[-(2^(w-1)-1), 2^(w-1)-1]` and activations use `[-2^(a-1), 2^(a-1)-1]`. Those are the quantizer's symmetric-weight and signed-activation conventions. For each pair, Merlin bounds the magnitude of one product by `P = (2^(w-1)-1) * 2^(a-1)`. It checks that `tile_k * P` fits the signed partial-sum, accumulator and result widths. The report gives the maximum reduction length satisfying the accumulator and result bounds. The bound assumes a zero initial accumulator. Bias, subsequent rounding, scale selection and the model's acceptable error have separate checks.
+
+Gemmini's 8-bit ports, 20-bit partial sum, 32-bit accumulator and 16-deep tile admit 49 such pairs. W4A8 carries weights from −7 to 7 and activations from −128 to 127 into the byte MAC. Storage width, memory bandwidth and the number of MACs remain properties of the physical implementation. The signed-grid search covers neither packed sub-byte instructions nor binary, nonzero-zero-point or floating quantizers. For declared floating reductions, inspect the exact format descriptors and any declared projection and block-scale policy. Atlas names its FP8/BF16 path. MX-Gemmini distinguishes its selected FP8 projection from the FP6 codebook and FP4 alternatives and records the decoder meshes for each. Their public specs describe the missing arithmetic reference.
+
+`quant-search --format all` takes the intersection of the inferred grids and the static-int8 model2MLIR adapter's capabilities, then calibrates each grid with both observers. An explicit `--format W4A8` selects one pair. Omitting the option preserves the full-width recipe. A narrower activation requires an accumulator exit so the framework can enforce its smaller clamp between layers. The current workload adapter also restricts static-head runtime products to full-width activations. The output records skipped static-head grids and the OOT's acceptance or refusal independently for each recipe. Verification compares the deployed outputs with the integerized program. FP32 agreement is reported separately for model-quality decisions.

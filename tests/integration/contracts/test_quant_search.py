@@ -74,3 +74,44 @@ def build(params, *, seed):
         )
         with pytest.raises(ValueError, match="prepared program or region"):
             report_bundles(design, [out / variant["observer"] / "bundle"], [bad])
+
+
+def test_w4a4_survives_between_two_quantized_layers(tmp_path, monkeypatch):
+    pytest.importorskip("m2m.api")
+    pytest.importorskip("torchao")
+    from merlin.api import prepare
+    from merlin.compiler.frontend import ir
+    from merlin.verification.numerical import read_safetensors
+
+    monkeypatch.setenv("ATEN_CPU_CAPABILITY", "default")
+    design = load_design(
+        Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"
+    )
+    workload = tmp_path / "chain"
+    write_workload(design, "partial_tiles", workload, linear=True)
+    model = workload / "model.py"
+    model.write_text(
+        model.read_text().replace(
+            "torch.nn.ReLU()", "torch.nn.ReLU(), torch.nn.Linear(n, m)"
+        )
+    )
+    out = tmp_path / "w4a4"
+    report = compare_profiles(
+        design, str(workload), "matmul", 2, [], None, 16, out, quant_format="W4A4"
+    )
+    for v in report["variants"]:
+        bundle = out / v["directory"] / "bundle"
+        (program,) = prepare(bundle)
+        clamps = [
+            tuple(op.properties[key].value.data for key in ("quant_min", "quant_max"))
+            for op in ir.parse(program.received_text).walk()
+            if ir.op_name(op) == "quant_ext.quantize_per_tensor"
+        ]
+        assert clamps == [(-8, 7), (-8, 7)]
+        record = program.program.record
+        frozen = read_safetensors(bundle / record["dir"] / "weights.safetensors")
+        weights = [v for v in frozen.values() if v.dtype.name == "int8"]
+        assert len(weights) == 2 and all(
+            w.min() >= -7 and w.max() <= 7 for w in weights
+        )
+        assert v["programs"][0]["candidate_regions"] == 2 and v["host_verification_ok"]

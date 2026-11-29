@@ -1,0 +1,161 @@
+"""Infer signed quantizer grids over a declared MAC and report other declared numerical formats."""
+
+from .arithmetic import signed_dot_equations
+from .readout import SCALED
+
+
+def _grids(widths, tile_k):
+    """Symmetric stored weights and signed activations with zero point zero, widened before MAC."""
+    result = []
+    port = widths["operand"]
+    partial_max = (1 << (widths["partial_sum"] - 1)) - 1
+    sum_max = (1 << (min(widths["accumulator"], widths["result"]) - 1)) - 1
+    for w in range(port, 1, -1):
+        weight_max = (1 << (w - 1)) - 1
+        for a in range(port, 1, -1):
+            activation_magnitude = 1 << (a - 1)
+            product_bound = activation_magnitude * weight_max
+            if tile_k * product_bound > min(partial_max, sum_max):
+                continue
+            result.append(
+                {
+                    "format": f"W{w}A{a}",
+                    "weight_bits": w,
+                    "activation_bits": a,
+                    "weight_range": [-weight_max, weight_max],
+                    "activation_range": [
+                        -activation_magnitude,
+                        activation_magnitude - 1,
+                    ],
+                    "operand_port_bits": port,
+                    "full_port_width": a == w == port,
+                    "max_abs_tile_sum": tile_k * product_bound,
+                    "max_reduction_k": sum_max // product_bound,
+                }
+            )
+    return result
+
+
+def mapping_formats(design, mapping):
+    if mapping not in design.software["mappings"]:
+        raise ValueError(f"unknown mapping {mapping}")
+    row = design.software["mappings"][mapping]
+    rule = design.numerics["reductions"][row["reduction"]]
+    formats = design.numerics["formats"]
+    roles = {
+        key: formats[rule[key]]
+        for key in ("operand", "partial_sum", "accumulator", "result")
+    }
+    paths = design.numerics.get("readouts", {})
+    bindings = design.software.get("readout_bindings", {}).get(mapping, {})
+    exits = {
+        name: {
+            "output": formats[path["output"]],
+            "steps": path["steps"],
+            "binding": bindings.get(name),
+        }
+        for name, path in paths.items()
+        if path["input"] == rule["accumulator"]
+    }
+    report = {
+        "reduction": row["reduction"],
+        "roles": roles,
+        "tile_k": row["tile"][2],
+        "readouts": exits,
+        "integer_grids": [],
+    }
+    policy = design.numerics.get("policy", {})
+    # Projection policies describe decoder alternatives for a selected operand encoding.
+    projections = policy.get("projection_formats", [])
+    operand = roles["operand"]
+    if any(
+        p["name"] == policy.get("selected_projection")
+        and p["operand"] == {"name": operand.get("name"), "bits": operand["bits"]}
+        for p in projections
+    ):
+        mesh = design.software.get("configuration", {}).get("mesh_dim")
+        report["projections"] = [
+            {
+                **p,
+                "selected": p["name"] == policy["selected_projection"],
+                "decoder_for_configured_mesh": mesh in p["decoder_meshes"],
+            }
+            for p in projections
+        ]
+        report["operand_scale"] = policy.get("operand_scale")
+    reason = rule["unsupported"]
+    if not reason and (
+        row["operation"] != "matmul" or not signed_dot_equations(design, rule)
+    ):
+        reason = "The reduction does not match the signed dot-product equations."
+    if not reason and not design.tile_storage(mapping)["fits"]:
+        reason = "The minimum tile exceeds the declared storage."
+    if not reason:
+        widths = {key: fmt["bits"] for key, fmt in roles.items()}
+        report["integer_grid_policy"] = {
+            "weight": "symmetric_signed",
+            "activation": "signed_twos_complement",
+            "zero_point": 0,
+            "physical_operand_bits": widths["operand"],
+            "bound_scope": "zero-initialized dot, before bias, scaling and output rounding",
+        }
+        report["integer_grids"] = _grids(widths, row["tile"][2])
+        if not report["integer_grids"]:
+            reason = "No two-sided signed quantizer grid fits the tile and accumulator bounds."
+    report["arithmetic_limitation"] = reason
+    scaled = [
+        name
+        for name in bindings
+        if exits[name]["steps"] == SCALED and exits[name]["output"] == roles["operand"]
+    ]
+    adapter_reason = reason
+    if not adapter_reason and [
+        roles[r]["bits"] for r in ("operand", "accumulator", "result")
+    ] != [8, 32, 32]:
+        adapter_reason = "The model2MLIR static-int8 adapter requires byte operands and an i32 accumulator and result."
+    if not adapter_reason and len(scaled) != 1:
+        adapter_reason = "The model2MLIR recipe needs a unique bound scaled exit returning to the operand grid."
+    accumulator_exit = any(
+        not exits[name]["steps"] and exits[name]["output"] == roles["accumulator"]
+        for name in bindings
+    )
+    eligible = [
+        g["format"]
+        for g in report["integer_grids"]
+        if not adapter_reason
+        and (accumulator_exit or g["activation_bits"] == g["operand_port_bits"])
+    ]
+    report["static_int8_adapter"] = {
+        "readout": scaled[0] if len(scaled) == 1 else None,
+        "limitation": adapter_reason,
+        "formats": eligible,
+        "bound_accumulator_exit": accumulator_exit,
+    }
+    return report
+
+
+def quant_formats(design):
+    return {
+        "schema": "merlin.quantization_formats",
+        "target": design.name,
+        "design_sha256": design.sha256,
+        "mappings": {
+            name: mapping_formats(design, name) for name in design.software["mappings"]
+        },
+    }
+
+
+def select_grid(found, requested):
+    adapter = found["static_int8_adapter"]
+    if adapter["limitation"]:
+        raise ValueError(f"no supported static W8A8 carrier: {adapter['limitation']}")
+    port = found["roles"]["operand"]["bits"]
+    selected = requested if requested is not None else f"W{port}A{port}"
+    for grid in found["integer_grids"]:
+        if grid["format"] == selected:
+            if selected not in adapter["formats"]:
+                raise ValueError(
+                    f"{selected}: a narrower activation clamp requires a bound accumulator exit"
+                )
+            return grid, adapter["readout"]
+    raise ValueError(f"{selected} is outside the inferred quantization grids")
