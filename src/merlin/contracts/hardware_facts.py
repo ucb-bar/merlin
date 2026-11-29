@@ -38,7 +38,8 @@ one word: memories written together at one address count as one word.
 
 An instruction the design describes but the RTL decoded field never accepts, and that the RTL
 does not decode under its name with another encoding, has no ``instructions.<i>`` entry: a
-reference to it is refused. ``sources["not_decoded"]`` lists it with the reason. An instruction
+reference to it is refused. ``sources["not_decoded"]`` lists it with the reason, and with the
+design's requirement when the design marks it disabled. An instruction
 the RTL decodes under its name with a different encoding is a :class:`FactDisagreement`.
 
 Imports only the standard library and the contracts package, so the library, the scheduling
@@ -408,7 +409,9 @@ def _instructions(table: _Table, design, facts):
         name, base = row["id"], f"isa.instructions[{row['id']}]"
         reason = _undecoded(name, base, row, decoded)
         if reason is not None:
-            table.not_decoded[name] = reason
+            disabled = [p["requirement"] for p in row.get("payloads") or ()
+                        if p.get("availability") == "disabled" and p.get("requirement")]
+            table.not_decoded[name] = reason + "".join(f"; the design marks it disabled: {r}" for r in disabled[:1])
             continue
         table.put(("instructions", name, "width"), row["width"], Source(spec=base + ".width"))
         for field in row["operands"]:

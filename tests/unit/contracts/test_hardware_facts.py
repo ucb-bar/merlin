@@ -124,6 +124,13 @@ def test_undeclared_banks_join_the_only_store_of_the_declared_bytes():
         hardware_facts.derive(_design("mx_gemmini"), _factset(accumulator(2, 1, 512)))
 
 
+def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disabled():
+    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_command([v for v in range(128) if v != 28])))
+    assert list(facts.not_decoded) == ["MX_READ_SMEM"]
+    assert "never accepts" in facts.not_decoded["MX_READ_SMEM"]
+    assert "the design marks it disabled: The selected RTL decodes no funct 28" in facts.not_decoded["MX_READ_SMEM"]
+
+
 def test_a_quantity_neither_source_establishes_is_absent_and_refused():
     facts = hardware_facts.derive(_design())
     # A dense store's origin is a software allocation choice, not a hardware number.
@@ -216,6 +223,7 @@ def test_block_scaled_design_lists_the_funct_its_rtl_never_decodes():
     with pytest.raises(IsaSpecError, match="unresolved fact path"):
         _value(facts, "instructions", "MX_READ_SMEM", "fixed", 1, "value")
     assert facts.source(("facts", "instructions", "MX_LOAD_LUT", "fixed", 1, "value")).fact
+    assert "marks it disabled" in facts.not_decoded["MX_READ_SMEM"]
     # the 128-byte accumulator row is one RTL word of two 64-byte memories written together
     row = facts.source(("facts", "memories", "accumulator", "row_bytes"))
     assert row.fact == "storage.AsymmetricTwoPortSyncMem.banks" and _value(facts, "memories", "accumulator",

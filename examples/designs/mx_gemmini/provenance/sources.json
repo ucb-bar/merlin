@@ -65,7 +65,7 @@
     },
     {
       "path": "spec/isa.py",
-      "sha256": "18cf3e795db5dd92b6badd751db05c3b5fb88a3dcebb3b13e9b759392ec59406",
+      "sha256": "cc55469a97af4def6343e5dd61fdfc3f5d9ab321f3ca6980970bdb552efffe25",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a"
     },
