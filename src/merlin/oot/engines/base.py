@@ -1,0 +1,154 @@
+"""The engine interface every driver implements, the fidelity levels and the drivers' registry.
+
+An *engine* is one simulator option a design declares (:mod:`merlin.oot.engines.declarations`)
+run by the generic *driver* its declaration names. The driver knows how a kind of simulator is
+invoked (Spike, a chipyard RTL harness, gsim, Annotated Spike, FireSim); everything that ties it
+to a target (which binaries, plusargs, memory map, bitstream) comes from the declaration.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
+
+if TYPE_CHECKING:
+    from merlin.oot.engines.declarations import Option
+    from merlin.oot.grading.toolchain import Tools
+
+#: What an engine's cycle counts mean, cheapest first; a design's ``sims/<level>.json`` per level.
+FIDELITIES = ("functional", "cycle-approx", "cycle-accurate", "fpga-sim")
+MARKER = "merlin-oot-run"
+
+
+class ToolsMissing(RuntimeError):
+    """The RISC-V toolchain, riscv-tests or an engine is not available on this host."""
+
+
+@dataclass
+class Job:
+    """One linked ELF to execute; ``outcome`` (a ``merlin.oot.grading.run.Outcome``) is filled in place."""
+
+    elf: Path
+    dest: Path
+    target: str
+    outcome: Any
+    isa: str | None = None
+    # The run accepts a build that differs from its pin (an engine that learns its build while running checks this).
+    unpinned: bool = False
+
+
+class Engine:
+    """A driver bound to one declared option. Subclasses set ``driver`` and register themselves."""
+
+    driver: ClassVar[str]
+    batch_default: ClassVar[int] = 1
+
+    def __init__(self, option: Option):
+        self.option = option
+
+    @property
+    def name(self) -> str:
+        return self.option.name
+
+    @property
+    def fidelity(self) -> str:
+        return self.option.fidelity
+
+    @property
+    def batch(self) -> int:
+        return int(self.option.run.get("batch", self.batch_default))
+
+    def command(self, tools: Tools | None, elf: Path, *, isa: str | None = None) -> list[str]:
+        """The command that runs ``elf``; raises ToolsMissing when this host lacks the engine."""
+        raise NotImplementedError
+
+    def args(self, elf: Path) -> list[str]:
+        """The declaration's ``run.args`` with ``{elf}`` filled in (default: the ELF alone)."""
+        return [str(a).format(elf=elf) for a in self.option.run.get("args", ["{elf}"])]
+
+    def execute(self, tools: Tools | None, jobs: list[Job], timeout_s: float) -> None:
+        for job in jobs:
+            self.run_one(tools, job, timeout_s)
+
+    def run_one(self, tools: Tools | None, job: Job, timeout_s: float) -> None:
+        outcome = job.outcome
+        try:
+            command = self.command(tools, job.elf, isa=job.isa)
+            proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, timeout=timeout_s,
+                                  stdin=subprocess.DEVNULL)  # fmt: skip
+        except subprocess.TimeoutExpired:
+            outcome.detail = f"{self.name}: timed out after {timeout_s:.0f}s"
+            return
+        log = proc.stdout + proc.stderr
+        (job.dest / f"{self.name}.log").write_text(log)
+        outcome.passed, outcome.cycles, outcome.detail = read_result(log, proc.returncode, self.name)
+        outcome.profile.update(self.profile(job, log))
+
+    def profile(self, job: Job, log: str) -> dict[str, Any]:
+        """Measurements beyond the harness's cycle count, from the engine's output."""
+        return {}
+
+    # ---- pinning (merlin.oot.engines.declarations) ----
+
+    def binaries(self, tools: Tools | None) -> dict[str, Path]:
+        """The files this engine runs, keyed by the roles its declaration names; raises ToolsMissing.
+
+        A role marked ``optional`` that is absent on this host is left out.
+        """
+        found = {}
+        for role in self.option.binaries:
+            path = self.option.locate(role)
+            if path is not None:
+                found[role] = path
+        return found
+
+    def check_remote(self, remote: dict[str, Any]) -> list[str]:
+        """Why the remote platform differs from the declaration's ``remote`` identifiers; empty when it matches.
+
+        For an engine with no local binary (FireSim): it asks the platform what it would run.
+        """
+        return [f"{self.name} cannot compare its remote pin with the platform"]
+
+    def observed_build(self, tools: Tools | None) -> dict[str, Any]:
+        """Build settings read from this host's installation, merged into the declaration by ``--repin``."""
+        return {}
+
+
+def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool, int | None, str]:
+    """(passed, cycles, detail) from the harness's output and the engine's exit status."""
+    found = re.search(rf"{MARKER} cycles=(\d+) mismatches=(\d+)", log)
+    if found is None:
+        tail = " | ".join(line.strip() for line in log.strip().splitlines()[-3:])
+        return False, None, f"{engine} exit {returncode} with no result (a trap, hang or crash): {tail}"
+    cycles, bad = int(found.group(1)), int(found.group(2))
+    if bad:
+        first = re.search(rf"{MARKER} first mismatch: (.*)", log)
+        return False, cycles, f"{bad} output elements wrong; first: {first.group(1).strip() if first else '?'}"
+    if returncode != 0:
+        return False, cycles, f"{engine} exit {returncode} after a correct result"
+    return True, cycles, f"{cycles} cycles"
+
+
+_DRIVERS: dict[str, type[Engine]] = {}
+
+
+def register(cls: type[Engine]) -> type[Engine]:
+    """Class decorator: make a driver available to declarations by its ``driver`` name."""
+    _DRIVERS[cls.driver] = cls
+    return cls
+
+
+def driver_names() -> tuple[str, ...]:
+    return tuple(_DRIVERS)
+
+
+def build(option: Option, **kwargs: Any) -> Engine:
+    """The engine for a declared option; raises ToolsMissing when it names no known driver."""
+    if option.driver is None:
+        raise ToolsMissing(f"{option.name}: no driver yet (declared in {option.where}; Merlin cannot run it)")
+    if option.driver not in _DRIVERS:
+        raise ToolsMissing(f"{option.name} ({option.file}): driver {option.driver!r} is not one of {driver_names()}")
+    return _DRIVERS[option.driver](option, **kwargs)

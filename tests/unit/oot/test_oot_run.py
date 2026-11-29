@@ -10,8 +10,10 @@ import numpy as np
 import pytest
 from oot_fixtures import make_compiler
 
-from merlin.oot import cli, probe, provenance, scaffold
-from merlin.oot import run as execution
+from merlin.oot import cli
+from merlin.oot.grading import probe
+from merlin.oot.grading import run as execution
+from merlin.oot.repository import provenance, scaffold
 from merlin.verification import reference
 
 
@@ -114,7 +116,7 @@ def test_engine_output_is_read_strictly():
 def _report(cycles, engine="spike", failed=()):
     results = [execution.Outcome(name, "matmul", {}, name not in failed, "", c, f"/runs/{name}.elf", "ab" * 32)
                for name, c in cycles.items()]  # fmt: skip
-    return execution.RunReport(engine, 3, [{"name": n} for n in cycles], results)
+    return execution.RunReport(engine, 3, [{"name": n} for n in cycles], results, fidelity="functional")
 
 
 def test_the_verdict_reports_cycles_and_artifacts():
@@ -172,14 +174,17 @@ def test_the_baseline_comes_from_the_environment_only_when_the_tier_asks(tmp_pat
 
 def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tmp_path, monkeypatch):
     from merlin.oot import engines
+    from merlin.oot.engines import base
 
-    assert {engines.get("spike").fidelity, engines.get("verilator").fidelity} == {"functional", "rtl"}
+    sims = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/sims"
+    found = {n: engines.engine(n, "gemmini", sims=sims).fidelity for n in ("spike", "verilator")}
+    assert found == {"spike": "functional", "verilator": "cycle-accurate"}
     seen = []
 
     class Remote(engines.Engine):
-        name, fidelity, batch = "remote-test", "fpga", 3
+        driver, batch_default = "remote-test", 3
 
-        def command(self, tools, elf, target, *, isa=None):
+        def command(self, tools, elf, *, isa=None):
             return ["remote"]
 
         def execute(self, tools, jobs, timeout_s):
@@ -187,7 +192,11 @@ def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tm
             for j in jobs:
                 j.outcome.passed, j.outcome.cycles, j.outcome.profile = True, 7, {"busy": {"mesh": 3}}
 
-    monkeypatch.setitem(engines._REGISTRY, "remote-test", Remote())
+    monkeypatch.setitem(base._DRIVERS, "remote-test", Remote)
+    option = {"name": "remote-test", "driver": "remote-test", "binaries": {}}
+    (tmp_path / "sims").mkdir()
+    (tmp_path / "sims" / "fpga-sim.json").write_text(json.dumps({"schema": "merlin.oot.sims.v1", "target": "t",
+                                                                 "fidelity": "fpga-sim", "options": [option]}))
 
     def build(repo, command, plan, program, index, seed, dest, **kwargs):
         outcome = execution.Outcome(program.name, program.family, program.shape, False)
@@ -197,11 +206,14 @@ def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tm
     monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "t", "accepts": ("matmul",),
                                                                         "build": None, "compile": []})())  # fmt: skip
     monkeypatch.setattr(execution, "resolve", lambda repo: None)
-    tools = type("Tools", (), {"command": lambda self, *a, **k: [], "compile_env": lambda self: {}})()
-    report = execution.run(tmp_path, engine="remote-test", count=4, seed=5, out=tmp_path / "o", tools=tools)
+    tools = type("Tools", (), {"compile_env": lambda self: {}})()
+    report = execution.run(tmp_path, fidelity="fpga-sim", count=4, seed=5, out=tmp_path / "o", tools=tools,
+                           sims=tmp_path / "sims")  # fmt: skip
     assert [len(group) for group in seen] == [3, 1] and report.passed
     verdict = execution.verdict(report)
-    assert verdict["metrics"]["fidelity"] == "fpga" and len(verdict["metrics"]["profile_by_program"]) == 4
+    assert verdict["metrics"]["fidelity"] == "fpga-sim" and len(verdict["metrics"]["profile_by_program"]) == 4
+    assert verdict["metrics"]["engine_choice"] == {"by": "fidelity", "preferred": "remote-test", "rank": 0,
+                                                   "skipped": []}  # fmt: skip
 
 
 def test_connected_program_preserves_both_results_through_saturation():

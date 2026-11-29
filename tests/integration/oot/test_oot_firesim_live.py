@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from oot_fixtures import make_compiler  # noqa: E402
 
-from merlin.oot import run as execution  # noqa: E402
+from merlin.oot.grading import run as execution  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("MERLIN_TEST_FPGA") != "1" or shutil.which("fpga-run-elf") is None,
@@ -33,7 +33,7 @@ def test_three_tiny_programs_run_in_one_fpga_job(tmp_path, monkeypatch):
     report = execution.run(repo, engine="firesim", count=3, seed=5, max_dim=8, out=tmp_path / "out", timeout_s=1800)
     verdict = execution.verdict(report)
     assert verdict["passed"], verdict["checks"]
-    assert verdict["metrics"]["fidelity"] == "fpga"
+    assert verdict["metrics"]["fidelity"] == "fpga-sim"
     profiles = verdict["metrics"]["profile_by_program"].values()
     assert len({p["s3_prefix"] for p in profiles}) == 1  # one submission
     assert all(p["pinned"] and p["hw_config"] for p in profiles)

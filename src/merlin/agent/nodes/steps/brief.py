@@ -252,6 +252,10 @@ class Measure:
         build = self.metrics.get("engine_build")
         if isinstance(build, dict) and build.get("pinned") is False:
             parts.append("unpinned build")
+        choice = self.metrics.get("engine_choice")
+        skipped = choice.get("skipped") if isinstance(choice, dict) else None
+        if skipped:  # the level's preferred simulator was not usable on this host, so a later option ran
+            parts.append(f"fallback: {', '.join(str(s.get('name')) for s in skipped)} not usable")
         return ", ".join(parts)
 
 

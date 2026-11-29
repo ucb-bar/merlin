@@ -10,10 +10,10 @@ import numpy as np
 
 from merlin.api import load_bundle, prepare
 from merlin.compiler.frontend import ir
-from merlin.oot import run as execution
-from merlin.oot.composition import resolve
-from merlin.oot.manifest import load
-from merlin.oot.probe import Program, _jail, _run
+from merlin.oot.grading import run as execution
+from merlin.oot.grading.probe import Program, _jail, _run
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import load
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 
@@ -92,12 +92,16 @@ def qualify_phase(
     bundle: Path,
     *,
     program=None,
-    engine="verilator",
+    engine=None,
+    fidelity=None,
     sandbox=False,
     out=None,
     timeout_s=600.0,
     isa=None,
     tools=None,
+    unpinned=False,
+    sims=None,
+    design=None,
 ):
     admitted = load_bundle(bundle)
     phases = [p for p in prepare(admitted) if program is None or p.name == program]
@@ -105,7 +109,11 @@ def qualify_phase(
         raise ValueError(f"no captured phase matching {program!r}")
     manifest, plan = load(repo), resolve(repo)
     tools = tools or execution.Tools.find()
-    tools.command(engine, Path("forward.elf"), manifest.target, isa=isa)
+    if engine is None and fidelity is None:
+        fidelity = "cycle-accurate"
+    choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
+                              sims=sims, design=design)  # fmt: skip
+    engine = choice.engine.name
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     out = (
         out or execution.default_out(f"phase-{engine}", int(digest[:8], 16))
@@ -116,7 +124,7 @@ def qualify_phase(
     # Inputs and output oracle live outside the candidate. Only the prepared IR goes to compile.
     jail = _jail((admitted.path, out)) if sandbox else None
     env = tools.compile_env()
-    report = execution.RunReport(engine, 0, [], out=str(out))
+    report = execution.RunReport.chosen(choice, 0, [], str(out))
     if manifest.build:
         report.build_error = (
             _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
@@ -150,7 +158,7 @@ def qualify_phase(
             0,
             out / f"phase-{index}",
             tools=tools,
-            engine=engine,
+            engine=choice.engine,
             target=manifest.target,
             timeout_s=timeout_s,
             jail=jail,

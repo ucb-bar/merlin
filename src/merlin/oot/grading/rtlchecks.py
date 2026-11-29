@@ -19,10 +19,16 @@ where it issues; RISC-V fences, and host loads and stores that touch an output a
 stay in program order. Only ``forward()`` is traced, from its entry to its return.
 Without the model a command that returns a value (``xd``) reads 0 and the outputs are
 not computed: the trace is what ``forward()`` issues, which is all the checks read.
-(Gemmini's own Spike model is not used because it rejects address forms the RTL
-accepts, see ``examples/designs/gemmini/experiments/compiler/grader/README.md``.)
+(A target's own Spike model is not needed; Gemmini's is not used because it rejects
+address forms the RTL accepts, see ``examples/designs/gemmini/experiments/compiler/grader/README.md``.)
 
-The checks, per program (target protocol: :data:`GEMMINI`):
+What the commands mean is the target's *protocol*, declared as data in its design,
+``<design>/rtl-checks.json`` (``merlin.oot.rtl_checks_protocol.v1``; found like the
+design's simulators, :mod:`merlin.oot.designs`): the decoder's command names and their
+classes, the configuration each class must follow, which operands carry local addresses
+and which commands store to host memory. A target without one is a grader error.
+
+The checks, per program:
 
 ``decode_clean``          every command uses the accelerator's custom opcode and sends both source registers
 ``funct_legal``           every funct is one the RTL decoder accepts (facts: the decoder's funct table)
@@ -58,13 +64,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from merlin.common.paths import env as config_env
-from merlin.oot.composition import resolve
+from merlin.oot import designs
 from merlin.oot.engines import ToolsMissing
-from merlin.oot.manifest import load
-from merlin.oot.probe import Program, _check_record, _jail, _run, draw, eval_seed
-from merlin.oot.run import Param, Tools, _array, default_out, inputs_for, prototype, signature
+from merlin.oot.grading.probe import Program, _check_record, _jail, _run, draw, eval_seed
+from merlin.oot.grading.run import Param, Tools, _array, default_out, inputs_for, prototype, signature
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import load
 
 SCHEMA = "merlin.oot.rocc_trace.v1"
+PROTOCOL_SCHEMA = "merlin.oot.rtl_checks_protocol.v1"
+PROTOCOL_FILE = "rtl-checks.json"
 NM = "riscv64-unknown-elf-nm"
 CUSTOM = {0x0B: 0, 0x2B: 1, 0x5B: 2, 0x7B: 3}  # RISC-V custom-N major opcodes
 MRET = 0x30200073
@@ -190,7 +199,7 @@ class Operand:
 
 @dataclass(frozen=True)
 class Protocol:
-    """How a RoCC accelerator's commands decode: declared per target, with every bound left to the RTL facts."""
+    """How a RoCC accelerator's commands decode: declared per target (``rtl-checks.json``); bounds come from facts."""
 
     target: str
     opcode: int
@@ -213,42 +222,36 @@ class Protocol:
     def label(self, cls: str) -> str:
         return cls.replace("#", " state ")
 
+    @classmethod
+    def read(cls, path: Path) -> Protocol:
+        """A ``merlin.oot.rtl_checks_protocol.v1`` file; raises FactsMissing when it is not one."""
+        try:
+            raw = json.loads(path.read_text())
+            if raw.get("schema") != PROTOCOL_SCHEMA:
+                raise ValueError(f"schema {raw.get('schema')!r} is not {PROTOCOL_SCHEMA}")
+            names = ("acc_bit", "accumulate_bit", "full_row_bit", "funct_port", "scratchpad_path", "accumulator_path",
+                     "mesh_unit")  # fmt: skip
+            optional = {k: raw[k] for k in names if k in raw}
+            return cls(
+                target=raw["target"], opcode=int(raw["opcode"]), classes=dict(raw["classes"]),
+                config_class=raw["config_class"], config_types={int(k): v for k, v in raw["config_types"].items()},
+                transfers={c: tuple(Operand(o["register"], o.get("blocks")) for o in ops)
+                           for c, ops in raw["transfers"].items()},
+                uses={c: tuple(v) for c, v in raw["uses"].items()}, stores=frozenset(raw["stores"]),
+                unmodelled_stores=frozenset(raw.get("unmodelled_stores") or ()), **optional,
+            )  # fmt: skip
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise FactsMissing(f"RTL-check protocol {path}: {exc}") from exc
 
-_LOOP_WS_CONFIG = ("LOOP_WS_CONFIG_BOUNDS", "LOOP_WS_CONFIG_ADDRS_AB", "LOOP_WS_CONFIG_ADDRS_DC",
-                   "LOOP_WS_CONFIG_STRIDES_AB", "LOOP_WS_CONFIG_STRIDES_DC")  # fmt: skip
-_LOOP_CONV_CONFIG = tuple(f"LOOP_CONV_WS_CONFIG_{i}" for i in range(1, 7))
-
-#: Gemmini (GemminiISA.scala, LocalAddr.scala). CONFIG's rs1[1:0] picks execute, load, store or
-#: normalization; a load configuration's rs1[4:3] picks the load state (MVIN, MVIN2, MVIN3).
-GEMMINI = Protocol(
-    target="gemmini",
-    opcode=0x7B,
-    classes={"CONFIG_CMD": "CONFIG", "LOAD_CMD": "MVIN", "LOAD2_CMD": "MVIN2", "LOAD3_CMD": "MVIN3",
-             "STORE_CMD": "MVOUT", "COMPUTE_AND_FLIP_CMD": "COMPUTE_PRELOADED",
-             "COMPUTE_AND_STAY_CMD": "COMPUTE_ACCUMULATE", "PRELOAD_CMD": "PRELOAD", "FLUSH_CMD": "FLUSH"},
-    config_class="CONFIG",
-    config_types={0: "CONFIG_EX", 1: "CONFIG_LD", 2: "CONFIG_ST", 3: "CONFIG_NORM"},
-    transfers={
-        "MVIN": (Operand("rs2", "load"),), "MVIN2": (Operand("rs2", "load"),), "MVIN3": (Operand("rs2", "load"),),
-        "MVOUT": (Operand("rs2", "store"),), "PRELOAD": (Operand("rs1"), Operand("rs2")),
-        "COMPUTE_PRELOADED": (Operand("rs1"), Operand("rs2")), "COMPUTE_ACCUMULATE": (Operand("rs1"), Operand("rs2")),
-    },
-    uses={
-        "COMPUTE_PRELOADED": ("CONFIG_EX",), "COMPUTE_ACCUMULATE": ("CONFIG_EX",),
-        "MVIN": ("CONFIG_LD#0",), "MVIN2": ("CONFIG_LD#1",), "MVIN3": ("CONFIG_LD#2",), "MVOUT": ("CONFIG_ST",),
-        "LOOP_WS": (*_LOOP_WS_CONFIG, "CONFIG_EX"), "LOOP_CONV_WS": (*_LOOP_CONV_CONFIG, "CONFIG_EX"),
-    },
-    stores=frozenset({"MVOUT", "STORE_SPAD_CMD", "LOOP_WS", "LOOP_CONV_WS"}),
-    unmodelled_stores=frozenset({"STORE_SPAD_CMD", "LOOP_WS", "LOOP_CONV_WS"}),
-)  # fmt: skip
-
-PROTOCOLS = {"gemmini": GEMMINI}
-
-
-def protocol_for(target: str) -> Protocol:
-    if target not in PROTOCOLS:
-        raise FactsMissing(f"no RTL-check protocol for target {target!r}; known: {', '.join(PROTOCOLS)}")
-    return PROTOCOLS[target]
+def protocol_for(target: str, design: Path | None = None) -> Protocol:
+    """The target's protocol: ``rtl-checks.json`` in its design; raises FactsMissing when there is none."""
+    found, looked = designs.find(target, PROTOCOL_FILE, design)
+    if found is None:
+        raise FactsMissing(f"no RTL-check protocol for target {target!r}: looked in {', '.join(map(str, looked))}")
+    protocol = Protocol.read(found)
+    if protocol.target != target:
+        raise FactsMissing(f"RTL-check protocol {found} is for {protocol.target}, not {target}")
+    return protocol
 
 
 # ---- recovering the command stream ------------------------------------------------------------
@@ -527,7 +530,7 @@ def check_funct_legal(commands: list[Command], facts: RtlFacts) -> Check:
 
 
 def _garbage(addr: int, protocol: Protocol, data_bits: int) -> bool:
-    """Gemmini's no-op local address: accumulator, accumulate and full-row flags with every row bit set."""
+    """The no-op local address: the protocol's accumulator, accumulate and full-row flags and every row bit set."""
     flags = (1 << protocol.acc_bit) | (1 << protocol.accumulate_bit) | (1 << protocol.full_row_bit)
     low = (1 << (data_bits + 1)) - 1  # the row field and the garbage bit above it
     return addr & flags == flags and addr & low == low
@@ -814,11 +817,12 @@ def rtl_checks(
     isa: str | None = None,
     facts: Path | None = None,
     tools: Tools | None = None,
+    design: Path | None = None,
 ) -> Report:
     """Compile ``count`` fresh programs, trace each one's command stream on Spike and run every check on it."""
     manifest = load(repo)
     plan = resolve(repo)
-    protocol = protocol_for(manifest.target)
+    protocol = protocol_for(manifest.target, design)
     rtl = load_facts(facts_path(facts), protocol)
     tools = tools or Tools.find()
     spike(tools)  # raises ToolsMissing before any work
@@ -944,7 +948,6 @@ def granted_level() -> int | None:
 
 
 __all__ = [
-    "GEMMINI",
     "NOTE",
     "Check",
     "FactsMissing",
@@ -957,6 +960,7 @@ __all__ = [
     "granted_level",
     "load_facts",
     "parse_log",
+    "protocol_for",
     "rtl_checks",
     "screen",
     "trace_harness",

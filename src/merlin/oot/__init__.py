@@ -2,15 +2,21 @@
 
 A target compiler lives in its own repository, ``<target>-mlir``, laid out as
 ``merlin.oot.v1`` (see ``docs/oot-repository-format.md``). This package is how
-Merlin works with such a repository:
+Merlin works with such a repository, in three parts:
 
-- :mod:`.manifest`   read and validate ``merlin-oot.json``
-- :mod:`.layout`     check the directory layout and the dialect/conversion chain
-- :mod:`.probe`      compile programs the repository has never seen, through every dialect level
-- :mod:`.run`        execute what it compiled (Spike, Verilator) and check every output element
-- :mod:`.scaffold`   create a new repository in the format, for either flavor
-- :mod:`.versions`   the repository's version history, kept outside the agent's reach
-- :mod:`.provenance` the experiment report and reproducibility record of a version
+- :mod:`.repository`  the contract with a repository: its manifest, layout, hooks, the
+                      forms it accepts, composition with a base, its version history and
+                      provenance, and a scaffold for new ones
+- :mod:`.grading`     grade what it compiles: probe programs through every dialect level,
+                      run them and check every output element (``run``), on a model's
+                      contraction sites or whole phases (``qualify``, ``phase``), and the
+                      advisory RTL checks on its command streams (``rtlchecks``)
+- :mod:`.engines`     the simulators those runs execute on: generic drivers here, and each
+                      design's declarations (``<design>/sims/<fidelity>.json``) with pins
+- :mod:`.designs`     where a target's design is (``--design``, ``$MERLIN_OOT_DESIGN``,
+                      ``examples/designs/<target>``)
 
-``merlin oot check | probe | compile | run | new | export`` expose them on the command line.
+Nothing target-specific lives here: a target's simulators and its RTL-check protocol are
+data in its design. ``merlin oot check | probe | compile | run | qualify | rtl-checks | sims |
+new | export | lower`` expose them on the command line (:mod:`.cli`).
 """

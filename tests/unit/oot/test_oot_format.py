@@ -7,8 +7,9 @@ import os
 import pytest
 from oot_fixtures import make_compiler
 
-from merlin.oot import layout, probe, scaffold
-from merlin.oot.manifest import ManifestError, parse
+from merlin.oot.grading import probe
+from merlin.oot.repository import layout, scaffold
+from merlin.oot.repository.manifest import ManifestError, parse
 
 GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"])
 

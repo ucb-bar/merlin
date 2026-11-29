@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from oot_fixtures import make_compiler  # noqa: E402
 
 from merlin.oot import cli, engines  # noqa: E402
-from merlin.oot import run as execution  # noqa: E402
+from merlin.oot.grading import run as execution  # noqa: E402
 
 
 def _tools():
@@ -34,7 +34,7 @@ needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_f
 
 def _has_simulator() -> bool:
     try:
-        return TOOLS is not None and TOOLS.simulator("gemmini").is_file()
+        return TOOLS is not None and bool(engines.engine("verilator", "gemmini").command(TOOLS, Path("forward.elf")))
     except execution.ToolsMissing:
         return False
 
@@ -95,7 +95,7 @@ def test_a_tiny_program_runs_on_verilator(tmp_path):
 
 def _has_gsim() -> bool:
     try:
-        return engines.get("gsim").emulator("gemmini").is_file()
+        return engines.engine("gsim", "gemmini").emulator().is_file()
     except execution.ToolsMissing:
         return False
 
@@ -113,7 +113,7 @@ def test_gsim_and_verilator_agree_cycle_for_cycle(tmp_path):
     for r in report.results:  # the very same ELFs, on gsim
         outcome = execution.Outcome(r.program, r.family, r.shape, False)
         jobs.append(engines.Job(Path(r.elf), Path(r.elf).parent, "gemmini", outcome))
-    engines.get("gsim").execute(TOOLS, jobs, 300)
+    engines.engine("gsim", "gemmini").execute(TOOLS, jobs, 300)
     assert all(j.outcome.passed for j in jobs), [j.outcome.detail for j in jobs]
     assert [j.outcome.cycles for j in jobs] == [r.cycles for r in report.results]
 

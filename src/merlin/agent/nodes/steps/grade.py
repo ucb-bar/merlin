@@ -24,8 +24,8 @@ Final tiers (``"final": true``) also see ``MERLIN_FINAL=1`` and, when the run se
 directory or absolute).
 
 Measurements stay with the tier that made them: the combined verdict keeps each
-tier's ``metrics`` in ``metrics_by_tier``, so an approximate engine's cycles and an
-RTL simulator's cycles never overwrite each other. ``metrics`` is the flat view older
+tier's ``metrics`` in ``metrics_by_tier``, so a cycle-approx engine's cycles and an
+cycle-accurate cycles never overwrite each other. ``metrics`` is the flat view older
 readers use: the tiers' metrics merged in order, except that a tier reporting
 ``cycles`` replaces everything an earlier cycle-reporting tier put there, so one
 tier's measurement is never mixed with another's.

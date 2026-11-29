@@ -31,8 +31,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from merlin.oot.manifest import OUTPUT, Conversion, Manifest, ManifestError, load
-from merlin.oot.provenance import digest
+from merlin.oot.repository.manifest import OUTPUT, Conversion, Manifest, ManifestError, load
+from merlin.oot.repository.provenance import digest
 
 
 @dataclass(frozen=True)

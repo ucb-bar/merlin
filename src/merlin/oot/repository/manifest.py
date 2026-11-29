@@ -6,7 +6,7 @@
      "target": "gemmini",
      "flavor": "xdsl",                       # or "cpp"
      "input": "merlin_iface.v1",             # what Merlin hands the compiler (or "merlin.prepared.v1")
-     "accepts": ["dispatch", "dispatch_bias_relu_scale"],  # dispatch forms (merlin.oot.forms)
+     "accepts": ["dispatch", "dispatch_bias_relu_scale"],  # dispatch forms (merlin.oot.repository.forms)
      "dialects": [                           # ordered from the input side down to the machine
        {"level": "tile", "name": "gemmini_tile", "path": "dialect/tile", "summary": "..."},
        {"level": "isa",  "name": "gemmini_isa",  "path": "dialect/isa",  "summary": "..."}],
@@ -20,21 +20,21 @@
 The chain ``input -> dialects[0] -> ... -> dialects[-1] -> llvm`` must be complete
 and may not skip a level, so every program the compiler accepts passes through
 every declared dialect. ``compiler.compile`` is the one command Merlin runs; it is
-the same process interface for both flavors (see :mod:`merlin.oot.probe`).
+the same process interface for both flavors (see :mod:`merlin.oot.grading.probe`).
 
 Optional fields:
 
 - ``kind``: ``"compiler"`` (default; the dialect chain above) or ``"kernels"`` (a
   declared kernel library: ``kernels`` lists each kernel, no chain is required).
 - ``accepts``: what the compiler takes, and what the probe draws. For ``merlin.prepared.v1``,
-  program classes (:data:`merlin.oot.probe.PROGRAMS`, default ``["matmul"]``); for
-  ``merlin_iface.v1``, dispatch forms (:mod:`merlin.oot.forms`, default ``["dispatch"]``),
+  program classes (:data:`merlin.oot.grading.probe.PROGRAMS`, default ``["matmul"]``); for
+  ``merlin_iface.v1``, dispatch forms (:mod:`merlin.oot.repository.forms`, default ``["dispatch"]``),
   and ``merlin oot lower`` refuses a dispatch of any other form.
 - ``families``: the library schedule families the compiler uses
   (``lib/transformations/target/<family>``); ``merlin oot check --design`` checks the
   traits each requires.
 - ``extends``: inherit a base repository vendored at ``path`` (``base/<target>-mlir``),
-  pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.composition`.
+  pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.repository.composition`.
 - ``units``: hardware units this repository adds (an SoC's accelerators).
 - ``operations``: operations this repository owns. In a base, every operation it
   implements; in an extension, what it claims on its units
@@ -43,7 +43,7 @@ Optional fields:
 
 Any other key is refused. ``compiler.compile`` may use the placeholders ``{python}``,
 ``{repo}``, ``{input}``, ``{out}`` and ``{context}`` (a ``merlin.oot.context.v1`` file
-Merlin writes for every compile: :mod:`merlin.oot.hooks`).
+Merlin writes for every compile: :mod:`merlin.oot.repository.hooks`).
 """
 
 from __future__ import annotations
@@ -240,7 +240,7 @@ def _accepts(items, source: str) -> tuple[str, ...]:
     if not isinstance(items, list) or not items or len(set(items)) != len(items):
         raise ManifestError("accepts is a non-empty list of distinct names")
     if source == IFACE:
-        from merlin.oot.forms import FormError, parse_form
+        from merlin.oot.repository.forms import FormError, parse_form
 
         for name in items:
             try:
@@ -248,7 +248,7 @@ def _accepts(items, source: str) -> tuple[str, ...]:
             except FormError as exc:
                 raise ManifestError(f"accepts: {exc}") from None
     else:
-        from merlin.oot.probe import PROGRAMS
+        from merlin.oot.grading.probe import PROGRAMS
 
         unknown = [n for n in items if n not in PROGRAMS]
         if unknown:

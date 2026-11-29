@@ -50,7 +50,7 @@ from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, Transport, skill_tool,
 from merlin.agent.prices import cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.subagents import ROLES, Session
-from merlin.oot import layout, provenance, scaffold, versions
+from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
 class RunError(RuntimeError):
@@ -272,7 +272,7 @@ class Architect:
         """Extract the base an SoC run extends (a run's version, or a git repository's ref) for vendoring."""
         import tempfile
 
-        from merlin.oot.manifest import load as load_manifest
+        from merlin.oot.repository.manifest import load as load_manifest
 
         source = self.config.oot.extends.source
         git_dir = (

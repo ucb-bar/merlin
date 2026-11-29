@@ -14,7 +14,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from oot_fixtures import make_compiler  # noqa: E402
 
-from merlin.oot import layout, probe, scaffold  # noqa: E402
+from merlin.oot.grading import probe  # noqa: E402
+from merlin.oot.repository import layout, scaffold
 
 needs_codex = pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
 MLIR_DIR = os.environ.get("MLIR_DIR") or "/work/merlin/toolchains/llvm-a47bddcc/install/lib/cmake/mlir"

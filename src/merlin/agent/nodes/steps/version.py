@@ -2,7 +2,7 @@
 
 The history holds exactly what was graded, round by round, outside the author's
 reach. The architect tags a ``version-<n>`` with the experiment records when the
-run stops (see :mod:`merlin.oot.versions`).
+run stops (see :mod:`merlin.oot.repository.versions`).
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from merlin.agent.nodes.steps.base import RoundContext, StepResult
-from merlin.oot import versions
+from merlin.oot.repository import versions
 
 
 @dataclass(frozen=True)

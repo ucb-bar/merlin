@@ -15,13 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from oot_fixtures import make_compiler  # noqa: E402
 
 from merlin.oot import engines  # noqa: E402
-from merlin.oot import run as execution  # noqa: E402
+from merlin.oot.grading import run as execution  # noqa: E402
 
 
 def _available() -> bool:
     try:
         tools = execution.Tools.find()
-        engines.get("spike-timing").files("gemmini")
+        engines.engine("spike-timing", "gemmini").files()
     except execution.ToolsMissing:
         return False
     return (tools.bin / "riscv64-unknown-elf-objdump").is_file()
@@ -38,12 +38,12 @@ def _compiler(root: Path, cheat: str | None = None) -> Path:
     return repo
 
 
-def test_a_correct_compiler_gets_approximate_cycles(tmp_path):
+def test_a_correct_compiler_gets_estimated_cycles(tmp_path):
     report = execution.run(_compiler(tmp_path / "r"), engine="spike-timing", count=2, seed=5, max_dim=12,
                            out=tmp_path / "out", timeout_s=120)  # fmt: skip
     verdict = execution.verdict(report)
     assert verdict["passed"], verdict["checks"]
-    assert verdict["metrics"]["fidelity"] == "approximate"
+    assert verdict["metrics"]["fidelity"] == "cycle-approx"
     for result in report.results:
         profile = result.profile
         assert profile["timing_complete"] and profile["estimated_cycles"] == result.cycles > 0

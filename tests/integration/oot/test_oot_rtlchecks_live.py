@@ -13,8 +13,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from gemmini_fixture import make_gemmini_compiler  # noqa: E402
 
-from merlin.oot import cli, rtlchecks  # noqa: E402
-from merlin.oot import run as execution  # noqa: E402
+from merlin.oot import cli
+from merlin.oot.grading import rtlchecks  # noqa: E402
+from merlin.oot.grading import run as execution  # noqa: E402
 
 
 def _ready() -> bool:

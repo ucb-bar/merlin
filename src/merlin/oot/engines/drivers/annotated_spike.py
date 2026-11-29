@@ -1,25 +1,27 @@
-"""Annotated Spike (``spike-timing``): Spike with a timing model that estimates the timed window's cycles.
+"""Annotated Spike: Spike with a timing model that estimates the timed window's cycles.
 
-A fork of Spike (git@github.com:copparihollmann/riscv-isa-sim-gemmini.git) that observes
-every executed instruction, and each Gemmini command through a separate provider library,
-against a resource and price model, and estimates the target cycles of one window. It does
-not change execution or the guest's ``mcycle``: correctness comes from the harness's output
-under Spike's functional model, and the cycle count is the model's estimate for the
-instructions between the harness's two ``csrr mcycle`` reads around ``forward()``.
+A fork of Spike (for Gemmini, ``git@github.com:copparihollmann/riscv-isa-sim-gemmini.git``)
+that observes every executed instruction, and each accelerator command through a separate
+provider library, against a resource and price model, and estimates the target cycles of one
+window. It does not change execution or the guest's ``mcycle``: correctness comes from the
+harness's output under Spike's functional model, and the cycle count is the model's estimate
+for the instructions between the harness's two ``csrr mcycle`` reads around ``forward()``.
 
-Fidelity ``approximate``: a fast estimate for feedback (milliseconds for a small program),
-not a measurement. No timing profile has passed the fork's held-out accuracy gates
-(``engine_qualification: not_established``); grade cycles on an ``rtl`` or ``fpga`` engine.
+Fidelity ``cycle-approx``: a fast estimate for feedback (milliseconds for a small program),
+not a measurement; the declaration says how far it has been qualified.
 
-``$MERLIN_EXT_SPIKE_TIMING`` (environment or ``.env``) names a directory with:
+Roles a declaration names:
 
-``spike``                  the observer build (``timing/build.py``)
-``libtiming_provider.so``  the target's timing provider (the source-service provider)
-``model.json``             the timing profile (``merlin.annotated_spike_model.v1``)
-``lib<target>.so``         the functional extension the profile was bound to
+``spike``      the observer build (``timing/build.py``)
+``provider``   the target's timing provider library
+``model``      the timing profile (``merlin.annotated_spike_model.v1``)
+``extension``  the functional extension the profile was bound to
 
-The profile pins the spike source identity and the digests of both libraries, in load
-order; any other build runs functionally but reports no estimate. Each job writes:
+and ``run``: ``extension`` (its ``--extension`` name), ``memory`` (Spike's ``-m`` memory map of
+the profile's SoC), ``isa`` (default: the profile's) and ``scope`` (``function`` and ``callee``
+whose ``mcycle`` reads bound the window; default ``main`` and ``forward``). The profile pins
+the spike source identity and the digests of both libraries, in load order; any other build
+runs functionally but reports no estimate. Each job writes:
 
 ``spike-timing-scope.json``           ``merlin.spike_scope_binding.v1``: the two ``mcycle`` PCs
 ``spike-timing-scope-evidence.json``  the disassembly they were read from (its sha256 is the evidence)
@@ -35,16 +37,13 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from merlin.common.paths import env as config_env
-from merlin.oot.engines import Engine, Job, ToolsMissing, register
+from merlin.oot.engines.base import Engine, Job, ToolsMissing, register
 
-ENV = "MERLIN_EXT_SPIKE_TIMING"
 SCOPE, EVIDENCE, REPORT = "spike-timing-scope.json", "spike-timing-scope-evidence.json", "spike-timing.json"
 SCOPE_SCHEMA = "merlin.spike_scope_binding.v1"
 REPORT_SCHEMA = "merlin.annotated_spike_report.v2"
-# The memory map of the profile's SoC (16 GiB of DRAM at 0x80000000), as the profile's runtime ran it.
-MEMORY = "-m0x80000000:0x400000000"
 OBJDUMP = "riscv64-unknown-elf-objdump"
+ROLES = ("spike", "provider", "model", "extension")
 
 
 class ScopeError(ValueError):
@@ -154,57 +153,52 @@ def summarize(report: dict[str, Any], path: Path | None = None) -> dict[str, Any
 # ---- the engine -------------------------------------------------------------------------------
 
 
-def _build() -> Path:
-    root = config_env(ENV)
-    if not root:
-        raise ToolsMissing(f"no spike-timing build: set {ENV} (environment or .env) to its directory")
-    return Path(root)
+@register
+class AnnotatedSpike(Engine):
+    driver = "annotated-spike"
 
-
-class SpikeTiming(Engine):
-    name = "spike-timing"
-    fidelity = "approximate"
-
-    def files(self, target: str) -> dict[str, Path]:
-        """The build's files for ``target``; raises ToolsMissing when one is absent."""
-        root = _build()
-        files = {"spike": root / "spike", "provider": root / "libtiming_provider.so", "model": root / "model.json",
-                 "extension": root / f"lib{target}.so"}  # fmt: skip
-        missing = [str(p) for p in files.values() if not p.is_file()]
+    def files(self) -> dict[str, Path]:
+        """The declared build's files; raises ToolsMissing when one is absent."""
+        missing = [role for role in ROLES if role not in self.option.binaries]
         if missing:
-            raise ToolsMissing(f"incomplete spike-timing build in {root} (${ENV}): no {', '.join(missing)}")
-        return files
+            raise ToolsMissing(f"{self.option.where} declares no {', '.join(missing)}")
+        return {role: self.option.locate(role) for role in ROLES}
 
-    def binaries(self, tools, target: str) -> dict[str, Path]:
-        """The pinned files keyed as in ``pins/spike-timing.json``: the simulator and the target's extension."""
-        files = self.files(target)
-        return {"*": files["spike"], target: files["extension"]}
+    def binaries(self, tools) -> dict[str, Path]:
+        return self.files()
 
-    def command(self, tools, elf: Path, target: str, *, isa: str | None = None) -> list[str]:
-        files = self.files(target)
+    def scope(self) -> tuple[str, str]:
+        scope = self.option.run.get("scope") or {}
+        return scope.get("function", "main"), scope.get("callee", "forward")
+
+    def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
+        files, run = self.files(), self.option.run
         model = json.loads(files["model"].read_text())
         argv = [str(files["spike"]), f"--extlib={files['extension']}", f"--extlib={files['provider']}",
-                f"--extension={target}", "-p1", f"--isa={isa or model['cpu']['isa']}", MEMORY]  # fmt: skip
+                *([f"--extension={run['extension']}"] if run.get("extension") else []), "-p1",
+                f"--isa={isa or run.get('isa') or model['cpu']['isa']}",
+                *([run["memory"]] if run.get("memory") else [])]  # fmt: skip
         scope = elf.parent / SCOPE
         if scope.is_file():  # without a binding the model refuses to time, so run functionally
             binding = json.loads(scope.read_text())
             argv += [f"--timing-model={files['model']}", f"--timing-report={elf.parent / REPORT}",
                      f"--timing-scope-binding={scope}", f"--timing-input-sha256={binding['input_sha256']}"]  # fmt: skip
-        return [*argv, str(elf)]
+        return [*argv, *self.args(elf)]
 
     def bind(self, tools, job: Job) -> dict[str, Any]:
         """Write the scope binding (and its evidence) for ``job``'s ELF; raises ScopeError or ToolsMissing."""
-        objdump = tools.bin / OBJDUMP
-        if not objdump.is_file():
-            raise ToolsMissing(f"no {OBJDUMP} in {tools.bin}")
+        objdump = tools.bin / OBJDUMP if tools is not None else None
+        if objdump is None or not objdump.is_file():
+            raise ToolsMissing(f"no {OBJDUMP} in the RISC-V toolchain")
         proc = subprocess.run([str(objdump), "-d", "--no-show-raw-insn", str(job.elf)], capture_output=True,
                               text=True, timeout=120, stdin=subprocess.DEVNULL)  # fmt: skip
         if proc.returncode != 0:
             raise ScopeError(f"objdump failed: {proc.stderr.strip()[-200:]}")
-        model = json.loads(self.files(job.target)["model"].read_text())
+        model = json.loads(self.files()["model"].read_text())
         elf_sha256 = hashlib.sha256(job.elf.read_bytes()).hexdigest()
-        binding, evidence = scope_binding(counter_window(proc.stdout), elf_sha256=elf_sha256,
-                                          scope_sha256=model["domain"]["scope_sha256"])  # fmt: skip
+        function, callee = self.scope()
+        window = counter_window(proc.stdout, function=function, callee=callee)
+        binding, evidence = scope_binding(window, elf_sha256=elf_sha256, scope_sha256=model["domain"]["scope_sha256"])
         (job.elf.parent / EVIDENCE).write_bytes(_canonical(evidence))
         (job.elf.parent / SCOPE).write_text(json.dumps(binding) + "\n")
         return binding
@@ -224,7 +218,7 @@ class SpikeTiming(Engine):
         if not outcome.passed:
             return
         if estimate is not None:
-            outcome.detail = f"{estimate} cycles (approximate)"
+            outcome.detail = f"{estimate} cycles (cycle-approx)"
             return
         reasons = outcome.profile.get("unresolved") or ["timing incomplete"]
         more = f" (+{len(reasons) - 1} more in {REPORT})" if len(reasons) > 1 else ""
@@ -241,5 +235,3 @@ class SpikeTiming(Engine):
             return {"estimated_cycles": None, "timing_complete": False, "report": str(path),
                     "unresolved": [f"unreadable report: {exc}"]}  # fmt: skip
 
-
-register(SpikeTiming())

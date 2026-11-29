@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from merlin.oot.manifest import IFACE, Manifest
+from merlin.oot.repository.manifest import IFACE, Manifest
 
 PLAN = "global-opt/plan.json"
 SCHEMES = "global-opt/quantization/schemes.json"
@@ -382,7 +382,7 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
 
 def admit_forms(accepts: tuple[str, ...], text: str) -> list[dict[str, Any]]:
     """The dispatches of a ``merlin_iface`` v1 program whose form is not in ``accepts``."""
-    from merlin.oot.forms import forms_of
+    from merlin.oot.repository.forms import forms_of
 
     return [row for row in forms_of(text) if row["form"] not in accepts]
 
@@ -444,7 +444,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     """
     from merlin.compiler.pipeline import digest, write
     from merlin.compiler.pipeline import lower as pipeline_lower
-    from merlin.oot.manifest import load as load_manifest
+    from merlin.oot.repository.manifest import load as load_manifest
 
     manifest = load_manifest(repo)
     if manifest.input != IFACE:
@@ -460,7 +460,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     write(lowered, out, hooks.plan)
     programs = {}
     for result in lowered:
-        from merlin.oot.forms import forms_of
+        from merlin.oot.repository.forms import forms_of
 
         rows = forms_of(result.text)
         census: dict[str, int] = {}

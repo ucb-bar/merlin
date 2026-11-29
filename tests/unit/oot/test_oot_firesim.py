@@ -8,8 +8,12 @@ from pathlib import Path
 import pytest
 
 from merlin.oot import engines
-from merlin.oot import run as execution
-from merlin.oot.engines import firesim
+from merlin.oot.engines import declarations
+from merlin.oot.engines.drivers import firesim
+from merlin.oot.grading import run as execution
+
+SIMS = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/sims"
+OPTION = declarations.option(SIMS, "firesim")
 
 BUCKET = "s3://bucket"
 TS = "20261129T080000Z"
@@ -86,7 +90,7 @@ def engine_with(make_log, monkeypatch, *, hw=HW, watchdog=None, returncode=0, re
 
     holder["bucket"] = Bucket({})
     wrapper = Wrapper(logs_for, returncode=returncode, results=results)
-    engine = firesim.FireSim(submitter=wrapper, s3=holder["bucket"], which=lambda name: f"/bin/{name}",
+    engine = firesim.FireSim(OPTION, submitter=wrapper, s3=holder["bucket"], which=lambda name: f"/bin/{name}",
                              aws_check=lambda: None)  # fmt: skip
     return engine, wrapper
 
@@ -102,35 +106,33 @@ def jobs(tmp_path, n):
     return out
 
 
-def test_firesim_is_registered_as_the_fpga_engine_with_batches_of_three():
-    engine = engines.get("firesim")
-    assert (engine.fidelity, engine.batch) == ("fpga", 3)
-    pin = json.loads(firesim.PIN.read_text())
-    assert pin["engine"] == "firesim" and pin["binaries"] == {} and pin["remote"]["hw_config"].startswith("firesim_")
+def test_firesim_is_gemminis_fpga_sim_option_with_batches_of_three():
+    engine = engines.build(OPTION)
+    assert (engine.fidelity, engine.batch, engine.driver) == ("fpga-sim", 3, "firesim")
+    assert OPTION.file.name == "fpga-sim.json" and OPTION.binaries == {}
+    assert OPTION.remote["hw_config"].startswith("firesim_") and OPTION.run["wrapper"] == "fpga-run-elf"
 
 
 def test_it_refuses_outside_final_tiers(monkeypatch):
     monkeypatch.delenv("MERLIN_FINAL", raising=False)
     monkeypatch.delenv("MERLIN_ALLOW_FPGA", raising=False)
-    engine = firesim.FireSim(which=lambda name: f"/bin/{name}", aws_check=lambda: None, s3=object())
+    engine = firesim.FireSim(OPTION, which=lambda name: f"/bin/{name}", aws_check=lambda: None, s3=object())
     with pytest.raises(firesim.EngineUnavailable, match="only in final grader tiers"):
-        engine.command(None, Path("a.elf"), "gemmini")
+        engine.command(None, Path("a.elf"))
     monkeypatch.setenv("MERLIN_ALLOW_FPGA", "1")
-    argv = engine.command(None, Path("x/matmul_0.elf"), "gemmini")
+    argv = engine.command(None, Path("x/matmul_0.elf"))
     assert argv == ["/bin/fpga-run-elf", "-n", "matmul_0", "--max-cycles", "2000000000", "x/matmul_0.elf"]
 
 
 def test_a_host_without_the_wrapper_or_aws_lacks_the_engine(monkeypatch):
     monkeypatch.setenv("MERLIN_FINAL", "1")
     with pytest.raises(engines.ToolsMissing, match="no fpga-run-elf"):
-        firesim.FireSim(which=lambda name: None, aws_check=lambda: None, s3=object()).command(
-            None, Path("a"), "gemmini"
-        )
-    no_aws = firesim.FireSim(which=lambda name: name, aws_check=lambda: "no aws CLI on PATH", s3=object())
+        firesim.FireSim(OPTION, which=lambda name: None, aws_check=lambda: None, s3=object()).command(None, Path("a"))
+    no_aws = firesim.FireSim(OPTION, which=lambda name: name, aws_check=lambda: "no aws CLI on PATH", s3=object())
     with pytest.raises(engines.ToolsMissing, match="no aws CLI"):
-        no_aws.command(None, Path("a"), "gemmini")
-    with pytest.raises(engines.ToolsMissing, match="only the gemmini bitstream"):
-        firesim.FireSim(which=lambda name: name, aws_check=lambda: None, s3=object()).command(None, Path("a"), "rvv")
+        no_aws.command(None, Path("a"))
+    with pytest.raises(engines.ToolsMissing, match="declares simulators for gemmini, not rvv"):
+        declarations.choose("rvv", engine="firesim", sims=SIMS)
 
 
 def test_the_max_cycles_backstop_fits_firesims_atoi(monkeypatch):
@@ -138,6 +140,8 @@ def test_the_max_cycles_backstop_fits_firesims_atoi(monkeypatch):
     assert firesim.max_cycles() == 2**31 - 1
     monkeypatch.setenv("MERLIN_FIRESIM_MAX_CYCLES", "5000000")
     assert firesim.max_cycles() == 5_000_000
+    monkeypatch.delenv("MERLIN_FIRESIM_MAX_CYCLES")
+    assert firesim.max_cycles(OPTION.run["max_cycles"]) == 2_000_000_000
 
 
 def test_up_to_three_elfs_go_in_one_submission_and_each_finds_its_uartlog(tmp_path, monkeypatch):
@@ -267,7 +271,7 @@ def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_co
     base, fpga = (json.loads((experiment / name).read_text()) for name in ("run.json", "run-fpga.json"))
     tier = fpga["grader"]["tiers"].pop()
     assert fpga == base  # run-fpga.json is run.json plus one tier, nothing else
-    assert tier["name"] == "fpga" and tier["final"] is True and "firesim" in tier["argv"]
-    assert all("firesim" not in t["argv"] for t in base["grader"]["tiers"])  # opt-in: run.json never reaches the F2
+    assert tier["name"] == "fpga" and tier["final"] is True and "fpga-sim" in tier["argv"]
+    assert all("fpga-sim" not in t["argv"] for t in base["grader"]["tiers"])  # opt-in: run.json never reaches the F2
     config = load_config(experiment / "run-fpga.json")
     assert [t.name for t in config.tiers if t.final][-1] == "fpga"

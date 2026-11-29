@@ -6,7 +6,7 @@ capture, prepares it with Merlin's frontend and lists its integer contractions
 chooses a few sites, seeded and preferring distinct shapes, and skips batched sites
 and those above ``max_macs`` so RTL time stays bounded. Each chosen site becomes the
 probe's ``matmul`` program with the site's own (M, K, N), and runs through
-:mod:`merlin.oot.run` on the operands the model feeds that site: the reference
+:mod:`merlin.oot.grading.run` (on the simulator it chooses) on the operands the model feeds that site: the reference
 evaluates the prepared program on the bundle's arguments and keeps both operands
 (activations and weights). A bundle without stored tensors gets seeded int8 operands
 instead; the report says which.
@@ -28,12 +28,11 @@ import numpy as np
 
 from merlin.api import load_bundle, prepare
 from merlin.compiler.frontend import ir
-from merlin.oot import engines, forms
-from merlin.oot import run as execution
-from merlin.oot.composition import resolve
-from merlin.oot.engines import pins
-from merlin.oot.manifest import IFACE, load
-from merlin.oot.probe import Program, _jail, _run, eval_seed, matmul_program
+from merlin.oot.grading import run as execution
+from merlin.oot.grading.probe import Program, _jail, _run, eval_seed, matmul_program
+from merlin.oot.repository import forms
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import IFACE, load
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 
@@ -136,22 +135,23 @@ def capture(bundle: Path, program: str, module, chosen: list[Site], seed: int) -
 
 def _refused_recipe(repo: Path, manifest, bundle: Path) -> list[str]:
     """Why the bundle's recipe is outside the repository's ``quantization/schemes.json`` (empty: admitted)."""
-    from merlin.oot.hooks import admit_recipe, recipe_of
-    from merlin.oot.hooks import load as load_hooks
+    from merlin.oot.repository.hooks import admit_recipe, recipe_of
+    from merlin.oot.repository.hooks import load as load_hooks
 
     hooks = load_hooks(repo, manifest)
     return admit_recipe(hooks.schemes, recipe_of(bundle)) if hooks.schemes else []
 
 
 def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int = 3, seed: int | None = None,
-            engine: str = "spike", max_macs: int = 1 << 21, sandbox: bool = False, out: Path | None = None,
-            timeout_s: float = 600.0, isa: str | None = None, tools=None, unpinned: bool = False,
-            ) -> dict:  # fmt: skip
-    """Compile and execute ``count`` of the bundle's contraction sites on ``engine``; return a verdict."""
+            engine: str | None = None, fidelity: str | None = None, max_macs: int = 1 << 21, sandbox: bool = False,
+            out: Path | None = None, timeout_s: float = 600.0, isa: str | None = None, tools=None,
+            unpinned: bool = False, sims: Path | None = None, design: Path | None = None) -> dict:  # fmt: skip
+    """Compile and execute ``count`` of the bundle's contraction sites on the chosen engine; return a verdict."""
     manifest, plan = load(repo), resolve(repo)
     tools = tools or execution.Tools.find()
-    tools.command(engine, Path("forward.elf"), manifest.target, isa=isa)  # raises ToolsMissing before any work
-    engine_build = pins.check(engines.get(engine), tools, manifest.target, unpinned=unpinned)
+    choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
+                              sims=sims, design=design)  # raises ToolsMissing before any work  # fmt: skip
+    engine = choice.engine.name
     seed = eval_seed(seed)
     admitted = load_bundle(bundle)
     prepared = [p for p in prepare(admitted) if program in (None, p.name)]
@@ -163,8 +163,7 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
     for name, module in modules.items():
         capture(admitted.path, name, module, [s for s in chosen if s.program == name], seed)
     out = (out or execution.default_out(f"qualify-{engine}", seed)).resolve()
-    report = execution.RunReport(engine, seed, [s.describe() for s in chosen], out=str(out),
-                                 engine_build=engine_build)  # fmt: skip
+    report = execution.RunReport.chosen(choice, seed, [s.describe() for s in chosen], str(out))
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
     refused = _refused_recipe(repo, manifest, admitted.path)
@@ -177,7 +176,7 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
         case = Program(site.name, text, {"m": m, "k": k, "n": n})
         start = time.monotonic()
         outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / site.name, tools=tools,
-                                 engine=engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
+                                 engine=choice.engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
                                  isa=isa, inputs=site.inputs)  # fmt: skip
         outcome.detail = f"{m}x{k}x{n} ({site.data} operands): {outcome.detail}"
         outcome.seconds = round(time.monotonic() - start, 2)

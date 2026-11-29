@@ -17,10 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gemmini_fixture import make_gemmini_compiler  # noqa: E402
 
 from merlin.oot import cli  # noqa: E402
-from merlin.oot import rtlchecks as R  # noqa: E402
-from merlin.oot.run import Param  # noqa: E402
+from merlin.oot.grading import rtlchecks as R  # noqa: E402
+from merlin.oot.grading.run import Param  # noqa: E402
 
 DATA = Path(__file__).resolve().parent / "data" / "rtlchecks"
+# The protocol is data in the design, not code: examples/designs/gemmini/rtl-checks.json.
+GEMMINI = R.protocol_for("gemmini", Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini")
 NAMES = {0: "CONFIG_CMD", 1: "LOAD2_CMD", 2: "LOAD_CMD", 3: "STORE_CMD", 4: "COMPUTE_AND_FLIP_CMD",
          5: "COMPUTE_AND_STAY_CMD", 6: "PRELOAD_CMD", 7: "FLUSH_CMD"}  # fmt: skip
 # The GemminiRocketConfig values of /work/merlin/inputs/gemmini/source-1/facts.json, in both formats.
@@ -56,7 +58,7 @@ V1 = {
 def facts(tmp_path) -> R.RtlFacts:
     path = tmp_path / "facts.json"
     path.write_text(json.dumps(INTROSPECT))
-    return R.load_facts(path, R.GEMMINI)
+    return R.load_facts(path, GEMMINI)
 
 
 def recorded(name: str) -> R.Trace:
@@ -64,22 +66,22 @@ def recorded(name: str) -> R.Trace:
 
 
 def statuses(trace: R.Trace, facts: R.RtlFacts) -> dict[str, str]:
-    return {c.id: c.status for c in R.screen(trace, facts, R.GEMMINI)}
+    return {c.id: c.status for c in R.screen(trace, facts, GEMMINI)}
 
 
 def failing(trace: R.Trace, facts: R.RtlFacts) -> dict[str, R.Check]:
-    return {c.id: c for c in R.screen(trace, facts, R.GEMMINI) if c.status != "pass"}
+    return {c.id: c for c in R.screen(trace, facts, GEMMINI) if c.status != "pass"}
 
 
 def commands(trace: R.Trace, facts: R.RtlFacts, cls: str) -> list[dict]:
     """The recorded events of every command of class ``cls``."""
-    return [trace.events[c.event] for c in R.decode(trace, facts, R.GEMMINI) if c.cls == cls]
+    return [trace.events[c.event] for c in R.decode(trace, facts, GEMMINI) if c.cls == cls]
 
 
 def test_both_facts_formats_give_the_same_bounds(tmp_path, facts):
     path = tmp_path / "v1.json"
     path.write_text(json.dumps(V1))
-    v1 = R.load_facts(path, R.GEMMINI)
+    v1 = R.load_facts(path, GEMMINI)
     for key in ("scratchpad_rows", "accumulator_rows", "dim", "input_bytes", "accumulator_bytes"):
         assert getattr(v1, key) == getattr(facts, key), key
     assert (facts.scratchpad_rows, facts.accumulator_rows, facts.dim) == (16384, 1024, 16)
@@ -87,7 +89,7 @@ def test_both_facts_formats_give_the_same_bounds(tmp_path, facts):
     assert set(facts.functs) == set(range(26)) and set(v1.functs) == {*range(26), 126}
     (tmp_path / "bad.json").write_text("{}")
     with pytest.raises(R.FactsMissing):
-        R.load_facts(tmp_path / "bad.json", R.GEMMINI)
+        R.load_facts(tmp_path / "bad.json", GEMMINI)
 
 
 def test_the_commit_log_gives_each_command_its_operands():
@@ -218,8 +220,8 @@ def test_the_verdict_is_advisory_and_answer_free(facts):
     good, bad = recorded("matmul_bias_0_2x5x5"), recorded("matmul_0_40x17x23")
     bad.events = [e for e in bad.events if e["op"] != "fence"]
     report = R.Report("gemmini", 7, facts, results=[
-        R.ProgramChecks(good.program, "matmul_bias", {}, R.screen(good, facts, R.GEMMINI), commands=9),
-        R.ProgramChecks(bad.program, "matmul", {}, R.screen(bad, facts, R.GEMMINI), commands=58),
+        R.ProgramChecks(good.program, "matmul_bias", {}, R.screen(good, facts, GEMMINI), commands=9),
+        R.ProgramChecks(bad.program, "matmul", {}, R.screen(bad, facts, GEMMINI), commands=58),
         R.ProgramChecks("matmul_2", "matmul", {}, error="compile: boom"),
     ])  # fmt: skip
     verdict = R.verdict(report)
