@@ -91,6 +91,30 @@
         ]
       },
       {
+        "name": "rtl-checks",
+        "cwd": "grader",
+        "timeout_s": 600,
+        "advisory": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "rtl-checks",
+          "--verdict",
+          "--min-level",
+          "4",
+          "--count",
+          "3",
+          "--families",
+          "matmul",
+          "--max-dim",
+          "16",
+          "--timeout",
+          "120",
+          "--sandbox"
+        ]
+      },
+      {
         "name": "probe-final",
         "cwd": "grader",
         "timeout_s": 3600,
