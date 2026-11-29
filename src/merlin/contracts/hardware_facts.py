@@ -32,6 +32,11 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``instructions.<i>.payloads.<q>.<reg>.fields.<f>.*``         spec payload field offset/width/maximum
 ==========================================================  ==========================================
 
+An instruction the design describes but the RTL decoded field never accepts, and that the RTL
+does not decode under its name with another encoding, has no ``instructions.<i>`` entry: a
+reference to it is refused. ``sources["not_decoded"]`` lists it with the reason. An instruction
+the RTL decodes under its name with a different encoding is a :class:`FactDisagreement`.
+
 Imports only the standard library and the contracts package, so the library, the scheduling
 core and tools can all consume it.
 """
@@ -44,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SCHEMA = "merlin.hardware_facts"
+NOT_DECODED = "not_decoded"
 ROLES = ("lhs", "rhs", "accumulator", "result")
 
 
@@ -101,7 +107,9 @@ def _leaves(value, path=()):
 def check(document) -> dict:
     """Return ``document`` after checking it is a hardware facts document with complete sources.
 
-    Every integer under ``facts`` needs a source entry, and every source entry names a value.
+    Every integer under ``facts`` needs a source entry, and every source entry names a value,
+    apart from ``sources["not_decoded"]``, which maps described instructions RTL never decodes
+    to the reason.
     """
     if (type(document) is not dict or set(document) != {"schema", "facts", "sources"}
             or document["schema"] != SCHEMA or type(document["facts"]) is not dict
@@ -116,18 +124,25 @@ def check(document) -> dict:
             numbers.add(_key(("facts", *path)))
         elif type(value) is not str or path != ("target",):
             raise ValueError(f"hardware fact {_key(path)} is not an integer")
-    if numbers != set(document["sources"]):
-        missing, extra = sorted(numbers - set(document["sources"])), sorted(set(document["sources"]) - numbers)
+    sources = {key: text for key, text in document["sources"].items() if key != NOT_DECODED}
+    if numbers != set(sources):
+        missing, extra = sorted(numbers - set(sources)), sorted(set(sources) - numbers)
         raise ValueError(f"hardware facts without a source {missing[:5]} or sources without a value {extra[:5]}")
-    for text in document["sources"].values():
+    for text in sources.values():
         Source.parse(text)
+    absent = document["sources"].get(NOT_DECODED, {})
+    if (type(absent) is not dict or any(type(k) is not str or type(v) is not str or not v for k, v in absent.items())
+            or set(absent) & set(facts.get("instructions") or {})):
+        raise ValueError("not_decoded maps instructions without an entry to the reason")
     return document
 
 
-def document(target: str, values: dict, sources: dict) -> dict:
+def document(target: str, values: dict, sources: dict, not_decoded: dict | None = None) -> dict:
     """A checked document from nested ``values`` and ``sources`` keyed by ``"facts/..."`` paths."""
-    return check({"schema": SCHEMA, "facts": {"target": target, **values},
-                  "sources": {key: (s.text() if isinstance(s, Source) else s) for key, s in sources.items()}})
+    texts = {key: (s.text() if isinstance(s, Source) else s) for key, s in sources.items()}
+    if not_decoded:
+        texts[NOT_DECODED] = dict(not_decoded)
+    return check({"schema": SCHEMA, "facts": {"target": target, **values}, "sources": texts})
 
 
 def _canonical(doc: dict) -> bytes:
@@ -152,7 +167,12 @@ class HardwareFacts:
     @property
     def provenance(self) -> dict[tuple, Source]:
         return {tuple(int(p) if p.isdigit() else p for p in key.split("/")): Source.parse(text)
-                for key, text in self.document["sources"].items()}
+                for key, text in self.document["sources"].items() if key != NOT_DECODED}
+
+    @property
+    def not_decoded(self) -> dict[str, str]:
+        """Described instructions the RTL never decodes, with the reason; they have no entry."""
+        return dict(self.document["sources"].get(NOT_DECODED, {}))
 
     def source(self, path) -> Source:
         return Source.parse(self.document["sources"][_key(path)])
@@ -175,6 +195,7 @@ class _Table:
     def __init__(self):
         self.values: dict = {}
         self.sources: dict[str, Source] = {}
+        self.not_decoded: dict[str, str] = {}
 
     def put(self, path, value, source: Source):
         if type(value) is not int or value < 0:
@@ -348,6 +369,28 @@ def _defined_at(facts, fact, value):
     return _citation(fact)
 
 
+def _undecoded(name, base, row, decoded):
+    """Why RTL never decodes instruction ``row``, or None when it does (or does not speak to it).
+
+    Raises when the RTL decodes an entry of the same name with a different value in a field
+    the design fixes: that is a different encoding, not a missing one.
+    """
+    for start, width in _runs(row["mask"], row["width"]):
+        if (start, width) not in decoded:
+            continue
+        fact, accepted = decoded[(start, width)]
+        value = row["match"] >> start & ((1 << width) - 1)
+        named = sorted(v for v, entry in accepted.items() if entry.get("name") == name)
+        if named and value not in named:
+            raise FactDisagreement(
+                f"instructions/{name}/fixed: the design encodes {name} with {value} in bits "
+                f"[{start + width - 1}:{start}] ({base}.match) but RTL fact {fact.id} decodes {name} as {named}")
+        if value not in accepted:
+            return (f"described with {value} in bits [{start + width - 1}:{start}] ({base}.match); "
+                    f"RTL fact {fact.id} never accepts it in that field")
+    return None
+
+
 def _instructions(table: _Table, design, facts):
     table.put(("isa", "xlen"), design.isa["xlen"], Source(spec="isa.xlen"))
     decoded = _decoded_runs(design, facts)
@@ -356,6 +399,10 @@ def _instructions(table: _Table, design, facts):
                  if not fact.value.get("accepted") and "_" in fact.value.get("source", "")}
     for row in design.isa["instructions"]:
         name, base = row["id"], f"isa.instructions[{row['id']}]"
+        reason = _undecoded(name, base, row, decoded)
+        if reason is not None:
+            table.not_decoded[name] = reason
+            continue
         table.put(("instructions", name, "width"), row["width"], Source(spec=base + ".width"))
         for field in row["operands"]:
             for key in ("offset", "width"):
@@ -368,11 +415,6 @@ def _instructions(table: _Table, design, facts):
             value = row["match"] >> start & ((1 << width) - 1)
             if (start, width) in decoded:
                 fact, accepted = decoded[(start, width)]
-                if value not in accepted:
-                    raise FactDisagreement(
-                        f"{_key(path)}/value: the design encodes {name} with {value} in bits "
-                        f"[{start + width - 1}:{start}] ({base}.match) but RTL fact {fact.id} accepts "
-                        f"{sorted(accepted)} in that field")
                 table.put((*path, "value"), value,
                           Source(spec=base + ".match", fact=fact.id, rtl=_defined_at(facts, fact, value)))
             else:
@@ -402,7 +444,7 @@ def derive(design, factset=None) -> HardwareFacts:
     origin = {"design": design.sha256}
     if factset is not None:
         origin["rtl"] = f"{factset.design}:{factset.top}"
-    return HardwareFacts(document(design.name, table.nested(), table.sources), origin)
+    return HardwareFacts(document(design.name, table.nested(), table.sources, table.not_decoded), origin)
 
 
 def load(design_dir, facts_dir=None) -> HardwareFacts:

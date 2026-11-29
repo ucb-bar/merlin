@@ -37,10 +37,11 @@ def _array(edge=16, operand_bits=8):
                 {"unit": "Mac", "shape": [edge, edge], "unit_ports": ports}, _evidence("Mac", "src/Mac.scala", 9))
 
 
-def _command(accepted):
+def _command(accepted, names=None):
+    names = names or {}
     return Fact("command.funct", "command", "decoded funct",
                 {"source": "Top:io_funct", "field_width": 7,
-                 "accepted": [{"value": v, "name": f"F{v}"} for v in accepted]},
+                 "accepted": [{"value": v, "name": names.get(v, f"F{v}")} for v in accepted]},
                 _evidence("Decoder", "src/Decoder.scala", 30))
 
 
@@ -85,7 +86,7 @@ def test_agreeing_rtl_facts_are_recorded_with_their_citation():
     (_storage(width=256, depth=2048), "memories/scratchpad/row_bytes", 16, 32),
     (_array(edge=32), "mappings/matmul/tile", "16x16", "[(32, 32)]"),
     (_array(operand_bits=4), "mappings/matmul/element_bits/lhs", 8, 4),
-    (_command([v for v in range(128) if v != 2]), "instructions/MVIN/fixed/1/value", 2, "accepts"),
+    (_command([v for v in range(128) if v != 2], {5: "MVIN"}), "instructions/MVIN/fixed", 2, "[5]"),
 ])
 def test_disagreement_names_both_values(fact, quantity, design_value, rtl_value):
     with pytest.raises(FactDisagreement) as error:
@@ -93,6 +94,19 @@ def test_disagreement_names_both_values(fact, quantity, design_value, rtl_value)
     message = str(error.value)
     assert message.startswith(quantity) and str(design_value) in message and str(rtl_value) in message
     assert fact.id in message
+
+
+def test_described_instruction_rtl_never_decodes_is_absent_not_refused():
+    facts = hardware_facts.derive(_design(), _factset(_command([v for v in range(128) if v != 2])))
+    assert "MVIN" not in facts.facts["instructions"] and "MVIN2" in facts.facts["instructions"]
+    assert set(facts.not_decoded) == {"MVIN"} and "never accepts" in facts.not_decoded["MVIN"]
+    with pytest.raises(IsaSpecError, match="unresolved fact path"):
+        _value(facts, "instructions", "MVIN", "width")
+    assert hardware_facts.check(json.loads(facts.bytes)) == facts.document
+    stale = json.loads(facts.bytes)
+    stale["sources"]["not_decoded"]["MVIN2"] = "listed but present"
+    with pytest.raises(ValueError, match="not_decoded"):
+        hardware_facts.check(stale)
 
 
 def test_a_quantity_neither_source_establishes_is_absent_and_refused():
@@ -180,6 +194,10 @@ def test_extracted_rtl_facts_agree_with_the_designs(design, facts_dir):
 
 
 @pytest.mark.skipif(not CIRCT, reason="set MERLIN_CIRCT_FACTS to the merlin circt output root")
-def test_block_scaled_design_and_its_rtl_disagree_on_a_funct():
-    with pytest.raises(FactDisagreement, match="MX_READ_SMEM.* 28 "):
-        hardware_facts.load(DESIGNS / "mx_gemmini" / "spec", Path(CIRCT) / "gemmini-mx")
+def test_block_scaled_design_lists_the_funct_its_rtl_never_decodes():
+    facts = hardware_facts.load(DESIGNS / "mx_gemmini" / "spec", Path(CIRCT) / "gemmini-mx")
+    assert list(facts.not_decoded) == ["MX_READ_SMEM"] and " 28 " in facts.not_decoded["MX_READ_SMEM"]
+    assert "MX_READ_SMEM" not in facts.facts["instructions"]
+    with pytest.raises(IsaSpecError, match="unresolved fact path"):
+        _value(facts, "instructions", "MX_READ_SMEM", "fixed", 1, "value")
+    assert facts.source(("facts", "instructions", "MX_LOAD_LUT", "fixed", 1, "value")).fact
