@@ -16,7 +16,8 @@ from pathlib import Path
 
 # The single reviewed shared-compiler library.
 # Adapted for the migration: the donor's roster listed 242 modules; this roster lists only
-# those migrated so far (134). Source identities therefore differ from donor receipts.
+# those migrated so far (134), plus the hardware facts reader the scheduling contracts resolve
+# hardware references through (135 in all). Source identities therefore differ from donor receipts.
 CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.dialects.visibility",
     "merlin.compiler.schedule",
@@ -152,6 +153,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.panels.verification",
     "merlin.compiler.target.common.pipeline.contracts",
     "merlin.compiler.target.common.pipeline.actions",
+    "merlin.contracts.hardware_facts",
 )
 
 
