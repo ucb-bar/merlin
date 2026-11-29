@@ -15,7 +15,7 @@ Each option names its generic `driver` in Merlin (`src/merlin/oot/engines/driver
 
 ## What a host sets
 
-These files say which builds are correct. `.env`, which is untracked and specific to each host, says where those builds are:
+These files say which builds are correct. The `.env` files, which are untracked and specific to each host, say where those builds are:
 
 | variable | used by | points to |
 |---|---|---|
@@ -25,6 +25,10 @@ These files say which builds are correct. `.env`, which is untracked and specifi
 | `MERLIN_GEMMINI_GSIM` or `MERLIN_GSIM_EMU_GEMMINI` | `gsim` | the gsim emulator binary, with its `build_receipt.json` beside it |
 | `MERLIN_EXT_GSIM` | `gsim` | the gsim checkout (its commit is checked) |
 | `fpga-run-elf` on `PATH`, plus AWS credentials | `firesim` | the host's FireSim wrapper |
+
+Each variable is looked up in the process environment first, then in `examples/designs/gemmini/.env`, then in the repository's root `.env`. The design's `.env` is untracked and holds this host's paths for the variables below; `.env.example` beside it is the tracked template that lists each one with what it points to. Shared host tools (`MERLIN_EXT_CHIPYARD`, LLVM, Python environments, `MERLIN_EXT_SEARCH`) stay in the root `.env`. A tracked file cannot be committed once and then hold local edits: git shows it as modified from then on, and `skip-worktree` holds only in one clone and breaks on pull. That is why the bindings live in a template plus an ignored copy.
+
+`merlin oot sims --setup --design examples/designs/gemmini` fills that `.env` from what the host already has, so nothing is cloned or rebuilt twice. For each variable it reports `ok` (set, and the checkout is at the pinned commit or the file has the pinned sha256), `found` (an existing checkout or build under `$MERLIN_EXT_SEARCH` matches; it is written to the design's `.env`), `missing` (the clone command, or the build to run) or `conflict`. `--dry-run` only prints. `--clone DIR` clones what is missing into `DIR`, never inside `$MERLIN_EXT_READONLY`. `merlin oot sims` shows where each option's variables came from (`environment`, `design .env`, `root .env` or `unset`).
 
 ## Checking and repinning
 

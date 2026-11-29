@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from merlin.oot import engines
+from merlin.oot import designs, engines
 from merlin.oot.engines import Job, ToolsMissing, declarations
 from merlin.oot.engines.drivers import annotated_spike as spike_timing
 from merlin.oot.engines.drivers.annotated_spike import ScopeError, counter_window, scope_binding, summarize
@@ -224,6 +224,6 @@ def test_an_elf_without_a_timed_window_runs_functionally(fake, tmp_path):
 
 
 def test_no_build_is_tools_missing(monkeypatch):
-    monkeypatch.setattr(declarations, "config_env", lambda key, default=None: None)
+    monkeypatch.setattr(designs, "env", lambda name, design: None)
     with pytest.raises(ToolsMissing, match="MERLIN_EXT_SPIKE_TIMING"):
         _engine().command(None, Path("forward.elf"))

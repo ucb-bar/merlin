@@ -19,9 +19,9 @@ for that level in preference order (``merlin.oot.sims``)::
 An option is one simulator: ``name`` is what ``--engine`` names, ``driver`` the generic code
 in :mod:`merlin.oot.engines.drivers` that runs it (``null``: declared, not runnable yet).
 ``binaries`` maps each role the driver asks for to where the file is on a host: ``env`` names
-a config variable (:func:`merlin.common.paths.env`: environment, else ``.env``) and ``path``
-is relative to it (``""`` when the variable names the file; an absolute ``path`` when ``env``
-is empty); ``or`` lists further places in order, and the first that exists is used.
+a config variable (:func:`merlin.oot.designs.env`: the environment, else the design's ``.env``,
+else the root ``.env``) and ``path`` is relative to it (``""`` when the variable names the file;
+an absolute ``path`` when ``env`` is empty); ``or`` lists further places in order, and the first that exists is used.
 ``optional`` roles may be absent. ``run`` holds the driver's target-specific options, and
 ``remote`` the identifiers of an engine with no local binary (FireSim), which the engine
 compares with what its platform reports. ``unavailable`` (a reason) declares an option whose
@@ -36,8 +36,11 @@ any available one when unpinned), falling back in order and never across levels;
 engine, that option or a grader error. The choice and the pin state go into every verdict
 (``metrics.engine_choice``, ``metrics.engine_build``).
 
-``.env`` stays per host: it says where checkouts and builds live (``MERLIN_EXT_*``); the
-declarations say which ones are right.
+``.env`` files stay per host: they say where checkouts and builds live (``MERLIN_EXT_*``); the
+declarations say which ones are right. A design's own variables go in ``<design>/.env`` (from its
+tracked ``.env.example``), shared host tools in the root ``.env``; ``merlin oot sims --setup``
+finds existing local checkouts and builds and writes them there
+(:mod:`merlin.oot.engines.setup`).
 """
 
 from __future__ import annotations
@@ -50,7 +53,6 @@ from pathlib import Path
 from typing import Any
 
 from merlin.common import cache
-from merlin.common.paths import env as config_env
 from merlin.oot import designs
 from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, driver_names
 
@@ -97,6 +99,16 @@ class Option:
         return raw | ({"unavailable": self.unavailable} if self.unavailable else {})
 
     @property
+    def design(self) -> Path:
+        """The design directory: the parent of the ``sims/`` directory that declares this option."""
+        return self.file.parent.parent
+
+    def variables(self) -> list[str]:
+        """Every config variable this option's sources and binaries name, in order of first use."""
+        places = [*self.sources, *(p for e in self.binaries.values() for p in [e, *(e.get("or") or ())])]
+        return list(dict.fromkeys(p["env"] for p in places if p.get("env")))
+
+    @property
     def where(self) -> str:
         return f"{self.file.parent.name}/{self.file.name}#{self.name}"
 
@@ -106,7 +118,7 @@ class Option:
         places = [entry, *(entry.get("or") or ())]
         why = []
         for place in places:
-            path, reason = _from_config(place)
+            path, reason = _from_config(place, self.design)
             if path is not None and path.is_file():
                 return path
             why.append(reason or f"{path} is missing")
@@ -197,20 +209,21 @@ def sha256(path: Path) -> str:
     return cache.sha256(path)
 
 
-def _from_config(entry: dict[str, Any]) -> tuple[Path | None, str]:
-    """Where a location (``env`` and ``path``) points on this host, or None and why not."""
+def _from_config(entry: dict[str, Any], design: Path | None) -> tuple[Path | None, str]:
+    """Where a location (``env`` and ``path``) points on this host for ``design``, or None and why not."""
     variable, relative = entry.get("env") or "", entry.get("path") or ""
     if not variable:
         return (Path(relative), "") if relative else (None, "names no env or path")
-    base = config_env(variable)
+    base = designs.env(variable, design)
     if not base:
-        return None, f"${variable} is not set (environment or .env)"
+        where = f"{design.name}/.env" if design is not None else "design .env"
+        return None, f"${variable} is not set (environment, {where} or root .env)"
     return (Path(base) / relative if relative else Path(base)), ""
 
 
-def checkout(source: dict[str, Any]) -> Path | None:
-    """The local checkout a source names (``env`` and ``path``), or None."""
-    base = config_env(source["env"]) if source.get("env") else None
+def checkout(source: dict[str, Any], design: Path | None) -> Path | None:
+    """The local checkout a source names (``env`` and ``path``) for ``design``, or None."""
+    base = designs.env(source["env"], design) if source.get("env") else None
     return Path(base) / (source.get("path") or "") if base else None
 
 
@@ -280,7 +293,7 @@ def status(engine: Engine, tools) -> Status:
     reasons = result.reasons
     for source in pin.sources:
         seen = {k: source[k] for k in ("name", "repo", "commit") if k in source}
-        local = checkout(source)
+        local = checkout(source, pin.design)
         state = git_state(local) if local is not None else None
         if state is not None:
             head, changes = state
@@ -295,7 +308,7 @@ def status(engine: Engine, tools) -> Status:
     for role in sorted(set(actual) - set(pin.binaries)):
         reasons.append(f"binary {role}: {actual[role]} is not pinned ({pin.where} declares no {role!r})")
     for role, entry in sorted(pin.binaries.items()):
-        path, why = (actual[role], "") if role in actual else _from_config(entry)
+        path, why = (actual[role], "") if role in actual else _from_config(entry, pin.design)
         if path is None or not path.is_file():
             reasons.append(f"binary {role}: {why or f'{path} is missing'}")
             continue
@@ -384,6 +397,11 @@ def choose(target: str, *, fidelity: str | None = None, engine: str | None = Non
 # ---- listing and repinning --------------------------------------------------------------------
 
 
+def bindings(candidate: Option) -> dict[str, str]:
+    """Where each config variable the option names comes from on this host (an origin, or ``unset``)."""
+    return {v: designs.lookup(v, candidate.design)[1] or "unset" for v in candidate.variables()}
+
+
 def survey(tools, directories: list[Path]) -> list[dict[str, Any]]:
     """One row per declared option, per design and level in preference order, with the one a run would choose."""
     rows = []
@@ -394,7 +412,7 @@ def survey(tools, directories: list[Path]) -> list[dict[str, Any]]:
                 row = {"design": directory.parent.name, "target": declared.target, "fidelity": declared.fidelity,
                        "rank": candidate.rank, "engine": candidate.name, "driver": candidate.driver,
                        "available": False, "detail": "", "pin": "declared", "reasons": [], "sha256": {},
-                       "chosen": False}  # fmt: skip
+                       "chosen": False, "bindings": bindings(candidate)}  # fmt: skip
                 rows.append(row)
                 if candidate.driver is None:  # listed with its pin state, never chosen
                     runner, row["detail"] = Engine(candidate), "no driver yet: declared, Merlin cannot run it"
@@ -425,7 +443,7 @@ def repin(engine: Engine, tools) -> dict[str, Any]:
     raw = copy.deepcopy(declared.to_dict())
     entry = raw["options"][engine.option.rank]
     for source in entry["sources"]:
-        local = checkout(source)
+        local = checkout(source, engine.option.design)
         state = git_state(local) if local is not None else None
         if state is None:
             continue
@@ -439,5 +457,6 @@ def repin(engine: Engine, tools) -> dict[str, Any]:
     return raw
 
 
-__all__ = ["SCHEMA", "Choice", "Level", "Option", "PinMismatch", "Status", "check", "choose", "engine", "git_state",
-           "level", "levels", "option", "repin", "sha256", "sims_dir", "status", "survey", "usable"]  # fmt: skip
+__all__ = ["SCHEMA", "Choice", "Level", "Option", "PinMismatch", "Status", "bindings", "check", "choose", "engine",
+           "git_state", "level", "levels", "option", "repin", "sha256", "sims_dir", "status", "survey",
+           "usable"]  # fmt: skip
