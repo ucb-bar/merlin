@@ -37,10 +37,10 @@ def inputs(tmp_path, *, tile=(2, 3, 4), widths=(1, 1, 4), shared=False, shape=(5
                        "element_bits": dict(zip(roles, (x * 8 for x in widths))),
                        "row_bytes": {role: v.unit_bytes for role, v in zip(roles, views)},
                        "capacities": capacities, "alignment": 1, "origin": 0,
-                       "word_bits": 520, "code_bits": 8, "arg_bits": 64,
-                       "offsets": [8 + 64 * i for i in range(8)], "codes": list(range(5)),
-                       "padding_offsets": [8 + 64 * i for i in range(9)],
-                       "padding_widths": [64 * (8 - i) for i in range(9)]}}
+                       "word_bits": 584, "code_bits": 8, "arg_bits": 64,
+                       "offsets": [8 + 64 * i for i in range(9)], "codes": list(range(5)),
+                       "padding_offsets": [8 + 64 * i for i in range(10)],
+                       "padding_widths": [64 * (9 - i) for i in range(10)]}}
 
     def ref(*parts):
         return {"fact": ["facts", *parts]}
@@ -52,25 +52,32 @@ def inputs(tmp_path, *, tile=(2, 3, 4), widths=(1, 1, 4), shared=False, shape=(5
         ("weight", "k", "n", "acc", "continue", "rows", "cols", "depth"),
         ("lhs", "m", "k", "rows", "depth"), ("row", "col", "rows", "cols", "acc"),
     )
+    # Loads and the store also take the external buffer as a byte address.
+    spaces = {"lhs_load": "input_lhs", "weight_load": "input_rhs", "store": "output"}
     left, right, acc = memory_names
     effects = ((["input_lhs"], [left]), (["input_rhs"], [right]),
                ([right, acc], ["engine"]), ([left, right, acc, "engine"], [acc]), ([acc], ["output"]))
     instructions = []
     for i, (name, args, (reads, writes)) in enumerate(zip(names, arguments, effects)):
+        operands = [dict(name=key, unit="integer", type=dict(kind="integer", signed=True, bits=ref("arg_bits")))
+                    for key in args]
+        if name in spaces:
+            operands.append(dict(name="buffer", unit="bytes", type=dict(
+                kind="address", signed=False, bits=ref("arg_bits"), space=spaces[name])))
         encoding = [dict(offset=ref("origin"), width=ref("code_bits"), fixed=ref("codes", i))]
-        encoding += [dict(offset=ref("offsets", j), width=ref("arg_bits"), argument=key) for j, key in enumerate(args)]
-        if len(args) < 8:
-            encoding.append(dict(offset=ref("padding_offsets", len(args)),
-                                 width=ref("padding_widths", len(args)), fixed=ref("origin")))
-        instructions.append(dict(name=name, operands=[dict(name=key, unit="integer", type=dict(
-            kind="integer", signed=True, bits=ref("arg_bits"))) for key in args], results=[], immediates=[],
+        encoding += [dict(offset=ref("offsets", j), width=ref("arg_bits"), argument=operand["name"])
+                     for j, operand in enumerate(operands)]
+        if len(operands) < 9:
+            encoding.append(dict(offset=ref("padding_offsets", len(operands)),
+                                 width=ref("padding_widths", len(operands)), fixed=ref("origin")))
+        instructions.append(dict(name=name, operands=operands, results=[], immediates=[],
             encoding=encoding, effects=dict(reads=sorted(set(reads)), writes=sorted(set(writes)))))
     resources = [dict(name=name, kind="memory", unit="bytes", capacity=ref("capacities", name))
                  for name in sorted(capacities)]
     resources += [dict(name=name, kind="memory", unit="bytes") for name in ("input_lhs", "input_rhs", "output")]
     resources.append(dict(name="engine", kind="execution", unit="commands"))
     dtypes = tuple("i" + str(8 * x) for x in widths)
-    dense = dict(schema="merlin.dense_schedule.v1", primitive={k: ref("primitive", k) for k in ("m", "k", "n")},
+    dense = dict(schema="merlin.dense_schedule", primitive={k: ref("primitive", k) for k in ("m", "k", "n")},
                  formats={role: dict(dtype=dtype, bits=ref("element_bits", role))
                           for role, dtype in zip(roles, dtypes)},
                  storage={role: dict(resource=name, backing=view.backing, row_bytes=ref("row_bytes", role),
@@ -82,11 +89,17 @@ def inputs(tmp_path, *, tile=(2, 3, 4), widths=(1, 1, 4), shared=False, shape=(5
                                 initialization="zero", continuation="exact", completion="synchronous",
                                 accumulator="addressable", ownership="invocation_private"),
                  support=dict(max_m_blocks=3, max_n_blocks=3, max_k_blocks=2,
-                              partial_output_tiles=True, partial_output_blocks=True, partial_reduction_tiles=True))
-    software = dict(schema="merlin.software_spec.v1", target="neutral", status="reviewed", isa=dict(
-        schema="merlin.isa_spec.v1", namespace="dense_test", facts_sha256="0" * 64,
+                              partial_output_tiles=True, partial_output_blocks=True, partial_reduction_tiles=True),
+                 logical_pointer_abi=dict(schema="merlin.logical_pointer_abi", layout="dense_row_major",
+                                          alignment_bytes=[1, 1, 1],
+                                          access=["read_only", "read_only", "fully_written"],
+                                          bounds="logical_elements", completion="synchronous"),
+                 external_pointer_arguments={kind: dict(argument="buffer", space=space) for kind, space in (
+                     ("lhs_load", "input_lhs"), ("rhs_load", "input_rhs"), ("store", "output"))})
+    software = dict(schema="merlin.software_spec", target="neutral", status="reviewed", isa=dict(
+        schema="merlin.isa_spec", namespace="dense_test", facts_sha256="0" * 64,
         word_bits=ref("word_bits"), resources=resources, instructions=instructions),
-        scheduling=dict(schema="merlin.schedule_effects.v1", numerical_policy="ordered-integer-wrap-v1",
+        scheduling=dict(schema="merlin.schedule_effects", numerical_policy="ordered-integer-wrap",
                         instruction_byteorder="little", configuration={}, dense=dense))
     if mutate is not None:
         mutate(facts["facts"], software, dense)
@@ -97,7 +110,7 @@ def inputs(tmp_path, *, tile=(2, 3, 4), widths=(1, 1, 4), shared=False, shape=(5
     selected = read_scheduling_contracts(fact_path, software_path, target="neutral")
     adapter = replace(ADAPTER, configuration_identity=selected.hardware_identity,
                       numerical_policy_identity=selected.numerical_policy,
-                      qualification_identity="independent-byte-memory-native-test-v1")
+                      qualification_identity="independent-byte-memory-native-test")
     return selected, selected.dense.problem(p.m, p.k, p.n), s, adapter
 
 
@@ -258,9 +271,9 @@ def test_changed_numerical_identity_index_width_and_alignment_refuse(tmp_path):
         with pytest.raises(ValueError, match="matching selected"):
             schedule(model, adapter=adapter)
     def coordinates32(facts, software, dense):
-        facts.update(arg_bits=32, word_bits=264, offsets=[8 + 32 * i for i in range(8)],
-                     padding_offsets=[8 + 32 * i for i in range(9)],
-                     padding_widths=[32 * (8 - i) for i in range(9)])
+        facts.update(arg_bits=32, word_bits=296, offsets=[8 + 32 * i for i in range(9)],
+                     padding_offsets=[8 + 32 * i for i in range(10)],
+                     padding_widths=[32 * (9 - i) for i in range(10)])
     narrow_model = inputs(tmp_path, mutate=coordinates32)
     with pytest.raises(ValueError, match="narrower than"):
         schedule(narrow_model)

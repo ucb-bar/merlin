@@ -15,8 +15,8 @@ from typing import Any
 
 # ---- isa_spec ----------------------------------------------------------------------------------
 
-SCHEMA = "merlin.isa_spec.v1"
-RESOLVED_SCHEMA = "merlin.resolved_isa.v1"
+SCHEMA = "merlin.isa_spec"
+RESOLVED_SCHEMA = "merlin.resolved_isa"
 
 
 class IsaSpecError(ValueError):

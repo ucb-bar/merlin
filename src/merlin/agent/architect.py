@@ -301,7 +301,7 @@ class Architect:
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
                 base=base, base_commit=pin, unit=o.unit, design=self.oot_design,
             )
-            origin = f"merlin.oot.v1 scaffold ({o.flavor}, levels {', '.join(o.levels)})"
+            origin = f"merlin.oot scaffold ({o.flavor}, levels {', '.join(o.levels)})"
             if base is not None:
                 origin += f", extending {state.base['target']} at {pin[:12]}"
                 shutil.rmtree(base.parent, ignore_errors=True)
@@ -541,11 +541,11 @@ class Architect:
         version = versions.next_version(self.history)
         tree = versions.snapshot_into(self.config.workspace, self.run_dir / "versions" / version)
         record = self._experiment_record(state, reason, version)
-        checks = {"merlin.oot.v1 layout": "not a compiler run"}
+        checks = {"merlin.oot layout": "not a compiler run"}
         if self.config.oot is not None:
             check = layout.check(tree)
             errors = [f.message for f in check.errors]
-            checks["merlin.oot.v1 layout"] = "ok" if not errors else f"{len(errors)} errors: " + "; ".join(errors[:5])
+            checks["merlin.oot layout"] = "ok" if not errors else f"{len(errors)} errors: " + "; ".join(errors[:5])
             checks["layout warnings"] = str(len(check.findings) - len(check.errors))
         if state.last is not None:
             checks["last grade"] = state.last.verdict_obj.summary.replace("\n", "; ") or "-"

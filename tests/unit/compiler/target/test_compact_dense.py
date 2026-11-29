@@ -388,7 +388,7 @@ def native_dense_pair(
 
     import numpy as np
 
-    from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
+    from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand, Ptr
 
     cc = shutil.which("cc")
     if cc is None:
@@ -408,11 +408,18 @@ def native_dense_pair(
     ct = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "f32": "float"}
     np_types = {"i8": np.int8, "i16": np.int16, "i32": np.int32, "f32": np.float32}
     definitions = {}
+    # A selected contract passes each external buffer as a declared pointer
+    # operand; without one the harness appends the buffer base itself.
+    pointers = set()
     for call, _env in instances(result.kernel):
         if call.instr in definitions:
             continue
+        if any(type(value) is Ptr for _, value in call.args):
+            pointers.add(call.instr)
         suffix = (
-            ", lhs"
+            ""
+            if call.instr in pointers
+            else ", lhs"
             if call.instr == "lhs_load"
             else ", rhs"
             if call.instr == "weight_load"
@@ -443,6 +450,16 @@ def native_dense_pair(
         declarations += f"for(int i=0;i<{size};i++) if(!({allowed}) && {arrays[backing]}[i]!=88) return 0;"
     declarations += "return 1;}\n"
     accumulator_c = "uint32_t" if dtypes[2] == "i32" else ct[dtypes[2]]
+
+    def buffer(instruction, dtype, name, origin):
+        # A declared pointer addresses the transfer's first element; recover the buffer base.
+        if instruction in pointers:
+            return "void *at", f"{dtype} *{name} = ({dtype} *)at - ({origin});"
+        return f"{dtype} *{name}", ""
+
+    lhs_param, lhs_base = buffer("lhs_load", ct[dtypes[0]], "src", f"r*{p.k}+c")
+    rhs_param, rhs_base = buffer("weight_load", ct[dtypes[1]], "src", f"r*{p.n}+c")
+    out_param, out_base = buffer("store", ct[dtypes[2]], "dst", f"r*{p.n}+c")
     multiply_add = ("acc = acc + (uint32_t)(int32_t)x * (uint32_t)(int32_t)y;"
                     if dtypes[2] == "i32" else "acc = acc + x*y;")
     source = f"""
@@ -452,14 +469,14 @@ def native_dense_pair(
 uint64_t load_bytes, commands;
 static int64_t weight_row, sum_row, continuing, output_cols;
 static void do_lhs_load(int64_t a,int64_t b,int64_t r,int64_t c,
-                        int64_t rows,int64_t cols,int64_t dst,int64_t step,{ct[dtypes[0]]} *src) {{
-  commands++; load_bytes += rows*cols*sizeof(*src);
+                        int64_t rows,int64_t cols,int64_t dst,int64_t step,{lhs_param}) {{
+  {lhs_base} commands++; load_bytes += rows*cols*sizeof(*src);
   for(int i=0;i<rows;i++) for(int j=0;j<cols;j++)
     memcpy(left+(dst+i)*{s.lhs.unit_bytes}+j*sizeof(*src),src+(r+i*step)*{p.k}+c+j,sizeof(*src));
 }}
 static void do_weight_load(int64_t a,int64_t b,int64_t r,int64_t c,
-                           int64_t rows,int64_t cols,int64_t dst,int64_t step,{ct[dtypes[1]]} *src) {{
-  commands++; load_bytes += rows*cols*sizeof(*src);
+                           int64_t rows,int64_t cols,int64_t dst,int64_t step,{rhs_param}) {{
+  {rhs_base} commands++; load_bytes += rows*cols*sizeof(*src);
   for(int i=0;i<rows;i++) for(int j=0;j<cols;j++)
     memcpy(right+(dst+i)*{s.rhs.unit_bytes}+j*sizeof(*src),src+(r+i*step)*{p.n}+c+j,sizeof(*src));
 }}
@@ -481,8 +498,8 @@ static void do_compute(int64_t l,int64_t m,int64_t k,int64_t rows,int64_t depth)
     memcpy(sums+(sum_row+i)*{s.accumulator.unit_bytes}+j*sizeof(acc),&acc,sizeof(acc));
   }}
 }}
-static void do_store(int64_t r,int64_t c,int64_t rows,int64_t cols,int64_t acc,{ct[dtypes[2]]} *dst) {{
-  commands++;
+static void do_store(int64_t r,int64_t c,int64_t rows,int64_t cols,int64_t acc,{out_param}) {{
+  {out_base} commands++;
   for(int i=0;i<rows;i++) for(int j=0;j<cols;j++)
     memcpy(dst+(r+i)*{p.n}+c+j,sums+(acc+i)*{s.accumulator.unit_bytes}+j*sizeof(*dst),sizeof(*dst));
 }}

@@ -47,21 +47,23 @@ DENSE_SUPPORT = (
     "partial_output_blocks",
     "partial_reduction_tiles",
 )
+SCHEMA = "merlin.dense_schedule"
+POINTER_SCHEMA = "merlin.logical_pointer_abi"
+READOUT_SCHEMA = "merlin.dense_integer_readout"
+TILED_READOUT_SCHEMA = "merlin.dense_tiled_integer_readout"
 DENSE_POINTER_FIELDS = ("schema", "layout", "alignment_bytes", "access", "bounds", "completion")
 DENSE_STORAGE_FIELDS = ("resource", "backing", "row_bytes", "origin_bytes", "alignment_rows")
 
 
-def dense_contract_draft(*, schema):
+def dense_contract_draft():
     """Editable shape of the existing resolver, with every target assertion unknown.
 
     Supported family assumptions are exposed separately as DENSE_SEMANTICS; they
     are not inferred target properties. No instruction, geometry, allocation,
     policy, completion behavior or qualification is selected by this template.
     """
-    if schema not in ("merlin.dense_schedule.v1", "merlin.dense_schedule.v2"):
-        raise ValueError("unknown dense scheduling contract version")
-    row = {
-        "schema": schema,
+    return {
+        "schema": SCHEMA,
         "primitive": {axis: {"fact": None} for axis in ("m", "k", "n")},
         "formats": {role: {"dtype": None, "bits": {"fact": None}} for role in ROLES},
         "storage": {
@@ -75,14 +77,11 @@ def dense_contract_draft(*, schema):
         "instructions": {operation: None for operation in OPERATIONS},
         "semantics": {key: None for key in DENSE_SEMANTICS},
         "support": {key: None for key in DENSE_SUPPORT},
-    }
-    if schema == "merlin.dense_schedule.v2":
-        row["logical_pointer_abi"] = {key: None for key in DENSE_POINTER_FIELDS}
-        row["logical_pointer_abi"]["schema"] = "merlin.logical_pointer_abi.v1"
-        row["external_pointer_arguments"] = {
+        "logical_pointer_abi": {key: None for key in DENSE_POINTER_FIELDS} | {"schema": POINTER_SCHEMA},
+        "external_pointer_arguments": {
             operation: {"argument": None, "space": None} for operation in ("lhs_load", "rhs_load", "store")
-        }
-    return row
+        },
+    }
 
 
 class DenseSchedulingUnavailable(ValueError):
@@ -254,7 +253,7 @@ class DenseTiledIntegerReadout:
 
     @property
     def identity(self):
-        record = {"schema": "merlin.dense_tiled_integer_readout.v1", "semantics": self.semantics, **asdict(self)}
+        record = {"schema": TILED_READOUT_SCHEMA, "semantics": self.semantics, **asdict(self)}
         return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
 
     @property
@@ -282,12 +281,10 @@ class DenseTiledIntegerReadout:
 
 
 def _logical_pointer_abi(row):
-    if row is None:
-        return None
     row = _fields(row, DENSE_POINTER_FIELDS, "logical pointer ABI")
     alignments, access = row["alignment_bytes"], row["access"]
     if (
-        row["schema"] != "merlin.logical_pointer_abi.v1"
+        row["schema"] != POINTER_SCHEMA
         or type(alignments) is not list
         or len(alignments) != 3
         or any(type(a) is not int or not 0 < a < 1 << 63 or a & (a - 1) for a in alignments)
@@ -295,7 +292,7 @@ def _logical_pointer_abi(row):
         or len(access) != 3
         or any(type(v) is not str or not v for v in (*access, row["layout"], row["bounds"], row["completion"]))
     ):
-        raise ValueError("dense logical pointer ABI requires versioned explicit layout, alignment and effects")
+        raise ValueError("dense logical pointer ABI requires its schema and explicit layout, alignment and effects")
     return DenseLogicalPointerABI(row["layout"], tuple(alignments), tuple(access), row["bounds"], row["completion"])
 
 
@@ -311,9 +308,9 @@ class DenseSchedulingContract:
     partial_output_tiles: bool
     partial_output_blocks: bool
     partial_reduction_tiles: bool
-    logical_pointer_abi: DenseLogicalPointerABI | None = None
+    logical_pointer_abi: DenseLogicalPointerABI
+    external_pointer_arguments: tuple[tuple[str, str], ...]
     output_readout: DenseIntegerReadout | DenseTiledIntegerReadout | None = None
-    external_pointer_arguments: tuple[tuple[str, str], ...] = ()
 
     def problem(self, m, k, n):
         """Build a problem from computation extents and selected RTL geometry."""
@@ -472,39 +469,36 @@ class DenseSchedulingContract:
             expected_keys = tuple(key for key, _ in arguments)
             if len(set(keys)) != len(keys) or set(keys) != set(expected_keys):
                 raise ValueError("dense actual operands disagree with selected ISA argument bindings")
-            if pointer_arguments:
-                _, expected_pointer = pointer(operation)
-                pointer_key = pointer_arguments.get(kind)
-                for key, value in call.args:
-                    if key == pointer_key:
-                        if type(value) is not Ptr or value != expected_pointer:
-                            raise ValueError("dense actual external pointer disagrees with its bound logical buffer")
-                    elif type(value) is Ptr:
-                        raise ValueError("dense actual instruction has an undeclared external pointer")
+            _, expected_pointer = pointer(operation)
+            pointer_key = pointer_arguments.get(kind)
+            for key, value in call.args:
+                if key == pointer_key:
+                    if type(value) is not Ptr or value != expected_pointer:
+                        raise ValueError("dense actual external pointer disagrees with its bound logical buffer")
+                elif type(value) is Ptr:
+                    raise ValueError("dense actual instruction has an undeclared external pointer")
             return operation
 
-        return derived, replace(adapter, encode=encode if pointer_arguments else adapter.encode, project=project)
+        return derived, replace(adapter, encode=encode, project=project)
 
 
 def resolve_dense_contract(declaration, facts, isa):
-    """Read only the explicit versioned dense extension, never infer semantics."""
+    """Read only the explicit dense extension, never infer semantics."""
     if type(declaration) is not dict:
         raise ValueError("dense contract requires a mapping")
-    version = declaration.get("schema")
-    if version not in ("merlin.dense_schedule.v1", "merlin.dense_schedule.v2"):
-        raise ValueError("unknown dense scheduling contract version")
-    optional = ("logical_pointer_abi", "output_readout")
-    if version == "merlin.dense_schedule.v2":
-        optional += ("external_pointer_arguments",)
-        if "external_pointer_arguments" not in declaration:
-            raise ValueError("dense v2 requires explicit external pointer arguments")
-    logical_pointer = _logical_pointer_abi(declaration.get("logical_pointer_abi"))
-    if version == "merlin.dense_schedule.v2" and (
-        logical_pointer is None
-        or (logical_pointer.layout, logical_pointer.access, logical_pointer.bounds, logical_pointer.completion)
+    if declaration.get("schema") != SCHEMA:
+        raise ValueError(f"dense scheduling contract requires schema {SCHEMA}")
+    if "external_pointer_arguments" not in declaration:
+        raise ValueError("dense contract requires explicit external pointer arguments")
+    if "logical_pointer_abi" not in declaration:
+        raise ValueError("dense contract requires a logical pointer ABI")
+    logical_pointer = _logical_pointer_abi(declaration["logical_pointer_abi"])
+    if (
+        (logical_pointer.layout, logical_pointer.access, logical_pointer.bounds, logical_pointer.completion)
         != ("dense_row_major", ("read_only", "read_only", "fully_written"), "logical_elements", "synchronous")
     ):
-        raise DenseSchedulingUnavailable("dense v2 requires a synchronous dense row-major logical pointer ABI")
+        raise DenseSchedulingUnavailable("dense contract requires a synchronous dense row-major logical pointer ABI")
+    optional = ("logical_pointer_abi", "external_pointer_arguments", "output_readout")
     row = _fields(
         {key: value for key, value in declaration.items() if key not in optional},
         DENSE_FIELDS,
@@ -575,15 +569,14 @@ def resolve_dense_contract(declaration, facts, isa):
     if set(external.values()) & {s.resource for s in stores}:
         raise ValueError("dense external buffers cannot share local storage resource identities")
     pointer_bindings = {}
-    if version == "merlin.dense_schedule.v2":
-        pointers = _fields(
-            declaration["external_pointer_arguments"], ("lhs_load", "rhs_load", "store"), "external pointer arguments"
-        )
-        for kind, role in (("lhs_load", "lhs"), ("rhs_load", "rhs"), ("store", "output")):
-            item = _fields(pointers[kind], ("argument", "space"), "external pointer argument")
-            if type(item["argument"]) is not str or not item["argument"] or item["space"] != external[role]:
-                raise ValueError("dense external pointer must name its exact declared external resource")
-            pointer_bindings[kind] = item["argument"]
+    pointers = _fields(
+        declaration["external_pointer_arguments"], ("lhs_load", "rhs_load", "store"), "external pointer arguments"
+    )
+    for kind, role in (("lhs_load", "lhs"), ("rhs_load", "rhs"), ("store", "output")):
+        item = _fields(pointers[kind], ("argument", "space"), "external pointer argument")
+        if type(item["argument"]) is not str or not item["argument"] or item["space"] != external[role]:
+            raise ValueError("dense external pointer must name its exact declared external resource")
+        pointer_bindings[kind] = item["argument"]
     instructions = _fields(row["instructions"], OPERATIONS, "instruction bindings")
     if any(type(name) is not str for name in instructions.values()) or len(set(instructions.values())) != len(
         OPERATIONS
@@ -630,7 +623,7 @@ def resolve_dense_contract(declaration, facts, isa):
     if "output_readout" in declaration:
         if type(declaration["output_readout"]) is not dict:
             raise ValueError("dense output readout requires an explicit mapping")
-        tiled = declaration["output_readout"].get("schema") == "merlin.dense_tiled_integer_readout.v1"
+        tiled = declaration["output_readout"].get("schema") == TILED_READOUT_SCHEMA
         item = _fields(
             declaration["output_readout"],
             (
@@ -642,7 +635,7 @@ def resolve_dense_contract(declaration, facts, isa):
         )
         output = _fields(item["output"], ("dtype", "bits"), "output readout format")
         if (
-            item["schema"] not in ("merlin.dense_integer_readout.v1", "merlin.dense_tiled_integer_readout.v1")
+            item["schema"] not in (READOUT_SCHEMA, TILED_READOUT_SCHEMA)
             or dtypes[2] != "i32"
             or output["dtype"] != "i8"
             or (not tiled and (type(item["scalar_ir"]) is not str or len(item["scalar_ir"].encode()) > 65536))
@@ -655,8 +648,8 @@ def resolve_dense_contract(declaration, facts, isa):
             )
         instruction = isa.instruction(item["instruction"])
         args = instruction.arguments()
-        pointer_name = pointer_bindings.get("store")
-        if pointer_name is not None and pointer_name not in {arg.name for arg in args}:
+        pointer_name = pointer_bindings["store"]
+        if pointer_name not in {arg.name for arg in args}:
             raise ValueError("dense output readout pointer is missing from its actual ISA instruction")
         for argument in args:
             fields = [field for field in instruction.fields if field.argument == argument.name]
@@ -699,6 +692,6 @@ def resolve_dense_contract(declaration, facts, isa):
         support["partial_output_blocks"],
         support["partial_reduction_tiles"],
         logical_pointer,
-        output_readout,
         tuple(pointer_bindings.items()),
+        output_readout,
     )
