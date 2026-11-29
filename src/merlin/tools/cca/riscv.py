@@ -317,12 +317,17 @@ MAX_HISTORY = 48
 
 
 class Memory:
-    """Byte memory in pages: value, whether it is known, and the write that produced it."""
+    """Byte memory in pages: value, whether it is known, and the write that produced it.
+
+    After ``forget``, every byte outside the kept ranges reads as unknown, attributed to one write,
+    until the program writes it again.
+    """
 
     def __init__(self, image):
         self.image = image  # (base, bytes, label)
         self.pages: dict[int, tuple[bytearray, bytearray, array]] = {}
         self.image_ids: dict[str, int] = {}
+        self.lost: tuple[int, tuple] | None = None  # (write id, kept (first, end) ranges)
 
     def _image_byte(self, address: int):
         for base, data, label in self.image:
@@ -330,22 +335,27 @@ class Memory:
                 return data[address - base], label
         return None, None
 
+    def _initial(self, address: int, state: State):
+        """A byte the program has not written: the image, or unknown after ``forget``."""
+        if self.lost is not None and not any(lo <= address < hi for lo, hi in self.lost[1]):
+            return None, self.lost[0]
+        byte, label = self._image_byte(address)
+        return (byte, state.image_id(label, address)) if label is not None else (None, 0)
+
     def _page(self, number: int, state: State):
         page = self.pages.get(number)
         if page is None:
             values, known, ids = bytearray(PAGE), bytearray(PAGE), array("Q", bytes(8 * PAGE))
             for k in range(PAGE):
-                byte, label = self._image_byte(number * PAGE + k)
-                if label is not None:
-                    values[k], known[k], ids[k] = byte, 1, state.image_id(label, number * PAGE + k)
+                byte, wid = self._initial(number * PAGE + k, state)
+                values[k], known[k], ids[k] = byte or 0, byte is not None, wid
             page = self.pages[number] = (values, known, ids)
         return page
 
     def read(self, address: int, state: State):
         page = self.pages.get(address // PAGE)
         if page is None:
-            byte, label = self._image_byte(address)
-            return (byte, state.image_id(label, address)) if label is not None else (None, 0)
+            return self._initial(address, state)
         values, known, ids = page
         k = address % PAGE
         return (values[k] if known[k] else None), ids[k]
@@ -358,6 +368,22 @@ class Memory:
     def live_ids(self):
         for _, _, ids in self.pages.values():
             yield from set(ids)
+        if self.lost is not None:
+            yield self.lost[0]
+
+    def forget(self, keep, wid: int) -> None:
+        """Make every byte outside the ``keep`` ranges unknown, attributed to write ``wid``."""
+        self.lost = (wid, tuple(keep))
+        for number, (_, known, ids) in self.pages.items():
+            first, end = number * PAGE, (number + 1) * PAGE
+            kept = [(max(lo, first) - first, min(hi, end) - first) for lo, hi in keep if lo < end and hi > first]
+            if not kept:
+                known[:] = bytearray(PAGE)
+                ids[:] = array("Q", [wid]) * PAGE
+                continue
+            for k in range(PAGE):
+                if not any(lo <= k < hi for lo, hi in kept):
+                    known[k], ids[k] = 0, wid
 
 
 @dataclass
@@ -447,6 +473,12 @@ class State:
     def store(self, address: int, size: int, value, wid: int) -> None:
         for k in range(size):
             self.memory.write(address + k, None if value is None else (value >> (8 * k)) & 0xFF, wid, self)
+
+    def forget_bytes(self, ranges, wid: int) -> None:
+        """Make the bytes of each ``(first, end)`` range unknown, attributed to write ``wid``."""
+        for lo, hi in ranges:
+            for address in range(lo, hi):
+                self.memory.write(address, None, wid, self)
 
     def forget(self, pc: int, why: str, registers, fregisters) -> None:
         """Make the given registers unknown, as a call that was not executed may have written them."""

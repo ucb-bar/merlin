@@ -124,10 +124,13 @@ def render(lifted: dict) -> str:
         ("program", lifted["program"]["path"]), ("entry", lifted["program"]["entry"]),
         ("given registers", lifted["program"]["registers"] or "none"), ("design", lifted["target"]["design"]),
         ("described by", _described(lifted["target"].get("spec"))),
-        ("machine", lifted["target"]["machine"]), ("stopped", f"{st['reason']} at {_hex(st['pc'])}"),
+        ("machine", lifted["target"]["machine"]), ("stopped", f"{st['reason']} at {_hex(st['pc'])}" + (f" with argument {_hex(st['argument'])}" if "argument" in st else "")),
+        ("unknown because", "; ".join(st.get("unknown", ())) or "n/a"),
         ("scalar instructions", st["steps"]), ("commands", st["commands"]),
         ("events kept", f"{st['events_kept']}" + (" (truncated; totals below are exact)" if st["truncated"] else "")),
-        ("skipped calls", st["skipped_calls"] or "none")]], ["", ""])
+        ("skipped calls", st["skipped_calls"] or "none"),
+        ("memory writes", _memory_writes(st.get("memory_writes"))),
+        ("assumptions", "; ".join(_assumption(a) for a in st.get("assumptions", ())) or "none")]], ["", ""])
     roles = _table([[_e(r), _e(n), _e(ROLES.get(r, ""))] for r, n in summary["by_role"].items()], ["role", "commands", "meaning"])
 
     commands = []
@@ -157,9 +160,17 @@ def render(lifted: dict) -> str:
                       _e(s["name"]), _e(s["role"]), s["count"], _e(s["loops"]), ops, fields])
     sites_html = _table(sites, ["pc", "instruction", "command", "role", "count", "loops", "operands", "fields"])
 
+    findings = "none"
+    if lifted.get("findings"):
+        findings = _table([[f"<code>{_hex(f['pc'])}</code>", _e(f["command"]), _e(f["message"]), f["count"],
+                            _e(", ".join(_hex(v) for v in f["values"]))] for f in lifted["findings"]],
+                          ["pc", "command", "finding", "count", "values"])
+
     events = []
     for ev in lifted["events"]:
         fields = ", ".join(f"{n}={_hex(v)}" for n, v in ev["fields"].items())
+        if "memory" in ev:
+            fields += f"; {_effect(ev['memory'])}"
         ops = ", ".join(f"{k}({o['register']})={_hex(o['value'])}" for k, o in ev["operands"].items())
         prov = ""
         if ev["seq"] < PROVENANCE_EVENTS:
@@ -177,6 +188,8 @@ def render(lifted: dict) -> str:
                        "".join(commands))
             + _section("sites", "Command sites", "Every instruction that issued a command, with exact counts and the "
                        "range of each operand and field over all executions.", sites_html)
+            + _section("findings", "Findings", "Local rows outside the memory their address selects, by the spec's "
+                       "geometry as checked against the RTL storage facts.", findings)
             + _section("loops", "Loops", "Natural loops of the executed code (dominator back edges), with exact entry "
                        "and iteration counts.", loops)
             + _section("events", "Command stream", f"Commands in issue order. The first {PROVENANCE_EVENTS} show the "
@@ -215,6 +228,24 @@ def render_comparison(result: dict) -> str:
     return _page("Kernel comparison", f"A = {result['a']}   B = {result['b']}", body)
 
 
+def _effect(effect: dict) -> str:
+    if "unbounded" in effect:
+        return f"may have written any memory: {effect['unbounded']}"
+    return "wrote " + (", ".join(f"[{_hex(lo)}, {_hex(hi)})" for lo, hi in effect["ranges"]) or "nothing")
+
+
+def _memory_writes(written: dict | None) -> str:
+    if not written or not written["commands"]:
+        return "none"
+    unbounded = f"; {written['unbounded']} without a bound made all memory but code and stack unknown" if written["unbounded"] else ""
+    return f"{written['commands']} commands wrote {written['bytes']} bytes{unbounded}"
+
+
+def _assumption(a: dict) -> str:
+    direction = "taken" if a["taken"] else "not taken"
+    return f"branch at {_hex(a['pc'])} ({a['text']}) {direction} when its operands are unknown, applied {a['applied']} times"
+
+
 def _described(spec: dict | None) -> str:
     if not spec:
         return "the target description only"
@@ -236,6 +267,11 @@ def show_event(lifted: dict, seq: int) -> str:
         out.append(f"  described as {info['described_as']}")
     if ev.get("form"):
         out.append(f"  payload form {ev['form']}")
+    if "memory" in ev:
+        out.append(f"  memory: {_effect(ev['memory'])}")
+    for name, row in ev.get("local", {}).items():
+        where = "garbage" if row.get("garbage") else f"{row['memory']} bank {row['bank']} row {row['row']}"
+        out.append(f"  local {name}: {where}" + (" (outside the memory)" if row.get("outside") else ""))
     for f in info.get("fields", []):
         if f["name"] not in ev["fields"]:
             continue
@@ -254,6 +290,8 @@ def show_summary(lifted: dict) -> str:
     s = summarize(lifted["sites"])
     lines = [f"{lifted['program']['path']} from {lifted['program']['entry']}: {st['reason']} after {st['steps']} "
              f"instructions, {st['commands']} commands", "roles: " + ", ".join(f"{k} {v}" for k, v in s["by_role"].items())]
+    lines += [f"assumed: {_assumption(a)}" for a in st.get("assumptions", ())]
+    lines += [f"finding: {f['message']} at {_hex(f['pc'])} ({f['count']} times)" for f in lifted.get("findings", ())]
     for site in lifted["sites"]:
         lines.append(f"  {_hex(site['pc']):>12} {site['name']:<26} x{site['count']:<7} loops {site['loops']}")
     return "\n".join(lines)

@@ -1,6 +1,6 @@
 {
  "schema": "merlin.cca_target.v1",
- "about": "atlas-npu 0079c054. The CIRCT facts supply instruction names, BitPat patterns, operand bit slices and source lines. The ISA description supplies register width, register reads and writes, operand fields and the branch delay-slot count. This file selects the word-addressed program counter and command roles. Programs run from reset with zeroed registers. The debug CSRs 0xC10-0xC11 and scale CSRs 0x860-0x87F act as storage. Counters and status read as unknown.",
+ "about": "atlas-npu 0079c054. The CIRCT facts supply instruction names, BitPat patterns, operand bit slices and source lines. The ISA description supplies register width, register reads and writes, operand fields and the branch delay-slot count. This file selects the word-addressed program counter and command roles. Programs run from reset with zeroed registers. The debug CSRs 0xC10-0xC11 and scale CSRs 0x860-0x87F act as storage. Counters and status read as unknown. Scalar loads and stores address VMEM bytes (spec/isa.py LW and SW), so memory_writes declares the commands that write VMEM: DMA_LOAD_ANY writes the lines from bits 18:3 of the local word address for the low 13 bits of the size register in bytes, rounded up to whole lines, and VSTORE writes 32 lines (one per matrix row) from bits 18:3 of rs1 plus 32 words per unit of its signed immediate. DMA_STORE_ANY writes host memory, which the scalar machine cannot address.",
  "spec": {
   "path": "spec",
   "host_registers": "scalar_register"
@@ -96,5 +96,15 @@
   "control": [
    "DELAY"
   ]
+ },
+ "memory_writes": {
+  "DMA_LOAD_ANY": {
+   "address": "bits(local_address_register, 3, 16) * sw.vmem_line_bytes",
+   "row_bytes": "(bits(size_register, 0, 13) + sw.vmem_line_bytes - 1) // sw.vmem_line_bytes * sw.vmem_line_bytes"
+  },
+  "VSTORE": {
+   "address": "bits(rs1 + sext(immediate, 12) * 32, 3, 16) * sw.vmem_line_bytes",
+   "row_bytes": "sw.tile * sw.vmem_line_bytes"
+  }
  }
 }
