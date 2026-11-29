@@ -697,6 +697,16 @@ class FnBuilderIndexAdapter:
         action = self.builder.add_i if opcode == "add" else self.builder.mul_i
         return action(self.value(lhs), self.value(rhs))
 
+    def pointer(self, base, offset):
+        """A tensor base plus an i64 byte offset: the C emitter's ``(uint8_t *)base + offset``."""
+        from xdsl.dialects import llvm
+        from xdsl.dialects.builtin import i8
+        from xdsl.ir import SSAValue
+
+        if not isinstance(base, SSAValue) or base.type != llvm.LLVMPointerType():
+            raise ValueError("LLVM tensor base must be an actual pointer value")
+        return self.builder.gep(base, self.value(offset), i8)
+
     def cmp(self, predicate, lhs, rhs):
         from xdsl.dialects import llvm
         from xdsl.dialects.builtin import IntegerAttr, i64

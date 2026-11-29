@@ -226,12 +226,13 @@ class DenseReadyReadoutResult:
         self.revalidate()
         return report
 
-    def emit_llvm(self, builder, lower_call):
+    def emit_llvm(self, builder, lower_call, *, tensors):
+        """``tensors`` maps each kernel tensor argument name to its LLVM base pointer."""
         from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
         from merlin.compiler.target.common.loops.scf_commands import emit_scf_commands
 
         module = self.materialize_scf()
-        report = emit_scf_commands(module, FnBuilderIndexAdapter(builder), lower_call)
+        report = emit_scf_commands(module, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)
         self.revalidate()
         return report
 
