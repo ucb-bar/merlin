@@ -572,7 +572,7 @@ def sims_paths() -> list[Path]:
                         if (path := option.locate(role)) is not None:
                             found.append(path.resolve())
                 for source in option.sources:
-                    if (local := declarations.checkout(source)) is not None:
+                    if (local := declarations.checkout(source, option.design)) is not None:
                         found.append(local.resolve())
     return found
 

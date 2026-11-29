@@ -50,6 +50,7 @@ from merlin.agent.nodes.tools import unavailable
 from merlin.agent.prices import Price, cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.stats import quartiles, wilson
+from merlin.common import disk
 
 # Problems that make a study weak rather than invalid: it still runs.
 ADVISORY = ("is not pinned", "no eval_seed", "repeats per arm")
@@ -175,6 +176,10 @@ def run_study(study: Study, *, only: str | None = None, architect=Architect) -> 
     runs, problems = plan(study)
     if blocking(problems):
         raise RunError("; ".join(blocking(problems)))
+    try:
+        disk.guard(study.out, what=f"study {study.out.name}")
+    except disk.DiskFull as exc:
+        raise RunError(str(exc)) from None
     for planned in runs:
         if only and planned.grant != only:
             continue

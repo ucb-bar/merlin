@@ -77,6 +77,22 @@ as shell exports for your own shell.
   verdict keeps the ELF's sha256, marked `"pruned": true`. A failing program keeps everything until
   the run directory passes `$MERLIN_OOT_RUN_CAP` (512 MiB by default). Final tiers
   (`MERLIN_FINAL=1`), `--keep` and `MERLIN_OOT_KEEP=1` keep everything.
+- **Whole-phase grading** (`merlin oot qualify --whole-phase`) stores each captured byte once.
+  `capture.bin` holds the inputs and expected outputs, and the ELF reads them with `.incbin`. The
+  outputs are zero-filled arrays that the harness sets to the complement of their expected bytes
+  before the clock starts; the old harness stored that complement in both `capture.bin` and the ELF.
+  Once a phase has run, `capture.bin` is deleted (the ELF holds the same bytes, and the bundle
+  regenerates it). A passing phase then keeps only its records. A failing phase keeps its ELF,
+  hard-linked into `objects/`, so identical ELFs from different experiments share their bytes.
+  `--keep`, `MERLIN_OOT_KEEP=1` and final tiers keep everything. Measured with an 8 MiB input and a
+  1 MiB output on Spike: 20.0 MiB before, 18.0 MiB while the phase runs, nothing after a pass, with
+  the same cycles.
+- **Transcripts and logs.** When an agent run stops, its `*.jsonl` and `*.log` files of 64 KiB or
+  more are compressed (`merlin.common.disk.finish_run`): `.zst` when Python has zstd (3.14's
+  `compression.zstd` or the `zstandard` package), else `.gz`. Nothing in Merlin reads them back after
+  a run; `merlin.common.disk.open_text` reads any of the forms. A resumed run that writes the same
+  log again appends a new frame, so nothing is lost. Measured on two real transcripts: 125.8 MiB to
+  18.0 MiB (7.0x) in 2 s with gzip.
 - **Packages.** With `UV_CACHE_DIR` on the venvs' filesystem, a second venv with the same torch
   costs megabytes. Atlas's golden-generation venv went from 5.4 GB (CUDA torch, copied) to 1.1 GB
   (CPU torch, linked), and produces byte-identical goldens.
@@ -90,6 +106,16 @@ as shell exports for your own shell.
 
 `merlin oot sims --setup` searches `$MERLIN_EXT_SEARCH` and then the cache's `checkouts/` and
 `builds/`, so a build or checkout published there is found before anything is cloned or rebuilt.
+
+When nothing local matches, `--clone DIR` makes a lean clone:
+- `git clone --filter=blob:none --no-checkout`, a partial clone: file contents arrive only for the
+  commit that is checked out, not for the whole history
+- `git checkout <pinned commit>`
+- `git submodule update --init --recursive --depth 1`, falling back to a full submodule fetch when
+  the server will not serve a pinned submodule commit shallowly
+
+The clone must end at the pinned commit, or setup fails. History needed later (`git log`, another
+commit) is fetched on demand.
 
 Never clone chipyard per target or per experiment. A simulator builds out of tree against an
 existing chipyard. The recipe is in [`examples/designs/mx_gemmini/sims/README.md`](../examples/designs/mx_gemmini/sims/README.md):
@@ -116,3 +142,19 @@ to. It never removes an entry that:
 - is pinned
 - contains or is a file a design's `sims/` declarations name on this host
 - is held by a live lease (`cache.lease(paths, holder)` around an experiment)
+
+## Before an experiment starts
+
+An agent run, a study and a workload capture first call `merlin.common.disk.guard`:
+- When the cache holds more than `$MERLIN_CACHE_BUDGET` (default `500G`), it runs
+  `merlin cache gc --max-size $MERLIN_CACHE_BUDGET`, with the same rules as above. `0` turns the
+  budget off.
+- When the filesystem that will hold the run's output has less than `$MERLIN_MIN_FREE` free (default
+  `200G`), the run is refused before it writes anything, with a message saying how much is free.
+  `0` turns the check off.
+
+`merlin oot run` and `merlin oot qualify --whole-phase --out DIR` check free space only, against
+`$MERLIN_MIN_FREE` capped at 10G (one grading run writes kilobytes to megabytes, and its temporary
+directory may sit on a small disk); a grading tier that hits it exits 2, a grader error, not a
+failing compiler. Both variables are read from the
+environment, then `.env`.

@@ -230,8 +230,8 @@ def _source_findings(design: Path, options: list[Option], host: Host) -> list[Fi
             notes.append(f"it is the {relative} directory of the checkout {variable} names")
         else:
             name = f"{Path(normalize(repo)).name}-{commit[:8]}"
-            finding.clone = ["git", "clone", repo, f"<DIR>/{name}", "&&", "git", "-C", f"<DIR>/{name}", "checkout",
-                             commit]  # fmt: skip
+            finding.clone = ["git", "clone", "--filter=blob:none", repo, f"<DIR>/{name}", "&&", "git", "-C",
+                             f"<DIR>/{name}", "checkout", commit]  # fmt: skip
         finding.detail = "; ".join(notes)
     return findings
 
@@ -316,21 +316,40 @@ def _inside(path: Path, parents: list[Path]) -> Path | None:
     return next((p for p in parents if resolved == p.resolve() or p.resolve() in resolved.parents), None)
 
 
+def _git_run(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
 def clone(finding: Finding, into: Path) -> str:
-    """Clone a missing source into ``into`` at its pinned commit; returns the checkout path. Raises ValueError."""
+    """Clone a missing source into ``into`` at its pinned commit; returns the checkout path. Raises ValueError.
+
+    The clone is lean: a partial clone (``--filter=blob:none``: file contents arrive only for what is
+    checked out) whose submodules are fetched at depth 1. A submodule commit the server will not serve
+    shallowly is fetched in full. The checkout must end at the pinned commit.
+    """
     blocked = _inside(into, roots(finding.design, READONLY_ENV))
     if blocked is not None:
         raise ValueError(f"refusing to clone into {into}: inside {blocked} (${READONLY_ENV})")
-    repo, commit = finding.clone[2], finding.clone[-1]
-    target = into / Path(finding.clone[3]).name
+    repo = next(a for a in finding.clone[2:] if not a.startswith("--"))
+    commit = finding.clone[-1]
+    target = into / Path(next(a for a in finding.clone if a.startswith("<DIR>/"))).name
     if target.exists():
         raise ValueError(f"{target} already exists")
     into.mkdir(parents=True, exist_ok=True)
-    for command in (["git", "clone", "--quiet", repo, str(target)],
+    for command in (["git", "clone", "--quiet", "--filter=blob:none", "--no-checkout", repo, str(target)],
                     ["git", "-C", str(target), "checkout", "--quiet", commit]):  # fmt: skip
-        proc = subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        proc = _git_run(command)
         if proc.returncode != 0:
             raise ValueError(f"{' '.join(command)}: {proc.stderr.strip()}")
+    if (target / ".gitmodules").is_file():
+        update = ["git", "-C", str(target), "submodule", "update", "--init", "--recursive", "--jobs", "8"]
+        if _git_run([*update, "--depth", "1"]).returncode != 0:
+            proc = _git_run(update)
+            if proc.returncode != 0:
+                raise ValueError(f"{' '.join(update)}: {proc.stderr.strip()}")
+    head = _git_run(["git", "-C", str(target), "rev-parse", "HEAD"]).stdout.strip()
+    if not head or not head.startswith(commit):
+        raise ValueError(f"{target} is at {head[:12] or '?'} after checkout, not the pinned {commit}")
     return str(target)
 
 
