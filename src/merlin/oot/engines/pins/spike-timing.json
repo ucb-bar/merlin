@@ -1,0 +1,42 @@
+{
+  "engine": "spike-timing",
+  "fidelity": "approximate",
+  "sources": [
+    {
+      "name": "spike-timing",
+      "repo": "git@github.com:copparihollmann/riscv-isa-sim-gemmini.git",
+      "commit": "615306cf4180332d3755eb75714cec1ef56de0f6"
+    },
+    {
+      "name": "merlin-timing",
+      "repo": "git@github.com:ucb-bar/merlin.git",
+      "commit": "a3fb7905d8610a094711f4b21e3a1b3a147e671e",
+      "path": "packages/merlin-timing"
+    },
+    {
+      "name": "libgemmini",
+      "repo": "git@github.com:ucb-bar/libgemmini.git",
+      "commit": "ea8f7ed7afd68e001fb06ddccad9a023c990961d"
+    }
+  ],
+  "build": {
+    "spike": "timing/build.py --jobs 2 after configure --with-boost=<Ubuntu 22.04 libboost 1.74 packages> CXXFLAGS='-O2 -g0'; g++ 11.4.0",
+    "feature_engine_sha256": "a0f1ecbc1efcfa057e180c350486cd36314a28d3c396c5737980c23fdd90f6dc",
+    "provider": "examples/gemmini/timing/export_source_service.py (merlin-timing provider_bundle) then build_provider.py: c++ -std=c++17 -O2",
+    "provider_manifest_sha256": "3aa03498ff06702f659f708ab9889300a8d774c2aadec1081b402b24e8df2e53",
+    "functional_extension": "chipyard 1.14.0 .conda-env/riscv-tools/lib/libgemmini.so (libgemmini ea8f7ed7, the receiver of the stock U250 profile)",
+    "model": "phase1-public positive-pitch-v92-provisional (label engine gsim, GemminiGsimFireSimAlignedConfig, fire_aligned_30mhz device facts), rebound to this build: domain.feature_engine_sha256 and libraries only; prices, resources, budgets and scope unchanged",
+    "model_base_sha256": "e4e1f9fb11ad2b28e7b1a6fbc58d9a49732bb9e47ba867d188d2df4ad9a48a0f",
+    "scope": "counter_pc_pair: the harness's two csrr mcycle around forward(), scope_sha256 82dae761bda30488a6760c9ae51764069a6ed9e60544661e90f883477d273525",
+    "isa": "rv64imafdcb_zicsr_zifencei_zihpm_zfh_zba_zbb_zbs_zicntr",
+    "memory": "-m0x80000000:0x400000000",
+    "engine_qualification": "not_established"
+  },
+  "binaries": {
+    "*": {"env": "MERLIN_EXT_SPIKE_TIMING", "path": "spike", "sha256": "0f89feab61ad7fb513ce20a8a8001b5070329680fc42266407065a1ea59548ff"},
+    "gemmini": {"env": "MERLIN_EXT_SPIKE_TIMING", "path": "libgemmini.so", "sha256": "b7fd1f7dfb693b82fac34e122789295e640646f45d7aefbc05d03f4c9df7b14a"},
+    "*:provider": {"env": "MERLIN_EXT_SPIKE_TIMING", "path": "libtiming_provider.so", "sha256": "05b9c0fc5891068da6cc5296b47a115d38b3998848300f5156a2ab597dbbf9bf"},
+    "*:model": {"env": "MERLIN_EXT_SPIKE_TIMING", "path": "model.json", "sha256": "9c0fbbd7d3f6d40a7494ffa0e0190a62c5161de520c5bde325b33a6f35d5fdb9"}
+  },
+  "remote": null
+}
