@@ -1,7 +1,9 @@
-"""``merlin oot``: check, probe, compile with, run, qualify, create and export out-of-tree compiler repositories.
+"""``merlin oot``: check, probe, compile with, run, qualify, create and export out-of-tree compiler repositories,
+and list the engines that run their output.
 
-``check``, ``probe``, ``run`` and ``qualify`` take ``--verdict`` to print a grading verdict, so they
-can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
+``check``, ``probe``, ``run``, ``qualify`` and ``rtl-checks`` take ``--verdict`` to print a grading verdict,
+so they can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
+``rtl-checks`` is advisory: its verdict says ``"advisory": true`` and never gates a grade.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ from pathlib import Path
 from merlin.oot import layout, probe, scaffold, versions
 from merlin.oot import run as execution
 from merlin.oot.manifest import FLAVORS
+
+UNPINNED = "measure on an engine build that differs from its pin (verdict marks metrics.engine_build.pinned false)"
 
 
 def _repo(args) -> Path:
@@ -83,7 +87,7 @@ def _compile(args) -> int:
 def _run(args) -> int:
     options = dict(
         engine=args.engine, count=args.count, seed=probe.eval_seed(args.seed), families=_families(args),
-        sandbox=args.sandbox, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
+        sandbox=args.sandbox, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, unpinned=args.unpinned,
     )  # fmt: skip
     try:
         tools = execution.Tools.find()
@@ -122,7 +126,7 @@ def _qualify(args) -> int:
             result = qualify_phase(_repo(args), Path(bundle).resolve(), **options)
         else:
             result = qualify.qualify(_repo(args), Path(bundle).resolve(), count=args.sites, seed=args.seed,
-                                     max_macs=args.max_macs, **options)
+                                     max_macs=args.max_macs, unpinned=args.unpinned, **options)
     except (execution.ToolsMissing, OSError, ValueError) as exc:
         if args.verdict:  # no engine or no bundle on this host is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
@@ -130,6 +134,107 @@ def _qualify(args) -> int:
         raise
     print(json.dumps(result) if args.verdict else json.dumps(result, indent=2))
     return 0 if args.verdict or result["passed"] else 1
+
+
+def _engines(args) -> int:
+    import difflib
+
+    from merlin.oot import engines
+    from merlin.oot.engines import pins
+
+    try:
+        tools = execution.Tools.find()
+    except execution.ToolsMissing:
+        tools = None
+    targets = args.target or None
+    if args.repin:
+        if os.environ.get("MERLIN_LOOP_RUN_DIR"):  # an agent's tools include these subcommands
+            print("error: --repin is for maintainers, not inside a run", file=sys.stderr)
+            return 2
+        engine = engines.get(args.repin)
+        path = pins.pin_path(engine.name)
+        old = path.read_text() if path.is_file() else ""
+        try:
+            new = json.dumps(pins.repin(engine, tools, targets), indent=2) + "\n"
+        except (execution.ToolsMissing, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        diff = list(difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a/pins/{path.name}",
+                                         f"b/pins/{path.name}"))  # fmt: skip
+        sys.stdout.writelines(diff or [f"{path}: unchanged\n"])
+        path.write_text(new)
+        return 0
+    rows = pins.survey(tools, targets)
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        print(f"{'engine':<14} {'fidelity':<12} {'target':<10} {'available':<10} pin")
+        for r in rows:
+            print(f"{r['engine']:<14} {r['fidelity']:<12} {r['target']:<10} {'yes' if r['available'] else 'no':<10} "
+                  f"{r['pin']}")  # fmt: skip
+            for line in ([r["detail"]] if r["detail"] else []) + (r["reasons"] if r["pin"] == "mismatch" else []):
+                print(f"    {line}")
+    bad = [r for r in rows if r["available"] and r["pin"] == "mismatch"]
+    return 1 if args.check and bad else 0
+
+
+# ---- rtl-checks: the advisory RTL checks (merlin.oot.rtlchecks) ---------------------------------
+
+
+def _rtl_checks(args) -> int:
+    """``merlin oot rtl-checks``: advisory hardware-legality checks on the command streams of fresh programs.
+
+    Draws programs as ``run`` does (``--seed``, else ``$MERLIN_EVAL_SEED``, else fresh), compiles each,
+    traces the RoCC commands ``forward()`` issues on Spike and checks them against the RTL facts
+    (``--facts``, else ``$MERLIN_RTL_FACTS``). The verdict has ``"advisory": true``, one check per
+    program and rule (``<program>/<rule>``, details with expected, got and a fix hint), and no golden
+    values. No facts, toolchain or Spike, or a target without a protocol, is a grader error (exit 2).
+    ``--min-level N`` makes the tier a no-op inside an agent run below level N (from the run's grant.json).
+    """
+    from merlin.oot import rtlchecks
+
+    level = rtlchecks.granted_level()
+    if args.min_level and level is not None and level < args.min_level:
+        summary = f"advisory RTL checks are an EL{args.min_level} treatment; this run is EL{level}"
+        result = {"passed": True, "advisory": True, "summary": summary, "checks": []}
+        print(json.dumps(result) if args.verdict else json.dumps(result, indent=2))
+        return 0
+    try:
+        report = rtlchecks.rtl_checks(
+            _repo(args), count=args.count, seed=probe.eval_seed(args.seed), families=_families(args),
+            sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
+            facts=args.facts,
+        )  # fmt: skip
+    except execution.ToolsMissing as exc:  # FactsMissing included: no facts is a grader error
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    result = rtlchecks.verdict(report)
+    if args.verdict:
+        print(json.dumps(result))
+        return 0
+    print(json.dumps(result, indent=2))
+    return 0 if result["passed"] else 1
+
+
+def _register_rtl_checks(commands) -> None:
+    rc = commands.add_parser(
+        "rtl-checks", help="advisory RTL checks on the accelerator commands compiled programs issue"
+    )
+    rc.add_argument("repo", type=Path, nargs="?")
+    rc.add_argument("--facts", type=Path, help="RTL facts (default: $MERLIN_RTL_FACTS)")
+    rc.add_argument("--count", type=int, default=3)
+    rc.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
+    rc.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
+    rc.add_argument("--max-dim", type=int, default=16, help="largest m, k or n drawn")
+    rc.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per trace")
+    rc.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
+    rc.add_argument(
+        "--out", type=Path, help="where traces go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
+    )
+    rc.add_argument("--min-level", type=int, default=0, help="inside an agent run below this level, check nothing")
+    rc.add_argument("--verdict", action="store_true", help="print an advisory grading verdict (JSON)")
+    rc.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    rc.set_defaults(func=_rtl_checks)
 
 
 def _new(args) -> int:
@@ -191,6 +296,7 @@ def register(commands) -> None:
     )
     ex.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     ex.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    ex.add_argument("--unpinned", action="store_true", help=UNPINNED)
     ex.set_defaults(func=_run)
     qu = commands.add_parser("qualify", help="compile and run a model's own contraction sites, checked per site")
     qu.add_argument("repo", type=Path, nargs="?")
@@ -208,7 +314,15 @@ def register(commands) -> None:
     )
     qu.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     qu.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    qu.add_argument("--unpinned", action="store_true", help=UNPINNED)
     qu.set_defaults(func=_qualify)
+    en = commands.add_parser("engines", help="list engines: fidelity, availability on this host, pin status")
+    en.add_argument("--target", action="append", default=[], help="a target to check (default: every pinned one)")
+    en.add_argument("--check", action="store_true", help="exit 1 when an available engine differs from its pin")
+    en.add_argument("--json", action="store_true", help="print the rows as JSON")
+    en.add_argument("--repin", metavar="ENGINE", help="rewrite pins/ENGINE.json from this host and print the diff")
+    en.set_defaults(func=_engines)
+    _register_rtl_checks(commands)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")

@@ -211,3 +211,60 @@ def test_progress_svg_is_well_formed():
     lines = root.findall(".//{http://www.w3.org/2000/svg}polyline")
     assert len(lines) == 2 and len(lines[0].get("points").split()) == 3
     assert "EL2 <&>" in [t.text for t in root.iter("{http://www.w3.org/2000/svg}text")]
+
+
+# ---- feedback levels and measurements ------------------------------------------------------
+
+
+def _measured(engine, fidelity, build):
+    return {"cycles": 4000, "engine": engine, "fidelity": fidelity, "engine_build": {"pinned": True, "sha256": build}}
+
+
+def test_an_arms_feedback_level_is_part_of_its_grant_id(tmp_path):
+    study = _study(tmp_path, [{"level": 1}, {"level": 1, "feedback_level": "performance"}])
+    assert [a.feedback_level for a in study.arms] == ["checks", "performance"]
+    runs, _ = plan(study)
+    assert [r.grant for r in runs] == ["EL1", "EL1@performance"]
+    assert runs[1].run_dir == tmp_path / "out" / "EL1@performance" / "rep-0"
+    bad = _study(tmp_path, [{"level": 1, "feedback_level": "everything"}])
+    with pytest.raises(ConfigError, match="unknown experiment.feedback_level"):
+        plan(bad)
+
+
+def test_the_report_notes_feedback_levels_and_warns_when_tools_differ_too(tmp_path):
+    study = _study(tmp_path, [{"level": 1}, {"level": 1, "feedback_level": "verdict"}])
+    run_study(study, architect=FakeArchitect)
+    results = json.loads((study.out / "results.json").read_text())
+    assert results["feedback_levels"] == {"EL1": "checks", "EL1@verdict": "verdict"}
+    assert results["arms"][1]["runs"][0]["settings"]["feedback_level"] == "verdict"
+    md = (study.out / "results.md").read_text()
+    assert "Feedback levels differ between arms (EL1: checks; EL1@verdict: verdict)." in md
+    assert "**Warning:** Feed" not in md
+    (tmp_path / "b").mkdir()
+    arms = [{"level": 1}, {"level": 1, "without": ["public-check"], "feedback_level": "verdict"}]
+    both = _study(tmp_path / "b", arms)
+    run_study(both, architect=FakeArchitect)
+    assert "**Warning:** Feedback levels differ" in (both.out / "results.md").read_text()
+
+
+def test_cycles_are_never_pooled_across_fidelities_and_differing_builds_are_flagged(tmp_path):
+    study = _study(tmp_path, [{"level": 1}, {"level": 1, "feedback_level": "performance"}])
+    runs, _ = plan(study)
+    measured = [_measured("verilator", "rtl", "a" * 64), _measured("spike-timing", "approximate", "b" * 64)]
+    for run, metrics in zip(runs, measured, strict=True):
+        FakeArchitect(arm_config(study, run.experiment, run.run_dir)).run()
+        state = RunState.load(run.run_dir)
+        state.final["verdict"] = {"passed": True, "metrics": metrics, "metrics_by_tier": {"speed": metrics}}
+        state.save(run.run_dir)
+    rows = write_results(study, runs)
+    assert rows[0]["cycles"] == {"final speed (rtl, verilator)": {"n": 1, "median": 4000, "q1": 4000, "q3": 4000}}
+    assert list(rows[1]["cycles"]) == ["final speed (approximate, spike-timing)"]
+    differs = json.loads((study.out / "results.json").read_text())["differs"]
+    assert differs["fidelity of the final tier speed"] == {"EL1": ["rtl"], "EL1@performance": ["approximate"]}
+    assert differs["engine build of the final tier speed"] == {
+        "EL1": ["aaaaaaaaaaaa"],
+        "EL1@performance": ["bbbbbbbbbbbb"],
+    }
+    md = (study.out / "results.md").read_text()
+    assert "Warning: fidelity of the final tier speed differs between runs" in md
+    assert "final speed (rtl, verilator): 4,000 [4,000–4,000] †" in md

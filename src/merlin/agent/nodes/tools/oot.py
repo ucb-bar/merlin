@@ -4,7 +4,9 @@ The broker serves these actions through :func:`register`: ``check`` is ``merlin 
 own subcommand; ``probe`` and ``run`` are bounded for the agent. Both compile under
 ``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
-executes at most :data:`MAX_COUNT` small programs. The variables that select held-out
+executes at most :data:`MAX_COUNT` small programs, on any registered local engine (``spike-timing``
+gives approximate cycles mid-turn; graded cycles come from the RTL); an ``fpga`` engine is
+refused, since the machine's one FPGA serves final tiers only. The variables that select held-out
 programs or the baseline are removed from their environment (:data:`HIDDEN_ENV`), and
 they never read them.
 """
@@ -23,7 +25,7 @@ MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
 SEED_SPACE = 2**30
-HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_BASELINE", "MERLIN_FINAL")
+HIDDEN_ENV = ("MERLIN_EVAL_SEED", "MERLIN_BASELINE", "MERLIN_FINAL", "MERLIN_ALLOW_FPGA")
 
 TOOLS = (
     ToolSpec(
@@ -52,11 +54,16 @@ TOOLS = (
             Action(
                 "oot_run",
                 "Compile a few programs, run the generated code on an engine and compare every output element "
-                "with the reference. Returns each program's result and its harness, log and compile directory.",
+                "with the reference. Returns each program's result and its harness, log and compile directory. "
+                "Engines: spike (functional; its cycles are not timing), spike-timing (Spike plus a timing model; runs "
+                "in milliseconds; its cycles are APPROXIMATE estimates, not measurements, with busy cycles per unit "
+                "and instruction classes in metrics.profile_by_program) and verilator (the RTL: exact cycles, slow). "
+                "Both Spike engines run Gemmini's Spike model, which rejects some code the RTL runs correctly; "
+                "the RTL decides correctness and graded cycles.",
                 ("run",),
                 (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),
-                    Param("engine", "str", "spike or verilator (default spike)"),
+                    Param("engine", "str", "spike, spike-timing (approximate cycles) or verilator (default spike)"),
                     Param("count", "int", f"number of programs, at most {MAX_COUNT} (default 2)"),
                     Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
@@ -107,6 +114,11 @@ def _run(args) -> int:
     if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
         print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
         return 2
+    from merlin.oot import engines
+
+    if args.engine in engines.names() and engines.get(args.engine).fidelity == "fpga":
+        print(f"error: {args.engine} runs on the machine's single FPGA, in final grader tiers only")
+        return 2
     out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     with _without(HIDDEN_ENV):
         try:
@@ -129,6 +141,8 @@ def _run(args) -> int:
         )  # fmt: skip
     correct = sum(r.passed for r in report.results)
     summary = f"{correct}/{len(report.results)} programs correct on {args.engine} (seed {args.seed})"
+    if verdict["metrics"]["fidelity"] == "approximate":
+        summary += "; cycles are approximate estimates, not measurements"
     print(json.dumps({"passed": verdict["passed"], "summary": summary, "build_error": report.build_error,
                       "metrics": verdict["metrics"], "out": str(out), "programs": programs}, indent=1))  # fmt: skip
     return 0 if verdict["passed"] else 1

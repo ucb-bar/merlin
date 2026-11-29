@@ -9,7 +9,10 @@ each repeated ``repeats`` times::
      "arms": [{"level": 1}, {"level": 2}, {"level": 2, "without": ["design"]}, {"level": 3}, {"level": 4}]}
 
 Every arm uses the same task, grader, budget, model and effort, so the grant is
-the only thing that varies; the architect records it as the grant id. Each run
+the only thing that varies; the architect records it as the grant id. An arm may
+also set ``"feedback"`` (treatments) and ``"feedback_level"`` (how much the brief
+tells the author, default ``checks`` whatever the run config says); both are part
+of the grant id (``EL3@performance~unused-tools``). Each run
 goes to ``<out>/<grant id>/rep-<k>``. Running a study again skips finished runs
 and resumes interrupted ones, so a study can be stopped and restarted at will.
 
@@ -18,12 +21,18 @@ and resumes interrupted ones, so a study can be stopped and restarted at will.
 runs are reported per grant id in ``results.json`` and ``results.md`` (pass rates
 with Wilson intervals, medians and quartiles, never p-values), one row per round
 in ``results.csv``, and checks passed per round in ``progress.svg``.
+
+Cycles that verdicts report are summarised per grade (final or last round), tier,
+fidelity and engine, never pooled across them, and the report warns when a tier's
+fidelity or engine build (``metrics.engine_build``) differs between runs, and when
+arms differ in feedback level as well as in tools.
 """
 
 from __future__ import annotations
 
 import csv
 import dataclasses
+import hashlib
 import json
 import statistics
 from collections import Counter
@@ -34,8 +43,9 @@ from xml.sax.saxutils import escape
 
 from merlin.agent.architect import Architect, RunError, resolve_grant
 from merlin.agent.codex.events import Usage
-from merlin.agent.config import ConfigError, Experiment, RunConfig, load_config
+from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, ConfigError, Experiment, RunConfig, load_config
 from merlin.agent.nodes.steps.decide import StopReason
+from merlin.agent.nodes.steps.grade import Verdict
 from merlin.agent.nodes.tools import unavailable
 from merlin.agent.prices import Price, cost
 from merlin.agent.state import STATE_FILE, RunState
@@ -91,6 +101,7 @@ def load_study(path: Path, *, out: Path | None = None) -> Study:
             add=tuple(str(t) for t in arm.get("with", ())),
             drop=tuple(str(t) for t in arm.get("without", ())),
             feedback=tuple(str(f) for f in arm.get("feedback", ())),
+            feedback_level=str(arm.get("feedback_level", DEFAULT_FEEDBACK_LEVEL)),
         )
         for arm in raw.get("arms", ())
     )
@@ -120,7 +131,7 @@ def arm_config(study: Study, experiment: Experiment, run_dir: Path) -> RunConfig
     config = dataclasses.replace(config, experiment=experiment, workspace=run_dir / "workspace")
     if study.eval_seed is not None:
         config = dataclasses.replace(config, eval_seed=study.eval_seed)
-        config.validate()
+    config.validate()  # the arm's experiment too: an unknown feedback level or treatment is an error
     return config
 
 
@@ -193,17 +204,88 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
         seen = {row["grant"]: sorted({str(r["settings"][key]) for r in row["runs"]} - {"None"}) for row in rows}
         if len(set().union(*seen.values())) > 1:
             differs[key] = {g: v for g, v in seen.items() if v}
+    differs |= _measurement_differs(rows)
+    feedback = {r.grant: r.experiment.feedback_level for r in runs}
     price = dataclasses.asdict(study.price) if study.price else None
-    results = {"study": study.name, "eval_seed": study.eval_seed, "price": price, "differs": differs, "arms": rows}
+    results = {"study": study.name, "eval_seed": study.eval_seed, "price": price, "differs": differs,
+               "feedback_levels": feedback, "arms": rows}  # fmt: skip
     study.out.mkdir(parents=True, exist_ok=True)
     (study.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    (study.out / "results.md").write_text(_table(study, rows, differs))
+    (study.out / "results.md").write_text(_table(study, rows, differs, _feedback_note(runs)))
     (study.out / "progress.svg").write_text(progress_svg(progress))
     with (study.out / "results.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(CSV_COLUMNS)
         writer.writerows(row for r, s in finished for row in csv_rows(r.grant, r.repeat, s))
     return rows
+
+
+def _feedback_note(runs: list[PlannedRun]) -> str | None:
+    """A note when arms differ in feedback level, and a warning when they also differ in tools."""
+    levels = {r.grant: r.experiment.feedback_level for r in runs}
+    if len(set(levels.values())) < 2:
+        return None
+    listed = "; ".join(f"{g}: {level}" for g, level in levels.items())
+    note = f"Feedback levels differ between arms ({listed})."
+    tools = {(r.experiment.level, r.experiment.add, r.experiment.drop) for r in runs}
+    if len(tools) > 1:
+        note = (
+            f"**Warning:** {note} The arms also differ in the tools granted, so a difference between two arms "
+            "that differ in both cannot be attributed to either."
+        )
+    return note
+
+
+def _build_id(build: Any) -> str | None:
+    """A short name for the engine binary a verdict reports (``metrics.engine_build``)."""
+    if not isinstance(build, dict):
+        return None
+    sha = build.get("sha256") or hashlib.sha256(json.dumps(build, sort_keys=True).encode()).hexdigest()
+    return sha[:12] + ("" if build.get("pinned", True) else " (unpinned)")
+
+
+def _measurements(state: RunState) -> list[dict[str, Any]]:
+    """The cycles each tier measured in the final grade and the last round, with what they were measured on."""
+    found = []
+    sources = [("final", (state.final or {}).get("verdict")), ("last round", state.last and state.last.verdict)]
+    for source, data in sources:
+        if not data:
+            continue
+        v = Verdict.from_dict(data)
+        by_tier = v.metrics_by_tier or ({"all tiers": v.metrics} if v.metrics else {})
+        for tier, m in by_tier.items():
+            if "cycles" in m:
+                build = _build_id(m.get("engine_build"))
+                basis = {"engine": m.get("engine"), "fidelity": m.get("fidelity"), "engine_build": build}
+                found.append({"source": source, "tier": tier, "cycles": m.get("cycles"), **basis})
+    return found
+
+
+def _cycles(runs: list[dict[str, Any]]) -> dict[str, dict[str, float] | None]:
+    """Cycles per grade, tier, fidelity and engine: numbers measured on different bases are never pooled."""
+    groups: dict[str, list[float | None]] = {}
+    for r in runs:
+        for m in r["measurements"]:
+            key = f"{m['source']} {m['tier']} ({m['fidelity'] or 'fidelity?'}, {m['engine'] or 'engine?'})"
+            groups.setdefault(key, []).append(m["cycles"] if isinstance(m["cycles"], (int, float)) else None)
+    return {key: quartiles(values) for key, values in groups.items()}
+
+
+def _measurement_differs(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
+    """Tiers whose fidelity or engine build differs between runs: their cycles are not comparable."""
+    seen: dict[tuple[str, str, str], dict[str, set[str]]] = {}
+    for row in rows:
+        for r in row["runs"]:
+            for m in r["measurements"]:
+                for name in ("fidelity", "engine_build"):
+                    if m[name] is not None:
+                        key = (name.replace("_", " "), m["source"], m["tier"])
+                        seen.setdefault(key, {}).setdefault(row["grant"], set()).add(str(m[name]))
+    return {
+        f"{name} of the {source} tier {tier}": {g: sorted(v) for g, v in by_grant.items()}
+        for (name, source, tier), by_grant in seen.items()
+        if len(set().union(*by_grant.values())) > 1
+    }
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -242,7 +324,9 @@ def _run(planned: PlannedRun, state: RunState, price: Price | None) -> dict[str,
             "codex_cli": (reproduce.get("agent") or {}).get("cli")
             or (reproduce.get("environment") or {}).get("codex_cli"),
             "eval_seed": final.get("seed"),
+            "feedback_level": planned.experiment.feedback_level,
         },
+        "measurements": _measurements(state),
     }
 
 
@@ -285,6 +369,7 @@ def _row(grant: str, planned: int, tools: tuple[str, ...], runs: list[dict[str, 
         "tool_calls": dict(sorted(calls.items())),
         "unused_tools": [t for t in tools if not any(t in name for name in calls)],
         "stop_reasons": dict(Counter(r["stop_reason"] for r in runs)),
+        "cycles": _cycles(runs),
         "runs": runs,
     }
 
@@ -306,7 +391,9 @@ def _spread_cell(q: dict[str, float] | None, fmt: str = "{:g}") -> str:
     return f"{fmt.format(q['median'])} [{fmt.format(q['q1'])}–{fmt.format(q['q3'])}]{_few(q['n'])}"
 
 
-def _table(study: Study, rows: list[dict[str, Any]], differs: dict[str, dict[str, list[str]]]) -> str:
+def _table(
+    study: Study, rows: list[dict[str, Any]], differs: dict[str, dict[str, list[str]]], feedback: str | None = None
+) -> str:
     seed = "not set" if study.eval_seed is None else study.eval_seed
     lines = [
         f"# {study.name}",
@@ -345,7 +432,14 @@ def _table(study: Study, rows: list[dict[str, Any]], differs: dict[str, dict[str
     for r in rows:
         calls = ", ".join(f"{k} {v}" for k, v in r["tool_calls"].items()) or "-"
         lines.append(f"| {r['grant']} | {calls} | {', '.join(r['unused_tools']) or '-'} |")
+    if any(r["cycles"] for r in rows):
+        lines += ["", "| grant | cycles: median [IQR] per grade, tier, fidelity and engine |", "|---|---|"]
+        for r in rows:
+            cells = "; ".join(f"{k}: {_spread_cell(q, '{:,.0f}')}" for k, q in r["cycles"].items()) or "-"
+            lines.append(f"| {r['grant']} | {cells} |")
     lines += ["", "Totals marked + are lower bounds: a turn in that arm ended without reporting usage."]
+    if feedback:
+        lines.append(f"\n{feedback}")
     for key, by_grant in differs.items():
         values = "; ".join(f"{g}: {', '.join(v)}" for g, v in by_grant.items())
         lines.append(f"\n**Warning: {key} differs between runs** ({values}); the arms are not comparable.")

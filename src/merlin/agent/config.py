@@ -8,7 +8,7 @@ so an example folder can be run from anywhere::
               "skills": ["skills/public-check"], "paths": {"DESIGN": "../spec"}},
      "workspace_template": "starter",
      "loop": "improve",
-     "experiment": {"level": 3, "with": [], "without": []},
+     "experiment": {"level": 3, "with": [], "without": [], "feedback_level": "checks"},
      "codex": {"runner": "exec", "effort": "low", "deny_read": ["grader"]},
      "grader": {"tiers": [{"name": "public", "argv": ["python3", "grade.py"], "cwd": "grader"}]},
      "budget": {"max_rounds": 3},
@@ -30,7 +30,9 @@ from merlin.agent.prices import Price
 
 __all__ = [
     "Budget",
+    "DEFAULT_FEEDBACK_LEVEL",
     "FEEDBACK",
+    "FEEDBACK_LEVELS",
     "ConfigError",
     "Experiment",
     "GradeTier",
@@ -52,6 +54,9 @@ class GradeTier:
     # A final tier never runs in the loop: it runs once, after the run stops, on the last graded state.
     # Its result is recorded but decides nothing, so the author cannot tune against it.
     final: bool = False
+    # An advisory tier runs every round after the ladder, even when the ladder stopped early. Its result
+    # is recorded and shown in the brief, but never decides passed, score, plateau or the stop.
+    advisory: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,15 +76,26 @@ class Budget:
 # Optional feedback treatments: extra lines in the brief. One that is on is named in the grant id.
 FEEDBACK = {"unused-tools": "list the granted Merlin tools the author did not call last round"}
 
+# How much the brief tells the author between rounds, least first; each level adds to the one before.
+# A level other than the default is named in the grant id (EL3@performance).
+FEEDBACK_LEVELS = {
+    "verdict": "per round: passed or not and how many checks pass; no check names, details or grader summary",
+    "checks": "plus the grader summary, the failing checks with details, regressions and advisory tiers",
+    "performance": "plus the last round's cycles per tier, each labelled with its fidelity and engine",
+    "profile": "plus the engines' profile measurements (busy cycles, utilization, instruction mix, traces)",
+}
+DEFAULT_FEEDBACK_LEVEL = "checks"
+
 
 @dataclass(frozen=True)
 class Experiment:
-    """Which level the agent works at, the ablation applied to it, and any feedback treatment."""
+    """Which level the agent works at, the ablation applied to it, and how much feedback it gets."""
 
     level: int = 1
     add: tuple[str, ...] = ()
     drop: tuple[str, ...] = ()
     feedback: tuple[str, ...] = ()
+    feedback_level: str = DEFAULT_FEEDBACK_LEVEL
 
 
 @dataclass(frozen=True)
@@ -140,11 +156,19 @@ class RunConfig:
         c.validate()
         if not self.tiers:
             raise ConfigError("grader.tiers must name at least one grading command")
-        if all(t.final for t in self.tiers):
-            raise ConfigError("grader.tiers needs a tier that is not final: final tiers never grade rounds")
+        both = [t.name for t in self.tiers if t.final and t.advisory]
+        if both:
+            raise ConfigError(f"grader tiers {both} are both final and advisory; a tier is one or the other")
+        if all(t.final or t.advisory for t in self.tiers):
+            raise ConfigError("grader.tiers needs a tier that is not final and not advisory: only those grade rounds")
         unknown = [f for f in self.experiment.feedback if f not in FEEDBACK]
         if unknown:
             raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
+        if self.experiment.feedback_level not in FEEDBACK_LEVELS:
+            raise ConfigError(
+                f"unknown experiment.feedback_level {self.experiment.feedback_level!r}; "
+                f"known: {', '.join(FEEDBACK_LEVELS)}"
+            )
         if not self.task.strip():
             raise ConfigError("task prompt is empty")
         b = self.budget
@@ -244,6 +268,7 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
             add=tuple(str(t) for t in experiment.get("with", ())),
             drop=tuple(str(t) for t in experiment.get("without", ())),
             feedback=tuple(str(f) for f in experiment.get("feedback", ())),
+            feedback_level=str(experiment.get("feedback_level", DEFAULT_FEEDBACK_LEVEL)),
         ),
         skills=tuple(rel(p) for p in task.get("skills", ())),
         task_tools=tuple(str(t) for t in task.get("tools", ())),
@@ -260,6 +285,7 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
                 cwd=rel(t.get("cwd", ".")),
                 timeout_s=float(t.get("timeout_s", 600)),
                 final=bool(t.get("final", False)),
+                advisory=bool(t.get("advisory", False)),
             )
             for t in map(_tier, grader.get("tiers", ()))
         ),

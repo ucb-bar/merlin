@@ -121,9 +121,10 @@ def test_the_verdict_reports_cycles_and_artifacts():
     verdict = execution.verdict(_report({"a": 100, "b": 400}))
     assert verdict["passed"] and verdict["seed"] == 3
     assert verdict["metrics"] == {"cycles": 200.0, "cycles_by_program": {"a": 100, "b": 400}, "engine": "spike",
-                                  "fidelity": "functional"}  # fmt: skip
+                                  "fidelity": "functional",
+                                  "engine_build": {"pinned": False, "state": "unchecked"}}  # fmt: skip
     assert verdict["artifacts"][0] == {"path": "/runs/a.elf", "sha256": "ab" * 32, "run": "fpga-run-elf /runs/a.elf a"}
-    assert "geomean 200 cycles (functional)" in verdict["summary"]
+    assert "cycles" not in verdict["summary"]  # cycles reach the agent only at the performance feedback level
     failing = execution.verdict(_report({"a": 100, "b": 400}, failed=("b",)))
     assert not failing["passed"] and failing["metrics"]["cycles_by_program"] == {"a": 100}
 

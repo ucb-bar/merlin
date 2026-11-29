@@ -29,7 +29,7 @@ from merlin.agent.architect import Architect, RunError, merlin_source, resolve_g
 from merlin.agent.codex.overrides import toml_value
 from merlin.agent.codex.settings import RUNNERS
 from merlin.agent.codex.tools import config_entries
-from merlin.agent.config import ConfigError, RunConfig, load_config
+from merlin.agent.config import FEEDBACK, FEEDBACK_LEVELS, ConfigError, RunConfig, load_config
 from merlin.agent.experiments import LEVELS, level_tools
 from merlin.agent.loops import LOOPS
 from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, toolset
@@ -56,6 +56,10 @@ def _experiment_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--level", type=int, help="override experiment.level")
     parser.add_argument("--with", dest="add", action="append", default=[], metavar="TOOL", help="grant a tool")
     parser.add_argument("--without", dest="drop", action="append", default=[], metavar="TOOL", help="remove a tool")
+    parser.add_argument("--feedback-level", choices=FEEDBACK_LEVELS, help="override experiment.feedback_level")
+    parser.add_argument(
+        "--feedback", action="append", default=[], choices=FEEDBACK, help="turn on a feedback treatment"
+    )
 
 
 def _configured(args: argparse.Namespace) -> RunConfig:
@@ -66,6 +70,8 @@ def _configured(args: argparse.Namespace) -> RunConfig:
         level=args.level if args.level is not None else e.level,
         add=(*e.add, *args.add),
         drop=(*e.drop, *args.drop),
+        feedback=tuple(dict.fromkeys((*e.feedback, *args.feedback))),
+        feedback_level=args.feedback_level or e.feedback_level,
     )
     config = dataclasses.replace(config, experiment=experiment)
     if getattr(args, "loop", None):
