@@ -114,10 +114,11 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
             "levels", "one dialect level: separate a high level (ops, tiles) from a machine level (instructions)"
         )
     _library_smells(repo, manifest, report, [t for t in forbid if t])
-    if report.ok:  # compiles one program and scans it for the design's forbidden instructions
-        from merlin.oot.grading.forbidden import check_repository
+    from merlin.oot.grading import forbidden, generated
 
-        report.findings += [Finding(*f) for f in check_repository(repo, design)]
+    report.findings += [Finding(*f) for f in generated.check_machine(repo, manifest, design)]
+    if report.ok:  # compiles one program per family and scans it for the design's forbidden instructions
+        report.findings += [Finding(*f) for f in forbidden.check_repository(repo, design)]
     return report
 
 

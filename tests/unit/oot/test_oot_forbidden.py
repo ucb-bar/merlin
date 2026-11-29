@@ -1,5 +1,6 @@
 """The format tier compiles one program and scans it for the design's forbidden instructions."""
 
+import json
 from pathlib import Path
 
 from oot_fixtures import make_compiler
@@ -71,3 +72,84 @@ def test_a_compiler_that_does_not_compile_is_left_to_the_probe(tmp_path, monkeyp
     findings = forbidden.check_repository(repo, GEMMINI)
     assert [(severity, code) for severity, code, _ in findings] == [("warning", forbidden.CODE)]
     assert "the probe reports compile failures" in findings[0][2]
+
+
+def test_every_accepted_family_is_compiled_and_scanned(tmp_path, monkeypatch):
+    monkeypatch.delenv("MERLIN_LOOP_DENY", raising=False)
+    repo = make_compiler(tmp_path / "r")
+    raw = json.loads((repo / "merlin-oot.json").read_text())
+    raw["accepts"] = ["matmul", "matmul_chain"]
+    (repo / "merlin-oot.json").write_text(json.dumps(raw))
+    conversion = repo / "conversion" / "tile_to_isa" / "__init__.py"
+    text = conversion.read_text()  # loops only for the connected products: five tensors in forward's signature
+    conversion.write_text(text.replace("return '", "return ('gemmini_isa.loop_ws() : () -> ()\\n' "
+                                                   "if shape.count(',') >= 4 else '') + '", 1))
+    findings = forbidden.check_repository(repo, GEMMINI)
+    assert len(findings) == 1 and findings[0][:2] == ("error", forbidden.CODE)
+    assert findings[0][2].startswith("matmul_chain_1_") and "(LOOP_WS)" in findings[0][2]
+    late = forbidden.check_repository(repo, GEMMINI, budget_s=0)
+    assert len(late) == 2
+    assert all(severity == "warning" and "budget" in message for severity, _, message in late)
+
+
+def test_a_whole_phase_compile_holding_a_forbidden_op_fails(tmp_path):
+    from merlin.oot.grading.run import Outcome
+    from merlin.oot.repository.composition import resolve
+
+    repo = make_compiler(tmp_path / "r")
+    compiled = tmp_path / "compile"
+    (compiled / "ir").mkdir(parents=True)
+    (compiled / "ir" / "2-isa.mlir").write_text('"gemmini_isa.loop_conv_ws"() : () -> ()\n')
+    (compiled / "compile.json").write_text(json.dumps({"stages": [{"level": "isa", "ir": "ir/2-isa.mlir"}]}))
+    outcome = Outcome("decoder", "whole_phase", {}, True, "correct")
+    forbidden.fail_outcome(outcome, compiled, policy(), resolve(repo))
+    assert not outcome.passed and outcome.detail.endswith("; correct")
+    assert outcome.detail.startswith(f"decoder: stage isa (ir/2-isa.mlir) holds gemmini_isa.loop_conv_ws "
+                                     f"(LOOP_CONV_WS), forbidden by {RULE}")
+    clean = Outcome("decoder", "whole_phase", {}, True, "correct")
+    forbidden.fail_outcome(clean, compiled, None, resolve(repo))
+    assert clean.passed
+
+
+def test_a_generated_isa_from_another_isa_is_stale(tmp_path, monkeypatch):
+    from merlin.contracts import load_design
+    from merlin.contracts.machine import isa_digest
+    from merlin.oot.grading import generated
+    from merlin.oot.repository import scaffold
+    from merlin.oot.repository.manifest import load
+
+    monkeypatch.delenv("MERLIN_OOT_DESIGN", raising=False)
+    repo = tmp_path / "r"
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], design=GEMMINI / "spec")
+    manifest = load(repo)
+    assert generated.check_machine(repo, manifest, GEMMINI) == []
+    assert generated.check_machine(repo, manifest, None) == []  # no design: nothing to compare
+    catalog_path = repo / "dialect" / "isa" / "machine.json"
+    catalog = json.loads(catalog_path.read_text())
+    current = isa_digest(load_design(GEMMINI / "spec"))
+    assert catalog["isa_sha256"] == current
+    catalog["isa_sha256"] = "0" * 64
+    catalog_path.write_text(json.dumps(catalog))
+    [(severity, code, message)] = generated.check_machine(repo, manifest, GEMMINI)
+    assert (severity, code) == ("error", generated.CODE)
+    assert f"generated from ISA 000000000000, but the ISA of {GEMMINI / 'spec'} is now {current[:12]}" in message
+    assert f"merlin design machine {GEMMINI / 'spec'} --out" in message and "merlin oot new --design" in message
+    del catalog["isa_sha256"]
+    catalog_path.write_text(json.dumps(catalog))
+    assert "records no isa_sha256" in generated.check_machine(repo, manifest, GEMMINI)[0][2]
+    monkeypatch.setenv("MERLIN_OOT_DESIGN", str(GEMMINI / "spec"))
+    assert [f.code for f in layout.check(repo).errors if f.code == generated.CODE] == [generated.CODE]
+
+
+def test_the_isa_hash_ignores_design_changes_outside_the_isa():
+    import copy
+    from dataclasses import replace
+
+    from merlin.contracts import load_design
+    from merlin.contracts.machine import isa_digest
+
+    design = load_design(GEMMINI / "spec")
+    software = copy.deepcopy(design.software)
+    del software["forbidden_instructions"]
+    other = replace(design, software=software)
+    assert other.sha256 != design.sha256 and isa_digest(other) == isa_digest(design)

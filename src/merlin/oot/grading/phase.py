@@ -12,6 +12,7 @@ import numpy as np
 from merlin.api import load_bundle, prepare
 from merlin.common import cache
 from merlin.compiler.frontend import ir
+from merlin.oot.grading import forbidden
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run
 from merlin.oot.repository.composition import resolve
@@ -202,6 +203,7 @@ def qualify_phase(
     jail = _jail((admitted.path, out)) if sandbox else None
     env = tools.compile_env()
     report = execution.RunReport.chosen(choice, 0, [], str(out))
+    policy = forbidden.load(manifest.target, design)
     if manifest.build:
         report.build_error = (
             _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
@@ -245,6 +247,7 @@ def qualify_phase(
             goldens=captured.goldens,
         )
         result.program = phase.name
+        forbidden.fail_outcome(result, out / f"phase-{index}" / "compile", policy, plan)
         result.pruned = tidy(out / f"phase-{index}", result.passed, keep=keep)
         report.results.append(result)
     verdict = execution.verdict(report)
