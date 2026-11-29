@@ -1,0 +1,52 @@
+# Automatic dispatch selection
+
+A placement starts from a prepared model2MLIR program and one or more accelerator designs. Merlin discovers the regions, groups repeated choices, and writes an experiment queue. The existing deterministic placement is the incumbent. A target runner can measure substitutions in the complete program and confirm a new incumbent. No additional operator, workload or fusion list is required in the four design files.
+
+## Run it
+
+From the Merlin checkout, this example uses a bundled small PyTorch capture. It verifies the emitted interface against the prepared program.
+
+```sh
+merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec \
+  --auto-dispatch --out out/dispatch-example
+merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec \
+  --plan out/dispatch-example/selected-plan.json --out out/dispatch-replay
+```
+
+Open `forward/dispatch-search.json`. Each **alternative** records the covered operations, site names, boundary tensor IDs, types, implementation parameters and design identity. Each **component** contains a baseline and compatible covers of the same sites. Each **representative** identifies a class and one occurrence to measure. `complete_for_candidates` says whether the local search exhausted that component's menu. The selected plan pins the input bundle, transformed IR, design, baseline and alternatives. Replay rechecks legality. A manually edited selection is a requested experiment.
+
+## What the compiler proves
+
+- The contraction matcher checks signed operand types, index maps, reduction, initial value, partial-sum bounds and the declared readout. It follows observable SSA uses to match column-bias preload, the rectifier and a uniform scaled, rounded, saturated exit. Rank-two and rank-three identity-indexed epilogues are supported. Failed readout matches identify the operation and failed guard.
+- A retained-operand dispatch requires the same SSA value on a retained side, sufficient target storage and a legal position for the dispatch. A previously computed tensor can qualify if it dominates the products.
+- A row-stacked dispatch groups rank-two raw products with identical RHS. Concatenating the left operands gives one larger matrix product, and slices restore every original output in order. Left operands can have different row counts. A second rule batches independent equal-shape products, including products with different weights. It packs both inputs into rank three, emits one batched contraction and splits the result. Packing and unpacking are visible in the interface and part of the timed forward. Both rules offer adjacent pairs and maximal compatible runs. Early consumers and intervening effects restrict the span.
+- A cost comparison groups alternatives by typed scalar operations, indexing, host producers and consumers, SSA aliasing, design, exit, storage and parameters. The group ID identifies a candidate for an experiment. Moving a decision to another site still requires a fresh timing of the combined program.
+
+The shared rule implementations live under `lib/transformations/global-opt/`. The placement and comparison logic lives in `src/merlin/compiler/placement/`. The OOT compiler implements the physical schedule and the ABI.
+
+## Run measurements
+
+With the simulator toolchain and an OOT compiler on the Python environment's PATH, use the included adapter. Activate the same environment that runs Merlin.
+
+```sh
+export MERLIN_DISPATCH_OOT=/path/to/compiler
+export MERLIN_DISPATCH_ENGINE=gsim
+merlin lower BUNDLE --design SPEC --dispatch-runner examples/compilation/measure_oot_dispatch.py \
+  --dispatch-budget 16 --dispatch-repeats 3 --out out/dispatch-study
+```
+
+The budget counts representative comparisons **per program**. Each comparison runs both arms for each repeat, alternating their order. The runner measures a complete forward, including host, packing, device, transfer and synchronization work. The provided adapter uses the existing OOT compile, link, simulator and whole-phase byte-comparison harness. It binds normalized weight layouts and times the emitted RV64 program. A receipt names the ELF, engine fidelity and execution context. The simulator's fidelity determines what its cycle counter establishes.
+
+Merlin first checks each distinct interface against the independent reference interpreter. It compares paired cycle ratios and provisionally transfers winning options to comparable sites. It measures the composed plan against the incumbent in fresh trials. A tie, a regression, or a refused confirmation keeps the incumbent. The report retains the samples, refusals and search limits. Representative search can miss combinations that only help together.
+
+A prepared-input driver receives `MERLIN_DISPATCH_CANDIDATES` during normal OOT compilation, including a `dispatch_search` member for that exact input. During a measured trial it also receives `MERLIN_DISPATCH_SELECTION`. Apply the selected regions to the identified input and include its `trial_sha256` in `compile.json` as `dispatch_trial_sha256`. The adapter requires this acknowledgement and checks the actual outputs. An interface-input driver receives the outlined program directly. The OOT's `global-opt/pipeline.json` continues to describe its own pass order.
+
+A custom timing executable accepts a path to a `merlin.dispatch_trial.v1` request. It identifies the bundle, program, normalized bindings, original normalized IR, outlined interface, legal selection and their digests. The executable prints one JSON object with schema `merlin.dispatch_measurement.v1`, the request's `trial_sha256`, a stable `context_sha256` identifying compiler, hardware and timing protocol, a positive integer `cycles`, and `exact: true` after checking execution. Incompatible receipts fail validation. Unavailable or numerically incorrect implementations are recorded as refusals.
+
+## Include transition costs in the search
+
+An OOT with evidence for a serial cycle model may supply `placement.automatic.cost_models[program_key]` in its plan. A model uses schema `merlin.dispatch_serial_costs.v1`, an `evidence_sha256`, optional `max_states`, and `terms`. Each term has an ordered list of component indices and entries of the form `{"options": ["<option-id>"], "cycles": [lower, upper]}`. Use a scope of two or more components to price a transition or coupled schedule, a single component for local work, and an empty scope for a fixed cost. The model provider owns the decomposition, including whether work serializes and which costs overlap.
+
+Branch-and-bound prunes partial placements whose lower bound reaches the incumbent upper bound. Missing entries contribute an unknown interval with zero lower bound. The report gives explored states, pruned branches, bounds, and the remaining model gap over the enumerated covers. Physical cycles have independent evidence requirements. A model proposal also goes through whole-program measurement before promotion. With no supplied model, the representative queue and measured confirmation operate directly.
+
+The design draws on the full-model source pinned in `sources.lock.json`. Its `xdsl_dialects/lowering/output_fusion.py` records exact fusion cuts and refusals, and `perf/global_planner.py` defines evidence-backed whole-program bounds. This implementation operates on the clean branch's legal `merlin_iface` alternatives. Its serial cost adapter is applicable when the target can justify that accounting.

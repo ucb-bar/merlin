@@ -8,6 +8,10 @@ grant, graders and pins are checked too. A failing check names what to fix.
 Inputs the run supplies to tools (``task.tool_inputs``) are checked per arm: the config's
 level, each ``--level``, or every arm of a study file. The inputs a grant receives must
 exist and work through one real broker call; none may be readable in the agent's sandbox.
+
+``cpu allowance`` reports how the run shares the machine: the allowance's size, how many
+helpers and background jobs one session may run, how many runs a study runs at once, and the
+CPU class each kind of work takes (``$MERLIN_CPU_PRIORITY``).
 """
 
 from __future__ import annotations
@@ -26,7 +30,9 @@ from merlin.agent.codex import version
 from merlin.agent.codex.overrides import cli_flags, helper_entries
 from merlin.agent.codex.sandbox import PERMISSION_PROFILE, permission_profile
 from merlin.agent.codex.settings import CodexSettings
+from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools import TOOLS, Transport, unavailable
+from merlin.common import cpu_pool
 
 
 @dataclass(frozen=True)
@@ -80,6 +86,19 @@ def _helpers(settings: CodexSettings) -> Check:
     slots = f"{settings.helpers + 1} available concurrency slots"
     return Check(name, "ok", f"spawn_agent offered, {slots} (lead included)" if slots in proc.stdout else
                  "spawn_agent offered; the prompt states no slot count")  # fmt: skip
+
+
+def _cpus(settings: CodexSettings, parallel: int = 1) -> Check:
+    """How the run shares the CPU allowance: sessions, helpers, jobs and the class each takes."""
+    try:
+        capacity = cpu_pool.capacity()
+    except (ValueError, OSError) as exc:
+        return Check("cpu allowance", "fail", f"MERLIN_CPUS: {exc}")
+    sessions = f"{parallel} run(s) at once" if parallel > 1 else "one run at a time"
+    detail = (f"{capacity} CPUs; {sessions}, each with up to {settings.helpers} helper(s) and "
+              f"{settings.jobs} background oot_run job(s) per session; graders take "
+              f"{cpu.name(cpu_pool.GRADE)}, the agent's own runs {cpu.name(cpu_pool.CHECK)} (${cpu.ENV})")  # fmt: skip
+    return Check("cpu allowance", "info", detail)
 
 
 def _git() -> Check:
@@ -321,7 +340,7 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
     c = config.codex
     pinned = c.model is not None and c.effort is not None
     checks.append(Check("model and effort pinned", "ok" if pinned else "fail", f"model={c.model} effort={c.effort}"))
-    checks += [_cli_version(c), _helpers(c)]
+    checks += [_cli_version(c), _helpers(c), _cpus(c, study.parallel if study else 1)]
     for tier in config.tiers:
         hidden = any(
             tier.cwd.resolve() == p.resolve() or p.resolve() in tier.cwd.resolve().parents for p in c.deny_read
@@ -332,7 +351,26 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
             "" if hidden or public else ": add it to codex.deny_read so the author cannot read it"
         )
         checks.append(Check(f"grader tier {tier.name}", status, detail))
+        if bundle := _qualify_bundle(tier):
+            checks.append(bundle)
     return checks + _tool_inputs(config, experiments)
+
+
+def _qualify_bundle(tier) -> Check | None:
+    """A ``merlin oot qualify`` tier without ``--bundle`` grades ``$MERLIN_QUALIFY_BUNDLE``: it must be a bundle."""
+    argv = list(tier.argv)
+    if "merlin.oot" not in argv or "qualify" not in argv or "--bundle" in argv:
+        return None
+    from merlin.common import paths
+    from merlin.oot.cli import QUALIFY_BUNDLE
+
+    name, value = f"grader tier {tier.name} bundle", paths.env(QUALIFY_BUNDLE)
+    if not value:
+        return Check(name, "fail", f"set {QUALIFY_BUNDLE} (environment or .env) to an m2m.bundle directory; "
+                     "without it the tier is a grader error")  # fmt: skip
+    if not (Path(value) / "bundle.json").is_file():
+        return Check(name, "fail", f"{QUALIFY_BUNDLE}={value} has no bundle.json")
+    return Check(name, "ok", value)
 
 
 def run(config: Path | None = None, levels: Sequence[int] = ()) -> list[Check]:
@@ -349,5 +387,5 @@ def run(config: Path | None = None, levels: Sequence[int] = ()) -> list[Check]:
     for step in steps:
         result = step()
         checks += result if isinstance(result, list) else [result]
-    checks += _config(config, levels) if config is not None else [_helpers(CodexSettings())]
+    checks += _config(config, levels) if config is not None else [_helpers(CodexSettings()), _cpus(CodexSettings())]
     return checks

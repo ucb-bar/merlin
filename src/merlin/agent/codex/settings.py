@@ -47,7 +47,9 @@ class CodexSettings:
     config_overrides: tuple[str, ...] = ()
     tools: Toolset = field(default_factory=Toolset)
     # Codex helper sub-agents (spawn_agent) the agent may run at once; 0 turns the feature off.
-    helpers: int = 0
+    helpers: int = 3
+    # Background tool jobs (oot_run with wait=false) one session runs at once; later ones queue.
+    jobs: int = 2
     # The Codex CLI version runs must use, e.g. "0.167.1"; None accepts any.
     cli_version: str | None = None
 
@@ -74,6 +76,8 @@ class CodexSettings:
             raise ConfigError("codex.command must not be empty")
         if isinstance(self.helpers, bool) or not isinstance(self.helpers, int) or self.helpers < 0:
             raise ConfigError(f"codex.helpers={self.helpers!r}; expected a whole number, 0 for none")
+        if isinstance(self.jobs, bool) or not isinstance(self.jobs, int) or self.jobs < 1:
+            raise ConfigError(f"codex.jobs={self.jobs!r}; expected a whole number of at least 1")
         if self.cli_version is not None and not isinstance(self.cli_version, str):
             raise ConfigError(f'codex.cli_version={self.cli_version!r}; expected a version string such as "0.167.1"')
         _validate_tools(self.tools, self.deny_read)
@@ -94,7 +98,8 @@ class CodexSettings:
             thread=str(codex.get("thread", "continue")),
             ignore_user_config=bool(codex.get("ignore_user_config", False)),
             config_overrides=tuple(str(o) for o in codex.get("config_overrides", ())),
-            helpers=codex.get("helpers", 0),
+            helpers=codex.get("helpers", cls.helpers),
+            jobs=codex.get("jobs", cls.jobs),
             cli_version=codex.get("cli_version"),
             tools=Toolset(
                 enable=frozenset(str(n) for n in tools.get("enable", ())),

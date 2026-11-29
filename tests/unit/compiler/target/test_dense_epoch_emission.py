@@ -5,13 +5,13 @@ from dataclasses import replace
 
 import pytest
 from test_dense_panel_readout import checked
+from test_scf_commands import pointer_entry
 from xdsl.dialects import llvm
 from xdsl.dialects.builtin import ModuleOp
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN
 from merlin.compiler.target.systolic.panels.readouts import batch_dense_panel_readouts
 from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
-from merlin.compiler.lower.host.builder import FnBuilder
 
 
 def test_checked_batched_effects_and_full_drains_have_separate_emitters():
@@ -22,7 +22,7 @@ def test_checked_batched_effects_and_full_drains_have_separate_emitters():
         adapter_admission, max_issued_readouts=4, readout_configuration="ordered_snapshot_before_store_issue"
     )
     result = batch_dense_panel_readouts(original, p, b, r, s, ADAPTER, admission)
-    builder = FnBuilder([])
+    builder, tensors, signature = pointer_entry(result.kernel)
     effects, drains = [], []
 
     def issue(tag, values):
@@ -34,8 +34,8 @@ def test_checked_batched_effects_and_full_drains_have_separate_emitters():
         drains.append(True)
         builder.add(llvm.InlineAsmOp("fence", "~{memory}", [], has_side_effects=True))
 
-    receipt = result.emit_index_program(FnBuilderIndexAdapter(builder), issue, complete_epoch=complete)
-    module = ModuleOp([llvm.FuncOp("entry", llvm.LLVMFunctionType([], llvm.LLVMVoidType()), body=builder.finish())])
+    receipt = result.emit_index_program(FnBuilderIndexAdapter(builder), issue, complete_epoch=complete, tensors=tensors)
+    module = ModuleOp([llvm.FuncOp("entry", signature, body=builder.finish())])
     module.verify()
     assert {"preload", "compute", "store", "lhs_load", "weight_load"} <= set(effects)
     assert len(drains) == receipt["completion_mapping"]["emitted_static_drains"] > 0
@@ -46,10 +46,10 @@ def test_missing_completion_or_changed_checked_program_refuses_before_emission()
     *_, result = checked()
     calls = []
     with pytest.raises(ValueError, match="full epoch completion callbacks"):
-        result.emit_index_program(None, lambda *_: calls.append("issue"), complete_epoch=None)
+        result.emit_index_program(None, lambda *_: calls.append("issue"), complete_epoch=None, tensors=None)
     corrupted = replace(result, kernel=replace(result.kernel, body=()))
     with pytest.raises(ValueError, match="checked emitted program"):
         corrupted.emit_index_program(
-            None, lambda *_: calls.append("issue"), complete_epoch=lambda: calls.append("drain")
+            None, lambda *_: calls.append("issue"), complete_epoch=lambda: calls.append("drain"), tensors=None
         )
     assert not calls

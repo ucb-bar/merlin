@@ -23,6 +23,7 @@
   "oot": {
     "target": "gemmini",
     "flavor": "xdsl",
+    "input": "merlin.prepared",
     "design_input": "DESIGN",
     "levels": [
       "tile",
@@ -74,6 +75,27 @@
           "6",
           "--families",
           "matmul,matmul_chain",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "offload",
+        "cwd": "grader",
+        "timeout_s": 900,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "offload",
+          "--verdict",
+          "--count",
+          "3",
+          "--families",
+          "matmul,matmul_chain",
+          "--max-dim",
+          "16",
+          "--timeout",
+          "240",
           "--sandbox"
         ]
       },
@@ -159,6 +181,28 @@
           "32",
           "--families",
           "matmul,matmul_bias,matmul_chain",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "offload-final",
+        "cwd": "grader",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "offload",
+          "--verdict",
+          "--count",
+          "4",
+          "--families",
+          "matmul,matmul_bias,matmul_chain",
+          "--max-dim",
+          "24",
+          "--timeout",
+          "240",
           "--sandbox"
         ]
       },

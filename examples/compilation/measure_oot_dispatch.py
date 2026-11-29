@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Merlin dispatch runner for an OOT compiler implementing merlin.c and a declared simulator."""
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from xdsl.dialects.builtin import StringAttr
+
+from merlin.api import load_bundle
+from merlin.common import cache
+from merlin.common.digest import canonical_sha256, sha256_file, sha256_text
+from merlin.compiler.frontend import ir
+from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
+from merlin.oot.grading import run
+from merlin.oot.grading.probe import Program, _run
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import IFACE, load
+from merlin.oot.repository.versions import SNAPSHOT_IGNORE
+from merlin.verification.numerical import load_program
+
+
+def measure(request):
+    repo = Path(os.environ["MERLIN_DISPATCH_OOT"]).resolve()
+    manifest = load(repo)
+    if manifest.target not in request["designs"]:
+        raise ValueError("OOT target does not match the placement")
+    tools = run.Tools.find()
+    engine = os.environ.get("MERLIN_DISPATCH_ENGINE")
+    choice = run.select(
+        manifest.target, engine=engine, fidelity=None if engine else "cycle-accurate", tools=tools
+    )
+    admitted = load_bundle(request["bundle"])
+    captured = load_program(admitted.path, request["program"], io_only=True)
+    layouts = [
+        WeightLayout(
+            row["argument"],
+            row["name"],
+            tuple(row["permutation"]),
+            tuple(row["stored_shape"]),
+            tuple(row["bound_shape"]),
+        )
+        for row in request["normalized"]["weight_layouts"]
+    ]
+    arrays = bind_layouts(layouts, captured.arguments)
+    source = Path(request["interface"] if manifest.input == IFACE else request["prepared"])
+    module = ir.parse(source.read_text())
+    ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
+    text = str(module)
+    with tempfile.TemporaryDirectory(prefix="merlin-oot-dispatch-") as temp:
+        dest = Path(temp)
+        # The compiler receives the source and selected regions. The independent harness owns the outputs.
+        selection = dest / "selection.json"
+        selection.write_text(
+            json.dumps(
+                {
+                    "trial_sha256": request["trial_sha256"],
+                    "regions": request["regions"],
+                    "input_sha256": sha256_text(text),
+                }
+            )
+        )
+        env = {**tools.compile_env(), "MERLIN_DISPATCH_SELECTION": str(selection)}
+        timeout = float(os.environ.get("MERLIN_DISPATCH_ENGINE_TIMEOUT", "300"))
+        if manifest.build:
+            error = _run(manifest.build, repo, {}, timeout, None, env)
+            if error:
+                raise ValueError(error)
+        result = run._one(
+            repo,
+            manifest.compile,
+            resolve(repo),
+            Program("forward", text, {}, "dispatch_trial"),
+            0,
+            0,
+            dest / "trial",
+            tools=tools,
+            engine=choice.engine,
+            target=manifest.target,
+            timeout_s=timeout,
+            jail=None,
+            env=env,
+            isa=None,
+            inputs=arrays,
+            goldens=captured.goldens,
+        )
+        if not result.passed:
+            raise ValueError(result.detail)
+        record = json.loads((dest / "trial/compile/compile.json").read_text())
+        if manifest.input != IFACE and record.get("dispatch_trial_sha256") != request["trial_sha256"]:
+            raise ValueError("prepared-input driver did not acknowledge the selected regions in compile.json")
+    context = {
+        "repo": cache.tree_digest(repo, ignore=SNAPSHOT_IGNORE),
+        "engine": choice.engine.name,
+        "fidelity": choice.engine.fidelity,
+        "build": choice.engine_build,
+        "gcc_sha256": sha256_file(tools.bin / "riscv64-unknown-elf-gcc"),
+    }
+    return {
+        "schema": "merlin.dispatch_measurement.v1",
+        "trial_sha256": request["trial_sha256"],
+        "exact": True,
+        "cycles": result.cycles,
+        "context_sha256": canonical_sha256(context),
+        "engine": choice.engine.name,
+        "fidelity": choice.engine.fidelity,
+        "elf_sha256": result.sha256,
+    }
+
+
+if __name__ == "__main__":
+    try:
+        receipt = measure(json.loads(Path(sys.argv[1]).read_text()))
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(str(error))
+    print(json.dumps(receipt))

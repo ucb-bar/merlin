@@ -349,9 +349,20 @@ def test_lowering_consumes_actual_counted_schedule_and_explicit_completions():
         def select(self, condition, a, b):
             return a if condition else b
 
+        def pointer(self, base, offset):
+            return base + offset
+
+    from test_scf_commands import BASES, concrete_stream
+
+    bases = dict(zip((t.name for t in result.kernel.args), BASES))
     receipt = result.emit_index_program(
-        Control(), lambda tag, args: seen.append((tag, args)), complete_epoch=lambda: seen.append((DRAIN, {}))
+        Control(),
+        lambda tag, args: seen.append((tag, args)),
+        complete_epoch=lambda: seen.append((DRAIN, {})),
+        tensors=bases,
     )
     assert sum(tag == DRAIN for tag, _ in seen) == result.realization["dynamic_epoch_drains"]
     assert receipt["checked_kernel_sha256"] == result.kernel.digest()
-    assert receipt["pointer_schemas"] and all(not isinstance(v, Ptr) for _, a in seen for v in a.values())
+    # Each verified source pointer reaches the effect at its tensor's base plus its byte offset.
+    assert any(isinstance(v, Ptr) for c, _ in instances(result.kernel) for _, v in c.args)
+    assert seen == concrete_stream(result.kernel, bases)

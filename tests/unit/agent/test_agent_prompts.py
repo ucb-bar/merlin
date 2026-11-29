@@ -47,7 +47,9 @@ def test_doctor_checks_the_local_mechanisms(tmp_path):
     assert names["Merlin tool broker"].status == "ok" and "design_inspect" in names["Merlin tool broker"].detail
     assert names["graders can import Merlin"].status == "ok"
     assert names["sandbox hides Merlin's source"].status in ("ok", "skip")
-    assert names["codex.helpers=0"].status in ("ok", "skip")  # spawn_agent hidden from the model
+    assert names["codex.helpers=3"].status in ("ok", "skip", "fail")  # the default; "fail" without a logged-in CLI
+    assert names["cpu allowance"].status == "info" and "3 helper(s)" in names["cpu allowance"].detail
+    assert "GRADE" in names["cpu allowance"].detail and "MERLIN_CPU_PRIORITY" in names["cpu allowance"].detail
 
 
 def test_doctor_proves_the_helper_setting_and_the_cli_pin(tmp_path):
@@ -66,9 +68,10 @@ def test_doctor_proves_the_helper_setting_and_the_cli_pin(tmp_path):
         "print('[]' if off else '[\"spawn_agent\", \"There are 3 available concurrency slots\"]')\n"
     )
     command = (sys.executable, str(fake))
-    assert doctor._helpers(CodexSettings(command=command)).status == "ok"
+    assert doctor._helpers(CodexSettings(command=command, helpers=0)).status == "ok"
+    assert doctor._helpers(CodexSettings(command=command)).status == "ok"  # the default: 3 helpers, offered
     assert "3 available concurrency slots" in doctor._helpers(CodexSettings(command=command, helpers=2)).detail
-    reenabled = CodexSettings(command=command, config_overrides=("agents.enabled=true",))
+    reenabled = CodexSettings(command=command, helpers=0, config_overrides=("agents.enabled=true",))
     assert doctor._helpers(reenabled).status == "fail"
     assert doctor._cli_version(CodexSettings(command=command, cli_version="0.167.1")).status == "ok"
     assert doctor._cli_version(CodexSettings(command=command, cli_version="0.170.0")).status == "fail"

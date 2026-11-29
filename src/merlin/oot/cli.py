@@ -1,8 +1,8 @@
 """``merlin oot``: check, probe, compile with, run, qualify, create and export out-of-tree compiler repositories,
 lower a model for one, and list the simulators a design declares to run their output.
 
-``check``, ``probe``, ``run``, ``qualify`` and ``rtl-checks`` take ``--verdict`` to print a grading verdict,
-so they can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
+``check``, ``probe``, ``run``, ``qualify``, ``offload`` and ``rtl-checks`` take ``--verdict`` to print a
+grading verdict, so they can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
 ``rtl-checks`` is advisory: its verdict says ``"advisory": true`` and never gates a grade.
 ``run`` and ``qualify`` take ``--fidelity LEVEL`` (the first usable option of the design's
 ``sims/<LEVEL>.json``) or ``--engine NAME`` (that option only); ``sims`` lists them.
@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from merlin.common import cpu_pool, disk
+from merlin.common import cpu_pool, disk, paths
 from merlin.oot.engines import FIDELITIES
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
@@ -24,6 +24,7 @@ from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
+QUALIFY_BUNDLE = "MERLIN_QUALIFY_BUNDLE"  # the model bundle qualify grades when no --bundle is given
 JOBS_HELP = (f"at most this many programs worked on at once (default: ${execution.JOBS_ENV}, else the CPU "
              "allowance; the host's CPU pool is the real limit); an engine that batches (FireSim) still executes "
              "one group at a time")  # fmt: skip
@@ -148,9 +149,9 @@ def _run(args) -> int:
 def _qualify(args) -> int:
     from merlin.oot.grading import qualify
 
-    bundle = args.bundle or os.environ.get("MERLIN_QUALIFY_BUNDLE")
+    bundle = args.bundle or paths.env(QUALIFY_BUNDLE)
     if not bundle:
-        print("error: no model bundle: pass --bundle or set MERLIN_QUALIFY_BUNDLE", file=sys.stderr)
+        print(f"error: no model bundle: pass --bundle or set {QUALIFY_BUNDLE} (environment or .env)", file=sys.stderr)
         return 2
     try:
         options = dict(program=args.program, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
@@ -358,6 +359,56 @@ def _register_rtl_checks(commands) -> None:
     rc.set_defaults(func=_rtl_checks)
 
 
+# ---- offload: the products run on the accelerator (merlin.oot.grading.offload) --------------------------
+
+
+def _offload(args) -> int:
+    """``merlin oot offload``: check that fresh programs compute on the accelerator, not the host core.
+
+    Draws programs as ``run`` does, compiles each and runs it on Spike with every RoCC command
+    skipped. A program fails when it issues no accelerator command, or when at least
+    ``--max-host-fraction`` of its output elements are right anyway. No toolchain or Spike is a
+    grader error (exit 2).
+    """
+    from merlin.oot.grading import offload
+
+    try:
+        report = offload.offload(
+            _repo(args), count=args.count, seed=probe.eval_seed(args.seed), families=_families(args),
+            sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
+            max_host_fraction=args.max_host_fraction,
+        )  # fmt: skip
+    except execution.ToolsMissing as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    result = offload.verdict(report)
+    if args.verdict:
+        print(json.dumps(result))
+        return 0
+    print(json.dumps(result, indent=2))
+    return 0 if result["passed"] else 1
+
+
+def _register_offload(commands) -> None:
+    from merlin.oot.grading.offload import HOST_FRACTION
+
+    of = commands.add_parser("offload", help="check that compiled programs compute on the accelerator")
+    of.add_argument("repo", type=Path, nargs="?")
+    of.add_argument("--count", type=int, default=3)
+    of.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
+    of.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
+    of.add_argument("--max-dim", type=int, default=16, help="largest m, k or n drawn")
+    of.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per Spike run")
+    of.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
+    of.add_argument("--max-host-fraction", type=float, default=HOST_FRACTION,
+                    help="fail a program when this fraction of its outputs is right without the accelerator")
+    of.add_argument("--out", type=Path, help="where programs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., "
+                    "else a temp dir)")  # fmt: skip
+    of.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
+    of.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    of.set_defaults(func=_offload)
+
+
 def _new(args) -> int:
     levels = [x for x in args.levels.split(",") if x]
     files = scaffold.create(
@@ -457,7 +508,8 @@ def register(commands) -> None:
     ex.set_defaults(func=_run)
     qu = commands.add_parser("qualify", help="compile and run a model's own contraction sites, checked per site")
     qu.add_argument("repo", type=Path, nargs="?")
-    qu.add_argument("--bundle", type=Path, help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE)")
+    qu.add_argument("--bundle", type=Path,
+                    help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE, environment or .env)")
     qu.add_argument("--program", help="one program of the bundle (default: all)")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--sites", type=int, default=3, help="how many contraction sites to run")
@@ -491,6 +543,7 @@ def register(commands) -> None:
     si.add_argument("--clone", type=Path, metavar="DIR", help="with --setup: clone missing sources into DIR")
     si.set_defaults(func=_sims)
     _register_rtl_checks(commands)
+    _register_offload(commands)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")

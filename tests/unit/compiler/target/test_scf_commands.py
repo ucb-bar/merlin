@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 from xdsl.dialects import arith, builtin, func, scf
 
-from merlin.compiler.target.common.loops.scf_commands import SCHEMA, emit_scf_commands, materialize_scf_commands, unroll_small_command_loops, verify_scf_commands
+from merlin.compiler.target.common.loops.scf_commands import SCHEMA, emit_scf_commands, materialize_scf_commands, scf_command_tensors, unroll_small_command_loops, verify_scf_commands
 from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, Stage, Var, evaluate, instances, select
 
 
@@ -27,11 +27,170 @@ class ExecuteIndices:
         for index in range(low, high, step):
             body(index)
 
+    def pointer(self, base, offset):
+        return base + offset
 
-def record(module):
+
+#: Distinct concrete byte addresses for a program's tensor arguments, in ABI order.
+BASES = tuple((i + 1) << 32 for i in range(8))
+
+
+def record(module, bases=None):
+    """The SCF program's command stream; a pointer is its tensor's base plus its byte offset."""
     calls = []
-    emit_scf_commands(module, ExecuteIndices(), lambda name, args, meta: calls.append((name, args)))
+    tensors = dict(zip(scf_command_tensors(module), BASES)) if bases is None else bases
+    emit_scf_commands(module, ExecuteIndices(), lambda name, args, meta: calls.append((name, args)), tensors=tensors)
     return calls
+
+
+def pointer_entry(kernel):
+    """An LLVM builder taking one pointer per kernel tensor argument, its binding and its function type."""
+    from xdsl.dialects import llvm
+
+    from merlin.compiler.lower.host.builder import PTR, FnBuilder
+
+    builder = FnBuilder([PTR] * len(kernel.args))
+    tensors = dict(zip((t.name for t in kernel.args), builder.entry.args, strict=True))
+    return builder, tensors, llvm.LLVMFunctionType([PTR] * len(kernel.args), llvm.LLVMVoidType())
+
+
+def concrete_stream(kernel, bases):
+    """The kernel IR's own stream, each ``ConcretePtr`` at ``bases[tensor] + offset``."""
+    from merlin.compiler.schedule.kernel_ir.ir import ConcretePtr, concretize
+
+    return [
+        (call.instr, {k: bases[v.tensor] + v.offset if type(v) is ConcretePtr else v
+                      for k, v in concretize(call, env).items()})
+        for call, env in instances(kernel)
+    ]
+
+
+def scf_llvm(kernel, builder, lower, tensors):
+    """Lower ``kernel`` through the checked SCF bridge into ``builder``."""
+    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+
+    module = materialize_scf_commands(kernel)
+    assert scf_command_tensors(module) == tuple(t.name for t in kernel.args)
+    emit_scf_commands(module, FnBuilderIndexAdapter(builder), lambda name, args, meta: lower(name, args),
+                      tensors=tensors)
+
+
+def index_llvm(kernel, builder, lower, tensors):
+    """Lower ``kernel`` through the raw counted-loop index emitter into ``builder``."""
+    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+
+    emit_index_program(kernel, FnBuilderIndexAdapter(builder), lower, tensors=tensors)
+
+
+def native_streams(kernel, bases, tmp_path, emitters=None):
+    """Compile the C emitter's function and each LLVM emitter's function; run all; return their streams.
+
+    ``emitters`` maps a name to ``emit(kernel, builder, lower, tensors)``; the
+    default is the SCF bridge and the raw index emitter. Every function links
+    one recorder per instruction taking i64 indices and pointer operands as
+    actual pointers, so each path's calls are the commands a target callback
+    would receive, at the concrete tensor addresses in ``bases``. The result
+    maps ``"c"`` and each emitter name to its stream.
+    """
+    import ctypes
+    import subprocess
+
+    from xdsl.dialects import llvm
+    from xdsl.printer import Printer
+
+    from merlin.compiler.lower.host.builder import PTR, FnBuilder
+    from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
+    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+    from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand, Ptr
+    from merlin.infra.toolchains import ToolNotFound, resolve
+
+    try:
+        tools = {tool: resolve(tool).path for tool in ("mlir-translate", "clang")}
+    except ToolNotFound as missing:
+        pytest.skip(f"native stream comparison needs {missing}")
+    signatures = {}
+
+    def collect(body):
+        for statement in body:
+            if type(statement) is Loop:
+                collect(statement.body)
+            else:
+                assert not (statement.unit or statement.produces or statement.awaits)
+                signatures.setdefault(statement.instr, tuple((k, type(v) is Ptr) for k, v in statement.args))
+
+    collect(kernel.body)
+    ids = {name: i for i, name in enumerate(signatures)}
+    width = 1 + max((len(sig) for sig in signatures.values()), default=0)
+
+    def recorder(name, sig):
+        parameters = ", ".join(f"void *a{j}" if ptr else f"int64_t a{j}" for j, (_, ptr) in enumerate(sig))
+        puts = " ".join(f"put((int64_t)(uintptr_t)a{j});" for j in range(len(sig)))
+        return f"void cmd_{ids[name]}({parameters or 'void'}) {{ put({ids[name]}); {puts} }}\n"
+
+    iset = InstructionSet(
+        "stream-recorder",
+        {name: InstrDef(name, tuple(Operand(k, "ptr" if ptr else "int") for k, ptr in sig),
+                        render_c=lambda a, i=ids[name]: f"cmd_{i}({', '.join(a)});")
+         for name, sig in signatures.items()},
+        {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "f32": "float"},
+        "/* recorded calls complete synchronously */",
+    )
+    names = tuple(t.name for t in kernel.args)
+    parameters = ", ".join(f"void *p{i}" for i in range(len(names)))
+    harness = tmp_path / "streams.c"
+    harness.write_text(
+        "#include <stdint.h>\n"
+        f"int64_t merlin_log[{sum(1 for _ in instances(kernel)) * width}];\n"
+        "int64_t merlin_used;\nstatic void put(int64_t v) { merlin_log[merlin_used++] = v; }\n"
+        + "".join(recorder(name, sig) for name, sig in signatures.items())
+        + emit_c_function(kernel, iset, symbol="emitted", index_bits=64)
+        + f"void run_c({parameters}) {{ emitted({', '.join(f'p{i}' for i in range(len(names)))}); }}\n"
+    )
+    external = llvm.LinkageAttr("external")
+    functions = []
+    for entry, emit in (emitters or {"scf": scf_llvm, "index": index_llvm}).items():
+        builder = FnBuilder([PTR] * len(names))
+        bridge = FnBuilderIndexAdapter(builder)
+
+        def lower(instruction, operands, builder=builder, bridge=bridge):
+            pointers = dict(signatures[instruction])
+            builder.add(llvm.CallOp(f"cmd_{ids[instruction]}", *(
+                value if pointers[key] else bridge.value(value) for key, value in operands.items())))
+
+        emit(kernel, builder, lower, dict(zip(names, builder.entry.args, strict=True)))
+        functions.append(llvm.FuncOp(f"run_{entry}", llvm.LLVMFunctionType([PTR] * len(names), llvm.LLVMVoidType()),
+                                     external, body=builder.finish()))
+    lowered = builtin.ModuleOp([
+        *(llvm.FuncOp(f"cmd_{ids[name]}", llvm.LLVMFunctionType([PTR if ptr else builtin.i64 for _, ptr in sig],
+                                                                llvm.LLVMVoidType()), external)
+          for name, sig in signatures.items()),
+        *functions,
+    ])
+    lowered.verify()
+    text, ir, library = (tmp_path / f"streams{suffix}" for suffix in (".mlir", ".ll", ".so"))
+    with text.open("w") as stream:
+        Printer(stream=stream).print_op(lowered)
+    subprocess.run([tools["mlir-translate"], "--mlir-to-llvmir", str(text), "-o", str(ir)],
+                   check=True, capture_output=True)
+    subprocess.run([tools["clang"], "-O1", "-shared", "-fPIC", "-Wno-override-module", str(harness), str(ir),
+                    "-o", str(library)], check=True, capture_output=True)
+    compiled = ctypes.CDLL(str(library))
+    used = ctypes.c_int64.in_dll(compiled, "merlin_used")
+    by_id = {i: name for name, i in ids.items()}
+
+    def run(entry):
+        used.value = 0
+        getattr(compiled, entry)(*(ctypes.c_void_p(bases[n]) for n in names))
+        values = (ctypes.c_int64 * used.value).in_dll(compiled, "merlin_log")[:]
+        stream, position = [], 0
+        while position < len(values):
+            name = by_id[values[position]]
+            keys = [k for k, _ in signatures[name]]
+            stream.append((name, dict(zip(keys, values[position + 1 : position + 1 + len(keys)], strict=True))))
+            position += 1 + len(keys)
+        return stream
+
+    return {f.sym_name.data.removeprefix("run_"): run(f.sym_name.data) for f in functions} | {"c": run("run_c")}
 
 
 def test_existing_scf_unroller_changes_actual_ir_but_preserves_every_index_and_tail():
@@ -203,7 +362,8 @@ def test_periodic_dense_uses_exact_original_macro_operands_after_scf_transform(s
     kernel = build_periodic_staged_dense(problem, contract, prefetch=prefetch)
     verify_periodic_staged_dense(kernel, problem, contract, prefetch=prefetch)
     expected = []
-    emit_index_program(kernel, ExecuteIndices(), lambda name, args: expected.append((name, args)))
+    tensors = dict(zip((t.name for t in kernel.args), BASES))
+    emit_index_program(kernel, ExecuteIndices(), lambda name, args: expected.append((name, args)), tensors=tensors)
     actual = unroll_small_command_loops(materialize_scf_commands(kernel))
     assert record(actual) == expected
 

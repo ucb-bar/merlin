@@ -14,7 +14,7 @@ import io
 import json
 from dataclasses import asdict
 
-from xdsl.dialects import arith, builtin, func, scf
+from xdsl.dialects import arith, builtin, func, llvm, scf
 from xdsl.ir import Block, Region
 
 from merlin.compiler.schedule.kernel_ir.ir import (
@@ -22,6 +22,7 @@ from merlin.compiler.schedule.kernel_ir.ir import (
     Const,
     Kernel,
     Loop,
+    Ptr,
     Scaled,
     Select,
     Stage,
@@ -37,6 +38,9 @@ from merlin.compiler.target.common.loops.completion_events import CARRIED_EVENTS
 SCHEMA = "merlin.scf_commands"
 ISSUE_GROUP = "merlin.scf_commands.issue_group"
 PERSISTENT_STATE = "merlin.scf_commands.persistent_state"
+TENSORS = "merlin.scf_commands.tensors"
+#: The type of one tensor argument's base: the ABI pointer the C emitter's parameter carries.
+POINTER = llvm.LLVMPointerType()
 
 
 def _event_type():
@@ -76,6 +80,7 @@ def _metadata(call, allow_persistent_state=False):
             {
                 "instruction": call.instr,
                 "operands": [n for n, _ in call.args],
+                "pointers": {n: v.tensor for n, v in call.args if type(v) is Ptr},
                 "unit": call.unit,
                 "produces": call.produces,
                 "awaits": call.awaits,
@@ -150,12 +155,37 @@ def _state_annotations(op, allow_persistent_state):
     return tuple(result)
 
 
+def _tensors(function):
+    """The entry's tensor names in ABI order, each bound to its base pointer argument."""
+    raw = function.attributes.get(TENSORS)
+    if type(raw) is not builtin.ArrayAttr or any(type(n) is not builtin.StringAttr for n in raw.data):
+        raise ValueError("command entry requires its explicit tensor argument names")
+    names = tuple(n.data for n in raw.data)
+    arguments = tuple(function.body.block.args)
+    if (
+        any(not n for n in names)
+        or len(set(names)) != len(names)
+        or len(arguments) != len(names)
+        or tuple(function.function_type.inputs) != (POINTER,) * len(names)
+        or any(v.type != POINTER for v in arguments)
+    ):
+        raise ValueError("command entry tensor ABI differs from its named base pointers")
+    return dict(zip(names, arguments, strict=True))
+
+
 def _command(op, allow_persistent_state=False):
+    """One call's payload, its named operands and its awaited events.
+
+    Each operand is ``(name, tensor, values)``: an index is one i64; a pointer
+    names its tensor and is the entry's base pointer for it plus an i64 byte
+    offset. The returned Call's args are ``(name, tensor)``, tensor ``None``
+    for an index, so a target callback knows which operands address a buffer.
+    """
     raw = op.attributes.get(SCHEMA)
     if type(raw) is not builtin.StringAttr:
         raise ValueError("every command call requires its explicit payload")
     data = json.loads(raw.data)
-    if set(data) != {"instruction", "operands", "unit", "produces", "awaits", "stages"}:
+    if set(data) != {"instruction", "operands", "pointers", "unit", "produces", "awaits", "stages"}:
         raise ValueError("unknown SCF command metadata")
     if (
         type(data["instruction"]) is not str
@@ -163,6 +193,9 @@ def _command(op, allow_persistent_state=False):
         or type(data["operands"]) is not list
         or len(set(data["operands"])) != len(data["operands"])
         or any(type(n) is not str or not n for n in data["operands"])
+        or type(data["pointers"]) is not dict
+        or not set(data["pointers"]) <= set(data["operands"])
+        or any(type(t) is not str or not t for t in data["pointers"].values())
         or data["unit"] is not None
         and (type(data["unit"]) is not str or not data["unit"])
         or data["produces"] is not None
@@ -185,28 +218,60 @@ def _command(op, allow_persistent_state=False):
             and (type(stage.bank) is not int or stage.bank < 0)
         ):
             raise ValueError("invalid retained private-row lifetime")
-    names = data["operands"]
-    operands = tuple(op.arguments)
+    entry = op.parent_op()
+    while entry is not None and type(entry) is not func.FuncOp:
+        entry = entry.parent_op()
+    if entry is None:
+        raise ValueError("command call lies outside its entry")
+    bases = _tensors(entry)
+    arguments = tuple(op.arguments)
+    operands = []
+    position = 0
+    for name in data["operands"]:
+        tensor = data["pointers"].get(name)
+        width = 1 if tensor is None else 2
+        values = arguments[position : position + width]
+        position += width
+        if (
+            len(values) != width
+            or values[-1].type != builtin.i64
+            or tensor is not None
+            and (tensor not in bases or values[0] is not bases[tensor])
+        ):
+            raise ValueError("command SSA indices/pointers differ from the retained payload")
+        operands.append((name, tensor, values))
+    events = arguments[position:]
     if (
-        len(operands) != len(names) + len(data["awaits"])
-        or any(v.type != builtin.i64 for v in operands[: len(names)])
-        or any(not _event(v) for v in operands[len(names) :])
+        len(events) != len(data["awaits"])
+        or any(not _event(v) for v in events)
         or len(op.results) != int(bool(data["produces"]))
         or any(not _event(v) for v in op.results)
     ):
         raise ValueError("command SSA indices/events differ from the retained payload")
     sets, assumes = _state_annotations(op, allow_persistent_state)
-    return Call(
-        data["instruction"], (), data["unit"], data["produces"], tuple(data["awaits"]), stages, sets, assumes
-    ), names
+    call = Call(
+        data["instruction"],
+        tuple((name, tensor) for name, tensor, _ in operands),
+        data["unit"],
+        data["produces"],
+        tuple(data["awaits"]),
+        stages,
+        sets,
+        assumes,
+    )
+    return call, tuple(operands), events
 
 
 def materialize_scf_commands(kernel, *, allow_persistent_state=False):
     """Keep counted loops and real command operands in standard SCF/arith/func.
 
-    Integer-index calls only. Loop-carried events require explicit inputs,
-    yields and results; other events close within each lexical scope. Tensor
-    arguments stay with the target ABI; this module computes no tensor payload.
+    Operands are integer indices and pointers into tensor arguments. Each
+    tensor argument is one ``!llvm.ptr`` entry argument, in kernel order, as
+    in the C emitter's signature; a pointer operand passes that base and its
+    i64 byte offset, the C emitter's ``(uint8_t *)base + offset``. Nothing
+    else is payload: NULL and float operands refuse. Loop-carried events
+    require explicit inputs, yields and results; other events close within
+    each lexical scope. This module computes no tensor payload.
     Persistent declarations require explicit opt-in and closed i64 constants.
     They remain declarations: actual state visibility/clobbers/readout effects
     must still be proved by the selected target adapter.
@@ -220,7 +285,9 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
     carried_mode = has_carried_events(kernel.body)
     check_integer_domain(kernel, 64)
     declarations = []
-    block = Block()
+    tensors = tuple(t.name for t in kernel.args)
+    block = Block(arg_types=[POINTER] * len(tensors))
+    bases = dict(zip(tensors, block.args, strict=True))
 
     def expr(value, env, out):
         if type(value) is Const:
@@ -241,7 +308,7 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
             out.add_op(compare)
             op = arith.SelectOp(compare.result, expr(value.then, env, out), expr(value.other, env, out))
         else:
-            raise ValueError("SCF command bridge admits integer indices only, never payload arithmetic")
+            raise ValueError("SCF command bridge admits integer indices and tensor pointers only, never payload")
         out.add_op(op)
         return op.results[0]
 
@@ -275,7 +342,14 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
                     events.pop(name)
                 events.update(zip(statement.results, op.results, strict=True))
             elif type(statement) is Call:
-                operands = [expr(v, env, out) for _, v in statement.args]
+                operands = []
+                for _, value in statement.args:
+                    if type(value) is Ptr:
+                        if value.tensor not in bases:
+                            raise ValueError("pointer operand names no tensor argument of the kernel")
+                        operands.append(bases[value.tensor])
+                        value = value.offset
+                    operands.append(expr(value, env, out))
                 try:
                     operands.extend(events[n] for n in statement.awaits)
                 except KeyError as error:
@@ -303,7 +377,8 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
 
     body(kernel.body, {}, block, {})
     block.add_op(func.ReturnOp())
-    entry = func.FuncOp("command_program", ([], []), Region(block))
+    entry = func.FuncOp("command_program", ([POINTER] * len(tensors), []), Region(block))
+    entry.attributes[TENSORS] = builtin.ArrayAttr([builtin.StringAttr(n) for n in tensors])
     module = builtin.ModuleOp([*declarations, entry], attributes={SCHEMA: builtin.StringAttr(kernel.digest())})
     if carried_mode:
         module.attributes[CARRIED_EVENTS] = builtin.UnitAttr()
@@ -319,9 +394,15 @@ def _entry(module):
     entries = [op for op in module.body.block.ops if type(op) is func.FuncOp and op.body.blocks]
     if len(entries) != 1 or entries[0].sym_name.data != "command_program" or len(entries[0].body.blocks) != 1:
         raise ValueError("one closed SCF command entry required")
-    if entries[0].body.block.args or entries[0].function_type.outputs:
-        raise ValueError("command entry cannot introduce a tensor ABI or escape events")
+    if entries[0].function_type.outputs:
+        raise ValueError("command entry cannot escape events")
+    _tensors(entries[0])
     return entries[0]
+
+
+def scf_command_tensors(module):
+    """The command program's tensor argument names, in its entry's ABI order."""
+    return tuple(_tensors(_entry(module)))
 
 
 def _bounds(op):
@@ -372,7 +453,7 @@ def _declared_state_summary(block):
 
     for op in block.ops:
         if type(op) is func.CallOp:
-            metadata, _ = _command(op, True)
+            metadata, _, _ = _command(op, True)
             reads, writes = ({key: value.value for key, value in pairs} for pairs in (metadata.assumes, metadata.sets))
             advance(reads, writes)
         elif type(op) is scf.ForOp:
@@ -443,7 +524,7 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
                         raise ValueError("malformed or non-innermost completion group")
                 body(op.body.block)
             elif type(op) is func.CallOp:
-                metadata, names = _command(op, allow_persistent_state)
+                metadata, _, events = _command(op, allow_persistent_state)
                 declaration = declarations.get(op.callee.root_reference.data)
                 if (
                     declaration is None
@@ -451,7 +532,7 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
                     or tuple(declaration.function_type.outputs) != tuple(v.type for v in op.results)
                 ):
                     raise ValueError("command declaration and actual SSA call disagree")
-                for token_name, event in zip(metadata.awaits, op.arguments[len(names) :], strict=True):
+                for token_name, event in zip(metadata.awaits, events, strict=True):
                     if (
                         type(event.owner) is not func.CallOp
                         or _command(event.owner, allow_persistent_state)[0].produces != token_name
@@ -580,6 +661,7 @@ def emit_scf_commands(
     builder,
     lower_call,
     *,
+    tensors=None,
     await_events=None,
     enter_issue_group=None,
     exit_issue_group=None,
@@ -587,8 +669,14 @@ def emit_scf_commands(
 ):
     """Emit the actual transformed SCF program through integer/target callbacks.
 
-    lower_call(instruction, index_operands, metadata) implements real target
-    commands and returns a handle for an asynchronous launch. await_events gets
+    ``tensors`` binds every tensor argument name (``scf_command_tensors``) to
+    the builder's base value for it. A pointer operand reaches lower_call as
+    ``builder.pointer(base, byte_offset)``, the C emitter's
+    ``(uint8_t *)base + offset``; an index operand as the builder's index.
+    lower_call(instruction, operands, metadata) implements real target
+    commands and returns a handle for an asynchronous launch. ``metadata.args``
+    pairs each operand name with the tensor it addresses (``None`` for an
+    index), so the target never infers a buffer from a value. await_events gets
     the actual SSA-produced handles before its consumer issues. It must implement
     real target completion; a callback name or this report supplies no proof.
     Selected issue-group hooks surround an actual counted loop, not its body:
@@ -604,6 +692,13 @@ def emit_scf_commands(
         not callable(getattr(builder, n, None)) for n in ("op", "cmp", "select", "loop")
     ):
         raise ValueError("SCF emission needs the ordinary index builder and target callback")
+    bases = _tensors(entry)
+    if type(tensors) not in (dict, type(None)) or set(tensors or ()) != set(bases):
+        raise ValueError("SCF emission needs one actual base for every tensor argument")
+    if any(
+        type(op) is func.CallOp and json.loads(op.attributes[SCHEMA].data)["pointers"] for op in module.walk()
+    ) and not callable(getattr(builder, "pointer", None)):
+        raise ValueError("pointer operands require the builder's actual base-plus-byte-offset lowering")
     if any(_event(v) for op in module.walk() for v in op.results) and not callable(await_events):
         raise ValueError("explicit events require an actual target completion callback")
     if any(type(op) is scf.ForOp and op.iter_args for op in module.walk()) and not callable(
@@ -652,12 +747,15 @@ def emit_scf_commands(
                 if grouped:
                     exit_issue_group(op)
             elif type(op) is func.CallOp:
-                metadata, names = _command(op, allow_persistent_state)
+                metadata, operands, events = _command(op, allow_persistent_state)
                 if metadata.awaits:
-                    await_events(tuple(env[v] for v in op.arguments[len(names) :]))
+                    await_events(tuple(env[v] for v in events))
                 result = lower_call(
                     metadata.instr,
-                    dict(zip(names, (env[v] for v in op.arguments[: len(names)]), strict=True)),
+                    {
+                        name: env[values[0]] if tensor is None else builder.pointer(*(env[v] for v in values))
+                        for name, tensor, values in operands
+                    },
                     metadata,
                 )
                 if metadata.produces:
@@ -667,7 +765,7 @@ def emit_scf_commands(
             elif type(op) is scf.YieldOp:
                 return tuple(env[v] for v in op.arguments)
 
-    emit(entry.body.block, {})
+    emit(entry.body.block, {base: tensors[name] for name, base in bases.items()})
     if verify_scf_commands(module, allow_persistent_state=allow_persistent_state) != before:
         raise ValueError("command-bearing IR changed during actual emission")
     return {**before, "scope": "actual transformed SCF/index emission; target qualification remains independent"}

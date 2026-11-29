@@ -7,6 +7,7 @@ import json
 from dataclasses import dataclass
 
 from .arithmetic import validate_scalar
+from .forbidden import validate as validate_forbidden
 from .isa import validate_modes
 from .stream import stream_rules
 
@@ -61,7 +62,7 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings"},
+            "sw": {"readout_bindings", "forbidden_instructions"},
             "isa": {"stream", "configuration_sha256"},
             "nums": {"readouts", "regression"},  # absent budgets select exact comparison
         }
@@ -152,6 +153,7 @@ class Design:
         if "stream" in self.isa:
             stream_rules(self.isa)
         instructions = {row["id"]: row for row in self.isa["instructions"]}
+        validate_forbidden(self.software, instructions)
         for name, reduction in self.numerics["reductions"].items():
             if set(reduction) != {"operand", "partial_sum", "accumulator", "result", "mac", "add", "readout", "unsupported"}:
                 raise ValueError(f"{name}: invalid reduction fields")

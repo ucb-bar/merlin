@@ -33,6 +33,7 @@ from string import Template
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
 from merlin.common.paths import env as config_env
+from merlin.oot.repository.manifest import INPUTS, PREPARED
 
 __all__ = [
     "BoundInput",
@@ -148,7 +149,9 @@ class OotSpec:
 
     ``extends`` makes it an SoC compiler on top of a base: an earlier run's version (its
     ``oot.git``) or a git repository, vendored pinned at ``base/<target>-mlir``. ``unit``
-    names the hardware unit the SoC adds.
+    names the hardware unit the SoC adds. ``input`` is what Merlin hands the compiler:
+    ``merlin.prepared`` (the prepared program; the compiler places and lowers everything) or
+    ``merlin_iface`` (the program Merlin placed; the compiler lowers its dispatches and host ops).
     """
 
     target: str
@@ -157,6 +160,7 @@ class OotSpec:
     extends: Seed | None = None
     unit: str | None = None
     design_input: str | None = None
+    input: str = PREPARED
 
 
 @dataclass(frozen=True)
@@ -233,6 +237,8 @@ class RunConfig:
                 raise ConfigError(f"oot.flavor must be cpp or xdsl, not {self.oot.flavor!r}")
             if not self.oot.levels:
                 raise ConfigError("oot.levels must name at least one dialect level")
+            if self.oot.input not in INPUTS:
+                raise ConfigError(f"oot.input must be one of {', '.join(INPUTS)}, not {self.oot.input!r}")
         if self.oot and self.oot.design_input and self.oot.design_input not in self.inputs:
             raise ConfigError(f"design_input {self.oot.design_input!r} is missing from task.paths")
         if self.seed is not None and self.workspace_template is not None:
@@ -253,6 +259,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         extends=Seed(rel(extends["from"]), extends.get("ref")) if extends else None,
         unit=data.get("unit"),
         design_input=data.get("design_input"),
+        input=str(data.get("input", PREPARED)),
     )
 
 

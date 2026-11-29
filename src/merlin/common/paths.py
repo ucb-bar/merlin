@@ -31,11 +31,7 @@ def checkout_root() -> Path | None:
     module = Path(__file__).resolve()
     for parent in module.parents:
         source_files = (parent / "src/merlin/common/paths.py",)
-        if (
-            (parent / "pyproject.toml").is_file()
-            and (parent / "build_tools" / "package_resources.json").is_file()
-            and any(source.resolve() == module for source in source_files)
-        ):
+        if (parent / "pyproject.toml").is_file() and any(source.resolve() == module for source in source_files):
             return parent
     return None
 

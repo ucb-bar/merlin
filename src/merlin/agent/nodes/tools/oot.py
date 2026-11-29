@@ -1,7 +1,7 @@
 """The out-of-tree repository format: check the layout, probe the compiler and execute its output (``merlin oot``).
 
 The broker serves these actions through :func:`register`: ``check`` is ``merlin oot``'s
-own subcommand; ``probe`` and ``run`` are bounded for the agent. Both compile under
+own subcommand; ``probe``, ``offload`` and ``run`` are bounded for the agent. All compile under
 ``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
 executes at most :data:`MAX_COUNT` small programs, at any fidelity level the design declares below
@@ -11,6 +11,12 @@ machine's one FPGA serves final tiers only. Only the design's own declarations a
 agent cannot point a run at another ``sims/`` directory. The variables that select held-out
 programs or the baseline are removed from their environment (:data:`HIDDEN_ENV`), and
 they never read them.
+
+``run`` may also go to the background (``wait: false``): the broker queues it as a job on a
+snapshot of the repository and returns a job id; ``oot_status`` and ``oot_result`` report on it
+(:mod:`merlin.agent.nodes.tools.jobs`). Either way the run takes the shared CPU allowance at the
+session's class (``$MERLIN_CPU_PRIORITY``, ``CHECK`` for the agent; :mod:`merlin.agent.nodes.cpu`),
+and its outputs go to the session's scratch directory (``$MERLIN_AGENT_SCRATCH``) when there is one.
 """
 
 from __future__ import annotations
@@ -21,7 +27,10 @@ import os
 import tempfile
 from pathlib import Path
 
+from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
+from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
+from merlin.common import cpu_pool
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
 PUBLIC_SEED = 0
@@ -54,6 +63,20 @@ TOOLS = (
                 ),
             ),
             Action(
+                "oot_offload",
+                "Compile freshly drawn programs and run each on Spike with every accelerator command skipped: "
+                "reports how many commands forward() issued and how many output elements are right without them. "
+                "A program that issues none, or whose outputs are mostly right anyway, computed on the host core.",
+                ("offload",),
+                (
+                    Param("repo", "path", "repository root (default: the workspace)", positional=True),
+                    Param("count", "int", f"number of programs, at most {MAX_COUNT} (default 2)"),
+                    Param("seed", "int", "fix the random programs, to reproduce a failure"),
+                    Param("families", "str", "program families, comma-separated (default: the manifest's)"),
+                    Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16)"),
+                ),
+            ),
+            Action(
                 "oot_run",
                 "Compile a few programs, run the generated code on a simulator and compare every output element "
                 "with the reference. Returns each program's result and its harness, log and compile directory. "
@@ -63,7 +86,10 @@ TOOLS = (
                 "instruction classes in metrics.profile_by_program) or cycle-accurate (the RTL: exact cycles, slow). "
                 "Or name one engine (spike, spike-timing, verilator, gsim). The Spike-based levels run Gemmini's "
                 "Spike model, which rejects some code the RTL runs correctly; the RTL decides correctness and "
-                "graded cycles.",
+                "graded cycles. Slow levels (cycle-accurate) can take minutes: pass wait=false to submit the run as "
+                "a background job on a snapshot of the repository as it is now, keep working, and collect it with "
+                "oot_result (oot_status shows whether it is queued, with its place in the queue, or running). A few "
+                "jobs run at once; more wait their turn. Jobs end with your turn.",
                 ("run",),
                 (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),
@@ -76,6 +102,27 @@ TOOLS = (
                     Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16)"),
                     Param("isa", "str", "spike --isa, e.g. rv64gcv for vector code"),
                 ),
+                background=True,
+            ),
+            Action(
+                "oot_status",
+                "State of background oot_run jobs: queued (with position in the queue), running, or done; with "
+                "how many run at once and how busy the machine is. Without job, every job of this session.",
+                (),
+                (Param("job", "str", "a job id from oot_run(wait=false) (default: all jobs)"),),
+                job="status",
+            ),
+            Action(
+                "oot_result",
+                "The result of a background oot_run job, the same reply oot_run gives when it waits. If the job is "
+                "not done within wait_s seconds, returns its status instead; call again later.",
+                (),
+                (
+                    Param("job", "str", "a job id from oot_run(wait=false)", required=True),
+                    Param("wait_s", "int", f"seconds to wait for it to finish, at most {MAX_WAIT_S} (default 60; "
+                          "0 only looks)"),
+                ),
+                job="result",
             ),
         ),
     ),
@@ -89,6 +136,7 @@ def register(commands) -> None:
     cli.register(commands)
     commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
+    commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
 
 
 def agent_seed(seed: int | None) -> int:
@@ -102,6 +150,17 @@ def _probe(args) -> int:
     args.seed, args.sandbox = agent_seed(args.seed), True
     with _without(HIDDEN_ENV):
         return probe(args)
+
+
+def _offload(args) -> int:
+    from merlin.oot.cli import _offload as offload
+
+    if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
+        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
+        return 2
+    args.seed, args.sandbox, args.out = agent_seed(args.seed), True, None
+    with _without(HIDDEN_ENV):
+        return offload(args)
 
 
 @contextlib.contextmanager
@@ -124,12 +183,14 @@ def _run(args) -> int:
     if _fpga(args, _repo(args)):
         print(f"error: {args.engine or args.fidelity} runs on the machine's single FPGA, in final grader tiers only")
         return 2
-    out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
+    out = Path(tempfile.mkdtemp(prefix="merlin-oot-run-", dir=os.environ.get(SCRATCH_ENV) or None))
+    jobs = execution.jobs_for(args.count)
     with _without(HIDDEN_ENV):
         try:
-            report = execution.run(
-                _repo(args), count=args.count, seed=agent_seed(args.seed), families=_families(args), sandbox=True,
-                out=out, timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, **_simulator(args),
+            report = cpu.run_at(
+                cpu.priority(cpu_pool.CHECK), execution.run, _repo(args), cpus=jobs, label=f"oot_run {out.name}",
+                count=args.count, seed=agent_seed(args.seed), families=_families(args), sandbox=True, out=out,
+                timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, jobs=jobs, **_simulator(args),
             )  # fmt: skip
         except (execution.ToolsMissing, RuntimeError, ValueError) as exc:
             print(f"error: {exc}")

@@ -34,6 +34,8 @@ def candidates(target: str, design: Path | None = None) -> list[Path]:
     if design is not None:
         return [Path(design)]
     found = [Path(os.environ[ENV])] if os.environ.get(ENV) else []
+    # The variable may name a design's spec views (sw.py, ...), as agent runs set it; the design is its parent.
+    found += [d.parent for d in found if (d / "sw.py").is_file()]
     return [*found, root() / target]
 
 
