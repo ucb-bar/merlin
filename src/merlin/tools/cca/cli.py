@@ -1,7 +1,8 @@
-"""``merlin cca lift``, ``merlin cca show``, ``merlin cca compare`` and ``merlin cca oracle``."""
+"""``merlin cca lift``, ``merlin cca show``, ``merlin cca compare``, ``merlin cca oracle`` and ``merlin cca check``."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from merlin.tools.cca import api, oracle
@@ -64,6 +65,24 @@ def register(commands) -> None:
     p.add_argument("--out", type=Path, help="write lifted.json, report.html and oracle.json here")
     p.set_defaults(func=_oracle)
 
+    p = commands.add_parser("check", help="report the commands of a program that a design forbids a compiler to "
+                                          "emit (software.forbidden_instructions); exit 1 when there are any")
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument("--elf", type=Path, help="linked RISC-V executable")
+    given.add_argument("--words", type=Path, help="one hexadecimal instruction word per line")
+    p.add_argument("--source", type=Path, help="assembly the words were assembled from")
+    p.add_argument("--target", type=Path, required=True, help="design description (cca.json)")
+    p.add_argument("--facts", type=Path, required=True, help="directory written by merlin circt extract")
+    p.add_argument("--design", type=Path, help="the design spec/ whose policy applies (default: the target's)")
+    p.add_argument("--entry", help="entry symbol (default main for ELF files, the first word otherwise)")
+    p.add_argument("--set", type=_register, action="append", default=[], metavar="REG=VALUE",
+                   help="initial register value, e.g. a0=0x90000000 (repeatable)")
+    p.add_argument("--assume-branch", type=_assumed_branch, action="append", default=[], metavar="PC=DIRECTION",
+                   help="direction (taken or not-taken) of the branch at PC when its operands are unknown")
+    p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.set_defaults(func=_check)
+
 
 def _lift(args) -> int:
     lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
@@ -104,3 +123,20 @@ def _oracle(args) -> int:
     if args.out:
         print(f"wrote {args.out / 'oracle.json'}")
     return 0 if r["verdict"] == "ok" else 1
+
+
+def _check(args) -> int:
+    r = api.check(target=args.target, facts=args.facts, elf=args.elf, words=args.words, source=args.source,
+                  design=args.design, entry=args.entry, registers=dict(args.set), budget=args.budget,
+                  assume_branches=dict(args.assume_branch))
+    if args.json:
+        print(json.dumps(r, indent=1))
+        return 1 if r["findings"] else 0
+    for f in r["findings"]:
+        ran = f"executed {f['executed']}x" if f["executed"] else "in the code, not reached by the lift"
+        print(f"0x{f['pc']:x}  {f['class']:<28} {f['instruction']:<28} {ran}: forbidden by {f['rule']}")
+    lift = r["lift"]
+    print(f"{len(r['findings'])} forbidden command(s) in {r['program']} under {r['design']} "
+          f"({len(r['forbidden'])} instruction(s) forbidden); the lift saw {lift['commands']} command(s) and "
+          f"stopped: {lift['reason']}; {lift['code_words']} code word(s) swept")
+    return 1 if r["findings"] else 0

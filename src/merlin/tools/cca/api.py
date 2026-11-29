@@ -77,3 +77,77 @@ def compare(a: Path, b: Path, out: Path | None = None) -> dict:
 def show(out: Path, event: int | None = None) -> str:
     lifted = load(out)
     return report.show_event(lifted, event) if event is not None else report.show_summary(lifted)
+
+
+def _code_words(program):
+    """``(pc, word)`` of every 32-bit instruction in the program's executable sections, by RISC-V length."""
+    if program.kind == "words":
+        yield from enumerate(program.words)
+        return
+    for first, end in program.code:
+        segment = next(((base, data) for base, data, _ in program.segments if base <= first and end <= base + len(data)),
+                       None)
+        if segment is None:
+            continue
+        base, data = segment
+        pc = first
+        while pc + 4 <= end:
+            half = int.from_bytes(data[pc - base:pc - base + 2], "little")
+            if half & 3 != 3:
+                pc += 2
+                continue
+            yield pc, int.from_bytes(data[pc - base:pc - base + 4], "little")
+            pc += 4
+
+
+def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | None = None,
+          source: Path | None = None, design: Path | None = None, entry: str | None = None,
+          registers: dict[str, int] | None = None, budget: int = 1_000_000_000, max_events: int = 5_000,
+          assume_branches: dict[int, bool] | None = None) -> dict:
+    """Every command of a program that a design forbids a compiler to emit.
+
+    The policy is ``software.forbidden_instructions`` of ``design`` (a ``spec`` directory), by
+    default the design the target description names. Commands join design instructions through
+    the target's layouts, as in :func:`lift`. Each finding has its pc, command class, instruction,
+    rule and how often the lift executed it. A command in the code that the lift did not reach (it
+    stopped, or a branch went the other way) is reported with ``executed`` 0.
+    """
+    from merlin.contracts.forbidden import forbidden
+    from merlin.contracts.io import load_design
+
+    if (elf is None) == (words is None):
+        raise ValueError("pass exactly one of elf or words")
+    tgt = load_target(Path(target), Path(facts))
+    if design is None:
+        if tgt.spec is None:
+            raise ValueError(f"{target}: the target names no design description; pass the design")
+        design = Path(tgt.spec["path"])
+    spec = load_design(design)
+    policy = forbidden(spec)
+    objdump, _ = disassembly(Path(elf)) if elf else ({}, None)
+    program = load_elf(Path(elf)) if elf else load_words(Path(words), Path(source) if source else None)
+    lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
+                          max_events=max_events, assume_branches=assume_branches)
+
+    def instruction(name):
+        layout = tgt.layouts.get(name)
+        return layout.spec if layout is not None and layout.spec else name
+
+    found = {}
+    for site in lifted["sites"]:
+        if instruction(site["name"]) in policy:
+            found[site["pc"]] = {"pc": site["pc"], "class": site["name"], "executed": site["count"],
+                                 "text": site.get("text")}
+    for pc, word in _code_words(program):
+        pattern = tgt.classify(word)
+        if pattern is not None and pc not in found and instruction(pattern.name) in policy:
+            found[pc] = {"pc": pc, "class": pattern.name, "executed": 0, "text": objdump.get(pc)}
+    findings = []
+    for pc in sorted(found):
+        rule = policy[instruction(found[pc]["class"])]
+        findings.append({**found[pc], "instruction": instruction(found[pc]["class"]), "rule": rule.source,
+                         "reason": rule.reason})
+    return {"schema": "merlin.cca_check", "program": lifted["program"]["path"], "design": str(design),
+            "target": spec.name, "forbidden": sorted(policy), "findings": findings,
+            "lift": {"reason": lifted["status"]["reason"], "commands": lifted["status"]["commands"],
+                     "code_words": sum(1 for _ in _code_words(program))}}

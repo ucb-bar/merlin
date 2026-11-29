@@ -197,6 +197,17 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
     return measure, runner.budget, runner.repeats
 
 
+def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
+    """Refuse a dispatch whose mapping or exit issues an instruction its design forbids."""
+    from merlin.contracts.forbidden import forbidden, instruction_uses, refuse
+
+    by_name = {d.name: d for d in designs}
+    for unit, region, sites in placement.regions:
+        design = by_name[unit]
+        refuse(forbidden(design), instruction_uses(design, region["mapping"], region["exit"]),
+               f"the dispatch of {', '.join(sites)} to {unit} (mapping {region['mapping']}, exit {region['exit']})")
+
+
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
@@ -260,6 +271,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
             from merlin.common.digest import sha256_file
             identity = [sha256_file(bundle.path / "bundle.json"), prepared.name, normalized.record()["weight_layouts"]]
         placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity)
+        _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds)
         stamp(module, prepared.name, placement.units)

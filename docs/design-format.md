@@ -10,6 +10,8 @@ Merlin reads four public views and a shared `config.py`. The files contain decla
 | `isa.py` | `ISA` | Ordered instruction encodings, source-register payloads and operand constraints |
 | `app.py` | `APPLICATION` | Required cases, workload stages and output acceptance |
 
+`SOFTWARE` may also name `forbidden_instructions`: rules, each a list of instruction ids and the reason no compiler for the design may emit them. The instructions stay in the ISA, so tools still decode, generate and recognize them; Merlin's compiler refuses them and the agent experiments grade them (`merlin.contracts.forbidden`). Gemmini forbids its hardware loops, `LOOP_WS` and `LOOP_CONV_WS` with their configuration commands. SpecIR's consumers read the instruction, scalar and address-space records and the configuration, not this rule, so it changes no agreement check.
+
 Address units carry byte sizes. Gemmini local rows contain 16 operand bytes or 64 accumulator bytes. Atlas VMEM operands use four-byte words, while vector storage also has a 32-byte line view. These units are explicit in `SOFTWARE.address_spaces`; consumers must not treat an encoded row, word or line address as a byte address.
 
 The enclosing schema is `merlin.design`. Each view carries its own schema (`merlin.design.sw`, `merlin.design.nums`, `merlin.design.isa`, `merlin.design.app`, and `merlin.design.config` for `config.py`) and the same target identity. `merlin.contracts.Design.validate()` checks the cross-references, instruction fields, controls, memory geometry, numerical signatures and test mappings. This is description validation, not a proof of correspondence with RTL.
