@@ -158,7 +158,7 @@
           "--count",
           "3",
           "--families",
-          "matmul",
+          "matmul,matmul_chain",
           "--max-dim",
           "16",
           "--timeout",

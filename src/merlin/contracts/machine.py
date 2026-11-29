@@ -4,6 +4,7 @@ Machine attributes denote unsigned encoded field values, including the pieces
 of split immediates. Register payloads travel separately from instruction words.
 """
 
+import hashlib
 import inspect
 import json
 import re
@@ -11,6 +12,15 @@ from pathlib import Path
 
 from . import isa, stream, virtual
 from .isa import encode, encode_payload
+from .model import canonical
+
+
+def isa_digest(design) -> str:
+    """sha256 of what the machine dialect is generated from: the target name and the ISA view.
+
+    The generated catalog records it as ``isa_sha256``; a change elsewhere in the design leaves it
+    unchanged, so a generated dialect is stale exactly when this differs."""
+    return hashlib.sha256(canonical({"target": design.name, "isa": design.isa})).hexdigest()
 
 
 def _ident(name):
@@ -225,6 +235,7 @@ def machine_files(design) -> dict[str, str]:
         schema="merlin.machine",
         target=design.name,
         design_sha256=design.sha256,
+        isa_sha256=isa_digest(design),
         instructions=design.isa["instructions"],
         operations=ops,
     )

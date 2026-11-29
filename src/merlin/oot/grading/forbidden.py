@@ -5,9 +5,9 @@ A design may forbid its compilers some instructions (``software.forbidden_instru
 ``LOOP_CONV_WS`` with their configuration commands. They stay in the generated machine dialect, so
 a compiler can name and recognize them, but a compiled program must not issue them.
 
-``merlin oot check`` (the ``format`` tier) compiles one fresh program with the repository's own
-driver (under ``codex sandbox`` when grading, that is when ``$MERLIN_LOOP_DENY`` is set) and scans
-what it wrote:
+``merlin oot check`` (the ``format`` tier) compiles one small fresh program of every family the
+manifest accepts with the repository's own driver (under ``codex sandbox`` when grading, that is
+when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wrote:
 
 - every stage IR for operations of a forbidden instruction: ``<dialect>.<op>`` with the machine
   dialect's op name (:func:`merlin.contracts.machine.operations`, the instruction id in lower case),
@@ -16,9 +16,10 @@ what it wrote:
   ``.word`` constants, decoded with the design's instruction catalog.
 
 A finding is an error; a program the compiler could not compile is not checked (a warning) and is
-left to the ``probe`` tier. An object artifact is not read here: the ``rtl-checks`` tier traces the
-commands ``forward()`` issues and reports forbidden ones (:func:`rtl_check`), and ``merlin cca
-check`` lifts a linked program.
+left to the ``probe`` tier. Whole-phase qualification scans the compile it already does
+(:func:`fail_outcome`). An object artifact is not read: the ``rtl-checks`` tier traces the commands
+``forward()`` issues and reports forbidden ones (:func:`rtl_check`), and ``merlin cca check`` lifts
+a linked program.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -123,9 +125,10 @@ def scan(text: str, policy: Policy, dialects: list[str]) -> list[tuple[str, str]
     return found
 
 
-def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float = 60.0,
-                     max_dim: int = 64) -> list[tuple[str, str, str]]:
-    """``(severity, code, message)`` findings for the ``format`` tier: compile one fresh program and scan it.
+def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float = 60.0, budget_s: float = 90.0,
+                     max_dim: int = 32) -> list[tuple[str, str, str]]:
+    """``(severity, code, message)`` findings for the ``format`` tier: compile one small fresh program of
+    every accepted family (each within ``timeout_s``, all within ``budget_s``) and scan them.
 
     ``design`` is a design directory or its ``spec/``, else ``$MERLIN_OOT_DESIGN``; without one, or
     when it forbids nothing, nothing is checked."""
@@ -145,39 +148,64 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
     rules = ", ".join(sorted({r.source for r in policy.rules.values()}))
     if manifest.build:
         return [("warning", CODE, f"not checked against {rules}: the compiler has a build step; the probe builds it")]
-    kinds = [k for k in manifest.accepts if k in PROGRAMS or forms.is_form(k)]
+    kinds = tuple(k for k in manifest.accepts if k in PROGRAMS or forms.is_form(k))
     if not kinds:
         return []
-    program = draw(1, eval_seed(None), kinds=(kinds[0],), max_dim=max_dim, unit=manifest.target)[0]
+    programs = draw(len(kinds), eval_seed(None), kinds=kinds, max_dim=max_dim, unit=manifest.target)
     try:
         plan = resolve(repo)
         jail = _jail(()) if os.environ.get("MERLIN_LOOP_DENY") else None
     except Exception as exc:  # noqa: BLE001 - a missing sandbox or chain is reported, not fatal here
         return [("warning", CODE, f"not checked against {rules}: {exc}")]
-    work = Path(tempfile.mkdtemp(prefix="merlin-oot-forbidden-"))
-    try:
-        source, out = work / f"{program.name}.mlir", work / "out"
-        source.write_text(program.text)
-        out.mkdir()
-        error = _run(manifest.compile, repo, {"input": str(source), "out": str(out)}, timeout_s, jail)
-        stages = _stages(out)
-        if error or stages is None:
-            why = error or "no readable compile.json"
-            return [("warning", CODE, f"not checked against {rules}: compiling {program.name} failed ({why}); "
-                                      "the probe reports compile failures")]
-        dialects = [*plan.dialects.values(), f"{policy.target}_isa"]
-        findings = []
-        for label, path in stages:
-            hits = scan(path.read_text(errors="replace"), policy, dialects)
-            for what, instruction in hits[:3]:
-                findings.append(("error", CODE, f"{program.name}: {label} holds {what} ({instruction}), "
-                                                f"forbidden by {policy.rules[instruction].why()}"))
-            if len(hits) > 3:
-                findings.append(("error", CODE, f"{program.name}: {label} holds {len(hits) - 3} more "
-                                                "forbidden instruction(s)"))
-        return findings
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    dialects = [*plan.dialects.values(), f"{policy.target}_isa"]
+    deadline = time.monotonic() + budget_s
+    findings = []
+    for program in programs:
+        left = min(timeout_s, deadline - time.monotonic())
+        if left < 1:
+            findings.append(("warning", CODE, f"not checked against {rules}: {program.name} was not compiled "
+                                              f"within the {budget_s:.0f} s budget"))
+            continue
+        work = Path(tempfile.mkdtemp(prefix="merlin-oot-forbidden-"))
+        try:
+            source, out = work / f"{program.name}.mlir", work / "out"
+            source.write_text(program.text)
+            out.mkdir()
+            error = _run(manifest.compile, repo, {"input": str(source), "out": str(out)}, left, jail)
+            stages = _stages(out)
+            if error or stages is None:
+                findings.append(("warning", CODE, f"not checked against {rules}: compiling {program.name} failed "
+                                                  f"({error or 'no readable compile.json'}); the probe reports "
+                                                  "compile failures"))
+                continue
+            findings += [("error", CODE, message) for message in _violations(program.name, stages, policy, dialects)]
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return findings
+
+
+def _violations(name: str, stages: list[tuple[str, Path]], policy: Policy, dialects: list[str]) -> list[str]:
+    """One message per forbidden instruction in the scanned stages (the first three per stage)."""
+    messages = []
+    for label, path in stages:
+        hits = scan(path.read_text(errors="replace"), policy, dialects)
+        messages += [f"{name}: {label} holds {what} ({instruction}), forbidden by {policy.rules[instruction].why()}"
+                     for what, instruction in hits[:3]]
+        if len(hits) > 3:
+            messages.append(f"{name}: {label} holds {len(hits) - 3} more forbidden instruction(s)")
+    return messages
+
+
+def fail_outcome(outcome, compiled: Path, policy: Policy | None, plan) -> None:
+    """Fail a ``merlin oot run`` outcome whose compile (``compiled``, the directory of its
+    ``compile.json``) holds a forbidden instruction: whole-phase qualification reuses its own compile."""
+    if policy is None or not (compiled / "compile.json").is_file():
+        return
+    stages = _stages(compiled) or []
+    found = _violations(outcome.program, stages, policy, [*plan.dialects.values(), f"{policy.target}_isa"])
+    if found:
+        outcome.passed = False
+        outcome.detail = "; ".join([*found, *([outcome.detail] if outcome.detail else [])])
 
 
 def _stages(out: Path) -> list[tuple[str, Path]] | None:
@@ -219,4 +247,4 @@ def rtl_check(commands: list, checks: list, policy: Policy):
                  fix_hint=f"issue only instructions the design allows; {policy.rules[names[0]].reason}")
 
 
-__all__ = ["CODE", "Policy", "check_repository", "load", "rtl_check", "scan", "spec_dir"]
+__all__ = ["CODE", "Policy", "check_repository", "fail_outcome", "load", "rtl_check", "scan", "spec_dir"]
