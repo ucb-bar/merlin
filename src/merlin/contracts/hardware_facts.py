@@ -32,6 +32,10 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``instructions.<i>.payloads.<q>.<reg>.fields.<f>.*``         spec payload field offset/width/maximum
 ==========================================================  ==========================================
 
+A memory joins the authored RTL storage fact of its bytes and declared bank count or, when the
+design leaves the banks open, the only authored storage fact of its bytes. The RTL width there is
+one word: memories written together at one address count as one word.
+
 An instruction the design describes but the RTL decoded field never accepts, and that the RTL
 does not decode under its name with another encoding, has no ``instructions.<i>`` entry: a
 reference to it is refused. ``sources["not_decoded"]`` lists it with the reason. An instruction
@@ -242,15 +246,18 @@ def _citation(fact) -> str | None:
 
 
 def _storage(memory: dict, facts):
-    """The authored RTL storage fact whose bank count and bytes equal the declared memory."""
-    if facts is None or memory["banks"] is None:
+    """The authored RTL storage fact of the declared memory, or None.
+
+    A declared bank count picks the fact with that many arrays and the declared bytes. Without
+    one, the only authored fact of the declared bytes is the memory.
+    """
+    if facts is None:
         return None
-    for fact in facts.of_kind("storage"):
-        value = fact.value
-        if (value.get("authored") and value["banks"] * value["instances"] == memory["banks"]
-                and value["total_bytes"] == memory["bytes"]):
-            return fact
-    return None
+    stores = [fact for fact in facts.of_kind("storage")
+              if fact.value.get("authored") and fact.value["total_bytes"] == memory["bytes"]]
+    if memory["banks"] is None:
+        return stores[0] if len(stores) == 1 else None
+    return next((f for f in stores if f.value["banks"] * f.value["instances"] == memory["banks"]), None)
 
 
 def _arrays(facts):
