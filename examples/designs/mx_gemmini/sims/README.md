@@ -15,7 +15,7 @@ The model's header (`software/libgemmini/gemmini_params.h`) has `ACC_ROWS 1024`,
 
 ## Where the builds are, and how they were made
 
-`.env` says where each lives on a host:
+The `.env` files say where each lives on a host:
 
 | variable | holds |
 |---|---|
@@ -23,6 +23,10 @@ The model's header (`software/libgemmini/gemmini_params.h`) has `ACC_ROWS 1024`,
 | `MERLIN_EXT_MX_GEMMINI` | a clean checkout of the gemmini branch at 573c801c, with its submodules `mxgen`, `npu-exploration`, `software/libgemmini` and `software/gemmini-rocc-tests` initialised. It is checked against the pinned commits. |
 | `MERLIN_EXT_MX_GEMMINI_SPIKE` | a directory with `libgemmini.so` |
 | `MERLIN_EXT_MX_GEMMINI_VERILATOR` | a directory with `simulator-chipyard.harness-MxGemminiRocketConfig` |
+
+Each variable is looked up in the process environment first, then in `examples/designs/mx_gemmini/.env`, then in the repository's root `.env`. The design's `.env` is untracked and holds this host's paths for the variables below; `.env.example` beside it is the tracked template that lists each one with what it points to. Shared host tools (`MERLIN_EXT_CHIPYARD`, LLVM, Python environments, `MERLIN_EXT_SEARCH`) stay in the root `.env`. A tracked file cannot be committed once and then hold local edits: git shows it as modified from then on, and `skip-worktree` holds only in one clone and breaks on pull. That is why the bindings live in a template plus an ignored copy.
+
+`merlin oot sims --setup --design examples/designs/mx_gemmini` fills that `.env` from what the host already has, so nothing is cloned or rebuilt twice. For each variable it reports `ok` (set, and the checkout is at the pinned commit or the file has the pinned sha256), `found` (an existing checkout or build under `$MERLIN_EXT_SEARCH` matches; it is written to the design's `.env`), `missing` (the clone command, or the build to run) or `conflict`. `--dry-run` only prints. `--clone DIR` clones what is missing into `DIR`, never inside `$MERLIN_EXT_READONLY`. `merlin oot sims` shows where each option's variables came from (`environment`, `design .env`, `root .env` or `unset`).
 
 - **`libgemmini.so`:** built by libgemmini's own Makefile (`make libgemmini.so`, with `RISCV` set to chipyard's riscv-tools and chipyard's conda g++ on `PATH`). The sources are a copy of `software/libgemmini`, with `software/gemmini-rocc-tests/include` placed beside it as `../gemmini-rocc-tests/include`, which the model includes.
 - **The Verilator simulator:** chipyard does not contain the MX generator. An sbt project compiles the branch's `src/` and `mxgen/` against chipyard 1.14.0's `.classpath_cache/chipyard.jar`, using a copy of `MxGemminiRocketConfig` from the branch's `chipyard/GemminiConfigs.scala`, and runs `chipyard.Generator`. This produces 529 MB of FIRRTL, recorded by sha256 in `cycle-accurate.json`. chipyard's `sims/verilator` make then runs with `sim_dir` pointing outside the chipyard tree and the FIRRTL marked up to date (`-o`), so it only lowers and compiles: firtool 1.75, MacroCompiler, Verilator 5.022. The build took about 4 minutes at `-j12` and takes 1.9 GB.
