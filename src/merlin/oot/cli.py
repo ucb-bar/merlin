@@ -213,6 +213,11 @@ def _sims(args) -> int:
         sys.stdout.writelines(diff or [f"{path}: unchanged\n"])
         path.write_text(new)
         return 0
+    if args.setup:
+        if os.environ.get("MERLIN_LOOP_RUN_DIR"):
+            print("error: --setup is for maintainers, not inside a run", file=sys.stderr)
+            return 2
+        return _sims_setup([d.parent for d in directories], dry_run=args.dry_run, clone_into=args.clone)
     rows = declarations.survey(tools, [d for d in directories if d.is_dir()])
     empty = [d.parent.name for d in directories if not d.is_dir() or not declarations.levels(d)]
     if args.json:
@@ -224,10 +229,51 @@ def _sims(args) -> int:
                   f"{'yes' if r['available'] else 'no':<10} {r['pin']:<9} {'<-' if r['chosen'] else ''}")  # fmt: skip
             for line in ([r["detail"]] if r["detail"] else []) + (r["reasons"] if r["pin"] == "mismatch" else []):
                 print(f"    {line}")
+            if r["bindings"]:
+                print("    from: " + ", ".join(f"{k} ({v})" for k, v in r["bindings"].items()))
         for name in empty:
             print(f"{name:<12} no simulator declared (see examples/designs/{name}/sims/README.md)")
     bad = [r for r in rows if r["available"] and r["pin"] == "mismatch"]
     return 1 if args.check and bad else 0
+
+
+def _sims_setup(design_dirs: list[Path], *, dry_run: bool, clone_into: Path | None) -> int:
+    """``merlin oot sims --setup``: bind each design's variables to checkouts and builds this host already has."""
+    from merlin.oot.engines import setup
+
+    unresolved = 0
+    for design in design_dirs:
+        findings = setup.plan(design)
+        print(f"{design.name}: {len(findings)} variable(s); search roots: "
+              f"{', '.join(map(str, setup.roots(design))) or f'none (set ${setup.SEARCH_ENV})'}")  # fmt: skip
+        for f in findings:
+            now = f"{f.value} ({f.origin})" if f.value else "unset"
+            print(f"  {f.state:<8} {f.variable:<34} {f.kind:<6} {f.wants}  [{', '.join(f.options)}]")
+            print(f"           now: {now}")
+            if f.write:
+                print(f"           found: {f.write}")
+            if f.detail:
+                print(f"           {f.detail}")
+            if f.state == "missing" and f.clone and clone_into is None:
+                print(f"           fetch: {' '.join(f.clone)}  (or --clone DIR)")
+        if dry_run:
+            planned = {f.variable: f.write for f in findings if f.state == "found" and f.write}
+            for key, value in planned.items():
+                print(f"  would set in {design / '.env'}: {key}={value}")
+            unresolved += sum(f.state in ("missing", "conflict") for f in findings)
+            continue
+        try:
+            changes = setup.apply(findings, clone_into=clone_into)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        for path, lines in changes.items():
+            for line in lines:
+                print(f"  {path / '.env'}: {line}")
+        unresolved += sum(f.state in ("missing", "conflict") for f in findings)
+    if dry_run:
+        print("(dry run: nothing written)")
+    return 1 if unresolved else 0
 
 
 # ---- rtl-checks: the advisory RTL checks (merlin.oot.grading.rtlchecks) ---------------------------------
@@ -411,6 +457,10 @@ def register(commands) -> None:
     si.add_argument("--check", action="store_true", help="exit 1 when an available option differs from its pin")
     si.add_argument("--json", action="store_true", help="print the rows as JSON")
     si.add_argument("--repin", metavar="ENGINE", help="rewrite ENGINE's declaration from this host and print the diff")
+    si.add_argument("--setup", action="store_true", help="point each design's variables at matching checkouts and "
+                    "builds under $MERLIN_EXT_SEARCH, written to <design>/.env")  # fmt: skip
+    si.add_argument("--dry-run", action="store_true", help="with --setup: print what would be written")
+    si.add_argument("--clone", type=Path, metavar="DIR", help="with --setup: clone missing sources into DIR")
     si.set_defaults(func=_sims)
     _register_rtl_checks(commands)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")

@@ -63,7 +63,6 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from merlin.common.paths import env as config_env
 from merlin.oot import designs
 from merlin.oot.engines import ToolsMissing
 from merlin.oot.grading.probe import Program, _check_record, _jail, _run, draw, eval_seed
@@ -108,11 +107,14 @@ class RtlFacts:
     custom_opcode: int | None = None
 
 
-def facts_path(given: Path | None) -> Path:
-    """``given``, else ``$MERLIN_RTL_FACTS`` (environment or ``.env``)."""
-    value = str(given) if given else config_env("MERLIN_RTL_FACTS")
+def facts_path(given: Path | None, target: str | None = None, design: Path | None = None) -> Path:
+    """``given``, else ``$MERLIN_RTL_FACTS`` for the target's design (environment, the design's ``.env``,
+    the root ``.env``: :func:`merlin.oot.designs.env`)."""
+    where = designs.directory(target, design) if target else None
+    value = str(given) if given else designs.env("MERLIN_RTL_FACTS", where)
     if not value:
-        raise FactsMissing("no RTL facts: pass --facts or set MERLIN_RTL_FACTS (environment or .env)")
+        raise FactsMissing("no RTL facts: pass --facts or set MERLIN_RTL_FACTS (environment, the design's .env "
+                           "or the root .env)")  # fmt: skip
     path = Path(value)
     if not path.is_file():
         raise FactsMissing(f"RTL facts {path} do not exist")
@@ -823,7 +825,7 @@ def rtl_checks(
     manifest = load(repo)
     plan = resolve(repo)
     protocol = protocol_for(manifest.target, design)
-    rtl = load_facts(facts_path(facts), protocol)
+    rtl = load_facts(facts_path(facts, manifest.target, design), protocol)
     tools = tools or Tools.find()
     spike(tools)  # raises ToolsMissing before any work
     seed = eval_seed(seed)
