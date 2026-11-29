@@ -5,10 +5,8 @@ The host side of an offloaded contraction is an MLIR function call. Its lowered 
 passes a memref as ``(allocated, aligned, offset, sizes..., strides...)`` -- seven scalars for a rank-2
 operand -- but calls the external ``_mlir_ciface_*`` as a result-descriptor pointer followed by one
 pointer per operand descriptor. The device side is the target's own kernel. Under the logical
-kernel ABI (the default, ``logical_kernel_abi`` in the OOT backend contract) it takes dense row-major
-logical tensors in the order the group's interface declares them; a support that selects the
-version-1 resident ABI (``harness_abi.kernel_abi_version: 1``) gets
-``void {target}_kernel(weight, lhs_0.., out_0..)`` with edge tiles zero-padded to the tile edge.
+kernel ABI (``logical_kernel_abi`` in the OOT backend contract) it takes dense row-major logical
+tensors in the order the group's interface declares them.
 Neither side can call the other directly, so something has to unpack one convention into the other.
 That is all this emits.
 
