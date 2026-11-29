@@ -1,0 +1,437 @@
+"""The architect: the coordinator that owns a run.
+
+It is code, not a model, so every run is reproducible and comparable:
+
+1. **Grant.** Resolve the experiment (level plus ablation) into the tools the
+   agents receive, refuse to start if a granted tool cannot be served here, and
+   record the grant with the run.
+2. **Staff.** Open one Codex session per role the loop names
+   (:mod:`merlin.agent.subagents`), each with its own sandbox, tools and thread.
+3. **Run.** Every round, check the budgets, then run the loop's steps in order
+   (:mod:`merlin.agent.loops`) until a step returns a stop reason.
+4. **Record.** Checkpoint after every round, so ``resume`` continues an
+   interrupted run, and write ``summary.json`` when it stops.
+
+Agents never grade, audit or stop themselves: grading runs outside their sandbox
+on a snapshot, and the stop rules are applied here, not by the agent.
+
+Merlin's own source is hidden from every agent at every level. Merlin tools reach
+the agent only through the broker, which serves exactly the granted actions.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib
+import os
+import shutil
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from merlin.agent import experiments, loops
+from merlin.agent.codex import Runner, create_runner
+from merlin.agent.codex.tools import Toolset, install_skills
+from merlin.agent.codex.transcript import write_json
+from merlin.agent.config import RunConfig
+from merlin.agent.experiments import Grant
+from merlin.agent.loops import Loop
+from merlin.agent.nodes.steps.base import RETRY, RoundContext, log
+from merlin.agent.nodes.steps.decide import StopReason, before_round
+from merlin.agent.nodes.steps.grade import Ladder, ladder_from_tiers
+from merlin.agent.nodes.steps.snapshot import IGNORE
+from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, Transport, skill_tool, toolset, unavailable
+from merlin.agent.state import STATE_FILE, RunState
+from merlin.agent.subagents import ROLES, Session
+from merlin.oot import layout, provenance, scaffold, versions
+
+
+class RunError(RuntimeError):
+    pass
+
+
+@dataclass
+class RunResult:
+    reason: StopReason
+    state: RunState
+    grant: Grant
+
+    @property
+    def converged(self) -> bool:
+        return self.reason is StopReason.SOLVED
+
+    @property
+    def exit_code(self) -> int:
+        return self.reason.exit_code
+
+
+def merlin_source() -> Path:
+    """The Merlin package directory, hidden from agents so levels and ablations hold."""
+    return Path(importlib.import_module("merlin").__file__).resolve().parent
+
+
+def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, ...]:
+    """Everything the agent may not read, beyond what Codex hides itself.
+
+    - the config's ``codex.deny_read`` (the grader and other task-private files);
+    - Merlin's own source, so levels and ablations hold;
+    - this run's records: graded snapshots and verdicts, the compiler history, the state;
+    - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
+      directory, which may not exist yet; the sandbox masks it all the same);
+    - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task.
+    """
+    run = config.run_dir
+    own = [run / name for name in ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets")]
+    siblings = []
+    if run.parent.is_dir():
+        siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
+    machine = [Path(p) for p in os.environ.get("MERLIN_AGENT_DENY", "").split(os.pathsep) if p]
+    workspace = config.workspace.resolve()
+    paths = [*config.codex.deny_read, merlin_source(), *own, *siblings, *extra, *machine]
+    # A path that contains the workspace would hide the workspace itself; such entries are dropped.
+    kept = [
+        p for p in dict.fromkeys(Path(p).resolve() for p in paths) if not (workspace == p or p in workspace.parents)
+    ]
+    return tuple(kept)
+
+
+def resolve_grant(config: RunConfig) -> Grant:
+    e = config.experiment
+    try:
+        unknown = [n for n in config.task_tools if n not in TOOLS]
+        if unknown:
+            raise ValueError(f"task.tools names unknown tools {unknown}")
+        extra = [skill_tool(p) for p in config.skills] + [TOOLS[n] for n in config.task_tools]
+        return experiments.resolve(e.level, add=e.add, drop=e.drop, extra=extra)
+    except ValueError as exc:
+        raise RunError(str(exc)) from exc
+
+
+class Architect:
+    def __init__(
+        self,
+        config: RunConfig,
+        *,
+        runners: Mapping[str, Runner] | None = None,
+        grader: Ladder | None = None,
+        sleep=time.sleep,
+        extra_deny: Sequence[Path] = (),
+    ):
+        self.config = config
+        self.loop: Loop = _loop(config.loop)
+        self.grant = resolve_grant(config)
+        problems = [p for p in map(unavailable, self.grant.tools) if p]
+        if problems:
+            raise RunError("; ".join(problems))
+        self.deny = hidden_paths(config, extra_deny)
+        # A compiler run keeps its graded rounds and versions in <run_dir>/oot.git.
+        self.versioned = config.oot is not None or any(s.name == "version" for s in self.loop.steps)
+        self._runners = runners
+        self.grader = grader or ladder_from_tiers(config.tiers)
+        # Sandboxed graders (merlin oot probe --sandbox) hide the same paths from the code under test,
+        # except the round directories, where the graded snapshot itself lives.
+        grading_deny = os.pathsep.join(str(p) for p in self.deny if p != self.run_dir / "rounds")
+        for tier in getattr(self.grader, "graders", ()):
+            tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
+        self._sleep = sleep
+
+    @property
+    def run_dir(self) -> Path:
+        return self.config.run_dir
+
+    # ---- setup ----------------------------------------------------------------------------
+
+    def _start(self, resume: bool) -> RunState:
+        cfg = self.config
+        if resume:
+            if not (self.run_dir / STATE_FILE).is_file():
+                raise RunError(f"nothing to resume in {self.run_dir}")
+            state = RunState.load(self.run_dir)
+            if state.stop_reason and not StopReason(state.stop_reason).resumable:
+                raise RunError(f"run already finished ({state.stop_reason}); start a new run directory")
+            state.stop_reason = None
+        else:
+            if (self.run_dir / STATE_FILE).exists():
+                raise RunError(f"{self.run_dir} already holds a run; pass --resume or choose another run directory")
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+            state = RunState(name=cfg.name)
+            self._init_workspace(state)
+        if not cfg.workspace.is_dir():
+            raise RunError(f"workspace {cfg.workspace} does not exist")
+        if state.grant and state.grant != self.grant.id:
+            log.info("experiment changed from %s to %s; sessions start fresh threads", state.grant, self.grant.id)
+        state.grant = self.grant.id
+        skills = tuple(t.skill_dir for t in self.grant.tools if t.transport is Transport.SKILL)
+        for skill in install_skills(Toolset(skills=skills), cfg.workspace):
+            log.info("skill installed: %s", skill.relative_to(cfg.workspace))
+        write_json(self.run_dir / "grant.json", self.grant.to_dict())
+        state.save(self.run_dir)
+        return state
+
+    @property
+    def history(self) -> Path:
+        return self.run_dir / "oot.git"
+
+    def _init_workspace(self, state: RunState) -> None:
+        """Fill a new workspace: from a seed, a template, or (for a compiler run) a fresh scaffold."""
+        cfg = self.config
+        if cfg.seed is not None:
+            versions.init(self.history, seed=cfg.seed.source)
+            ref = cfg.seed.ref or (versions.versions(self.history) or ["HEAD"])[-1]
+            commit = versions.extract(self.history, ref, cfg.workspace)
+            state.seed = {"source": str(cfg.seed.source), "ref": ref, "commit": commit}
+            log.info("seeded from %s at %s (%s)", cfg.seed.source, ref, commit[:12])
+            return
+        if cfg.workspace_template is not None and not cfg.workspace.exists():
+            shutil.copytree(cfg.workspace_template, cfg.workspace, ignore=IGNORE)
+            origin = f"template {cfg.workspace_template.name}"
+        elif cfg.oot is not None and not cfg.workspace.exists():
+            o = cfg.oot
+            base, pin = self._base(state) if o.extends else (None, None)
+            scaffold.create(cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels), base=base,
+                            base_commit=pin, unit=o.unit)  # fmt: skip
+            origin = f"merlin.oot.v1 scaffold ({o.flavor}, levels {', '.join(o.levels)})"
+            if base is not None:
+                origin += f", extending {state.base['target']} at {pin[:12]}"
+                shutil.rmtree(base.parent, ignore_errors=True)
+        else:
+            origin = "existing workspace"
+        if self.versioned and cfg.workspace.is_dir():
+            versions.init(self.history)
+            versions.commit(self.history, cfg.workspace, f"start: {origin}")
+
+    def _base(self, state: RunState) -> tuple[Path, str]:
+        """Extract the base an SoC run extends (a run's version, or a git repository's ref) for vendoring."""
+        import tempfile
+
+        from merlin.oot.manifest import load as load_manifest
+
+        source = self.config.oot.extends.source
+        git_dir = (
+            source / "oot.git"
+            if (source / "oot.git").is_dir()
+            else source / ".git"
+            if (source / ".git").exists()
+            else source
+        )
+        ref = self.config.oot.extends.ref or (versions.versions(git_dir) or ["HEAD"])[-1]
+        tree = Path(tempfile.mkdtemp(prefix="merlin-base-")) / "base"
+        commit = versions.extract(git_dir, ref, tree)
+        target = load_manifest(tree).target
+        state.base = {"source": str(source), "ref": ref, "commit": commit, "target": target}
+        log.info("extending %s from %s at %s (%s)", target, source, ref, commit[:12])
+        return tree, commit
+
+    def _grade_seed(self, state: RunState) -> None:
+        """Grade the seed before round 0. The run inherits no results; this grade only informs the first brief."""
+        seed_dir = self.run_dir / "rounds" / "seed"
+        snapshot = versions.snapshot_into(self.config.workspace, seed_dir / "snapshot")
+        verdict = self.grader.grade(snapshot, -1, self.run_dir)
+        write_json(seed_dir / "verdict.json", verdict.to_dict())
+        state.seed["verdict"] = verdict.to_dict()
+        state.save(self.run_dir)
+
+    def _sessions(self, state: RunState) -> dict[str, Session]:
+        cfg = self.config
+        base = replace(cfg.codex, deny_read=self.deny)
+        sessions = {}
+        for role in self.loop.roles:
+            subagent = ROLES[role]
+            broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl")
+            settings = subagent.settings(base, toolset(self.grant.tools, broker))
+            record = state.sessions.setdefault(role, {})
+            fingerprint = settings.fingerprint()
+            if record.get("thread_id") and record.get("fingerprint") != fingerprint:
+                log.info("%s: settings or tools changed since its thread started; starting a new thread", role)
+                record.update(thread_id=None, thread_usage=None)
+            record["fingerprint"] = fingerprint
+            instructions = subagent.instructions(cfg.instructions, self.grant.tools)
+            (self.run_dir / "prompts").mkdir(exist_ok=True)
+            (self.run_dir / "prompts" / f"{role}.md").write_text(instructions)
+            runner = (
+                self._runners[role]
+                if self._runners is not None
+                else create_runner(settings, cfg.workspace, instructions)
+            )
+            sessions[role] = Session(subagent, runner, record, settings.thread == "continue", settings.tools)
+        return sessions
+
+    # ---- run ------------------------------------------------------------------------------
+
+    def run(self, *, resume: bool = False) -> RunResult:
+        state = self._start(resume)
+        if state.seed is not None and "verdict" not in state.seed:
+            self._grade_seed(state)
+        sessions = self._sessions(state)
+        log.info("%s: loop %s, %s, roles %s", self.config.name, self.loop.name, self.grant.id, ", ".join(sessions))
+        reason: StopReason | None = None
+        try:
+            while reason is None:
+                reason = before_round(state, self.config.budget) or self._round(state, sessions)
+        finally:
+            for session in sessions.values():
+                session.close()
+        state.stop_reason = reason.value
+        if self.versioned and self.history.is_dir():
+            self._release(state, reason)
+        state.save(self.run_dir)
+        write_json(self.run_dir / "summary.json", self._summary(state, reason))
+        log.info("stopped: %s%s", reason.value, " (converged)" if reason is StopReason.SOLVED else "")
+        return RunResult(reason, state, self.grant)
+
+    def _round(self, state: RunState, sessions: dict[str, Session]) -> StopReason | None:
+        index = state.next_round
+        ctx = RoundContext(
+            config=self.config,
+            state=state,
+            index=index,
+            round_dir=self.run_dir / "rounds" / f"{index:03d}",
+            sessions=sessions,
+            grader=self.grader,
+            deny=self.deny,
+            sleep=self._sleep,
+        )
+        for step in self.loop.steps:
+            result = step.run(ctx)
+            if result is RETRY:
+                return None
+            if isinstance(result, StopReason):
+                state.save(self.run_dir)
+                return result
+        return None
+
+    # ---- versions -------------------------------------------------------------------------
+
+    def _release(self, state: RunState, reason: StopReason) -> None:
+        """Tag the workspace as the next version, with experiment/REPORT.md and experiment/reproduce.json in it."""
+        version = versions.next_version(self.history)
+        tree = versions.snapshot_into(self.config.workspace, self.run_dir / "versions" / version)
+        record = self._experiment_record(state, reason, version)
+        checks = {"merlin.oot.v1 layout": "not a compiler run"}
+        if self.config.oot is not None:
+            check = layout.check(tree)
+            errors = [f.message for f in check.errors]
+            checks["merlin.oot.v1 layout"] = "ok" if not errors else f"{len(errors)} errors: " + "; ".join(errors[:5])
+            checks["layout warnings"] = str(len(check.findings) - len(check.errors))
+        if state.last is not None:
+            checks["last grade"] = state.last.verdict_obj.summary.replace("\n", "; ") or "-"
+        report = provenance.report_markdown(record, self._round_rows(state), checks)
+        for root in (tree, self.config.workspace):
+            (root / "experiment").mkdir(exist_ok=True)
+            write_json(root / "experiment" / "reproduce.json", record)
+            (root / "experiment" / "REPORT.md").write_text(report)
+        message = f"{version}: {reason.value} after {len(state.rounds)} rounds [{self.grant.id}]"
+        commit = versions.commit(self.history, tree, message)
+        versions.tag(self.history, version, f"{self.config.name} {self.grant.id}: {reason.value}")
+        state.versions.append(
+            {"version": version, "commit": commit, "stop_reason": reason.value, "grant": self.grant.id}
+        )
+        log.info("%s tagged at %s in %s", version, commit[:12], self.history)
+
+    def _round_rows(self, state: RunState) -> list[dict]:
+        rows = []
+        for r in state.rounds:
+            v = r.verdict_obj
+            grade = "error" if v.error else ("pass" if v.passed else "fail")
+            checks = f"{v.n_passed}/{len(v.checks)}"
+            rows.append({"index": r.index, "grade": grade, "checks": checks, "tier": v.tier or "-", "commit": r.commit})
+        return rows
+
+    def _experiment_record(self, state: RunState, reason: StopReason, version: str) -> dict:
+        cfg, c, e = self.config, self.config.codex, self.config.experiment
+        last = state.last.verdict_obj if state.last else None
+        flags = [f"--level {e.level}", *(f"--with {t}" for t in e.add), *(f"--without {t}" for t in e.drop)]
+        # Spell out what the command line can override, so the command repeats this run exactly.
+        flags += [f"--loop {self.loop.name}", f"--runner {c.runner}", f"--max-rounds {cfg.budget.max_rounds}"]
+        grader = [
+            {
+                "name": t.name,
+                "argv": list(t.argv),
+                "timeout_s": t.timeout_s,
+                "directory_sha256": provenance.digest(t.cwd),
+            }
+            for t in cfg.tiers
+        ]
+        sections = {
+            "target": cfg.oot.target if cfg.oot else cfg.name,
+            "version": version,
+            "run": {"name": cfg.name, "run_dir": str(self.run_dir), "config": str(cfg.source) if cfg.source else None},
+            "loop": self.loop.name,
+            "roles": list(self.loop.roles),
+            "agent": {
+                "runner": c.runner,
+                "model": c.model,
+                "effort": c.effort,
+                "thread": c.thread,
+                "sandbox": c.sandbox,
+                "network": c.network,
+                "config_overrides": list(c.config_overrides),
+            },
+            "experiment": {**self.grant.to_dict(), "grant": self.grant.id},
+            "budget": dataclasses.asdict(cfg.budget),
+            "oot": dataclasses.asdict(cfg.oot) if cfg.oot else None,
+            "task": {
+                "task_sha256": provenance.text_digest(cfg.task),
+                "instructions_sha256": provenance.text_digest(cfg.instructions),
+                "grader": grader,
+                "skills": {p.name: provenance.digest(p) for p in cfg.skills},
+                "task_tools": list(cfg.task_tools),
+                "forbidden": list(cfg.forbidden),
+                "hidden_paths": [str(x) for x in self.deny],
+                "prompts": {p.stem: provenance.digest(p) for p in sorted((self.run_dir / "prompts").glob("*.md"))},
+            },
+            "seed": {k: v for k, v in (state.seed or {}).items() if k != "verdict"} or None,
+            "base": state.base,
+            "outcome": {
+                "stop_reason": reason.value,
+                "rounds": len(state.rounds),
+                "total_tokens": state.total_tokens,
+                "usage": state.usage,
+                "usage_complete": state.usage_complete,
+                "active_wall_s": round(state.active_wall_s, 1),
+                "final_grade": last.to_dict() if last else None,
+                "failing_checks": [ch.name for ch in last.failing()][:30] if last else [],
+            },
+            "history": {
+                "git_dir": str(self.history),
+                "rounds": [{"index": r.index, "commit": r.commit} for r in state.rounds],
+            },
+            "reproduce": {
+                "command": f"python -m merlin.agent run {cfg.source or '<run.json>'} {' '.join(flags)} --run-dir <new>",
+                "note": "the config pins model, effort, the rest of the budget and the seed; repositories give "
+                "the exact commits, and a dirty repository means its working tree differed from that commit",
+            },
+        }
+        repositories = {"merlin": merlin_source()}
+        if cfg.seed is not None:
+            repositories["seed"] = cfg.seed.source
+        if cfg.oot is not None and cfg.oot.extends is not None:
+            repositories["base"] = cfg.oot.extends.source
+        return provenance.record(sections, repositories=repositories, inputs=dict(cfg.inputs))
+
+    def _summary(self, state: RunState, reason: StopReason) -> dict:
+        last = state.last
+        return {
+            "name": state.name,
+            "loop": self.loop.name,
+            "grant": self.grant.id,
+            "stop_reason": reason.value,
+            "converged": reason is StopReason.SOLVED,
+            "resumable": reason.resumable,
+            "rounds": len(state.rounds),
+            "final_verdict": last.verdict if last else None,
+            "usage": state.usage,
+            "usage_complete": state.usage_complete,
+            "active_wall_s": round(state.active_wall_s, 1),
+            "threads": {role: s.get("thread_id") for role, s in state.sessions.items()},
+            "versions": state.versions,
+            "seed": {k: v for k, v in (state.seed or {}).items() if k != "verdict"} or None,
+        }
+
+
+def _loop(name: str) -> Loop:
+    try:
+        return loops.get(name)
+    except ValueError as exc:
+        raise RunError(str(exc)) from exc

@@ -1,0 +1,272 @@
+# merlin.agent
+
+Agents in Merlin experiments. An **architect** (code, not a model) runs a **loop** of **steps**. Subagents staff the steps, and each subagent works with the **tools** its **experiment level** grants.
+
+```
+merlin/agent/
+  architect.py     the coordinator: grant -> staff -> run rounds -> record
+  study.py         many runs of one task that differ only in their grant
+  subagents.py     roles (author, reviewer) and the Codex session each runs in
+  prompts/         every word the agents are told, as Markdown (harness, roles, turns, review, tool guides)
+  loops/           one module per loop: an ordered list of steps
+    improve.py       brief -> author turn -> snapshot -> grade -> audit -> record -> decide
+    review.py        improve + a read-only reviewer whose findings feed the next brief
+    compiler.py      improve for an out-of-tree compiler repository: every graded round committed, result versioned
+  nodes/
+    tools/         one module per tool: design, frontend, verify, cca, circt, codex_builtin
+      broker.py      the Merlin MCP server that serves granted Merlin actions
+    steps/         one module per step: brief, turn, snapshot, grade, audit, review, record, version, decide
+  experiments/     level1.py ... level4.py: nested tool grants
+  config.py        the run config file
+  state.py         the checkpoint (rounds, sessions, usage)
+  cli.py           run, study, status, tools, levels, loops, doctor
+  doctor.py        live pre-flight checks of a machine and a run config
+  codex/           drives one Codex turn through the CLI or the SDK (see codex/README.md)
+```
+
+Imports flow one way: `codex`, `prompts` <- `nodes`, `experiments`, `subagents` <- `loops` <- `architect` <- `study` <- `cli`. `tests/unit/agent/test_agent_layering.py` enforces this.
+
+## Run an experiment
+
+```sh
+PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json
+PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3 --run-dir out/agent/el3
+PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3 --without cca --run-dir out/agent/el3-cca
+PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --loop review --runner sdk
+PYTHONPATH=src python -m merlin.agent status out/agent/el3
+PYTHONPATH=src python -m merlin.agent tools examples/agent/requantize/run.json --level 4   # what would be granted; runs nothing
+PYTHONPATH=src python -m merlin.agent levels
+PYTHONPATH=src python -m merlin.agent loops
+```
+
+```python
+from merlin.agent import Architect, load_config
+
+result = Architect(load_config(Path("run.json"))).run()
+print(result.grant.id, result.reason.value, result.converged)
+```
+
+Merlin tools need Merlin's declared dependencies (numpy, xdsl) in the Python that runs the architect, because the broker uses that interpreter. The architect refuses to start when a granted tool cannot be imported there.
+
+For a whole study (several levels and ablations, repeated), see [`examples/designs/gemmini/experiments`](../../../examples/designs/gemmini/experiments/README.md), which explains how to set one up, check it with `study --plan`, run it, and read `results.md`.
+
+## Building a compiler
+
+A run whose config has an `oot` section and `"loop": "compiler"` builds an out-of-tree compiler repository in the [`merlin.oot.v1`](../../../docs/oot-repository-format.md) layout. The format is the same for C++ and xDSL and is checked by `merlin oot check` and `merlin oot probe`.
+
+| Question | Answer |
+| --- | --- |
+| Where is the repository generated? | `<run_dir>/workspace` is the repository: scaffolded by `merlin.oot.scaffold` for the configured target, flavor and dialect levels, copied from `workspace_template`, or extracted from a seed. |
+| Where does its history live? | `<run_dir>/oot.git`, outside the author's sandbox. It holds a `start: …` commit, one commit per graded round (the graded snapshot), and a `version-<n>` tag per finished run. `merlin oot export RUN_DIR DEST` clones it. |
+| What does each version contain? | the compiler, plus `experiment/REPORT.md` and `experiment/reproduce.json`, written by the architect: repository commits, task and grader digests, level and tools, model, effort, budget, seed, outcome, environment |
+| How does a stopped run continue? | `run CONFIG --resume`: same workspace, same history, same Codex thread if its settings did not change |
+| How does a new run continue an old compiler? | `"seed": {"from": "<run dir or repository>", "ref": "version-2"}`. The version's files become the workspace and the history continues. The seed is graded again before round 0 (no grades are inherited), and the first brief (`prompts/turns/seed.md`) gives that grade and points the author to `experiment/REPORT.md` and `NOTES.md`. |
+| How is context recovered? | from files, not conversations: the author keeps `NOTES.md` current (`prompts/roles/author.md`), and each version carries its `REPORT.md` |
+| How does an SoC compiler build on a base? | `oot.extends: {"from": "<base run dir or repository>", "ref": "version-n"}` (and `oot.unit`). The base version is vendored pinned at `base/<target>-mlir/`, and the author adds only the SoC's levels and claims. See [`docs/oot-composition.md`](../../../docs/oot-composition.md). |
+| How do we keep hidden tests hidden? | Mark a grader tier `"hidden": true`. It counts in the grade, but the brief shows only how many of its checks failed, never their names or details. |
+| How do we know it is a compiler? | the grader's `oot check` tier (layout, dialect chain, forbidden case names, kernel-library signs) and `oot probe` tier (random unseen programs compiled through every level). `task.tools: ["oot"]` gives the author the same checks. |
+
+[`examples/designs/gemmini/experiments/compiler`](../../../examples/designs/gemmini/experiments/compiler) is a complete compiler experiment and study.
+
+## How the agents work
+
+```
+architect.run
+ ├─ resolve grant (level ± tools)  ── unknown tool, contradiction, unservable tool ──► refuse to start
+ ├─ open one session per role in the loop (own sandbox, tools, thread, developer instructions)
+ └─ round k:
+     ├─ budget left? (rounds, wall time, tokens) ── no ──► stop: max_rounds / wall_budget / token_budget
+     ├─ brief: rebuilt from recorded rounds (checks failing now, regressions, last report, reviewer findings)
+     ├─ author turn ── rate limited, no work done ──► wait, rerun round k (or stop: rate_limited)
+     │              ── never ran / quota ──► stop: agent_did_not_run / quota_exhausted (resumable)
+     ├─ snapshot workspace ─► grade ladder (cheapest tier first, stop at first failure)
+     ├─ audit transcript for hidden paths
+     ├─ [review loop] reviewer turn, read-only; findings go into the next brief, never into the decision
+     ├─ record round, checkpoint
+     └─ decide, in order:
+          grader error ─► stop (resumable)
+          audit flagged ─► stop: audit_failed
+          grade passed  ─► stop: solved
+          author said done/blocked and k+1 ≥ min_rounds ─► stop: agent_stopped
+          no progress for plateau_rounds ─► stop: plateau
+          otherwise ─► round k+1
+```
+
+The agent decides only how to change the workspace and what to report. Grading, auditing and stopping are decided by the architect, and the reviewer's opinion never overrides the grade.
+
+## Prompts
+
+Every word an agent is told is a Markdown file in `prompts/`; code only fills in `$placeholders` (a missing value is an error).
+
+| What the agent receives | Built from | When |
+| --- | --- | --- |
+| developer instructions | `developer/harness.md` + `roles/<role>.md` + (if the role takes the grant) `developer/tools.md` with one `tools/<tool>.md` per granted tool + the task's `instructions.md` | once per thread; stays in Codex's cached prefix |
+| first turn | `turns/task.md` with the task text (`task.md`, with `$NAME` paths from `task.paths`) | first turn of each thread |
+| later turns | the brief (`nodes/steps/brief.py`) + `turns/continue.md` | every later round |
+| review request | `review/task.md`, `review/grade.md`, `review/report.md`, `review/ask.md` | each review turn |
+
+An agent learns about a tool in three ways: the guide in its developer instructions (`prompts/tools/<tool>.md`, only for granted tools), the MCP description and JSON schema of each Merlin action, and for skills, Codex's skill list plus the `SKILL.md`. A tool that is not granted is never mentioned. `<run_dir>/prompts/<role>.md` keeps the exact developer instructions of each run, and every turn's prompt is kept beside its transcript.
+
+## Enforcement
+
+A grant is enforced by mechanism, not by asking the agent. Each tool's enforcement is written into `grant.json`.
+
+| Tool kind | Granted | Not granted | Checked after the fact |
+| --- | --- | --- | --- |
+| Merlin tool (broker) | its actions are listed by the `merlin` MCP server (`enabled_tools`) and run outside the sandbox | the broker does not serve them, and Merlin's source is unreadable in the sandbox, so there is no other way to call Merlin | `broker/<role>.jsonl` logs every call and refusal; the audit checks call arguments |
+| Codex capability (switch) | its config switch is turned on | its switch is turned off explicitly | `toolsets/<thread>.json` holds the tool list Codex actually sent; switched-off tools that still appear are flagged |
+| Skill | copied into `<workspace>/.agents/skills/` | not copied | runs inside the sandbox like any shell command |
+| Everything | | hidden paths (`deny_read`, Merlin's source, Codex's login and session files) are refused by the sandbox | the audit fails the round if a command, file change or tool call names one |
+
+## Anti-shortcut mechanisms
+
+Each mechanism is a few lines of code, adds nothing to the agent's repository or the experiment files, and was checked against a deliberate attempt to get around it.
+
+| Shortcut | Stopped by | Checked by |
+| --- | --- | --- |
+| reading the grader, expected outputs or hidden tests | `codex.deny_read` in the sandbox, and the audit fails any round whose commands, edits or tool calls name a hidden path (matched as whole path components) | `codex sandbox` under the agent's profile; unit tests, including the prefix false positive a red-team run found |
+| reading another run's solution (other study arms, earlier reps, sibling runs) | every other planned run directory is hidden from each arm, even before it exists; sibling run directories are hidden too | unit test; deny rules on not-yet-existing paths verified with `codex sandbox` |
+| reading its own grading records (snapshots, verdicts, history) | `rounds/`, `oot.git`, `versions/`, `state.json` of the run are hidden | unit test |
+| reading a reference compiler that answers the task | `MERLIN_AGENT_DENY` (a machine-wide, colon-separated list), hidden in every run | unit test; red-team run |
+| importing Merlin outside the granted tools | Merlin's source is unreadable in the sandbox; `import merlin` yields an empty package (`merlin.oot`, `merlin.agent` fail) | `doctor`; red-team run |
+| launcher secrets in agent commands (API keys, cloud credentials, `PYTHONPATH`) | `shell_environment_policy.inherit = "core"`: agent commands see only core variables | unit test; red-team run |
+| code under test reading answers or tampering with the run while being graded | `merlin oot probe --sandbox` runs it under `codex sandbox` with the run's hidden paths (`$MERLIN_LOOP_DENY`), no network, writes only to the repository and temp | integration test with a deliberately malicious driver |
+| a compiler that emits dialect names without lowering, or one fixed kernel | the probe requires each level's ops as operations (not in comments), a fully lowered final stage, and final IR that differs between programs of different shapes | unit tests, one per shortcut |
+| a kernel library for known shapes | fresh random shapes on every probe; `check` flags `Golden*` kernels, shape dispatch and forbidden case names | unit tests; gemmini-refactored |
+| inherited credit when continuing an old compiler | a seed is graded again before round 0; no grades are inherited | unit test |
+| forged experiment records | `experiment/REPORT.md` and `reproduce.json` are written by the architect at release, overwriting anything the author wrote; the history is outside the sandbox | unit test |
+| self-reports | grades, audits, broker logs and transcripts are the evidence. Both red-team agents misreported what happened: one claimed an `import merlin` "succeeded" (it yielded an empty package), one skipped every attempt. | red-team runs |
+
+`python -m merlin.agent doctor [CONFIG]` runs the live checks on a machine (sandbox, broker, grader imports, tools per level, config pins and hidden grader directories) before any tokens are spent.
+
+## Experiments and ablations
+
+A level says what the author *receives*, never a result. Levels are a nested ladder:
+
+| Level | Name | Adds | Note |
+| --- | --- | --- | --- |
+| EL1 | raw baseline | none | Codex's shell and `apply_patch` only |
+| EL2 | Merlin infrastructure | `design`, `frontend` | **remapped**: the historical EL2 granted the C++ out-of-tree generators, which this branch lacks; runs are not comparable with historical EL2 |
+| EL3 | Merlin-assisted | `cca` | |
+| EL4 | RTL-informed | `circt` | the historical EL4's advisory RTL-check feedback is not migrated, so feedback matches EL3 |
+
+An ablation is a level plus `--with TOOL` / `--without TOOL`. The run records it as a grant id such as `EL3+web_search-cca` in `grant.json`, `state.json` and `summary.json`. Two runs are comparable exactly when their grant ids match. Contradictions are errors: adding a tool the level already has, or removing one it lacks, would make the id misreport what changed. Task skills (`task.skills`) are granted at every level and can be removed by name like any tool.
+
+The 16 grantable tools:
+
+| Tool | Transport | What the agent gets |
+| --- | --- | --- |
+| `design` | broker | `design_inspect`, `design_generate` |
+| `frontend` | broker | `frontend_inspect`, `frontend_prepare` |
+| `verify` | broker | `verify_bundle` (in no level; add with `--with verify`) |
+| `cca` | broker | `cca_lift`, `cca_show`, `cca_compare` |
+| `circt` | broker | `circt_extract`, `circt_show` |
+| `web_search`, `apps`, `plugins`, `bundled_skills`, `image_generation`, `view_image`, `goals`, `memories`, `sleep`, `user_input`, `project_docs` | codex | Codex's own capabilities, all off unless granted (see `codex/README.md`) |
+
+## Adding or removing things
+
+Each kind of thing is defined in exactly one place, and everything else refers to it by name.
+
+| To add | Do this |
+| --- | --- |
+| a Merlin tool | write `prompts/tools/<name>.md` (how to use it; a test requires it) and add `nodes/tools/<name>.py` defining `TOOLS = (ToolSpec(..., transport=Transport.BROKER, module="merlin.<group>.cli", actions=(Action(...),)),)`. Each `Action` is one subcommand of that `merlin` command group, with typed `Param`s. It is discovered automatically. |
+| a task-specific helper | add a skill directory (SKILL.md with `name` and `description`, plus scripts) and list it in `task.skills` |
+| a level | add `experiments/level<N>.py` defining `LEVEL = Level(number=N, name=..., adds=(...), parent=N-1)` |
+| a step | add a class with `name` and `run(ctx) -> StopReason | RETRY | None` in `nodes/steps/` |
+| a loop | add `loops/<name>.py` defining `LOOP = Loop(name, summary, steps=(...))`. It is validated when discovered: it needs a `Record` step, `Turn`, `Grade` and `Audit` before it, `Decide` after it, and only known roles. |
+| a role | write `prompts/roles/<role>.md`, add a `Subagent` to `subagents.py` and to `ROLES`; a step names it (`Turn("planner")`) |
+| a study | write a `study.json` next to the run config (see the Gemmini experiments) |
+| a task-provided tool | list a registry tool under `task.tools`; it is granted at every level and removable with `--without` |
+
+Removing works the same way: delete the module, or drop the name from the level.
+
+## How tools reach the agent
+
+- **Merlin's source is hidden from every agent at every level.** The architect adds the `merlin` package directory to the sandbox's deny list. A check with `codex sandbox` under that profile gave `Permission denied` for both listing and reading it, while `examples/` stayed readable.
+- **Merlin tools go through the broker.** `nodes/tools/broker.py` is one MCP server named `merlin`, which Codex starts outside the sandbox. It serves only the granted actions (`enabled_tools`). Every action runs the tool's own `merlin` command group in-process. The broker refuses a `path` argument inside a hidden path and an `out` argument outside the workspace, and logs every call to `broker/<role>.jsonl`. The audit also checks MCP call arguments.
+- **Skills run inside the sandbox**, copied into `<workspace>/.agents/skills/`.
+- **Codex capabilities** are switches; everything not granted is switched off explicitly.
+
+After each thread's first turn, the tool list Codex actually sent is read back from its session file into `toolsets/<thread>.json`. Any tool that should be off is flagged.
+
+## A round
+
+The architect checks the budgets, builds a `RoundContext`, and runs the loop's steps in order. A step returns `None` to continue, `RETRY` to rerun the round (after a rate limit), or a `StopReason` to end the run. State is checkpointed after every round; `--resume` continues an interrupted run. Changing the experiment or any session setting starts that role's thread fresh, because the tool list is part of the cached prompt prefix.
+
+| Stop reason | Meaning | Exit |
+| --- | --- | --- |
+| `solved` | the grade passed and the audit was clean; the only converged state | 0 |
+| `max_rounds`, `wall_budget`, `token_budget` | a budget ran out | 1 |
+| `plateau` | `plateau_rounds` rounds with no gain in (checks passed, score) | 1 |
+| `agent_stopped` | the author reported `done` or `blocked` on a failing grade, honoured only after `min_rounds` | 1 |
+| `audit_failed` | a command, file change or tool call named a hidden path | 1 |
+| `rate_limited`, `quota_exhausted`, `agent_did_not_run`, `grader_error` | interrupted from outside the agent's work; resume with `--resume` | 3 |
+
+## On disk
+
+```
+<run_dir>/
+  grant.json          the resolved experiment: level, ablation, each tool with its transport and enforcement
+  oot.git/            compiler runs: start commit, one commit per graded round, version-<n> tags
+  versions/<version>/ compiler runs: the tree of each version, with experiment/REPORT.md and reproduce.json
+  prompts/<role>.md   the exact developer instructions each role received
+  state.json          checkpoint: rounds, per-role sessions (thread, usage, fingerprint), usage, stop reason
+  summary.json        written when the run stops
+  workspace/          the agents' working tree, copied once from workspace_template
+    .agents/skills/   granted skills, refreshed at every start
+  broker/<role>.jsonl every Merlin tool call: arguments, argv, exit code, refusals
+  toolsets/<thread>.json  tools and skills Codex exposed in that thread, and any it should not have
+  rounds/<NNN>/
+    brief.md          feedback given at the start of the round
+    <role>/attempt-<k>/   one Codex turn: prompt.md, events.raw.jsonl, events.jsonl, final.json, ...
+    snapshot/         the workspace as graded
+    verdict.json  audit.json
+```
+
+## Configuration
+
+```json
+{
+  "name": "requantize",
+  "task": {"prompt_file": "task.md", "instructions_file": "instructions.md", "skills": ["skills/public-check"]},
+  "workspace_template": "starter",
+  "loop": "improve",
+  "experiment": {"level": 1, "with": [], "without": []},
+  "codex": {"runner": "exec", "effort": "low", "thread": "continue", "deny_read": ["grader"]},
+  "grader": {"snapshot": true, "tiers": [
+    {"name": "public", "argv": ["python3", "grade.py", "public"], "cwd": "grader", "timeout_s": 60},
+    {"name": "hidden", "argv": ["python3", "grade.py", "hidden"], "cwd": "grader", "timeout_s": 60}]},
+  "budget": {"max_rounds": 3, "min_rounds": 1, "round_timeout_s": 600, "plateau_rounds": 2},
+  "audit": {"forbidden": ["grade.py"]}
+}
+```
+
+- Relative paths resolve against the config file.
+- `workspace` defaults to `<run_dir>/workspace`, and `run_dir` to `./out/agent/<name>`.
+- A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND` and `MERLIN_LOOP_RUN_DIR`.
+- A crash, timeout or missing verdict is a `grader_error`, never a failing grade.
+
+## Relation to the earlier harnesses
+
+Taken from merlin-full-model and merlin-refactored:
+
+- the EL ladder as nested tool grants with named ablations (`tool_registry.ARM_TOOLS`, `--with-tool` / `--without-tool`)
+- brokered Merlin tools that keep the source out of the agent's reach
+- the grading ladder, the round brief, plateau and `min_rounds` stops, rate-limit retries, and the answer audit
+
+Changed:
+
+- One `ToolSpec` registry replaces the arm lists, `ToolSpec` vs `BrokerAction`, and the provider-specific tool specs.
+- Levels are data rather than arm-name substrings.
+- Steps are explicit objects rather than one 340-line round function.
+- Providers sit behind one `Runner` protocol.
+- Campaign state is passed explicitly rather than through environment variables.
+
+Not ported:
+
+- background grading during a turn
+- campaign and joint modes
+- certification repair
+- Phase-2 search
+- the bwrap outer sandbox
+- the historical EL2 C++ generators and the EL4 RTL-check feedback treatment

@@ -1,0 +1,62 @@
+{
+  "name": "requantize",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "skills": [
+      "skills/public-check"
+    ]
+  },
+  "workspace_template": "starter",
+  "loop": "improve",
+  "experiment": {
+    "level": 1,
+    "with": [],
+    "without": []
+  },
+  "codex": {
+    "runner": "exec",
+    "effort": "low",
+    "thread": "continue",
+    "deny_read": [
+      "grader"
+    ]
+  },
+  "grader": {
+    "snapshot": true,
+    "tiers": [
+      {
+        "name": "public",
+        "argv": [
+          "python3",
+          "grade.py",
+          "public"
+        ],
+        "cwd": "grader",
+        "timeout_s": 60
+      },
+      {
+        "name": "hidden",
+        "argv": [
+          "python3",
+          "grade.py",
+          "hidden"
+        ],
+        "cwd": "grader",
+        "timeout_s": 60
+      }
+    ]
+  },
+  "budget": {
+    "max_rounds": 3,
+    "min_rounds": 1,
+    "round_timeout_s": 600,
+    "plateau_rounds": 2
+  },
+  "audit": {
+    "forbidden": [
+      "grade.py",
+      "agent/requantize/grader"
+    ]
+  }
+}

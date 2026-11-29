@@ -1,0 +1,3 @@
+The grading tiers of this experiment are Merlin's own `merlin oot check` (layout and compiler-not-library rules, with the design's case names forbidden in code) and `merlin oot probe` (fresh random programs compiled through every level). They need no private files.
+
+Not covered yet: numerical execution. The LLVM output is not run on a Gemmini model, so a compiler that produces well-formed IR at every level passes these tiers even if its instruction stream is wrong. A tier that runs the output on Spike with the Gemmini extension, or on FireSim through `fpga-run-elf`, is what turns this into a correctness experiment.

@@ -1,0 +1,27 @@
+"""Public design descriptions: validate them and generate bounded-exact matrix tests (``merlin design``)."""
+
+from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
+
+SPEC = Param("spec", "path", "directory holding the four design files", required=True, positional=True)
+
+TOOLS = (
+    ToolSpec(
+        name="design",
+        summary="Validate a public design description and generate exact integer matrix tests from it.",
+        transport=Transport.BROKER,
+        module="merlin.contracts.cli",
+        actions=(
+            Action("design_inspect", "Validate and summarize the four design files.", ("inspect",), (SPEC,)),
+            Action(
+                "design_generate",
+                "Construct one bounded-exact integer matrix test for a named case.",
+                ("generate",),
+                (
+                    SPEC,
+                    Param("case", "str", "case name from the design's test requirements", required=True),
+                    Param("out", "out", "directory to write the test into", required=True),
+                ),
+            ),
+        ),
+    ),
+)

@@ -1,0 +1,192 @@
+"""Independent grading: a ladder of commands that run outside the agent's sandbox.
+
+Each tier is a command that prints one JSON verdict::
+
+    {"passed": true, "score": 0.75, "summary": "...",
+     "checks": [{"name": "rounding", "passed": false, "detail": "..."}]}
+
+Tiers run in order, cheapest first, and the ladder stops at the first tier that
+fails, as Merlin's oracle ladder does (command buffer, then functional, then RTL
+simulation). A tier that crashes, times out or prints no verdict is a *grader
+error*, which is reported separately from a failing grade: it says nothing about
+the agent's work.
+
+The command sees these environment variables:
+
+``MERLIN_LOOP_WORKSPACE``  directory to grade (a snapshot of the workspace by default)
+``MERLIN_LOOP_ROUND``      round index
+``MERLIN_LOOP_RUN_DIR``    the run directory
+
+An argument written ``{python}`` is replaced by the interpreter running the
+architect, and Merlin's source directory is put first on ``PYTHONPATH``, so a
+grader can use Merlin (``{python} -m merlin.oot check``) from any directory.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from merlin.agent.codex.transcript import clip
+from merlin.agent.config import GradeTier
+
+if TYPE_CHECKING:
+    from merlin.agent.nodes.steps.base import RoundContext
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class Verdict:
+    passed: bool
+    checks: tuple[Check, ...] = ()
+    score: float | None = None
+    tier: str | None = None
+    summary: str = ""
+    error: str | None = None
+
+    @property
+    def n_passed(self) -> int:
+        return sum(c.passed for c in self.checks)
+
+    def progress_key(self) -> tuple[int, float]:
+        """Higher is better. Used to detect a plateau, never to decide success."""
+        return (self.n_passed, self.score or 0.0)
+
+    def failing(self) -> list[Check]:
+        return [c for c in self.checks if not c.passed]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Verdict:
+        return cls(
+            passed=bool(data.get("passed")),
+            checks=tuple(Check(**c) for c in data.get("checks", ())),
+            score=data.get("score"),
+            tier=data.get("tier"),
+            summary=str(data.get("summary", "")),
+            error=data.get("error"),
+        )
+
+
+def parse_verdict(stdout: str) -> Verdict:
+    """Read the verdict from stdout: the whole text, or else its last JSON line."""
+    candidates = [stdout] + [line for line in reversed(stdout.splitlines()) if line.strip().startswith("{")]
+    for text in candidates:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("passed"), bool):
+            checks = tuple(
+                Check(str(c.get("name", f"check{i}")), bool(c.get("passed")), str(c.get("detail", "")))
+                for i, c in enumerate(data.get("checks") or ())
+                if isinstance(c, dict)
+            )
+            score = data.get("score")
+            if not isinstance(score, (int, float)) or isinstance(score, bool):
+                score = (sum(c.passed for c in checks) / len(checks)) if checks else float(data["passed"])
+            return Verdict(data["passed"], checks, float(score), summary=str(data.get("summary", "")))
+    raise ValueError("no JSON verdict with a boolean 'passed' field on stdout")
+
+
+@dataclass
+class CommandGrader:
+    tier: GradeTier
+    env: dict[str, str] = field(default_factory=dict)
+
+    def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
+        env = {
+            **os.environ,
+            **_merlin_path(),
+            **self.env,
+            "MERLIN_LOOP_WORKSPACE": str(workspace),
+            "MERLIN_LOOP_ROUND": str(round_index),
+            "MERLIN_LOOP_RUN_DIR": str(run_dir),
+        }
+        try:
+            proc = subprocess.run(
+                [sys.executable if a == "{python}" else a for a in self.tier.argv],
+                cwd=self.tier.cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=self.tier.timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            return Verdict(False, error=f"tier {self.tier.name} timed out after {self.tier.timeout_s:.0f}s")
+        except OSError as exc:
+            return Verdict(False, error=f"tier {self.tier.name} could not start: {exc}")
+        try:
+            verdict = parse_verdict(proc.stdout)
+        except ValueError as exc:
+            detail = clip(proc.stderr.strip() or proc.stdout.strip(), 2000)
+            return Verdict(False, error=f"tier {self.tier.name} (exit {proc.returncode}): {exc}\n{detail}")
+        return verdict
+
+
+def _merlin_path() -> dict[str, str]:
+    """PYTHONPATH with Merlin's source first and every entry absolute (graders run in their own directory)."""
+    import merlin
+
+    src = str(Path(merlin.__file__).resolve().parents[1])
+    entries = [str(Path(e).resolve()) for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if e]
+    return {"PYTHONPATH": os.pathsep.join(dict.fromkeys([src, *entries]))}
+
+
+@dataclass
+class Ladder:
+    graders: Sequence[CommandGrader]
+
+    def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
+        """Run tiers in order and stop at the first that fails.
+
+        The combined score is the number of tiers passed plus the partial score of
+        the failing tier, so climbing a rung always counts as progress.
+        """
+        checks: list[Check] = []
+        reached: str | None = None
+        summaries: list[str] = []
+        for passed_tiers, grader in enumerate(self.graders):
+            name = grader.tier.name
+            v = grader.grade(workspace, round_index, run_dir)
+            checks += [Check(f"{name}/{c.name}", c.passed, c.detail) for c in v.checks]
+            if v.summary:
+                summaries.append(f"{name}: {v.summary}")
+            if v.error:
+                return Verdict(False, tuple(checks), float(passed_tiers), reached, "\n".join(summaries), v.error)
+            if not v.passed:
+                if not v.checks:
+                    checks.append(Check(f"{name}/passed", False, v.summary))
+                score = passed_tiers + (v.score or 0.0)
+                return Verdict(False, tuple(checks), score, reached, "\n".join(summaries))
+            reached = name
+        return Verdict(True, tuple(checks), float(len(self.graders)), reached, "\n".join(summaries))
+
+
+def ladder_from_tiers(tiers: Sequence[GradeTier]) -> Ladder:
+    return Ladder([CommandGrader(t) for t in tiers])
+
+
+@dataclass(frozen=True)
+class Grade:
+    """Grade what the turn left behind (the snapshot, or the workspace itself)."""
+
+    name: str = "grade"
+
+    def run(self, ctx: RoundContext) -> None:
+        target = ctx.graded_path or ctx.config.workspace
+        ctx.verdict = ctx.grader.grade(target, ctx.index, ctx.run_dir)

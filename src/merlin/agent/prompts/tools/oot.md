@@ -1,0 +1,4 @@
+Merlin tools `oot_check` and `oot_probe` check the compiler repository you are building (your workspace) against the `merlin.oot.v1` format, the same checks the grader runs.
+
+- `oot_check()` lists layout errors and warnings: the manifest `merlin-oot.json`, one directory per dialect level under `dialect/`, one per conversion step under `conversion/` (`input -> each level -> llvm`, no level skipped), `global-opt/` with `pipeline.json`, `fusion/`, `passes/`, `heuristics/` and `quantization/README.md`, the driver under `tools/`, and `tests/`. It also flags signs of a kernel library instead of a compiler: fixed per-shape kernels and comparisons of dimensions with constants.
+- `oot_probe(count, seed)` draws programs you have not seen, runs your `compiler.compile` command on each, and checks `compile.json`: one stage per level, in order, each IR file holding ops of its dialect, and every conversion pass reported. Use `seed` to rerun a failing draw.
