@@ -20,7 +20,6 @@ from __future__ import annotations
 import hashlib
 import math
 import random
-import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -182,12 +181,10 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
         text = (forms.program("dispatch", m, k, n, unit=manifest.target) if manifest.input == IFACE
                 else matmul_program(m, k, n))
         case = Program(site.name, text, {"m": m, "k": k, "n": n})
-        start = time.monotonic()
         outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / site.name, tools=tools,
                                  engine=choice.engine, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
                                  isa=isa, inputs=site.inputs, priority=priority)  # fmt: skip
         outcome.detail = f"{m}x{k}x{n} ({site.data} operands): {outcome.detail}"
-        outcome.seconds = round(time.monotonic() - start, 2)
         return outcome
 
     report.jobs = execution.jobs_for(len(todo), jobs) if choice.engine.batch == 1 else 1

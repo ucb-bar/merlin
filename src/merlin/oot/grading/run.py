@@ -215,6 +215,7 @@ class Outcome:
     cycles: int | None = None
     elf: str | None = None
     sha256: str | None = None
+    # Time spent compiling, linking and simulating it, not waiting for CPU slots (merlin.common.cpu_pool).
     seconds: float = 0.0
     # What the engine measured beyond the cycle count (see merlin.oot.engines).
     profile: dict = field(default_factory=dict)
@@ -321,11 +322,8 @@ def run(
     if runner.batch == 1:
 
         def one(index: int) -> Outcome:
-            start = time.monotonic()
-            outcome = _one(repo, manifest.compile, plan, programs[index], index, seed, out / programs[index].name,
-                           **options)  # fmt: skip
-            outcome.seconds = round(time.monotonic() - start, 2)
-            return outcome
+            return _one(repo, manifest.compile, plan, programs[index], index, seed, out / programs[index].name,
+                        **options)  # fmt: skip
 
         done = dict(zip(todo, ordered(one, todo, report.jobs, cost=costs.__getitem__), strict=True))
         for index in range(len(programs)):
@@ -552,7 +550,9 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
                           priority=level)  # fmt: skip
     if job is not None:
         with engine.hold(priority=level, label=f"{engine.name} {program.name}"):
+            start = time.monotonic()
             engine.execute(tools, [job], timeout_s)
+            outcome.seconds = round(outcome.seconds + time.monotonic() - start, 2)
     return outcome
 
 
@@ -562,9 +562,12 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
     """Compile ``program``, write its harness and link the ELF, holding one CPU slot: the outcome so far, and the job."""
     level = cpu_pool.priority() if priority is None else priority
     with cpu_pool.slot(priority=level, label=f"compile {program.name}"):
-        return _compile_and_link(repo, command, plan, program, index, seed, dest, tools=tools, target=target,
-                                 timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs,
-                                 goldens=goldens)  # fmt: skip
+        start = time.monotonic()
+        outcome, job = _compile_and_link(repo, command, plan, program, index, seed, dest, tools=tools, target=target,
+                                         timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs,
+                                         goldens=goldens)  # fmt: skip
+        outcome.seconds = round(time.monotonic() - start, 2)
+        return outcome, job
 
 
 def _compile_and_link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
