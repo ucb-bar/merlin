@@ -42,7 +42,7 @@ def _verdict(tmp_path, capsys, fault=None, *argv) -> dict:
 def test_a_correct_gemmini_compiler_is_clean(tmp_path, capsys):
     verdict = _verdict(tmp_path, capsys, None, "--seed", "5", "--count", "3", "--max-dim", "40")
     assert verdict["advisory"] and verdict["passed"], [c for c in verdict["checks"] if not c["passed"]]
-    assert len(verdict["checks"]) == 3 * 7 and verdict["metrics"]["findings"] == 0
+    assert len(verdict["checks"]) == 3 * 8 and verdict["metrics"]["findings"] == 0
     # 40x17x23 in 16x16 tiles: 3x2 output tiles, 2 k-steps of 4 commands each, one store per tile, 4 configurations.
     assert verdict["metrics"]["commands_by_program"]["matmul_0_40x17x23"] == 6 * (2 * 4 + 1) + 4
     trace = json.loads((tmp_path / "out" / "matmul_0_40x17x23" / "trace.json").read_text())
