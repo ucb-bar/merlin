@@ -1,0 +1,204 @@
+"""Check lifted commands against the commands a real execution issues.
+
+An execution trace lists every committed instruction. Two engines write one: Spike's
+``--log-commits`` (every register write, loads included) and Rocket's ``+verbose`` commit printf
+in an RTL simulation (the rs1 and rs2 values each instruction reads, and its register write
+except a load's, which arrives later). A register file tracked over the trace gives each
+command's operand values. The commands are the words with a RoCC custom opcode, chosen without
+the target's catalog so the oracle stays independent of the classifier under test. The window
+starts at the first instruction at the entry address and ends at the address after the
+instruction that transferred there.
+
+CCA starts from the execution's stack, global and thread pointers at the entry, since the
+program's own addresses on the stack depend on them. The verdict is ``ok`` when every lifted
+command matches the trace in order (address, and each register value both sides know), and CCA
+either issued every command of the trace or stopped saying it could not continue: an unknown
+value, an undecodable word, or the step budget.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable
+
+from merlin.tools.cca import api
+from merlin.tools.cca.lifting import lift as lift_program
+from merlin.tools.cca.lifting import load_elf, load_target
+
+SCHEMA = "merlin.cca_oracle"
+ENGINES = ("spike", "verilator")
+ROCC_OPCODES = frozenset({0x0B, 0x2B, 0x5B, 0x7B})  # custom-0 to custom-3
+ENTRY_STATE = {"sp": 2, "gp": 3, "tp": 4}  # registers CCA takes from the execution at the entry
+_VERILATOR_LINE = re.compile(r"C(\d+):\s+\d+ \[(\d)\] pc=\[([0-9a-f]+)\] W\[r\s*(\d+)=([0-9a-f]+)\]\[(\d)\] "
+                             r"R\[r\s*(\d+)=([0-9a-f]+)\] R\[r\s*(\d+)=([0-9a-f]+)\] inst=\[([0-9a-f]+)\]")
+_EXPLICIT_STOPS = ("branch on an unknown value", "indirect jump through unknown", "step budget")
+
+
+@dataclass(frozen=True)
+class Command:
+    """One executed command: its address, word, and the values of the registers it read."""
+    pc: int
+    word: int
+    operands: dict = field(default_factory=dict)  # "rs1"/"rs2" -> value, None when the trace does not say
+
+    def to_json(self) -> dict:
+        return {"pc": f"0x{self.pc:x}", "word": f"0x{self.word:08x}",
+                **{k: None if v is None else f"0x{v:x}" for k, v in self.operands.items()}}
+
+
+@dataclass
+class Trace:
+    """The commands inside the window, whether the window ended, and the registers known at the entry."""
+    commands: list[Command]
+    complete: bool
+    entry_registers: dict  # register index -> value
+
+
+def _spike(lines: Iterable[str], hart: int):
+    """``(pc, word, reads, writes)`` per committed instruction; Spike prints writes only."""
+    core = f"{hart}:"
+    for line in lines:
+        if not line.startswith("core"):
+            continue
+        parts = line.split()
+        if len(parts) < 5 or parts[1] != core or not parts[2].isdigit():  # not a commit line (``-l`` prints both)
+            continue
+        writes, i = [], 5
+        while i + 1 < len(parts):
+            t = parts[i]
+            if t[0] == "x" and t[1:].isdigit():
+                writes.append((int(t[1:]), int(parts[i + 1], 16)))
+                i += 2
+            else:
+                i += 1
+        yield int(parts[3], 16), int(parts[4][1:-1], 16), (), writes
+
+
+def _verilator(lines: Iterable[str], hart: int):
+    """``(pc, word, reads, writes)`` per committed instruction; a load's write is unknown at its commit."""
+    for line in lines:
+        m = _VERILATOR_LINE.match(line)
+        if not m or int(m[1]) != hart or m[2] != "1":  # [0]: the instruction trapped
+            continue
+        rd = int(m[4])
+        reads = [(int(m[7]), int(m[8], 16)), (int(m[9]), int(m[10], 16))]  # an unread register prints as r0=0
+        yield int(m[3], 16), int(m[11], 16), reads, [(rd, int(m[5], 16) if m[6] == "1" else None)]
+
+
+def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None = None, hart: int = 0,
+             limit: int | None = None) -> Trace:
+    """The commands in a trace; the window is incomplete when it holds more than ``limit`` commands.
+
+    With ``entry``, only commands from the first instruction at ``entry`` until the return to its
+    caller count; the return address is the address after the instruction that transferred there.
+    """
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of {', '.join(ENGINES)}")
+    retired = _spike(lines, hart) if engine == "spike" else _verilator(lines, hart)
+    regs: dict[int, int] = {0: 0}
+    out, inside, back, prev, at_entry = [], entry is None, None, None, {}
+    for pc, word, reads, writes in retired:
+        regs.update(reads)
+        regs[0] = 0
+        if not inside:
+            if pc == entry:
+                inside, at_entry = True, dict(regs)
+                if prev is not None:
+                    back = prev[0] + (4 if prev[1] & 3 == 3 else 2)
+            else:
+                prev = (pc, word)
+        elif pc == back:
+            return Trace(out, True, at_entry)
+        if inside and word & 0x7F in ROCC_OPCODES:
+            if limit is not None and len(out) >= limit:
+                return Trace(out, False, at_entry)
+            out.append(Command(pc, word, {"rs1": regs.get(word >> 15 & 31), "rs2": regs.get(word >> 20 & 31)}))
+        for rd, value in writes:
+            if value is None:
+                regs.pop(rd, None)
+            else:
+                regs[rd] = value
+    return Trace(out, True, at_entry)
+
+
+def entry_registers(trace: Trace) -> dict[str, int]:
+    """The ``ENTRY_STATE`` registers the trace knows at the entry, by ABI name."""
+    return {name: trace.entry_registers[i] for name, i in ENTRY_STATE.items() if i in trace.entry_registers}
+
+
+def lifted_commands(lifted: dict) -> list[dict]:
+    """Lifted events that are accelerator commands (catalog entries), in execution order."""
+    table = lifted["commands"]
+    return [e for e in lifted["events"] if table.get(e["name"], {}).get("catalog") is not None]
+
+
+def _explicit(reason: str) -> bool:
+    """Whether a stop says CCA could not continue, rather than that the program ended."""
+    return reason.startswith(_EXPLICIT_STOPS) or reason.endswith("is neither a scalar instruction nor a decoded command")
+
+
+def _event_json(event: dict) -> dict:
+    return {"seq": event["seq"], "pc": f"0x{event['pc']:x}", "name": event["name"],
+            **{k: None if o["value"] is None else f"0x{o['value']:x}" for k, o in event["operands"].items()}}
+
+
+def compare(trace: Trace, lifted: dict) -> dict:
+    """Matched prefix, first mismatch and verdict of a lift against the commands of one execution."""
+    executed, trace_complete = trace.commands, trace.complete
+    events = lifted_commands(lifted)
+    status = lifted["status"]
+    matched, unknown, mismatch = 0, 0, None
+    for x, e in zip(executed, events):
+        wrong = [k for k, o in e["operands"].items()
+                 if o["value"] is not None and x.operands.get(k) is not None and o["value"] != x.operands[k]]
+        if x.pc != e["pc"] or wrong:
+            mismatch = {"index": matched, "executed": x.to_json(), "lifted": _event_json(e),
+                        "differs": ["pc"] * (x.pc != e["pc"]) + wrong}
+            break
+        unknown += sum(o["value"] is None for o in e["operands"].values())
+        matched += 1
+    if mismatch is None and len(events) > len(executed) and trace_complete:
+        mismatch = {"index": matched, "executed": None, "lifted": _event_json(events[matched]),
+                    "differs": ["lifted a command the execution did not issue"]}
+    early = len(events) < len(executed)
+    if mismatch is not None:
+        verdict, why = "mismatch", f"command {mismatch['index']}: {', '.join(mismatch['differs'])}"
+    elif status.get("truncated"):
+        verdict, why = "truncated", f"only {len(events)} lifted commands kept; raise max_events"
+    elif early and not _explicit(status["reason"]):
+        verdict, why = "silent stop", f"stopped after {len(events)} commands ({status['reason']}) " \
+                                      f"while the execution issued {'more than ' * (not trace_complete)}{len(executed)}"
+    else:
+        verdict, why = "ok", "stopped explicitly" if early else "issued every command of the execution"
+    return {"schema": SCHEMA, "executed": len(executed), "trace_complete": trace_complete, "lifted": len(events),
+            "cca_registers": lifted.get("program", {}).get("registers", {}),
+            "matched": matched, "unknown_operands": unknown, "first_mismatch": mismatch, "cca_stopped_early": early,
+            "stop": {"reason": status["reason"], "pc": f"0x{status['pc']:x}", "steps": status["steps"]},
+            "verdict": verdict, "why": why}
+
+
+def check(*, elf: Path, target: Path, facts: Path, trace: Path, engine: str = "spike", entry: str | None = None,
+          registers: dict | None = None, budget: int = 1_000_000_000, max_events: int = 1_000_000,
+          out: Path | None = None) -> dict:
+    """Lift ``elf`` and compare it with the trace of one execution; ``out`` keeps the lift and ``oracle.json``.
+
+    ``registers`` are set on top of the ``ENTRY_STATE`` registers the trace shows at the entry.
+    """
+    program = load_elf(Path(elf))
+    with open(trace, errors="replace") as lines:
+        run = commands(lines, engine, entry=program.symbols[entry or "main"])
+    registers = {**entry_registers(run), **(registers or {})}
+    if out is not None:
+        lifted = api.lift(target=target, facts=facts, out=out, elf=elf, entry=entry, registers=registers,
+                          budget=budget, max_events=max_events)
+    else:
+        lifted = lift_program(program, load_target(Path(target), Path(facts)), entry=entry,
+                              registers=registers, budget=budget, max_events=max_events)
+    result = compare(run, lifted)
+    result.update(program=str(elf), trace=str(trace), engine=engine)
+    if out is not None:
+        (Path(out) / "oracle.json").write_text(json.dumps(result, indent=1) + "\n")
+    return result
