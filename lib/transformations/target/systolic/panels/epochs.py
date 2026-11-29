@@ -819,7 +819,7 @@ def schedule_dense_panel_epochs(
     before, after = _drains(result.kernel.body), _drains(actual.body)
     unknown = law.unknown()
     report = {
-        "schema": "merlin.dense_panel_epochs.v1",
+        "schema": "merlin.dense_panel_epochs",
         "kernel_sha256": actual.digest(),
         "source": source.realization["source"],
         "schedule_ir": source.realization["schedule_ir"],

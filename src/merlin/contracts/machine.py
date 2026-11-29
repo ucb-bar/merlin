@@ -222,7 +222,7 @@ def machine_files(design) -> dict[str, str]:
         + (" , Start], [State])" if rules else "], [])")
     )
     catalog = dict(
-        schema="merlin.machine.v1",
+        schema="merlin.machine",
         target=design.name,
         design_sha256=design.sha256,
         instructions=design.isa["instructions"],

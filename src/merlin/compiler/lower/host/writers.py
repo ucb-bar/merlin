@@ -336,7 +336,7 @@ def _prove_lowered_writer_outputs(
         from dataclasses import asdict
 
         return {
-            "schema": "lowered_fresh_writer_results_v1",
+            "schema": "lowered_fresh_writer_results",
             "symbol": wrapper.sym_name.data,
             "borrowed_symbol": contract.borrowed_symbol,
             "result_arguments": list(indices),
@@ -352,7 +352,7 @@ def _prove_lowered_writer_outputs(
             "descriptors": records,
         }
     return {
-        "schema": "lowered_fresh_writer_result_v1",
+        "schema": "lowered_fresh_writer_result",
         "symbol": contract.symbol,
         "borrowed_symbol": contract.borrowed_symbol,
         "result_argument": contract.result_argument,
@@ -700,7 +700,7 @@ def pool_private_writer_workspaces(module, writer_reports, *, stack_budget_bytes
     reports = tuple(report for report in writer_reports if report.get("private_workspaces"))
     if not reports:
         return dict(
-            schema="private_writer_workspace_pool_v1",
+            schema="private_writer_workspace_pool",
             pooled_calls=0,
             allocations=0,
             scope="Empty selection; no source changes",
@@ -800,7 +800,7 @@ def pool_private_writer_workspaces(module, writer_reports, *, stack_budget_bytes
             changed_calls.append(call)
     module.verify()
     result = dict(
-        schema="private_writer_workspace_pool_v1",
+        schema="private_writer_workspace_pool",
         owner_symbol=owner.sym_name.data,
         public_owner_type=str(owner.function_type),
         pooled_calls=len(changed_calls),

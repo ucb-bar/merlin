@@ -60,7 +60,7 @@ Unknown manifest keys, unknown placeholders and extra `global_opt` keys are erro
 **Quantization schemes.** The fields a scheme may constrain are `activation`, `weight`, `accumulator_dtype`, `bias_domain`, `families`, `epilogue` and `dynamic`, as nested objects whose leaves are lists of allowed values. `recipes`, `activation`, `weight` and `accumulator_dtype` are required:
 
 ```json
-{"schema": "merlin.oot.quantization", "recipes": ["quant_recipe_v1"],
+{"schema": "merlin.oot.quantization", "recipes": ["quant_recipe"],
  "activation": {"dtype": ["int8"], "granularity": ["tensor"], "mode": ["static"], "symmetric": [true]},
  "weight": {"dtype": ["int8"], "granularity": ["tensor", "channel"], "mode": ["static"], "symmetric": [true]},
  "accumulator_dtype": ["int32"], "bias_domain": ["accumulator", "float"], "families": ["contraction"]}

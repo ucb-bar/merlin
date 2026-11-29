@@ -152,8 +152,9 @@ def test_the_reference_interpreter_runs_an_interface_program():
 def _renamed(design, name):
     from dataclasses import replace
 
-    views = ("software", "numerics", "isa", "application")
-    return replace(design, **{v: {**getattr(design, v), "target": name} for v in views if "target" in getattr(design, v)})
+    views = ("software", "numerics", "isa", "application", "configuration")
+    return replace(design, **{v: {**getattr(design, v), "target": name} for v in views
+                              if getattr(design, v) is not None and "target" in getattr(design, v)})
 
 
 def test_two_units_follow_the_preference_order_and_per_site_choices():

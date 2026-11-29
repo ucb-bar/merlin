@@ -14,11 +14,8 @@ from pathlib import Path
 
 # ---- library_sources ---------------------------------------------------------------------------
 
-# The single reviewed shared-compiler SDK release. Earlier releases are retired:
-# their frozen runs keep their archived environment, and no current entry point
-# reinterprets current sources as one of them.
-CURRENT_SDK_VERSION = 30
-# Adapted for the migration: the donor's SDK30 roster listed 242 modules; this roster lists only
+# The single reviewed shared-compiler library.
+# Adapted for the migration: the donor's roster listed 242 modules; this roster lists only
 # those migrated so far (134). Source identities therefore differ from donor receipts.
 CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.dialects.visibility",
@@ -158,23 +155,16 @@ CURRENT_LIBRARY_MODULES = (
 )
 
 
-def require_current_sdk(version, *, what="shared compiler inventory"):
-    """Refuse any SDK selection other than the current release, naming the retired one."""
-    if type(version) is not int or version != CURRENT_SDK_VERSION:
-        raise ValueError(f"{what} version {version!r} is retired; only SDK{CURRENT_SDK_VERSION} is available")
-
-
-def library_modules(version=CURRENT_SDK_VERSION):
+def library_modules():
     """Select the closed reviewed inventory; this grants no import access."""
-    require_current_sdk(version)
     return CURRENT_LIBRARY_MODULES
 
 
-def shared_library_sources(*, version=CURRENT_SDK_VERSION):
+def shared_library_sources():
     """Current source identities, equal for every treatment of one library."""
     return {
         name: hashlib.sha256(Path(importlib.import_module(name).__file__).read_bytes()).hexdigest()
-        for name in library_modules(version)
+        for name in library_modules()
     }
 
 
@@ -188,7 +178,7 @@ def shared_library_sources(*, version=CURRENT_SDK_VERSION):
 # unless ``MERLIN_SCHEDULING_ADMISSION_REPORT=0``, one bounded line per distinct decision goes to
 # stderr, which the host retains per invocation. They are advisory author feedback produced by the
 # copy of this module the compiler imports: never a qualification, grant or performance claim.
-ADMISSION_SCHEMA = "merlin.scheduling_admission.v1"
+ADMISSION_SCHEMA = "merlin.scheduling_admission"
 ADMISSION_PREFIX = "merlin-scheduling-admission: "
 ADMISSION_ENV = "MERLIN_SCHEDULING_ADMISSION_REPORT"
 ADMISSION_LIMIT = 64

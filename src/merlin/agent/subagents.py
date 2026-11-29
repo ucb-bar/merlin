@@ -14,7 +14,7 @@ Adding a role means writing ``prompts/roles/<role>.md``, defining a
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -62,14 +62,17 @@ class Subagent:
     # True: the session receives the experiment's tool grant. False: shell only.
     granted_tools: bool = True
 
-    def instructions(self, task_instructions: str, tools: Sequence[ToolSpec] = ()) -> str:
+    def instructions(
+        self, task_instructions: str, tools: Sequence[ToolSpec] = (), bound: Mapping[str, Collection[str]] = {}
+    ) -> str:
         """Developer instructions: harness rules, this role, the granted tools, the task's own instructions.
 
+        ``bound`` names, per tool, the parameters the run supplies (``task.tool_inputs``).
         They stay fixed for the whole run, so they sit in the cached prompt prefix.
         """
         parts = [prompts.text("developer/harness"), prompts.text(f"roles/{self.role}")]
         if self.granted_tools and tools:
-            parts.append(prompts.render("developer/tools", tools=tools_section(tools)))
+            parts.append(prompts.render("developer/tools", tools=tools_section(tools, bound)))
         if task_instructions.strip():
             parts.append("# Task instructions\n\n" + task_instructions.strip())
         return "\n\n".join(parts) + "\n"
@@ -78,8 +81,11 @@ class Subagent:
         return replace(base, sandbox=self.sandbox, tools=toolset if self.granted_tools else Toolset())
 
 
-def tools_section(tools: Sequence[ToolSpec]) -> str:
-    """One entry per granted tool: its guide from ``prompts/tools/``, or else its summary and actions."""
+def tools_section(tools: Sequence[ToolSpec], bound: Mapping[str, Collection[str]] = {}) -> str:
+    """One entry per granted tool: its guide from ``prompts/tools/``, or else its summary and actions.
+
+    A tool whose inputs the run supplies says so, and uses its ``tools/bound/`` guide when it has one.
+    """
     entries = []
     for tool in tools:
         if tool.transport is Transport.SKILL:
@@ -89,9 +95,13 @@ def tools_section(tools: Sequence[ToolSpec]) -> str:
                 prompts.tool_guide(tool.name) or f"Codex's built-in `{tool.name}` capability is enabled for this run."
             )
         else:
-            body = prompts.tool_guide(tool.name) or "\n".join(
-                [tool.summary, *(f"- `{a.name}`: {a.summary}" for a in tool.actions)]
+            supplied = sorted(bound.get(tool.name, ()))
+            body = prompts.tool_guide(tool.name, bool(supplied)) or "\n".join(
+                [tool.summary, *(f"- `{a.name}`: {a.summary}" for a in tool.served(supplied))]
             )
+            if supplied:
+                params = " and ".join(", ".join(f"`{p}`" for p in supplied).rsplit(", ", 1))
+                body += "\n\n" + prompts.render("tools/_bound", params=params, tool=tool.name)
         entries.append(f"## {tool.name}\n\n{body}")
     if any(t.transport is Transport.BROKER for t in tools):
         entries.append(prompts.text("tools/_paths"))

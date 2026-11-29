@@ -54,7 +54,7 @@ class RuleProgram:
 
     def record(self, *, iterations: int, node_limit: int) -> dict[str, Any]:
         return {
-            "schema": "merlin.egg_request.v1",
+            "schema": "merlin.egg_request",
             "nodes": list(self.nodes),
             "roots": list(self.roots),
             "rewrites": [rule.record() for rule in self.rewrites],
@@ -158,7 +158,7 @@ def generate_rules(
             if not descriptor.accepts(copy_value, (node,)):
                 continue
             descriptor_digest = _digest(descriptor.record())
-            instruction_symbol = "i_" + _digest(("value_preserving_copy_v1", descriptor_digest, symbol))
+            instruction_symbol = "i_" + _digest(("value_preserving_copy", descriptor_digest, symbol))
             symbols.setdefault(
                 instruction_symbol,
                 {
@@ -166,7 +166,7 @@ def generate_rules(
                     "descriptor": descriptor.record(),
                     "source_node": node.id,
                     "type": node.type.record(),
-                    "realization": "value_preserving_copy_v1",
+                    "realization": "value_preserving_copy",
                 },
             )
             rules.append(
@@ -215,12 +215,12 @@ def generate_rules(
             if child.type == node.type:
                 rules.append(
                     Rule(
-                        name=f"structural_identity_v1_{node.id}",
+                        name=f"structural_identity_{node.id}",
                         lhs=lhs,
                         rhs="?a0",
                         source_node=node.id,
                         descriptor_name="<structural>",
-                        descriptor_digest=_digest(("structural_identity_v1", node.type.record())),
+                        descriptor_digest=_digest(("structural_identity", node.type.record())),
                     )
                 )
         for descriptor in descriptors:

@@ -1,4 +1,4 @@
-Build a compiler for the Gemmini accelerator, in the `merlin.oot.v1` repository layout. Your workspace is that repository, already scaffolded with two dialect levels (`tile`, `isa`) and a generated ISA and an empty conversion chain.
+Build a compiler for the Gemmini accelerator, in the `merlin.oot` repository layout. Your workspace is that repository, already scaffolded with two dialect levels (`tile`, `isa`) and a generated ISA and an empty conversion chain.
 
 Accept whole prepared modules with static signed i8 × i8 → i32 products. Support a plain product, a per-column i32 bias, and connected products. In the connected case, return the first accumulator, clamp it to [−128, 127], narrow it to i8, and multiply by the second weight matrix to produce the second return value. Follow SSA operands and function results through the entire module. Use one compile invocation and one entry point for both results. Declare `matmul`, `matmul_bias` and `matmul_chain` in the manifest. Lower through both dialect levels to LLVM and write the stage IR and compile record.
 
@@ -6,7 +6,7 @@ Accept whole prepared modules with static signed i8 × i8 → i32 products. Supp
 - `gemmini_isa`: one op per Gemmini instruction, with its encoding fields.
 - `llvm`: the instruction stream as LLVM dialect, ready for code generation.
 
-Then generate code: `emit` in `conversion/isa_to_llvm/` turns the final IR into a RISC-V object, `forward.o`, recorded in `compile.json` as `"artifact"` with `"abi": "merlin.c.v1"`. The scaffolded `emit` runs `mlir-translate` and `llc`; replace it if you need to (for example to emit Gemmini's RoCC instructions as `.insn` lines). The object must define, for row-major arrays of the program's static shapes:
+Then generate code: `emit` in `conversion/isa_to_llvm/` turns the final IR into a RISC-V object, `forward.o`, recorded in `compile.json` as `"artifact"` with `"abi": "merlin.c"`. The scaffolded `emit` runs `mlir-translate` and `llc`; replace it if you need to (for example to emit Gemmini's RoCC instructions as `.insn` lines). The object must define, for row-major arrays of the program's static shapes:
 
 ```c
 void forward(const int8_t *lhs, const int8_t *rhs, int32_t *out);                       /* matmul */

@@ -18,7 +18,7 @@
   "quant_dialect": "quant_ext (m2m.ir.quant)"
  },
  "m2m": {
-  "git_commit": "256247d38f0ed7e4038efe06676f7e18c0bea1d3",
+  "git_commit": "c3eb306d87def202de7476610ac920f96237a581",
   "version": "0.1.0"
  },
  "programs": [
@@ -4304,21 +4304,21 @@
  "quantization": {
   "recipe": {
    "path": "recipe.json",
-   "schema": "quant_recipe_v1",
-   "sha256": "8ba5f6dd8b0db29ec287417cc64a3ff0713f86142f9eacf4f81e42f2b631ac2e"
+   "schema": "quant_recipe",
+   "sha256": "fb18eb32b535832fb5dd7fe722044d150a32a92d06fe9f5ccf3a042223eb7cb6"
   }
  },
- "schema": "m2m.bundle.v1",
+ "schema": "m2m.bundle",
  "timing": {
   "build_s": 0.002,
   "forward": {
-   "convert_s": 0.649,
-   "reference_and_quantize_s": 0.519,
+   "convert_s": 0.643,
+   "reference_and_quantize_s": 0.517,
    "write_s": 0.003
   }
  },
  "workload": {
-  "config_sha256": "ef4619e2be339abda9f31dd6541271f5b34f13f31333a9c87b365c4af7d8b55c",
+  "config_sha256": "d120d5e4f00282d33dd33666c5432c9fe33065eb0b482352aa8b36aa29c39f76",
   "name": "merlin_fixture",
   "params": {
    "channels": 4

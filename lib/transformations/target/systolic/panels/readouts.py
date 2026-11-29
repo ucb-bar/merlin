@@ -743,7 +743,7 @@ def schedule_dense_readout_overlap(
         readout_source_projection=DenseReadoutCheckingProjection(result.kernel, group_path, rows),
     )
     report.update(
-        schema="merlin.dense_readout_compute_overlap.v1",
+        schema="merlin.dense_readout_compute_overlap",
         input_schedule=result.realization,
         source_identity=result.source_identity,
         schedule_ir=result.realization["schedule_ir"],

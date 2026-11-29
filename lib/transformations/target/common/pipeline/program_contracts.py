@@ -221,7 +221,7 @@ class SelectedProgramContract:
             return actual
 
         record = {
-            "schema": "merlin.selected_final_program_binding.v1",
+            "schema": "merlin.selected_final_program_binding",
             "hardware_byte_capacity": "unknown" if row["limits"]["max_bytes"] is None else "checked",
             "hardware_instruction_capacity": "unknown" if row["limits"]["max_instructions"] is None else "checked",
             "continuation_unavailable": unavailable,
@@ -254,8 +254,8 @@ class SelectedProgramContract:
 
 def resolve_program_contract(declaration, facts, isa, storage):
     row = _fields(declaration, ("schema", "limits", "windows", "branches", "instructions", "continuation"), "contract")
-    if row["schema"] != "merlin.final_program_contract.v1" or isa.word_bits % 8:
-        raise ValueError("selected final program requires its versioned byte-aligned ISA contract")
+    if row["schema"] != "merlin.final_program_contract" or isa.word_bits % 8:
+        raise ValueError("selected final program requires its declared contract and a byte-aligned ISA")
     limits = _fields(row["limits"], ("max_bytes", "max_instructions", "instruction_alignment"), "limits")
     limits = {
         key: None if value is None else resolve_fact_integer(value, facts, label="program " + key, minimum=1)

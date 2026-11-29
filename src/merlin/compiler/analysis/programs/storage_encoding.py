@@ -131,7 +131,7 @@ class GroupedAxesStorage:
     def to_dict(self) -> dict:
         self.validate()
         return {
-            "schema": "grouped_axes_storage_v1",
+            "schema": "grouped_axes_storage",
             "logical_shape": list(self.logical_shape),
             "dtype": self.dtype,
             "axis_groups": [list(group) for group in self.axis_groups],
@@ -143,7 +143,7 @@ class GroupedAxesStorage:
 
     @classmethod
     def from_dict(cls, record: Mapping) -> GroupedAxesStorage:
-        if isinstance(record, Mapping) and record.get("schema") == "factored_tensor_storage_v1":
+        if isinstance(record, Mapping) and record.get("schema") == "factored_tensor_storage":
             return FactoredTensorStorage.from_dict(record)
         fields = {
             "schema",
@@ -158,7 +158,7 @@ class GroupedAxesStorage:
         if (
             not isinstance(record, Mapping)
             or set(record) != fields
-            or record.get("schema") != "grouped_axes_storage_v1"
+            or record.get("schema") != "grouped_axes_storage"
         ):
             raise ValueError("unsupported or incomplete storage encoding contract")
         if any(
@@ -353,7 +353,7 @@ class FactoredTensorStorage:
     def to_dict(self):
         self.validate()
         return dict(
-            schema="factored_tensor_storage_v1",
+            schema="factored_tensor_storage",
             logical_shape=list(self.logical_shape),
             dtype=self.dtype,
             axis_factors=[list(g) for g in self.axis_factors],
@@ -365,7 +365,7 @@ class FactoredTensorStorage:
         if (
             not isinstance(record, dict)
             or set(record) != {"schema", "logical_shape", "dtype", "axis_factors", "physical_axis_order"}
-            or record["schema"] != "factored_tensor_storage_v1"
+            or record["schema"] != "factored_tensor_storage"
             or any(not isinstance(record[k], list) for k in ("logical_shape", "axis_factors", "physical_axis_order"))
             or any(not isinstance(g, list) for g in record["axis_factors"])
         ):

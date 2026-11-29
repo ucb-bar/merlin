@@ -297,8 +297,8 @@ def resolve_storage_contract(declaration, facts, isa, *, configuration=None):
     if type(declaration) is not dict or set(declaration) not in (set(keys), {*keys, "prefetch"}):
         raise ValueError("storage contract has unknown or missing fields")
     row = declaration
-    if row["schema"] != "merlin.temporary_storage_contract.v1":
-        raise ValueError("unknown temporary storage contract version")
+    if row["schema"] != "merlin.temporary_storage_contract":
+        raise ValueError("unknown temporary storage contract schema")
     resources = {r.name: r for r in isa.resources}
 
     def windows(section, local):
@@ -487,7 +487,7 @@ def resolve_storage_contract(declaration, facts, isa, *, configuration=None):
         item = _fields(
             row["prefetch"], ("schema", "max_in_flight", "queue_capacity", "pairs", "independence"), "prefetch contract"
         )
-        if item["schema"] != "merlin.async_prefetch.v1" or item["independence"] != "memory_disjoint":
+        if item["schema"] != "merlin.async_prefetch" or item["independence"] != "memory_disjoint":
             raise ValueError("prefetch requires its exact qualified memory-disjoint overlap schema")
 
         def capacity(reference, label):

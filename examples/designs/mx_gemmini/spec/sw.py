@@ -10,7 +10,7 @@ from .config import (
     ACCUMULATOR_ROW_BYTES,
 )
 
-SOFTWARE = {'schema': 'merlin.design.sw.v1',
+SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'mx_gemmini',
  'configuration': CONFIG["parameters"],
  'memories': {'scratchpad': {'bytes': SCRATCHPAD_BYTES,

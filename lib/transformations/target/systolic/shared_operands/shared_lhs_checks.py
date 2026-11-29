@@ -537,7 +537,7 @@ def verify_compact_dense_group(
         )
     fresh()
     return {
-        "schema": "merlin.compact_dense_group.v1",
+        "schema": "merlin.compact_dense_group",
         "members": len(problems),
         "kernel_sha256": kernel.digest(),
         "static_commands": len(sites),

@@ -4,7 +4,7 @@ Each folder here is one experiment: a task an agent attempts on the Gemmini desi
 
 | Experiment | What the agent does | What it tests |
 | --- | --- | --- |
-| [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot.v1`](../../../../docs/oot-repository-format.md) layout, as a versioned repository | the layout and the compiler-not-library rules (`merlin oot check`), compiling random unseen programs through every level (`merlin oot probe`), and executing them on the Gemmini RTL with every output compared to Merlin's reference (`merlin oot run`; see `compiler/grader/README.md`). |
+| [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot`](../../../../docs/oot-repository-format.md) layout, as a versioned repository | the layout and the compiler-not-library rules (`merlin oot check`), compiling random unseen programs through every level (`merlin oot probe`), and executing them on the Gemmini RTL with every output compared to Merlin's reference (`merlin oot run`; see `compiler/grader/README.md`). |
 | [`raw-matmul/`](raw-matmul) | implements Gemmini's raw signed-i8 → i32 matrix path in Python | that the harness, the grader and the level ladder work on a real design. With int8 operands and 16-wide panels the declared 20-bit partial sum never overflows, so the task is an exact integer matrix product: too easy to separate the levels. Use it as a setup check and a template. |
 
 ## Before the first run
@@ -22,7 +22,8 @@ Each folder here is one experiment: a task an agent attempts on the Gemmini desi
 
    `python -m merlin.agent doctor <run.json>` runs the live checks: the sandbox hides Merlin's source, the tool broker answers, graders can import Merlin, each level's tools load, model and effort are pinned, and private grader directories are hidden.
 
-   `--plan` lists every run with its directory and status, and the problems that would make the study invalid: an unknown tool, two arms with the same grant, a tool that cannot be served, or an unpinned model or effort.
+   `--plan` lists every run with its directory and status, and the problems that would make the study invalid: an unknown tool, two arms with the same grant, a tool that cannot be served, a missing tool input, or an unpinned model or effort.
+4. **RTL facts (compiler experiment).** `compiler/run.json` supplies EL3's `cca` with `examples/designs/gemmini/cca.json` and the RTL facts, and EL4's `circt` with the same facts, through `task.tool_inputs`; the facts directory is `$MERLIN_GEMMINI_FACTS_DIR` (set it in the environment or `.env`). Extract it once with `merlin circt extract ... --name gemmini --out out/tools/circt/gemmini` (the full command is in [`../README.md`](../README.md#rtl-facts)), set `MERLIN_GEMMINI_FACTS_DIR` to that directory, and check it with `python -m merlin.agent doctor examples/designs/gemmini/experiments/compiler/study.json`, which reports each arm's inputs, calls the tools on them and confirms the agent's sandbox cannot read them at any level.
 
 ## Run
 

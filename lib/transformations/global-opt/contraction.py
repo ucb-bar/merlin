@@ -357,7 +357,7 @@ def discover(design, text, *, limit=256):
 
 def _report(design, regions, plans, complete, limit):
     return {
-        "schema": "merlin.dispatch_candidates.v1",
+        "schema": "merlin.dispatch_candidates",
         "design_sha256": design.sha256,
         "rules": [
             "bounded_signed_contraction_and_batch_slices",

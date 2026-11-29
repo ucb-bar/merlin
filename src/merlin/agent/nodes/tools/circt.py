@@ -22,13 +22,15 @@ TOOLS = (
                     Param("name", "str", "design name shown in the report"),
                     Param("out", "out", "directory to write the facts into", required=True),
                 ),
+                # A run that binds circt.facts supplies the extracted facts, so extraction is not offered.
+                produces="facts",
             ),
             Action(
                 "circt_show",
                 "Print one fact with its IR ops and source excerpts, or list all facts.",
                 ("show",),
                 (
-                    Param("out", "path", "directory written by circt_extract", required=True, positional=True),
+                    Param("facts", "path", "directory written by circt_extract", required=True, positional=True),
                     Param("fact", "str", "fact id; omit to list all facts", positional=True),
                     Param("kind", "str", "only list facts of this kind"),
                 ),

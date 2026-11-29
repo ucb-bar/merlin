@@ -54,7 +54,7 @@ assert VMEM_BANK_BYTES & (VMEM_BANK_BYTES - 1) == 0
 assert DMA_SOURCE_IDS == DMA_LINK_SOURCE_IDS
 
 CONFIG = {
-    'schema': 'merlin.design.config.v1',
+    'schema': 'merlin.design.config',
     'target': 'atlas',
     'parameters': {
         'tile': TILE,

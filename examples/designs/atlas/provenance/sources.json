@@ -10,32 +10,32 @@
       "source_path": "examples/designs/atlas/spec/sw.py",
       "differs_from_source_commit": true,
       "reference_sha256": "ee3048bc292f9639f3c1a148f38fed4b3862eb214d15d3c3c50681930e8210dd",
-      "sha256": "2295a26a8f21ee5252dfb2e7796a53125724c52dcf29f015286dc091f76644a5"
+      "sha256": "344637220a714451297c68a72794378022ec5614fe5f04285d613868e1fad0be"
     },
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
       "differs_from_source_commit": true,
       "reference_sha256": "23e7e7ed935205b2cde30fdb232d710c756e9225be64105afcb83ecce20402e7",
-      "sha256": "01c91e93123cb98e5b73f3923531d9179586ae1722670450125b2f5a1025daec"
+      "sha256": "5b39edd6927879c8c9046b4d1cb6f3c7ce5985233c79502dd892c767407b8568"
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/atlas/spec/isa.py",
-      "differs_from_source_commit": false,
+      "differs_from_source_commit": true,
       "reference_sha256": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
-      "sha256": "315a67f6e071fb4fcf12530391d747089dd48342f50ef1abab210334975d0e87"
+      "sha256": "544c1f54bbe38eb710606c930dd0ea3563156a8c38e2979d21a2f7c93901e1d4"
     },
     {
       "path": "spec/app.py",
       "source_path": "examples/designs/atlas/spec/app.py",
       "differs_from_source_commit": true,
       "reference_sha256": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
-      "sha256": "87909844de6f433a95c74a7584a06300196f861c6f33c5da8f3bdb083529b6ae"
+      "sha256": "7b2825221b989036a660dc0b0acb30c2922c99418cf5253fbad4b2c1d67cb7ea"
     },
     {
       "path": "spec/config.py",
-      "sha256": "4df6dd711a72ea3002b832bc368a60ad44d4abaab655c7ab28fe8222cd5619e3",
+      "sha256": "e7602bd6600c675ebf32be99521ac4d3c102bed40e08b2de2a2cbdeea03fe68f",
       "source_path": "examples/designs/atlas/spec/config.py",
       "source_sha256": "4d202c4f42f3a3723016cd8149376537c7b8ff892a01e05d4c1f6f3a6d8f4562"
     }
@@ -45,9 +45,9 @@
     "licenses/hardfloat.txt",
     "licenses/RocketChip-SiFive.txt"
   ],
-  "public_format": "merlin.design.v1",
+  "public_format": "merlin.design",
   "derived_instruction_catalog_sha256": "166e1bb1a3afcdb68214e111a94047680a060ea6974e782f129580b7736277f7",
-  "public_isa_sha256": "baf3e69bd9c4cb94c79faa0a31b0d2df6ed5e3fec4674b7462aadd67b7c71098",
+  "public_isa_sha256": "a150603163d0e8d3669e001b30679cdf39fb21775b53c7d3fbd4df57d465c470",
   "migration_sources": {
     "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
     "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",

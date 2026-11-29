@@ -253,7 +253,7 @@ class SharedProjectionViews:
     def report(self):
         self.__post_init__()
         return {
-            "schema": "merlin.shared_projection_views.v1",
+            "schema": "merlin.shared_projection_views",
             "source": self.source.record(),
             "shape_m_k_n": [self.source.m, self.source.k, self.columns],
             "column_boundaries": list(self.boundaries),
@@ -559,7 +559,7 @@ def bind_dense_projection(
         kernel, views, adapter, column_loop_paths, panel_tiles, readouts, virtual_readout, static_budget
     )
     report = dict(
-        schema="merlin.counted_dense_projection.v1",
+        schema="merlin.counted_dense_projection",
         original_kernel_sha256=kernel.digest(),
         kernel_sha256=actual.digest(),
         views=views.report(),

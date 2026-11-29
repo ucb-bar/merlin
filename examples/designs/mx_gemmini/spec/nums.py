@@ -11,7 +11,7 @@ FORMATS = {
     "lane_storage": unsigned(16),
 }
 
-NUMERICS = {'schema': 'merlin.design.nums.v1',
+NUMERICS = {'schema': 'merlin.design.nums',
  'target': 'mx_gemmini',
  'formats': FORMATS,
  'functions': {},

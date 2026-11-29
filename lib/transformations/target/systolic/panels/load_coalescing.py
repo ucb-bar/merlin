@@ -396,7 +396,7 @@ def _coalesce_tile_load_loops(kernel, *, project, encode, max_tiles, max_static_
         raise ValueError("coalesced target schedule is structurally invalid")
     check_integer_domain(actual, 64)
     return actual, dict(
-        schema="merlin.counted_tile_load_coalescing.v1",
+        schema="merlin.counted_tile_load_coalescing",
         source_sha256=kernel.digest(),
         actual_sha256=actual.digest(),
         changes=changes,
@@ -561,7 +561,7 @@ def propose_tile_store_coalescing(kernel, *, project, encode, max_tiles, max_sta
         access = change["actual_access"]
         access["source"], access["destination"] = access["destination"], access["source"]
         access["output_byte_affine"] = access.pop("source_byte_affine")
-    report["schema"] = "merlin.counted_tile_store_coalescing.v1"
+    report["schema"] = "merlin.counted_tile_store_coalescing"
     report["scope"] = (
         "exact actual store mapping and original readout state; no producer, completion or target qualification grant"
     )

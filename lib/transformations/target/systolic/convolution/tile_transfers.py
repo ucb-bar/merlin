@@ -295,7 +295,7 @@ class ConvolutionComputeEpochLaw:
     hardware entries. Optional ``pending_compute_pairs`` records the selected
     finite pending capacity. Issuing more work than that capacity relies on the
     independently established ready/valid pair-progress law, never extra slots
-    or invented completion. Unknown capacity stays unknown for older bindings.
+    or invented completion. Unrecorded capacity stays unknown.
     """
 
     hardware_identity: str
