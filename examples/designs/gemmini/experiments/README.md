@@ -75,7 +75,7 @@ Copy `raw-matmul/` and change these parts:
 | --- | --- |
 | `verdict` | per round: passed or not and how many checks pass; no check names or details, regressions only as a count |
 | `checks` (default) | the failing checks with details, regressions, the grader summary and advisory tiers |
-| `performance` | plus the last round's cycles per tier, each labelled with fidelity and engine ("4,627 cycles (cycle-approx, spike-timing)", with "fallback: verilator not usable" when a later option of the level ran), per-program cycles, speedup over the baseline, and a cycles column per tier in the round table; a change of engine or fidelity between rounds is stated, never compared |
+| `performance` | plus the last round's cycles per tier, each labelled with fidelity and engine ("4,627 cycles (cycle-approx, spike-timing)", with "fallback: gsim not usable" when a later option of the level ran), per-program cycles, speedup over the baseline, and a cycles column per tier in the round table; a change of engine or fidelity between rounds is stated, never compared |
 | `profile` | plus the engines' profile measurements (busy cycles per unit, utilization, instruction classes, trace files), capped |
 
 A level other than `checks` is part of the grant id (`EL3@performance`), so arms at different levels never compare as equal; `reproduce.json` and `REPORT.md` record it. The study report notes when arms differ in feedback level, warns when they also differ in tools, summarises cycles per tier, fidelity and engine without pooling them, and warns when a tier's fidelity or engine build differs between runs. Final tiers stay invisible at every level. The author's own `oot_run` action is a tool grant, not feedback: its output does not depend on the level.

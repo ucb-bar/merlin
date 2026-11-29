@@ -163,7 +163,7 @@
         ]
       },
       {
-        "name": "verilator",
+        "name": "cycle-accurate",
         "cwd": "grader",
         "timeout_s": 2400,
         "final": true,

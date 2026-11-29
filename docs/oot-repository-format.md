@@ -202,6 +202,7 @@ Each level file lists every option for the level in preference order. An option 
 ```json
 {"schema": "merlin.oot.sims", "target": "gemmini", "fidelity": "cycle-accurate", "about": "...",
  "options": [
+  {"name": "gsim", "driver": "gsim", ...},
   {"name": "verilator", "driver": "verilator",
    "sources": [{"name": "chipyard", "repo": "git@github.com:ucb-bar/chipyard.git", "commit": "0acc1e1d...", "env": "MERLIN_EXT_CHIPYARD"}, ...],
    "build": {"config": "GemminiRocketConfig", "memory_model": "mm_magic", "firrtl_sha256": "da2c38c1...", ...},
@@ -209,8 +210,7 @@ Each level file lists every option for the level in preference order. An option 
                               "or": [{"env": "MERLIN_EXT_CHIPYARD", "path": "sims/verilator/simulator-chipyard.harness-GemminiRocketConfig"}],
                               "sha256": "bfde6359..."}},
    "run": {"args": ["+permissive", "+max-cycles=200000000", "+loadmem={elf}", "+permissive-off", "{elf}"]},
-   "remote": null},
-  {"name": "gsim", "driver": "gsim", ...}]}
+   "remote": null}]}
 ```
 
 - A binary's `env` names a configuration variable (see **Host bindings** below) and `path` is relative to it (`""` when the variable names the file itself); `or` lists further places in order and the first that exists is used; an `optional` role may be absent (Spike's extension library).
@@ -235,10 +235,10 @@ Each level file lists every option for the level in preference order. An option 
 **Pins.** The declaration is the pin. A cycle count means something only for one simulator build: the binary, the RTL it was built from and the settings that change results. A submodule would pin source, not the built binary and its settings, and these are large builds outside the repository. The `.env` files say where each lives on a host; the declaration says which bytes must be there. Binary digests are cached by path, mtime and size in `~/.cache/merlin/sha256.json`, so a check costs a few `stat`s and `git status`. Every verdict carries `metrics.engine` (the option that ran), `metrics.fidelity`, `metrics.engine_choice` and `metrics.engine_build`:
 
 ```json
-"engine_choice": {"by": "fidelity", "preferred": "verilator", "rank": 1,
-                  "skipped": [{"name": "verilator", "reason": "verilator: no simulator: $MERLIN_GEMMINI_VERILATOR is not set; ..."}]},
-"engine_build": {"pinned": true, "state": "match", "declaration": "sims/cycle-accurate.json#gsim", "build": {...},
-                 "sources": [{"name": "gsim", "commit": "...", "checkout": "..."}], "sha256": {"emulator": "62649718..."}}
+"engine_choice": {"by": "fidelity", "preferred": "gsim", "rank": 1,
+                  "skipped": [{"name": "gsim", "reason": "gsim: no gsim emulator for gemmini: set MERLIN_GEMMINI_GSIM ..."}]},
+"engine_build": {"pinned": true, "state": "match", "declaration": "sims/cycle-accurate.json#verilator", "build": {...},
+                 "sources": [{"name": "chipyard", "commit": "...", "checkout": "..."}], "sha256": {"simulator": "bfde6359..."}}
 ```
 
 `state` is `match` or `mismatch` (with `reasons`); with `--unpinned` the record also has `"unpinned": true`.
@@ -256,7 +256,7 @@ Gemmini's declarations (`examples/designs/gemmini/sims/README.md`), as measured 
 | --- | --- | --- | --- |
 | `functional` | `spike` | Spike with `--extension=gemmini` (`libgemmini.so` loaded with `--extlib`); `--isa rv64gcv` for vector code | about 0.2 s per program, compile and link included |
 | `cycle-approx` | `spike-timing` | Annotated Spike: Spike plus a timing model that estimates the cycles of the timed `forward()` call (see below) | 0.2 to 0.4 s per program, compile and link included |
-| `cycle-accurate` | `verilator`, `gsim` | the chipyard Verilator simulation of `GemminiRocketConfig` with SimDRAM's fixed-latency `mm_magic` memory; the same FIRRTL compiled to C++ by gsim with the same memory (`build_receipt.json` beside it must name the binary) | Verilator about 2,600 cycles per second with startup: 3.8 s for a 10x3x1 matmul, 30.5 s for 16x21x20 on the Rocket core alone; gsim about 10% faster |
+| `cycle-accurate` | `gsim`, `verilator` | the elaborated `GemminiRocketConfig` FIRRTL compiled to C++ by gsim, with SimDRAM's fixed-latency `mm_magic` memory (`build_receipt.json` beside it must name the binary); the chipyard Verilator simulation of the same RTL with the same memory | gsim first because it is the cheaper of two that agree cycle for cycle: on 8 fixture programs (`--max-dim 24`, seed 41) 3.4 to 4.7 s per program against Verilator's 3.8 to 5.3 s (about 12% less), identical cycles on all 8; Verilator about 2,600 cycles per second with startup, 30.5 s for 16x21x20 on the Rocket core alone |
 | `fpga-sim` | `firesim` | the Gemmini SoC on an AWS F2 FPGA (`firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3`) through `fpga-run-elf`, up to three ELFs per job; final tiers only (see below) | about 7.5 minutes (447 s) for one job of three tiny programs, almost all of it launching and tearing down the FPGA |
 
 Atlas declares `npu-model-functional` (functional) and `npu-model` (cycle-approx) without drivers yet; for cycle-accurate, `verilator-atlas` (bringup-chipyard's `EE290SimConfig` SoC with atlas-npu `main`, runnable) and then `atlas-arc` (an arcilator model of a fresh AtlasCore elaboration, no driver yet); and for fpga-sim, `firesim-atlas`, marked `unavailable` until an Atlas AGFI exists. MX-Gemmini (`gemmini-mx-cleanup-mixed-prec` 573c801c) declares `spike-mx` (functional: Spike with that branch's libgemmini MX model, loaded with `--extlib`), `spike-mx-timed` (cycle-approx: the same library with its own timing model on, `GEMMINI_MODE=both`, whose summary becomes the profile) and `verilator-mx` (cycle-accurate: the chipyard Verilator simulation of `MxGemminiRocketConfig`). On the branch's `matmul_tiled_fp8_64x64` the timed model reports 4,423 cycles and the RTL 4,376. Its Spike model also executes Gemmini's integer commands, which the MX RTL does not compute, so integer code that passes on `spike-mx` can fail on `verilator-mx` (`examples/designs/<target>/sims/README.md`).

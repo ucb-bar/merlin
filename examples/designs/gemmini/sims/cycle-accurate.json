@@ -2,58 +2,8 @@
   "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "cycle-accurate",
-  "about": "The elaborated GemminiRocketConfig RTL, cycle by cycle, with SimDRAM's mm_magic memory. Both options report identical cycles for the same ELF: verilator first (the engine grading tiers have used), gsim as its fallback.",
+  "about": "The elaborated GemminiRocketConfig RTL, cycle by cycle, with SimDRAM's mm_magic memory. Both options report identical cycles for the same ELF: gsim first (about 12% faster on the fixture programs), verilator as its fallback.",
   "options": [
-    {
-      "name": "verilator",
-      "driver": "verilator",
-      "about": "The Verilator simulation of chipyard's GemminiRocketConfig test harness, with SimDRAM's mm_magic memory (fixed latency, no +dramsim) so it reports the same cycles as gsim for the same ELF.",
-      "sources": [
-        {
-          "name": "chipyard",
-          "repo": "git@github.com:ucb-bar/chipyard.git",
-          "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
-          "env": "MERLIN_EXT_CHIPYARD"
-        },
-        {
-          "name": "gemmini",
-          "repo": "git@github.com:ucb-bar/gemmini.git",
-          "commit": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
-          "env": "MERLIN_EXT_CHIPYARD",
-          "path": "generators/gemmini"
-        }
-      ],
-      "build": {
-        "config": "GemminiRocketConfig",
-        "harness": "chipyard.harness.TestHarness",
-        "firrtl_sha256": "da2c38c1bdc5c7ddf1c12c0d4a10a41323bf420c869351e52f796d41db325485",
-        "verilator": "5.022",
-        "memory_model": "mm_magic"
-      },
-      "binaries": {
-        "simulator": {
-          "env": "MERLIN_GEMMINI_VERILATOR",
-          "path": "",
-          "or": [
-            {
-              "env": "MERLIN_EXT_CHIPYARD",
-              "path": "sims/verilator/simulator-chipyard.harness-GemminiRocketConfig"
-            }
-          ],
-          "sha256": "bfde635982f7b7904089f3f7ea73f0a072644a958251b5695c45f08a64ff9d04"
-        }
-      },
-      "run": {
-        "args": [
-          "+permissive",
-          "+max-cycles=200000000",
-          "+loadmem={elf}",
-          "+permissive-off",
-          "{elf}"
-        ]
-      },
-      "remote": null
-    },
     {
       "name": "gsim",
       "driver": "gsim",
@@ -101,6 +51,56 @@
           "{elf}",
           "+loadmem={elf}",
           "+max-cycles=200000000"
+        ]
+      },
+      "remote": null
+    },
+    {
+      "name": "verilator",
+      "driver": "verilator",
+      "about": "The Verilator simulation of chipyard's GemminiRocketConfig test harness, with SimDRAM's mm_magic memory (fixed latency, no +dramsim) so it reports the same cycles as gsim for the same ELF.",
+      "sources": [
+        {
+          "name": "chipyard",
+          "repo": "git@github.com:ucb-bar/chipyard.git",
+          "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
+          "env": "MERLIN_EXT_CHIPYARD"
+        },
+        {
+          "name": "gemmini",
+          "repo": "git@github.com:ucb-bar/gemmini.git",
+          "commit": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
+          "env": "MERLIN_EXT_CHIPYARD",
+          "path": "generators/gemmini"
+        }
+      ],
+      "build": {
+        "config": "GemminiRocketConfig",
+        "harness": "chipyard.harness.TestHarness",
+        "firrtl_sha256": "da2c38c1bdc5c7ddf1c12c0d4a10a41323bf420c869351e52f796d41db325485",
+        "verilator": "5.022",
+        "memory_model": "mm_magic"
+      },
+      "binaries": {
+        "simulator": {
+          "env": "MERLIN_GEMMINI_VERILATOR",
+          "path": "",
+          "or": [
+            {
+              "env": "MERLIN_EXT_CHIPYARD",
+              "path": "sims/verilator/simulator-chipyard.harness-GemminiRocketConfig"
+            }
+          ],
+          "sha256": "bfde635982f7b7904089f3f7ea73f0a072644a958251b5695c45f08a64ff9d04"
+        }
+      },
+      "run": {
+        "args": [
+          "+permissive",
+          "+max-cycles=200000000",
+          "+loadmem={elf}",
+          "+permissive-off",
+          "{elf}"
         ]
       },
       "remote": null
