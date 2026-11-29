@@ -216,11 +216,12 @@ def s_type(imm, rs2, rs1, f3):
 
 
 MVOUT_WRITES = {"STORE_CMD": {
-    "address": "host_address",
-    "rows": "source_rows",
-    "row_bytes": "source_columns * element_bytes",
-    "row_stride": "LOAD_CMD.host_address",  # the latest LOAD_CMD's rs1 stands in for a configured stride
-    "element_bytes": [{"when": "source_is_accumulator and source_read_full", "format": "accumulator"}, {"format": "operand"}]}}
+    "element_bytes": [{"when": "source_is_accumulator and source_read_full", "format": "accumulator"}, {"format": "operand"}],
+    "regions": [{
+        "address": "host_address",
+        "rows": "source_rows",
+        "row_bytes": "source_columns * element_bytes",
+        "row_stride": "LOAD_CMD.host_address"}]}}  # the latest LOAD_CMD's rs1 stands in for a configured stride
 MVOUT_RS2 = (2 << 48) | (4 << 32) | (1 << 31) | (1 << 29)  # 2 rows of 4 full-width accumulator elements
 
 
@@ -261,8 +262,8 @@ def test_a_command_that_writes_memory_makes_its_footprint_unknown(setup):
     regs = {"x7": MVOUT_RS2, "x8": 0x20}
     lifted = api.lift(target=target, facts=facts, out=tmp / "w", words=_mvout_program(tmp, True), registers=regs)
     store = lifted["events"][1]
-    assert store["memory"] == {"ranges": [[0x100, 0x110], [0x120, 0x130]], "rows": 2, "row_bytes": 16,
-                               "row_stride": 0x20, "element_bytes": 4}
+    assert store["memory"] == {"ranges": [[0x100, 0x110], [0x120, 0x130]], "regions": [
+        {"address": 0x100, "rows": 2, "row_bytes": 16, "row_stride": 0x20, "element_bytes": 4, "bytes": 32}]}
     st = lifted["status"]
     assert st["reason"].startswith("branch on an unknown value") and st["pc"] == 9  # x10 kept its stored value
     notes = [lifted["writes"][str(w)]["note"] for w in st["writes"]]
@@ -310,7 +311,8 @@ def test_values_computed_from_the_chosen_stack_pointer_are_not_stated(setup):
 
 def test_memory_writes_must_name_spec_fields_and_decoded_commands(setup):
     _, facts, _, target = setup
-    _spec_target(target, {"STORE_CMD": {**MVOUT_WRITES["STORE_CMD"], "address": "host_adress"}})
+    store = MVOUT_WRITES["STORE_CMD"]
+    _spec_target(target, {"STORE_CMD": {**store, "regions": [{**store["regions"][0], "address": "host_adress"}]}})
     with pytest.raises(LiftError, match="host_adress is not a field"):
         load_target(target, facts)
     _spec_target(target, {"NOT_DECODED": {"unbounded": "-"}})
@@ -329,3 +331,64 @@ def test_local_memories_must_agree_with_the_rtl_storage(setup):
     # the fixture has 2 banks of 1024 64-bit rows; the Gemmini spec's scratchpad has 4 banks of 4096 128-bit rows
     with pytest.raises(LiftError, match=r"banks 4 \(spec\) vs 2 \(RTL\); rows per bank 4096 \(spec\) vs 1024"):
         load_target(target, facts)
+
+
+LOOPS = {"STORE_CMD": {
+    "configured_by": ["LOAD_CMD"], "slots": 2, "source": "the fixture",
+    "values": {"n": "LOAD_CMD.rows", "at": "LOAD_CMD.local", "prev": "ODD.x"},
+    "shape": ["n"], "addresses": ["at", "prev"],
+    "unrolls_when": "n > 0", "unrolls_to": {"LOAD_CMD": "n * 2"},
+    "overwrites": {"ODD": "go"}}}
+
+
+def test_a_hardware_loop_takes_its_configuration_from_its_own_slot(setup, capsys):
+    tmp, facts, _, target = setup
+    doc = json.loads(target.read_text())
+    doc["formats"] += [{"names": ["STORE_CMD"], "fields": [{"name": "go", "from": "rs1"}]},
+                       {"names": ["ODD"], "fields": [{"name": "x", "from": "rs1"}]}]
+    doc["hardware_loops"] = LOOPS
+    target.write_text(json.dumps(doc))
+    words = [i_type(0x30, 0, 0, 5, 0x13),   # 0: addi x5, x0, 0x30    rows = 3
+             i_type(0x40, 0, 0, 6, 0x13),   # 1: addi x6, x0, 0x40
+             i_type(5, 0, 0, 7, 0x13),      # 2: addi x7, x0, 5
+             command(0b1000011, 7, 0),      # 3: ODD x = 5
+             command(2, 5, 6),              # 4: LOAD_CMD, configures slot 0
+             i_type(1, 0, 0, 8, 0x13),      # 5: addi x8, x0, 1
+             command(3, 8, 0),              # 6: STORE_CMD, launch 0 in slot 0; ODD is overwritten
+             command(3, 8, 0),              # 7: STORE_CMD, launch 1 in slot 1, never configured
+             command(2, 5, 0),              # 8: LOAD_CMD, configures slot 0 again
+             command(3, 8, 0),              # 9: STORE_CMD, launch 2 in slot 0
+             0x00000073]
+    program = tmp / "loops.hex"
+    program.write_text("".join(f"{w:08x}\n" for w in words))
+    lifted = api.lift(target=target, facts=facts, out=tmp / "l", words=program)
+    first, second, third = lifted["hardware_loops"]
+    assert lifted["status"]["hardware_loops"] == {"STORE_CMD": 3}
+    assert (first["slot"], first["shape"], first["addresses"]) == (0, {"n": 3}, {"at": 0x40, "prev": 5})
+    assert first["configured_by"] == {"LOAD_CMD": 4} and first["missing"] == [] and first["unknown"] == {}
+    assert first["unrolls_to"] == {"LOAD_CMD": 6} and first["flags"] == {"go": 1}
+    assert lifted["events"][first["event"]]["loop"] == 0
+    assert (second["slot"], second["missing"], second["configured_by"]) == (1, ["LOAD_CMD"], {"LOAD_CMD": None})
+    assert second["unknown"] == {"n": "LOAD_CMD not issued for this slot", "at": "LOAD_CMD not issued for this slot",
+                                 "prev": "an input is unknown", "unrolls_to": "n > 0 is unknown"}
+    assert second["unrolls_to"] == {"LOAD_CMD": None}
+    assert (third["slot"], third["addresses"]["at"], third["configured_by"]) == (0, 0, {"LOAD_CMD": 8})
+    assert main(["cca", "show", str(tmp / "l")]) == 0
+    out = capsys.readouterr().out
+    assert "hardware loops: STORE_CMD x3" in out and "STORE_CMD #1 at 0x7: n=unknown" in out
+    assert main(["cca", "show", str(tmp / "l"), "--event", str(second["event"])]) == 0
+    assert "not configured for this slot: LOAD_CMD" in capsys.readouterr().out
+
+
+def test_a_banked_form_keeps_its_latest_values_per_selector_value():
+    from types import SimpleNamespace
+
+    from merlin.tools.cca.lifting import _remember
+    target, latest, relative = SimpleNamespace(banks={"CFG.load": "state"}), {}, set()
+    _remember(target, latest, relative, "CFG", {"load.state": 1, "load.stride": 64}, set())
+    _remember(target, latest, relative, "CFG", {"load.state": 2, "load.stride": 8}, {"load.stride"})
+    assert latest == {"CFG.load.state": 2, "CFG.load.stride": 8, "CFG.load.state1.state": 1,
+                      "CFG.load.state1.stride": 64, "CFG.load.state2.state": 2, "CFG.load.state2.stride": 8}
+    assert relative == {"CFG.load.stride", "CFG.load.state2.stride"}
+    _remember(target, latest, relative, "CFG", {"load.state": None, "load.stride": 4}, set())  # any bank
+    assert latest == {"CFG.load.state": None, "CFG.load.stride": 4}

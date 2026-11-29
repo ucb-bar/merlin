@@ -1,6 +1,6 @@
 import pytest
 
-from merlin.tools.cca.effects import EffectError, Expr, Footprint, LocalAddresses, LocalMemory
+from merlin.tools.cca.effects import EffectError, Expr, Footprint, LocalAddresses, LocalMemory, Region
 
 NAMES = {"a", "b", "CFG.store.stride", "sw.line"}
 
@@ -20,17 +20,42 @@ def test_expressions_compute_exactly_and_unknown_inputs_make_them_unknown():
 
 
 def test_a_footprint_needs_its_requirement_and_every_term():
-    fp = Footprint("ST", address=Expr("a", NAMES), row_bytes=Expr("b * element_bytes", NAMES | {"element_bytes"}),
-                   rows=Expr("2", NAMES), row_stride=Expr("CFG.store.stride", NAMES),
-                   elements=((Expr("a == 0x100", NAMES), 4, "wide"), (None, 1, "narrow")),
+    region = Region(None, address=Expr("a", NAMES), row_bytes=Expr("b * element_bytes", NAMES | {"element_bytes"}),
+                    rows=Expr("2", NAMES), row_stride=Expr("CFG.store.stride", NAMES))
+    fp = Footprint("ST", (region,), elements=((Expr("a == 0x100", NAMES), 4, "wide"), (None, 1, "narrow")),
                    requires=Expr("sw.line == 32", NAMES))
     env = {"a": 0x100, "b": 4, "CFG.store.stride": 16, "sw.line": 32}
-    assert fp.evaluate(env, 0xFFFF)["ranges"] == [[0x100, 0x120]]  # 4 wide elements per row, rows touch
+    assert fp.evaluate(env, 0xFFFF) == {"ranges": [[0x100, 0x120]], "regions": [  # 4 wide elements per row, rows touch
+        {"address": 0x100, "rows": 2, "row_bytes": 16, "row_stride": 16, "element_bytes": 4, "bytes": 32}]}
     assert fp.evaluate({**env, "a": 0x200}, 0xFFFF)["ranges"] == [[0x200, 0x204], [0x210, 0x214]]
     assert fp.evaluate({**env, "sw.line": 16}, 0xFFFF) == {"unbounded": "sw.line == 32 does not hold"}
     assert fp.evaluate({**env, "CFG.store.stride": None}, 0xFFFF) == {"unbounded": "row_stride CFG.store.stride is unknown"}
     assert fp.evaluate({**env, "a": None}, 0xFFFF) == {"unbounded": "the element format is unknown"}
-    assert fp.evaluate({**env, "b": 0}, 0xFFFF) == {"ranges": []}
+    assert fp.evaluate({**env, "b": 0}, 0xFFFF) == {"ranges": [], "regions": []}
+
+
+def test_regions_repeat_apply_when_their_condition_holds_and_unite():
+    names = NAMES | {"n"}
+    tiles = Region("tiles", address=Expr("a", names), row_bytes=Expr("4", names), rows=Expr("3", names),
+                   row_stride=Expr("8", names), repeat=((Expr("n", names), Expr("0x100", names)),))
+    tail = Region("tail", address=Expr("a + n * 0x100", names), row_bytes=Expr("4", names), when=Expr("b", names),
+                  requires=Expr("n < 4", names))
+    fp = Footprint("LOOP", (tiles, tail), when=Expr("a != 0", names))
+    out = fp.evaluate({"a": 0x1000, "n": 2, "b": 1}, 0xFFFF)
+    assert out["ranges"] == [[0x1000, 0x1004], [0x1008, 0x100C], [0x1010, 0x1014],
+                             [0x1100, 0x1104], [0x1108, 0x110C], [0x1110, 0x1114], [0x1200, 0x1204]]
+    assert [(r["name"], r["bytes"]) for r in out["regions"]] == [("tiles", 24), ("tail", 4)]
+    assert out["regions"][0]["repeat"] == [[2, 0x100]]
+    assert fp.evaluate({"a": 0x1000, "n": 2, "b": 0}, 0xFFFF)["ranges"][-1] == [0x1110, 0x1114]  # no tail
+    assert fp.evaluate({"a": 0, "n": None, "b": None}, 0xFFFF) == {"ranges": [], "regions": []}  # the footprint's when
+    assert fp.evaluate({"a": 0x1000, "n": 2, "b": None}, 0xFFFF) == {"unbounded": "tail: b is unknown"}
+    assert fp.evaluate({"a": 0x1000, "n": 5, "b": 1}, 0xFFFF) == {"unbounded": "tail: n < 4 does not hold"}
+    assert fp.evaluate({"a": 0x1000, "n": 0, "b": 0}, 0xFFFF)["ranges"] == []  # zero repetitions write nothing
+    # rows and repetitions that touch merge into one range without listing each
+    dense = Region(None, address=Expr("a", names), row_bytes=Expr("8", names), rows=Expr("n", names),
+                   row_stride=Expr("8", names), repeat=((Expr("n", names), Expr("n * 8", names)),))
+    assert Footprint("D", (dense,)).evaluate({"a": 0, "n": 1000}, 0xFFFFFF)["ranges"] == [[0, 8_000_000]]
+    assert Expr("min(a, b) + max(a, b)", NAMES)({"a": 3, "b": 5}) == 8
 
 
 def test_local_rows_decode_to_memory_bank_and_row():

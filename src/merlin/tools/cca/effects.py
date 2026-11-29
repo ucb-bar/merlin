@@ -1,11 +1,16 @@
 """What a command does to the scalar machine's memory, and which local rows its operands name.
 
 A target description declares, per RTL command name, the bytes of the scalar machine's memory the
-command writes (``memory_writes``). Each footprint is a set of expressions over the command's spec
-fields and register operands, the latest value of another command's field (``CONFIG_CMD.store.
-host_stride_bytes``), the spec's selected configuration (``sw.mesh_dim``) and ``element_bytes``,
-chosen from the spec's numeric formats. A command whose footprint is unknown, or declared
-``unbounded``, may have written any byte the lift does not keep.
+command writes (``memory_writes``) and, for a report only, the bytes it reads (``memory_reads``).
+A footprint is a list of regions, each ``rows`` rows of ``row_bytes`` bytes ``row_stride`` apart
+from ``address``, repeated over ``repeat`` (``[count, stride]`` pairs, outermost first). Each term
+is an expression over the command's spec fields and register operands, the latest value of another
+command's field (``CONFIG_CMD.store.host_stride_bytes``), the spec's selected configuration
+(``sw.mesh_dim``) and constants (``config.DMA_MAX_BYTES``), the byte size of each spec format
+(``bytes.operand``), named values of a hardware loop, and ``element_bytes``, chosen from the spec's
+numeric formats. A footprint or region applies only ``when`` its condition holds; an unknown
+condition, an unknown term or a failed ``requires`` makes it unbounded. A command whose footprint
+is unbounded, or declared ``unbounded``, may have written any byte the lift does not keep.
 
 ``local_addresses`` names the spec fields that carry local (scratchpad or accumulator) rows and
 joins each spec memory to the RTL storage fact that implements it; the two must agree on banks,
@@ -15,17 +20,20 @@ rows per bank and row width.
 from __future__ import annotations
 
 import ast
+import math
 import operator
 from dataclasses import dataclass
 
 FUNCTIONS = {"bits": lambda v, low, width: (v >> low) & ((1 << width) - 1),
-             "sext": lambda v, width: (v & ((1 << width) - 1)) - ((v >> (width - 1) & 1) << width)}
+             "sext": lambda v, width: (v & ((1 << width) - 1)) - ((v >> (width - 1) & 1) << width),
+             "min": min, "max": max}
 _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.FloorDiv: operator.floordiv,
            ast.Mod: operator.mod, ast.LShift: operator.lshift, ast.RShift: operator.rshift,
            ast.BitAnd: operator.and_, ast.BitOr: operator.or_}
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
             ast.Gt: operator.gt, ast.GtE: operator.ge}
 MAX_BYTES = 1 << 24  # a larger footprint is treated as unbounded
+MAX_RANGES = 1 << 16  # as is one of more separate byte ranges
 
 
 class EffectError(ValueError):
@@ -46,6 +54,7 @@ class Expr:
 
     def __init__(self, text: str, names: set[str]):
         self.text = text
+        self.names: set[str] = set()
         try:
             self.tree = ast.parse(text, mode="eval").body
         except SyntaxError as error:
@@ -57,6 +66,7 @@ class Expr:
         if name is not None:
             if name not in names:
                 raise EffectError(f"{self.text!r}: {name} is not a field, operand or constant")
+            self.names.add(name)
         elif isinstance(node, ast.Constant) and type(node.value) is int:
             pass
         elif isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
@@ -103,98 +113,227 @@ class Expr:
         return _BINARY[type(node.op)](a, b)
 
 
-@dataclass(frozen=True)
-class Footprint:
-    """The memory one command writes: ``rows`` rows of ``row_bytes`` bytes, ``row_stride`` apart, from ``address``."""
+def _element_bytes(elements: tuple, env: dict) -> int | None:
+    for condition, size, _ in elements:
+        holds = 1 if condition is None else condition(env)
+        if holds is None:
+            return None
+        if holds:
+            return size
+    return None
 
-    command: str
-    address: Expr | None = None
-    row_bytes: Expr | None = None
+
+def _spans(lo: int, hi: int, repeat: list) -> list | None:
+    """``[lo, hi)`` repeated over ``(count, stride)`` pairs, merged; ``None`` past ``MAX_RANGES``."""
+    spans = [(lo, hi)]
+    for count, stride in reversed(repeat):
+        width = max(h for _, h in spans) - min(lo_ for lo_, _ in spans)
+        if len(spans) == 1 and abs(stride) <= width:  # repetitions touch: one span
+            first, last = spans[0][0] + min(0, (count - 1) * stride), spans[0][1] + max(0, (count - 1) * stride)
+            spans = [(first, last)]
+            continue
+        if count * len(spans) > MAX_RANGES:
+            return None
+        spans = _merge([(a + i * stride, b + i * stride) for i in range(count) for a, b in spans])
+    return spans
+
+
+def _merge(spans) -> list:
+    out = []
+    for lo, hi in sorted(spans):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+@dataclass(frozen=True)
+class Region:
+    """``rows`` rows of ``row_bytes`` bytes, ``row_stride`` apart from ``address``, repeated over ``repeat``."""
+
+    name: str | None
+    address: Expr
+    row_bytes: Expr
     rows: Expr | None = None
     row_stride: Expr | None = None
-    elements: tuple = ()  # (condition or None, bytes, format name), the first that holds
+    repeat: tuple = ()  # (count, stride) expression pairs, outermost first
+    when: Expr | None = None
     requires: Expr | None = None
+    elements: tuple = ()  # overrides the footprint's
+
+    def exprs(self):
+        yield from (e for e in (self.address, self.row_bytes, self.rows, self.row_stride, self.when, self.requires) if e)
+        for count, stride in self.repeat:
+            yield from (count, stride)
+        yield from (c for c, _, _ in self.elements if c)
+
+    def evaluate(self, env: dict) -> dict:
+        """``{"spans": [...], ...}`` from ``address``, or ``{"unbounded": why}``; no spans when ``when`` fails."""
+        at = f"{self.name}: " if self.name else ""
+        if self.when is not None:
+            holds = self.when(env)
+            if holds is None:
+                return {"unbounded": f"{at}{self.when.text} is unknown"}
+            if not holds:
+                return {"spans": []}
+        if self.elements:
+            env = {**env, "element_bytes": _element_bytes(self.elements, env)}
+        if "element_bytes" in env and env["element_bytes"] is None:
+            return {"unbounded": f"{at}the element format is unknown"}
+        if self.requires is not None:
+            holds = self.requires(env)
+            if not holds:
+                return {"unbounded": f"{at}{self.requires.text} {'is unknown' if holds is None else 'does not hold'}"}
+        terms = {}
+        for key in ("address", "row_bytes", "rows", "row_stride"):
+            expr = getattr(self, key)
+            if expr is not None:
+                terms[key] = expr(env)
+                if terms[key] is None:
+                    return {"unbounded": f"{at}{key} {expr.text} is unknown"}
+        repeat = []
+        for count, stride in self.repeat:
+            c, s = count(env), stride(env)
+            if c is None or s is None:
+                return {"unbounded": f"{at}repeat {count.text if c is None else stride.text} is unknown"}
+            repeat.append((c, s))
+        rows, row_bytes = terms.get("rows", 1), terms["row_bytes"]
+        stride = terms.get("row_stride", row_bytes)
+        out = {"name": self.name} if self.name else {}
+        out |= {"address": terms["address"], "rows": rows, "row_bytes": row_bytes, "row_stride": stride}
+        if repeat:
+            out["repeat"] = [list(r) for r in repeat]
+        if "element_bytes" in env:
+            out["element_bytes"] = env["element_bytes"]
+        total = rows * row_bytes * math.prod(c for c, _ in repeat)
+        if rows <= 0 or row_bytes <= 0 or any(c <= 0 for c, _ in repeat):
+            return {**out, "spans": []}
+        if total > MAX_BYTES:
+            return {"unbounded": f"{at}{total} bytes exceed {MAX_BYTES} bytes"}
+        spans = _spans(0, row_bytes, [*repeat, (rows, stride)])
+        if spans is None:
+            return {"unbounded": f"{at}more than {MAX_RANGES} separate byte ranges"}
+        return {**out, "spans": spans}
+
+
+@dataclass(frozen=True)
+class Footprint:
+    """The memory one command writes or reads: the union of its regions."""
+
+    command: str
+    regions: tuple[Region, ...] = ()
+    when: Expr | None = None
+    requires: Expr | None = None
+    elements: tuple = ()  # (condition or None, bytes, format name), the first that holds
     unbounded: str | None = None
 
+    @property
+    def names(self) -> set[str]:
+        exprs = [e for e in (self.when, self.requires) if e] + [c for c, _, _ in self.elements if c]
+        exprs += [e for r in self.regions for e in r.exprs()]
+        return set().union(*(e.names for e in exprs))
+
     def evaluate(self, env: dict, mask: int) -> dict:
-        """``{"ranges": [[first, end], ...]}``, or ``{"unbounded": why}`` when the bytes cannot be bounded."""
+        """``{"ranges": [[first, end], ...], "regions": [...]}``, or ``{"unbounded": why}``."""
         if self.unbounded:
             return {"unbounded": self.unbounded}
+        if self.when is not None:
+            holds = self.when(env)
+            if holds is None:
+                return {"unbounded": f"{self.when.text} is unknown"}
+            if not holds:
+                return {"ranges": [], "regions": []}
+        if self.elements:
+            env = {**env, "element_bytes": _element_bytes(self.elements, env)}
+            if env["element_bytes"] is None:
+                return {"unbounded": "the element format is unknown"}
         if self.requires is not None:
             holds = self.requires(env)
             if not holds:
                 return {"unbounded": f"{self.requires.text} {'is unknown' if holds is None else 'does not hold'}"}
-        if self.elements:
-            env = {**env, "element_bytes": self._element_bytes(env)}
-            if env["element_bytes"] is None:
-                return {"unbounded": "the element format is unknown"}
-        terms = {}
-        for key in ("address", "row_bytes", "rows", "row_stride"):
-            expr = getattr(self, key)
-            if expr is None:
-                continue
-            terms[key] = expr(env)
-            if terms[key] is None:
-                return {"unbounded": f"{key} {expr.text} is unknown"}
-        rows, row_bytes = terms.get("rows", 1), terms["row_bytes"]
-        if rows <= 0 or row_bytes <= 0:
-            return {"ranges": []}
-        if rows * row_bytes > MAX_BYTES:
-            return {"unbounded": f"{rows} rows of {row_bytes} bytes exceed {MAX_BYTES} bytes"}
-        stride = terms.get("row_stride", row_bytes)
-        ranges = []
-        for lo in sorted((terms["address"] + r * stride) & mask for r in range(rows)):
-            if ranges and lo <= ranges[-1][1]:
-                ranges[-1][1] = max(ranges[-1][1], lo + row_bytes)
-            else:
-                ranges.append([lo, lo + row_bytes])
-        out = {"ranges": ranges, "rows": rows, "row_bytes": row_bytes, "row_stride": stride}
-        if self.elements:
-            out["element_bytes"] = env["element_bytes"]
-        return out
-
-    def _element_bytes(self, env: dict) -> int | None:
-        for condition, size, _ in self.elements:
-            holds = 1 if condition is None else condition(env)
-            if holds is None:
-                return None
-            if holds:
-                return size
-        return None
+        regions, ranges = [], []
+        for region in self.regions:
+            r = region.evaluate(env)
+            if "unbounded" in r:
+                return r
+            if r["spans"]:
+                spans = [[(r["address"] + lo) & mask, ((r["address"] + lo) & mask) + hi - lo] for lo, hi in r.pop("spans")]
+                ranges += spans
+                regions.append({**r, "bytes": sum(hi - lo for lo, hi in spans)})
+        return {"ranges": [list(s) for s in _merge(ranges)], "regions": regions}
 
 
-def footprints(doc: dict, layouts: dict, patterns: set[str], design) -> dict[str, Footprint]:
-    """Compile a target description's ``memory_writes`` against the spec's fields, formats and configuration."""
+def constants(design) -> dict:
+    """Names every expression may use: ``sw.<parameter>``, ``config.<CONSTANT>`` and ``bytes.<format>``."""
+    if design is None:
+        return {}
+    out = {f"sw.{k}": v for k, v in design.software["configuration"].items() if type(v) is int}
+    out |= {f"config.{k}": v for k, v in ((design.configuration or {}).get("constants") or {}).items() if type(v) is int}
+    out |= {f"bytes.{k}": -(-f["bits"] // 8) for k, f in design.numerics["formats"].items()}
+    return out
+
+
+def _elements(rows, names: set, formats: dict, where: str) -> tuple:
+    out = []
+    for row in rows:
+        fmt = formats.get(row["format"])
+        if fmt is None:
+            raise EffectError(f"{where}: element format {row['format']!r} is not in the spec's formats")
+        out.append((Expr(row["when"], names) if "when" in row else None, -(-fmt["bits"] // 8), row["format"]))
+    return tuple(out)
+
+
+_FOOTPRINT_KEYS = {"when", "requires", "element_bytes", "regions"}
+_REGION_KEYS = {"name", "when", "requires", "element_bytes", "address", "row_bytes", "rows", "row_stride", "repeat"}
+
+
+def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: set[str] = frozenset(),
+               local: dict[str, set[str]] | None = None) -> dict[str, Footprint]:
+    """Compile ``memory_writes`` or ``memory_reads`` against the spec's fields, formats and configuration.
+
+    ``names`` are further names every expression may use; ``local`` adds names per command.
+    """
     if doc and design is None:
-        raise EffectError("memory_writes needs a spec: element formats and fields come from it")
+        raise EffectError("footprints need a spec: element formats and fields come from it")
     others = {f"{name}.{f['name']}" for name, layout in layouts.items() for f in layout.fields}
-    constants = {f"sw.{k}" for k in design.software["configuration"]} if design else set()
+    common = others | set(constants(design)) | set(names)
     formats = design.numerics["formats"] if design else {}
     out = {}
     for name, recipe in doc.items():
         if name not in patterns:
-            raise EffectError(f"memory_writes names {name!r}, which the RTL catalog does not decode")
+            raise EffectError(f"footprint names {name!r}, which the RTL catalog does not decode")
         if "unbounded" in recipe:
             out[name] = Footprint(name, unbounded=recipe["unbounded"])
             continue
         layout = layouts[name]
-        own = {f["name"] for f in layout.fields} | set(layout.registers)
-        elements = []
-        for row in recipe.get("element_bytes", ()):
-            fmt = formats.get(row["format"])
-            if fmt is None:
-                raise EffectError(f"{name}: element format {row['format']!r} is not in the spec's formats")
-            when = Expr(row["when"], own | others | constants) if "when" in row else None
-            elements.append((when, -(-fmt["bits"] // 8), row["format"]))
-        names = own | others | constants | ({"element_bytes"} if elements else set())
-        if "address" not in recipe or "row_bytes" not in recipe or ("rows" in recipe) != ("row_stride" in recipe):
-            raise EffectError(f"{name}: a footprint needs address and row_bytes, and row_stride with rows")
-        unknown = set(recipe) - {"address", "row_bytes", "rows", "row_stride", "element_bytes", "requires"}
-        if unknown:
-            raise EffectError(f"{name}: unknown footprint keys {sorted(unknown)}")
-        exprs = {k: Expr(recipe[k], names) for k in ("address", "row_bytes", "rows", "row_stride", "requires") if k in recipe}
-        out[name] = Footprint(name, elements=tuple(elements), **exprs)
+        own = {f["name"] for f in layout.fields} | set(layout.registers) | (local or {}).get(name, set()) | common
+        unknown = set(recipe) - _FOOTPRINT_KEYS
+        if unknown or not recipe.get("regions"):
+            raise EffectError(f"{name}: a footprint has regions, and may have {sorted(_FOOTPRINT_KEYS - {'regions'})}")
+        elements = _elements(recipe.get("element_bytes", ()), own, formats, name)
+        regions = []
+        for i, r in enumerate(recipe["regions"]):
+            where = f"{name} region {r.get('name', i)}"
+            if set(r) - _REGION_KEYS or "address" not in r or "row_bytes" not in r or ("rows" in r) != ("row_stride" in r):
+                raise EffectError(f"{where}: a region needs address and row_bytes, row_stride with rows, and may have "
+                                  f"{sorted(_REGION_KEYS - {'address', 'row_bytes', 'rows', 'row_stride'})}")
+            mine = _elements(r.get("element_bytes", ()), own, formats, where)
+            scope = own | ({"element_bytes"} if elements or mine else set())
+            exprs = {k: Expr(r[k], scope) for k in ("address", "row_bytes", "rows", "row_stride", "when", "requires") if k in r}
+            repeat = tuple((Expr(c, scope), Expr(s, scope)) for c, s in r.get("repeat", ()))
+            regions.append(Region(r.get("name"), repeat=repeat, elements=mine, **exprs))
+        scope = own | ({"element_bytes"} if elements else set())
+        out[name] = Footprint(name, tuple(regions), elements=elements,
+                              **{k: Expr(recipe[k], scope) for k in ("when", "requires") if k in recipe})
     return out
+
+
+def _shape(region: dict) -> str:
+    text = f"{region['rows']} rows of {region['row_bytes']} bytes every {region['row_stride']}"
+    for count, stride in region.get("repeat", ()):
+        text += f", {count} times every {stride}"
+    return text
 
 
 def write_note(command: str, effect: dict, keep: list) -> str:
@@ -203,7 +342,12 @@ def write_note(command: str, effect: dict, keep: list) -> str:
         kept = ", ".join(f"[0x{lo:x}, 0x{hi:x})" for lo, hi in keep) or "nothing"
         return f"accelerator may have written any memory except {kept} ({command}: {effect['unbounded']})"
     lo, hi = effect["ranges"][0][0], effect["ranges"][-1][1]
-    shape = "" if effect["rows"] == 1 else f", {effect['rows']} rows of {effect['row_bytes']} bytes every {effect['row_stride']}"
+    regions = effect["regions"]
+    if len(regions) == 1 and "name" not in regions[0]:
+        r = regions[0]
+        shape = "" if r["rows"] == 1 and "repeat" not in r else f", {_shape(r)}"
+    else:
+        shape = ": " + "; ".join(f"{r.get('name', 'region')} {_shape(r)}" for r in regions)
     if "relative_to" in effect:
         return f"accelerator wrote memory [sp0{lo:+#x}, sp0{hi:+#x}) where sp0 is {effect['relative_to']} ({command}{shape})"
     return f"accelerator wrote memory [0x{lo:x}, 0x{hi:x}) ({command}{shape})"
