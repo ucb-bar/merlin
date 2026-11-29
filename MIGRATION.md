@@ -80,5 +80,5 @@ Original results remain attributed to their original compiler, frontend, simulat
 - **Not yet:**
   - the protocol recipes' epilogue (`f32` bias codes, one multiplier per 16 columns, behind a layout change for convolutions) is not matched by discovery, so dispatches hold bare contractions;
   - there are no non-contraction device regions;
-  - `merlin oot` repositories still take `merlin.prepared.v1`; accepting `merlin_iface` v1 is in progress on the repository side;
+  - `merlin oot` repositories can take `merlin_iface` v1 and declare their plan, dispatch forms, quantization schemes and knobs (`docs/oot-repository-format.md`, hooks), but no repository yet lowers a whole interface program with its host operations;
   - nothing is executed on a unit.

@@ -4,16 +4,17 @@ Every target compiler lives in its own repository, `<target>-mlir`, in one layou
 
 ```
 <target>-mlir/
-  merlin-oot.json          manifest: flavor, input, dialect levels, conversion chain, compiler command
+  merlin-oot.json          manifest: flavor, input, accepts, families, dialect levels, conversion chain, compiler command
   README.md
   dialect/<level>/         one directory per dialect level, from the input side down to the machine
   conversion/<a>_to_<b>/   one directory per lowering step: input -> level ... -> llvm
-  global-opt/              everything that happens above the dialects
-    pipeline.json          the global passes the driver runs before the first conversion
-    fusion/                fusion hooks and legality
-    passes/                global optimization passes
-    heuristics/            cost models and selection rules, with the facts they use
-    quantization/          how the inputs were quantized (torchao recipe, scheme) and how the compiler consumes it
+  global-opt/              everything that happens above the dialects: the hooks Merlin reads
+    plan.json              merlin.plan.v1: Merlin's library transforms and the fusion choices (merlin_iface.v1 input)
+    pipeline.json          merlin.oot.pipeline.v1: this repository's own passes, run by its driver
+    fusion/README.md       how the compiler lowers each dispatch form it accepts
+    passes/                the passes pipeline.json names
+    heuristics/knobs.json  merlin.oot.knobs.v1: every tunable value, its domain and the facts it rests on
+    quantization/schemes.json  merlin.oot.quantization.v1: the recipes the compiler consumes (README.md: how)
   tools/                   the compiler driver (and <target>-opt for C++)
   tests/                   per dialect level, per conversion, and whole programs
   experiment/              written by Merlin for every version: REPORT.md, reproduce.json
@@ -34,16 +35,65 @@ Every target compiler lives in its own repository, `<target>-mlir`, in one layou
 - **`accepts`:** the program classes the compiler takes (`matmul`, `matmul_bias`; default `matmul`). The probe draws only these.
 - **`extends`, `units`, `operations`:** an SoC repository inherits a base vendored at `base/<target>-mlir/`, adds hardware units, and claims operations on them. The composed compile runs the SoC's conversions down to its last level, then the base's whole chain, then the SoC's last conversion to LLVM. `merlin oot check` verifies the pin and resolves who owns every operation. See [`oot-composition.md`](oot-composition.md) for how base and SoC repositories are organized.
 
-## Where deterministic tooling lives
+## Hooks: what a repository declares, and what Merlin does with it
 
-| What | Where |
-| --- | --- |
-| Target-neutral analysis: fusion candidates and legality proofs, requantization placement, scale folding | Merlin core (`src/merlin/compiler/...`; to be migrated as MIGRATION step 3, "one fusion owner") |
-| How a model was quantized (torchao recipe, schemes) | model2MLIR, recorded in the bundle; Merlin's frontend reads it, and each version's `reproduce.json` lists the recipes found in its inputs |
-| The target's decisions: which candidates it accepts, its cost model, how it consumes scales | the repository's `global-opt/` (`fusion/`, `heuristics/`, `quantization/`, `pipeline.json`) |
-| Making the tooling available to an agent | a tool module in `src/merlin/agent/nodes/tools/`, granted by level so it can be ablated |
+A repository talks to Merlin only through the files below. `merlin oot check` validates every one of them (missing or malformed hooks are errors), and Merlin reads nothing else from the repository. The code is `src/merlin/oot/hooks.py` and `src/merlin/oot/forms.py`.
 
-Once Merlin's fusion and quantization analysis is migrated, `global-opt/pipeline.json` entries will be able to name Merlin-provided passes, so a repository uses them without copying them. That slot is not implemented yet, because there are no such passes on this branch.
+The split follows [lowering.md](lowering.md): anything that decides what the program computes is fixed by model2MLIR (numerics) and Merlin (normalization, legality, outlining). The repository chooses among exact alternatives, writes its own passes, and states its costs.
+
+| Concern | The repository declares | Merlin |
+| --- | --- | --- |
+| Input | `input`: `merlin.prepared.v1` (the frontend's prepared program) or `merlin_iface.v1` (the placed program from `merlin lower`) | hands every program in that form |
+| What it lowers | `accepts`: program classes for prepared input (`matmul`, `matmul_bias`, `matmul_chain`); **dispatch forms** for interface input (below) | the probe and `run` draw exactly these; `merlin oot lower` refuses a dispatch of any other form |
+| Global optimization (Merlin's passes) | `global-opt/plan.json` `transforms`: which exact library passes run (`layout.propagate`, `layout.islands`), in what order, with what options | runs them during lowering and checks the result bit for bit; a pass or option it does not offer is refused |
+| Fusion | `global-opt/plan.json` `placement`: `prefer` (`largest`/`smallest`), per-site `{unit, variant}` or `host`, `shared_operands` | offers only legal alternatives, from the design description (shared discovery); a choice outside the menu is refused |
+| Global optimization (the repository's passes) | `global-opt/pipeline.json` (`merlin.oot.pipeline.v1`): `{name, module}` for xDSL (`module` in `passes/`, exposing `run(text)`), `{name}` for C++ (a pass in `<target>-opt`) | requires every pass reported in `compile.json` `passes`, in pipeline order, before the conversions |
+| Quantization | `global-opt/quantization/schemes.json` (`merlin.oot.quantization.v1`): allowed values per recipe field | refuses a bundle whose recipe falls outside them, before lowering or qualifying; hands an admitted recipe to the driver |
+| Heuristics | `global-opt/heuristics/knobs.json` (`merlin.oot.knobs.v1`): each knob's type, domain, default and `facts`, plus the selected `values` | checks every value against its domain, hands the resolved values to the driver, and requires `compile.json` to report them |
+| Schedule families | `families`: library families the compiler uses (`systolic`, ...) | `check --design` (or `$MERLIN_OOT_DESIGN`) requires the design to have the traits each family states |
+| Per-compile context | `{context}` in `compiler.compile` | writes a `merlin.oot.context.v1` file: input form, knob values, quantization recipe (path, sha256, content), dispatch candidates when a design is set |
+
+Unknown manifest keys, unknown placeholders and extra `global_opt` keys are errors. `global_opt` holds only the pipeline path; the other hooks live at the fixed paths above.
+
+**Dispatch forms.** A form is `dispatch` followed by the features it uses, in this order: `batched` (rank-3 products), `shared` (two bare products sharing their right operand), `bias` (an `i32` bias preloaded per column), `relu`, `scale` (the commit scales, rounds half to even, clamps and narrows to `i8`). So `dispatch` is a bare 2-D product committed in `i32`, and `dispatch_bias_relu_scale` absorbs a whole quantized epilogue. A shared dispatch holds bare products. Which form a model's dispatch takes is decided while lowering: legality from the design, the choice from `plan.json`. A repository that cannot lower a fused form leaves it out of `accepts` and sets `prefer: smallest`, or overrides sites in the plan.
+
+**Quantization schemes.** The fields a scheme may constrain are `activation`, `weight`, `accumulator_dtype`, `bias_domain`, `families`, `epilogue` and `dynamic`, as nested objects whose leaves are lists of allowed values. `recipes`, `activation`, `weight` and `accumulator_dtype` are required:
+
+```json
+{"schema": "merlin.oot.quantization.v1", "recipes": ["quant_recipe_v1"],
+ "activation": {"dtype": ["int8"], "granularity": ["tensor"], "mode": ["static"], "symmetric": [true]},
+ "weight": {"dtype": ["int8"], "granularity": ["tensor", "channel"], "mode": ["static"], "symmetric": [true]},
+ "accumulator_dtype": ["int32"], "bias_domain": ["accumulator", "float"], "families": ["contraction"]}
+```
+
+A recipe field the schemes do not constrain is accepted. The exceptions are `dynamic` and `epilogue`, which change what the compiler must implement: a recipe that uses either one is refused unless the schemes declare it. A bundle without a recipe (fp32) has nothing to admit. The recipe itself is chosen by model2MLIR (torchao, recorded in the bundle); a scheme can only accept or refuse it.
+
+**Knobs.**
+
+```json
+{"schema": "merlin.oot.knobs.v1",
+ "knobs": [{"name": "tile_rows", "type": "int", "default": 16, "min": 1, "max": 64,
+            "facts": ["design: mesh rows (spec/hw.py)"], "summary": "rows per tile"}],
+ "values": {"tile_rows": 32}}
+```
+
+`facts` must say what the value rests on: design fields, RTL facts or measurements. This is what an agent tunes, and nothing else.
+
+## Lowering a model for a repository (`merlin oot lower`)
+
+```
+merlin oot lower [REPO] --bundle PATH --design SPEC [--design SPEC ...] --out DIR [--check final|each|none]
+```
+
+This is `merlin lower` ([lowering.md](lowering.md)) on the repository's terms:
+
+1. The bundle's recipe is admitted against `schemes.json`. A refusal stops here, with each reason.
+2. The program is lowered with the repository's `plan.json`.
+3. Every dispatch's form is checked against `accepts`.
+
+It writes the usual lowering (`interface.mlir`, `placement.json`, `lowering.json` per program), each program's `context.json`, and `hooks.json` (`merlin.oot.lowering.v1`: the plan digest, knob values, recipe admission, and per program the forms census and every refused dispatch with its sites). It exits 1 when a dispatch is refused. `merlin oot compile REPO interface.mlir --out DIR --bundle PATH` then hands one program to the driver with that bundle's recipe in `{context}`.
+
+On the release fixtures with the Gemmini description, the int8 and session programs lower to bare `dispatch` forms only, matching today's legality rules (see lowering.md). The attention fixture's recipe (`dynamic`, `epilogue`, four families) is refused by the scaffold's default schemes.
 
 ## Dialect levels
 
@@ -51,15 +101,21 @@ A repository declares its dialects from the input side down, for example `tile` 
 
 ## The conversion chain
 
-`conversions` must be exactly `input -> levels[0] -> ... -> levels[-1] -> llvm`: one step per pair, in order, with no level skipped and no extra steps. The first step, `conversion/input_to_<first level>/`, is where Merlin's input becomes the target's dialect. Today that input is `merlin.prepared.v1`: the frontend's prepared linalg-on-tensors with static shapes (`src/merlin/compiler/frontend`). The Merlin interface IR will be added as a second accepted input once it is migrated.
+`conversions` must be exactly `input -> levels[0] -> ... -> levels[-1] -> llvm`: one step per pair, in order, with no level skipped and no extra steps. The first step, `conversion/input_to_<first level>/`, is where Merlin's input becomes the target's dialect. That input is one of two forms:
+- `merlin.prepared.v1`, the frontend's prepared linalg-on-tensors with static shapes (`src/merlin/compiler/frontend`);
+- `merlin_iface.v1`, the placed program, in which each region a unit runs is a `merlin_iface.dispatch` and everything else is host work (`src/merlin/compiler/interface`, [lowering.md](lowering.md)).
+
+`merlin oot new --input merlin_iface.v1` scaffolds the second.
 
 ## The compiler interface
 
 Merlin runs one command per program, the same for both flavors:
 
 ```json
-"compiler": {"build": [...], "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}"]}
+"compiler": {"build": [...], "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--context", "{context}"]}
 ```
+
+The placeholders are `{python}`, `{repo}`, `{input}`, `{out}` and `{context}`; `{input}` and `{out}` are required.
 
 The command must write `{out}/compile.json`:
 
@@ -68,8 +124,11 @@ The command must write `{out}/compile.json`:
  "stages": [{"level": "tile", "ir": "ir/1-tile.mlir"}, {"level": "isa", "ir": "ir/2-isa.mlir"},
             {"level": "llvm", "ir": "ir/3-llvm.mlir"}],
  "passes": ["<global passes>", "convert-input-to-gemmini-tile", "lower-gemmini-tile-to-gemmini-isa", "convert-gemmini-isa-to-llvm"],
+ "knobs": {"tile_rows": 32},
  "artifact": "forward.o", "abi": "merlin.c.v1"}
 ```
+
+`passes` must list every pass in `pipeline.json` in pipeline order, and every conversion. `knobs` must hold exactly the values handed over in `{context}` whenever `knobs.json` declares any.
 
 `merlin oot compile REPO INPUT --out DIR` runs this and checks the record: one stage per level in chain order, each IR file non-empty and holding ops of its dialect, and every conversion pass reported. `merlin.oot.probe.compile()` is the same check as a Python call.
 
@@ -100,7 +159,7 @@ void forward(const int8_t *lhs, const int8_t *rhs, const int32_t *bias, int32_t 
 The probe also refuses the shortcuts a structural check invites:
 
 - dialect names that appear only in comments or strings (ops must start a statement);
-- a final stage that still holds `linalg`, `tensor` or target-dialect ops;
+- a final stage that still holds `linalg`, `tensor`, `merlin_iface` or target-dialect ops;
 - final IR that is identical for programs of different shapes (a fixed kernel).
 
 With `--sandbox` it runs the repository's code under `codex sandbox`. That code may write only to the repository and temporary files, has no network, and cannot read the run's hidden paths (`$MERLIN_LOOP_DENY`, set by the architect for every grader). So the code under test cannot read the answers or tamper with the run while it is graded.
@@ -313,6 +372,7 @@ An agent run that builds a compiler (`loop: "compiler"`, `oot: {...}` in its con
 | Repository | What maps where | Missing |
 | --- | --- | --- |
 | atlas-mlir (C++) | `include/Atlas/*.td` and `lib/*.cpp` split into `dialect/virtual`, `dialect/machine`; `AtlasVirtualToMachine.cpp` → `conversion/virtual_to_machine`; `AtlasToLLVM.cpp` → `conversion/machine_to_llvm`; scheduling and allocation → `global-opt/heuristics` | a C++ `conversion/input_to_virtual` (today a pattern-matching Python importer), manifest, lit tests |
+| gemmini-mlir (full-model backend, Python) | `compiler/backend/isa.py` (command packing) → `dialect/isa`; the dense, conv, elementwise and pool schedulers (89 modules) → `conversion/tile_to_isa` behind a `tile` level; `conversion/input_to_matrix` → `conversion/input_to_tile`; `TUNING_KNOBS.json` (64 knobs) and `tuning.json` → `global-opt/heuristics/knobs.json` with their facts; `source_composition.json` fusion switches → `global-opt/plan.json` placement; `quantized_boundary.py` → `global-opt/quantization/` | Everything: no manifest, dialect levels, `compile.json` or `pyproject.toml`. `compiler.py` puts a vendored Merlin copy (`compiler_library`) on `sys.path`, and the backend imports 74 modules of that old layout (340 import lines). Each import becomes a declared hook above or moves into the backend; the generic scheduling laws come into Merlin's library families |
 | gemmini-refactored (xDSL) | `dialect.py` (semantic and packed forms) → `dialect/tile`, `dialect/isa`; `conversion/from_interface.py` → `conversion/input_to_tile`; `conversion/to_llvm.py` → `conversion/isa_to_llvm`; `TUNING_KNOBS.json` → `global-opt/heuristics` | It is mostly a kernel library: replace the `Golden*` kernels with general lowerings so the probe passes |
 
 ## Machine dialects and complete captured phases
