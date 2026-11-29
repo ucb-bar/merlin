@@ -109,6 +109,28 @@ def test_described_instruction_rtl_never_decodes_is_absent_not_refused():
         hardware_facts.check(stale)
 
 
+def test_undeclared_banks_join_the_only_store_of_the_declared_bytes():
+    def accumulator(banks, slices, width):
+        return Fact("storage.Acc.banks", "storage", "accumulator",
+                    {"module": "Acc", "memory": "banks", "instances": 2, "banks": banks, "slices": slices,
+                     "depth": 256, "width": width, "total_bytes": 65536, "authored": True},
+                    _evidence("Acc", "src/Acc.scala", 82))
+
+    # a 128-byte row held by two 64-byte memories written together is one RTL word
+    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(accumulator(1, 2, 1024)))
+    assert facts.source(("facts", "memories", "accumulator", "row_bytes")).fact == "storage.Acc.banks"
+    assert _value(facts, "memories", "accumulator", "element_bits") == 16
+    with pytest.raises(FactDisagreement, match="memories/accumulator/row_bytes: the design states 128"):
+        hardware_facts.derive(_design("mx_gemmini"), _factset(accumulator(2, 1, 512)))
+
+
+def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disabled():
+    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_command([v for v in range(128) if v != 28])))
+    assert list(facts.not_decoded) == ["MX_READ_SMEM"]
+    assert "never accepts" in facts.not_decoded["MX_READ_SMEM"]
+    assert "the design marks it disabled: The selected RTL decodes no funct 28" in facts.not_decoded["MX_READ_SMEM"]
+
+
 def test_a_quantity_neither_source_establishes_is_absent_and_refused():
     facts = hardware_facts.derive(_design())
     # A dense store's origin is a software allocation choice, not a hardware number.
@@ -201,3 +223,8 @@ def test_block_scaled_design_lists_the_funct_its_rtl_never_decodes():
     with pytest.raises(IsaSpecError, match="unresolved fact path"):
         _value(facts, "instructions", "MX_READ_SMEM", "fixed", 1, "value")
     assert facts.source(("facts", "instructions", "MX_LOAD_LUT", "fixed", 1, "value")).fact
+    assert "marks it disabled" in facts.not_decoded["MX_READ_SMEM"]
+    # the 128-byte accumulator row is one RTL word of two 64-byte memories written together
+    row = facts.source(("facts", "memories", "accumulator", "row_bytes"))
+    assert row.fact == "storage.AsymmetricTwoPortSyncMem.banks" and _value(facts, "memories", "accumulator",
+                                                                            "row_bytes") == 128

@@ -1,9 +1,15 @@
-"""Memories: depth, width, banks and capacity of every ``seq.firmem`` below the top.
+"""Memories: depth, word width, banks and capacity of every ``seq.firmem`` below the top.
 
 Memories of one module that share a name stem (``banks_0``, ``banks_1``, ...) and a shape are
 banks of one store. The stem drops every trailing index, because Chisel names the copies of
 ``Seq.fill(n)(SyncReadMem(...))`` ``subs_0``, ``subs_0_1``, ``subs_0_2``, ... Capacity counts every
 instance of the module.
+
+Memories of one store whose ports take the same address values, and whose writes the same enable,
+are slices of one word laid side by side, not separate banks: every write lands at one address in
+all of them, so a row is their widths together. ``width`` is the word width, ``slices`` the number
+of memories that hold it, and ``banks`` the independently written arrays of one instance. Reads
+may enable the slices separately (a half-word read) and still address them together.
 """
 
 from __future__ import annotations
@@ -23,32 +29,68 @@ def stem(name: str) -> str:
     return re.sub(r"(_\d+)+$", "", name)
 
 
+def _addressing(ports) -> tuple | None:
+    """The address of every port and the enable of every write, as value identities, or None.
+
+    Two memories with equal addressing are written together at one address. A memory that is never
+    written has no addressing, so it is never taken for a slice of another.
+    """
+    kinds = [_PORTS[op_name(p)] for p in ports]
+    if all(kind == "read" for kind in kinds):
+        return None
+    return tuple(sorted((kind, id(p.operands[1]), id(p.operands[3]) if kind != "read" else 0)
+                        for kind, p in zip(kinds, ports)))
+
+
+def _words(mems, ports) -> list[list]:
+    """``mems`` partitioned into words: memories that share their addressing, in IR order.
+
+    When the words do not all hold the same number of memories, each memory is its own word.
+    """
+    words: dict = {}
+    for index, mem in enumerate(mems):
+        key = _addressing(ports[mem])
+        words.setdefault(key if key is not None else index, []).append(mem)
+    groups = list(words.values())
+    if len({len(group) for group in groups}) != 1:
+        return [[mem] for mem in mems]
+    return groups
+
+
 def extract(design: Design, sources: Sources) -> list[Fact]:
     facts = []
     for module_name, paths in design.paths.items():
         module = design.modules[module_name]
         groups = defaultdict(list)
-        ports = defaultdict(lambda: defaultdict(int))
+        ports = defaultdict(list)
         for op in module.ops():
             if op_name(op) == "seq.firmem":
                 depth, width, mask = _SHAPE.match(str(op.results[0].type)).groups()
                 groups[(stem(text_attr(op, "name") or "mem"), int(depth), int(width), int(mask) if mask else None)].append(op)
             elif op_name(op) in _PORTS:
-                ports[op.operands[0].op][_PORTS[op_name(op)]] += 1
+                ports[op.operands[0].op].append(op)
         for (name, depth, width, mask), mems in groups.items():
-            first = mems[0]
-            port_counts = dict(ports[first])
-            bank_bytes = depth * width // 8
-            total = bank_bytes * len(mems) * len(paths)
-            authored = sources.authored(source_refs(first.location))
+            words = _words(mems, ports)
+            first, slices = words[0], len(words[0])
+            port_counts = defaultdict(int)
+            for port in ports[first[0]]:
+                port_counts[_PORTS[op_name(port)]] += 1
+            word = width * slices
+            bank_bytes = depth * word // 8
+            total = bank_bytes * len(words) * len(paths)
+            authored = sources.authored(source_refs(first[0].location))
+            sliced = f" (each word {slices} memories of {width} bits at one address)" if slices > 1 else ""
+            writes = [p for m in first for p in ports[m] if _PORTS[op_name(p)] != "read"]
+            evidence = [*first, *writes] if slices > 1 else first
             facts.append(Fact(
                 f"storage.{module_name}.{name}", "storage",
-                f"{module_name}.{name}: {len(paths)} instance(s) x {len(mems)} bank(s) x {depth} x {width} bits"
-                f" = {total} bytes",
+                f"{module_name}.{name}: {len(paths)} instance(s) x {len(words)} bank(s) x {depth} x {word} bits"
+                f"{sliced} = {total} bytes",
                 {"module": module_name, "memory": name, "instances": len(paths), "paths": paths[:8],
-                 "banks": len(mems), "depth": depth, "width": width, "mask_bits": mask,
-                 "read_latency": int_attr(first, "readLatency"), "write_latency": int_attr(first, "writeLatency"),
-                 "ports_per_bank": port_counts, "bytes_per_bank": bank_bytes, "total_bytes": total,
+                 "banks": len(words), "slices": slices, "depth": depth, "width": word,
+                 "mask_bits": mask * slices if mask else None,
+                 "read_latency": int_attr(first[0], "readLatency"), "write_latency": int_attr(first[0], "writeLatency"),
+                 "ports_per_bank": dict(port_counts), "bytes_per_bank": bank_bytes, "total_bytes": total,
                  "authored": bool(authored)},
-                tuple(design.evidence(module_name, m, paths[0]) for m in mems[:1])))
+                tuple(design.evidence(module_name, op, paths[0]) for op in evidence)))
     return sorted(facts, key=lambda f: -f.value["total_bytes"])
