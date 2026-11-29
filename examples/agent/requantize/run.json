@@ -36,16 +36,20 @@
         "timeout_s": 60
       },
       {
-        "name": "hidden",
+        "name": "final",
         "argv": [
           "python3",
           "grade.py",
-          "hidden"
+          "final"
         ],
         "cwd": "grader",
-        "timeout_s": 60
+        "timeout_s": 60,
+        "final": true
       }
     ]
+  },
+  "eval": {
+    "seed": 1
   },
   "budget": {
     "max_rounds": 3,

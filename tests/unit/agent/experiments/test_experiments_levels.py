@@ -36,6 +36,12 @@ def test_grant_ids_describe_the_ablation():
     assert last["name"] == "web_search" and last["transport"] == "codex" and "switch" in last["enforced_by"]
 
 
+def test_a_feedback_treatment_is_part_of_the_grant_id_but_grants_no_tool():
+    treated = resolve(3, drop=["cca"], feedback=["unused-tools"])
+    assert treated.id == "EL3-cca~unused-tools" and treated.to_dict()["feedback"] == ["unused-tools"]
+    assert treated.names == resolve(3, drop=["cca"]).names
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
