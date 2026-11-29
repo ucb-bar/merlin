@@ -130,7 +130,7 @@ The command must write `{out}/compile.json`:
 
 `passes` must list every pass in `pipeline.json` in pipeline order, and every conversion. `knobs` must hold exactly the values handed over in `{context}` whenever `knobs.json` declares any.
 
-`merlin oot compile REPO INPUT --out DIR` runs this and checks the record: one stage per level in chain order, each IR file non-empty and holding ops of its dialect, and every conversion pass reported. `merlin.oot.probe.compile()` is the same check as a Python call.
+`merlin oot compile REPO INPUT --out DIR` runs this and checks the record: one stage per level in chain order, each IR file non-empty and holding ops of its dialect, and every conversion pass reported. `merlin.oot.grading.probe.compile()` is the same check as a Python call.
 
 `artifact` and `abi` are optional for `check` and `probe` and required by `merlin oot run`. The artifact is the code generated from the final stage: a RISC-V object file or assembly (`.o`, `.s` or `.S`, inside `{out}`) for RV64GC, `lp64d`, `-mcmodel=medany`. Both scaffolds produce it: the C++ driver and the xDSL repository's last conversion (`emit(text, out)`) run `mlir-translate --mlir-to-llvmir` and `llc -mtriple=riscv64-unknown-elf -code-model=medium -filetype=obj` on the final IR. A target that needs its own code generation (for example `.insn` lines for custom instructions) replaces `emit`.
 
@@ -179,71 +179,89 @@ A grader runs `check` and `probe` as its first two tiers (`["{python}", "-m", "m
 `check` and `probe` are structural: a well-formed but wrong instruction stream passes both. `merlin oot run` executes it, following the ladder rule that a cheap tier may eliminate but never certify:
 
 ```
-merlin oot run [REPO] --engine spike|spike-timing|verilator|gsim|firesim [--count N] [--seed S] [--families ...]
-                      [--max-dim D] [--sandbox] [--verdict] [--baseline REPO] [--isa rv64gcv] [--out DIR] [--unpinned]
+merlin oot run [REPO] [--fidelity functional|cycle-approx|cycle-accurate|fpga-sim | --engine NAME]
+                      [--count N] [--seed S] [--families ...] [--max-dim D] [--sandbox] [--verdict]
+                      [--baseline REPO] [--isa rv64gcv] [--out DIR] [--unpinned] [--design DIR] [--sims DIR]
 ```
 
-For each program drawn, it compiles with the repository's driver (under `codex sandbox` with `--sandbox`; the command sees `RISCV` and the RISC-V GCC toolchain on `PATH`), computes the expected outputs on seeded random inputs with `merlin.verification.reference`, and links the artifact into a small bare-metal harness: inputs and expected outputs embedded, `mcycle` read around one call to `forward`, every output element compared, and the result printed and returned through `tohost`. The harness reuses riscv-tests' `crt.S`, `syscalls.c` and `test.ld`. The ELF then runs on the engine with a time limit (`--timeout`, also the compile limit).
+For each program drawn, it compiles with the repository's driver (under `codex sandbox` with `--sandbox`; the command sees `RISCV` and the RISC-V GCC toolchain on `PATH`), computes the expected outputs on seeded random inputs with `merlin.verification.reference`, and links the artifact into a small bare-metal harness: inputs and expected outputs embedded, `mcycle` read around one call to `forward`, every output element compared, and the result printed and returned through `tohost`. The harness reuses riscv-tests' `crt.S`, `syscalls.c` and `test.ld` (from the chipyard checkout in `MERLIN_EXT_CHIPYARD`; a host without it makes `run --verdict` exit 2, a grader error). The ELF then runs on a simulator with a time limit (`--timeout`, also the compile limit).
 
-| engine | fidelity | what runs | measured on this host |
+### Simulators: fidelity levels, options and pins
+
+The simulators are target-specific, so they are not in Merlin's code: a target's design declares them, one file per fidelity level, in `examples/designs/<target>/sims/` (`merlin.oot.sims`). The design is `--design`, else `$MERLIN_OOT_DESIGN` (set for every grader tier by the architect), else `examples/designs/<target>` for the repository's target; `--sims DIR` names a `sims/` directory directly.
+
+| level | what its cycle counts mean |
+| --- | --- |
+| `functional` | the ISA's semantics only; cycles are not a timing measurement |
+| `cycle-approx` | a timing model applied to the executed instructions: an estimate |
+| `cycle-accurate` | the elaborated RTL, cycle by cycle |
+| `fpga-sim` | the RTL on an FPGA with that platform's memory system; final tiers only |
+
+Each level file lists every option for the level in preference order. An option names a generic *driver* in Merlin (`src/merlin/oot/engines/drivers`: `spike`, `verilator` for a chipyard RTL harness binary, `gsim`, `annotated-spike`, `firesim`; `null` for one declared but not runnable yet), and gives everything target-specific as data: the `binaries` it runs by role, where each is on a host and its sha256; the `sources` it was built from; `build` facts; `run` options (plusargs, extension name, memory map, the window a timing model measures, FireSim's wrapper and results bucket); and `remote` identifiers. Gemmini's cycle-accurate level, abridged:
+
+```json
+{"schema": "merlin.oot.sims", "target": "gemmini", "fidelity": "cycle-accurate", "about": "...",
+ "options": [
+  {"name": "verilator", "driver": "verilator",
+   "sources": [{"name": "chipyard", "repo": "git@github.com:ucb-bar/chipyard.git", "commit": "0acc1e1d...", "env": "MERLIN_EXT_CHIPYARD"}, ...],
+   "build": {"config": "GemminiRocketConfig", "memory_model": "mm_magic", "firrtl_sha256": "da2c38c1...", ...},
+   "binaries": {"simulator": {"env": "MERLIN_GEMMINI_VERILATOR", "path": "",
+                              "or": [{"env": "MERLIN_EXT_CHIPYARD", "path": "sims/verilator/simulator-chipyard.harness-GemminiRocketConfig"}],
+                              "sha256": "bfde6359..."}},
+   "run": {"args": ["+permissive", "+max-cycles=200000000", "+loadmem={elf}", "+permissive-off", "{elf}"]},
+   "remote": null},
+  {"name": "gsim", "driver": "gsim", ...}]}
+```
+
+- A binary's `env` names a configuration variable (environment, else `.env`) and `path` is relative to it (`""` when the variable names the file itself); `or` lists further places in order and the first that exists is used; an `optional` role may be absent (Spike's extension library).
+- `sources` with `env` (and an optional `path` inside it, such as a chipyard submodule) are checked when they are local git checkouts: `HEAD` must be `commit` and the tree clean (untracked `__pycache__` aside). A source with no local checkout is recorded, not checked.
+- `build` records what changes results and is not visible in the binary's name; for gsim also the emitter's digest and flags, read from the `build_receipt.json` beside the emulator.
+- `remote` is for an option with no local binary (FireSim): the hardware configuration, image id and clock, compared with what the platform reports.
+
+**Choosing.** `--fidelity LEVEL` runs the first option of the level that is available on this host and matches its pin. An option that is absent, has no driver, or differs from its pin (unless `--unpinned`) is skipped in favour of the next. If none is usable, that is a grader error naming why each option was skipped. A run never falls back to another level, and only availability and the pin, checked before any work, decide: a failure after an option started (a busy FPGA) is that run's outcome. `--engine NAME` runs one option, searched across the design's levels, with no fallback. With neither, `run` and `qualify` use `functional`, and `qualify --whole-phase` uses `cycle-accurate`.
+
+**Pins.** The declaration is the pin. A cycle count means something only for one simulator build: the binary, the RTL it was built from and the settings that change results. A submodule would pin source, not the built binary and its settings, and these are large builds outside the repository. `.env` says where each lives on a host; the declaration says which bytes must be there. Binary digests are cached by path, mtime and size in `~/.cache/merlin/sha256.json`, so a check costs a few `stat`s and `git status`. Every verdict carries `metrics.engine` (the option that ran), `metrics.fidelity`, `metrics.engine_choice` and `metrics.engine_build`:
+
+```json
+"engine_choice": {"by": "fidelity", "preferred": "verilator", "rank": 1,
+                  "skipped": [{"name": "verilator", "reason": "verilator: no simulator: $MERLIN_GEMMINI_VERILATOR is not set; ..."}]},
+"engine_build": {"pinned": true, "state": "match", "declaration": "sims/cycle-accurate.json#gsim", "build": {...},
+                 "sources": [{"name": "gsim", "commit": "...", "checkout": "..."}], "sha256": {"emulator": "62649718..."}}
+```
+
+`state` is `match` or `mismatch` (with `reasons`); with `--unpinned` the record also has `"unpinned": true`.
+
+```
+merlin oot sims [--target T | --design DIR | --sims DIR] [--check] [--json]
+merlin oot sims --repin ENGINE [--design DIR]
+```
+
+lists every design's options per level, in order, with whether this host can run each, its pin state with the reasons, and the one a run would choose now; a design with no declarations is listed as such. `--check` exits 1 when an installed option differs from its pin. `--repin ENGINE` is for maintainers who rebuilt a simulator: it rewrites that option's entry in its level file from this host (binary digests, source commits, build settings the driver reports), prints the diff, and refuses a source checkout with uncommitted changes. Commit the change with the reason for the rebuild.
+
+Gemmini's declarations (`examples/designs/gemmini/sims/README.md`), as measured on this host:
+
+| level | options, in order | what runs | measured on this host |
 | --- | --- | --- | --- |
-| `spike` | functional | Spike, with `--extension=<target>` when `lib<target>.so` is installed beside it (Gemmini's is); `--isa rv64gcv` for vector code | about 0.2 s per program, compile and link included |
-| `spike-timing` | approximate | Annotated Spike (`$MERLIN_EXT_SPIKE_TIMING`): Spike plus a timing model that estimates the cycles of the timed `forward()` call (see below) | 0.2 to 0.4 s per program, compile and link included |
-| `verilator` | rtl | the chipyard Verilator simulation of the SoC (`$MERLIN_<TARGET>_VERILATOR`, else `sims/verilator/simulator-chipyard.harness-<Target>RocketConfig`), with SimDRAM's fixed-latency `mm_magic` memory | about 2,600 cycles per second with startup: 3.8 s for a 10x3x1 matmul, 30.5 s for 16x21x20 on the Rocket core alone |
-| `gsim` | rtl | the same FIRRTL compiled to C++ by gsim, with the same `mm_magic` memory (`$MERLIN_<TARGET>_GSIM`, else `$MERLIN_GSIM_EMU_<TARGET>`; `build_receipt.json` beside it must name the binary) | about 10% faster than Verilator on these programs: 3.4 s and 27.4 s for the same two |
-| `firesim` | fpga | the Gemmini SoC on an AWS F2 FPGA (`firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3`) through this host's `fpga-run-elf`, up to three ELFs per job; final tiers only (see below) | about 7.5 minutes (447 s) for one job of three tiny programs, almost all of it launching and tearing down the FPGA (the programs themselves ran for under a second) |
+| `functional` | `spike` | Spike with `--extension=gemmini` (`libgemmini.so` installed beside it); `--isa rv64gcv` for vector code | about 0.2 s per program, compile and link included |
+| `cycle-approx` | `spike-timing` | Annotated Spike: Spike plus a timing model that estimates the cycles of the timed `forward()` call (see below) | 0.2 to 0.4 s per program, compile and link included |
+| `cycle-accurate` | `verilator`, `gsim` | the chipyard Verilator simulation of `GemminiRocketConfig` with SimDRAM's fixed-latency `mm_magic` memory; the same FIRRTL compiled to C++ by gsim with the same memory (`build_receipt.json` beside it must name the binary) | Verilator about 2,600 cycles per second with startup: 3.8 s for a 10x3x1 matmul, 30.5 s for 16x21x20 on the Rocket core alone; gsim about 10% faster |
+| `fpga-sim` | `firesim` | the Gemmini SoC on an AWS F2 FPGA (`firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3`) through `fpga-run-elf`, up to three ELFs per job; final tiers only (see below) | about 7.5 minutes (447 s) for one job of three tiny programs, almost all of it launching and tearing down the FPGA |
 
-The two `rtl` engines run the same elaborated RTL (FIRRTL `da2c38c1...`, `GemminiRocketConfig`) with the same memory model, so they agree cycle for cycle and either can grade: on 8 programs of the fixture compiler (622 to 80,768 cycles, seeds 11 and 23, `--max-dim 24`) both reported identical cycles for every program, and the integration test checks this on every host that has both. The agreement covers code the host leaves alone: the two harnesses have separate host-side models of the test chip's host interface (TSI, which also services `printf` through `tohost`), so a region timed right after console output can differ (the likely cause of the one disagreement below). The harness times `forward()` before it prints anything, so its region is clean; of the gemmini-rocc-tests run on both, `tiled_matmul_ws_perf` (37,217 cycles) and `conv_dw` (67,124 Gemmini and 1,065,013 CPU cycles) agreed exactly, and `resadd`'s CPU loop, timed right after a `printf`, took 838 cycles on Verilator and 1,041 on gsim. Cycle numbers from runs before this change are not comparable: Verilator then ran with `+dramsim` (DRAMSim2 timing), which added 1.5-8% on small programs (for example 41,802 instead of 41,192 cycles for a 15x15x15 matmul, 2,615 instead of 2,416 for 10x5x3). The memory model is in each pin's `build`, and FireSim's DRAM model differs again (fidelity `fpga`).
+Atlas declares `npu-model-functional` (functional), `npu-model` (cycle-approx) and `atlas-arc` (cycle-accurate, an arcilator model of a fresh AtlasCore elaboration), all without drivers yet; MX-Gemmini declares none (`examples/designs/<target>/sims/README.md`).
 
-Spike's models are not the hardware: Gemmini's Spike model crashes on Gemmini's no-op address form, which the RTL ignores, so it rejects correct Gemmini code (see the compiler experiment's grader README). Use Spike only where its model is known to match the target, and check any engine against the RTL on a correct compiler before using it as an in-loop tier.
+Gemmini's two cycle-accurate options run the same elaborated RTL (FIRRTL `da2c38c1...`, `GemminiRocketConfig`) with the same memory model, so they agree cycle for cycle and either can grade: on 8 programs of the fixture compiler (622 to 80,768 cycles, seeds 11 and 23, `--max-dim 24`) both reported identical cycles for every program, and the integration test checks this on every host that has both. The agreement covers code the host leaves alone: the two harnesses have separate host-side models of the test chip's host interface (TSI, which also services `printf` through `tohost`), so a region timed right after console output can differ (the likely cause of the one disagreement below). The harness times `forward()` before it prints anything, so its region is clean; of the gemmini-rocc-tests run on both, `tiled_matmul_ws_perf` (37,217 cycles) and `conv_dw` (67,124 Gemmini and 1,065,013 CPU cycles) agreed exactly, and `resadd`'s CPU loop, timed right after a `printf`, took 838 cycles on Verilator and 1,041 on gsim. Cycle numbers from runs before this change are not comparable: Verilator then ran with `+dramsim` (DRAMSim2 timing), which added 1.5-8% on small programs (for example 41,802 instead of 41,192 cycles for a 15x15x15 matmul, 2,615 instead of 2,416 for 10x5x3). The memory model is in each option's `build`, and FireSim's DRAM model differs again (`fpga-sim`).
 
-Tools come from the chipyard checkout in `MERLIN_EXT_CHIPYARD` (environment or `.env`). A host without them makes `run --verdict` exit 2 with no verdict, which the grader reports as a grader error rather than as a failing compiler.
+Spike's models are not the hardware: Gemmini's Spike model crashes on Gemmini's no-op address form, which the RTL ignores, so it rejects correct Gemmini code (see the compiler experiment's grader README). Use Spike only where its model is known to match the target, and check any simulator against the RTL on a correct compiler before using it as an in-loop tier.
 
-### Engine pins
+The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`, `engine`, `fidelity`, `engine_choice`, `engine_build`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.
 
-A cycle count means something only for one engine build: the simulator binary, the RTL it was built from, and the settings that change results (the SoC configuration, the memory model, the plusargs). Each engine is pinned by one file, `src/merlin/oot/engines/pins/<engine>.json`:
+`--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark. `--baseline-from-env` takes the baseline from `$MERLIN_BASELINE`, which the architect sets for every grader of a seeded run to the seed version extracted at `<run_dir>/baseline/`. A tier opts in explicitly, so a performance study is a seeded run whose final tier is `merlin oot run --fidelity cycle-accurate --baseline-from-env ...`.
 
-```json
-{
-  "engine": "gsim",
-  "fidelity": "rtl",
-  "sources": [{"name": "gsim", "repo": "git@github.com:copparihollmann/gsim.git", "commit": "<sha>", "env": "MERLIN_EXT_GSIM"}],
-  "build": {"config": "GemminiRocketConfig", "memory_model": "mm_magic", "firrtl_sha256": "<sha256>", "...": "..."},
-  "binaries": {"gemmini": {"env": "MERLIN_GSIM_EMU_GEMMINI", "path": "", "sha256": "<sha256 of the file>"}},
-  "remote": null
-}
-```
-
-- `binaries` maps a target (or `"*"`, every target) to the file this host runs: `env` names a configuration variable (environment, else `.env`) and `path` is relative to it (`""` when the variable names the file itself). The engine's own resolution wins when it differs (Verilator honours `$MERLIN_<TARGET>_VERILATOR`), so the digest is always of the file that will run. Spike pins both `spike` (`"*"`) and `libgemmini.so` (`"gemmini"`).
-- `sources` are the checkouts the binary was built from. A source with `env` (and an optional `path` inside it, such as a chipyard submodule) is checked when it is a local git checkout: its `HEAD` must be `commit` and its tree clean (untracked `__pycache__` aside). A source with no local checkout is recorded, not checked.
-- `build` records what changes results and is not visible in the binary's name: configuration, FIRRTL digest, memory model, plusargs; for gsim also the emitter's digest and flags, read from the `build_receipt.json` beside the emulator.
-- `remote` is for an engine with no local binary (FireSim): identifiers such as the hardware configuration, image id and clock, which the engine compares with what its platform reports (`Engine.check_remote`).
-
-Why pins and not submodules: a submodule pins source, not the built binary and the settings it was built with, and the simulators here are large builds that live outside the repository. `.env` says where each one lives on a host; the pin says which bytes must be there. Before an engine does any work, `run` and `qualify` compare the installed build with its pin (binary digests are cached by path, mtime and size in `~/.cache/merlin/sha256.json`, so a repeated check costs a few `stat`s and `git status`). A mismatch is a grader error: the command raises, and `--verdict` exits 2 with the reasons, as for a missing engine. `--unpinned` measures anyway, for exploration; the verdict then says so. An engine without a pin file runs unpinned. Every verdict carries `metrics.engine_build`:
-
-```json
-{"pinned": true, "state": "match", "pin": "pins/gsim.json", "build": {...}, "sources": [{"name": "gsim", "commit": "...", "checkout": "..."}],
- "sha256": {"gemmini": "62649718..."}}
-```
-
-`state` is `match`, `mismatch` (with `reasons`), or `unpinned` (no pin file); with `--unpinned` the record also has `"unpinned": true` and `pinned` is false unless the build matched anyway.
-
-```
-merlin oot engines [--target T] [--check] [--json]
-merlin oot engines --repin ENGINE [--target T]
-```
-
-lists every engine with its fidelity, whether this host can run it for each target, and its pin status with the reason (`absent` when the engine is not installed). `--check` exits 1 when an installed engine differs from its pin. `--repin ENGINE` is for maintainers who rebuilt an engine: it rewrites the pin from this host (binary digests, source commits, build settings the engine reports), prints the diff, and refuses a source checkout with uncommitted changes. Commit the new pin with the reason for the rebuild.
-
-The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`, `engine`, `fidelity`, `engine_build`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.
-
-`--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark. `--baseline-from-env` takes the baseline from `$MERLIN_BASELINE`, which the architect sets for every grader of a seeded run to the seed version extracted at `<run_dir>/baseline/`. A tier opts in explicitly, so a performance study is a seeded run whose final tier is `merlin oot run --engine verilator --baseline-from-env ...`.
-
-### Approximate cycles (`spike-timing`)
+### Estimated cycles (`cycle-approx`: `spike-timing`)
 
 `spike-timing` is Annotated Spike, a fork of Spike (`copparihollmann/riscv-isa-sim-gemmini` on GitHub) that observes every executed instruction, and each Gemmini command through a separate provider library, against a resource and price model, and estimates the target cycles of one window. It changes neither execution nor the guest's `mcycle`. Correctness comes from the harness's output under Spike's functional model, as with `spike`; `cycles` is the model's estimate for the instructions between the harness's two `csrr mcycle` reads around `forward()`, not the guest's counter. For each ELF the engine reads those two PCs from `objdump -d` of `main` (the one `jal <forward>` and the nearest `csrr ...,mcycle` on each side) and writes them next to the ELF as a `merlin.spike_scope_binding.v1` file, with the disassembled lines as its evidence. Each program's `profile` (in `metrics.profile_by_program`) holds `estimated_cycles`, `timing_complete`, `engine_qualification`, the window's `instructions`, `busy_cycles` per modeled unit (reservations: they overlap and do not add up to the estimate), `instruction_classes` and the path of the engine's report. When the model cannot time the code (a Gemmini loop FSM instruction, an output-stationary compute, a price it lacks), the program is still correct or wrong by its output, but `cycles` is null and the detail gives the model's first reason.
 
-`$MERLIN_EXT_SPIKE_TIMING` names a directory holding `spike`, `libtiming_provider.so`, `model.json` and `lib<target>.so`; `pins/spike-timing.json` records the build:
+`$MERLIN_EXT_SPIKE_TIMING` names a directory holding `spike`, `libtiming_provider.so`, `model.json` and `libgemmini.so`; `examples/designs/gemmini/sims/cycle-approx.json` declares and pins the build (driver `annotated-spike`; the memory map, extension name and timed window are its `run` options):
 
 - spike-timing `615306cf`, built with `timing/build.py` (configured against Ubuntu 22.04's Boost 1.74 packages, `-O2 -g0`, g++ 11.4); source identity `a0f1ecbc...`.
 - The provider: the source-service bundle (`examples/gemmini/timing/export_source_service.py`, exported with the `merlin-timing` package at Merlin `a3fb7905`), built by its `build_provider.py`.
@@ -266,17 +284,17 @@ Accuracy, measured on 2026-11-29 with these builds, on the same ELFs (sha256 rec
 
 Absolute error: median 28.0%, p95 42.4% over 9 programs, against the fork's own bar of 15% and 30%, which no profile has passed. The error is systematic per kind of code (Rocket loops over-estimated by 23 to 28%, Gemmini under-estimated by 26 to 42%), and within each kind the estimates put the programs in the RTL's order. All 18 runs were correct. `spike-timing` took 0.2 to 0.4 s per program, compile and link included (the engine itself 0.02 to 0.2 s); the RTL took 5 to 32 s. The profile was priced against gSIM and the FireSim memory system, not this SoC's DRAMSim2, which accounts for part of the gap.
 
-`spike-timing` is not a grading engine for cycles. Use it for quick comparisons between variants of one kind of code (the agent's `oot_run` offers it) and grade cycles on an `rtl` or `fpga` engine. As a correctness gate it has `spike`'s limits: on this build a Gemmini compute with the no-op address `0xE0007FFF` crashes both Spike engines (`vector::_M_range_check`) and passes on the RTL.
+`spike-timing` is not a grading engine for cycles. Use it for quick comparisons between variants of one kind of code (the agent's `oot_run` offers it) and grade cycles at `cycle-accurate` or `fpga-sim`. As a correctness gate it has `spike`'s limits: on this build a Gemmini compute with the no-op address `0xE0007FFF` crashes both Spike engines (`vector::_M_range_check`) and passes on the RTL.
 
-### FireSim (`--engine firesim`, final tiers only)
+### FireSim (`--fidelity fpga-sim`, final tiers only)
 
-The `firesim` engine (fidelity `fpga`) runs the same self-checking ELFs on the Gemmini SoC on an AWS F2 FPGA. It certifies a finished compiler on hardware; it is never an in-loop tier.
+The `firesim` option (Gemmini's `fpga-sim` level) runs the same self-checking ELFs on the Gemmini SoC on an AWS F2 FPGA. It certifies a finished compiler on hardware; it is never an in-loop tier.
 
 - **One slot for the whole machine.** There is one F2 and no queue. A job holds it for minutes, so the engine refuses to run unless `MERLIN_FINAL=1` (the architect sets it for final tiers) or `MERLIN_ALLOW_FPGA=1` is in the process environment (it is never read from `.env`). Without either, `run --verdict` exits 2. Another FireSim job in progress (`fpga-run-elf` exit 3, 4 or 75), a failing wrapper or missing results are grader errors too, never a failing compiler. Check the slot with `fpga-status` (read-only).
 - **Batches of three.** All programs are compiled and linked first; then each group of up to three ELFs is one `fpga-run-elf -n <name> --max-cycles <N> ELF...` call, one FPGA per ELF. `--max-cycles` defaults to 2e9 target cycles (`MERLIN_FIRESIM_MAX_CYCLES`, at most 2^31-1 because FireSim reads it with `atoi`); a tiny program's whole run, boot included, is about 8e7. The wrapper runs in its own session and is never killed: the engine waits at least 30 minutes, and if it gives up it leaves the wrapper running so it tears the FPGA down itself.
 - **A hang fails the program.** A program that stops the FPGA (a Gemmini DMA wait that never completes; Gemmini `mvin` with more than 64 int8 columns does this on the FPGA, and Spike does not model it) holds the F2 until the 15-minute stall watchdog kills it. Its check fails with "the 15-minute stall watchdog killed it"; keep FPGA tiers to small shapes (`--max-dim 32`).
 - **How results are found.** The wrapper prints `>> upload <elf> -> s3://<bucket>/firesim-elfs/<name>-<TS>-<i>.elf` per ELF and, at the end, `results -> s3://<bucket>/firesim-runs/<TS>/` (when the SSM output kept it; otherwise the engine takes the first prefix created after submission). That prefix holds every run the manager has kept; this run's ELFs are the `<date>-elf-run/elf-run<slot>/` directories whose `sim-run.sh` names the uploaded file. Each has the `uartlog` (the harness's output and FireSim's `*** PASSED ***` line) and `HW_CFG_SUMMARY`. The engine reads them read-only and writes `firesim.log` (the uartlog under a header naming the job and its S3 location) and `fpga-run-elf.log` into each program's directory.
-- **What the verdict says.** `profile_by_program` gives, per program, `job`, `s3_prefix`, `uartlog`, `ssm_command`, `hw_config`, `agfi`, `host_mhz`, FireSim's whole-run `target_cycles`, `fpga_wall_s`, `max_cycles` and `pinned`. The platform is pinned in `src/merlin/oot/engines/pins/firesim.json` (`remote`: hardware config, AGFI, host clock); a run that reports anything else is a grader error unless the run passes `--unpinned`.
+- **What the verdict says.** `profile_by_program` gives, per program, `job`, `s3_prefix`, `uartlog`, `ssm_command`, `hw_config`, `agfi`, `host_mhz`, FireSim's whole-run `target_cycles`, `fpga_wall_s`, `max_cycles` and `pinned`. The platform is pinned in `examples/designs/gemmini/sims/fpga-sim.json` (`remote`: hardware config, AGFI, host clock; `run`: wrapper, region, results bucket, batch, max cycles); a run that reports anything else is a grader error unless the run passes `--unpinned`.
 - **Cycles do not compare across engines.** The FPGA's memory system (4 MB LLC, DDR3) is not the RTL simulations' (`mm_magic`), so `cycles` from `firesim` compare only with other `firesim` runs on the same pinned platform. On the same three ELFs (two matmuls on the Rocket core, one on Gemmini), the FPGA measured 644, 685 and 763 cycles where Verilator, then still with DRAMSim2, measured 678, 703 and 853: the same results, and timings 3% to 11% apart.
 
 The Gemmini compiler experiment has the tier in a second config, `examples/designs/gemmini/experiments/compiler/run-fpga.json` (`run.json` plus the final tier `fpga`); see its grader README for how to enable and disable it.
@@ -286,8 +304,9 @@ The Gemmini compiler experiment has the tier in a second config, `examples/desig
 `probe` and `run` draw synthetic shapes. `merlin oot qualify` asks whether a compiler handles the contraction sites of a real model, with the model's shapes and data:
 
 ```
-merlin oot qualify [REPO] --bundle PATH [--program NAME] [--sites N] [--seed S] [--engine spike|verilator|gsim]
+merlin oot qualify [REPO] --bundle PATH [--program NAME] [--sites N] [--seed S] [--fidelity LEVEL | --engine NAME]
                           [--max-macs M] [--sandbox] [--verdict] [--timeout T] [--out DIR] [--unpinned]
+                          [--design DIR] [--sims DIR]
 ```
 
 `--bundle` is a model2MLIR `m2m.bundle.v1` directory (default: `$MERLIN_QUALIFY_BUNDLE`). Merlin's frontend admits and prepares it (`merlin.api.prepare`), and every top-level integer contraction of each program (`--program` picks one) is a site: a canonical `i8 x i8 -> i32` matmul, named `<program>.<prov.region_id>`. Convolutions are sites because the capture already lowers them to im2col matmuls; nothing is lowered here. The command then:
@@ -295,7 +314,7 @@ merlin oot qualify [REPO] --bundle PATH [--program NAME] [--sites N] [--seed S] 
 1. chooses `--sites` sites with the seed (default `$MERLIN_EVAL_SEED`, else fresh), one per distinct shape before any repeat; batched sites and sites above `--max-macs` multiply-accumulates (default 2^21) are skipped, and the verdict lists every skipped site with its reason;
 2. writes each chosen site as the probe's `matmul` program at the site's own (M, K, N), in the same `merlin.prepared.v1` form the probe uses;
 3. takes the site's operands from the model: the reference evaluates the prepared program on the bundle's arguments and keeps the activations and weights that reach the site, and checks that the site's program reproduces the model's contraction output exactly. A bundle without stored tensors gets seeded int8 operands instead. Each check says which (`model operands` or `random operands`);
-4. compiles, links and executes each program exactly as `merlin oot run` does, and compares every output element with the reference.
+4. compiles, links and executes each program exactly as `merlin oot run` does, on the simulator chosen the same way (default `--fidelity functional`), and compares every output element with the reference.
 
 The verdict has one check per site, named after the site; `metrics` adds `model` (`<workload>/<format>`), `bundle_sha256` (of `bundle.json`), `sites_total`, `sites_eligible`, `sites_chosen` and `max_macs` to `run`'s cycles; `artifacts` lists one self-checking ELF per site; `skipped` lists the sites not run. A missing bundle or engine, or an engine build that differs from its pin, makes `--verdict` exit 2 (a grader error).
 
@@ -308,13 +327,13 @@ This qualifies the model's contraction layer, not the model. Each site runs alon
 `run` says whether the numbers are right; it does not say why a stream that is wrong is wrong, or flag a hardware rule that a correct-looking run broke (a missing fence before `forward()` returns still passes, because the harness fences before it compares). `merlin oot rtl-checks` reads the accelerator command stream a compiled program issues and checks it against the RTL facts. It is advisory: its verdict says `"advisory": true` and a grade never passes or fails on it.
 
 ```
-merlin oot rtl-checks [REPO] [--facts FACTS] [--count N] [--seed S] [--families ...] [--max-dim D]
+merlin oot rtl-checks [REPO] [--facts FACTS] [--design DIR] [--count N] [--seed S] [--families ...] [--max-dim D]
                              [--sandbox] [--verdict] [--min-level L] [--isa ...] [--out DIR]
 ```
 
 Programs are drawn as `run` draws them (same seed rules, same seeded inputs; `--max-dim` defaults to 16). Each is compiled, and its artifact is linked into a trace harness that calls `forward()` once and holds no expected values. The ELF runs on Spike with `-l --log-commits` and without the accelerator model: each RoCC instruction (custom-0..3) traps as illegal and the harness's handler skips it. Replaying the log's register writes gives every command its `rs1`/`rs2` values; RISC-V fences and host loads and stores that touch an output stay in order. Only `forward()` is traced. Each program's directory under `--out` keeps the compiler output, `trace.c`, the ELF and `trace.json` (`merlin.oot.rocc_trace.v1`). Gemmini's own Spike model is not used, because it rejects address forms the RTL accepts.
 
-The bounds come from RTL facts: `--facts`, else `MERLIN_RTL_FACTS` (environment or `.env`), either `merlin circt extract` output (`merlin.circt_facts.v1`) or the earlier introspection facts. What each command means (classes, which operands are local addresses, which configuration each command reads) is a per-target protocol in `merlin.oot.rtlchecks`; Gemmini has one. Checks, per program:
+The bounds come from RTL facts: `--facts`, else `MERLIN_RTL_FACTS` (environment or `.env`), either `merlin circt extract` output (`merlin.circt_facts.v1`) or the earlier introspection facts. What each command means (the decoder's command names and their classes, which operands are local addresses, which configuration each command reads, which commands store to host memory) is the target's protocol, data in its design: `examples/designs/<target>/rtl-checks.json` (`--design`, else `$MERLIN_OOT_DESIGN`, else the shipped design). Gemmini has one; a target without one is a grader error. Checks, per program:
 
 | check | finds |
 | --- | --- |
@@ -379,6 +398,6 @@ An agent run that builds a compiler (`loop: "compiler"`, `oot: {...}` in its con
 
 `merlin oot new out/gemmini --target gemmini --flavor xdsl --levels tile,isa --design examples/designs/gemmini/spec` seeds the ISA package and its encoding tests. Build the standalone native verifier with CMake from `dialect/isa`. The compiler experiment selects the same generator through `oot.design_input`, which names an input in `task.paths`. The target author supplies tile operations, conversions and the global pipeline. Shared candidate discovery lives in Merlin. When `MERLIN_OOT_DESIGN` is set, Merlin runs shared discovery before invoking the compiler and sets `MERLIN_DISPATCH_CANDIDATES` to a temporary JSON file. The configured design-backed agent experiment supplies this interface both during grading and in the agent’s OOT broker tools. The file binds the incoming IR and design hashes to candidate regions, partitions and search completeness. A driver can read it from a global pass or conversion, select a plan, and lower it. Rewrites must preserve or revalidate those matches.
 
-`merlin oot qualify REPO --whole-phase --bundle BUNDLE --engine verilator --out DIR` passes each entire prepared phase to the OOT compiler in one invocation. It checks the stage record, links the emitted object or assembly against a harness, and compares every result element byte-for-byte with the stored capture, including floating outputs. The output directory must be fresh or empty. The compiler receives the program before the harness is written. With sandboxed grading the bundle and grader output directory are hidden from the compile subprocess. The driver must accept every live result and the host operations between accelerator dispatches.
+`merlin oot qualify REPO --whole-phase --bundle BUNDLE --fidelity cycle-accurate --out DIR` passes each entire prepared phase to the OOT compiler in one invocation. It checks the stage record, links the emitted object or assembly against a harness, and compares every result element byte-for-byte with the stored capture, including floating outputs. The output directory must be fresh or empty. The compiler receives the program before the harness is written. With sandboxed grading the bundle and grader output directory are hidden from the compile subprocess. The driver must accept every live result and the host operations between accelerator dispatches.
 
 A passing whole-phase receipt covers the stored invocation of each phase. Qualification of placement needs a recorded mapping from the source regions and dispatch sites to executed accelerator commands. Qualification of a multi-phase session needs live state and outputs passed across calls and the workload metric evaluated with the application's regression policy. Neither credit follows from the stage names, the existence of kernels, or isolated site grades.
