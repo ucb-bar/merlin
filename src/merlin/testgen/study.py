@@ -7,6 +7,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from merlin.common import cache
+from merlin.common.digest import sha256_text
+from merlin.common.paths import env as config_env
 from merlin.contracts.readout import recipe
 
 
@@ -16,6 +19,21 @@ def _sha(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _producer(python) -> dict:
+    """Which model2MLIR captures: its interpreter and, when it is a checkout, its commit and changes."""
+    found = {"python": os.fspath(Path(python).resolve()) if Path(python).exists() else os.fspath(python)}
+    checkout = config_env("MERLIN_M2M_DIR") or config_env("MERLIN_MODEL2MLIR")
+    if checkout:
+        from merlin.oot.engines.declarations import git_state
+
+        state = git_state(Path(checkout))
+        if state is not None:
+            head, changes = state
+            # uncommitted changes make the commit alone meaningless: key on them as well
+            found |= {"commit": head, "changes": sha256_text("\n".join(changes)) if changes else None}
+    return found
 
 
 def capture_workload(design, workload_id, mapping, producer, settings, dest):
@@ -60,7 +78,18 @@ def capture_workload(design, workload_id, mapping, producer, settings, dest):
             command.extend(["--set", item])
             if Path(value).is_file():
                 assets[key] = _sha(Path(value))
-        subprocess.run(command, check=True)
+        # A capture is a pure function of these inputs: the first study captures and publishes the
+        # bundle in the shared cache, later ones link the same files (no second copy of the weights).
+        inputs = {"capture": workload["capture"], "format": "int8", "recipe_sha256": selected["recipe_sha256"],
+                  "settings": settings, "input_files_sha256": assets, "producer": _producer(producer)}
+        out = command.index("--out") + 1
+
+        def capture(directory):
+            command[out] = str(directory / "bundle")
+            subprocess.run(command, check=True, env={**os.environ, **cache.env()})
+
+        entry = cache.memo("bundles", f"{workload_id}-int8", inputs, capture)
+        cache.materialize(entry / "bundle", bundle)
         captures = json.loads((bundle / "bundle.json").read_text())
         declared = [
             workload.get("capture_phases", {}).get(p, p) for p in workload["phases"]
