@@ -9,10 +9,10 @@ description = "Merlin compiler and development tools"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = ["xdsl==0.72.0", "numpy>=1.26"]
+dependencies = ["xdsl==0.72.0", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pyyaml>=6", "z3-solver"]
+test = ["pytest>=8", "z3-solver"]
 
 [project.scripts]
 merlin = "merlin.cli:main"
