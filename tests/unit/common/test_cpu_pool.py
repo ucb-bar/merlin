@@ -1,0 +1,184 @@
+"""The host-wide CPU allowance (merlin.common.cpu_pool): across processes, by priority, without leaks or deadlocks."""
+
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from merlin.common import cpu_pool
+
+SRC = str(Path(cpu_pool.__file__).resolve().parents[2])
+
+
+def _spawn(code: str, env: dict | None = None, **kwargs) -> subprocess.Popen:
+    environment = {**os.environ, "PYTHONPATH": SRC, **(env or {})}
+    prelude = "import sys, time, os\nfrom merlin.common import cpu_pool\n"
+    return subprocess.Popen([sys.executable, "-c", prelude + code], env=environment, text=True, **kwargs)
+
+
+def _until(predicate, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def test_capacity_and_priority_come_from_the_host_and_the_environment(monkeypatch):
+    monkeypatch.delenv(cpu_pool.CPUS_ENV, raising=False)
+    assert cpu_pool.capacity() == len(os.sched_getaffinity(0))
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "3")
+    assert cpu_pool.capacity() == 3
+    monkeypatch.delenv(cpu_pool.PRIORITY_ENV, raising=False)
+    assert cpu_pool.priority() == cpu_pool.GRADE and cpu_pool.priority(cpu_pool.PREPARE) == cpu_pool.PREPARE
+    for raw, level in (("check", cpu_pool.CHECK), ("CHECK", cpu_pool.CHECK), ("Prepare", cpu_pool.PREPARE),
+                       ("0", cpu_pool.AGENT), ("7", 7), ("urgent", cpu_pool.GRADE), ("-2", 0)):  # fmt: skip
+        monkeypatch.setenv(cpu_pool.PRIORITY_ENV, raw)
+        assert cpu_pool.priority() == level, raw
+    assert cpu_pool.priority(environ={cpu_pool.PRIORITY_ENV: "agent"}) == cpu_pool.AGENT
+    monkeypatch.setenv(cpu_pool.PRIORITY_ENV, "CHECK")  # a slot that names no priority takes the environment's
+    with cpu_pool.slot(label="mine"):
+        assert cpu_pool.status()["holders"][0]["priority"] == cpu_pool.CHECK
+
+
+def test_processes_together_never_hold_more_than_the_capacity(tmp_path, monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "2")
+    log = tmp_path / "log"
+    code = ("with cpu_pool.slot(label='p'):\n"
+            f"    open({str(log)!r}, 'a').write(f'+ {{time.monotonic()}}\\n')\n"
+            f"    time.sleep(0.4)\n"
+            f"    open({str(log)!r}, 'a').write(f'- {{time.monotonic()}}\\n')\n")  # fmt: skip
+    procs = [_spawn(code) for _ in range(5)]
+    assert all(p.wait(60) == 0 for p in procs)
+    events = sorted((float(t), sign) for sign, t in (line.split() for line in log.read_text().splitlines()))
+    running = peak = 0
+    for _, sign in sorted(events, key=lambda e: (e[0], e[1] == "+")):  # an end before a start at the same instant
+        running += 1 if sign == "+" else -1
+        peak = max(peak, running)
+    assert peak == 2 and running == 0
+    assert cpu_pool.status()["held_cpus"] == 0 and cpu_pool.status()["queued"] == 0
+
+
+def test_waiters_in_other_processes_are_served_by_priority_then_arrival(tmp_path, monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
+    log = tmp_path / "order"
+    code = ("level = int(sys.argv[-1])\n"
+            "with cpu_pool.slot(priority=level, label=str(level)):\n"
+            f"    open({str(log)!r}, 'a').write(sys.argv[-1] + '\\n')\n")  # fmt: skip
+    procs = []
+    with cpu_pool.slot(label="parent"):
+        assert cpu_pool.status()["held"] == ["parent"]
+        for n, level in enumerate((cpu_pool.CHECK, cpu_pool.PREPARE, cpu_pool.GRADE, cpu_pool.AGENT, cpu_pool.GRADE)):
+            env = {**os.environ, "PYTHONPATH": SRC}
+            procs.append(subprocess.Popen([sys.executable, "-c", "import sys, time\nfrom merlin.common import "
+                                           "cpu_pool\n" + code, str(level)], env=env, text=True))  # fmt: skip
+            _until(lambda n=n: cpu_pool.status()["queued"] == n + 1)
+    assert all(p.wait(60) == 0 for p in procs)
+    assert log.read_text().split() == ["0", "1", "1", "2", "3"]
+
+
+def test_a_nested_request_reuses_the_held_slot_in_the_thread_its_workers_and_its_children(tmp_path, monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
+    with cpu_pool.slot(label="outer"):
+        assert cpu_pool.held() == 1
+        with cpu_pool.slot(timeout=0.5):  # would never be served: the outer block holds the only slot
+            assert cpu_pool.status()["held_cpus"] == 1
+        seen = []
+        worker = threading.Thread(target=cpu_pool.carry(lambda: seen.append((cpu_pool.held(), _try(1)))))
+        worker.start()
+        worker.join()
+        assert seen == [(1, True)]
+        env = cpu_pool.child_env()
+        assert env[cpu_pool.HELD_ENV] == "1" and env["OMP_NUM_THREADS"] == "1"
+        child = _spawn("with cpu_pool.slot(timeout=2):\n    print(cpu_pool.held())\n", env, stdout=subprocess.PIPE)
+        assert child.communicate(timeout=30)[0].strip() == "1" and child.returncode == 0
+    # A thread that is not handed the slot queues for its own.
+    with cpu_pool.slot(label="outer"):
+        outcome = []
+        thread = threading.Thread(target=lambda: outcome.append(_try(1)))
+        thread.start()
+        thread.join()
+        assert outcome == [False]
+
+
+def test_a_killed_holder_or_waiter_leaves_nothing_behind(monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
+    holder = _spawn("with cpu_pool.slot(label='doomed'):\n    print('held', flush=True)\n    time.sleep(120)\n",
+                    stdout=subprocess.PIPE)  # fmt: skip
+    assert holder.stdout.readline().strip() == "held"
+    assert cpu_pool.status()["held"] == ["doomed"]
+    waiter = _spawn("with cpu_pool.slot(label='waiting'):\n    time.sleep(120)\n")
+    _until(lambda: cpu_pool.status()["queued"] == 1)
+    waiter.send_signal(signal.SIGKILL)
+    holder.send_signal(signal.SIGKILL)
+    holder.wait(10), waiter.wait(10)
+    with cpu_pool.slot(timeout=5, label="after"):
+        found = cpu_pool.status()
+        assert (found["held"], found["held_cpus"], found["queued"]) == (["after"], 1, 0)
+
+
+def test_a_named_limit_caps_concurrency_host_wide(tmp_path, monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "8")
+    running, peak, lock = [0], [0], threading.Lock()
+
+    def one():
+        with cpu_pool.limit("verilator/gemmini", 2, label="sim"), cpu_pool.slot():
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            time.sleep(0.1)
+            with lock:
+                running[0] -= 1
+
+    threads = [threading.Thread(target=one) for _ in range(6)]
+    for t in threads:
+        t.start()
+    with cpu_pool.limit("verilator/gemmini", 2):
+        assert "verilator-gemmini" in cpu_pool.status()["limits"]
+    for t in threads:
+        t.join()
+    assert peak[0] == 2
+
+
+def test_a_request_for_several_cpus_holds_that_many(monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "4")
+    with cpu_pool.slot(3, label="wide"):
+        assert cpu_pool.status()["held_cpus"] == 3 and cpu_pool.child_env({})["MKL_NUM_THREADS"] == "3"
+        assert cpu_pool.status()["holders"][0]["cpus"] == 3
+        outcome = []
+        for cpus in (2, 1):  # another thread: two more do not fit, one does
+            thread = threading.Thread(target=lambda cpus=cpus: outcome.append(_try(cpus)))
+            thread.start()
+            thread.join()
+        assert outcome == [False, True]
+    assert cpu_pool.child_env({"OMP_NUM_THREADS": "7"})["OMP_NUM_THREADS"] == "7"
+    assert cpu_pool.child_env({})["OMP_NUM_THREADS"] == "1" and cpu_pool.HELD_ENV not in cpu_pool.child_env({})
+
+
+def _try(cpus: int) -> bool:
+    try:
+        with cpu_pool.slot(cpus, timeout=0.2):
+            return True
+    except TimeoutError:
+        return False
+
+
+def test_off_waits_for_nothing(monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
+    monkeypatch.setenv(cpu_pool.POOL_ENV, "off")
+    assert cpu_pool.directory() is None
+    with cpu_pool.slot(), cpu_pool.limit("x", 1):
+        assert _try(1) and cpu_pool.held() == 0
+    assert cpu_pool.status()["pool"] == "off" and cpu_pool.status()["held_cpus"] == 0
+
+
+def test_the_pool_lives_in_the_shared_cache_unless_moved(tmp_path, monkeypatch):
+    from merlin.common import cache
+
+    monkeypatch.delenv(cpu_pool.POOL_ENV, raising=False)
+    assert cpu_pool.directory() == cache.root() / "cpu-pool"
+    monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "pool"))
+    with cpu_pool.slot():
+        assert (tmp_path / "pool" / "cpus" / "slot-0").is_file()

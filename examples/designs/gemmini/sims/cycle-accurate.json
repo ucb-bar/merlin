@@ -47,6 +47,8 @@
         }
       },
       "run": {
+        "concurrency": 16,
+        "cpus": 1,
         "args": [
           "{elf}",
           "+loadmem={elf}",
@@ -95,6 +97,8 @@
         }
       },
       "run": {
+        "concurrency": 8,
+        "cpus": 1,
         "args": [
           "+permissive",
           "+max-cycles=200000000",

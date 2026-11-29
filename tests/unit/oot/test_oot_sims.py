@@ -417,3 +417,33 @@ def test_spike_loads_its_extension_by_path_with_the_declared_environment(tmp_pat
     job.dest.mkdir()
     (job.dest / "report.txt").write_text("model: 12 commands")
     assert engine.profile(job, "")["report"] == "model: 12 commands"
+
+
+def test_run_limits_are_declared_per_option_checked_and_held_host_wide(tmp_path, monkeypatch, capsys):
+    from merlin.common import cpu_pool
+
+    sims = tmp_path / "sims"
+    _level(sims, "cycle-accurate", _option("fake-a", run={"concurrency": 2, "cpus": 3}), _option("fake-b"))
+    a, b = _engine(sims, "fake-a"), _engine(sims, "fake-b")
+    assert a.limits == (2, 3) and b.limits == (None, 1)
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "8")
+    with a.hold(priority=cpu_pool.GRADE, label="fake-a p0"):
+        found = cpu_pool.status()
+        assert found["held_cpus"] == 3 and found["limits"] == {"t-fake-a": {"held": 1, "queued": 0}}
+        assert a.env(base.Job(Path("x.elf"), tmp_path, "t", None))["OMP_NUM_THREADS"] == "3"
+    monkeypatch.setenv("MERLIN_TEST_SIM_BIN", str(tmp_path))
+    assert cli.main(["sims", "--sims", str(sims)]) == 0
+    assert "runs: at most 2 at once on this host, 3 CPU slot(s) each" in capsys.readouterr().out
+    for bad in ({"concurrency": 0}, {"cpus": "2"}, {"concurrency": 1.5}, {"cpus": True}):
+        _level(sims, "cycle-accurate", _option("fake-a", run=bad))
+        with pytest.raises(ValueError, match="must be a positive integer"):
+            declarations.levels(sims)
+        assert cli.main(["sims", "--sims", str(sims), "--check"]) == 1
+    assert "run.cpus must be a positive integer" in capsys.readouterr().err
+
+
+def test_the_shipped_rtl_simulators_declare_their_host_limits():
+    for design, name in (("gemmini", "gsim"), ("gemmini", "verilator"), ("atlas", "verilator-atlas"),
+                         ("mx_gemmini", "verilator-mx")):  # fmt: skip
+        concurrency, cpus = engines.build(declarations.option(DESIGNS / design / "sims", name)).limits
+        assert concurrency and 1 <= concurrency <= 32 and cpus >= 1

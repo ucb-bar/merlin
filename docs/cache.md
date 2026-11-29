@@ -41,6 +41,7 @@ directory is on another filesystem.
 | `uv/`, `pip/` | `UV_CACHE_DIR` (with `UV_LINK_MODE=hardlink`), `PIP_CACHE_DIR` | uv, pip |
 | `ccache/` | `CCACHE_DIR`, for Verilator's C++ | ccache |
 | `sha256.json`, `pins.json`, `leases/` | the digest memo, what `gc` keeps, what running experiments hold | Merlin |
+| `cpu-pool/` | the host's shared CPU allowance: one flock'd slot file per CPU, queued requests, named limits ([cpu-pool.md](cpu-pool.md), `merlin cache cpus`) | `merlin.common.cpu_pool` |
 
 Every process Merlin starts gets those variables through `cache.env()`: grader tiers, the agent's
 tool broker, and the tools it runs. A variable you already set wins. `merlin cache env` prints them
