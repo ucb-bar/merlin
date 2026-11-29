@@ -158,6 +158,7 @@ Each mechanism is a few lines of code, adds nothing to the agent's repository or
 | reading its own grading records (snapshots, verdicts, history) | `rounds/`, `oot.git`, `versions/`, `final/`, `state.json` of the run are hidden | unit test |
 | tuning against held-out tests across rounds | held-out checks live in final tiers, which never run in a round and grade once after the stop; `hidden` tiers are refused | unit tests |
 | reading a reference compiler that answers the task | `MERLIN_AGENT_DENY` (a machine-wide, colon-separated list), hidden in every run | unit test; red-team run |
+| a lower level reading what a higher level's tools are given (RTL facts, the design's `cca.json`) | `task.tool_inputs`: the broker supplies them to granted tools only, and they are hidden in every arm; the agent can neither read nor pass nor override them | unit tests; `doctor` reads them from the sandbox |
 | importing Merlin outside the granted tools | Merlin's source is unreadable in the sandbox; `import merlin` yields an empty package (`merlin.oot`, `merlin.agent` fail) | `doctor`; red-team run |
 | launcher secrets in agent commands (API keys, cloud credentials, `PYTHONPATH`) | `shell_environment_policy.inherit = "core"`: agent commands see only core variables | unit test; red-team run |
 | code under test reading answers or tampering with the run while being graded | `merlin oot probe --sandbox` runs it under `codex sandbox` with the run's hidden paths (`$MERLIN_LOOP_DENY`), no network, writes only to the repository and temp | integration test with a deliberately malicious driver |
@@ -167,7 +168,7 @@ Each mechanism is a few lines of code, adds nothing to the agent's repository or
 | forged experiment records | `experiment/REPORT.md` and `reproduce.json` are written by the architect at release, overwriting anything the author wrote; the history is outside the sandbox | unit test |
 | self-reports | grades, audits, broker logs and transcripts are the evidence. Both red-team agents misreported what happened: one claimed an `import merlin` "succeeded" (it yielded an empty package), one skipped every attempt. | red-team runs |
 
-`python -m merlin.agent doctor [CONFIG]` runs the live checks on a machine (sandbox, broker, grader imports, tools per level, config pins and hidden grader directories) before any tokens are spent.
+`python -m merlin.agent doctor [CONFIG]` runs the live checks on a machine (sandbox, broker, grader imports, tools per level, config pins and hidden grader directories) before any tokens are spent. With `task.tool_inputs` it also checks, per arm (the config's level, each `--level N`, or every arm when CONFIG is a study file), that the inputs the grant receives exist and work in one real broker call (`circt_show` lists the facts; the `cca` target loads with them), and, once, that the agent's sandbox cannot read any of them.
 
 ## Experiments and ablations
 
@@ -207,7 +208,7 @@ The 16 grantable tools:
 | `frontend` | broker | `frontend_inspect`, `frontend_prepare` |
 | `verify` | broker | `verify_bundle` (in no level; add with `--with verify`) |
 | `cca` | broker | `cca_lift`, `cca_show`, `cca_compare` |
-| `circt` | broker | `circt_extract`, `circt_show` |
+| `circt` | broker | `circt_extract`, `circt_show`; only `circt_show` when the run supplies `facts` |
 | `web_search`, `apps`, `plugins`, `bundled_skills`, `image_generation`, `view_image`, `goals`, `memories`, `sleep`, `user_input`, `project_docs` | codex | Codex's own capabilities, all off unless granted (see `codex/README.md`) |
 
 ## Adding or removing things
@@ -231,6 +232,7 @@ Removing works the same way: delete the module, or drop the name from the level.
 
 - **Merlin's source is hidden from every agent at every level.** The architect adds the `merlin` package directory to the sandbox's deny list. A check with `codex sandbox` under that profile gave `Permission denied` for both listing and reading it, while `examples/` stayed readable.
 - **Merlin tools go through the broker.** `nodes/tools/broker.py` is one MCP server named `merlin`, which Codex starts outside the sandbox. It serves only the granted actions (`enabled_tools`). Every action runs the tool's own `merlin` command group in-process. The broker refuses a `path` argument inside a hidden path and an `out` argument outside the workspace, and logs every call to `broker/<role>.jsonl`. The audit also checks MCP call arguments.
+- **Some inputs come from the run, not the agent.** `task.tool_inputs` binds tool parameters, such as `cca_lift`'s `target` and `facts`, to files. The broker supplies them (`--bind TOOL.PARAM=PATH`) to granted tools only, leaves them out of the schema the agent sees, refuses a call that gives one, and writes `<param>` where its output names one. An action that `produces` a bound input is not served: with `circt.facts` bound, EL4 gets `circt_show` and no `circt_extract`. The bound files are hidden in every arm, and the tool guide in `prompts/tools/bound/` replaces the usual one.
 - **Skills run inside the sandbox**, copied into `<workspace>/.agents/skills/`.
 - **Codex capabilities** are switches; everything not granted is switched off explicitly.
 
@@ -295,6 +297,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
 
 - Relative paths resolve against the config file.
 - `workspace` defaults to `<run_dir>/workspace`, and `run_dir` to `./out/agent/<name>`.
+- `task.tool_inputs` (`{"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS_DIR"}}`) binds tool parameters to files the run supplies; see [How tools reach the agent](#how-tools-reach-the-agent). A value is a path relative to the config, or `$NAME` (optionally `$NAME/sub/path`) for a machine path from the environment or `.env`. Bound paths join the hidden paths of every arm (and so `MERLIN_LOOP_DENY`). A run refuses to start when a `$NAME` is unset (the path could not be hidden) or when an input of a granted tool is missing. `grant.json` and `reproduce.json` record each input's path and sha256 (of a directory: its files and their names) and whether the grant received it.
 - A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`, optionally `"metrics"` and `"artifacts"`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND`, `MERLIN_LOOP_RUN_DIR` and `MERLIN_LOOP_DENY`; final tiers also `MERLIN_FINAL` and `MERLIN_EVAL_SEED`.
 - A crash, timeout or missing verdict is a `grader_error`, never a failing grade (in an advisory tier it is only noted). A tier may be `"final": true` or `"advisory": true`, not both.
 - `price` is USD per million tokens (Merlin ships no prices). With it, `summary.json` and `reproduce.json` record `cost_usd`, and `budget.max_cost_usd` stops the run before a round once the cost reaches it (`cost_budget`). `max_cost_usd` without `price` is a config error. When some turn's usage is unknown, the cost is a lower bound (`usage_complete: false`).
