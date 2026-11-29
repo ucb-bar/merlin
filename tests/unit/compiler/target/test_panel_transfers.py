@@ -76,7 +76,7 @@ def _fact_limits(model):
         references = {key: {"fact": ["facts", "engines", 0, "bounds", i]} for i, key in enumerate(keys)}
     facts = synthetic({"target": "neutral", **facts})
     declaration = {
-        "schema": "merlin.panel_transfer_limits.v1",
+        "schema": "merlin.panel_transfer_limits",
         "limits": references,
         "semantics": {"copy": "exact_bytes", "completion": "synchronous", "zero_fill": "exact_zero_bytes"},
     }
@@ -141,11 +141,11 @@ def test_unknown_noninteger_nonpositive_and_overflowed_selected_bounds_refuse(va
         resolve_panel_transfer_limits(declaration, facts)
 
 
-@pytest.mark.parametrize("mutation", ["version", "missing", "extra", "semantics", "copy", "completion", "zero"])
-def test_exact_versioned_software_semantics_are_required(mutation):
+@pytest.mark.parametrize("mutation", ["schema", "missing", "extra", "semantics", "copy", "completion", "zero"])
+def test_exact_software_semantics_are_required(mutation):
     declaration, facts = _fact_limits("compact")
-    if mutation == "version":
-        declaration["schema"] = "merlin.panel_transfer_limits.v2"
+    if mutation == "schema":
+        declaration["schema"] = "merlin.panel_transfer_bounds"
     elif mutation == "missing":
         del declaration["limits"]["address_alignment"]
     elif mutation == "extra":

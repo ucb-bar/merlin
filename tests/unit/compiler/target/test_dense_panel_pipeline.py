@@ -140,18 +140,15 @@ def test_symbolic_epoch_can_issue_more_than_sixty_four_commands_with_small_pendi
     assert report["source"]["output_tiles"] == 65
 
 
-def test_typed_decision_source_custody_and_actual_scf_llvm(tmp_path):
+def test_typed_decision_source_custody_and_pointer_operands_stay_out_of_scf(tmp_path):
     from test_dense_source import source
     from test_selected_dense_contracts import inputs
-    from xdsl.dialects import llvm
-    from xdsl.dialects.builtin import ModuleOp, StringAttr, i64
+    from xdsl.dialects.builtin import StringAttr
 
     from merlin.compiler.target.systolic.panels.pipeline import schedule_source_dense_panel
-    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
-    from merlin.compiler.target.common.loops.scf_commands import emit_scf_commands
     from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-    from merlin.compiler.lower.host.builder import PTR, FnBuilder
     from merlin.compiler.ir.certificates import ir_digest
+    from merlin.compiler.schedule.kernel_ir.ir import instances
 
     selected, p, s, adapter = inputs(tmp_path)
     module, operation = source((p.m, p.k, p.n), selected.dense.dtypes)
@@ -196,37 +193,12 @@ def test_typed_decision_source_custody_and_actual_scf_llvm(tmp_path):
         external_buffers_disjoint=True,
     )
     assert result.realization["overlapped_compute_pairs"] > 0
-    scf_module = result.materialize_scf()
-    assert any(DRAIN in str(value) for op in scf_module.walk() for value in op.attributes.values())
-    declarations = {}
-    observed = []
-
-    def lower(builder, instruction, operands):
-        observed.append(instruction)
-        declarations[instruction] = len(operands)
-        builder.add(llvm.CallOp(instruction, *operands.values()))
-
-    builder = FnBuilder([PTR] * 3)
-    bridge = FnBuilderIndexAdapter(builder)
-    emit_scf_commands(
-        scf_module,
-        bridge,
-        lambda instruction, operands, metadata: lower(
-            builder, instruction, {key: bridge.value(value) for key, value in operands.items()}
-        ),
-    )
-    function = llvm.FuncOp("compiled", llvm.LLVMFunctionType([PTR] * 3, llvm.LLVMVoidType()), body=builder.finish())
-    output = ModuleOp(
-        [
-            *(
-                llvm.FuncOp(name, llvm.LLVMFunctionType([i64] * count, llvm.LLVMVoidType()))
-                for name, count in declarations.items()
-            ),
-            function,
-        ]
-    )
-    output.verify()
-    assert DRAIN in observed and "compute" in observed and "lhs_load" in observed
+    issued = {call.instr for call, _ in instances(result.kernel)}
+    assert DRAIN in issued and "compute" in issued and "lhs_load" in issued
+    # The selected contract passes each external buffer as a pointer operand.
+    # The SCF command bridge carries integer indices only and refuses them.
+    with pytest.raises(ValueError, match="integer indices only"):
+        result.materialize_scf()
     assert result.realization["schedule_ir"]["source_identity"] == ir_digest(module)
     module.attributes["changed"] = StringAttr("different original source")
     with pytest.raises(ValueError, match="source"):

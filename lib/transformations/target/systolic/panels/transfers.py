@@ -90,7 +90,7 @@ class PanelTransferLimits:
 
 
 def resolve_panel_transfer_limits(declaration, facts):
-    """Resolve a versioned software contract's explicit numeric RTL references.
+    """Resolve a software contract's explicit numeric RTL references.
 
     Every bound/alignment comes from its selected fact path, including zero
     stride bounds that disable multi-row transfers. Software declares exact
@@ -111,9 +111,9 @@ def resolve_panel_transfer_limits(declaration, facts):
     if (
         type(declaration) is not dict
         or set(declaration) != {"schema", "limits", "semantics"}
-        or declaration["schema"] != "merlin.panel_transfer_limits.v1"
+        or declaration["schema"] != "merlin.panel_transfer_limits"
     ):
-        raise ValueError("panel transfers require the exact versioned software limits declaration")
+        raise ValueError("panel transfers require the exact merlin.panel_transfer_limits software declaration")
     limits, semantics = declaration["limits"], declaration["semantics"]
     if type(limits) is not dict or set(limits) != set(numeric):
         raise ValueError("panel transfer limits require every explicit numeric RTL fact reference")
