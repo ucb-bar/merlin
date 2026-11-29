@@ -9,6 +9,7 @@ import yaml
 
 from merlin.compiler.target.systolic.dense.contracts import DENSE_FIELDS, DENSE_POINTER_FIELDS, dense_contract_draft
 from merlin.compiler.target.common.pipeline.selected_contracts import inspect_scheduling_draft, read_scheduling_contracts, scheduling_spec_draft
+from hardware_fixture import synthetic
 from test_selected_dense_contracts import inputs
 
 
@@ -29,7 +30,7 @@ def test_missing_sections_have_editable_unknowns_and_no_assumed_semantics():
     assert all(value is None for value in dense["semantics"].values())
     assert all(value is None for value in dense["instructions"].values())
     assert draft["scheduling"]["configuration"] is None  # Empty would assert no config effects.
-    result = inspect_scheduling_draft(b'{"facts":{"target":"independent"}}', encoded(draft),
+    result = inspect_scheduling_draft(json.dumps(synthetic({"target": "independent"})).encode(), encoded(draft),
                                      target="independent", require_dense=True)
     assert result["status"] == "incomplete" and result["qualification"] == "not_established"
     assert ["scheduling", "dense", "semantics", "completion"] in result["unknown_fields"]
