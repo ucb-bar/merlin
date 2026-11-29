@@ -68,7 +68,7 @@ def capture_workload(design, workload_id, mapping, producer, settings, dest):
         if [p["name"] for p in captures["programs"]] != declared:
             raise ValueError("captured program roster differs from the application")
         report = {
-            "schema": "merlin.workload_capture.v1",
+            "schema": "merlin.workload_capture",
             "design_sha256": design.sha256,
             "workload": workload_id,
             "recipe_sha256": selected["recipe_sha256"],

@@ -195,7 +195,7 @@ def _json(value: dict) -> str:
 # it to what the compiler implements; Merlin refuses a bundle whose recipe falls outside it.
 SCHEMES = {
     "schema": "merlin.oot.quantization.v1",
-    "recipes": ["quant_recipe_v1"],
+    "recipes": ["quant_recipe"],
     "activation": {"dtype": ["int8"], "granularity": ["tensor"], "mode": ["static"], "symmetric": [True]},
     "weight": {"dtype": ["int8"], "granularity": ["tensor", "channel"], "mode": ["static"], "symmetric": [True]},
     "accumulator_dtype": ["int32"],

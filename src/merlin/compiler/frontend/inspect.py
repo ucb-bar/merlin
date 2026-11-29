@@ -33,7 +33,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from merlin.compiler.frontend import interface_v01, ir, quant
+from merlin.compiler.frontend import ir, quant
 from merlin.compiler.frontend.bundle import Bundle, open_bundle
 from merlin.compiler.frontend.prepare import FrontendProgram, FrontendRefusal, prepare_program
 from merlin.infra.artifacts import replace_directory, write_json
@@ -110,7 +110,7 @@ def _table(rows: list[tuple], header: tuple[str, ...]) -> str:
 
 
 def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snapshots: bool,
-                   baseline: Path | None, interfaces: Path | None, verify: bool, native: bool) -> dict[str, Any]:
+                   baseline: Path | None, verify: bool, native: bool) -> dict[str, Any]:
     directory = root / "programs" / program.name
     received, prepared = program.census["received"], program.census["prepared"]
     if snapshots:
@@ -149,13 +149,6 @@ def _write_program(root: Path, bundle: Bundle, program: FrontendProgram, *, snap
         write_json(directory / "baseline" / "diff.json", entry["baseline"])
         if base is not None:
             write_json(directory / "baseline" / "census.json", base)
-    if interfaces is not None:
-        theirs, ours = interface_v01.contraction_shapes(interfaces), Counter(prepared["integer_contraction_shapes"])
-        entry["interfaces"] = {"path": str(interfaces), "baseline_shapes": dict(sorted(theirs.items())),
-                               "same_shape_set": set(theirs) == set(ours),
-                               "only_baseline": sorted(set(theirs) - set(ours)),
-                               "only_prepared": sorted(set(ours) - set(theirs))}
-        write_json(directory / "baseline" / "interfaces.json", entry["interfaces"])
     performance = {"frontend_s": program.timing, "capture_s": (bundle.manifest.get("timing") or {}).get(program.name)}
     if verify:
         from merlin.verification.numerical import verify_program
@@ -246,10 +239,6 @@ def _report(bundle: Bundle, programs: dict[str, Any], session: list[dict[str, An
                 out += [f"Integer contractions baseline -> prepared: {b['integer_contractions']}.", "",
                         _table([(k, a, c, c - a) for k, (a, c) in b["diff"].items()] or [("-", 0, 0, 0)],
                                ("op", "baseline", "prepared", "delta")), ""]
-        if "interfaces" in entry:
-            i = entry["interfaces"]
-            out += [f"Interface contraction shapes in `{i['path']}`: same set {i['same_shape_set']}; "
-                    f"only baseline {i['only_baseline']}; only prepared {i['only_prepared']}.", ""]
         out += ["### Numerical execution", ""]
         if "verify" in entry:
             v = entry["verify"]
@@ -301,13 +290,13 @@ def _index(root: Path) -> None:
 
 
 def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
-                   baselines: dict[str, Path] | None = None, interfaces: dict[str, Path] | None = None,
+                   baselines: dict[str, Path] | None = None,
                    verify: bool = False, native: bool = False, snapshots: bool = True) -> Path:
     """Write the inspection directory of one bundle; returns it."""
     bundle = open_bundle(bundle_path)
     root = Path(out) if out is not None else Path("out") / "frontend" / bundle.workload / bundle.format
-    baselines, interfaces = baselines or {}, interfaces or {}
-    unknown = (set(baselines) | set(interfaces)) - {p.name for p in bundle.programs}
+    baselines = baselines or {}
+    unknown = set(baselines) - {p.name for p in bundle.programs}
     if unknown:
         raise ValueError(f"baselines name programs the bundle does not have: {sorted(unknown)}")
     with replace_directory(root) as staging:
@@ -319,15 +308,14 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
                 programs[program.name] = _write_refused(staging, program, refusal, snapshots=snapshots)
                 continue
             programs[program.name] = _write_program(staging, bundle, prepared, snapshots=snapshots,
-                                                    baseline=baselines.get(program.name),
-                                                    interfaces=interfaces.get(program.name), verify=verify,
+                                                    baseline=baselines.get(program.name), verify=verify,
                                                     native=native)
         session = None
         if verify and bundle.bindings:
             from merlin.verification.numerical import binding_consistency
 
             session = binding_consistency(bundle.path)
-        write_json(staging / "inspect.json", {"schema": "merlin.frontend-inspect.v1", "bundle": str(bundle.path),
+        write_json(staging / "inspect.json", {"schema": "merlin.frontend-inspect", "bundle": str(bundle.path),
                                               "workload": bundle.workload, "format": bundle.format,
                                               "bindings": bundle.bindings, "session": session,
                                               "programs": {name: {k: v for k, v in entry.items() if k != "performance"}
