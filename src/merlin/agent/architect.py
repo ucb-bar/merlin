@@ -46,7 +46,15 @@ from merlin.agent.nodes.steps.base import RETRY, RoundContext, log
 from merlin.agent.nodes.steps.decide import StopReason, before_round
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
 from merlin.agent.nodes.steps.snapshot import IGNORE
-from merlin.agent.nodes.tools import TOOLS, BrokerLaunch, Transport, skill_tool, toolset, unavailable
+from merlin.agent.nodes.tools import (
+    TOOLS,
+    BrokerLaunch,
+    Transport,
+    skill_tool,
+    toolset,
+    unavailable,
+    unbindable,
+)
 from merlin.agent.prices import cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.subagents import ROLES, Session
@@ -95,7 +103,9 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
       the baseline graders compare against;
     - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
       directory, which may not exist yet; the sandbox masks it all the same);
-    - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task.
+    - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task;
+    - the inputs the run supplies to tools (``task.tool_inputs``), in every arm: an arm without the tool
+      must not read what the tool would have been given.
     """
     run = config.run_dir
     records = ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final", "baseline")
@@ -104,8 +114,9 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     if run.parent.is_dir():
         siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
     machine = [Path(p) for p in os.environ.get("MERLIN_AGENT_DENY", "").split(os.pathsep) if p]
+    bound = [b.path for b in config.tool_inputs if b.path is not None]
     workspace = config.workspace.resolve()
-    paths = [*config.codex.deny_read, merlin_source(), *own, *siblings, *extra, *machine]
+    paths = [*config.codex.deny_read, merlin_source(), *own, *siblings, *extra, *machine, *bound]
     # A path that contains the workspace would hide the workspace itself; such entries are dropped.
     kept = [
         p for p in dict.fromkeys(Path(p).resolve() for p in paths) if not (workspace == p or p in workspace.parents)
@@ -127,6 +138,42 @@ def resolve_grant(config: RunConfig) -> Grant:
         raise RunError(str(exc)) from exc
 
 
+def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
+    """Why the run's bound tool inputs cannot be hidden from this arm or supplied to it.
+
+    Every bound input must resolve (an unset ``$NAME`` cannot be hidden, in any arm); those of granted
+    tools must also exist, since the broker supplies them.
+    """
+    problems = []
+    granted = set(grant.names)
+    for bound in config.tool_inputs:
+        problem = unbindable(bound.tool, bound.param) or bound.problem
+        if problem is None and bound.tool in granted and not bound.path.exists():
+            problem = f"task.tool_inputs {bound.name}: {bound.path} does not exist"
+        if problem:
+            problems.append(problem)
+    return problems
+
+
+def bindings(config: RunConfig, grant: Grant) -> dict[str, dict[str, Path]]:
+    """The inputs the broker supplies in this arm: the bound parameters of granted tools only."""
+    return {t: config.bound(t) for t in grant.names if config.bound(t)}
+
+
+def tool_input_records(config: RunConfig, grant: Grant) -> dict[str, dict[str, dict]]:
+    """Each bound input with its sha256, and whether this arm's grant receives it (else it is only hidden)."""
+    records: dict[str, dict[str, dict]] = {}
+    for bound in config.tool_inputs:
+        path = bound.path
+        records.setdefault(bound.tool, {})[bound.param] = {
+            "spec": bound.spec,
+            "path": str(path) if path else None,
+            "sha256": provenance.digest(path) if path else None,
+            "granted": bound.tool in grant.names,
+        }
+    return records
+
+
 class Architect:
     def __init__(
         self,
@@ -141,10 +188,13 @@ class Architect:
         self.config = config
         self.loop: Loop = _loop(config.loop)
         self.grant = resolve_grant(config)
-        problems = [p for p in map(unavailable, self.grant.tools) if p]
+        problems = [p for p in map(unavailable, self.grant.tools) if p] + tool_input_problems(config, self.grant)
         if problems:
             raise RunError("; ".join(problems))
         self.deny = hidden_paths(config, extra_deny)
+        # Inputs the broker supplies to granted tools (task.tool_inputs); hidden from the agent in every arm.
+        self.bindings = bindings(config, self.grant)
+        self.tool_inputs: dict | None = None
         # A compiler run keeps its graded rounds and versions in <run_dir>/oot.git.
         self.versioned = config.oot is not None or any(s.name == "version" for s in self.loop.steps)
         self._runners = runners
@@ -178,7 +228,9 @@ class Architect:
             for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
                 tier.env.setdefault("MERLIN_BASELINE", str(self.baseline_dir))
         self.merlin_tools = {
-            t.name: tuple(a.name for a in t.actions) for t in self.grant.tools if t.transport is Transport.BROKER
+            t.name: tuple(a.name for a in t.served(self.bindings.get(t.name, {})))
+            for t in self.grant.tools
+            if t.transport is Transport.BROKER
         }
         self._sleep = sleep
 
@@ -220,7 +272,8 @@ class Architect:
         skills = tuple(t.skill_dir for t in self.grant.tools if t.transport is Transport.SKILL)
         for skill in install_skills(Toolset(skills=skills), cfg.workspace):
             log.info("skill installed: %s", skill.relative_to(cfg.workspace))
-        write_json(self.run_dir / "grant.json", self.grant.to_dict())
+        self.tool_inputs = tool_input_records(cfg, self.grant)
+        write_json(self.run_dir / "grant.json", {**self.grant.to_dict(), "tool_inputs": self.tool_inputs})
         state.save(self.run_dir)
         return state
 
@@ -305,7 +358,8 @@ class Architect:
         sessions = {}
         for role in self.loop.roles:
             subagent = ROLES[role]
-            broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl", design=self.oot_design)
+            broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
+                                  design=self.oot_design, bindings=self.bindings)  # fmt: skip
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
@@ -313,7 +367,7 @@ class Architect:
                 log.info("%s: settings or tools changed since its thread started; starting a new thread", role)
                 record.update(thread_id=None, thread_usage=None)
             record["fingerprint"] = fingerprint
-            instructions = subagent.instructions(cfg.instructions, self.grant.tools)
+            instructions = subagent.instructions(cfg.instructions, self.grant.tools, self.bindings)
             (self.run_dir / "prompts").mkdir(exist_ok=True)
             (self.run_dir / "prompts" / f"{role}.md").write_text(instructions)
             runner = (
@@ -565,6 +619,7 @@ class Architect:
                 "eval_seed": cfg.eval_seed,
                 "skills": {p.name: provenance.digest(p) for p in cfg.skills},
                 "task_tools": list(cfg.task_tools),
+                "tool_inputs": self.tool_inputs or tool_input_records(cfg, self.grant),
                 "forbidden": list(cfg.forbidden),
                 "hidden_paths": [str(x) for x in self.deny],
                 "prompts": {p.stem: provenance.digest(p) for p in sorted((self.run_dir / "prompts").glob("*.md"))},

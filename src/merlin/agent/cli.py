@@ -25,7 +25,14 @@ import logging
 import sys
 from pathlib import Path
 
-from merlin.agent.architect import Architect, RunError, merlin_source, resolve_grant
+from merlin.agent.architect import (
+    Architect,
+    RunError,
+    bindings,
+    merlin_source,
+    resolve_grant,
+    tool_input_problems,
+)
 from merlin.agent.codex.overrides import toml_value
 from merlin.agent.codex.settings import RUNNERS
 from merlin.agent.codex.tools import config_entries
@@ -161,17 +168,22 @@ def _tools(args: argparse.Namespace) -> int:
     """Show the grant a config resolves to and the Codex config each role gets. Runs nothing."""
     config = _configured(args)
     grant = resolve_grant(config)
+    bound = bindings(config, grant)
     print(f"{grant.id} ({grant.level.name})")
     if grant.level.note:
         print(f"  note: {grant.level.note}")
     for tool in grant.tools:
-        actions = ", ".join(a.name for a in tool.actions)
+        actions = ", ".join(a.name for a in tool.served(bound.get(tool.name, {})))
+        supplied = ", ".join(f"{p}={path}" for p, path in sorted(bound.get(tool.name, {}).items()))
         print(
             f"  {tool.name:<17} {tool.transport.value:<6} {tool.summary}"
             + (f"\n{'':26}actions: {actions}" if actions else "")
+            + (f"\n{'':26}supplied by the run: {supplied}" if supplied else "")
         )
-    deny = (*config.codex.deny_read, merlin_source())
-    broker = BrokerLaunch(config.workspace, deny, config.run_dir / "broker" / "<role>.jsonl")
+    for problem in tool_input_problems(config, grant):
+        print(f"  ! {problem}")
+    deny = (*config.codex.deny_read, merlin_source(), *(b.path for b in config.tool_inputs if b.path))
+    broker = BrokerLaunch(config.workspace, deny, config.run_dir / "broker" / "<role>.jsonl", bindings=bound)
     entries = config_entries(toolset(grant.tools, broker))
     print("\ncodex config:")
     for key, value in entries:
@@ -203,7 +215,7 @@ def _loops(args: argparse.Namespace) -> int:
 def _doctor(args: argparse.Namespace) -> int:
     from merlin.agent import doctor
 
-    checks = doctor.run(args.config)
+    checks = doctor.run(args.config, levels=args.level)
     for c in checks:
         print(f"  {c.status:<5} {c.name:<36} {c.detail}")
     failed = [c for c in checks if c.status == "fail"]
@@ -249,7 +261,10 @@ def register(commands) -> None:
     loops = commands.add_parser("loops", help="list the loops with their steps and roles")
     loops.set_defaults(func=_loops)
     doctor = commands.add_parser("doctor", help="check this machine (and a run config) before spending tokens")
-    doctor.add_argument("config", type=Path, nargs="?")
+    doctor.add_argument("config", type=Path, nargs="?", help="a run config, or a study file (checks every arm)")
+    doctor.add_argument(
+        "--level", type=int, action="append", default=[], help="check the tool inputs at this level (repeatable)"
+    )
     doctor.set_defaults(func=_doctor)
     final = commands.add_parser("final", help="grade a stopped run's final tiers again, without agent turns")
     final.add_argument("config", type=Path)
