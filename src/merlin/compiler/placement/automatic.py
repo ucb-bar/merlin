@@ -14,7 +14,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     names = [s.site for s in result.sites]
     auto = plan["automatic"]
     rows = build_alternatives(ops, sites, menus, groups, units)
-    fixed = plan["sites"]
+    fixed = {name: choice for name, choice in plan["sites"].items() if choice is not None}
 
     def allowed(row):
         pinned = [fixed[s] for s in row["sites"] if s in fixed]
@@ -69,6 +69,8 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
         ]
         return Placement(updated, new_regions, new_shared, units)
 
+    if "selections" in auto and (benchmark is not None or key not in auto["selections"]):
+        raise PlacementError("dispatch replay requires a matching pinned program and no benchmark runner")
     measure, budget, repeats = None, 0, 3
     if benchmark is not None:
         evaluate, budget, repeats = benchmark
@@ -93,8 +95,6 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     )
     study["cost_search"] = cost_report
     if "selections" in auto:
-        if benchmark is not None or key not in auto["selections"]:
-            raise PlacementError("dispatch replay requires a matching pinned program and no benchmark runner")
         selected = auto["selections"][key]
         study["status"] = "replayed"
     output = materialize(selected) if selected != baseline else result

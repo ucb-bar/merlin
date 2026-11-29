@@ -43,5 +43,10 @@ def _main(args) -> int:
         checked = result.record.get("check", {}).get("final", {}).get("ok")
         print(f"{result.name}: {placement['sites_by_placement']} sites; dispatches {interface['dispatches']}; "
               f"host ops {interface['host_ops']}" + ("; bit-exact" if checked else ""))
+        if result.dispatch_search is not None:
+            study = result.dispatch_search
+            measured = sum("median_ratio" in trial for trial in study["comparisons"])
+            print(f"  dispatch selection {study['status']}, {measured}/{study['comparison_count']} "
+                  f"representative comparisons measured")
     print(f"wrote {args.out}")
     return 0
