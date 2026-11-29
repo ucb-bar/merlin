@@ -22,9 +22,12 @@ in :mod:`merlin.oot.engines.drivers` that runs it (``null``: declared, not runna
 a config variable (:func:`merlin.oot.designs.env`: the environment, else the design's ``.env``,
 else the root ``.env``) and ``path`` is relative to it (``""`` when the variable names the file;
 an absolute ``path`` when ``env`` is empty); ``or`` lists further places in order, and the first that exists is used.
-``optional`` roles may be absent. ``run`` holds the driver's target-specific options, and
-``remote`` the identifiers of an engine with no local binary (FireSim), which the engine
-compares with what its platform reports. ``unavailable`` (a reason) declares an option whose
+``optional`` roles may be absent. ``run`` holds the driver's target-specific options, and two
+the grader reads for every driver: ``concurrency``, at most this many runs of the option at once
+on the host (across every Merlin process; absent: no cap beyond the CPU pool), and ``cpus``, the
+CPU slots each run holds in the host's pool (default 1; more for a multi-threaded simulator), see
+:mod:`merlin.common.cpu_pool`. ``remote`` holds the identifiers of an engine with no local binary
+(FireSim), which the engine compares with what its platform reports. ``unavailable`` (a reason) declares an option whose
 build does not exist yet (an FPGA image not built): it is listed with that reason and never
 chosen, like an option with no driver.
 
@@ -54,7 +57,7 @@ from typing import Any
 
 from merlin.common import cache
 from merlin.oot import designs
-from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, driver_names
+from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, driver_names, run_limits
 
 SCHEMA = "merlin.oot.sims"
 SIMS = "sims"
@@ -89,6 +92,7 @@ class Option:
         unknown = set(raw) - set(OPTION_KEYS)
         if unknown or not raw.get("name"):
             raise ValueError(f"{file}: option {rank} has {'no name' if not raw.get('name') else sorted(unknown)}")
+        run_limits(dict(raw.get("run") or {}), f"{file}#{raw['name']}")  # malformed limits fail the declaration
         return cls(raw["name"], raw.get("driver"), fidelity, target, file, rank, raw.get("about", ""),
                    tuple(raw.get("sources") or ()), dict(raw.get("build") or {}), dict(raw.get("binaries") or {}),
                    dict(raw.get("run") or {}), raw.get("remote"), raw.get("unavailable") or "")  # fmt: skip
@@ -412,7 +416,8 @@ def survey(tools, directories: list[Path]) -> list[dict[str, Any]]:
                 row = {"design": directory.parent.name, "target": declared.target, "fidelity": declared.fidelity,
                        "rank": candidate.rank, "engine": candidate.name, "driver": candidate.driver,
                        "available": False, "detail": "", "pin": "declared", "reasons": [], "sha256": {},
-                       "chosen": False, "bindings": bindings(candidate)}  # fmt: skip
+                       "chosen": False, "bindings": bindings(candidate),
+                       "limits": dict(zip(("concurrency", "cpus"), run_limits(candidate.run), strict=True))}  # fmt: skip
                 rows.append(row)
                 if candidate.driver is None:  # listed with its pin state, never chosen
                     runner, row["detail"] = Engine(candidate), "no driver yet: declared, Merlin cannot run it"

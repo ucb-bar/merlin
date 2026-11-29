@@ -35,11 +35,17 @@ For each program drawn (as the probe draws them), ``run``:
    ``test.ld``;
 4. runs the ELF on the engine with a time limit.
 
-Programs are independent, so a run works on ``jobs`` of them at once (:func:`jobs_for`:
-``--jobs``, else ``$MERLIN_OOT_JOBS``, else a quarter of the host's CPUs, never more than the
-programs): each worker compiles, links and executes one program on a local engine. An engine
-that batches (a remote one with one machine, FireSim) gets its programs built in parallel and
-executed in groups, one group at a time, as before. Results keep the drawn order.
+Programs are independent, so a run works on up to ``jobs`` of them at once (:func:`jobs_for`:
+``--jobs``, else ``$MERLIN_OOT_JOBS``, else the host's CPU allowance, never more than the
+programs): each worker compiles, links and executes one program on a local engine. The real limit
+is the host's CPU pool (:mod:`merlin.common.cpu_pool`), shared with every other Merlin process:
+a program's compile and link hold one CPU slot, and its simulation takes a place under the
+engine's declared concurrency cap (``run.concurrency``) and then ``run.cpus`` slots
+(:meth:`~merlin.oot.engines.Engine.hold`). Slots are taken at priority ``$MERLIN_CPU_PRIORITY``
+(``--priority``; default ``grade``, ``check`` for an author's self-check). The most expensive
+programs start first (:func:`expected_costs`), so the run does not end on one long straggler;
+results keep the drawn order. An engine that batches (a remote one with one machine, FireSim)
+gets its programs built in parallel and executed in groups, one group at a time, as before.
 
 A run asks for a fidelity level (``fidelity``) or one simulator by name (``engine``).
 The design's ``sims/<fidelity>.json`` lists the options for a level in preference order;
@@ -68,7 +74,7 @@ from pathlib import Path
 
 import numpy as np
 
-from merlin.common import cache
+from merlin.common import cache, cpu_pool
 from merlin.oot.engines import MARKER, Choice, Engine, Job, ToolsMissing, choose, read_result
 from merlin.oot.grading.probe import ABIS, Program, _check_record, _jail, _run, draw, eval_seed
 from merlin.oot.grading.toolchain import Tools
@@ -274,13 +280,15 @@ def run(
     design: Path | None = None,
     keep: bool = False,
     jobs: int | None = None,
+    priority: int | None = None,
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
 
     Raises ToolsMissing when no option is usable (or the named engine is absent), and PinMismatch
     when a named engine's build is not the pinned one (unless ``unpinned``), both before any work.
     Unless ``keep``, the bulky files of passing programs are deleted once checked (:func:`prune`).
-    ``jobs`` programs are worked on at once (:func:`jobs_for`).
+    Up to ``jobs`` programs are worked on at once (:func:`jobs_for`), each holding CPU slots at
+    ``priority`` (default :func:`merlin.common.cpu_pool.priority`).
     """
     manifest = load(repo)
     plan = resolve(repo)
@@ -306,7 +314,8 @@ def run(
         if report.build_error:
             return report
     options = dict(tools=tools, engine=runner, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
-                   isa=isa)  # fmt: skip
+                   isa=isa, priority=priority)  # fmt: skip
+    costs = expected_costs(programs)
     todo = [index for index in range(len(programs)) if not found[index]]
     report.jobs = jobs_for(len(todo), jobs)
     if runner.batch == 1:
@@ -318,7 +327,7 @@ def run(
             outcome.seconds = round(time.monotonic() - start, 2)
             return outcome
 
-        done = dict(zip(todo, ordered(one, todo, report.jobs), strict=True))
+        done = dict(zip(todo, ordered(one, todo, report.jobs, cost=costs.__getitem__), strict=True))
         for index in range(len(programs)):
             report.results.append(found[index] or done[index])
             if index in done:
@@ -330,7 +339,7 @@ def run(
                       **options)  # fmt: skip
 
     queued = []
-    for outcome, job in ordered(build, range(len(programs)), report.jobs):
+    for outcome, job in ordered(build, range(len(programs)), report.jobs, cost=costs.__getitem__):
         report.results.append(outcome)
         if job:
             job.unpinned = unpinned
@@ -348,30 +357,63 @@ JOBS_ENV = "MERLIN_OOT_JOBS"
 
 
 def jobs_for(programs: int, given: int | None = None) -> int:
-    """How many programs to work on at once: ``given``, else ``$MERLIN_OOT_JOBS``, else a quarter of the CPUs.
+    """At most how many programs to work on at once: ``given``, else ``$MERLIN_OOT_JOBS``, else the CPU allowance.
 
-    Never more than ``programs`` and never fewer than one. Each worker runs one compile, one link
-    and one simulator process at a time, so a quarter of the CPUs leaves room for a simulator
-    that uses more than one thread and for other runs on the host.
+    Never more than ``programs`` and never fewer than one. A worker waits for CPU slots in the host's
+    pool (:mod:`merlin.common.cpu_pool`), which is the real limit, so the default is the whole
+    allowance (:func:`~merlin.common.cpu_pool.capacity`). Inside a slot the caller already holds
+    (a run started by a slot holder), no more than that slot's CPUs.
     """
     wanted = given
     if wanted is None:
         value = os.environ.get(JOBS_ENV, "").strip()
-        wanted = int(value) if value.isdigit() else max(1, (os.cpu_count() or 4) // 4)
+        wanted = int(value) if value.isdigit() else cpu_pool.capacity()
+    if cpu_pool.held():
+        wanted = min(wanted, cpu_pool.held())
     return max(1, min(wanted, programs))
 
 
-def ordered(work, items, jobs: int) -> list:
+def ordered(work, items, jobs: int, *, cost=None) -> list:
     """``[work(item) for item in items]``, with up to ``jobs`` items at once; results in the items' order.
 
     Workers are threads: each item's work is subprocesses (the compiler, the linker, the
-    simulator), so the threads only wait. An exception in one item is raised after all finish.
+    simulator), so the threads only wait. With ``cost`` (item -> number), the costliest items start
+    first. Workers run inside a CPU slot the caller holds (:func:`merlin.common.cpu_pool.carry`).
+    An exception in one item is raised after all finish.
     """
-    items = list(items)
+    items, work = list(items), cpu_pool.carry(work)
     if jobs <= 1 or len(items) <= 1:
         return [work(item) for item in items]
+    order = sorted(range(len(items)), key=lambda i: -cost(items[i])) if cost else range(len(items))
     with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="merlin-oot-run") as pool:
-        return list(pool.map(work, items))
+        futures = {i: pool.submit(work, items[i]) for i in order}
+    return [futures[i].result() for i in range(len(items))]
+
+
+def expected_costs(programs: list[Program]) -> list[float]:
+    """How long each program is expected to take, to start the longest first.
+
+    The seconds its last recorded outcome took (the ``runs`` cache, any compiler) when every
+    program has one, else its size (the product of its shape: MACs for a matmul).
+    """
+    names = {p.name for p in programs}
+    recorded: dict[str, tuple[float, float]] = {}  # name -> (mtime, seconds) of its newest outcome
+    runs = cache.root() / "runs"
+    for entry in os.scandir(runs) if runs.is_dir() else ():
+        name = entry.name.rsplit("-", 1)[0]
+        if name not in names:
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+            if mtime > recorded.get(name, (0.0, 0.0))[0]:
+                seconds = float(json.loads(Path(entry.path, "outcome.json").read_text()).get("seconds") or 0.0)
+                if seconds > 0:
+                    recorded[name] = (mtime, seconds)
+        except (OSError, ValueError):
+            continue
+    if programs and all(p.name in recorded for p in programs):
+        return [recorded[p.name][1] for p in programs]
+    return [float(math.prod(p.shape.values()) if p.shape else 1) for p in programs]
 
 
 FRESH_ENV = "MERLIN_OOT_FRESH"
@@ -502,18 +544,32 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
 
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
-         goldens: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
+         goldens: list[np.ndarray] | None = None, priority: int | None = None) -> Outcome:  # fmt: skip
+    """Build ``program`` (:func:`_build`), then execute it under the engine's share of the CPU pool."""
+    level = cpu_pool.priority() if priority is None else priority
     outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
-                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens)  # fmt: skip
+                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens,
+                          priority=level)  # fmt: skip
     if job is not None:
-        engine.execute(tools, [job], timeout_s)
+        with engine.hold(priority=level, label=f"{engine.name} {program.name}"):
+            engine.execute(tools, [job], timeout_s)
     return outcome
 
 
 def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
            target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
-           goldens: list[np.ndarray] | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
-    """Compile ``program``, write its harness and link the ELF: the outcome so far, and the job to execute."""
+           goldens: list[np.ndarray] | None = None, priority: int | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
+    """Compile ``program``, write its harness and link the ELF, holding one CPU slot: the outcome so far, and the job."""
+    level = cpu_pool.priority() if priority is None else priority
+    with cpu_pool.slot(priority=level, label=f"compile {program.name}"):
+        return _compile_and_link(repo, command, plan, program, index, seed, dest, tools=tools, target=target,
+                                 timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs,
+                                 goldens=goldens)  # fmt: skip
+
+
+def _compile_and_link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
+                      target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None,
+                      goldens: list[np.ndarray] | None) -> tuple[Outcome, Job | None]:  # fmt: skip
     outcome = Outcome(program.name, program.family, program.shape, False)
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     try:

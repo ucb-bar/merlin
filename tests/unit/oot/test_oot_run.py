@@ -245,10 +245,14 @@ def test_engines_have_a_fidelity_and_a_batching_engine_gets_every_elf_at_once(tm
 
 
 def test_how_many_programs_run_at_once(monkeypatch):
+    from merlin.common import cpu_pool
+
     monkeypatch.delenv(execution.JOBS_ENV, raising=False)
-    monkeypatch.setattr(execution.os, "cpu_count", lambda: 32)
-    assert [execution.jobs_for(n) for n in (0, 1, 3, 20)] == [1, 1, 3, 8]
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "16")  # the default is the whole allowance: the CPU pool is the limit
+    assert [execution.jobs_for(n) for n in (0, 1, 3, 20)] == [1, 1, 3, 16]
     assert execution.jobs_for(20, 2) == 2 and execution.jobs_for(2, 16) == 2
+    with cpu_pool.slot(2):  # inside a held slot, no more than its CPUs
+        assert execution.jobs_for(20) == 2 and execution.jobs_for(20, 8) == 2
     monkeypatch.setenv(execution.JOBS_ENV, "1")
     assert execution.jobs_for(20) == 1
 
@@ -378,3 +382,136 @@ def test_manifest_driver_receives_candidates_for_the_actual_input(tmp_path, monk
     data = json.loads(receipt.read_text())
     assert data["input_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
     assert len(data["regions"]) >= 2 and data["device_execution"] == "unverified"
+
+
+def test_the_costliest_programs_start_first_and_results_keep_their_order(monkeypatch):
+    import threading
+
+    from merlin.common import cache
+
+    started, lock, gate = [], threading.Lock(), threading.Barrier(2)
+
+    def work(item):
+        with lock:
+            started.append(item)
+        if len(started) <= 2:
+            gate.wait(5)  # both workers start before either takes another item
+        return item * 10
+
+    assert execution.ordered(work, [1, 5, 3, 4], 2, cost=lambda item: item) == [10, 50, 30, 40]
+    assert sorted(started[:2]) == [4, 5] and sorted(started[2:]) == [1, 3]  # the two costliest first
+    programs = [probe.Program(f"matmul_{i}_{m}x{k}x{n}", "", {"m": m, "k": k, "n": n})
+                for i, (m, k, n) in enumerate([(4, 4, 4), (8, 8, 8), (2, 2, 2)])]  # fmt: skip
+    assert execution.expected_costs(programs) == [64.0, 512.0, 8.0]  # no history: sizes
+    for program, seconds in zip(programs[:2], (9.0, 1.0), strict=True):
+        staging = cache.area("runs") / f".stage-{program.name}"
+        staging.mkdir()
+        (staging / "outcome.json").write_text(json.dumps({"seconds": seconds}))
+        cache.publish("runs", cache.key(program.name, {"x": 1}), staging, move=True)
+    assert execution.expected_costs(programs) == [64.0, 512.0, 8.0]  # history for only some: still sizes
+    staging = cache.area("runs") / ".stage-last"
+    staging.mkdir()
+    (staging / "outcome.json").write_text(json.dumps({"seconds": 4.0}))
+    cache.publish("runs", cache.key(programs[2].name, {"x": 1}), staging, move=True)
+    assert execution.expected_costs(programs) == [9.0, 1.0, 4.0]  # history for all: the seconds they took
+
+
+def test_a_run_compiles_in_a_cpu_slot_and_simulates_under_the_engine_cap(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from merlin.common import cpu_pool
+    from merlin.oot import engines
+    from merlin.oot.engines import base
+
+    running, peak, lock, seen = [0], [0], threading.Lock(), []
+
+    class Local(engines.Engine):
+        driver = "local-test"
+
+        def command(self, tools, elf, *, isa=None):
+            return ["local"]
+
+        def execute(self, tools, jobs, timeout_s):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+                seen.append(("sim", cpu_pool.held()))
+            time.sleep(0.05)
+            with lock:
+                running[0] -= 1
+            for job in jobs:
+                job.outcome.passed, job.outcome.cycles = True, 1
+
+    def compile_and_link(repo, command, plan, program, index, seed, dest, **kwargs):
+        holders = cpu_pool.status()["holders"]
+        with lock:
+            seen.append(("compile", cpu_pool.held(), {h["priority"] for h in holders if "compile" in h["label"]}))
+        outcome = execution.Outcome(program.name, program.family, program.shape, False)
+        return outcome, engines.Job(Path(f"{program.name}.elf"), dest, "t", outcome)
+
+    monkeypatch.setitem(base._DRIVERS, "local-test", Local)
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "8")
+    monkeypatch.setenv(cpu_pool.PRIORITY_ENV, "check")
+    option = {"name": "local-test", "driver": "local-test", "binaries": {}, "run": {"concurrency": 1, "cpus": 2}}
+    (tmp_path / "sims").mkdir()
+    (tmp_path / "sims" / "functional.json").write_text(json.dumps({"schema": "merlin.oot.sims", "target": "t",
+                                                                   "fidelity": "functional", "options": [option]}))
+    monkeypatch.setattr(execution, "_compile_and_link", compile_and_link)
+    monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "t", "accepts": ("matmul",),
+                                                                        "build": None, "compile": []})())  # fmt: skip
+    monkeypatch.setattr(execution, "resolve", lambda repo: None)
+    tools = type("Tools", (), {"compile_env": lambda self: {}})()
+    report = execution.run(tmp_path, fidelity="functional", count=4, seed=5, out=tmp_path / "o", tools=tools,
+                           sims=tmp_path / "sims")  # fmt: skip
+    assert report.passed and report.jobs == 4 and peak[0] == 1
+    assert sorted(s for s in seen if s[0] == "sim") == [("sim", 2)] * 4
+    assert all(s[1] == 1 and cpu_pool.CHECK in s[2] for s in seen if s[0] == "compile")
+    assert cpu_pool.status()["held_cpus"] == 0
+
+
+def test_a_run_inside_a_held_slot_draws_on_it_instead_of_waiting(tmp_path, monkeypatch):
+    """One CPU, held around the whole run (a caller that does not pass priority=): inner slots must not wait."""
+    import threading
+
+    from merlin.common import cpu_pool
+    from merlin.oot import engines
+    from merlin.oot.engines import base
+
+    class Local(engines.Engine):
+        driver = "local-test"
+
+        def command(self, tools, elf, *, isa=None):
+            return ["local"]
+
+        def execute(self, tools, jobs, timeout_s):
+            for job in jobs:
+                job.outcome.passed, job.outcome.cycles = True, cpu_pool.held()
+
+    def compile_and_link(repo, command, plan, program, index, seed, dest, **kwargs):
+        outcome = execution.Outcome(program.name, program.family, program.shape, False)
+        return outcome, engines.Job(Path(f"{program.name}.elf"), dest, "t", outcome)
+
+    monkeypatch.setitem(base._DRIVERS, "local-test", Local)
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
+    option = {"name": "local-test", "driver": "local-test", "binaries": {}, "run": {"concurrency": 1}}
+    (tmp_path / "sims").mkdir()
+    (tmp_path / "sims" / "functional.json").write_text(json.dumps({"schema": "merlin.oot.sims", "target": "t",
+                                                                   "fidelity": "functional", "options": [option]}))
+    monkeypatch.setattr(execution, "_compile_and_link", compile_and_link)
+    monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "t", "accepts": ("matmul",),
+                                                                        "build": None, "compile": []})())  # fmt: skip
+    monkeypatch.setattr(execution, "resolve", lambda repo: None)
+    tools = type("Tools", (), {"compile_env": lambda self: {}})()
+    reports = []
+
+    def outer():
+        with cpu_pool.slot(1, priority=cpu_pool.CHECK, label="whole run"):
+            reports.append(execution.run(tmp_path, fidelity="functional", count=3, seed=5, out=tmp_path / "o",
+                                         tools=tools, sims=tmp_path / "sims", jobs=4))  # fmt: skip
+
+    thread = threading.Thread(target=outer, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "the run waited for a slot its own caller holds"
+    assert reports[0].passed and reports[0].jobs == 1 and [r.cycles for r in reports[0].results] == [1, 1, 1]

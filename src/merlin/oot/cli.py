@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from merlin.common import disk
+from merlin.common import cpu_pool, disk
 from merlin.oot.engines import FIDELITIES
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
@@ -24,8 +24,11 @@ from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
-JOBS_HELP = (f"programs worked on at once (default: ${execution.JOBS_ENV}, else a quarter of the CPUs); "
-             "an engine that batches (FireSim) still executes one group at a time")  # fmt: skip
+JOBS_HELP = (f"at most this many programs worked on at once (default: ${execution.JOBS_ENV}, else the CPU "
+             "allowance; the host's CPU pool is the real limit); an engine that batches (FireSim) still executes "
+             "one group at a time")  # fmt: skip
+PRIORITY_HELP = (f"the CPU pool priority of this run's work (default: ${cpu_pool.PRIORITY_ENV}, else grade); "
+                 "'check' for an author's self-check, served after grading")  # fmt: skip
 
 
 def _simulator_options(parser, default: str) -> None:
@@ -39,10 +42,13 @@ def _simulator_options(parser, default: str) -> None:
     parser.add_argument("--design", type=Path, help="the target's design (default: $MERLIN_OOT_DESIGN, else "
                         "examples/designs/<target>)")  # fmt: skip
     parser.add_argument("--sims", type=Path, help="a sims/ directory to choose from instead of the design's")
+    parser.add_argument("--priority", choices=tuple(cpu_pool.NAMES), help=PRIORITY_HELP)
     parser.set_defaults(default_fidelity=default)
 
 
 def _simulator(args) -> dict:
+    if getattr(args, "priority", None):  # in the environment, so the processes this run starts inherit it
+        os.environ[cpu_pool.PRIORITY_ENV] = args.priority
     fidelity = args.fidelity or (None if args.engine else args.default_fidelity)
     return dict(engine=args.engine, fidelity=fidelity, unpinned=args.unpinned, sims=args.sims, design=args.design)
 
@@ -224,8 +230,12 @@ def _sims(args) -> int:
             print("error: --setup is for maintainers, not inside a run", file=sys.stderr)
             return 2
         return _sims_setup([d.parent for d in directories], dry_run=args.dry_run, clone_into=args.clone)
-    rows = declarations.survey(tools, [d for d in directories if d.is_dir()])
-    empty = [d.parent.name for d in directories if not d.is_dir() or not declarations.levels(d)]
+    try:  # a malformed declaration (e.g. run.concurrency or run.cpus not a positive integer) fails the listing
+        rows = declarations.survey(tools, [d for d in directories if d.is_dir()])
+        empty = [d.parent.name for d in directories if not d.is_dir() or not declarations.levels(d)]
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.json:
         print(json.dumps({"options": rows, "undeclared": empty}, indent=2))
     else:
@@ -237,6 +247,10 @@ def _sims(args) -> int:
                 print(f"    {line}")
             if r["bindings"]:
                 print("    from: " + ", ".join(f"{k} ({v})" for k, v in r["bindings"].items()))
+            if r["limits"]["concurrency"] or r["limits"]["cpus"] > 1:
+                cap = r["limits"]["concurrency"]
+                print(f"    runs: {f'at most {cap} at once on this host' if cap else 'no cap'}, "
+                      f"{r['limits']['cpus']} CPU slot(s) each")  # fmt: skip
         for name in empty:
             print(f"{name:<12} no simulator declared (see examples/designs/{name}/sims/README.md)")
     bad = [r for r in rows if r["available"] and r["pin"] == "mismatch"]
@@ -467,7 +481,8 @@ def register(commands) -> None:
     si.add_argument("--target", action="append", default=[], help="a target's design (default: every design)")
     si.add_argument("--design", type=Path, action="append", default=[], help="a design directory (repeatable)")
     si.add_argument("--sims", type=Path, help="a sims/ directory")
-    si.add_argument("--check", action="store_true", help="exit 1 when an available option differs from its pin")
+    si.add_argument("--check", action="store_true", help="exit 1 when an available option differs from its pin "
+                    "(a malformed declaration, e.g. a bad run.concurrency or run.cpus, always exits 1)")  # fmt: skip
     si.add_argument("--json", action="store_true", help="print the rows as JSON")
     si.add_argument("--repin", metavar="ENGINE", help="rewrite ENGINE's declaration from this host and print the diff")
     si.add_argument("--setup", action="store_true", help="point each design's variables at matching checkouts and "

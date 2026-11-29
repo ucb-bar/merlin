@@ -57,6 +57,8 @@
         }
       },
       "run": {
+        "concurrency": 4,
+        "cpus": 1,
         "args": [
           "+permissive",
           "+max-cycles=200000000",
