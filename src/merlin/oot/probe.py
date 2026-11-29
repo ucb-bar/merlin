@@ -16,7 +16,11 @@ format) and ``{out}`` (an empty directory). It must write ``{out}/compile.json``
      "passes": ["convert-input-to-gemmini-tile", "...", "convert-gemmini-isa-to-llvm"]}
 
 One stage per level of the chain, in order, each pointing at the IR after that
-step. The probe checks, for every program:
+step. The record may also name an ``artifact``: an object file or assembly
+(``.o``, ``.s``, ``.S``) for RISC-V that the compiler generated from the final
+stage, with ``"abi": "merlin.c.v1"`` (see :mod:`merlin.oot.run`). The probe checks
+that it exists when named; ``merlin oot run`` links and executes it. The probe
+checks, for every program:
 
 - each stage holds ops of its dialect *as operations* (at the start of a statement,
   so a comment or a string naming the dialect does not count);
@@ -27,12 +31,17 @@ step. The probe checks, for every program:
 Across programs, the final IR must differ between programs of different shapes:
 a "compiler" that ignores its input and emits one fixed kernel fails.
 
+Programs are drawn from ``families`` (default: the manifest's ``accepts``) with
+``seed`` (default: ``$MERLIN_EVAL_SEED``, which final grading tiers receive, else
+a fresh one). The report lists each program's family, shape and sha256, so a
+draw can be repeated and compared across runs.
+
 With ``sandbox=True`` the repository's commands run under ``codex sandbox``: they
 may write only the repository and temporary files, cannot reach the network, and
 cannot read the paths in ``deny`` or ``$MERLIN_LOOP_DENY`` (the grader, Merlin's
 source, other runs), so the code under test cannot read the answers or tamper with
-the run while it is being graded. Numerical execution on the target is a separate
-grader tier.
+the run while it is being graded. The probe never executes what the compiler
+produced; ``merlin oot run`` (:mod:`merlin.oot.run`) does.
 """
 
 from __future__ import annotations
@@ -61,6 +70,12 @@ class Program:
     name: str
     text: str
     shape: dict[str, int]
+    family: str = "matmul"
+
+    def describe(self) -> dict:
+        """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
+        return {"name": self.name, "family": self.family, "shape": self.shape,
+                "sha256": hashlib.sha256(self.text.encode()).hexdigest()}  # fmt: skip
 
 
 def matmul_program(m: int, k: int, n: int) -> str:
@@ -125,8 +140,17 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
     for i in range(count):
         kind = kinds[i % len(kinds)]
         m, k, n = (rng.randint(1, max_dim) for _ in range(3))
-        programs.append(Program(f"{kind}_{i}_{m}x{k}x{n}", PROGRAMS[kind](m, k, n), {"m": m, "k": k, "n": n}))
+        programs.append(Program(f"{kind}_{i}_{m}x{k}x{n}", PROGRAMS[kind](m, k, n), {"m": m, "k": k, "n": n}, kind))
     return programs
+
+
+def eval_seed(seed: int | None) -> int:
+    """``seed``, else ``$MERLIN_EVAL_SEED`` (set for final grading tiers), else a fresh one."""
+    if seed is not None:
+        return seed
+    if os.environ.get("MERLIN_EVAL_SEED", "").strip():
+        return int(os.environ["MERLIN_EVAL_SEED"])
+    return time.time_ns() % 2**31
 
 
 @dataclass
@@ -144,13 +168,15 @@ class ProbeReport:
     seed: int
     results: list[Result] = field(default_factory=list)
     build_error: str | None = None
+    programs: list[dict] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
         return self.build_error is None and bool(self.results) and all(r.passed for r in self.results)
 
     def to_dict(self) -> dict:
-        return {"seed": self.seed, "build_error": self.build_error, "results": [asdict(r) for r in self.results]}
+        return {"seed": self.seed, "build_error": self.build_error, "programs": self.programs,
+                "results": [asdict(r) for r in self.results]}  # fmt: skip
 
 
 def probe(
@@ -161,20 +187,22 @@ def probe(
     timeout_s: float = 300.0,
     sandbox: bool = False,
     deny: tuple[Path, ...] = (),
+    families: tuple[str, ...] | None = None,
 ) -> ProbeReport:
     manifest = load(repo)
     if manifest.kind != "compiler":
         raise RuntimeError("only compiler repositories are probed; a kernels repository has no compile command")
     plan = resolve(repo)
-    seed = seed if seed is not None else time.time_ns() % 2**31
-    report = ProbeReport(seed)
+    seed = eval_seed(seed)
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts))
+    report = ProbeReport(seed, programs=[p.describe() for p in programs])
     jail = _jail(deny) if sandbox else None
     if manifest.build:
         error = _run(manifest.build, repo, {}, timeout_s * 4, jail)
         if error:
             report.build_error = error
             return report
-    for program in draw(count, seed, kinds=manifest.accepts):
+    for program in programs:
         report.results.append(_compile(repo, manifest, plan, program, timeout_s, jail))
     _require_input_dependence(report)
     return report
@@ -248,12 +276,16 @@ def _final_digest(out: Path) -> str | None:
     return hashlib.sha256((out / record["stages"][-1]["ir"]).read_bytes()).hexdigest()
 
 
-def _run(argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float, jail=None) -> str:
-    """Run a manifest command; return "" on success, else why it failed."""
+def _run(
+    argv: tuple[str, ...], repo: Path, values: dict[str, str], timeout_s: float, jail=None, env: dict | None = None
+) -> str:
+    """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
     command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
     try:
-        proc = subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=timeout_s)
+        proc = subprocess.run(
+            command, cwd=repo, capture_output=True, text=True, timeout=timeout_s, env={**os.environ, **(env or {})}
+        )
     except subprocess.TimeoutExpired:
         return f"timed out after {timeout_s:.0f}s"
     except OSError as exc:
@@ -296,6 +328,25 @@ def _check_record(plan, out: Path) -> str:
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
+    return _check_artifact(record, out)
+
+
+ARTIFACT_SUFFIXES = (".o", ".s", ".S")
+ABIS = ("merlin.c.v1",)
+
+
+def _check_artifact(record: dict, out: Path) -> str:
+    """The optional ``artifact`` must be an object or assembly file in ``out`` with a known ``abi``."""
+    if "artifact" not in record:
+        return ""
+    artifact = record.get("artifact")
+    if not isinstance(artifact, str) or Path(artifact).suffix not in ARTIFACT_SUFFIXES:
+        return f"artifact {artifact!r} is not an object or assembly file ({', '.join(ARTIFACT_SUFFIXES)})"
+    path = (out / artifact).resolve()
+    if not path.is_relative_to(out.resolve()) or not path.is_file() or path.stat().st_size == 0:
+        return f"artifact {artifact!r} is missing, empty or outside the output directory"
+    if record.get("abi") not in ABIS:
+        return f"artifact abi {record.get('abi')!r} is not one of {', '.join(ABIS)}"
     return ""
 
 
@@ -305,4 +356,15 @@ def _has_ops(text: str, prefix: str) -> bool:
     return re.search(rf'^\s*(?:%[^=\n]*=\s*)?(?:"{op}|{op})', text, re.M) is not None
 
 
-__all__ = ["COMPILE_SCHEMA", "PROGRAMS", "ProbeReport", "Program", "compile", "draw", "matmul_program", "probe"]
+__all__ = [
+    "ABIS",
+    "COMPILE_SCHEMA",
+    "PROGRAMS",
+    "ProbeReport",
+    "Program",
+    "compile",
+    "draw",
+    "eval_seed",
+    "matmul_program",
+    "probe",
+]

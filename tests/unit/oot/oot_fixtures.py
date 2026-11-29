@@ -5,7 +5,12 @@
 - ``skip``: the isa conversion emits no isa ops (a level skipped);
 - ``comment``: the isa level is named only in a comment;
 - ``fixed``: every conversion ignores its input (one kernel for every program);
-- ``unlowered``: the final stage still holds a linalg op.
+- ``unlowered``: the final stage still holds a linalg op;
+- ``wrong``: well-formed at every level, but the generated code truncates each product to int8.
+
+Its LLVM step also generates code (``emit``): a portable C implementation of the
+program, compiled with ``riscv64-unknown-elf-gcc`` when that is on ``PATH`` (as
+``merlin oot run`` arranges), so ``merlin oot run`` has something real to execute.
 """
 
 from pathlib import Path
@@ -26,10 +31,54 @@ PASS = "{pass_name}"  # produces {produces}
 
 
 def convert(text: str) -> str:
-    shape = re.search(r"tensor<[0-9x]+xi8>", text)
-    shape = shape.group(0) if shape else "?"
+    carried = re.search(r'shape = "([^"]*)"', text)
+    if carried:
+        shape = carried.group(1)
+    else:  # Merlin's input: the tensor types of forward's signature, results last
+        line = re.search(r"func\\.func @forward\\(.*", text)
+        shape = ",".join(re.findall(r"tensor<([0-9x]+xi[0-9]+)>", line.group(0) if line else ""))
     return {body}
 """
+
+# The fixture's code generation: C for the program the carried signature describes, under merlin.c.v1.
+EMIT = """
+
+C_SOURCE = '''#include <stdint.h>
+#define M %d
+#define K %d
+#define N %d
+void forward(const int8_t *lhs, const int8_t *rhs, %sint32_t *out) {
+  for (int i = 0; i < M; i++)
+    for (int j = 0; j < N; j++) {
+      int32_t acc = %s;
+      for (int p = 0; p < K; p++) acc += PRODUCT;
+      out[i * N + j] = acc;
+    }
+}
+'''
+
+
+def emit(text, out):
+    import shutil
+    import subprocess
+
+    gcc = shutil.which("riscv64-unknown-elf-gcc")
+    if gcc is None:
+        return None
+    types = re.search(r'shape = "([^"]*)"', text).group(1)
+    types = "8x8xi8,8x8xi8,8x8xi32" if types == "fixed" else types
+    dims = [[int(d) for d in t.split("x")[:-1]] for t in types.split(",")]
+    (m, k), n, bias = dims[0], dims[1][1], len(dims) == 4
+    source = C_SOURCE % (m, k, n, "const int32_t *bias, " if bias else "", "bias[j]" if bias else "0")
+    (out / "forward.c").write_text(source.replace("PRODUCT", "{product}"))
+    flags = ["-march=rv64gc", "-mabi=lp64d", "-mcmodel=medany", "-O2", "-ffreestanding"]
+    subprocess.run([gcc, *flags, "-c", str(out / "forward.c"), "-o", str(out / "forward.o")], check=True)
+    return "forward.o"
+"""
+PRODUCTS = {
+    "normal": "(int32_t)lhs[i * K + p] * rhs[p * N + j]",
+    "wrong": "(int8_t)(lhs[i * K + p] * rhs[p * N + j])",
+}
 
 BODIES = {
     "normal": "'{op}() {{shape = \"%s\"}} : () -> ()\\n' % shape",
@@ -62,9 +111,10 @@ def fill(repo: Path, *, cheat: str | None = None) -> None:
     for directory, (pass_name, target, op) in PASSES.items():
         kind = cheat if cheat == "fixed" or CHEAT_AT.get(cheat) == target else "normal"
         body = BODIES[kind].format(op=op)
-        (repo / "conversion" / directory / "__init__.py").write_text(
-            CONVERSION.format(pass_name=pass_name, produces=f"gemmini_{target}", body=body)
-        )
+        text = CONVERSION.format(pass_name=pass_name, produces=f"gemmini_{target}", body=body)
+        if target == "llvm":
+            text += EMIT.replace("{product}", PRODUCTS["wrong" if cheat == "wrong" else "normal"])
+        (repo / "conversion" / directory / "__init__.py").write_text(text)
 
 
 EXT_CLAIM = """PASS = "{pass_name}"  # claims int8 matmuls for saturn_gemmini_matrix; leaves the rest for the base

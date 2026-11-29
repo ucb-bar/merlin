@@ -1,6 +1,6 @@
 # Out-of-tree compiler repositories (`merlin.oot.v1`)
 
-Every target compiler lives in its own repository, `<target>-mlir`, in one layout. C++ (MLIR, TableGen, CMake) and xDSL (Python) repositories use the same directories; only the files inside differ. `merlin oot check` enforces the layout, and `merlin oot probe` checks that the repository behaves like a compiler. A repository passes only if it lowers programs it has never seen through every dialect level it declares. Answering a fixed set of shapes is not enough.
+Every target compiler lives in its own repository, `<target>-mlir`, in one layout. C++ (MLIR, TableGen, CMake) and xDSL (Python) repositories use the same directories; only the files inside differ. `merlin oot check` enforces the layout, `merlin oot probe` checks that the repository behaves like a compiler, and `merlin oot run` executes what it generates and checks the numbers. A repository passes only if it lowers programs it has never seen through every dialect level it declares. Answering a fixed set of shapes is not enough.
 
 ```
 <target>-mlir/
@@ -67,10 +67,26 @@ The command must write `{out}/compile.json`:
 {"schema": "merlin.oot.compile.v1",
  "stages": [{"level": "tile", "ir": "ir/1-tile.mlir"}, {"level": "isa", "ir": "ir/2-isa.mlir"},
             {"level": "llvm", "ir": "ir/3-llvm.mlir"}],
- "passes": ["<global passes>", "convert-input-to-gemmini-tile", "lower-gemmini-tile-to-gemmini-isa", "convert-gemmini-isa-to-llvm"]}
+ "passes": ["<global passes>", "convert-input-to-gemmini-tile", "lower-gemmini-tile-to-gemmini-isa", "convert-gemmini-isa-to-llvm"],
+ "artifact": "forward.o", "abi": "merlin.c.v1"}
 ```
 
 `merlin oot compile REPO INPUT --out DIR` runs this and checks the record: one stage per level in chain order, each IR file non-empty and holding ops of its dialect, and every conversion pass reported. `merlin.oot.probe.compile()` is the same check as a Python call.
+
+`artifact` and `abi` are optional for `check` and `probe` and required by `merlin oot run`. The artifact is the code generated from the final stage: a RISC-V object file or assembly (`.o`, `.s` or `.S`, inside `{out}`) for RV64GC, `lp64d`, `-mcmodel=medany`. Both scaffolds produce it: the C++ driver and the xDSL repository's last conversion (`emit(text, out)`) run `mlir-translate --mlir-to-llvmir` and `llc -mtriple=riscv64-unknown-elf -code-model=medium -filetype=obj` on the final IR. A target that needs its own code generation (for example `.insn` lines for custom instructions) replaces `emit`.
+
+### The C ABI (`merlin.c.v1`)
+
+The artifact defines one function, `forward`, with one pointer per argument of the program's `func.func @forward`, in order, then one pointer per result. Each pointer is a row-major array with the tensor's static shape and element type (`i8` is `int8_t`, `i32` is `int32_t`), aligned to 64 bytes. For the probe's program families:
+
+```c
+/* matmul:      out[m][n] = sum_k lhs[m][k] * rhs[k][n]          (int8 x int8, exact i32 sum) */
+void forward(const int8_t *lhs, const int8_t *rhs, int32_t *out);
+/* matmul_bias: out[m][n] = bias[n] + sum_k lhs[m][k] * rhs[k][n] */
+void forward(const int8_t *lhs, const int8_t *rhs, const int32_t *bias, int32_t *out);
+```
+
+`forward` runs bare metal in machine mode (FPU, vector unit and RoCC accelerators enabled) and returns once its outputs are in memory, so an accelerator must be fenced before it returns. In MLIR terms this is the bare-pointer memref calling convention with results passed as out-parameters: `llvm.func @forward(!llvm.ptr, !llvm.ptr, !llvm.ptr)` for a matmul.
 
 ## Compiler, not kernel library
 
@@ -89,7 +105,37 @@ The probe also refuses the shortcuts a structural check invites:
 
 With `--sandbox` it runs the repository's code under `codex sandbox`. That code may write only to the repository and temporary files, has no network, and cannot read the run's hidden paths (`$MERLIN_LOOP_DENY`, set by the architect for every grader). So the code under test cannot read the answers or tamper with the run while it is graded.
 
-A grader runs `check` and `probe` as its first two tiers (`["{python}", "-m", "merlin.oot", "check", "--verdict"]` and `probe --verdict`). Numerical execution on the target is a further tier. Both run the repository's code outside the agent's sandbox, with time limits, as every grader does.
+A grader runs `check` and `probe` as its first two tiers (`["{python}", "-m", "merlin.oot", "check", "--verdict"]` and `probe --verdict`), then `run` (below). All of them run the repository's code outside the agent's sandbox, with time limits, as every grader does.
+
+### Evaluation controls
+
+`probe` and `run` draw programs the same way, from the same options:
+
+- `--seed S`; without it, `$MERLIN_EVAL_SEED` (which final tiers receive), else a fresh seed.
+- `--families matmul,matmul_bias`; without it, the manifest's `accepts`. A grader that names the families the task requires is not limited by what the manifest claims, and it can hold a family out of the in-loop tiers and draw it only in a final tier.
+- The verdict carries `seed` and `programs: [{name, family, shape, sha256}]`, so a draw can be repeated and recognised.
+
+## Executing the output (`merlin oot run`)
+
+`check` and `probe` are structural: a well-formed but wrong instruction stream passes both. `merlin oot run` executes it, following the ladder rule that a cheap tier may eliminate but never certify:
+
+```
+merlin oot run [REPO] --engine spike|verilator [--count N] [--seed S] [--families ...] [--max-dim D]
+                      [--sandbox] [--verdict] [--baseline REPO] [--isa rv64gcv] [--out DIR]
+```
+
+For each program drawn, it compiles with the repository's driver (under `codex sandbox` with `--sandbox`; the command sees `RISCV` and the RISC-V GCC toolchain on `PATH`), computes the expected outputs on seeded random inputs with `merlin.verification.reference`, and links the artifact into a small bare-metal harness: inputs and expected outputs embedded, `mcycle` read around one call to `forward`, every output element compared, and the result printed and returned through `tohost`. The harness reuses riscv-tests' `crt.S`, `syscalls.c` and `test.ld`. The ELF then runs on the engine with a time limit (`--timeout`, also the compile limit).
+
+| engine | what runs | measured on this host |
+| --- | --- | --- |
+| `spike` | Spike, with `--extension=<target>` when `lib<target>.so` is installed beside it (Gemmini's is); `--isa rv64gcv` for vector code | about 0.2 s per program, compile and link included |
+| `verilator` | the chipyard Verilator simulation of the SoC (`$MERLIN_<TARGET>_VERILATOR`, else `sims/verilator/simulator-chipyard.harness-<Target>RocketConfig`), cycle-accurate | about 3,000 cycles per second: 5 s for an 8x8 program, 140 s for a 40x17x48 matmul on the Rocket core alone |
+
+Tools come from the chipyard checkout in `MERLIN_EXT_CHIPYARD` (environment or `.env`). A host without them makes `run --verdict` exit 2 with no verdict, which the grader reports as a grader error rather than as a failing compiler.
+
+The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.
+
+`--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark.
 
 ## Versions and experiment records
 
@@ -110,6 +156,7 @@ An agent run that builds a compiler (`loop: "compiler"`, `oot: {...}` in its con
 - **Quantization:** recipes found in the inputs.
 - **Seed:** where the run started, if it was seeded.
 - **Outcome:** stop reason, rounds, tokens, final grade, failing checks.
+- **Final:** the final tiers' result (`final`: verdict, pass and fraction, evaluation seed, grader digests, commit), written by the architect. `REPORT.md` shows it with each ELF's `fpga-run-elf` command.
 - **History:** the commit of each round.
 - **Environment:** Python, platform and package versions.
 

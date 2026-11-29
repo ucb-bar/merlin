@@ -61,6 +61,71 @@
           "--verdict",
           "--count",
           "6",
+          "--families",
+          "matmul",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "spike",
+        "cwd": "grader",
+        "timeout_s": 900,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--engine",
+          "spike",
+          "--count",
+          "4",
+          "--families",
+          "matmul",
+          "--timeout",
+          "120",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "probe-final",
+        "cwd": "grader",
+        "timeout_s": 3600,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "probe",
+          "--verdict",
+          "--count",
+          "32",
+          "--families",
+          "matmul,matmul_bias",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "verilator",
+        "cwd": "grader",
+        "timeout_s": 2400,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--engine",
+          "verilator",
+          "--count",
+          "4",
+          "--families",
+          "matmul,matmul_bias",
+          "--max-dim",
+          "24",
+          "--timeout",
+          "480",
           "--sandbox"
         ]
       }
