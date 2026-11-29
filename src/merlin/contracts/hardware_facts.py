@@ -1,0 +1,422 @@
+"""Hardware numbers for the transformation library, from a design and its RTL facts.
+
+The library's scheduling contracts never hold a hardware integer. They hold a reference
+``{"fact": ["facts", ...]}`` that the instruction-spec resolver follows into one facts
+document. This module builds that document from two sources:
+
+- the design description (``examples/designs/<d>/spec``, read by :func:`load_design`);
+- the RTL facts ``merlin circt`` extracts (a :class:`merlin.tools.circt.facts.FactSet`).
+
+Every value carries its source, a spec path or a fact id with its Scala citation, in a side
+table (:attr:`HardwareFacts.provenance`, serialized under ``"sources"``). Where both sources
+speak to the same quantity they must agree, otherwise :class:`FactDisagreement` names both
+values. A quantity neither source establishes is absent, so the resolver refuses a
+reference to it; nothing is defaulted.
+
+Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instruction):
+
+==========================================================  ==========================================
+``target``                                                   design name
+``memories.<m>.bytes``                                       spec ``sw.memories.<m>.bytes``; RTL storage
+``memories.<m>.row_bytes``                                   spec row elements x format bits; RTL width
+``memories.<m>.element_bits``                                spec format bits; RTL width / row elements
+``memories.<m>.alignment_rows``                              spec address unit (row-addressed stores only)
+``mappings.<p>.tile.{m,n,k}``                                spec tile; RTL square array edge for n, k
+``mappings.<p>.element_bits.{lhs,rhs,accumulator,result}``   spec reduction formats; RTL array ports a/b
+``readouts.<r>.bits``                                        spec ``nums.readouts.<r>.output`` format
+``isa.xlen``                                                 spec host register width
+``instructions.<i>.width``                                   spec instruction word width
+``instructions.<i>.fields.<f>.{offset,width}``               spec operand fields
+``instructions.<i>.fixed[j].{offset,width,value}``           spec mask/match runs; RTL decoded field
+``instructions.<i>.payloads.<q>.<reg>.width``                spec payload register; RTL command field
+``instructions.<i>.payloads.<q>.<reg>.fields.<f>.*``         spec payload field offset/width/maximum
+==========================================================  ==========================================
+
+Imports only the standard library and the contracts package, so the library, the scheduling
+core and tools can all consume it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+SCHEMA = "merlin.hardware_facts"
+ROLES = ("lhs", "rhs", "accumulator", "result")
+
+
+class FactDisagreement(ValueError):
+    """The design and the RTL facts state different values for one quantity."""
+
+
+@dataclass(frozen=True)
+class Source:
+    """Where one value came from: a design path, an RTL fact with its source line, or both."""
+
+    spec: str | None = None
+    fact: str | None = None
+    rtl: str | None = None
+
+    def __post_init__(self):
+        if not (self.spec or self.fact) or (self.rtl and not self.fact):
+            raise ValueError("a hardware value needs a spec path or an RTL fact id")
+
+    def text(self) -> str:
+        parts = [f"spec:{self.spec}"] if self.spec else []
+        if self.fact:
+            parts.append(f"rtl:{self.fact}" + (f"@{self.rtl}" if self.rtl else ""))
+        return " + ".join(parts)
+
+    @classmethod
+    def parse(cls, text: str) -> Source:
+        spec = fact = rtl = None
+        for part in text.split(" + "):
+            kind, _, rest = part.partition(":")
+            if kind == "spec" and rest:
+                spec = rest
+            elif kind == "rtl" and rest:
+                fact, _, rtl = rest.partition("@")
+            else:
+                raise ValueError(f"unreadable hardware value source {text!r}")
+        return cls(spec, fact, rtl or None)
+
+
+def _key(path) -> str:
+    return "/".join(str(part) for part in path)
+
+
+def _leaves(value, path=()):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _leaves(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _leaves(item, (*path, index))
+    else:
+        yield path, value
+
+
+def check(document) -> dict:
+    """Return ``document`` after checking it is a hardware facts document with complete sources.
+
+    Every integer under ``facts`` needs a source entry, and every source entry names a value.
+    """
+    if (type(document) is not dict or set(document) != {"schema", "facts", "sources"}
+            or document["schema"] != SCHEMA or type(document["facts"]) is not dict
+            or type(document["sources"]) is not dict):
+        raise ValueError(f"hardware facts must be a {SCHEMA} document with facts and sources")
+    facts = document["facts"]
+    if not isinstance(facts.get("target"), str) or not facts["target"]:
+        raise ValueError("hardware facts must name their target")
+    numbers = set()
+    for path, value in _leaves(facts):
+        if type(value) is int:
+            numbers.add(_key(("facts", *path)))
+        elif type(value) is not str or path != ("target",):
+            raise ValueError(f"hardware fact {_key(path)} is not an integer")
+    if numbers != set(document["sources"]):
+        missing, extra = sorted(numbers - set(document["sources"])), sorted(set(document["sources"]) - numbers)
+        raise ValueError(f"hardware facts without a source {missing[:5]} or sources without a value {extra[:5]}")
+    for text in document["sources"].values():
+        Source.parse(text)
+    return document
+
+
+def document(target: str, values: dict, sources: dict) -> dict:
+    """A checked document from nested ``values`` and ``sources`` keyed by ``"facts/..."`` paths."""
+    return check({"schema": SCHEMA, "facts": {"target": target, **values},
+                  "sources": {key: (s.text() if isinstance(s, Source) else s) for key, s in sources.items()}})
+
+
+def _canonical(doc: dict) -> bytes:
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+@dataclass(frozen=True)
+class HardwareFacts:
+    """The facts document the library resolves references in, and where each value came from."""
+
+    document: dict
+    origin: dict
+
+    @property
+    def target(self) -> str:
+        return self.document["facts"]["target"]
+
+    @property
+    def facts(self) -> dict:
+        return self.document["facts"]
+
+    @property
+    def provenance(self) -> dict[tuple, Source]:
+        return {tuple(int(p) if p.isdigit() else p for p in key.split("/")): Source.parse(text)
+                for key, text in self.document["sources"].items()}
+
+    def source(self, path) -> Source:
+        return Source.parse(self.document["sources"][_key(path)])
+
+    @property
+    def bytes(self) -> bytes:
+        return _canonical(self.document)
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.bytes).hexdigest()
+
+    def write(self, path) -> Path:
+        path = Path(path)
+        path.write_bytes(self.bytes)
+        return path
+
+
+class _Table:
+    def __init__(self):
+        self.values: dict = {}
+        self.sources: dict[str, Source] = {}
+
+    def put(self, path, value, source: Source):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{_key(path)}: a hardware value must be a nonnegative integer, not {value!r}")
+        node = self.values
+        for part in path[:-1]:
+            node = node.setdefault(part, {})
+        node[path[-1]] = value
+        self.sources[_key(("facts", *path))] = source
+
+    def nested(self):
+        """The values, with each mapping keyed 0..n-1 by integers written as a list."""
+
+        def convert(value):
+            if not isinstance(value, dict):
+                return value
+            items = {key: convert(item) for key, item in value.items()}
+            if items and all(type(key) is int for key in items):
+                if sorted(items) != list(range(len(items))):
+                    raise ValueError("hardware fact lists must be dense")
+                return [items[index] for index in range(len(items))]
+            return items
+
+        return convert(self.values)
+
+    def both(self, path, spec_value, spec_path, rtl_value, fact, rtl=None):
+        """Record a value both sources state; they must agree."""
+        if rtl_value is None:
+            self.put(path, spec_value, Source(spec=spec_path))
+            return
+        if spec_value != rtl_value:
+            raise FactDisagreement(
+                f"{_key(path)}: the design states {spec_value} ({spec_path}) but RTL fact {fact} "
+                f"states {rtl_value}" + (f" ({rtl})" if rtl else ""))
+        self.put(path, spec_value, Source(spec=spec_path, fact=fact, rtl=rtl))
+
+
+def _citation(fact) -> str | None:
+    """The first authored source line behind ``fact``; a generated FIRRTL line only as a fallback."""
+    refs = [ref for evidence in fact.evidence for ref in evidence.rtl]
+    authored = [ref for ref in refs if not ref.generated]
+    chosen = (authored or refs)[:1]
+    return str(chosen[0]) if chosen else None
+
+
+def _storage(memory: dict, facts):
+    """The authored RTL storage fact whose bank count and bytes equal the declared memory."""
+    if facts is None or memory["banks"] is None:
+        return None
+    for fact in facts.of_kind("storage"):
+        value = fact.value
+        if (value.get("authored") and value["banks"] * value["instances"] == memory["banks"]
+                and value["total_bytes"] == memory["bytes"]):
+            return fact
+    return None
+
+
+def _arrays(facts):
+    return [f for f in (facts.of_kind("compute") if facts is not None else ())
+            if len(f.value.get("shape") or ()) == 2]
+
+
+def _operand_port_bits(fact):
+    """The common width of the array unit's ``*_a`` and ``*_b`` input ports, or None."""
+    widths = {port["width"] for port in fact.value.get("unit_ports") or ()
+              if port.get("direction") == "input" and port["name"].endswith(("_a", "_b"))}
+    return widths.pop() if len(widths) == 1 else None
+
+
+def _memories(table: _Table, design, facts):
+    formats = design.numerics["formats"]
+    for name, declared in design.software["memories"].items():
+        memory = design.memory(name)
+        base = f"sw.memories.{name}"
+        storage = _storage(memory, facts)
+        rtl = _citation(storage) if storage else None
+        width = storage.value["width"] if storage else None
+        table.both(("memories", name, "bytes"), memory["bytes"], base + ".bytes",
+                   storage.value["total_bytes"] if storage else None, storage and storage.id, rtl)
+        row_bits = width if width is not None and width % 8 == 0 else None
+        table.both(("memories", name, "row_bytes"), memory["row_bytes"], base + ".row_elements*format.bits",
+                   row_bits // 8 if row_bits else None, storage and storage.id, rtl)
+        element = width // declared["row_elements"] if width and width % declared["row_elements"] == 0 else None
+        table.both(("memories", name, "element_bits"), formats[declared["format"]]["bits"],
+                   f"nums.formats.{declared['format']}.bits", element, storage and storage.id, rtl)
+        unit = declared["address_unit"]
+        if unit["kind"] == "local_row" and unit["bytes"] == memory["row_bytes"]:
+            table.put(("memories", name, "alignment_rows"), 1, Source(spec=base + ".address_unit"))
+
+
+def _mappings(table: _Table, design, facts):
+    formats = design.numerics["formats"]
+    arrays = _arrays(facts)
+    for name, mapping in design.software["mappings"].items():
+        base = f"sw.mappings.{name}"
+        m, n, k = mapping["tile"]
+        table.put(("mappings", name, "tile", "m"), m, Source(spec=base + ".tile[0]"))
+        array = None
+        if arrays and "rhs" in (mapping.get("retained_inputs") or ()):
+            array = next((f for f in arrays if list(f.value["shape"]) == [k, n]), None)
+            if array is None:
+                shapes = sorted({tuple(f.value["shape"]) for f in arrays})
+                raise FactDisagreement(
+                    f"mappings/{name}/tile: the design's stationary block is {k}x{n} ({base}.tile) but the RTL "
+                    f"compute arrays are {shapes} ({', '.join(f.id for f in arrays)})")
+        rtl = _citation(array) if array else None
+        rows, cols = (array.value["shape"] if array else (None, None))
+        table.both(("mappings", name, "tile", "k"), k, base + ".tile[2]", rows, array and array.id, rtl)
+        table.both(("mappings", name, "tile", "n"), n, base + ".tile[1]", cols, array and array.id, rtl)
+        reduction = design.numerics["reductions"][mapping["reduction"]]
+        ports = _operand_port_bits(array) if array else None
+        for role, key in (("lhs", "operand"), ("rhs", "operand"), ("accumulator", "accumulator"),
+                          ("result", "result")):
+            fmt = reduction[key]
+            spec_path = f"nums.formats.{fmt}.bits"
+            if role in ("lhs", "rhs"):
+                table.both(("mappings", name, "element_bits", role), formats[fmt]["bits"], spec_path, ports,
+                           array and array.id, rtl)
+            else:
+                table.put(("mappings", name, "element_bits", role), formats[fmt]["bits"], Source(spec=spec_path))
+
+
+def _readouts(table: _Table, design):
+    formats = design.numerics["formats"]
+    for name, readout in (design.numerics.get("readouts") or {}).items():
+        table.put(("readouts", name, "bits"), formats[readout["output"]]["bits"],
+                  Source(spec=f"nums.readouts.{name}.output"))
+
+
+def _runs(mask: int, width: int):
+    offset = 0
+    while offset < width:
+        if mask >> offset & 1:
+            start = offset
+            while offset < width and mask >> offset & 1:
+                offset += 1
+            yield start, offset - start
+        else:
+            offset += 1
+
+
+def _decoded_runs(design, facts):
+    """``{(offset, width): (fact, accepted)}`` for each RTL decoded field that a spec bit run is.
+
+    A command fact speaks to a run of fixed instruction bits when its field width equals the
+    run's, the run takes at least two values across the instructions, and RTL accepts at least
+    one of them. A run that takes a single value cannot be told apart from another of the same
+    width, and a run whose values RTL never accepts is a different field.
+    """
+    runs: dict = {}
+    for row in design.isa["instructions"]:
+        for start, width in _runs(row["mask"], row["width"]):
+            runs.setdefault((start, width), set()).add(row["match"] >> start & ((1 << width) - 1))
+    found = {}
+    for fact in (facts.of_kind("command") if facts is not None else ()):
+        accepted = {entry["value"]: entry for entry in fact.value.get("accepted") or ()}
+        speaking = [run for run, values in runs.items()
+                    if run[1] == fact.value["field_width"] and len(values) > 1 and values & set(accepted)]
+        if len(speaking) == 1:
+            found[speaking[0]] = (fact, accepted)
+    return found
+
+
+def _defined_at(facts, fact, value):
+    """The Scala line that names ``value`` of ``fact``'s field, from the decode facts of the same signal."""
+    for decode in facts.of_kind("decode"):
+        if decode.value.get("source") == fact.value.get("source"):
+            for entry in decode.value.get("entries") or ():
+                if entry.get("value") == value and entry.get("defined_at"):
+                    return entry["defined_at"]
+    return _citation(fact)
+
+
+def _instructions(table: _Table, design, facts):
+    table.put(("isa", "xlen"), design.isa["xlen"], Source(spec="isa.xlen"))
+    decoded = _decoded_runs(design, facts)
+    registers = {fact.value["source"].rsplit("_", 1)[-1]: fact
+                 for fact in (facts.of_kind("command") if facts is not None else ())
+                 if not fact.value.get("accepted") and "_" in fact.value.get("source", "")}
+    for row in design.isa["instructions"]:
+        name, base = row["id"], f"isa.instructions[{row['id']}]"
+        table.put(("instructions", name, "width"), row["width"], Source(spec=base + ".width"))
+        for field in row["operands"]:
+            for key in ("offset", "width"):
+                table.put(("instructions", name, "fields", field["name"], key), field[key],
+                          Source(spec=f"{base}.operands[{field['name']}].{key}"))
+        for index, (start, width) in enumerate(_runs(row["mask"], row["width"])):
+            path = ("instructions", name, "fixed", index)
+            table.put((*path, "offset"), start, Source(spec=base + ".mask"))
+            table.put((*path, "width"), width, Source(spec=base + ".mask"))
+            value = row["match"] >> start & ((1 << width) - 1)
+            if (start, width) in decoded:
+                fact, accepted = decoded[(start, width)]
+                if value not in accepted:
+                    raise FactDisagreement(
+                        f"{_key(path)}/value: the design encodes {name} with {value} in bits "
+                        f"[{start + width - 1}:{start}] ({base}.match) but RTL fact {fact.id} accepts "
+                        f"{sorted(accepted)} in that field")
+                table.put((*path, "value"), value,
+                          Source(spec=base + ".match", fact=fact.id, rtl=_defined_at(facts, fact, value)))
+            else:
+                table.put((*path, "value"), value, Source(spec=base + ".match"))
+        for payload in row.get("payloads") or ():
+            for register in payload["registers"]:
+                path = ("instructions", name, "payloads", payload["name"], register["register"])
+                spec = f"{base}.payloads[{payload['name']}].{register['register']}"
+                fact = registers.get(register["register"])
+                table.both((*path, "width"), register["width"], spec + ".width",
+                           fact.value["field_width"] if fact else None, fact and fact.id,
+                           _citation(fact) if fact else None)
+                for field in register["fields"]:
+                    for key in ("offset", "width", "maximum"):
+                        if key in field:
+                            table.put((*path, "fields", field["name"], key), field[key],
+                                      Source(spec=f"{spec}.fields[{field['name']}].{key}"))
+
+
+def derive(design, factset=None) -> HardwareFacts:
+    """The facts document of ``design`` (a :class:`merlin.contracts.Design`), checked against ``factset``."""
+    table = _Table()
+    _memories(table, design, factset)
+    _mappings(table, design, factset)
+    _readouts(table, design)
+    _instructions(table, design, factset)
+    origin = {"design": design.sha256}
+    if factset is not None:
+        origin["rtl"] = f"{factset.design}:{factset.top}"
+    return HardwareFacts(document(design.name, table.nested(), table.sources), origin)
+
+
+def load(design_dir, facts_dir=None) -> HardwareFacts:
+    """:func:`derive` from a design directory and an optional ``merlin circt`` output directory."""
+    from merlin.tools.circt.facts import FactSet
+
+    from .io import load_design
+
+    factset = FactSet.read(Path(facts_dir) / "facts.json") if facts_dir is not None else None
+    facts = derive(load_design(design_dir), factset)
+    origin = {**facts.origin, "design_dir": str(Path(design_dir).resolve())}
+    if facts_dir is not None:
+        origin["facts_dir"] = str(Path(facts_dir).resolve())
+    return HardwareFacts(facts.document, origin)
+
+
+__all__ = ["SCHEMA", "FactDisagreement", "HardwareFacts", "Source", "check", "derive", "document", "load"]
