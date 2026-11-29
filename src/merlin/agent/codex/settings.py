@@ -46,6 +46,10 @@ class CodexSettings:
     ignore_user_config: bool = False
     config_overrides: tuple[str, ...] = ()
     tools: Toolset = field(default_factory=Toolset)
+    # Codex helper sub-agents (spawn_agent) the agent may run at once; 0 turns the feature off.
+    helpers: int = 0
+    # The Codex CLI version runs must use, e.g. "0.167.1"; None accepts any.
+    cli_version: str | None = None
 
     def fingerprint(self) -> dict[str, Any]:
         return {
@@ -57,6 +61,7 @@ class CodexSettings:
             "deny_read": [str(p) for p in self.deny_read],
             "config_overrides": list(self.config_overrides),
             "tools": self.tools.fingerprint(),
+            "helpers": self.helpers,
         }
 
     def validate(self) -> None:
@@ -67,6 +72,10 @@ class CodexSettings:
             _one_of("codex.effort", self.effort, EFFORTS)
         if not self.command:
             raise ConfigError("codex.command must not be empty")
+        if isinstance(self.helpers, bool) or not isinstance(self.helpers, int) or self.helpers < 0:
+            raise ConfigError(f"codex.helpers={self.helpers!r}; expected a whole number, 0 for none")
+        if self.cli_version is not None and not isinstance(self.cli_version, str):
+            raise ConfigError(f'codex.cli_version={self.cli_version!r}; expected a version string such as "0.167.1"')
         _validate_tools(self.tools, self.deny_read)
 
     @classmethod
@@ -85,6 +94,8 @@ class CodexSettings:
             thread=str(codex.get("thread", "continue")),
             ignore_user_config=bool(codex.get("ignore_user_config", False)),
             config_overrides=tuple(str(o) for o in codex.get("config_overrides", ())),
+            helpers=codex.get("helpers", 0),
+            cli_version=codex.get("cli_version"),
             tools=Toolset(
                 enable=frozenset(str(n) for n in tools.get("enable", ())),
                 skills=tuple(resolve(p) for p in tools.get("skills", ())),

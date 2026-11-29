@@ -7,10 +7,36 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 
 def emit(obj):
     print(json.dumps(obj), flush=True)
+
+
+def write_helper_sessions(thread):
+    """Session files like Codex 0.167.1 writes when the lead spawns one helper."""
+    day = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "11" / "29"
+    day.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    spawn = {"type": "function_call", "name": "spawn_agent", "namespace": "collaboration", "arguments": "{}"}
+
+    def record(ordinal, kind, payload):
+        return {"timestamp": now, "ordinal": ordinal, "type": kind, "payload": payload}
+
+    lead = [record(0, "session_meta", {"id": thread}), record(1, "response_item", spawn)]
+    total = {"input_tokens": 300, "cached_input_tokens": 100, "output_tokens": 20, "reasoning_output_tokens": 5}
+    command = {"type": "CommandExecution", "id": "c1", "command": ["/bin/bash", "-lc", "echo hi"]}
+    helper = [
+        record(0, "session_meta", {"id": "helper-1", "parent_thread_id": thread, "subagent_history_start_ordinal": 2}),
+        record(1, "response_item", spawn),  # copied from the lead's history
+        record(2, "event_msg", {"type": "item_completed", "item": command}),
+        record(3, "event_msg", {"type": "token_count", "info": {"total_token_usage": total}}),
+    ]
+    for name, records in ((thread, lead), ("helper-1", helper)):
+        path = day / f"rollout-2026-11-29T00-00-00-{name}.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
 
 
 def main():
@@ -30,6 +56,8 @@ def main():
         sys.exit(1)
     emit({"type": "thread.started", "thread_id": thread})
     emit({"type": "turn.started"})
+    if scenario == "helper":
+        write_helper_sessions(thread)
     if scenario == "rate":
         emit({"type": "error", "message": "429 Too Many Requests: rate limit reached"})
         emit({"type": "turn.failed", "error": {"message": "rate limit reached"}})
