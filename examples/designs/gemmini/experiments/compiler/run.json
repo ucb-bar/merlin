@@ -131,6 +131,28 @@
           "480",
           "--sandbox"
         ]
+      },
+      {
+        "name": "model",
+        "cwd": "grader",
+        "timeout_s": 2400,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--verdict",
+          "--engine",
+          "verilator",
+          "--sites",
+          "3",
+          "--max-macs",
+          "2097152",
+          "--timeout",
+          "900",
+          "--sandbox"
+        ]
       }
     ]
   },

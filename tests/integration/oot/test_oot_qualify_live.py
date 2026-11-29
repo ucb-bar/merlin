@@ -1,0 +1,76 @@
+"""``merlin oot qualify`` on real engines, with the model's own contraction sites and operands.
+
+Skipped unless the RISC-V toolchain and riscv-tests are found (``MERLIN_EXT_CHIPYARD``
+in the environment or ``.env``). The sites come from the small int8 frontend fixture
+bundle; ``MERLIN_QUALIFY_BUNDLE`` (for example a ResNet-50 int8 capture) adds a run
+of its smallest site on Spike.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
+from oot_fixtures import make_compiler  # noqa: E402
+
+from merlin.oot import cli, qualify  # noqa: E402
+from merlin.oot import run as execution  # noqa: E402
+
+BUNDLE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "int8"
+
+
+def _tools():
+    try:
+        return execution.Tools.find()
+    except execution.ToolsMissing:
+        return None
+
+
+TOOLS = _tools()
+needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_file(), reason="no spike/toolchain")
+
+
+def _has_simulator() -> bool:
+    try:
+        return TOOLS is not None and TOOLS.simulator("gemmini").is_file()
+    except execution.ToolsMissing:
+        return False
+
+
+@needs_spike
+def test_a_correct_compiler_qualifies_on_spike(tmp_path, capsys):
+    argv = ["qualify", str(make_compiler(tmp_path / "r")), "--bundle", str(BUNDLE), "--sites", "3", "--seed", "1",
+            "--out", str(tmp_path / "out"), "--verdict"]  # fmt: skip
+    assert cli.main(argv) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["passed"], verdict["checks"]
+    assert [c["name"] for c in verdict["checks"]] == ["forward.matmul_0", "forward.matmul_1", "forward.matmul_2"]
+    assert all("(model operands)" in c["detail"] for c in verdict["checks"])
+    assert len(verdict["artifacts"]) == 3 and verdict["metrics"]["sites_chosen"] == 3
+
+
+@needs_spike
+def test_wrong_numbers_fail_on_model_sites(tmp_path):
+    result = qualify.qualify(make_compiler(tmp_path / "r", cheat="wrong"), BUNDLE, count=1, seed=1,
+                             out=tmp_path / "out")  # fmt: skip
+    assert not result["passed"] and "output elements wrong" in result["checks"][0]["detail"]
+
+
+@pytest.mark.skipif(not _has_simulator(), reason="no Verilator simulator for gemmini")
+def test_a_model_site_runs_on_verilator(tmp_path):
+    result = qualify.qualify(make_compiler(tmp_path / "r"), BUNDLE, count=1, seed=1, engine="verilator",
+                             max_macs=300, out=tmp_path / "out", timeout_s=300)  # fmt: skip
+    assert result["passed"], result["checks"]
+    assert result["metrics"]["cycles"] > 0
+
+
+@pytest.mark.skipif(not os.environ.get("MERLIN_QUALIFY_BUNDLE"), reason="MERLIN_QUALIFY_BUNDLE not set")
+@needs_spike
+def test_a_real_model_bundle_qualifies_on_spike(tmp_path):
+    bundle = Path(os.environ["MERLIN_QUALIFY_BUNDLE"])
+    result = qualify.qualify(make_compiler(tmp_path / "r"), bundle, count=1, seed=1, out=tmp_path / "out",
+                             max_macs=1 << 22, timeout_s=900)  # fmt: skip
+    assert result["metrics"]["sites_total"] > 0 and result["passed"], result["checks"]

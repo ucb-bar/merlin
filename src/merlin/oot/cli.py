@@ -1,6 +1,6 @@
-"""``merlin oot``: check, probe, compile with, run, create and export out-of-tree compiler repositories.
+"""``merlin oot``: check, probe, compile with, run, qualify, create and export out-of-tree compiler repositories.
 
-``check``, ``probe`` and ``run`` take ``--verdict`` to print a grading verdict, so they
+``check``, ``probe``, ``run`` and ``qualify`` take ``--verdict`` to print a grading verdict, so they
 can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
 """
 
@@ -105,6 +105,28 @@ def _run(args) -> int:
     return 0 if result["passed"] else 1
 
 
+def _qualify(args) -> int:
+    from merlin.oot import qualify
+
+    bundle = args.bundle or os.environ.get("MERLIN_QUALIFY_BUNDLE")
+    if not bundle:
+        print("error: no model bundle: pass --bundle or set MERLIN_QUALIFY_BUNDLE", file=sys.stderr)
+        return 2
+    try:
+        result = qualify.qualify(
+            _repo(args), Path(bundle).resolve(), program=args.program, count=args.sites, seed=args.seed,
+            engine=args.engine, max_macs=args.max_macs, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
+            isa=args.isa,
+        )  # fmt: skip
+    except (execution.ToolsMissing, OSError, ValueError) as exc:
+        if args.verdict:  # no engine or no bundle on this host is a grader error, not a failing compiler
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        raise
+    print(json.dumps(result) if args.verdict else json.dumps(result, indent=2))
+    return 0 if args.verdict or result["passed"] else 1
+
+
 def _new(args) -> int:
     levels = [x for x in args.levels.split(",") if x]
     files = scaffold.create(
@@ -160,6 +182,22 @@ def register(commands) -> None:
     ex.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     ex.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
     ex.set_defaults(func=_run)
+    qu = commands.add_parser("qualify", help="compile and run a model's own contraction sites, checked per site")
+    qu.add_argument("repo", type=Path, nargs="?")
+    qu.add_argument("--bundle", type=Path, help="an m2m.bundle.v1 directory (default: $MERLIN_QUALIFY_BUNDLE)")
+    qu.add_argument("--program", help="one program of the bundle (default: all)")
+    qu.add_argument("--sites", type=int, default=3, help="how many contraction sites to run")
+    qu.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
+    qu.add_argument("--engine", choices=execution.ENGINES, default="spike")
+    qu.add_argument("--max-macs", type=int, default=1 << 21, help="skip sites with more multiply-accumulates")
+    qu.add_argument("--timeout", type=float, default=600.0, help="seconds per compile and per engine run")
+    qu.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
+    qu.add_argument(
+        "--out", type=Path, help="where ELFs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
+    )
+    qu.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
+    qu.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    qu.set_defaults(func=_qualify)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")
