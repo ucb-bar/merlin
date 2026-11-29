@@ -1,8 +1,9 @@
 """``merlin oot``: check, probe, compile with, run, qualify, create and export out-of-tree compiler repositories,
 and list the engines that run their output.
 
-``check``, ``probe``, ``run`` and ``qualify`` take ``--verdict`` to print a grading verdict, so they
-can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
+``check``, ``probe``, ``run``, ``qualify`` and ``rtl-checks`` take ``--verdict`` to print a grading verdict,
+so they can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
+``rtl-checks`` is advisory: its verdict says ``"advisory": true`` and never gates a grade.
 """
 
 from __future__ import annotations
@@ -173,6 +174,65 @@ def _engines(args) -> int:
     return 1 if args.check and bad else 0
 
 
+# ---- rtl-checks: the advisory RTL checks (merlin.oot.rtlchecks) ---------------------------------
+
+
+def _rtl_checks(args) -> int:
+    """``merlin oot rtl-checks``: advisory hardware-legality checks on the command streams of fresh programs.
+
+    Draws programs as ``run`` does (``--seed``, else ``$MERLIN_EVAL_SEED``, else fresh), compiles each,
+    traces the RoCC commands ``forward()`` issues on Spike and checks them against the RTL facts
+    (``--facts``, else ``$MERLIN_RTL_FACTS``). The verdict has ``"advisory": true``, one check per
+    program and rule (``<program>/<rule>``, details with expected, got and a fix hint), and no golden
+    values. No facts, toolchain or Spike, or a target without a protocol, is a grader error (exit 2).
+    ``--min-level N`` makes the tier a no-op inside an agent run below level N (from the run's grant.json).
+    """
+    from merlin.oot import rtlchecks
+
+    level = rtlchecks.granted_level()
+    if args.min_level and level is not None and level < args.min_level:
+        summary = f"advisory RTL checks are an EL{args.min_level} treatment; this run is EL{level}"
+        result = {"passed": True, "advisory": True, "summary": summary, "checks": []}
+        print(json.dumps(result) if args.verdict else json.dumps(result, indent=2))
+        return 0
+    try:
+        report = rtlchecks.rtl_checks(
+            _repo(args), count=args.count, seed=probe.eval_seed(args.seed), families=_families(args),
+            sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
+            facts=args.facts,
+        )  # fmt: skip
+    except execution.ToolsMissing as exc:  # FactsMissing included: no facts is a grader error
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    result = rtlchecks.verdict(report)
+    if args.verdict:
+        print(json.dumps(result))
+        return 0
+    print(json.dumps(result, indent=2))
+    return 0 if result["passed"] else 1
+
+
+def _register_rtl_checks(commands) -> None:
+    rc = commands.add_parser(
+        "rtl-checks", help="advisory RTL checks on the accelerator commands compiled programs issue"
+    )
+    rc.add_argument("repo", type=Path, nargs="?")
+    rc.add_argument("--facts", type=Path, help="RTL facts (default: $MERLIN_RTL_FACTS)")
+    rc.add_argument("--count", type=int, default=3)
+    rc.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
+    rc.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
+    rc.add_argument("--max-dim", type=int, default=16, help="largest m, k or n drawn")
+    rc.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per trace")
+    rc.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
+    rc.add_argument(
+        "--out", type=Path, help="where traces go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
+    )
+    rc.add_argument("--min-level", type=int, default=0, help="inside an agent run below this level, check nothing")
+    rc.add_argument("--verdict", action="store_true", help="print an advisory grading verdict (JSON)")
+    rc.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    rc.set_defaults(func=_rtl_checks)
+
+
 def _new(args) -> int:
     levels = [x for x in args.levels.split(",") if x]
     files = scaffold.create(
@@ -257,6 +317,7 @@ def register(commands) -> None:
     en.add_argument("--json", action="store_true", help="print the rows as JSON")
     en.add_argument("--repin", metavar="ENGINE", help="rewrite pins/ENGINE.json from this host and print the diff")
     en.set_defaults(func=_engines)
+    _register_rtl_checks(commands)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")
