@@ -33,11 +33,13 @@ def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
 
 def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words: Path | None = None,
          source: Path | None = None, entry: str | None = None, registers: dict[str, int] | None = None,
-         budget: int = 1_000_000_000, max_events: int = 5_000) -> dict:
+         budget: int = 1_000_000_000, max_events: int = 5_000, assume_branches: dict[int, bool] | None = None) -> dict:
     """Write ``lifted.json`` and ``report.html`` to ``out``.
 
     ``elf`` is a linked RISC-V executable. ``words`` is one hexadecimal instruction word per line
     (``source`` optionally gives the assembly it came from, one instruction per line).
+    ``assume_branches`` maps a branch pc to the direction taken (``True``) or not, followed when the
+    branch's operands are unknown, such as a program's check of results only the accelerator wrote.
     """
     if (elf is None) == (words is None):
         raise ValueError("pass exactly one of elf or words")
@@ -45,7 +47,7 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
     objdump, tool = disassembly(Path(elf)) if elf else ({}, None)
     program = load_elf(Path(elf)) if elf else load_words(Path(words), Path(source) if source else None)
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
-                          max_events=max_events)
+                          max_events=max_events, assume_branches=assume_branches)
     lifted["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)

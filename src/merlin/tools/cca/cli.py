@@ -12,6 +12,13 @@ def _register(text: str) -> tuple[str, int]:
     return name, int(value, 0)
 
 
+def _assumed_branch(text: str) -> tuple[int, bool]:
+    pc, _, direction = text.partition("=")
+    if direction not in ("taken", "not-taken"):
+        raise ValueError(f"{text}: expected PC=taken or PC=not-taken")
+    return int(pc, 0), direction == "taken"
+
+
 def register(commands) -> None:
     p = commands.add_parser("lift", help="recover accelerator commands and their operands from a program")
     given = p.add_mutually_exclusive_group(required=True)
@@ -23,6 +30,9 @@ def register(commands) -> None:
     p.add_argument("--entry", help="entry symbol (default main for ELF files, the first word otherwise)")
     p.add_argument("--set", type=_register, action="append", default=[], metavar="REG=VALUE",
                    help="initial register value, e.g. a0=0x90000000 (repeatable)")
+    p.add_argument("--assume-branch", type=_assumed_branch, action="append", default=[], metavar="PC=DIRECTION",
+                   help="direction (taken or not-taken) of the branch at PC when its operands are unknown, e.g. a "
+                        "check of results only the accelerator wrote; reported with the lift (repeatable)")
     p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
     p.add_argument("--max-events", type=int, default=5_000, help="commands kept individually")
     p.add_argument("--out", type=Path, required=True)
@@ -43,9 +53,11 @@ def register(commands) -> None:
 def _lift(args) -> int:
     lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
                       source=args.source, entry=args.entry, registers=dict(args.set), budget=args.budget,
-                      max_events=args.max_events)
+                      max_events=args.max_events, assume_branches=dict(args.assume_branch))
     st = lifted["status"]
     print(f"{st['commands']} commands in {st['steps']} instructions; stopped: {st['reason']}")
+    for a in st["assumptions"]:
+        print(f"assumed branch at 0x{a['pc']:x} {'taken' if a['taken'] else 'not taken'} {a['applied']} times")
     print(f"wrote {args.out / 'lifted.json'} and {args.out / 'report.html'}")
     return 0
 
