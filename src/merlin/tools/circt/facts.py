@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-SCHEMA = "merlin.circt_facts.v1"
+SCHEMA = "merlin.circt_facts"
 
 
 @dataclass(frozen=True)

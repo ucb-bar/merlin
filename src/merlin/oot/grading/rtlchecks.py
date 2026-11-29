@@ -71,6 +71,7 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
 
 SCHEMA = "merlin.oot.rocc_trace"
+FACTS_SCHEMA = "merlin.circt_facts"
 PROTOCOL_SCHEMA = "merlin.oot.rtl_checks_protocol"
 PROTOCOL_FILE = "rtl-checks.json"
 NM = "riscv64-unknown-elf-nm"
@@ -104,7 +105,6 @@ class RtlFacts:
     dim: int | None = None  # rows (and columns) of one mesh block
     input_bytes: int | None = None  # bytes per scratchpad element
     accumulator_bytes: int | None = None  # bytes per accumulator element
-    custom_opcode: int | None = None
 
 
 def facts_path(given: Path | None, target: str | None = None, design: Path | None = None) -> Path:
@@ -122,21 +122,19 @@ def facts_path(given: Path | None, target: str | None = None, design: Path | Non
 
 
 def load_facts(path: Path, protocol: Protocol) -> RtlFacts:
-    """Read ``merlin circt extract`` facts (``merlin.circt_facts.v1``) or the earlier introspection facts."""
+    """Read ``merlin circt extract`` facts (``merlin.circt_facts``)."""
     raw = path.read_bytes()
     try:
         doc = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise FactsMissing(f"RTL facts {path} are not JSON: {exc}") from exc
-    digest = hashlib.sha256(raw).hexdigest()
-    if doc.get("schema") == "merlin.circt_facts.v1":
-        return _facts_v1(doc, str(path), digest, protocol)
-    if isinstance(doc.get("facts"), dict):
-        return _facts_introspect(doc["facts"], str(path), digest)
-    raise FactsMissing(f"RTL facts {path}: neither merlin.circt_facts.v1 nor introspection facts")
+    if doc.get("schema") != FACTS_SCHEMA:
+        raise FactsMissing(f"RTL facts {path}: schema {doc.get('schema')!r} is not {FACTS_SCHEMA} (merlin circt "
+                           "extract)")
+    return _circt_facts(doc, str(path), hashlib.sha256(raw).hexdigest(), protocol)
 
 
-def _facts_v1(doc: dict, path: str, digest: str, protocol: Protocol) -> RtlFacts:
+def _circt_facts(doc: dict, path: str, digest: str, protocol: Protocol) -> RtlFacts:
     facts = doc.get("facts") or []
     functs, rows, widths, dim = {}, {}, {}, None
     for f in facts:
@@ -160,28 +158,6 @@ def _facts_v1(doc: dict, path: str, digest: str, protocol: Protocol) -> RtlFacts
 
     return RtlFacts(path, digest, functs, rows.get("scratchpad"), rows.get("accumulator"), dim, element("scratchpad"),
                     element("accumulator"))  # fmt: skip
-
-
-def _facts_introspect(body: dict, path: str, digest: str) -> RtlFacts:
-    table = next((i for i in body.get("interfaces") or () if i.get("name") == "funct_decode_table"), {})
-    names = table.get("names") or {}
-    functs = {int(c): names.get(str(c), f"funct {c}") for c in table.get("legal_funct") or ()}
-    spad = next((m for m in body.get("memories") or () if str(m.get("name", "")).startswith("scratchpad")), None)
-    acc = next((m for m in [*(body.get("memory_address_spaces") or ()), *(body.get("memories") or ())]
-                if m.get("name") == "accumulator"), None)  # fmt: skip
-    mesh = next((a for a in body.get("arrays") or () if a.get("name") == "mesh"), None)
-    dtypes = {d.get("name"): d.get("dtype") for d in body.get("datapaths") or ()}
-
-    def nbytes(dtype) -> int | None:
-        digits = "".join(ch for ch in str(dtype) if ch.isdigit())
-        return int(digits) // 8 if digits else None
-
-    return RtlFacts(
-        path, digest, functs,
-        spad["banks"] * spad["depth"] if spad else None, acc["banks"] * acc["depth"] if acc else None,
-        int(mesh["rows"]) if mesh else None, nbytes(dtypes.get("input")), nbytes(dtypes.get("accumulator")),
-        table.get("custom_opcode"),
-    )  # fmt: skip
 
 
 # ---- the target's command protocol ------------------------------------------------------------
@@ -497,7 +473,7 @@ def _where(commands: list[Command]) -> list[str]:
 
 def check_decode_clean(commands: list[Command], facts: RtlFacts, protocol: Protocol) -> Check:
     cid = "decode_clean"
-    opcode = facts.custom_opcode if facts.custom_opcode in CUSTOM else protocol.opcode  # the RTL's, when derived
+    opcode = protocol.opcode  # Rocket decodes the custom opcode, outside the accelerator the facts describe
     slot = f"custom-{CUSTOM[opcode]}"
     if not commands:
         return Check(cid, "error", "fail", "forward() issued no accelerator command", expected=">0 commands", got=0,

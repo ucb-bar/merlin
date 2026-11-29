@@ -1,7 +1,8 @@
 """Commands lifted from real Gemmini and Atlas programs.
 
 Runs only when the inputs are given: MERLIN_GEMMINI_FACTS (a `merlin circt extract` directory) with
-MERLIN_GEMMINI_ELF (gemmini-rocc-tests matmul_ws-baremetal), and MERLIN_ATLAS_FACTS with
+MERLIN_GEMMINI_ELF (gemmini-rocc-tests matmul_ws-baremetal, whose 236 RoCC commands Spike with the
+Gemmini extension executes before exit(0)), and MERLIN_ATLAS_FACTS with
 MERLIN_ATLAS_WORDS and MERLIN_ATLAS_SOURCE (atlas-mlir test/examples/mxu0_k2, assembled with the
 atlas-npu baremetal assembler). Expected values are the programs' own sources. MERLIN_GEMMINI_MX_FACTS
 (the MxGemminiRocketConfig extraction) checks only the MX target, since no MX program exists here.
@@ -41,7 +42,7 @@ def test_every_decoded_command_joins_its_description_and_has_a_role(design, env,
 
 def test_gemmini_matmul_ws_commands_match_the_test_source(tmp_path):
     facts, elf = _env("MERLIN_GEMMINI_FACTS", "MERLIN_GEMMINI_ELF")
-    lifted = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path, elf=elf)
+    lifted = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path / "plain", elf=elf)
     names = [e["name"] for e in lifted["events"]]
     assert names[:3] == ["FLUSH_CMD", "CONFIG_CMD", "LOAD_CMD"]  # gemmini_flush, gemmini_config_ld, mvin A
     config = lifted["events"][1]  # CONFIG_LD with stride DIM * sizeof(elem_t), the spec's "load" payload
@@ -50,7 +51,26 @@ def test_gemmini_matmul_ws_commands_match_the_test_source(tmp_path):
     assert [e["fields"]["destination_row"] for e in loads] == [0, 16, 32, 48]  # A_addr + n*DIM
     assert all((e["fields"]["destination_columns"], e["fields"]["destination_rows"]) == (16, 16) for e in loads)
     assert lifted["commands"]["LOAD_CMD"]["described_as"] == "MVIN"
-    assert lifted["status"]["reason"] == "the program called exit"
+    assert loads[1]["local"] == {"destination_row": {"memory": "scratchpad", "bank": 0, "row": 16}}
+    # MVOUT of C[0]: 16 rows of 16 one-byte elements (accumulator read narrowed), CONFIG_ST stride 16
+    store = next(e for e in lifted["events"] if e["name"] == "STORE_CMD")
+    (lo, hi), = store["memory"]["ranges"]
+    assert (lo, hi - lo, store["memory"]["element_bytes"]) == (store["fields"]["host_address"], 256, 1)
+    # the self-check reads C, which only the accelerator wrote: the lift stops there instead of calling exit
+    status = lifted["status"]
+    assert status["reason"].startswith("branch on an unknown value (bne") and status["assumptions"] == []
+    assert any(r.startswith("accelerator wrote memory") for r in _unknown_roots(lifted))
+    assert lifted["findings"] == []
+
+    # assuming the compare in the check holds, the lift runs every command to exit(0)
+    assumed = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path / "assumed", elf=elf,
+                       assume_branches={status["pc"]: False})
+    st = assumed["status"]
+    assert (st["reason"], st["argument"]) == ("the program called exit", 0)
+    assert len([e for e in assumed["events"] if e["name"] != "fence"]) == 236
+    (assumption,) = st["assumptions"]
+    # the assumption decided one compare per byte the MVOUTs wrote, and no other
+    assert assumption["applied"] == st["memory_writes"]["bytes"] > 0
 
 
 def test_atlas_mxu0_k2_commands_match_the_assembly(tmp_path):
@@ -62,6 +82,7 @@ def test_atlas_mxu0_k2_commands_match_the_assembly(tmp_path):
     assert {k: o["value"] for k, o in first_load["operands"].items()} == {
         "local_address_register": 0, "host_address_register": 0x90000000, "size_register": 1024}
     assert first_load["fields"] == {"channel": 0}
+    assert first_load["memory"]["ranges"] == [[0, 1024]]  # VMEM lines 0-31, which scalar loads address
     names = [e["name"] for e in lifted["events"]]
     assert {"VMATPUSH_W_MXU0", "VMATMUL_MXU0", "VMATMUL_ACC_MXU0", "VMATPOP_BF16_MXU0", "DMA_STORE_ANY"} <= set(names)
     roles = {s["name"]: s["role"] for s in lifted["sites"]}
@@ -70,12 +91,7 @@ def test_atlas_mxu0_k2_commands_match_the_assembly(tmp_path):
 
 def _unknown_roots(lifted: dict) -> set[str]:
     """Why the values behind a stopping branch are unknown."""
-    roots = set()
-    for wid in lifted["status"].get("writes", []):
-        w = lifted["writes"][str(wid)]
-        if w["value"] is None and not w["sources"]:
-            roots.add(w["note"])
-    return roots
+    return set(lifted["status"].get("unknown", []))
 
 
 def test_every_atlas_program_runs_to_its_halt_or_to_data_the_emulator_cannot_know(tmp_path):
@@ -88,14 +104,15 @@ def test_every_atlas_program_runs_to_its_halt_or_to_data_the_emulator_cannot_kno
     dirs = [Path(d) for d in os.environ.get("MERLIN_ATLAS_SOURCES", "").split(":") if d]
     hexes = sorted(h for d in programs for h in d.glob("*.hex"))
     assert hexes
-    allowed = {"memory the program did not write", "control and status register"}
+    allowed = {"memory the program did not write", "control and status register", "history cut after 48 writes"}
     for words in hexes:
         source = next((d / f"{words.stem}.S" for d in dirs if (d / f"{words.stem}.S").exists()), None)
         lifted = api.lift(target=DESIGNS / "atlas" / "cca.json", facts=facts, out=tmp_path / words.parent.name / words.stem,
                           words=words, source=source)
         reason = lifted["status"]["reason"]
+        roots = {r for r in _unknown_roots(lifted) if not r.startswith("accelerator wrote memory")}
         assert reason in ("ecall", "ebreak", "ran past the last instruction") or (reason.startswith("branch on an unknown value")
-                                                and _unknown_roots(lifted) <= allowed), (words.stem, reason)
+                                                and roots <= allowed), (words.stem, reason)
         assert all(s["role"] for s in lifted["sites"]), words.stem
 
 
@@ -109,12 +126,13 @@ def test_every_gemmini_baremetal_test_lifts_to_its_end_or_to_accelerator_results
     """MERLIN_GEMMINI_PROGRAMS: gemmini-rocc-tests build/bareMetalC. The runtime calls main(0, 0).
     MERLIN_CCA_BUDGET bounds the scalar instructions per program (default one billion)."""
     (facts,) = _env("MERLIN_GEMMINI_FACTS")
-    allowed = {"memory the program did not write", "accelerator response"}
+    # a value computed from data whose recorded history was cut (after 48 writes) has no traceable origin
+    allowed = {"memory the program did not write", "accelerator response", "history cut after 48 writes"}
     budget = int(os.environ.get("MERLIN_CCA_BUDGET", 1_000_000_000))
     lifted = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path, elf=elf,
                       registers={"a0": 0, "a1": 0}, budget=budget, max_events=100)
     reason = lifted["status"]["reason"]
     ended = reason in ("returned from the entry", "the program called exit")
-    assert ended or (reason.startswith("branch on an unknown value") and _unknown_roots(lifted) <= allowed), \
-        (reason, _unknown_roots(lifted))
+    roots = {r for r in _unknown_roots(lifted) if not r.startswith(("accelerator wrote memory", "accelerator may have written"))}
+    assert ended or (reason.startswith("branch on an unknown value") and roots <= allowed), (reason, _unknown_roots(lifted))
     assert all(s["role"] for s in lifted["sites"])

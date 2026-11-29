@@ -144,7 +144,7 @@ class Seed:
 
 @dataclass(frozen=True)
 class OotSpec:
-    """The run builds an out-of-tree compiler in the merlin.oot.v1 layout (see merlin.oot).
+    """The run builds an out-of-tree compiler in the merlin.oot layout (see merlin.oot).
 
     ``extends`` makes it an SoC compiler on top of a base: an earlier run's version (its
     ``oot.git``) or a git repository, vendored pinned at ``base/<target>-mlir``. ``unit``

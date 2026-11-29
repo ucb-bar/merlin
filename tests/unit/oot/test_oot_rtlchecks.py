@@ -25,20 +25,9 @@ DATA = Path(__file__).resolve().parent / "data" / "rtlchecks"
 GEMMINI = R.protocol_for("gemmini", Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini")
 NAMES = {0: "CONFIG_CMD", 1: "LOAD2_CMD", 2: "LOAD_CMD", 3: "STORE_CMD", 4: "COMPUTE_AND_FLIP_CMD",
          5: "COMPUTE_AND_STAY_CMD", 6: "PRELOAD_CMD", 7: "FLUSH_CMD"}  # fmt: skip
-# The GemminiRocketConfig values of /work/merlin/inputs/gemmini/source-1/facts.json, in both formats.
-INTROSPECT = {
-    "schema_version": "2.0",
-    "facts": {
-        "arrays": [{"name": "mesh", "rows": 16, "cols": 16}],
-        "memories": [{"name": "scratchpad.mem", "banks": 4, "depth": 4096, "elem_bits": 8}],
-        "memory_address_spaces": [{"name": "accumulator", "banks": 2, "depth": 512, "lane_bits": 32}],
-        "datapaths": [{"name": "input", "dtype": "i8"}, {"name": "accumulator", "dtype": "i32"}],
-        "interfaces": [{"name": "funct_decode_table", "legal_funct": list(range(26)), "custom_opcode": 123,
-                        "funct3": 3, "names": {str(k): v for k, v in NAMES.items()}}],
-    },
-}  # fmt: skip
-V1 = {
-    "schema": "merlin.circt_facts.v1", "design": "Gemmini", "top": "Gemmini", "inputs": {},
+# The GemminiRocketConfig values of `merlin circt extract` facts (merlin.circt_facts).
+CIRCT = {
+    "schema": "merlin.circt_facts", "design": "Gemmini", "top": "Gemmini", "inputs": {},
     "facts": [
         {"id": "command.io_cmd_bits_inst_funct", "kind": "command", "summary": "", "evidence": [],
          "value": {"accepted": [{"value": v, "name": NAMES.get(v)} for v in [*range(26), 126]]}},
@@ -57,7 +46,7 @@ V1 = {
 @pytest.fixture
 def facts(tmp_path) -> R.RtlFacts:
     path = tmp_path / "facts.json"
-    path.write_text(json.dumps(INTROSPECT))
+    path.write_text(json.dumps(CIRCT))
     return R.load_facts(path, GEMMINI)
 
 
@@ -78,18 +67,14 @@ def commands(trace: R.Trace, facts: R.RtlFacts, cls: str) -> list[dict]:
     return [trace.events[c.event] for c in R.decode(trace, facts, GEMMINI) if c.cls == cls]
 
 
-def test_both_facts_formats_give_the_same_bounds(tmp_path, facts):
-    path = tmp_path / "v1.json"
-    path.write_text(json.dumps(V1))
-    v1 = R.load_facts(path, GEMMINI)
-    for key in ("scratchpad_rows", "accumulator_rows", "dim", "input_bytes", "accumulator_bytes"):
-        assert getattr(v1, key) == getattr(facts, key), key
+def test_the_circt_facts_give_the_bounds(tmp_path, facts):
     assert (facts.scratchpad_rows, facts.accumulator_rows, facts.dim) == (16384, 1024, 16)
-    assert (facts.input_bytes, facts.accumulator_bytes, facts.custom_opcode) == (1, 4, 0x7B)
-    assert set(facts.functs) == set(range(26)) and set(v1.functs) == {*range(26), 126}
-    (tmp_path / "bad.json").write_text("{}")
-    with pytest.raises(R.FactsMissing):
-        R.load_facts(tmp_path / "bad.json", GEMMINI)
+    assert (facts.input_bytes, facts.accumulator_bytes) == (1, 4)
+    assert set(facts.functs) == {*range(26), 126}
+    for other in ({}, {**CIRCT, "schema": "merlin.circt_facts.v1"}, {"schema_version": "2.0", "facts": {}}):
+        (tmp_path / "bad.json").write_text(json.dumps(other))
+        with pytest.raises(R.FactsMissing, match="is not merlin.circt_facts"):
+            R.load_facts(tmp_path / "bad.json", GEMMINI)
 
 
 def test_the_commit_log_gives_each_command_its_operands():
@@ -257,7 +242,7 @@ def test_a_target_without_a_protocol_is_a_grader_error(tmp_path, capsys):
     raw = json.loads((repo / "merlin-oot.json").read_text())
     raw["target"] = "radiance"
     (repo / "merlin-oot.json").write_text(json.dumps(raw))
-    (tmp_path / "facts.json").write_text(json.dumps(INTROSPECT))
+    (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
     assert cli.main(["rtl-checks", str(repo), "--verdict", "--facts", str(tmp_path / "facts.json")]) == 2
     assert "no RTL-check protocol" in capsys.readouterr().err
 

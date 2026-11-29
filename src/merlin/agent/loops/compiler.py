@@ -2,7 +2,7 @@
 
     brief -> author turn -> snapshot -> grade -> audit -> record -> version -> decide
 
-The workspace is a ``merlin.oot.v1`` repository (scaffolded, copied from a
+The workspace is a ``merlin.oot`` repository (scaffolded, copied from a
 template, or seeded from an earlier run). Every graded snapshot is committed to
 ``<run_dir>/oot.git``; when the run stops, the architect writes ``experiment/REPORT.md``
 and ``experiment/reproduce.json`` and tags the result ``version-<n>``.
