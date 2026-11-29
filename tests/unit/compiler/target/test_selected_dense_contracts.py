@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import pytest
 import yaml
+from hardware_fixture import synthetic
 from test_compact_dense import ADAPTER, encode, fixture, native_dense_pair
 
 from merlin.compiler.schedule.blocks import Compute, Load
@@ -90,7 +91,7 @@ def inputs(tmp_path, *, tile=(2, 3, 4), widths=(1, 1, 4), shared=False, shape=(5
     if mutate is not None:
         mutate(facts["facts"], software, dense)
     fact_path, software_path = tmp_path / "facts.json", tmp_path / "software.yaml"
-    fact_path.write_text(json.dumps(facts))
+    fact_path.write_text(json.dumps(synthetic(facts["facts"])))
     software["isa"]["facts_sha256"] = hashlib.sha256(fact_path.read_bytes()).hexdigest()
     software_path.write_text(yaml.safe_dump(software))
     selected = read_scheduling_contracts(fact_path, software_path, target="neutral")
