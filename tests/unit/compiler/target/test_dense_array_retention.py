@@ -209,21 +209,24 @@ def test_actual_scf_to_llvm_consumes_stay_without_emitting_the_fresh_projection(
     from xdsl.dialects.builtin import ModuleOp, i64
 
     from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
-    from merlin.compiler.target.common.loops.scf_commands import emit_scf_commands, materialize_scf_commands
+    from merlin.compiler.target.common.loops.scf_commands import emit_scf_commands, materialize_scf_commands, scf_command_tensors
     from merlin.compiler.lower.host.builder import PTR, FnBuilder
 
     p, r, s, b, a, original = setup()
     proposal = propose_dense_array_retention(original.kernel, ADAPTER, LAW)
     verify_dense_array_retention(proposal, p, b, r, s, ADAPTER, a, static_budget=256)
-    builder, declarations = FnBuilder([PTR] * 3), {}
+    module = materialize_scf_commands(proposal.kernel)
+    names = scf_command_tensors(module)
+    builder, declarations = FnBuilder([PTR] * len(names)), {}
     bridge = FnBuilderIndexAdapter(builder)
 
     def lower(instruction, operands, metadata):
         declarations[instruction] = len(operands)
         builder.add(llvm.CallOp(instruction, *(bridge.value(v) for v in operands.values())))
 
-    emit_scf_commands(materialize_scf_commands(proposal.kernel), bridge, lower)
-    function = llvm.FuncOp("compiled", llvm.LLVMFunctionType([PTR] * 3, llvm.LLVMVoidType()), body=builder.finish())
+    emit_scf_commands(module, bridge, lower, tensors=dict(zip(names, builder.entry.args, strict=True)))
+    function = llvm.FuncOp("compiled", llvm.LLVMFunctionType([PTR] * len(names), llvm.LLVMVoidType()),
+                           body=builder.finish())
     output = ModuleOp([*(llvm.FuncOp(name, llvm.LLVMFunctionType([i64] * count, llvm.LLVMVoidType()))
                          for name, count in declarations.items()), function])
     output.verify()
