@@ -495,7 +495,7 @@ def finalize_program(
     if b"".join(segments) != image:
         raise ValueError("final segmentation changed instruction bytes")
     report = {
-        "schema": "merlin.final_program_limits.v1",
+        "schema": "merlin.final_program_limits",
         "image_sha256": hashlib.sha256(image).hexdigest(),
         "configuration_identity": decoder.configuration_identity,
         "decoder_qualification_identity": decoder.qualification_identity,

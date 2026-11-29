@@ -807,7 +807,7 @@ def verify_compact_dense(
         prove(rc, available, "complete reduction before output and no accumulator overwrite", witness=witness)
 
     report = {
-        "schema": "merlin.compact_dense_realization.v1",
+        "schema": "merlin.compact_dense_realization",
         "kernel_sha256": kernel.digest(),
         "configuration_identity": adapter.configuration_identity,
         "numerical_policy_identity": adapter.numerical_policy_identity,

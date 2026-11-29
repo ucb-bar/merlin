@@ -602,7 +602,7 @@ def verify_row_softmax(
 
     check_integer_domain(kernel, adapter.index_bits)
     return {
-        "schema": "complete_row_softmax.v1",
+        "schema": "complete_row_softmax",
         "kernel_sha256": kernel.digest(),
         "numerical_identity": numerics.identity,
         "configuration_identity": adapter.configuration_identity,

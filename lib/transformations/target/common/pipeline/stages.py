@@ -564,7 +564,7 @@ def compile_schedule(
                 for spec in specs[1:]
             ),
         )
-    # Missing original capability/qualification preserves the legacy roster.
+    # Missing original capability/qualification keeps the roster without a prefetch pass.
     if prefetch_admission is not None and prefetch_admission.available and budgets.prefetch_distance:
         requires = ("source_effects",)
         if configuration_adapter is not None:
@@ -961,7 +961,7 @@ def compile_schedule(
         session.module,
         session.analysis("final_program"),
         {
-            "schema": "merlin.schedule_compilation.v1",
+            "schema": "merlin.schedule_compilation",
             "source_sha256": source_sha256,
             "schedule_sha256": session.module.digest(),
             "context": asdict(context),

@@ -1,5 +1,5 @@
 {
- "schema": "merlin.library_sources.v1",
+ "schema": "merlin.library_sources",
  "donors": {
   "merlin-refactored@2451b8134": "sources.lock.json#merlin-refactored",
   "merlin-full-model@e7df771e8": "sources.lock.json#merlin-full-model"

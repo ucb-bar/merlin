@@ -96,7 +96,7 @@ class ConvolutionStorageAlternative:
     def _record(self):
         groups = self.output_group if type(self.output_group) is tuple else (self.output_group,)
         return dict(
-            schema="merlin.convolution_joint_storage.v1",
+            schema="merlin.convolution_joint_storage",
             schedule_sha256=self.schedule.identity,
             input_rows=self.input_rows.record(),
             rhs=None if self.rhs is None else self.rhs.summary(),
