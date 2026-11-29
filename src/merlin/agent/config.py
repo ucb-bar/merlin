@@ -30,6 +30,7 @@ from merlin.agent.prices import Price
 
 __all__ = [
     "Budget",
+    "FEEDBACK",
     "ConfigError",
     "Experiment",
     "GradeTier",
@@ -48,9 +49,8 @@ class GradeTier:
     argv: tuple[str, ...]
     cwd: Path
     timeout_s: float = 600.0
-    # A hidden tier's result counts, but the brief shows the author only how many of its checks failed.
-    hidden: bool = False
-    # A final tier never runs in the loop: it runs once, after the run stops, on the last version.
+    # A final tier never runs in the loop: it runs once, after the run stops, on the last graded state.
+    # Its result is recorded but decides nothing, so the author cannot tune against it.
     final: bool = False
 
 
@@ -68,13 +68,18 @@ class Budget:
     rate_limit_wait_s: float = 300.0
 
 
+# Optional feedback treatments: extra lines in the brief. One that is on is named in the grant id.
+FEEDBACK = {"unused-tools": "list the granted Merlin tools the author did not call last round"}
+
+
 @dataclass(frozen=True)
 class Experiment:
-    """Which level the agent works at, and the ablation applied to it."""
+    """Which level the agent works at, the ablation applied to it, and any feedback treatment."""
 
     level: int = 1
     add: tuple[str, ...] = ()
     drop: tuple[str, ...] = ()
+    feedback: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -134,11 +139,18 @@ class RunConfig:
         c.validate()
         if not self.tiers:
             raise ConfigError("grader.tiers must name at least one grading command")
+        if all(t.final for t in self.tiers):
+            raise ConfigError("grader.tiers needs a tier that is not final: final tiers never grade rounds")
+        unknown = [f for f in self.experiment.feedback if f not in FEEDBACK]
+        if unknown:
+            raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
         if not self.task.strip():
             raise ConfigError("task prompt is empty")
         b = self.budget
         if b.max_rounds < 1 or b.min_rounds < 0 or b.min_rounds > b.max_rounds:
             raise ConfigError("budget needs max_rounds >= 1 and 0 <= min_rounds <= max_rounds")
+        if b.max_cost_usd is not None and self.price is None:
+            raise ConfigError("budget.max_cost_usd needs a price section (USD per million tokens)")
         ws = self.workspace.resolve()
         for tier in self.tiers:
             if inside(tier.cwd.resolve(), ws):
@@ -166,6 +178,15 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         extends=Seed(rel(extends["from"]), extends.get("ref")) if extends else None,
         unit=data.get("unit"),
     )
+
+
+def _tier(data: dict) -> dict:
+    if data.get("hidden"):
+        raise ConfigError(
+            f"grader tier {data.get('name')!r}: hidden tiers are gone, because the author saw their failure counts "
+            'every round; mark it "final": true to grade it once, after the run stops'
+        )
+    return data
 
 
 def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
@@ -215,6 +236,7 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
             level=int(experiment.get("level", 1)),
             add=tuple(str(t) for t in experiment.get("with", ())),
             drop=tuple(str(t) for t in experiment.get("without", ())),
+            feedback=tuple(str(f) for f in experiment.get("feedback", ())),
         ),
         skills=tuple(rel(p) for p in task.get("skills", ())),
         task_tools=tuple(str(t) for t in task.get("tools", ())),
@@ -230,10 +252,9 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
                 argv=tuple(str(a) for a in t["argv"]),
                 cwd=rel(t.get("cwd", ".")),
                 timeout_s=float(t.get("timeout_s", 600)),
-                hidden=bool(t.get("hidden", False)),
                 final=bool(t.get("final", False)),
             )
-            for t in grader.get("tiers", ())
+            for t in map(_tier, grader.get("tiers", ()))
         ),
         snapshot=bool(grader.get("snapshot", True)),
         budget=Budget(**budget),

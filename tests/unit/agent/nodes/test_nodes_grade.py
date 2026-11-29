@@ -40,6 +40,16 @@ def test_ladder_stops_at_first_failing_tier(tmp_path):
     assert [c.name for c in v.failing()] == ["slow/b"]
 
 
+def test_a_complete_ladder_runs_every_tier_and_keeps_metrics_and_artifacts(tmp_path):
+    measured = _prints({"passed": True, "metrics": {"cycles": 9}, "artifacts": [{"path": "a.elf", "run": "r"}]})
+    v = Ladder([_tier(tmp_path, "slow", HALF), _tier(tmp_path, "fpga", measured)], complete=True).grade(
+        tmp_path, 0, tmp_path
+    )
+    assert not v.passed and v.tier is None and v.score == 1.5  # half of the first tier plus the second
+    assert [c.name for c in v.checks] == ["slow/a", "slow/b"] and v.metrics == {"cycles": 9}
+    assert v.artifacts == ({"path": str(tmp_path / "a.elf"), "run": "r"},)  # relative to the tier's directory
+
+
 def test_grader_crash_is_an_error_not_a_fail(tmp_path):
     v = Ladder([_tier(tmp_path, "broken", "raise RuntimeError('oops')")]).grade(tmp_path, 0, tmp_path)
     assert not v.passed and "oops" in v.error

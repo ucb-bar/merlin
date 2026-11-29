@@ -42,10 +42,13 @@ class RoundContext:
     grader: Ladder
     deny: tuple[Path, ...]
     sleep: Callable[[float], None]
+    # Merlin tools the grant serves through the broker, by name, with their action names.
+    merlin_tools: dict[str, tuple[str, ...]] = field(default_factory=dict)
     brief: str | None = None
     outcome: TurnOutcome | None = None
     graded_path: Path | None = None
     verdict: Verdict | None = None
+    grade_s: float | None = None
     audit: AuditResult | None = None
     notes: dict[str, Any] = field(default_factory=dict)
 

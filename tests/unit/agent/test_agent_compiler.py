@@ -22,9 +22,16 @@ def _codex_home(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(REPO / "src"))
 
 
-def _config(tmp_path, name, seed=None):
+def _config(tmp_path, name, seed=None, final=False):
     grader = tmp_path / "grader"
     grader.mkdir(exist_ok=True)
+    # A final tier that reports which tree it graded.
+    (grader / "where.py").write_text(
+        "import json, os\n"
+        "ws = os.environ['MERLIN_LOOP_WORKSPACE']\n"
+        "ok = os.path.isfile(os.path.join(ws, 'merlin-oot.json'))\n"
+        "print(json.dumps({'passed': ok, 'summary': ws, 'checks': [{'name': 'tree', 'passed': ok}]}))\n"
+    )
     (tmp_path / "task.md").write_text("Build a Gemmini compiler in the merlin.oot.v1 layout.")
     raw = {
         "name": name,
@@ -47,6 +54,10 @@ def _config(tmp_path, name, seed=None):
     }
     if seed:
         raw["seed"] = {"from": str(seed)}
+    if final:
+        tier = {"name": "held-out", "argv": ["{python}", "where.py"], "cwd": "grader", "final": True}
+        raw["grader"]["tiers"].append(tier)
+        raw["eval"] = {"seed": 3}
     (tmp_path / f"{name}.json").write_text(json.dumps(raw))
     return load_config(tmp_path / f"{name}.json", run_dir=tmp_path / name)
 
@@ -95,6 +106,19 @@ def test_a_compiler_run_is_versioned_with_its_records(tmp_path):
     assert (config.workspace / "experiment" / "REPORT.md").is_file()
 
 
+def test_final_tiers_grade_the_last_round_commit_before_the_version_is_tagged(tmp_path):
+    config = _config(tmp_path, "first", final=True)
+    result = Architect(config, runners={"author": Author(config.workspace)}).run()
+    final, last = result.state.final, result.state.rounds[-1]
+    assert result.reason is StopReason.SOLVED and final["passed"] and final["seed"] == 3
+    assert final["commit"] == last.commit and final["round"] == last.index
+    assert final["verdict"]["summary"].endswith(str(config.run_dir / "final" / "workspace"))
+    record = json.loads((config.workspace / "experiment" / "reproduce.json").read_text())
+    assert record["final"]["commit"] == last.commit and record["final"]["graders"]["held-out"]
+    assert [t["final"] for t in record["task"]["grader"]] == [False, False, True]
+    assert record["task"]["eval_seed"] == 3
+
+
 def test_a_seeded_run_starts_from_the_last_version_and_is_told_so(tmp_path):
     first = _config(tmp_path, "first")
     Architect(first, runners={"author": Author(first.workspace)}).run()
@@ -109,7 +133,9 @@ def test_a_seeded_run_starts_from_the_last_version_and_is_told_so(tmp_path):
     # The history continues the seed's: the new version is version-2.
     assert result.state.versions[0]["version"] == "version-2"
     record = json.loads((second.workspace / "experiment" / "reproduce.json").read_text())
-    assert record["seed"]["ref"] == "version-1" and record["repositories"]["seed"] is None  # a run dir, not a repo
+    # A run dir is not a repository (it may sit inside one, as when the temp dir is in a checkout).
+    assert record["seed"]["ref"] == "version-1"
+    assert (record["repositories"]["seed"] or {}).get("root") != str(first.run_dir)
 
 
 def test_an_soc_run_extends_a_base_run(tmp_path):
