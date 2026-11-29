@@ -18,6 +18,23 @@ The Atlas, Gemmini and MX-Gemmini descriptions under `examples/designs/<design>/
 
 These sources are references for migration, not a combined or tested installation. In particular, the refactored backend uses a different interface from the measured backend. The newer model2MLIR capture branch has not been qualified here against either compiler pair. Full commit and tree identities are recorded in the lock file so moving branch tips cannot change the selected source.
 
+## Set up a checkout
+
+Run `merlin setup` inside a new checkout or worktree to make it ready to use. It reuses what the host already has, so nothing is rebuilt or downloaded again. Running it twice is safe. It never creates worktrees or clones.
+
+```sh
+merlin setup --dry-run                               # print the plan; change nothing
+merlin setup                                         # then use .venv/bin/merlin
+PYTHONPATH=src python3 -m merlin.common.checkout     # the same, before any Python has Merlin's dependencies
+```
+
+- **`.env` files.** The root `.env` and each `examples/designs/<design>/.env` are copied from a checkout that is already configured. That is `$MERLIN_ENV_FROM` or `--from DIR` if set. Otherwise it is the nearest checkout around this one (the task checkout a worktree sits in, or the `main/` checkout), and then one under `$MERLIN_EXT_SEARCH`. Each copy starts with a comment naming where it came from. Paths into the source checkout point here when this checkout has the file. Files that only the source has built stay at the source. Runs (`MERLIN_OUT_ROOT`) stay local unless you pass `--share-runs`. If there is no source, the `.env.example` templates are copied and the empty variables are listed. An existing `.env` is kept unless you pass `--force`.
+- **Cache.** A block at the end of the root `.env` points `MERLIN_CACHE` at the source checkout's cache, and the uv, pip, model and ccache caches under it ([docs/cache.md](docs/cache.md)). The worktree has no cache of its own.
+- **Python.** The environment goes in `.venv`, which git ignores. If `MERLIN_VENV` names a shared venv, `.venv` is a small overlay on it and nothing is installed. Otherwise, `uv venv` and `uv pip install -e '.[test]'` run with the shared uv cache and hard links. `uv pip` does not write a `uv.lock`, and the repository keeps none.
+- **Simulators.** `merlin oot sims --check` runs for each design, and setup prints the engine each fidelity level would use on this host. A missing simulator is only a warning.
+
+Before you remove a worktree, run `merlin setup --teardown`. Add `--dry-run` first to see what it would free. It deletes `out/`, `.venv`, `tmp/` and other generated directories, and drops the worktree's cache leases, pins and registered entries. If `out/` holds files that are not in the shared cache, it refuses unless you pass `--force`. It never runs git.
+
 ## Inspect a source
 
 `tools/sources.py` reads the lock file and existing Git repositories. It uses the pinned commit rather than files in a potentially modified checkout. Python 3.10+ and Git are sufficient. It does not install packages, fetch code, change checkouts, or run experiments.
