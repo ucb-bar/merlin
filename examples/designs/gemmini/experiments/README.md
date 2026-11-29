@@ -35,6 +35,7 @@ python -m merlin.agent status out/agent/studies/gemmini-raw-matmul-levels/EL2/re
 ```
 
 - Runs go to `out/agent/studies/<study>/<grant id>/rep-<k>/`.
+- `--parallel N` (or `"parallel": N` in `study.json`) runs up to N runs at once, each in its own process. Each run's output goes to `console.txt` in its run directory, and the terminal shows one line per start and finish. If a run fails, the study reports it and finishes the others; start the study again to retry it. The results are the same whatever N is. All runs share the machine's CPU allowance (`MERLIN_CPUS`, default all CPUs), and grading goes first, so N mostly sets how many agent sessions run at once. Check the plan first: `--plan` shows how many will run at once.
 - Running the study again skips finished runs and resumes interrupted ones, such as after a rate limit or quota stop (exit code 3).
 - When it finishes, `results.md` and `results.json` in the study directory give, per arm: runs finished, runs solved, mean rounds, tokens and active time, and stop reasons.
 

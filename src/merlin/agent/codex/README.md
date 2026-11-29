@@ -47,8 +47,10 @@ Token usage follows Codex's own definitions:
 
 Codex can run helper sub-agents (`spawn_agent`, `wait_agent`, ...) beside the lead thread. `codex.helpers` sets how many may run at once:
 
-- `0` (the default) turns Codex's multi-agent feature off: `agents.enabled = false`. `features.multi_agent = false` alone leaves the tools in place.
-- `N >= 1` allows at most N concurrent helpers: `agents.max_concurrent_threads_per_session = N`, which the model sees as N + 1 slots with itself included. Codex's own default is 3.
+- `0` turns Codex's multi-agent feature off: `agents.enabled = false`. `features.multi_agent = false` alone leaves the tools in place.
+- `N >= 1` allows at most N concurrent helpers: `agents.max_concurrent_threads_per_session = N`, which the model sees as N + 1 slots with itself included. Merlin's default is 3, the same as Codex's.
+
+Helpers cost tokens of their own (each starts from a copy of its parent's history, mostly cached input). Their usage is counted in every total and budget below, so with helpers on a run can reach `max_total_tokens` or `max_cost_usd` in fewer rounds. Their Merlin tool calls go through the session's broker and take the shared CPU allowance at the agent's class (see the agent README, "Sharing the machine").
 
 Checked with `codex debug prompt-input` on 0.167.1 (`python -m merlin.agent doctor` repeats the check): with Merlin's config entries, helpers=0 leaves no `collaboration.*` tool and helpers=2 adds six of them. A real SDK turn (bundled 0.172.0) with helpers=0 had none either. `helpers` is part of the thread fingerprint.
 

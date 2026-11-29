@@ -22,7 +22,10 @@ the store and shrink it.
 
 The default is `<out root>/cached`, where the out root is `$MERLIN_OUT_ROOT`, else `out/`. On
 this machine that is `/work/merlin/tasks/merlin-release-clean-20261105/merlin/out/cached`.
-`MERLIN_CACHE`, set in the environment or in the repository's `.env`, overrides it.
+`MERLIN_CACHE`, set in the environment or in the repository's `.env`, overrides it. In a
+worktree, `merlin setup` sets it to the main checkout's cache, so that worktree reuses the same
+models, weights and builds instead of starting a cache of its own. `merlin setup --teardown` drops
+the worktree's leases and pins before the worktree is removed.
 
 The cache must be on the same filesystem as the runs (`MERLIN_OUT_ROOT`, `TMPDIR`): files reach a
 run as hard links, which cost nothing, and a hard link cannot cross filesystems. Without that the

@@ -54,9 +54,8 @@ def _elementwise_term(op, value, term):
             return None
         if inst.name == "linalg.yield":
             return args[0]
-        if flags := inst.properties.get("fastmath"):
-            if flags.data:
-                return None
+        if (flags := inst.properties.get("fastmath")) and flags.data:
+            return None
         name = inst.name
         if name in {"arith.cmpi", "arith.cmpf"}:
             name = (name, inst.predicate.value.data)
@@ -82,6 +81,10 @@ def _elementwise_term(op, value, term):
     return None
 
 
+class _CutRefused(Exception):
+    """An observable consumer prevents this particular scaled exit."""
+
+
 def _scaled_exit(producer):
     # Match the scalar equation across materialization boundaries. All partial
     # results must have a single use before we can eliminate their tensors.
@@ -89,45 +92,40 @@ def _scaled_exit(producer):
     start = ("arg", "i32")
     term = start
     members = []
-    while len(members) < 6:
+    while True:
         uses = list(value.uses)
         if len(uses) != 1:
-            return None
+            raise _CutRefused("observable_fanout" if uses else "no_consumer", value.owner)
         consumer = uses[0].operation
         term = _elementwise_term(consumer, value, term)
         if term is None:
-            return None
+            raise _CutRefused("unsupported_consumer", consumer)
         value = consumer.results[0]
         members.append(consumer)
         if term[:2] == ("arith.fptosi", "i8"):
             break
-    else:
-        return None
     clamp = term[2]
     for name, bound in [("arith.minimumf", 127), ("arith.maximumf", -128)]:
         if clamp[:2] != (name, "f32") or clamp[3] != ("const", "f32", bound):
-            return None
+            raise _CutRefused("saturation_mismatch", members[-1])
         clamp = clamp[2]
     if clamp[:2] != ("math.roundeven", "f32"):
-        return None
+        raise _CutRefused("rounding_mismatch", members[-1])
     mul = clamp[2]
     if (
         mul[:2] != ("arith.mulf", "f32")
         or mul[2] != ("arith.sitofp", "f32", start)
         or mul[3][:2] != ("const", "f32")
     ):
-        return None
+        raise _CutRefused("scale_mismatch", members[-1])
     scale = mul[3][2]
-    return (
-        (members, scale)
-        if math.isfinite(scale)
-        and abs(scale) * 2**31 <= float.fromhex("0x1.fffffep127")
-        else None
-    )
+    if not math.isfinite(scale) or abs(scale) * 2**31 > float.fromhex("0x1.fffffep127"):
+        raise _CutRefused("nonfinite_readout", members[-1])
+    return members, scale
 
 
 def _identity(mapping):
-    return mapping.is_minor_identity() and len(mapping.results) == mapping.num_dims == 2
+    return mapping.is_minor_identity() and len(mapping.results) == mapping.num_dims and mapping.num_dims in (2, 3)
 
 
 def _accumulator_consumer(producer, block, *, bias):
@@ -152,8 +150,8 @@ def _accumulator_consumer(producer, block, *, bias):
     if bias and (
         op.inputs[1] not in block.args
         or ir.element_type(op.inputs[1].type) != "i32"
-        or op.inputs[1].type.get_shape() != (value.type.get_shape()[1],)
-        or str(op.indexing_maps.data[1].data) != "(d0, d1) -> (d1)"
+        or op.inputs[1].type.get_shape() != (value.type.get_shape()[-1],)
+        or str(op.indexing_maps.data[1].data) != {2: "(d0, d1) -> (d1)", 3: "(d0, d1, d2) -> (d2)"}.get(len(value.type.get_shape()))
     ):
         return None
     if not bias:
@@ -177,13 +175,14 @@ def _accumulator_consumer(producer, block, *, bias):
     return op
 
 
-def discover(design, text, *, limit=256):
+def discover(design, text, *, limit=256, regions_only=False):
     if type(limit) != int or limit < 1:
         raise ValueError("positive enumeration limit required")
-    module = ir.parse(text)
+    module = ir.parse(text) if isinstance(text, str) else text
     module.verify()
     ops = list(ir.entry_function(module).body.block.ops)
-    choices, regions = [], []
+    positions = {op: i for i, op in enumerate(ops)}
+    choices, regions, refusals = [], [], []
     guards = {}
     for index, op in enumerate(ops):
         if not ir.integer_contraction(op):
@@ -206,6 +205,8 @@ def discover(design, text, *, limit=256):
                 if guard not in guards:
                     guards[guard] = bounded_signed_dot(design, *guard)
                 if not guards[guard]:
+                    refusals.append({"root": index, "mapping": mapping, "code": "unproved_bounded_signed_dot",
+                                     "reduction_length": shape[-1]})
                     continue
                 starts = [(op, [index], {})]
                 preload = next(
@@ -222,7 +223,7 @@ def discover(design, text, *, limit=256):
                         starts.append(
                             (
                                 bias,
-                                [index, ops.index(bias)],
+                                [index, positions[bias]],
                                 {
                                     "bias_argument": bias.inputs[1].index,
                                     "preload": preload,
@@ -244,18 +245,27 @@ def discover(design, text, *, limit=256):
                                 start, op.parent_block(), bias=False
                             )
                             if relu is not None and "relu_after_narrow" not in binding:
+                                refusals.append({"root": index, "mapping": mapping, "exit": exit_name,
+                                                 "code": "undeclared_relu", "at": positions[relu]})
                                 continue
-                            match = _scaled_exit(relu if relu is not None else start)
-                            if match is None:
+                            try:
+                                consumers, scale = _scaled_exit(relu if relu is not None else start)
+                            except _CutRefused as refusal:
+                                code, at = refusal.args
+                                refusals.append({"root": index, "start": positions[start], "exit": exit_name,
+                                                 "mapping": mapping, "code": code, "at": positions.get(at),
+                                                 "operation": at.name,
+                                                 "body": [o.name for o in at.body.block.ops] if at.name == "linalg.generic" else []})
                                 continue
-                            consumers, scale = match
                             if relu is not None:
                                 if scale < 0:
+                                    refusals.append({"root": index, "mapping": mapping, "exit": exit_name,
+                                                     "code": "negative_scale_crosses_relu", "at": positions[relu]})
                                     continue
-                                covered.append(ops.index(relu))
+                                covered.append(positions[relu])
                                 parameters["relu"] = True
                             covered.extend(
-                                ops.index(consumer) for consumer in consumers
+                                positions[consumer] for consumer in consumers
                             )
                             parameters["scale"] = scale
                         region = {
@@ -280,13 +290,15 @@ def discover(design, text, *, limit=256):
         choices.append(alternatives)
     from .residency import shared_operand_regions
 
-    pairs, pairs_complete = shared_operand_regions(design, ops, regions, limit=limit)
+    pairs, pairs_complete = shared_operand_regions(design, ops, regions, limit=None if regions_only else limit)
     base_count = len(regions)
     regions.extend(pairs)
+    if regions_only:
+        return {"regions": regions, "refusals": refusals}
     plans = []
     for assignment in product(*choices):
         if len(plans) == limit:
-            return _report(design, regions, plans, False, limit)
+            return _report(design, regions, plans, False, limit, refusals)
         selected = [r for r in assignment if r is not None]
         plans.append(selected)
         # Replace two raw dispatches by a shared-operand dispatch. Recurse to
@@ -307,15 +319,15 @@ def discover(design, text, *, limit=256):
                 if len(members) != 2:
                     continue
                 if len(plans) >= limit:
-                    return _report(design, regions, plans, False, limit)
+                    return _report(design, regions, plans, False, limit, refusals)
                 updated = [i for i in plan if i not in members] + [pair_index]
                 additions.append(updated)
                 plans.append(updated)
             alternatives.extend(additions)
-    return _report(design, regions, plans, pairs_complete, limit)
+    return _report(design, regions, plans, pairs_complete, limit, refusals)
 
 
-def _report(design, regions, plans, complete, limit):
+def _report(design, regions, plans, complete, limit, refusals):
     return {
         "schema": "merlin.dispatch_candidates",
         "design_sha256": design.sha256,
@@ -328,6 +340,7 @@ def _report(design, regions, plans, complete, limit):
         ],
         "regions": regions,
         "partitions": plans,
+        "refusals": refusals,
         "complete_for_rules": complete,
         "partition_limit": limit,
         "device_execution": "unverified",

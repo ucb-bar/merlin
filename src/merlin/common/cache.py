@@ -66,12 +66,16 @@ LINK_MIN = 1 << 20
 _CHUNK = 1 << 20
 
 
-def root() -> Path:
-    """``$MERLIN_CACHE``, else ``<out root>/cached`` (``$MERLIN_OUT_ROOT``, environment or ``.env``)."""
-    configured = config_env(ROOT_ENV)
+def root(lookup: Callable[[str], str | None] = config_env) -> Path:
+    """``$MERLIN_CACHE``, else ``<out root>/cached`` (``$MERLIN_OUT_ROOT``, environment or ``.env``).
+
+    ``lookup`` resolves a setting (default: this process's environment, then this checkout's ``.env``);
+    ``merlin setup`` passes another checkout's.
+    """
+    configured = lookup(ROOT_ENV)
     if configured:
         return Path(configured).expanduser()
-    out = config_env("MERLIN_OUT_ROOT")
+    out = lookup("MERLIN_OUT_ROOT")
     return (Path(out).expanduser() if out else out_dir()) / "cached"
 
 
@@ -83,12 +87,13 @@ def area(name: str) -> Path:
     return path
 
 
-def env() -> dict[str, str]:
+def env(lookup: Callable[[str], str | None] = config_env) -> dict[str, str]:
     """Variables for a process Merlin starts, so its downloads and package installs land in the cache.
 
-    A variable already set (environment or ``.env``) is kept: the cache never overrides a choice.
+    A variable already set (environment or ``.env``, through ``lookup``) is kept: the cache never
+    overrides a choice.
     """
-    base = root()
+    base = root(lookup)
     wanted = {
         ROOT_ENV: str(base),
         SHA256_ENV: str(base / "sha256.json"),
@@ -99,7 +104,7 @@ def env() -> dict[str, str]:
         "PIP_CACHE_DIR": str(base / "pip"),
         "CCACHE_DIR": str(base / "ccache"),
     }
-    return {k: config_env(k) or v for k, v in wanted.items()}
+    return {k: lookup(k) or v for k, v in wanted.items()}
 
 
 def search_roots() -> list[Path]:

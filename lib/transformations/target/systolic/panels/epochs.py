@@ -732,22 +732,27 @@ class DensePanelEpochResult:
         self.revalidate()
         return module
 
-    def emit_llvm(self, builder, lower_call):
+    def emit_llvm(self, builder, lower_call, *, tensors):
         """Emit the actual commands; ``lower_call`` sees only the remaining drains."""
         from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
-        receipt = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call)
+        receipt = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)
         self.revalidate()
         return receipt
 
-    def emit_index_program(self, control, lower_effect, *, complete_epoch):
+    def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Lower effects and the remaining full completions through separate callbacks."""
         from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
 
         self.revalidate()
         receipt = emit_index_effect_program(
-            self.kernel, control, lower_effect, complete_epoch=complete_epoch, completion_instruction=DRAIN
+            self.kernel,
+            control,
+            lower_effect,
+            complete_epoch=complete_epoch,
+            completion_instruction=DRAIN,
+            tensors=tensors,
         )
         self.revalidate()
         return receipt

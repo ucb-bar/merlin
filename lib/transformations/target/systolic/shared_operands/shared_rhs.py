@@ -22,7 +22,7 @@ from merlin.compiler.dialects.schedule import (
     HandleType,
     PlanOp,
 )
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, Ptr, TensorArg, Var, check_structure
+from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, TensorArg, Var, check_structure
 from merlin.compiler.schedule.blocks import Load, Preload
 from merlin.compiler.target.systolic.dense.compact import (
     _digest,
@@ -425,39 +425,26 @@ class DenseSharedRHSResult:
     def revalidate(self):
         self._guard(self)
 
-    def emit_index_program(self, control, lower_effect, *, complete_epoch):
-        """Lower checked scalar operands; target binds the verified pointer schemas.
+    def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
+        """Lower checked scalar operands and each verified source pointer.
 
-        Pointer metadata is removed only after exact source-pointer checking.
+        ``tensors`` binds every kernel tensor argument to the control's base;
+        a pointer reaches ``lower_effect`` as that base plus its byte offset.
         Actual member, source rows/columns and all physical indices survive.
-        The receipt does not qualify the target's pointer reconstruction.
         """
         from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
 
         self.revalidate()
-        schemas = set()
-
-        def body(items):
-            result = []
-            for item in items:
-                if type(item) is Loop:
-                    result.append(replace(item, body=body(item.body)))
-                else:
-                    schemas.update((item.instr, key, value.tensor) for key, value in item.args if type(value) is Ptr)
-                    result.append(replace(item, args=tuple((k, v) for k, v in item.args if type(v) is not Ptr)))
-            return tuple(result)
-
-        lowered = replace(self.kernel, body=body(self.kernel.body))
         receipt = emit_index_effect_program(
-            lowered, control, lower_effect, complete_epoch=complete_epoch, completion_instruction=DRAIN
+            self.kernel,
+            control,
+            lower_effect,
+            complete_epoch=complete_epoch,
+            completion_instruction=DRAIN,
+            tensors=tensors,
         )
         self.revalidate()
-        return {
-            **receipt,
-            "checked_kernel_sha256": self.kernel.digest(),
-            "pointer_schemas": sorted(schemas),
-            "target_pointer_binding": "caller_obligation",
-        }
+        return {**receipt, "checked_kernel_sha256": self.kernel.digest()}
 
 
 @admission_point(

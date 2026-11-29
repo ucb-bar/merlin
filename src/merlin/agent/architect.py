@@ -304,9 +304,9 @@ class Architect:
             base, pin = self._base(state) if o.extends else (None, None)
             scaffold.create(
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
-                base=base, base_commit=pin, unit=o.unit, design=self.oot_design,
+                base=base, base_commit=pin, unit=o.unit, design=self.oot_design, input=o.input,
             )
-            origin = f"merlin.oot scaffold ({o.flavor}, levels {', '.join(o.levels)})"
+            origin = f"merlin.oot scaffold ({o.flavor}, {o.input}, levels {', '.join(o.levels)})"
             if base is not None:
                 origin += f", extending {state.base['target']} at {pin[:12]}"
                 shutil.rmtree(base.parent, ignore_errors=True)
@@ -364,7 +364,7 @@ class Architect:
         for role in self.loop.roles:
             subagent = ROLES[role]
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
-                                  design=self.oot_design, bindings=self.bindings)  # fmt: skip
+                                  design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs)  # fmt: skip
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
@@ -608,6 +608,7 @@ class Architect:
                 "cli": codex_version.detect(codex_version.binary(c)),
                 "cli_version_pin": c.cli_version,
                 "helpers": c.helpers,
+                "jobs": c.jobs,
                 "model": c.model,
                 "effort": c.effort,
                 "thread": c.thread,

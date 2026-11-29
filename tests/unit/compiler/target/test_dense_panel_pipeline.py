@@ -140,17 +140,16 @@ def test_symbolic_epoch_can_issue_more_than_sixty_four_commands_with_small_pendi
     assert report["source"]["output_tiles"] == 65
 
 
-def test_typed_decision_source_custody_and_pointer_operands_stay_out_of_scf(tmp_path):
+def pointer_panel(tmp_path, *, shape=(5, 14, 13), block_tiles=(2, 1, 2)):
+    """A source-bound panel pipeline whose selected contract passes each external buffer as a pointer."""
     from test_dense_source import source
     from test_selected_dense_contracts import inputs
-    from xdsl.dialects.builtin import StringAttr
 
     from merlin.compiler.target.systolic.panels.pipeline import schedule_source_dense_panel
     from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
     from merlin.compiler.ir.certificates import ir_digest
-    from merlin.compiler.schedule.kernel_ir.ir import instances
 
-    selected, p, s, adapter = inputs(tmp_path)
+    selected, p, s, adapter = inputs(tmp_path, shape=shape)
     module, operation = source((p.m, p.k, p.n), selected.dense.dtypes)
     r, adapter = selected.dense.bind(
         p,
@@ -177,7 +176,7 @@ def test_typed_decision_source_custody_and_pointer_operands_stay_out_of_scf(tmp_
         source_identity=ir_digest(module),
         dtypes=selected.dense.dtypes,
         static_budget=128,
-        block_tiles=(2, 1, 2),
+        block_tiles=block_tiles,
         pipeline_prefetch=True,
     )
     plan = parse_dense_schedule_plan(dense_schedule_text(plan))
@@ -192,17 +191,111 @@ def test_typed_decision_source_custody_and_pointer_operands_stay_out_of_scf(tmp_
         schedule_plan=plan,
         external_buffers_disjoint=True,
     )
+    return module, result
+
+
+def test_typed_decision_source_custody_and_pointer_operands_lower_through_scf(tmp_path):
+    from test_scf_commands import concrete_stream, record
+    from xdsl.dialects.builtin import StringAttr
+
+    from merlin.compiler.ir.certificates import ir_digest
+    from merlin.compiler.schedule.kernel_ir.ir import Ptr, instances
+    from merlin.compiler.target.common.loops.scf_commands import scf_command_tensors
+
+    module, result = pointer_panel(tmp_path)
     assert result.realization["overlapped_compute_pairs"] > 0
     issued = {call.instr for call, _ in instances(result.kernel)}
     assert DRAIN in issued and "compute" in issued and "lhs_load" in issued
     # The selected contract passes each external buffer as a pointer operand.
-    # The SCF command bridge carries integer indices only and refuses them.
-    with pytest.raises(ValueError, match="integer indices only"):
-        result.materialize_scf()
+    # SCF carries it as the tensor's base argument plus its i64 byte offset.
+    assert any(type(v) is Ptr for call, _ in instances(result.kernel) for _, v in call.args)
+    scf = result.materialize_scf()
+    scf.verify()
+    assert scf_command_tensors(scf) == ("lhs", "rhs", "output")
+    bases = {"lhs": 1 << 32, "rhs": 2 << 32, "output": 3 << 32}
+    assert record(scf, bases) == concrete_stream(result.kernel, bases)
     assert result.realization["schedule_ir"]["source_identity"] == ir_digest(module)
     module.attributes["changed"] = StringAttr("different original source")
     with pytest.raises(ValueError, match="source"):
         result.revalidate()
+
+
+@pytest.mark.parametrize(
+    "shape,block_tiles",
+    [((5, 14, 13), (2, 1, 2)), ((8, 6, 8), (2, 1, 2)), ((9, 7, 11), (2, 1, 2)), ((6, 9, 8), (1, 1, 1))],
+)
+def test_pointer_operands_reach_llvm_and_c_at_identical_byte_addresses(tmp_path, shape, block_tiles):
+    from test_scf_commands import concrete_stream, index_llvm, native_streams, record, scf_llvm
+
+    _, result = pointer_panel(tmp_path, shape=shape, block_tiles=block_tiles)
+    # Distinct, unaligned bases: an offset scaled or applied to the wrong tensor cannot coincide.
+    bases = {"lhs": 0x10000003, "rhs": 0x20000005, "output": 0x30000007}
+    expected = concrete_stream(result.kernel, bases)
+    assert any(v >= bases["output"] for name, args in expected if name == "store" for v in args.values())
+    assert record(result.materialize_scf(), bases) == expected
+    streams = native_streams(
+        result.kernel,
+        bases,
+        tmp_path,
+        {
+            "scf": scf_llvm,
+            "index": index_llvm,
+            # The checked result's own LLVM entry, through the raw index emitter.
+            "pipeline": lambda kernel, builder, lower, tensors: result.emit_llvm(builder, lower, tensors=tensors),
+        },
+    )
+    assert set(streams) == {"c", "scf", "index", "pipeline"}
+    assert all(stream == expected for stream in streams.values())
+
+
+def test_pointer_operand_abi_and_refusals():
+    from xdsl.dialects import func
+
+    from merlin.compiler.schedule.kernel_ir.ir import NULL, Call, Const, Kernel, Loop, Ptr, TensorArg, Var
+    from merlin.compiler.target.common.loops.scf_commands import SCHEMA, materialize_scf_commands, verify_scf_commands
+
+    tensors = (TensorArg("a", (4,), "i8", "read"), TensorArg("b", (4,), "i32", "write"))
+    copy = Call("copy", (("src", Ptr("a", Var("i"))), ("n", Const(1)), ("dst", Ptr("b", Var("i") * 4))))
+    module = materialize_scf_commands(Kernel("copy", tensors, (Loop("i", 4, (copy,)),)))
+    entry = next(op for op in module.walk() if type(op) is func.FuncOp and op.body.blocks)
+    call = next(op for op in module.walk() if type(op) is func.CallOp)
+    assert tuple(str(t) for t in entry.function_type.inputs) == ("!llvm.ptr", "!llvm.ptr")
+    assert [str(v.type) for v in call.arguments] == ["!llvm.ptr", "i64", "i64", "!llvm.ptr", "i64"]
+    assert call.arguments[0] is entry.body.block.args[0] and call.arguments[3] is entry.body.block.args[1]
+    assert '"pointers":{"dst":"b","src":"a"}' in call.attributes[SCHEMA].data
+    # A pointer whose base is another tensor's argument is not the retained payload.
+    call.operands[3] = entry.body.block.args[0]
+    with pytest.raises(ValueError, match="pointers differ"):
+        verify_scf_commands(module)
+    for value in (NULL, 1.5, Ptr("missing", Const(0))):
+        with pytest.raises(ValueError, match="never payload|no tensor argument|checked closed"):
+            materialize_scf_commands(Kernel("bad", tensors, (Call("copy", (("src", value),)),)))
+
+
+def test_index_emitter_binds_pointers_with_the_same_contract():
+    from test_scf_commands import ExecuteIndices
+
+    from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_program
+    from merlin.compiler.schedule.kernel_ir.ir import NULL, Call, Const, Kernel, Loop, Ptr, TensorArg, Var
+
+    tensors = (TensorArg("a", (4,), "i8", "read"), TensorArg("b", (4,), "i32", "write"))
+    copy = Call("copy", (("src", Ptr("a", Var("i"))), ("n", Const(1)), ("dst", Ptr("b", Var("i") * 4))))
+    kernel = Kernel("copy", tensors, (Loop("i", 4, (copy,)),))
+    calls = []
+    emit_index_program(kernel, ExecuteIndices(), lambda name, args: calls.append(args), tensors={"a": 100, "b": 200})
+    assert calls == [{"src": 100 + i, "n": 1, "dst": 200 + 4 * i} for i in range(4)]
+    for bound in (None, {"a": 100}, {"a": 100, "b": 200, "c": 300}):
+        with pytest.raises(ValueError, match="one actual base for every tensor"):
+            emit_index_program(kernel, ExecuteIndices(), lambda *_: None, tensors=bound)
+
+    class NoPointer(ExecuteIndices):
+        pointer = None
+
+    with pytest.raises(ValueError, match="base-plus-byte-offset"):
+        emit_index_program(kernel, NoPointer(), lambda *_: None, tensors={"a": 100, "b": 200})
+    with pytest.raises(ValueError, match="explicit integer instruction operands"):
+        emit_index_program(Kernel("bad", tensors, (Call("copy", (("src", NULL),)),)), ExecuteIndices(),
+                           lambda *_: None, tensors={"a": 100, "b": 200})
 
 
 def test_old_synchronous_service_cannot_ignore_pipeline_decision():

@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 
+import numpy as np
+
 from merlin.api import load_bundle, prepare
 from merlin.common import cache
 from merlin.compiler.frontend import ir
@@ -15,7 +17,7 @@ from merlin.oot.grading.probe import Program, _jail, _run
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
 from merlin.verification import reference
-from merlin.verification.numerical import load_program
+from merlin.verification.numerical import FloatPolicy, load_program
 
 #: The harness of ``merlin oot run`` with one step before the timed call: :data:`PREPARE` fills the
 #: outputs. The anchor is the line that starts the clock.
@@ -23,8 +25,9 @@ _CLOCK = "  uint64_t start = cycle();"
 PREPARE = "  merlin_prepare();\n"
 
 
-def harness(dest, params, inputs, goldens):
-    """Embed the captured bytes in the ELF. Compare each output element, including float bits.
+def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy()):
+    """Embed the captured bytes in the ELF. Compare integer and boolean outputs byte for byte, and
+    ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does.
 
     ``capture.bin`` holds the inputs and the expected outputs once; the ELF reads them with
     ``.incbin``. The outputs themselves are zero-initialized arrays (no bytes in the ELF) that
@@ -71,12 +74,15 @@ def harness(dest, params, inputs, goldens):
                     f"  for (size_t i = 0; i < {value.nbytes}; ++i) "
                     f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
                 )
-                checks.append(
-                    f"  for (size_t i = 0; i < {value.size}; ++i)\n"
-                    f"    for (size_t j = 0; j < {value.itemsize}; ++j) {{\n"
-                    f"      size_t offset = i * {value.itemsize} + j;\n"
-                    f"      if ({name}[offset] != {name}_expected[offset]) {{ ++bad; break; }}\n    }}\n"
-                )
+                if value.dtype in FLOAT_CTYPES:
+                    checks.append(float_check(name, value, policy))
+                else:
+                    checks.append(
+                        f"  for (size_t i = 0; i < {value.size}; ++i)\n"
+                        f"    for (size_t j = 0; j < {value.itemsize}; ++j) {{\n"
+                        f"      size_t offset = i * {value.itemsize} + j;\n"
+                        f"      if ({name}[offset] != {name}_expected[offset]) {{ ++bad; break; }}\n    }}\n"
+                    )
             else:
                 embed(name, value)
     declarations.append("static void merlin_prepare(void) {\n" + "".join(prepare_lines) + "}")
@@ -101,6 +107,39 @@ def harness(dest, params, inputs, goldens):
         )
     )
     return sources
+
+
+FLOAT_CTYPES = {np.dtype(np.float32): "float", np.dtype(np.float64): "double"}
+
+
+def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
+    """C that adds one mismatch when a float output fails ``policy`` (``numerical.compare``).
+
+    Agreement is exact bits, or: the same non-finite values at the same places, and over the
+    finite pairs a cosine of at least ``policy.min_cosine`` and a relative L2 error of at most
+    ``policy.max_rel_l2``. The harness has no libm, so both are compared squared, in double.
+    The stored outputs come from the framework's own kernels: a compiler that follows the IR
+    exactly can still differ from them in the last bits (summation order, ``exp``), which
+    ``merlin.verification`` accepts under the same policy.
+    """
+    ctype, c2, r2 = FLOAT_CTYPES[value.dtype], policy.min_cosine**2, policy.max_rel_l2**2
+    return (
+        f"  {{\n    const {ctype} *a = (const {ctype} *){name}, *e = (const {ctype} *){name}_expected;\n"
+        f"    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
+        f"    for (size_t i = 0; i < {value.size}; ++i) {{\n"
+        f"      for (size_t j = 0; j < sizeof({ctype}); ++j)\n"
+        f"        if (((const unsigned char *)(a + i))[j] != ((const unsigned char *)(e + i))[j]) exact = 0;\n"
+        f"      double x = a[i], y = e[i];\n"
+        f"      int fx = x - x == 0, fy = y - y == 0;  /* finite: inf - inf and NaN are NaN */\n"
+        f"      if (!fx || !fy) {{\n"
+        f"        int same = (x != x && y != y) || x == y;\n"
+        f"        if (!same) nonfinite = 1;\n"
+        f"        continue;\n      }}\n"
+        f"      ae += x * y; aa += x * x; ee += y * y; dd += (x - y) * (x - y);\n    }}\n"
+        f"    int cosine = aa * ee == 0 ? dd == 0 : ae >= 0 && ae * ae >= {c2!r} * aa * ee;\n"
+        f"    int rel = dd <= {r2!r} * (ee == 0 ? 1.0 : ee);\n"
+        f"    if (!exact && (nonfinite || !cosine || !rel)) ++bad;\n  }}\n"
+    )
 
 
 def tidy(dest: Path, passed: bool, *, keep: bool = False) -> bool:
@@ -213,7 +252,8 @@ def qualify_phase(
         bundle_sha256=digest,
         workload=admitted.workload,
         programs=report.programs,
-        oracle="stored output bytes per captured phase",
+        oracle=("stored outputs per captured phase: integers byte for byte, floats under "
+                f"merlin.verification's float policy {FloatPolicy()}"),
         out=str(out),
     )
     return verdict

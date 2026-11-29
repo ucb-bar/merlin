@@ -336,10 +336,15 @@ def _compile_env(values, env):
         yield environment
         return
     from merlin.compiler.global_opt import discover
+    from merlin.compiler.placement import place
     from merlin.contracts import load_design
 
     source = Path(values["input"]).read_bytes()
-    candidates = discover(load_design(Path(design)), source.decode())
+    unit = load_design(Path(design))
+    text = source.decode()
+    candidates = discover(unit, text)
+    # Both views refer to exactly the operations handed to the prepared-input driver.
+    candidates["dispatch_search"] = place(text, [unit], {"automatic": {}}).search
     candidates["input_sha256"] = hashlib.sha256(source).hexdigest()
     with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temporary:
         path = Path(temporary) / "candidates.json"

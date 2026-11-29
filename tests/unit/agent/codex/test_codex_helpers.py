@@ -57,8 +57,10 @@ def _item(item: dict) -> tuple[str, dict]:
 # ---- config -----------------------------------------------------------------------------------
 
 
-def test_helpers_are_off_by_default_and_bounded_when_allowed():
-    off = dict(config_entries(CodexSettings()))
+def test_helpers_are_on_by_default_bounded_and_can_be_turned_off():
+    default = dict(config_entries(CodexSettings()))
+    assert default["agents.enabled"] is True and default["agents.max_concurrent_threads_per_session"] == 3
+    off = dict(config_entries(CodexSettings(helpers=0)))
     assert off["agents.enabled"] is False and off["features.multi_agent"] is False
     assert "agents.max_concurrent_threads_per_session" not in off
     on = dict(config_entries(CodexSettings(helpers=2)))
@@ -69,7 +71,8 @@ def test_helpers_are_off_by_default_and_bounded_when_allowed():
 def test_helpers_and_cli_pin_are_read_validated_and_fingerprinted():
     s = CodexSettings.from_dict({"helpers": 3, "cli_version": "0.167.1"}, {}, Path)
     assert (s.helpers, s.cli_version) == (3, "0.167.1")
-    assert CodexSettings.from_dict({}, {}, Path).helpers == 0
+    assert CodexSettings.from_dict({}, {}, Path).helpers == 3
+    assert CodexSettings.from_dict({"helpers": 0}, {}, Path).helpers == 0  # an explicit 0 still turns them off
     # A continued thread is dropped when the helper setting changes.
     assert CodexSettings(helpers=1).fingerprint() != CodexSettings().fingerprint()
     for bad in (-1, True, "2"):
@@ -169,7 +172,7 @@ def test_exec_runner_adds_helpers_only_when_allowed(tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     ws.mkdir()
     request = TurnRequest("do it", None, tmp_path / "t0", 30)
-    off = CodexExecRunner(CodexSettings(command=(sys.executable, FAKE)), ws, "").run_turn(request)
+    off = CodexExecRunner(CodexSettings(command=(sys.executable, FAKE), helpers=0), ws, "").run_turn(request)
     assert off.usage.total_tokens == 1200 and off.helper_threads == 0
     assert off.tool_calls == {"shell": 1, "apply_patch": 1}
     settings = CodexSettings(command=(sys.executable, FAKE), helpers=1)

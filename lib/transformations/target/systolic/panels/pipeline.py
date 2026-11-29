@@ -123,7 +123,7 @@ class DensePanelPipelineResult:
         if self.selected_contracts is not None:
             self.selected_contracts.revalidate()
 
-    def emit_llvm(self, builder, lower_call):
+    def emit_llvm(self, builder, lower_call, *, tensors):
         """Emit the checked actual commands, including every explicit drain.
 
         The callback must realize the selected ordered issue and full completion
@@ -132,11 +132,11 @@ class DensePanelPipelineResult:
         from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
-        receipt = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call)
+        receipt = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)
         self.revalidate()
         return receipt
 
-    def emit_index_program(self, control, lower_effect, *, complete_epoch):
+    def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Lower checked effects and explicit full-completion boundaries separately.
 
         ``lower_effect`` issues the actual instruction represented by each call;
@@ -150,7 +150,12 @@ class DensePanelPipelineResult:
 
         self.revalidate()
         receipt = emit_index_effect_program(
-            self.kernel, control, lower_effect, complete_epoch=complete_epoch, completion_instruction=DRAIN
+            self.kernel,
+            control,
+            lower_effect,
+            complete_epoch=complete_epoch,
+            completion_instruction=DRAIN,
+            tensors=tensors,
         )
         self.revalidate()
         return receipt

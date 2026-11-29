@@ -41,6 +41,8 @@ The checks, per program:
                           touches no output while an accelerator store may still be in flight
 ``output_store_coverage`` accelerator and host stores write every byte of every output, and no store
                           that touches an output runs past it
+``forbidden_instructions`` no command is one the design forbids a compiler to emit
+                          (``software.forbidden_instructions``; :mod:`merlin.oot.grading.forbidden`)
 
 A check that cannot be decided (facts lack a bound, a store uses native pooling, ...)
 is reported as not run with its reason, never as a pass. Not ported: the old FileCheck
@@ -66,6 +68,7 @@ from pathlib import Path
 from merlin.common import cpu_pool
 from merlin.oot import designs
 from merlin.oot.engines import ToolsMissing
+from merlin.oot.grading import forbidden
 from merlin.oot.grading.probe import Program, _check_record, _jail, _run, draw, eval_seed
 from merlin.oot.grading.run import Param, Tools, _array, default_out, inputs_for, prototype, signature
 from merlin.oot.repository.composition import resolve
@@ -744,10 +747,11 @@ def check_output_store_coverage(trace: Trace, commands: list[Command], facts: Rt
                  ratio=1.0)  # fmt: skip
 
 
-def screen(trace: Trace, facts: RtlFacts, protocol: Protocol) -> list[Check]:
-    """Every check on one program's trace."""
+def screen(trace: Trace, facts: RtlFacts, protocol: Protocol, policy=None) -> list[Check]:
+    """Every check on one program's trace; with ``policy`` (:func:`merlin.oot.grading.forbidden.load`),
+    also the design's forbidden instructions."""
     commands = decode(trace, facts, protocol)
-    return [
+    checks = [
         check_decode_clean(commands, facts, protocol),
         check_funct_legal(commands, facts),
         check_local_address_bounds(commands, facts, protocol),
@@ -756,6 +760,9 @@ def screen(trace: Trace, facts: RtlFacts, protocol: Protocol) -> list[Check]:
         check_fence_before_return(trace, commands, protocol),
         check_output_store_coverage(trace, commands, facts, protocol),
     ]
+    if policy is not None:
+        checks.append(forbidden.rtl_check(commands, checks, policy))
+    return checks
 
 
 # ---- running programs -------------------------------------------------------------------------
@@ -803,6 +810,7 @@ def rtl_checks(
     plan = resolve(repo)
     protocol = protocol_for(manifest.target, design)
     rtl = load_facts(facts_path(facts, manifest.target, design), protocol)
+    policy = forbidden.load(manifest.target, design)
     tools = tools or Tools.find()
     spike(tools)  # raises ToolsMissing before any work
     seed = eval_seed(seed)
@@ -828,7 +836,7 @@ def rtl_checks(
             if trace.error and not trace.events:
                 result.error = f"trace: {trace.error}"
             else:
-                result.checks = screen(trace, rtl, protocol)
+                result.checks = screen(trace, rtl, protocol, policy)
                 result.commands = sum(e["op"] == "rocc" for e in trace.events)
                 if trace.error:
                     result.checks.insert(0, Check("trace", "error", "fail", trace.error))

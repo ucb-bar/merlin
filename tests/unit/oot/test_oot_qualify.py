@@ -1,5 +1,6 @@
 """Model qualification without an engine: sites, their choice, the model's operands, and the verdict."""
 
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +53,36 @@ def test_operands_come_from_the_model_else_from_the_seed(tmp_path):
     _, again = _sites()
     qualify.capture(tmp_path / "no-bundle", "forward", module, again[:1], seed=1)
     assert again[0].data == "random" and again[0].inputs[0].shape == (16, 27)
+
+
+def _two_programs():
+    """The fixture's sites, and the same shapes in a second program the bundle does not hold (seeded operands)."""
+    module, found = _sites()
+    other = [qualify.Site("other", s.region, s.index, s.shape) for s in found]
+    return {"forward": module, "other": module}, found + other
+
+
+def test_programs_are_captured_at_once_with_the_operands_of_a_serial_capture(monkeypatch):
+    modules, serial = _two_programs()
+    for name, module in modules.items():
+        qualify.capture(BUNDLE, name, module, [s for s in serial if s.program == name], seed=5)
+    held = []
+    slot = qualify.cpu_pool.slot
+
+    def recording(cpus=1, *, priority, label=""):
+        held.append((priority, label))
+        return slot(cpus, priority=priority, label=label)
+
+    monkeypatch.setattr(qualify.cpu_pool, "slot", recording)
+    _, chosen = _two_programs()
+    qualify.capture_all(BUNDLE, modules, chosen, 5, jobs=2)
+    assert [s.data for s in chosen] == [s.data for s in serial] == ["model"] * 3 + ["random"] * 3
+    assert all(np.array_equal(a, b) for s, t in zip(chosen, serial) for a, b in zip(s.inputs, t.inputs))
+    assert sorted(held) == [(qualify.cpu_pool.PREPARE, "capture forward"), (qualify.cpu_pool.PREPARE, "capture other")]
+    # Both programs are in flight together: a serial capture would never reach the barrier twice.
+    barrier = threading.Barrier(2, timeout=10)
+    monkeypatch.setattr(qualify, "capture", lambda *args: barrier.wait())
+    qualify.capture_all(BUNDLE, modules, chosen, 5, jobs=2)
 
 
 def test_the_verdict_names_model_sites_and_feeds_their_operands(tmp_path, monkeypatch):

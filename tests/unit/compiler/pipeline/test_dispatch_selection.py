@@ -1,0 +1,226 @@
+"""Exactness, bounded search, and whole-program acceptance through the public lowering API."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from merlin.compiler.pipeline import lower, write
+from merlin.compiler.placement import PlacementError
+from merlin.compiler.placement.bounds import bounded_plan
+from merlin.compiler.placement.experiment import DispatchRunner, compare_choices
+from merlin.compiler.placement.selection import comparisons
+from merlin.contracts import load_design
+
+ROOT = Path(__file__).resolve().parents[4]
+FIXTURE = ROOT / "tests/fixtures/frontend/int8"
+DESIGN = load_design(ROOT / "examples/designs/gemmini/spec")
+PLAN = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+
+
+def choices(names):
+    rows = []
+    for i, name in enumerate(names):
+        for kind in ("host", "device"):
+            rows.append(
+                {
+                    "id": name + kind,
+                    "family": kind,
+                    "sites": [name],
+                    "ops": [i],
+                    "inputs": [f"x{i}"],
+                    "outputs": [f"y{i}"],
+                }
+            )
+    return rows
+
+
+def test_repeated_regions_get_one_comparison_and_a_separate_composition_gate():
+    names = ["a", "b"]
+    baseline = ["adevice", "bdevice"]
+    components = comparisons(names, choices(names), baseline, 64)
+    assert len({c["class"] for c in components}) == 1
+
+    def measure(ids):
+        host = sum(name.endswith("host") for name in ids)
+        return {"cycles": [100, 80, 110][host]}
+
+    selected, report = compare_choices(components, baseline, measure, 1, 3)
+    assert selected == baseline
+    assert len(report["comparisons"]) == 1
+    assert report["comparisons"][0]["median_ratio"] == 0.8
+    assert report["confirmation"]["median_ratio"] == 1.1
+
+
+def test_overlapping_pairs_have_only_disjoint_covers_and_baseline_survives_the_budget():
+    names = ["a", "b", "c"]
+    rows = choices(names)[::2]
+    for i in range(2):
+        rows.append(
+            {
+                "id": f"pair{i}",
+                "family": "pair",
+                "sites": names[i : i + 2],
+                "ops": [i, i + 1],
+                "inputs": [],
+                "outputs": [],
+            }
+        )
+    baseline = [name + "host" for name in names]
+    (component,) = comparisons(names, rows, baseline, 64)
+    assert sorted(map(len, component["options"].values())) == [2, 2, 3]
+    (limited,) = comparisons(names, rows, baseline, 1)
+    assert not limited["complete_for_candidates"]
+    assert list(limited["options"].values()) == [baseline]
+
+
+def test_transition_cost_and_missing_bounds():
+    comps = [{"options": {"H": [], "D": []}, "baseline": "H"} for _ in range(2)]
+    model = {"schema": "merlin.dispatch_serial_costs.v1", "evidence_sha256": "f" * 64, "terms": []}
+    for i in range(2):
+        model["terms"].append(
+            {
+                "components": [i],
+                "entries": [{"options": ["H"], "cycles": [8, 8]}, {"options": ["D"], "cycles": [4, 4]}],
+            }
+        )
+    transition = {
+        "components": [0, 1],
+        "entries": [
+            {"options": [a, b], "cycles": [v, v]}
+            for a, b, v in [("H", "H", 0), ("D", "D", 0), ("H", "D", 20), ("D", "H", 20)]
+        ],
+    }
+    model["terms"].append(transition)
+    best = bounded_plan(comps, model)
+    assert best["options"] == ["D", "D"] and best["gap_cycles"] == 0 and best["pruned"]
+    transition["entries"].pop(1)
+    result = bounded_plan(comps, model)
+    assert result["options"] == ["H", "H"] and result["gap_cycles"] == 8
+    model["max_states"] = 1
+    assert not bounded_plan(comps, model)["exhausted"]
+
+
+def test_runner_protocol_checked_module_selection_and_digest_pinned_replay(tmp_path):
+    # Synthetic counter to exercise both branches of the protocol, not a device measurement.
+    runner = tmp_path / "counter"
+    runner.write_text("""#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+r=json.loads(Path(sys.argv[1]).read_text())
+assert r["scope"] == "whole_program" and r["normalized"]["weight_layouts"] is not None
+m=Path(r["interface"]).read_text()
+print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256=r["trial_sha256"],
+                      exact=True, context_sha256="a"*64, cycles=1 + m.count('"merlin_iface.dispatch"'))))
+""")
+    runner.chmod(0o755)
+    results = lower(FIXTURE, [DESIGN], PLAN, dispatch_runner=DispatchRunner(runner, budget=8, repeats=1))
+    (result,) = results
+    study = result.dispatch_search
+    assert study["status"] == "confirmed_on_runner" and study["selected"] != study["baseline"]
+    assert result.record["check"]["final"]["ok"]
+    write(results, tmp_path / "out", PLAN)
+    replay = json.loads((tmp_path / "out/selected-plan.json").read_text())
+    (same,) = lower(FIXTURE, [DESIGN], replay)
+    assert same.text == result.text and same.dispatch_search["status"] == "replayed"
+    replay["placement"]["automatic"]["selections"] = {"stale": study["selected"]}
+    with pytest.raises(PlacementError, match="matching pinned program"):
+        lower(FIXTURE, [DESIGN], replay)
+
+
+def test_runner_refusals_preserve_the_baseline():
+    from merlin.compiler.placement.experiment import TrialUnavailable
+
+    baseline = ["adevice"]
+    cs = comparisons(["a"], choices(["a"]), baseline, 64)
+
+    def measure(ids):
+        if ids != baseline:
+            raise TrialUnavailable("backend has no executable for this alternative")
+        return {"cycles": 23}
+
+    ids, receipt = compare_choices(cs, baseline, measure, 8, 1)
+    assert ids == baseline and "no executable" in receipt["comparisons"][0]["refusal"]
+
+
+@pytest.mark.parametrize("family", ["batch_products", "row_stack"])
+def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
+    import numpy as np
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface import verify
+    from merlin.compiler.interface.materialize import outline, stamp
+    from merlin.compiler.pipeline import _run
+    from merlin.compiler.placement import place
+    from merlin.oot.grading.probe import _dot
+
+    count, m, k, n = 8, 1, 7, 5
+    a, b, c = f"tensor<{m}x{k}xi8>", f"tensor<{k}x{n}xi8>", f"tensor<{m}x{n}xi32>"
+    names = [f"%a{i}" for i in range(count)]
+    rhs = ["%rhs"] if family == "row_stack" else [f"%b{i}" for i in range(count)]
+    args = ", ".join([*(f"{v}: {a}" for v in names), *(f"{v}: {b}" for v in rhs)])
+    types = ", ".join([c] * count)
+    text = f"module {{ func.func @forward({args}) -> ({types}) {{\n"
+    for i in range(count):
+        text += _dot(a, b, c, names[i], rhs[i % len(rhs)], str(i))
+    text += "func.return " + ", ".join(f"%result{i}" for i in range(count)) + f" : {types}\n}} }}"
+    search = place(text, [DESIGN], {"automatic": {"limit": 2}}).search
+    (comp,) = search["components"]
+    # One baseline plus one joint alternative suffices to exercise a long run.
+    limited = [cover for cover in comp["options"].values() if len(cover) == 1]
+    assert limited and not comp["complete_for_candidates"]
+    (row,) = [
+        r
+        for r in search["alternatives"]
+        if len(r["sites"]) == count and family in r["signature"].get("parameters", {})
+    ]
+    placement = place(text, [DESIGN], {"automatic": {"selections": {search["program_key"]: [row["id"]]}}})
+    module = ir.parse(text)
+    outline(ir.entry_function(module), placement.regions, {})
+    stamp(module, "forward", placement.units)
+    module.verify()
+    assert verify(module)["contractions"] == {"gemmini": 1}
+    rng = np.random.default_rng(41)
+    left = [rng.integers(-128, 128, (m, k), dtype=np.int8) for _ in names]
+    right = [rng.integers(-128, 128, (k, n), dtype=np.int8) for _ in rhs]
+    outputs, _ = _run(ir.print_generic(module), left + right)
+    for i, observed in enumerate(outputs):
+        np.testing.assert_array_equal(
+            observed, left[i].astype(np.int32) @ right[i % len(rhs)].astype(np.int32)
+        )
+
+
+def test_joint_model_proposal_requires_a_real_whole_program_win():
+    baseline = ["adevice", "bdevice"]
+    components = comparisons(["a", "b"], choices(["a", "b"]), baseline, 64)
+    model = ["ahost", "bhost"]
+
+    def measure(ids):
+        changed = sum(name.endswith("host") for name in ids)
+        return {"cycles": [100, 120, 81][changed]}
+
+    selected, report = compare_choices(components, baseline, measure, 1, 2, model_proposal=model)
+    assert report["comparisons"][0]["median_ratio"] == 1.2
+    assert selected == model and report["confirmation"]["median_ratio"] == 0.81
+
+
+def test_pinned_host_cannot_be_changed_by_automatic_selection():
+    (result,) = lower(FIXTURE, [DESIGN], PLAN)
+    pinned = {s["site"]: "host" for s in result.placement["sites"]}
+    (result,) = lower(
+        FIXTURE, [DESIGN], {"schema": "merlin.plan", "placement": {"automatic": {}, "sites": pinned}}
+    )
+    assert result.dispatch_search["status"] == "only_legal_cover"
+    assert all(row["unit"] == "host" for row in result.dispatch_search["alternatives"])
+
+
+def test_measurement_must_be_bound_to_the_supplied_program(tmp_path):
+    runner = tmp_path / "invalid-counter"
+    runner.write_text("""#!/usr/bin/env python3
+import json
+print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256="0"*64,
+                      exact=True, context_sha256="a"*64, cycles=42)))
+""")
+    runner.chmod(0o755)
+    with pytest.raises(ValueError, match="mismatched or invalid"):
+        lower(FIXTURE, [DESIGN], PLAN, dispatch_runner=DispatchRunner(runner, budget=1, repeats=1))

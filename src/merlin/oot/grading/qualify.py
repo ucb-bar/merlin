@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from merlin.api import load_bundle, prepare
+from merlin.common import cpu_pool
 from merlin.compiler.frontend import ir
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run, eval_seed, matmul_program
@@ -132,6 +133,24 @@ def capture(bundle: Path, program: str, module, chosen: list[Site], seed: int) -
             s.inputs, s.data = execution.inputs_for(params, seed, i), "random"
 
 
+def capture_all(bundle: Path, modules: dict, chosen: list[Site], seed: int, jobs: int | None = None) -> None:
+    """:func:`capture` for every program with a chosen site, up to ``jobs`` programs at once
+    (:func:`merlin.oot.grading.run.jobs_for`), each holding a CPU slot while the model is evaluated.
+
+    Programs are independent: each fills only its own sites, and a site's seeded fallback depends only on
+    its position among its program's sites. The operands are a serial capture's, in the same order.
+    """
+    work = [(name, module, [s for s in chosen if s.program == name]) for name, module in modules.items()]
+    work = [item for item in work if item[2]]
+
+    def one(item) -> None:
+        name, module, wanted = item
+        with cpu_pool.slot(priority=cpu_pool.PREPARE, label=f"capture {name}"):
+            capture(bundle, name, module, wanted, seed)
+
+    execution.ordered(one, work, execution.jobs_for(len(work), jobs))
+
+
 def _refused_recipe(repo: Path, manifest, bundle: Path) -> list[str]:
     """Why the bundle's recipe is outside the repository's ``quantization/schemes.json`` (empty: admitted)."""
     from merlin.oot.repository.hooks import admit_recipe, recipe_of
@@ -149,7 +168,8 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
     """Compile and execute ``count`` of the bundle's contraction sites on the chosen engine; return a verdict.
 
     Up to ``jobs`` sites are worked on at once (:func:`merlin.oot.grading.run.jobs_for`), the largest
-    first, each holding CPU slots at ``priority`` (see :mod:`merlin.oot.grading.run`).
+    first, each holding CPU slots at ``priority`` (see :mod:`merlin.oot.grading.run`), and as many
+    programs are evaluated at once to capture the sites' operands (:func:`capture_all`).
     """
     manifest, plan = load(repo), resolve(repo)
     tools = tools or execution.Tools.find()
@@ -164,8 +184,7 @@ def qualify(repo: Path, bundle: Path, *, program: str | None = None, count: int 
     modules = {p.name: reference.parse(p.prepared_text) for p in prepared}
     found = [s for name, module in modules.items() for s in sites(module, name)]
     chosen, skipped = choose(found, count, seed, max_macs)
-    for name, module in modules.items():
-        capture(admitted.path, name, module, [s for s in chosen if s.program == name], seed)
+    capture_all(admitted.path, modules, chosen, seed, jobs)
     out = (out or execution.default_out(f"qualify-{engine}", seed)).resolve()
     report = execution.RunReport.chosen(choice, seed, [s.describe() for s in chosen], str(out))
     jail = _jail(()) if sandbox else None

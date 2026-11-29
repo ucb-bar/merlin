@@ -7,4 +7,5 @@ class Top extends Module {
   val ctrl = Module(new Ctrl)
   val spad = Module(new Spad)
   val mesh = Module(new Mesh)
+  val acc = Module(new Acc)
 }

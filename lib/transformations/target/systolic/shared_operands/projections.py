@@ -517,12 +517,17 @@ class ProjectionDenseBinding:
         if self.kernel != expected or self.kernel.digest() != self.report["kernel_sha256"]:
             raise ValueError("projection original source, counted commands or physical member mapping changed")
 
-    def emit_index_program(self, control, lower_effect, *, complete_epoch):
+    def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
 
         self.revalidate()
         receipt = emit_index_effect_program(
-            self.kernel, control, lower_effect, complete_epoch=complete_epoch, completion_instruction=DRAIN
+            self.kernel,
+            control,
+            lower_effect,
+            complete_epoch=complete_epoch,
+            completion_instruction=DRAIN,
+            tensors=tensors,
         )
         self.revalidate()
         return receipt

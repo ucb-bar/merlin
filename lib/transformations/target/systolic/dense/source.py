@@ -205,7 +205,7 @@ class DenseSourceResult:
         self.revalidate()
         return text
 
-    def emit_llvm(self, builder, lower_call):
+    def emit_llvm(self, builder, lower_call, *, tensors):
         """Consume source-bound compact IR with the same custody as C emission.
 
         Targets bind the original logical arguments and implement instructions;
@@ -214,7 +214,7 @@ class DenseSourceResult:
         discard the caller's partial builder on failure.
         """
         self.revalidate()
-        result = self.compiled.emit_llvm(builder, lower_call)
+        result = self.compiled.emit_llvm(builder, lower_call, tensors=tensors)
         self.revalidate()
         return {
             **result,

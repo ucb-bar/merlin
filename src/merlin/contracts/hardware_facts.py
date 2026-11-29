@@ -32,13 +32,22 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``instructions.<i>.payloads.<q>.<reg>.fields.<f>.*``         spec payload field offset/width/maximum
 ==========================================================  ==========================================
 
+A memory joins the authored RTL storage fact of its bytes and declared bank count or, when the
+design leaves the banks open, the only authored storage fact of its bytes. The RTL width there is
+one word: memories written together at one address count as one word.
+
 An instruction the design describes but the RTL decoded field never accepts, and that the RTL
 does not decode under its name with another encoding, has no ``instructions.<i>`` entry: a
-reference to it is refused. ``sources["not_decoded"]`` lists it with the reason. An instruction
+reference to it is refused. ``sources["not_decoded"]`` lists it with the reason, and with the
+design's requirement when the design marks it disabled. An instruction
 the RTL decodes under its name with a different encoding is a :class:`FactDisagreement`.
 
-Imports only the standard library and the contracts package, so the library, the scheduling
-core and tools can all consume it.
+At import it needs only the standard library and the contracts package, so the library, the
+scheduling core and tools can all consume it. :func:`load` also imports the design reader
+(``.io``) and ``merlin.tools.circt.facts``, both standard-library only, and reads only the
+directories it is given. The shared library roster (``target/common/library_sources.py``)
+lists this module, so changing it changes the source identity of every scheduling contract
+that resolves a reference through it.
 """
 
 from __future__ import annotations
@@ -242,15 +251,18 @@ def _citation(fact) -> str | None:
 
 
 def _storage(memory: dict, facts):
-    """The authored RTL storage fact whose bank count and bytes equal the declared memory."""
-    if facts is None or memory["banks"] is None:
+    """The authored RTL storage fact of the declared memory, or None.
+
+    A declared bank count picks the fact with that many arrays and the declared bytes. Without
+    one, the only authored fact of the declared bytes is the memory.
+    """
+    if facts is None:
         return None
-    for fact in facts.of_kind("storage"):
-        value = fact.value
-        if (value.get("authored") and value["banks"] * value["instances"] == memory["banks"]
-                and value["total_bytes"] == memory["bytes"]):
-            return fact
-    return None
+    stores = [fact for fact in facts.of_kind("storage")
+              if fact.value.get("authored") and fact.value["total_bytes"] == memory["bytes"]]
+    if memory["banks"] is None:
+        return stores[0] if len(stores) == 1 else None
+    return next((f for f in stores if f.value["banks"] * f.value["instances"] == memory["banks"]), None)
 
 
 def _arrays(facts):
@@ -401,7 +413,9 @@ def _instructions(table: _Table, design, facts):
         name, base = row["id"], f"isa.instructions[{row['id']}]"
         reason = _undecoded(name, base, row, decoded)
         if reason is not None:
-            table.not_decoded[name] = reason
+            disabled = [p["requirement"] for p in row.get("payloads") or ()
+                        if p.get("availability") == "disabled" and p.get("requirement")]
+            table.not_decoded[name] = reason + "".join(f"; the design marks it disabled: {r}" for r in disabled[:1])
             continue
         table.put(("instructions", name, "width"), row["width"], Source(spec=base + ".width"))
         for field in row["operands"]:
