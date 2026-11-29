@@ -372,6 +372,9 @@ class Machine:
     #: unreadable rather than empty — the same ABSENT-versus-UNKNOWN distinction
     #: ``targetgen.address_space`` keeps for its store list.
     array_edge: int | None = None
+    #: Each instruction of the design -> the RTL command that decodes its encoding, or ``None`` when the
+    #: RTL decodes none. Empty when no command binding was checked, which says nothing about the hardware.
+    decoded: Mapping[str, str | None] = field(default_factory=dict)
     unknowns: tuple[Unknown, ...] = ()
     provenance: Mapping[str, str] = field(default_factory=dict)
 
@@ -459,6 +462,14 @@ class Machine:
                 return lat
         return None
 
+    def decodes(self, instr: str) -> bool | None:
+        """Whether the RTL decodes ``instr``; ``None`` when that was not checked."""
+        if not self.decoded:
+            return None
+        if instr not in self.decoded:
+            raise MachError(f"{self.target}: {instr!r} is not an instruction of this machine's design")
+        return self.decoded[instr] is not None
+
     def units_of(self, kind: str) -> tuple[Unit, ...]:
         """Every unit of one kind. Refuses :data:`ROLE_UNKNOWN`.
 
@@ -515,6 +526,7 @@ class Machine:
             "syncs": [asdict(s) for s in self.syncs],
             "delay_instruction": self.delay_instruction,
             "array_edge": self.array_edge,
+            "decoded": dict(self.decoded),
             "unknowns": [asdict(u) for u in self.unknowns],
             "provenance": dict(self.provenance),
         }
@@ -560,6 +572,9 @@ class Machine:
                 f"  latency {lat.instr}@{lat.unit} issue={lat.issue} result={lat.result} "
                 f"completion={lat.completion}{floor}"
             )
+        undecoded = sorted(i for i, command in self.decoded.items() if command is None)
+        if undecoded:
+            lines.append("  not decoded by the RTL: " + ", ".join(undecoded))
         for unk in self.unknowns:
             where = f" [{unk.where}]" if unk.where else ""
             lines.append(f"  UNKNOWN {unk.quantity}{where}: {unk.reason}")

@@ -1,9 +1,11 @@
 # Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/selected_contracts.py
-"""Bind schedule passes to selected RTL facts and software/ISA bytes.
+"""Bind schedule passes to selected hardware facts and software/ISA bytes.
 
-RTL references supply structural bounds; software supplies computation,
+Hardware references supply structural bounds; software supplies computation,
 layouts, effects and ordering for the existing planners. Neither a declaration
-nor a review label qualifies execution.
+nor a review label qualifies execution. The hardware facts are a
+``merlin.hardware_facts`` document (:mod:`merlin.contracts.hardware_facts`),
+built from a design description and, optionally, the RTL facts of ``merlin circt``.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+from merlin.contracts import hardware_facts
 from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate
 from merlin.compiler.target.systolic.dense.contracts import DenseSchedulingContract, resolve_dense_contract
 from merlin.compiler.target.common.loops.configuration import ConfigurationAdapter, ConfigurationEffects
@@ -34,7 +37,7 @@ from merlin.compiler.hardware.isa.spec import ResolvedISA, resolve_isa
 
 # ---- selected_contracts ------------------------------------------------------------------------
 
-SCHEMA = "merlin.schedule_effects.v1"
+SCHEMA = "merlin.schedule_effects"
 SCHEDULING_FIELDS = frozenset({"schema", "numerical_policy", "instruction_byteorder", "configuration"})
 
 
@@ -81,6 +84,8 @@ class SelectedSchedulingContracts:
     row_reduction: SelectedRowContract | None = field(init=False)
     program: SelectedProgramContract | None = field(init=False)
     resolution_sources: tuple[tuple[str, str], ...] = field(init=False)
+    #: ``(design_dir, facts_dir)`` when the facts were derived rather than read from ``facts_path``.
+    facts_origin: tuple[str, str | None] | None = None
 
     def __post_init__(self):
         if (
@@ -115,10 +120,13 @@ class SelectedSchedulingContracts:
         return "rtl:" + _hash(self.facts_bytes)
 
     def record(self, *, scopes=("instruction_encoding", "configuration_fields")):
+        rtl_facts = {"path": str(self.facts_path), "sha256": _hash(self.facts_bytes)}
+        if self.facts_origin is not None:
+            rtl_facts.update(design=self.facts_origin[0], circt_facts=self.facts_origin[1])
         return {
             "schema": SCHEMA,
             "consumed_scopes": list(scopes),
-            "rtl_facts": {"path": str(self.facts_path), "sha256": _hash(self.facts_bytes)},
+            "rtl_facts": rtl_facts,
             "software_spec": {"path": str(self.software_path), "sha256": _hash(self.software_bytes)},
             "resolved_isa_identity": self.isa.identity(),
             "numerical_policy": self.numerical_policy,
@@ -130,10 +138,14 @@ class SelectedSchedulingContracts:
     def revalidate(self):
         if _resolver_sources() != self.resolution_sources:
             raise ValueError("selected contract resolver changed; reselect and replan")
-        for path, payload, budget in (
-            (self.facts_path, self.facts_bytes, 64 << 20),
-            (self.software_path, self.software_bytes, 1 << 20),
-        ):
+        facts_bytes = (
+            _read(self.facts_path, 64 << 20)
+            if self.facts_origin is None
+            else hardware_facts.load(*self.facts_origin).bytes
+        )
+        if facts_bytes != self.facts_bytes:
+            raise ValueError("selected RTL facts or software specification changed; reselect and replan")
+        for path, payload, budget in ((self.software_path, self.software_bytes, 1 << 20),):
             if _read(path, budget) != payload:
                 raise ValueError("selected RTL facts or software specification changed; reselect and replan")
 
@@ -200,7 +212,7 @@ class SelectedSchedulingContracts:
 
 
 def read_scheduling_contracts(facts_path, software_path, *, target):
-    """Read explicit inputs once and reuse the existing fact-bound ISA resolver.
+    """Read a written hardware facts document and a software specification once.
 
     Only this scheduling extension is interpreted here. Operation admission,
     numerical references and execution qualification remain separate owners.
@@ -211,11 +223,33 @@ def read_scheduling_contracts(facts_path, software_path, *, target):
     return SelectedSchedulingContracts(facts_path, software_path, facts_bytes, software_bytes, target)
 
 
+def design_scheduling_contracts(design_dir, software_path, *, target, facts_dir=None):
+    """Select contracts whose hardware references resolve in a design and its RTL facts.
+
+    ``design_dir`` is a design's ``spec`` directory and ``facts_dir`` an optional
+    ``merlin circt`` output directory. The facts document is derived by
+    :func:`merlin.contracts.hardware_facts.load`; the software specification pins
+    its SHA-256. Revalidation derives it again from the same directories.
+    """
+    design_dir = Path(design_dir).resolve(strict=True)
+    facts_dir = None if facts_dir is None else str(Path(facts_dir).resolve(strict=True))
+    software_path = Path(software_path).resolve(strict=True)
+    facts = hardware_facts.load(design_dir, facts_dir)
+    return SelectedSchedulingContracts(
+        design_dir, software_path, facts.bytes, _read(software_path, 1 << 20), target,
+        facts_origin=(str(design_dir), facts_dir),
+    )
+
+
+def _facts(facts_bytes):
+    return hardware_facts.check(json.loads(facts_bytes))
+
+
 def _parse(facts_bytes, software_bytes, target):
-    facts, software = json.loads(facts_bytes), yaml.safe_load(software_bytes)
+    facts, software = _facts(facts_bytes), yaml.safe_load(software_bytes)
     if (
         type(software) is not dict
-        or software.get("schema") != "merlin.software_spec.v1"
+        or software.get("schema") != "merlin.software_spec"
         or software.get("target") != target
         or software.get("status") != "reviewed"
     ):
@@ -233,13 +267,13 @@ def _resolve_declarations(facts, software, target, facts_sha256):
         or not required <= set(extension)
         or set(extension) - required - {"dense", "storage", "fusion", "spills", "row_reduction", "program"}
     ):
-        raise ValueError("scheduling: expected versioned effects with optional declared scheduling families")
+        raise ValueError("scheduling: expected declared effects with optional declared scheduling families")
     if (
         extension["schema"] != SCHEMA
         or type(extension["numerical_policy"]) is not str
         or not extension["numerical_policy"]
     ):
-        raise ValueError("scheduling requires its versioned effects and selected numerical policy")
+        raise ValueError(f"scheduling requires {SCHEMA} effects and a selected numerical policy")
     if extension["instruction_byteorder"] not in ("little", "big"):
         raise ValueError("selected instruction byte order must be explicit little or big")
     rows = extension["configuration"]
@@ -315,7 +349,7 @@ def _resolve_declarations(facts, software, target, facts_sha256):
     )
 
 
-def scheduling_spec_draft(software, *, target, isa=None, dense_schema=None):
+def scheduling_spec_draft(software, *, target, isa=None, dense=False):
     """Copy an authored document into an explicitly incomplete construction draft.
 
     No input files, facts, ISA pins or effects are rewritten. An explicit ISA
@@ -328,7 +362,7 @@ def scheduling_spec_draft(software, *, target, isa=None, dense_schema=None):
 
     if (
         type(software) is not dict
-        or software.get("schema") != "merlin.software_spec.v1"
+        or software.get("schema") != "merlin.software_spec"
         or software.get("target") != target
     ):
         raise ValueError("draft requires the explicit target's software specification")
@@ -342,11 +376,11 @@ def scheduling_spec_draft(software, *, target, isa=None, dense_schema=None):
     if "scheduling" not in result:
         result["scheduling"] = {key: None for key in sorted(SCHEDULING_FIELDS)}
         result["scheduling"]["schema"] = SCHEMA
-    if dense_schema is not None:
+    if dense:
         extension = result["scheduling"]
         if type(extension) is not dict or "dense" in extension:
             raise ValueError("dense draft requires a scheduling mapping without an existing dense declaration")
-        extension["dense"] = dense_contract_draft(schema=dense_schema)
+        extension["dense"] = dense_contract_draft()
     return result
 
 
@@ -368,10 +402,10 @@ def inspect_scheduling_draft(facts_bytes, software_bytes, *, target, require_den
         or len(software_bytes) > 1 << 20
     ):
         raise ValueError("draft inspection requires bounded explicit input bytes")
-    facts, software = json.loads(facts_bytes), yaml.safe_load(software_bytes)
+    facts, software = _facts(facts_bytes), yaml.safe_load(software_bytes)
     if (
         type(software) is not dict
-        or software.get("schema") != "merlin.software_spec.v1"
+        or software.get("schema") != "merlin.software_spec"
         or software.get("target") != target
     ):
         raise ValueError("draft inspection requires the explicit target's software specification")
@@ -434,7 +468,7 @@ def inspect_scheduling_draft(facts_bytes, software_bytes, *, target, require_den
             }
         )
     return {
-        "schema": "merlin.scheduling_construction.v1",
+        "schema": "merlin.scheduling_construction",
         "status": "declaration_resolved" if resolved is not None and not issues else "incomplete",
         "target": target,
         "software_status": software.get("status"),

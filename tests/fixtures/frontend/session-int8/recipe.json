@@ -18,7 +18,7 @@
   "calibration_count": 8,
   "observer_epsilon": 0.000244140625
  },
- "schema": "quant_recipe_v1",
+ "schema": "quant_recipe",
  "status": "derived",
  "weight": {
   "block": null,

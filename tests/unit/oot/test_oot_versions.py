@@ -74,7 +74,7 @@ def test_repo_info_and_record(tmp_path):
 def test_quantization_recipes_are_found_in_bundles(tmp_path):
     bundle = tmp_path / "bundle"
     bundle.mkdir()
-    (bundle / "recipe.json").write_text('{"schema": "m2m.quant_recipe.v1"}')
+    (bundle / "recipe.json").write_text('{"schema": "m2m.quant_recipe"}')
     (bundle / "bundle.json").write_text('{"quantization": {"recipe": {"path": "recipe.json"}}}')
     (found,) = provenance.quantization_records([bundle])
-    assert found["schema"] == "m2m.quant_recipe.v1" and found["sha256"]
+    assert found["schema"] == "m2m.quant_recipe" and found["sha256"]

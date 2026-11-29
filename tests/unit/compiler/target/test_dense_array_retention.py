@@ -37,7 +37,7 @@ def project(call):
 
 ADAPTER = replace(FRESH_ADAPTER, encode=encode, project=project)
 LAW = DenseArrayRetentionAdmission(ADAPTER.configuration_identity, ADAPTER.numerical_policy_identity,
-                                   "synthetic-array-capture-stay-output-only-v1")
+                                   "synthetic-array-capture-stay-output-only")
 
 
 def setup(shape=(9, 14, 25), tile=(2, 3, 4)):

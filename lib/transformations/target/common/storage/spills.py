@@ -319,7 +319,7 @@ def verify_storage_dataflow(
         ):
             raise ValueError("actual spill program changed complete external outputs or carried state")
     report = {
-        "schema": "merlin.storage_dataflow.v1" if eliminate_private_copies else "merlin.device_spill_conformance.v1",
+        "schema": "merlin.storage_dataflow" if eliminate_private_copies else "merlin.device_spill_conformance",
         "configuration_identity": adapter.configuration_identity,
         "numerical_policy_identity": adapter.numerical_policy_identity,
         "adapter_qualification_identity": adapter.qualification_identity,

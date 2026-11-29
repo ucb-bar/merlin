@@ -616,7 +616,7 @@ class OrderedLoopPartition:
         ):
             raise ValueError("actual ordered partition or original interval mapping changed")
         return dict(
-            schema="merlin.ordered_loop_partition.v1",
+            schema="merlin.ordered_loop_partition",
             status="pass",
             source_identity=self.source_identity,
             partitioned_identity=partitioned.digest(),

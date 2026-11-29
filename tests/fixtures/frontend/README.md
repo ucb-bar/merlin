@@ -1,6 +1,6 @@
 # Frontend fixture bundles
 
-`m2m.bundle.v1` bundles written by model2MLIR at the commit recorded in each
+`m2m.bundle` bundles written by model2MLIR at the commit recorded in each
 `bundle.json` (`m2m.git_commit`):
 
 - `fp32/` and `int8/`: the small program in `workload/` (conv, batch norm, ReLU, layer

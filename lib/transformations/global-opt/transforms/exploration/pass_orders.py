@@ -137,7 +137,7 @@ class ValidationPartition:
             ]
 
         record = dict(
-            schema="merlin.pass_exploration.validation_partition.v1",
+            schema="merlin.pass_exploration.validation_partition",
             training=rows(self.training),
             held_out=rows(self.held_out),
             withheld_families=self.withheld_families,

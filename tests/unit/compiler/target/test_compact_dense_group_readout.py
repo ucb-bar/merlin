@@ -23,7 +23,7 @@ def mixed_fixture(tmp_path, *, mutate=None):
         narrow["encoding"][0]["fixed"]["fact"][-1] = 5
         software["isa"]["instructions"].append(narrow)
         dense["output_readout"] = dict(
-            schema="merlin.dense_integer_readout.v1",
+            schema="merlin.dense_integer_readout",
             scalar_ir=SCALAR_IR,
             output=dict(dtype="i8", bits={"fact": ["facts", "output_bits"]}),
             instruction="store_i8",

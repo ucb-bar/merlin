@@ -644,7 +644,7 @@ def schedule_compact_dense(
         storage, outer_order = decision.storage, decision.outer_order
     elif source_identity is not None:
         raise ValueError("dense source identity requires an explicit schedule plan")
-    # Source custody names the current SDK independently of loop-transform legality.
+    # Source custody names the shared library sources independently of loop-transform legality.
     sources = _dense_library_sources()
     checked_selection = None if selected_contracts is None else _digest(selected_contracts.record())
     binding = (
@@ -674,7 +674,7 @@ def schedule_compact_dense(
         hardware=adapter.configuration_identity,
         numerical_policy=adapter.numerical_policy_identity,
         resources=_digest((asdict(resources), asdict(storage), tuple(asdict(r) for r in reservations))),
-        execution="dense.execution.v3:"
+        execution="dense.execution:"
         + _digest(
             (
                 binding,
@@ -867,7 +867,7 @@ def schedule_compact_dense(
                 }
             report["repairs"] = repairs
             report["pipeline"] = {
-                "schema": "merlin.compact_dense_pipeline.v1",
+                "schema": "merlin.compact_dense_pipeline",
                 "context": asdict(context),
                 "kernel_sha256": state["kernel"].digest(),
                 "library_sources_sha256": sources,

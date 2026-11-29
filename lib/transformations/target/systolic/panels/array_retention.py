@@ -269,7 +269,7 @@ def verify_dense_array_retention(
     proposal.revalidate(adapter, proposal.admission)
     retained = sum(c["retained_pairs"] for c in proposal.changes)
     return {
-        "schema": "merlin.dense_array_retention.v1",
+        "schema": "merlin.dense_array_retention",
         "actual_kernel_sha256": proposal.actual_sha256,
         "checking_kernel_sha256": proposal.checking_sha256,
         "admission": asdict(proposal.admission),
@@ -360,7 +360,7 @@ def verify_dense_array_tile_loads(
     )
     proposal.revalidate(adapter, proposal.admission)
     return {
-        "schema": "merlin.dense_array_tile_loads.v1",
+        "schema": "merlin.dense_array_tile_loads",
         "actual_kernel_sha256": proposal.actual_sha256,
         "fresh_wide_kernel_sha256": proposal.checking_sha256,
         "expanded_actual_kernel_sha256": actual.digest(),

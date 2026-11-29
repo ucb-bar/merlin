@@ -198,7 +198,7 @@ class ConvolutionSchedule:
     def summary(self):
         self.verify_current()
         return dict(
-            schema="merlin.convolution_schedule.v1",
+            schema="merlin.convolution_schedule",
             source_sha256=self._source_sha256,
             plan_sha256=self.source.plan.identity,
             choice=asdict(self.choice),
@@ -339,7 +339,7 @@ class ConvolutionRhsResidency:
     def summary(self):
         self.verify_current()
         result = dict(
-            schema="merlin.convolution_rhs_residency.v1",
+            schema="merlin.convolution_rhs_residency",
             schedule_sha256=self._schedule_sha256,
             law_sha256=self._law_sha256,
             physical_panel_layout=asdict(self.layout),
@@ -561,7 +561,7 @@ class ConvolutionRhsPhases:
     def summary(self):
         self.verify_current()
         return dict(
-            schema="merlin.convolution_rhs_phases.v1",
+            schema="merlin.convolution_rhs_phases",
             schedule_sha256=self.schedule.identity,
             realization_sha256=self._identity,
             phases=[p.summary() for p in self.phases],

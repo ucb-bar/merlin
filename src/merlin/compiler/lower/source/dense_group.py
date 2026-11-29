@@ -185,7 +185,7 @@ def grouping_record(selection):
             )
         )
     return dict(
-        schema="merlin.source_dense_grouping.v1",
+        schema="merlin.source_dense_grouping",
         storages=[asdict(storage) for storage in grouping.storages],
         retention_law=asdict(grouping.retention_law),
         max_members=grouping.max_members,

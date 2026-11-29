@@ -146,7 +146,7 @@ def score(design, workload_id, manifest):
         for phase in workload["phases"]
     ]
     if (
-        bundle.get("schema") != "m2m.bundle.v1"
+        bundle.get("schema") != "m2m.bundle"
         or bundle["workload"]["name"] != workload.get("capture")
         or [p["name"] for p in bundle["programs"]] != captured_phases
     ):

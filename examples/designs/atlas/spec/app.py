@@ -1,6 +1,6 @@
 """Matrix test requirements and model-output acceptance, with dataset bindings explicit."""
 
-APPLICATION = {'schema': 'merlin.design.app.v1',
+APPLICATION = {'schema': 'merlin.design.app',
  'target': 'atlas',
  'matmuls': [{'name': 'declared_workload',
               'mapping': 'mxu0_matmul',

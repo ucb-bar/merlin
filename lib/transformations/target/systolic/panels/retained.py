@@ -663,7 +663,7 @@ def verify_dense_retained_reduction(
         bias_source=bias_source,
     )
     return dict(
-        schema="merlin.dense_retained_reduction.v1",
+        schema="merlin.dense_retained_reduction",
         kernel_sha256=kernel.digest(),
         source=source,
         epochs=summaries,

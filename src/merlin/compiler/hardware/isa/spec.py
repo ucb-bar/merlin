@@ -15,8 +15,8 @@ from typing import Any
 
 # ---- isa_spec ----------------------------------------------------------------------------------
 
-SCHEMA = "merlin.isa_spec.v1"
-RESOLVED_SCHEMA = "merlin.resolved_isa.v1"
+SCHEMA = "merlin.isa_spec"
+RESOLVED_SCHEMA = "merlin.resolved_isa"
 
 
 class IsaSpecError(ValueError):
@@ -61,11 +61,16 @@ def _reference(value: Any, label: str) -> tuple[str | int, ...]:
     return tuple(path)
 
 
-def _number(value: Any, label: str, facts: dict | None, *, fact_only: bool = False, minimum: int = 0) -> int:
+def _number(value: Any, label: str, facts: dict | None, *, fact_only: bool = False, minimum: int = 0) -> int | None:
+    """An integer literal or the integer a fact reference resolves to.
+
+    Without ``facts`` (structural validation only) a reference resolves to None, never to a
+    number: a hardware quantity is resolved or absent, not defaulted.
+    """
     if isinstance(value, dict) or fact_only:
         path = _reference(value, label)
         if facts is None:
-            return minimum
+            return None
         current: Any = facts
         for part in path:
             try:
@@ -180,7 +185,7 @@ def _arguments(value: Any, label: str, facts: dict | None, *, immediate: bool = 
         elif space is not None:
             raise IsaSpecError(f"{label}: integer types cannot name an address space")
         bits = _number(spec["bits"], label, facts, minimum=1)
-        if bits > 65536:
+        if bits is not None and bits > 65536:
             raise IsaSpecError("argument width exceeds the generator's supported input-size limit")
         unit = _name(row["unit"], label)
         alignment = _number(row.get("alignment", 1), label, facts, minimum=1)
@@ -242,7 +247,8 @@ def _resources(value: Any, facts: dict | None) -> tuple[ResourceDeclaration, ...
     return tuple(resources)
 
 
-def _resolve(declaration: Any, facts: dict | None, target: str) -> ResolvedISA:
+def _resolve(declaration: Any, facts: dict | None, target: str) -> ResolvedISA | None:
+    """The resolved model, or None after structural validation when ``facts`` is None."""
     spec = _mapping(
         declaration,
         "isa",
@@ -257,7 +263,7 @@ def _resolve(declaration: Any, facts: dict | None, target: str) -> ResolvedISA:
         raise IsaSpecError("isa.facts_sha256: expected a SHA-256 digest")
     word_bits = _number(spec["word_bits"], "isa.word_bits", facts, fact_only=True, minimum=1)
     # This is a generator input-size limit, not an assumed hardware width.
-    if word_bits > 65536:
+    if word_bits is not None and word_bits > 65536:
         raise IsaSpecError("instruction width exceeds the generator's supported input-size limit")
     resources = _resources(spec.get("resources", []), facts)
     resource_names = {resource.name for resource in resources}
@@ -324,6 +330,8 @@ def _resolve(declaration: Any, facts: dict | None, target: str) -> ResolvedISA:
                 _effects(row.get("effects"), resource_names),
             )
         )
+    if facts is None:
+        return None
     model = ResolvedISA(target, namespace, word_bits, digest, _digest(spec), tuple(instructions), resources)
     if facts is not None:
         for i, left in enumerate(model.instructions):

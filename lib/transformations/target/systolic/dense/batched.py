@@ -101,7 +101,7 @@ class BatchedDenseProblem:
     def record(self):
         self.__post_init__()
         return {
-            "schema": "merlin.batched_dense_problem.v1",
+            "schema": "merlin.batched_dense_problem",
             **asdict(self),
             "output_shape": self.output_shape,
             "products": self.products,
@@ -277,7 +277,7 @@ def partition_dense_phases(kernel, *, phases, classify, completion_instruction, 
     if any(check_structure(part) for part in actual.values()):
         raise ValueError("phase partition changed original counted binder scope")
     return actual, {
-        "schema": "merlin.dense_phase_partition.v1",
+        "schema": "merlin.dense_phase_partition",
         "original_kernel_sha256": kernel.digest(),
         "phase_kernel_sha256": {p: actual[p].digest() for p in phases},
         "original_dynamic_calls": counts,

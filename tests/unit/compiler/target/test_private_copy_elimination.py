@@ -49,7 +49,7 @@ def rewrite(call, accesses):
     return replace(call, args=tuple((key, updates.get(key, value)) for key, value in call.args))
 
 
-ADAPTER = StorageAdapter(project, rewrite, "neutral-byte-views", "wrap-u8-v1", "synthetic-ISA-only")
+ADAPTER = StorageAdapter(project, rewrite, "neutral-byte-views", "wrap-u8", "synthetic-ISA-only")
 
 
 def fixture(width=8, *, separate=False, capacity=None):

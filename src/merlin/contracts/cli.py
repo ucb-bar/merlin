@@ -56,6 +56,11 @@ def register(subparsers):
     machine.set_defaults(func=_checked(_machine))
     inspect = subparsers.add_parser("inspect", help="validate and summarize the design views and configuration")
     inspect.add_argument("spec", type=Path)
+    inspect.add_argument("--facts", type=Path,
+                         help="`merlin circt` output directory or facts.json: add the schedule machine checked against it")
+    inspect.add_argument("--commands", type=Path,
+                         help="merlin cca target description binding RTL commands to instructions "
+                              "(default: a cca.json beside the spec that names it)")
     inspect.set_defaults(func=_checked(_inspect))
     generate = subparsers.add_parser("generate", help="construct one bounded-exact integer matrix test")
     generate.add_argument("spec", type=Path)
@@ -121,7 +126,21 @@ def _inspect(args):
                       "mappings": list(design.software["mappings"]),
                       "cases": [row["name"] for row in design.application["matmuls"]],
                       "unresolved": {key: view["unresolved"] for key, view in design.record().items()
-                                     if isinstance(view, dict) and "unresolved" in view}}, indent=2))
+                                     if isinstance(view, dict) and "unresolved" in view},
+                      **({"machine": _schedule_machine(design, args)} if args.facts else {})}, indent=2))
+
+
+def _schedule_machine(design, args):
+    from merlin.compiler.schedule import from_design
+
+    commands = args.commands
+    if commands is None:
+        beside = args.spec.parent / "cca.json"
+        if beside.is_file():
+            spec = json.loads(beside.read_text()).get("spec") or {}
+            if "path" in spec and (beside.parent / spec["path"]).resolve() == args.spec.resolve():
+                commands = beside
+    return from_design(design, args.facts, commands).to_dict()
 
 
 def _generate(args):

@@ -5,7 +5,8 @@ so an example folder can be run from anywhere::
 
     {"name": "requantize",
      "task": {"prompt_file": "task.md", "instructions_file": "instructions.md",
-              "skills": ["skills/public-check"], "paths": {"DESIGN": "../spec"}},
+              "skills": ["skills/public-check"], "paths": {"DESIGN": "../spec"},
+              "tool_inputs": {"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS_DIR"}}},
      "workspace_template": "starter",
      "loop": "improve",
      "experiment": {"level": 3, "with": [], "without": [], "feedback_level": "checks"},
@@ -16,6 +17,10 @@ so an example folder can be run from anywhere::
 
 The agent's tools are never listed here directly: the experiment's level grants
 them, and ``with`` / ``without`` ablate (see :mod:`merlin.agent.experiments`).
+
+``task.tool_inputs`` binds tool parameters to files the run supplies (see :class:`BoundInput`).
+A value is a path relative to this file, or ``$NAME`` (optionally ``$NAME/sub/path``) for a
+machine path from the environment or ``.env`` (:func:`merlin.common.paths.env`).
 """
 
 from __future__ import annotations
@@ -27,8 +32,10 @@ from string import Template
 
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
+from merlin.common.paths import env as config_env
 
 __all__ = [
+    "BoundInput",
     "Budget",
     "DEFAULT_FEEDBACK_LEVEL",
     "FEEDBACK",
@@ -99,6 +106,35 @@ class Experiment:
 
 
 @dataclass(frozen=True)
+class BoundInput:
+    """A tool parameter the run supplies (``task.tool_inputs``), never the agent.
+
+    The broker injects it into the tool's calls when the arm's grant includes the tool, and
+    removes it from the schema the agent sees. The path is hidden from the agent in every arm,
+    so arms without the tool cannot read what it would have been given.
+    """
+
+    tool: str
+    param: str
+    # As written in the config: a relative path or ``$NAME[/rest]``.
+    spec: str
+    # None when ``spec`` names a variable that is not set on this machine.
+    path: Path | None
+
+    @property
+    def name(self) -> str:
+        return f"{self.tool}.{self.param}"
+
+    @property
+    def problem(self) -> str | None:
+        """Why this input cannot be hidden or supplied, or None."""
+        if self.path is None:
+            variable = self.spec[1:].split("/", 1)[0]
+            return f"task.tool_inputs {self.name}: ${variable} is not set (environment or .env)"
+        return None
+
+
+@dataclass(frozen=True)
 class Seed:
     """Start from an earlier compiler instead of an empty one: a run directory or a git repository."""
 
@@ -137,6 +173,8 @@ class RunConfig:
     task_tools: tuple[str, ...] = ()
     # Paths the task names ($NAME in its text): recorded with digests and repositories for reproduction.
     inputs: dict[str, Path] = field(default_factory=dict)
+    # Tool parameters the run supplies (task.tool_inputs): injected by the broker, hidden from the agent.
+    tool_inputs: tuple[BoundInput, ...] = ()
     oot: OotSpec | None = None
     seed: Seed | None = None
     source: Path | None = None
@@ -150,6 +188,10 @@ class RunConfig:
     eval_seed: int | None = None
     # USD per million tokens for the run's model (see merlin.agent.prices), for cost and max_cost_usd.
     price: Price | None = None
+
+    def bound(self, tool: str) -> dict[str, Path]:
+        """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
+        return {b.param: b.path for b in self.tool_inputs if b.tool == tool and b.path is not None}
 
     def validate(self) -> None:
         c = self.codex
@@ -183,6 +225,9 @@ class RunConfig:
         for path in c.deny_read:
             if inside(ws, path.resolve()):
                 raise ConfigError(f"deny_read path {path} contains the workspace")
+        for bound in self.tool_inputs:
+            if bound.path is not None and (inside(ws, bound.path) or inside(bound.path, ws)):
+                raise ConfigError(f"task.tool_inputs {bound.name}: {bound.path} overlaps the workspace")
         if self.oot is not None:
             if self.oot.flavor not in ("cpp", "xdsl"):
                 raise ConfigError(f"oot.flavor must be cpp or xdsl, not {self.oot.flavor!r}")
@@ -209,6 +254,23 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         unit=data.get("unit"),
         design_input=data.get("design_input"),
     )
+
+
+def _tool_inputs(data: dict, rel) -> tuple[BoundInput, ...]:
+    """``task.tool_inputs``: ``{tool: {param: path or $NAME[/rest]}}``."""
+    bound = []
+    for tool, params in data.items():
+        if not isinstance(params, dict):
+            raise ConfigError(f"task.tool_inputs.{tool} must map parameter names to paths")
+        for param, spec in params.items():
+            spec = str(spec)
+            path = rel(spec)
+            if spec.startswith("$"):
+                variable, _, rest = spec[1:].partition("/")
+                value = config_env(variable)
+                path = rel(str(Path(value) / rest) if rest else value) if value else None
+            bound.append(BoundInput(str(tool), str(param), spec, path))
+    return tuple(bound)
 
 
 def _tier(data: dict) -> dict:
@@ -273,6 +335,7 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
         skills=tuple(rel(p) for p in task.get("skills", ())),
         task_tools=tuple(str(t) for t in task.get("tools", ())),
         inputs={k: Path(v) for k, v in paths.items()},
+        tool_inputs=_tool_inputs(task.get("tool_inputs", {}), rel),
         oot=_oot(raw.get("oot"), rel),
         seed=Seed(rel(raw["seed"]["from"]), raw["seed"].get("ref")) if raw.get("seed") else None,
         source=path,

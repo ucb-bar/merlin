@@ -464,61 +464,6 @@ def match_integer_gemm(op: Operation) -> IntegerGemm | None:
     return IntegerGemm(batch, m, n, k)
 
 
-# ---- requantization_match ----------------------------------------------------------------------
-# Typed source requantization analysis without device schedule selection.
-
-
-def _constant(value):
-    op = value.owner
-    if not isinstance(op, Operation) or op.name != "arith.constant" or str(value.type) != "f32":
-        raise ValueError("epilogue needs uniform f32 constants")
-    attr = op.properties.get("value", op.attributes.get("value"))
-    data = getattr(getattr(attr, "value", None), "data", None)
-    if data is None:
-        raise ValueError("not a scalar float constant")
-    return f32(data)
-
-
-@dataclass
-class RequantizedContraction:
-    contraction: Operation
-    epilogue: Operation
-    dimensions: object
-    relu: bool
-    proof: dict
-    integer_bias: list[int] | None = None
-
-
-def match(epilogue):
-    """Retain the legacy uniform readout proof over the shared source matcher."""
-    from merlin.compiler.lower.quant.readout_match import match_f32_readout
-    from merlin.compiler.ir.readout import constant_parameter
-
-    selected = match_f32_readout(epilogue)
-    before, after, biases = [], [], None
-    for kind, index in selected.steps:
-        values, shape = constant_parameter(selected.parameters[index])
-        if kind == "bias":
-            biases = list(values)
-        else:
-            if shape:
-                raise ValueError("legacy uniform readout proof requires scalar scales")
-            (before if biases is None else after).append(values[0])
-    if len(after) > 1:
-        raise ValueError("legacy bias proof supports at most one post-bias scale")
-    dims = selected.dimensions
-    bound = dims.k * 128 * 128
-    low, high = max(-(1 << 31), -bound), min((1 << 31) - 1, bound)
-    proof = (
-        prove_scale(before, low, high, selected.relu)
-        if biases is None
-        else synthesize_bias(before, biases, after[0] if after else 1.0, low, high, selected.relu)
-    )
-    if biases is not None and proof["accepted_channels"] != dims.n:
-        raise ValueError(f"integer bias cannot preserve all channels: {proof['accepted_channels']}/{dims.n}")
-    return RequantizedContraction(selected.contraction, epilogue, dims, selected.relu, proof, proof.get("integer_bias"))
-
-
 # ---- integer_producer_range --------------------------------------------------------------------
 # Conservative integer sum-of-products domains supplied by a typed producer.
 #

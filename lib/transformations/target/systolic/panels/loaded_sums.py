@@ -470,7 +470,7 @@ class DenseLoadedSumComposition:
             if (
                 type(scales) is not list
                 or len(scales) != 3
-                or proof.get("schema") != "merlin.ordered_loaded_operand_sum.v1"
+                or proof.get("schema") != "merlin.ordered_loaded_operand_sum"
                 or proof.get("source")
                 != dict(
                     lhs_scale=scales[0], rhs_scale=scales[1], output_scale=scales[2], relu="relu" in entry["epilogue"]
