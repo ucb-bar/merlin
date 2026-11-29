@@ -1,0 +1,45 @@
+{
+  "engine": "spike",
+  "fidelity": "functional",
+  "sources": [
+    {
+      "name": "chipyard",
+      "repo": "git@github.com:ucb-bar/chipyard.git",
+      "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
+      "env": "MERLIN_EXT_CHIPYARD"
+    },
+    {
+      "name": "riscv-isa-sim",
+      "repo": "git@github.com:riscv-software-src/riscv-isa-sim.git",
+      "commit": "9c190a07c6838f6392bafa4ad83acea462c7f759",
+      "env": "MERLIN_EXT_CHIPYARD",
+      "path": "toolchains/riscv-tools/riscv-isa-sim"
+    },
+    {
+      "name": "gemmini",
+      "repo": "git@github.com:ucb-bar/gemmini.git",
+      "commit": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
+      "env": "MERLIN_EXT_CHIPYARD",
+      "path": "generators/gemmini"
+    }
+  ],
+  "build": {
+    "installed_by": "chipyard build-setup (riscv-tools in .conda-env)",
+    "extension": {
+      "gemmini": "libgemmini.so (--extension=gemmini)"
+    }
+  },
+  "binaries": {
+    "*": {
+      "env": "MERLIN_EXT_CHIPYARD",
+      "path": ".conda-env/riscv-tools/bin/spike",
+      "sha256": "437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff"
+    },
+    "gemmini": {
+      "env": "MERLIN_EXT_CHIPYARD",
+      "path": ".conda-env/riscv-tools/lib/libgemmini.so",
+      "sha256": "b7fd1f7dfb693b82fac34e122789295e640646f45d7aefbc05d03f4c9df7b14a"
+    }
+  },
+  "remote": null
+}

@@ -17,6 +17,8 @@ the job's outcome from the harness's output (:func:`read_result`) and may add
 unit, instruction classes, a trace file).
 
 Engines register themselves by name; :func:`get` returns one and :func:`names` lists them.
+Each engine build is pinned by ``pins/<engine>.json`` (:mod:`merlin.oot.engines.pins`): an
+engine whose installed build differs from its pin refuses to grade unless run unpinned.
 """
 
 from __future__ import annotations
@@ -80,6 +82,27 @@ class Engine:
         """Measurements beyond the harness's cycle count, from the engine's output."""
         return {}
 
+    # ---- pinning (merlin.oot.engines.pins) ----
+
+    def binaries(self, tools: Tools | None, target: str) -> dict[str, Path]:
+        """The files this engine runs for ``target``, keyed as in its pin (the target or ``"*"``).
+
+        A key left out is found the way the pin says (its ``env`` and ``path``). Raises
+        ToolsMissing when this host lacks the engine.
+        """
+        return {}
+
+    def check_remote(self, remote: dict[str, Any], target: str) -> list[str]:
+        """Why the remote platform differs from the pin's ``remote`` identifiers; empty when it matches.
+
+        For an engine with no local binary (FireSim): it asks the platform what it would run.
+        """
+        return [f"{self.name} cannot compare its remote pin with the platform"]
+
+    def observed_build(self, tools: Tools | None, target: str) -> dict[str, Any]:
+        """Build settings read from this host's installation, merged into the pin by ``--repin``."""
+        return {}
+
 
 def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool, int | None, str]:
     """(passed, cycles, detail) from the harness's output and the engine's exit status."""
@@ -116,6 +139,10 @@ def names() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 
 
-from merlin.oot.engines import local  # noqa: E402,F401  (registers spike and verilator)
+# One line per engine module; each registers its engines on import.
+# isort: off
+from merlin.oot.engines import local  # noqa: E402,F401  (spike and verilator)
+from merlin.oot.engines import gsim  # noqa: E402,F401
+# isort: on
 
 __all__ = ["FIDELITIES", "MARKER", "Engine", "Job", "ToolsMissing", "get", "names", "read_result", "register"]
