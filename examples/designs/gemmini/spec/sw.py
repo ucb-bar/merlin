@@ -2,21 +2,22 @@
 
 from .nums import OPERAND_BITS, ACCUMULATOR_BITS
 
-ARRAY_DIM = 16
-SCRATCHPAD_BANKS = 4
-SCRATCHPAD_BANK_ROWS = 4096
-ACCUMULATOR_BANKS = 2
-ACCUMULATOR_BANK_ROWS = 512
-SCRATCHPAD_BYTES = SCRATCHPAD_BANKS * SCRATCHPAD_BANK_ROWS * ARRAY_DIM * OPERAND_BITS // 8
-ACCUMULATOR_BYTES = ACCUMULATOR_BANKS * ACCUMULATOR_BANK_ROWS * ARRAY_DIM * ACCUMULATOR_BITS // 8
+from .config import (
+    CONFIG,
+    MESH_DIM,
+    SCRATCHPAD_BANKS,
+    SCRATCHPAD_BANK_ROWS,
+    ACCUMULATOR_BANKS,
+    ACCUMULATOR_BANK_ROWS,
+    SCRATCHPAD_BYTES,
+    ACCUMULATOR_BYTES,
+)
+
+ARRAY_DIM = MESH_DIM
 
 SOFTWARE = {'schema': 'merlin.design.sw.v2',
  'target': 'gemmini',
- 'configuration': {'mesh_dim': ARRAY_DIM,
-                   'scratchpad_banks': SCRATCHPAD_BANKS,
-                   'scratchpad_bank_rows': SCRATCHPAD_BANK_ROWS,
-                   'accumulator_banks': ACCUMULATOR_BANKS,
-                   'accumulator_bank_rows': ACCUMULATOR_BANK_ROWS},
+ 'configuration': CONFIG["parameters"],
  'memories': {'scratchpad': {'bytes': SCRATCHPAD_BYTES,
                              'banks': SCRATCHPAD_BANKS,
                              'row_elements': ARRAY_DIM,

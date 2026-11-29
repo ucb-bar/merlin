@@ -348,6 +348,8 @@ COUNTER_OP_COUNTER_OP_RS1_FIELDS = fields([
 ])
 
 ISA = {
+    # Frozen source configuration used to derive these instruction layouts.
+    "configuration_sha256": '8aecd1baba05b3743fc63b5d4267b18c7e2cebe4e5c5b50d8154b9b301f7e95d',
     "schema": "merlin.design.isa.v1", "target": "gemmini", "xlen": 64,
     "instructions": [
     {"id": 'CONFIG', "priority": 0, "encoding": "word",

@@ -10,7 +10,7 @@
       "source_path": "examples/designs/gemmini/spec/sw.py",
       "differs_from_source_commit": true,
       "reference_sha256": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
-      "sha256": "99a5b603de8c6d254fde3a9cb28ae6c6ffe1274ecfc962e24d6a3423fb3d09fc"
+      "sha256": "5fbb642f4e0fa396b53dae9808ff88ef9c0149fbbfb9ece6129cd1f5db1485bf"
     },
     {
       "path": "spec/nums.py",
@@ -24,7 +24,7 @@
       "source_path": "examples/designs/gemmini/spec/isa.py",
       "differs_from_source_commit": false,
       "reference_sha256": "a2497665d94402594e1703a11489d37e54ec6e6ab65fecb33dba4fed4bd82372",
-      "sha256": "b2f83f7f38e1ea641681329a482cc7687e1b1eeff12654db26e6f62b1e0c9ea0"
+      "sha256": "1da6ef4d0afaf05f1cc9b5fdc148298ce830a010b2cb3c5bfeccd8a47fe96d3a"
     },
     {
       "path": "spec/app.py",
@@ -32,6 +32,12 @@
       "differs_from_source_commit": true,
       "reference_sha256": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
       "sha256": "92fec2e545f7d6bf2c6c9de5c501431e7f27412ce9889083b857cca315e2329f"
+    },
+    {
+      "path": "spec/config.py",
+      "sha256": "4773db432f7f17166f5ff9b1892fc702b04b1f12c7560fba994c1a135d6cd512",
+      "source_path": "examples/designs/gemmini/spec/config.py",
+      "source_sha256": "4c5b9261526585ca49ddbb72d94dc1250e1f38f9f9d4091396766f7305c4167b"
     }
   ],
   "notices": [
@@ -39,10 +45,59 @@
   ],
   "public_format": "merlin.design.v1",
   "derived_instruction_catalog_sha256": "595d0d1504a7149fc982df6b902af820f9185f5682ce02aa29b0532dbf1cee4f",
-  "public_isa_sha256": "454810d9e3a0ef0e029674896a1cecd73689c7801372db69a7dec9f867fa3ea4",
+  "public_isa_sha256": "d8938135c07d94f1c3b960b95f004ca842322851112088e3d95b46143a08331c",
   "migration_sources": {
     "accumulator_scale_and_relu": "gemmini-refactored@9c6dfe8d, src/gemmini/conversion/from_interface.py; gemmini-rocc-tests/include/gemmini_params.h ACC_SCALE",
     "evaluation": "merlin-full-model@e7df771e8, examples/gemmini/numerics and examples/gemmini/protocol/recipes",
     "status": "Executable accumulator exits and workload bindings extend the original shared description."
+  },
+  "configuration_agreement": {
+    "source_commit": "7ff21a676452efda7f9e78a867409979ea2682a8",
+    "source_selection": "Selected authored checkout, including uncommitted source declarations identified by file hashes.",
+    "source_hashes": {
+      "sw.py": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
+      "nums.py": "a34afc2a2c01ba3230fcc644d66d53a7c9b834f01af79455d7e2e7b4536d3b5f",
+      "isa.py": "dc65f110abe8a5b2a6e65fd11792cecea330c3247d9a87bbccb59e9e2bba2605",
+      "app.py": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
+      "config.py": "4c5b9261526585ca49ddbb72d94dc1250e1f38f9f9d4091396766f7305c4167b"
+    },
+    "checked": {
+      "constants": 28,
+      "parameters": 5,
+      "parameter_domains": 3,
+      "instructions": 27,
+      "numerical_policy": true
+    },
+    "public_additions": [],
+    "uncompared_private_payload_fields": [
+      "CONFIG.execute.equations",
+      "CONFIG.load.equations",
+      "CONFIG.store.equations",
+      "MVIN2.move_in.equations",
+      "MVIN.move_in.equations",
+      "MVOUT.mvout.equations",
+      "COMPUTE_PRELOADED.compute.equations",
+      "COMPUTE_ACCUMULATE.compute_accumulate.equations",
+      "PRELOAD.preload.equations",
+      "LOOP_WS.loop_ws.equations",
+      "LOOP_WS.loop_ws.loop_storage",
+      "LOOP_WS_CONFIG_BOUNDS.loop_ws_config_bounds.equations",
+      "LOOP_WS_CONFIG_ADDRS_AB.loop_ws_config_addrs_ab.equations",
+      "LOOP_WS_CONFIG_ADDRS_DC.loop_ws_config_addrs_dc.equations",
+      "LOOP_WS_CONFIG_STRIDES_AB.loop_ws_config_strides_ab.equations",
+      "LOOP_WS_CONFIG_STRIDES_DC.loop_ws_config_strides_dc.equations",
+      "MVIN3.move_in.equations",
+      "LOOP_CONV_WS.loop_conv_ws.equations",
+      "LOOP_CONV_WS_CONFIG_1.loop_conv_ws_config_1.equations",
+      "LOOP_CONV_WS_CONFIG_2.loop_conv_ws_config_2.equations",
+      "LOOP_CONV_WS_CONFIG_3.loop_conv_ws_config_3.equations",
+      "LOOP_CONV_WS_CONFIG_4.loop_conv_ws_config_4.equations",
+      "LOOP_CONV_WS_CONFIG_5.loop_conv_ws_config_5.equations",
+      "LOOP_CONV_WS_CONFIG_6.loop_conv_ws_config_6.equations",
+      "STORE_SPAD.store_spad.equations",
+      "LOOP_WS_CONFIG_SPAD_AB.loop_ws_config_spad_ab.equations"
+    ],
+    "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
+    "command": "python examples/designs/check_source.py examples/designs/gemmini/spec"
   }
 }

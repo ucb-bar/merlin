@@ -1,6 +1,6 @@
 # Gemmini design description
 
-The four files in `spec/` describe the software interface (`sw.py`), numerical behavior (`nums.py`), instructions (`isa.py`), and application requirements (`app.py`). They use the [shared public format](../../../docs/design-format.md), with no private specIR imports. The selected description includes all 27 instruction encodings and the raw signed-i8, i32-output matrix path.
+The four views in `spec/` describe the software interface (`sw.py`), numerical behavior (`nums.py`), instructions (`isa.py`), and application requirements (`app.py`). `config.py` owns their selected parameters and derived geometry. They use the [shared public format](../../../docs/design-format.md), with no private specIR imports. The selected description includes all 27 instruction encodings and the raw signed-i8, i32-output matrix path.
 
 `merlin design inspect examples/designs/gemmini/spec` validates the description. `merlin design generate examples/designs/gemmini/spec --case three_panels --out out/design-tests/gemmini/three-panels` constructs a deterministic $16 \times 48$ by $48 \times 16$ test, with standard MLIR, concrete inputs and exact expected outputs. The reference computes each 16-element reduction panel using the declared wrapping arithmetic and combines panels in the accumulator. Generation does not run a backend or establish device execution.
 

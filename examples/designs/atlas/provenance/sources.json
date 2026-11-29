@@ -10,7 +10,7 @@
       "source_path": "examples/designs/atlas/spec/sw.py",
       "differs_from_source_commit": true,
       "reference_sha256": "ee3048bc292f9639f3c1a148f38fed4b3862eb214d15d3c3c50681930e8210dd",
-      "sha256": "bd3d2ef0df95172928dc98d8f1e4218f0ef30535414a463357fa8cc12216a657"
+      "sha256": "2295a26a8f21ee5252dfb2e7796a53125724c52dcf29f015286dc091f76644a5"
     },
     {
       "path": "spec/nums.py",
@@ -24,7 +24,7 @@
       "source_path": "examples/designs/atlas/spec/isa.py",
       "differs_from_source_commit": false,
       "reference_sha256": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
-      "sha256": "214369721ab4a8aec77b8988497c9242e2bc32a0447287d3338c1e6f9bae0fd5"
+      "sha256": "315a67f6e071fb4fcf12530391d747089dd48342f50ef1abab210334975d0e87"
     },
     {
       "path": "spec/app.py",
@@ -32,6 +32,12 @@
       "differs_from_source_commit": true,
       "reference_sha256": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
       "sha256": "87909844de6f433a95c74a7584a06300196f861c6f33c5da8f3bdb083529b6ae"
+    },
+    {
+      "path": "spec/config.py",
+      "sha256": "4df6dd711a72ea3002b832bc368a60ad44d4abaab655c7ab28fe8222cd5619e3",
+      "source_path": "examples/designs/atlas/spec/config.py",
+      "source_sha256": "4d202c4f42f3a3723016cd8149376537c7b8ff892a01e05d4c1f6f3a6d8f4562"
     }
   ],
   "notices": [
@@ -41,10 +47,34 @@
   ],
   "public_format": "merlin.design.v1",
   "derived_instruction_catalog_sha256": "166e1bb1a3afcdb68214e111a94047680a060ea6974e782f129580b7736277f7",
-  "public_isa_sha256": "1f177253ec74249ede7aa13ce31ad3eb757ebc790c1346c0a4a7fece35e14dbd",
+  "public_isa_sha256": "baf3e69bd9c4cb94c79faa0a31b0d2df6ed5e3fec4674b7462aadd67b7c71098",
   "migration_sources": {
     "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
     "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",
     "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping."
+  },
+  "configuration_agreement": {
+    "source_commit": "7ff21a676452efda7f9e78a867409979ea2682a8",
+    "source_selection": "Selected authored checkout, including uncommitted source declarations identified by file hashes.",
+    "source_hashes": {
+      "sw.py": "6f8c18da2d96e51df027638a6e70f5b4eb8465b0c93472a92c7d053ee6a54e63",
+      "nums.py": "23e7e7ed935205b2cde30fdb232d710c756e9225be64105afcb83ecce20402e7",
+      "isa.py": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
+      "app.py": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
+      "config.py": "4d202c4f42f3a3723016cd8149376537c7b8ff892a01e05d4c1f6f3a6d8f4562"
+    },
+    "checked": {
+      "constants": 44,
+      "parameters": 18,
+      "parameter_domains": 4,
+      "instructions": 99,
+      "numerical_policy": true
+    },
+    "public_additions": [
+      "DMA_CONFIG_ANY.channel exposes ignored bits 14:12 for legacy encoding"
+    ],
+    "uncompared_private_payload_fields": [],
+    "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
+    "command": "python examples/designs/check_source.py examples/designs/atlas/spec"
   }
 }
