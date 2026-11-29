@@ -8,10 +8,10 @@ LEVEL = Level(
     adds=("circt",),
     parent=3,
     note=(
-        "Grants the RTL facts tool. The historical EL4 also changed the feedback treatment "
-        "(advisory RTL checks in each grade). The mechanism for that now exists: a grader tier marked "
-        '"advisory": true runs every round, is shown in the brief and never gates. The RTL checker '
-        "itself is ported separately as a grader command; until a run config adds it as an advisory "
-        "tier, feedback matches EL3."
+        "Grants the RTL facts tool. The historical EL4 also changed the feedback treatment (advisory RTL checks in "
+        'each grade); that treatment is now `merlin oot rtl-checks`, an advisory grader tier (`"advisory": true`) '
+        "that traces the RoCC commands of fresh compiled programs and checks them against the RTL facts. Tiers are "
+        "not chosen per level, so a run config carries it for every arm with `--min-level 4`, which makes it a no-op "
+        "below EL4 (see examples/designs/gemmini/experiments/compiler)."
     ),
 )
