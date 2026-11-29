@@ -55,7 +55,9 @@ merlin cca show out/tools/cca/atlas/mxu0_k2 --event 1
 merlin cca compare out/tools/cca/atlas/mxu0_k2 out/tools/cca/atlas/mxu1_k2
 ```
 
-Programs run from reset: scalar registers start at zero. The debug CSRs (0xC10–0xC11) and the scale CSRs (0x860–0x87F) are storage; the cycle counter and status read as unknown. All 155 Atlas programs here (atlas-npu `baremetal/assembly` and atlas-mlir `test/examples`) lift to their halt, or to a branch on data the emulator cannot know. That data is either from memory the program did not write (filled by DMA or an engine) or from the cycle counter.
+Scalar `LW` and `SW` address VMEM bytes (`spec/isa.py`), so a command that writes VMEM changes what later scalar loads read. `memory_writes` in `cca.json` declares the two that do, with footprints written over spec fields and the `sw.py` configuration. `DMA_LOAD_ANY` writes whole 32-byte lines starting at bits 18:3 of its local word address; the length is the low 13 bits of its size register, rounded up to whole lines. `VSTORE` writes 32 lines from bits 18:3 of `rs1` plus 32 words per unit of its signed immediate. The written bytes become unknown, with a write-log entry such as `accelerator wrote memory [0x0, 0x400) (DMA_LOAD_ANY)`. `DMA_STORE_ANY` writes host memory, which the scalar machine cannot address, so it changes nothing the lift reads. The lift does not model the order in which a DMA completes: the bytes become unknown when the command issues.
+
+Programs run from reset: scalar registers start at zero. The debug CSRs (0xC10–0xC11) and the scale CSRs (0x860–0x87F) are storage; the cycle counter and status read as unknown. Of the 155 Atlas programs here (atlas-npu `baremetal/assembly` and atlas-mlir `test/examples`), 145 lift to their halt. The other 10 stop at a branch on data the emulator cannot know. The stop names where that data came from. In 6 programs, a `VSTORE` or `DMA_LOAD_ANY` wrote it. In 2, it is memory the program did not write. One reads the cycle counter. In one, `scalar_isa`, the value's recorded history was cut after 48 writes.
 
 Compiled kernels lift the same way. atlas-mlir lowers a virtual-SSA kernel to machine IR, and `atlas-emit` prints its words:
 
@@ -65,6 +67,6 @@ atlas-emit mlp.mlir > mlp.hex
 merlin cca lift --words mlp.hex --target examples/designs/atlas/cca.json --facts out/tools/circt/atlas --out out/tools/cca/atlas/mlp
 ```
 
-All 56 atlas-mlir kernels that compile to words also lift to their halt, or to a branch on DMA-filled memory. Those kernels are `test/examples/*.mlir` and the handoff MLP and attention tiles; the virtual ones are lowered first. Kernels without a halt run past their last instruction. That set covers the 32×32 MLP and attention tiles and the FP8 two-layer MLP with bias.
+The 56 atlas-mlir kernels that compile to words are `test/examples/*.mlir` and the handoff MLP and attention tiles; the virtual ones are lowered first. 54 lift to their halt. One has no halt and runs past its last instruction. One stops at a branch on memory a `VSTORE` wrote. The set covers the 32×32 MLP and attention tiles and the FP8 two-layer MLP with bias.
 
 Each register operand of a command (for example the local address, host address and size of `DMA_LOAD_ANY`) is linked to the RTL slices reading its register index, such as `io_instr[19:15]`.
