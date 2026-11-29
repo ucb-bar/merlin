@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 
 from merlin.agent.codex.transcript import clip
 from merlin.agent.config import GradeTier
+from merlin.common import cache
 
 if TYPE_CHECKING:
     from merlin.agent.nodes.steps.base import RoundContext
@@ -151,6 +152,7 @@ class CommandGrader:
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         env = {
             **os.environ,
+            **cache.env(),
             **_merlin_path(),
             **self.env,
             "MERLIN_LOOP_WORKSPACE": str(workspace),

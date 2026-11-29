@@ -43,21 +43,20 @@ declarations say which ones are right.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
-import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from merlin.common import cache
 from merlin.common.paths import env as config_env
 from merlin.oot import designs
 from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, driver_names
 
 SCHEMA = "merlin.oot.sims"
 SIMS = "sims"
-CACHE_ENV = "MERLIN_SHA256_CACHE"
+CACHE_ENV = cache.SHA256_ENV
 OPTION_KEYS = ("name", "driver", "about", "sources", "build", "binaries", "run", "remote", "unavailable")
 
 
@@ -193,45 +192,9 @@ def engine(name: str, target: str, *, sims: Path | None = None, design: Path | N
 # ---- what is on this host ---------------------------------------------------------------------
 
 
-_MEMO: dict[tuple[str, int, int], str] = {}
-
-
-def _cache_file() -> Path:
-    if os.environ.get(CACHE_ENV):
-        return Path(os.environ[CACHE_ENV])
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "merlin" / "sha256.json"
-
-
 def sha256(path: Path) -> str:
-    """The file's sha256, cached by path, mtime and size (in this process and in ``~/.cache/merlin``)."""
-    resolved = path.resolve()
-    info = resolved.stat()
-    key = (str(resolved), info.st_mtime_ns, info.st_size)
-    if key in _MEMO:
-        return _MEMO[key]
-    cache_file = _cache_file()
-    try:
-        cache = json.loads(cache_file.read_text())
-    except (OSError, ValueError):
-        cache = {}
-    entry = cache.get(key[0])
-    if isinstance(entry, list) and entry[:2] == [key[1], key[2]]:
-        _MEMO[key] = entry[2]
-        return entry[2]
-    digest = hashlib.sha256()
-    with resolved.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    _MEMO[key] = digest.hexdigest()
-    cache[key[0]] = [key[1], key[2], _MEMO[key]]
-    try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        partial = cache_file.with_name(f"{cache_file.name}.{os.getpid()}")
-        partial.write_text(json.dumps(cache, indent=0, sort_keys=True))
-        partial.replace(cache_file)
-    except OSError:
-        pass  # a cache that cannot be written only costs time
-    return _MEMO[key]
+    """The file's sha256, memoized in the Merlin cache (:func:`merlin.common.cache.sha256`)."""
+    return cache.sha256(path)
 
 
 def _from_config(entry: dict[str, Any]) -> tuple[Path | None, str]:

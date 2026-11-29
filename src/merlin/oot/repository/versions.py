@@ -20,6 +20,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from merlin.common import cache
+
 AUTHOR = ("merlin-architect", "merlin-architect@localhost")
 _SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
          "-c", "tag.gpgsign=false", "-c", "core.autocrlf=false", "-c", "filter.lfs.required=false"]  # fmt: skip
@@ -115,5 +117,5 @@ def snapshot_into(workspace: Path, dest: Path) -> Path:
     """Copy a workspace without version-control data or build output."""
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(workspace, dest, ignore=SNAPSHOT_IGNORE, symlinks=True)
+    cache.copy_tree(workspace, dest, ignore=SNAPSHOT_IGNORE)
     return dest

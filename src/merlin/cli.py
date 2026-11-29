@@ -20,6 +20,7 @@ GROUPS = {
     "lib": "merlin.library",
     "oot": "merlin.oot.cli",
     "agent": "merlin.agent.cli",
+    "cache": "merlin.common.cache_cli",
 }
 
 

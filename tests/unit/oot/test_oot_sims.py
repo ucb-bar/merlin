@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from merlin.common import cache
 from merlin.oot import cli, engines
 from merlin.oot.engines import base, declarations
 from merlin.oot.engines.drivers import gsim
@@ -18,7 +19,7 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
 @pytest.fixture(autouse=True)
 def _cache(tmp_path, monkeypatch):
     monkeypatch.setenv(declarations.CACHE_ENV, str(tmp_path / "sha256.json"))
-    monkeypatch.setattr(declarations, "_MEMO", {})
+    monkeypatch.setattr(cache, "_MEMO", {})
     monkeypatch.setitem(base._DRIVERS, "fake", Fake)
 
 
@@ -177,10 +178,10 @@ def test_digests_are_cached_by_path_mtime_and_size(tmp_path):
     f = tmp_path / "big"
     f.write_bytes(b"abc")
     assert declarations.sha256(f) == hashlib.sha256(b"abc").hexdigest()
-    cache = json.loads((tmp_path / "sha256.json").read_text())
-    cache[str(f.resolve())][2] = "cached"
-    (tmp_path / "sha256.json").write_text(json.dumps(cache))
-    declarations._MEMO.clear()
+    memo = json.loads((tmp_path / "sha256.json").read_text())
+    memo[str(f.resolve())][2] = "cached"
+    (tmp_path / "sha256.json").write_text(json.dumps(memo))
+    cache._MEMO.clear()
     assert declarations.sha256(f) == "cached"  # a later process reads the cache instead of the file
     f.write_bytes(b"abcd")
     assert declarations.sha256(f) == hashlib.sha256(b"abcd").hexdigest()
