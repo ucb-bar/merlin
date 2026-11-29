@@ -3,16 +3,26 @@
 An explicit ``--design`` is the only candidate. Otherwise ``$MERLIN_OOT_DESIGN`` (set for a grader
 tier by the architect) comes first, then ``examples/designs/<target>`` in this Merlin checkout; a
 reader takes the first candidate that has the file it needs.
+
+Host bindings. A design's simulators and checks name config variables (``MERLIN_EXT_*`` and the
+like) for where checkouts and builds live on a host. :func:`env` resolves one for a design: the
+process environment wins, then ``<design>/.env`` (untracked; ``<design>/.env.example`` is the
+tracked template listing every variable the design reads), then this checkout's root ``.env``
+(shared host tools: chipyard, LLVM, Python environments).
 """
 
 from __future__ import annotations
 
+import functools
 import os
 from pathlib import Path
 
-from merlin.common.paths import repo_root
+from merlin.common.paths import read_dotenv, repo_root
 
 ENV = "MERLIN_OOT_DESIGN"
+DOTENV = ".env"
+#: Where a variable came from, as :func:`lookup` reports it.
+ORIGINS = ("environment", "design .env", "root .env")
 
 
 def root() -> Path:
@@ -33,9 +43,46 @@ def find(target: str, relative: str, design: Path | None = None) -> tuple[Path |
     return next((p for p in looked if p.exists()), None), looked
 
 
+def directory(target: str, design: Path | None = None) -> Path | None:
+    """The first candidate design directory for ``target`` that exists, or None."""
+    return next((d for d in candidates(target, design) if d.is_dir()), None)
+
+
+@functools.lru_cache(maxsize=32)
+def _dotenv(path: Path, mtime_ns: int) -> dict[str, str]:
+    return read_dotenv(path)
+
+
+def dotenv(path: Path) -> dict[str, str]:
+    """The ``KEY=VALUE`` lines of one ``.env`` file (absent: empty), re-read when it changes."""
+    try:
+        return _dotenv(path, path.stat().st_mtime_ns)
+    except OSError:
+        return {}
+
+
+def lookup(name: str, design: Path | None) -> tuple[str | None, str | None]:
+    """(value, origin) of a config variable for ``design``: environment, ``<design>/.env``, root ``.env``.
+
+    The origin is one of :data:`ORIGINS`, or None when no source sets the variable.
+    """
+    if os.environ.get(name):
+        return os.environ[name], ORIGINS[0]
+    if design is not None and (value := dotenv(Path(design) / DOTENV).get(name)):
+        return value, ORIGINS[1]
+    if value := dotenv(repo_root() / DOTENV).get(name):
+        return value, ORIGINS[2]
+    return None, None
+
+
+def env(name: str, design: Path | None) -> str | None:
+    """The value of a config variable for ``design`` (see :func:`lookup`), or None."""
+    return lookup(name, design)[0]
+
+
 def shipped() -> list[Path]:
     """Every design under ``examples/designs``: a directory with a ``spec/`` description."""
     return sorted(p for p in root().iterdir() if (p / "spec").is_dir()) if root().is_dir() else []
 
 
-__all__ = ["ENV", "candidates", "find", "root", "shipped"]
+__all__ = ["DOTENV", "ENV", "ORIGINS", "candidates", "directory", "dotenv", "env", "find", "lookup", "root", "shipped"]

@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from merlin.common.paths import env as config_env
+from merlin.oot import designs
 from merlin.oot.engines.base import Engine, ToolsMissing, register
 from merlin.oot.engines.declarations import sha256
 
@@ -51,7 +51,7 @@ class Gsim(Engine):
         binary = self.option.locate("emulator")
         found = receipt(binary)
         if found is None:
-            if (config_env(REQUIRE_RECEIPT) or "").strip().lower() in ("1", "true", "yes", "on"):
+            if (designs.env(REQUIRE_RECEIPT, self.option.design) or "").strip().lower() in ("1", "true", "yes", "on"):
                 raise ToolsMissing(f"gsim: no {RECEIPT} beside {binary} and {REQUIRE_RECEIPT} is set")
             return binary
         bound = (found.get("artifacts") or {}).get("binary", {}).get("sha256") or found.get("binary_sha256")

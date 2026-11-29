@@ -21,7 +21,7 @@ from merlin.oot.grading import run as execution  # noqa: E402
 def _ready() -> bool:
     try:
         rtlchecks.spike(execution.Tools.find())
-        rtlchecks.facts_path(None)
+        rtlchecks.facts_path(None, "gemmini")
     except execution.ToolsMissing:
         return False
     return True
