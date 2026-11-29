@@ -15,7 +15,7 @@ import os
 import sys
 from pathlib import Path
 
-from merlin.common import disk
+from merlin.common import disk, paths
 from merlin.oot.engines import FIDELITIES
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
@@ -24,6 +24,7 @@ from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
+QUALIFY_BUNDLE = "MERLIN_QUALIFY_BUNDLE"  # the model bundle qualify grades when no --bundle is given
 JOBS_HELP = (f"programs worked on at once (default: ${execution.JOBS_ENV}, else a quarter of the CPUs); "
              "an engine that batches (FireSim) still executes one group at a time")  # fmt: skip
 
@@ -142,9 +143,9 @@ def _run(args) -> int:
 def _qualify(args) -> int:
     from merlin.oot.grading import qualify
 
-    bundle = args.bundle or os.environ.get("MERLIN_QUALIFY_BUNDLE")
+    bundle = args.bundle or paths.env(QUALIFY_BUNDLE)
     if not bundle:
-        print("error: no model bundle: pass --bundle or set MERLIN_QUALIFY_BUNDLE", file=sys.stderr)
+        print(f"error: no model bundle: pass --bundle or set {QUALIFY_BUNDLE} (environment or .env)", file=sys.stderr)
         return 2
     try:
         options = dict(program=args.program, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
@@ -493,7 +494,8 @@ def register(commands) -> None:
     ex.set_defaults(func=_run)
     qu = commands.add_parser("qualify", help="compile and run a model's own contraction sites, checked per site")
     qu.add_argument("repo", type=Path, nargs="?")
-    qu.add_argument("--bundle", type=Path, help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE)")
+    qu.add_argument("--bundle", type=Path,
+                    help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE, environment or .env)")
     qu.add_argument("--program", help="one program of the bundle (default: all)")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--sites", type=int, default=3, help="how many contraction sites to run")

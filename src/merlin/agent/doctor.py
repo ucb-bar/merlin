@@ -351,7 +351,26 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
             "" if hidden or public else ": add it to codex.deny_read so the author cannot read it"
         )
         checks.append(Check(f"grader tier {tier.name}", status, detail))
+        if bundle := _qualify_bundle(tier):
+            checks.append(bundle)
     return checks + _tool_inputs(config, experiments)
+
+
+def _qualify_bundle(tier) -> Check | None:
+    """A ``merlin oot qualify`` tier without ``--bundle`` grades ``$MERLIN_QUALIFY_BUNDLE``: it must be a bundle."""
+    argv = list(tier.argv)
+    if "merlin.oot" not in argv or "qualify" not in argv or "--bundle" in argv:
+        return None
+    from merlin.common import paths
+    from merlin.oot.cli import QUALIFY_BUNDLE
+
+    name, value = f"grader tier {tier.name} bundle", paths.env(QUALIFY_BUNDLE)
+    if not value:
+        return Check(name, "fail", f"set {QUALIFY_BUNDLE} (environment or .env) to an m2m.bundle directory; "
+                     "without it the tier is a grader error")  # fmt: skip
+    if not (Path(value) / "bundle.json").is_file():
+        return Check(name, "fail", f"{QUALIFY_BUNDLE}={value} has no bundle.json")
+    return Check(name, "ok", value)
 
 
 def run(config: Path | None = None, levels: Sequence[int] = ()) -> list[Check]:
