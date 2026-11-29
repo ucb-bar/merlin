@@ -94,3 +94,18 @@ def test_storage_csrs_read_back_and_other_csrs_are_unknown():
     ]):
         execute(state, pc, decode(word, machine))
     assert (state.regs[2], state.regs[4], state.regs[5], state.regs[6]) == (0x42, 0x40, None, 0)
+
+
+def test_forgotten_memory_reads_unknown_except_kept_ranges_and_later_writes():
+    image = [(0x1000, bytearray(range(32)), "data"), (0x2000, bytearray(b"\x13\x00\x00\x00"), "code")]
+    state = State(RV64, image=image)
+    state.store(0x1004, 1, 0xAB, state.new_write(0, (), 0xAB, "store"))
+    wrote = state.new_write(8, (), None, "accelerator wrote memory")
+    state.forget_bytes([(0x1000, 0x1002)], wrote)
+    assert state.load(0x1000, 2) == (None, {wrote}) and state.load(0x1004, 1)[0] == 0xAB
+    lost = state.new_write(12, (), None, "accelerator may have written any memory")
+    state.memory.forget([(0x2000, 0x2004)], lost)
+    assert state.load(0x1004, 1) == (None, {lost}) and state.load(0x3000, 1) == (None, {lost})
+    assert state.load(0x2000, 4)[0] == 0x13  # kept: the code
+    state.store(0x1010, 1, 7, state.new_write(16, (), 7, "store"))
+    assert state.load(0x1010, 1)[0] == 7

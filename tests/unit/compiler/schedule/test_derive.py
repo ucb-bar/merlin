@@ -104,7 +104,7 @@ def binding(tmp_path, design, drop=(), *extra):
     rtl = facts(("command.funct", "command", {"source": "Top:funct", "field_width": 7, "entries": entries}), *extra)
     description = tmp_path / "cca.json"
     description.write_text(json.dumps({
-        "schema": "merlin.cca_target.v1", "spec": {"path": str(DESIGNS / design / "spec"), "host_registers": "host_gpr"},
+        "schema": "merlin.cca_target", "spec": {"path": str(DESIGNS / design / "spec"), "host_registers": "host_gpr"},
         "machine": {}, "commands": {"catalog": "command.funct", "field": [25, 7]}}))
     return rtl, description
 

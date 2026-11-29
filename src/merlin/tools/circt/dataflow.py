@@ -85,8 +85,9 @@ class Flow:
         return self.env.get(path, {}).get(value)
 
     def contexts(self):
-        """Each instance path that sees source bits, with its module."""
-        for path in self.env:
+        """Each instance path that sees source bits, with its module, in path order so the first
+        instance cited for a module does not depend on the order the worklist reached them."""
+        for path in sorted(self.env):
             yield path, self.design.modules[self.design.module_at[path]]
 
     def _run(self) -> None:
