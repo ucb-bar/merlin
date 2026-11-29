@@ -1,7 +1,7 @@
 """The out-of-tree repository format: check the layout, probe the compiler and execute its output (``merlin oot``).
 
 The broker serves these actions through :func:`register`: ``check`` is ``merlin oot``'s
-own subcommand; ``probe`` and ``run`` are bounded for the agent. Both compile under
+own subcommand; ``probe``, ``offload`` and ``run`` are bounded for the agent. All compile under
 ``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
 executes at most :data:`MAX_COUNT` small programs, at any fidelity level the design declares below
@@ -54,6 +54,20 @@ TOOLS = (
                 ),
             ),
             Action(
+                "oot_offload",
+                "Compile freshly drawn programs and run each on Spike with every accelerator command skipped: "
+                "reports how many commands forward() issued and how many output elements are right without them. "
+                "A program that issues none, or whose outputs are mostly right anyway, computed on the host core.",
+                ("offload",),
+                (
+                    Param("repo", "path", "repository root (default: the workspace)", positional=True),
+                    Param("count", "int", f"number of programs, at most {MAX_COUNT} (default 2)"),
+                    Param("seed", "int", "fix the random programs, to reproduce a failure"),
+                    Param("families", "str", "program families, comma-separated (default: the manifest's)"),
+                    Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16)"),
+                ),
+            ),
+            Action(
                 "oot_run",
                 "Compile a few programs, run the generated code on a simulator and compare every output element "
                 "with the reference. Returns each program's result and its harness, log and compile directory. "
@@ -89,6 +103,7 @@ def register(commands) -> None:
     cli.register(commands)
     commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
+    commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
 
 
 def agent_seed(seed: int | None) -> int:
@@ -102,6 +117,17 @@ def _probe(args) -> int:
     args.seed, args.sandbox = agent_seed(args.seed), True
     with _without(HIDDEN_ENV):
         return probe(args)
+
+
+def _offload(args) -> int:
+    from merlin.oot.cli import _offload as offload
+
+    if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
+        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
+        return 2
+    args.seed, args.sandbox, args.out = agent_seed(args.seed), True, None
+    with _without(HIDDEN_ENV):
+        return offload(args)
 
 
 @contextlib.contextmanager
