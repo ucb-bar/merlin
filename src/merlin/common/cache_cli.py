@@ -8,7 +8,7 @@ import os
 import re
 from pathlib import Path
 
-from merlin.common import cache
+from merlin.common import cache, cpu_pool
 from merlin.common.paths import env as config_env
 
 _UNITS = {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
@@ -42,6 +42,21 @@ def _where(args) -> int:
     print("environment for the processes Merlin starts:")
     for key, value in cache.env().items():
         print(f"  {key}={value}")
+    return 0
+
+
+def _cpus(args) -> int:
+    found = cpu_pool.status()
+    if args.json:
+        print(json.dumps(found, indent=1))
+        return 0
+    print(f"{found['held_cpus']}/{found['capacity']} CPUs held, {found['queued']} waiting  (pool: {found['pool']})")
+    names = {v: k for k, v in cpu_pool.NAMES.items()}
+    for row in sorted(found["holders"], key=lambda r: (r["priority"] or 0, r["label"] or "")):
+        print(f"  {row['cpus']:>3}  {names.get(row['priority'], row['priority'])!s:<8} pid {row['pid']}  "
+              f"{row['label'] or ''}")  # fmt: skip
+    for name, limit in found["limits"].items():
+        print(f"  limit {name}: {limit['held']} running, {limit['queued']} waiting")
     return 0
 
 
@@ -150,4 +165,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     reg.add_argument("--input", action="append", default=[], metavar="K=V",
                      help="what produced it (default: a checkout's commit, else its path)")
     reg.set_defaults(func=_register)
+    cpus = sub.add_parser("cpus", help="the host's shared CPU pool: who holds slots, who waits (merlin.common.cpu_pool)")
+    cpus.add_argument("--json", action="store_true")
+    cpus.set_defaults(func=_cpus)
     sub.add_parser("env", help="shell exports pointing package and model caches at the store").set_defaults(func=_env)
