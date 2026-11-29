@@ -47,7 +47,7 @@ class CodexSettings:
     config_overrides: tuple[str, ...] = ()
     tools: Toolset = field(default_factory=Toolset)
     # Codex helper sub-agents (spawn_agent) the agent may run at once; 0 turns the feature off.
-    helpers: int = 0
+    helpers: int = 3
     # Background tool jobs (oot_run with wait=false) one session runs at once; later ones queue.
     jobs: int = 2
     # The Codex CLI version runs must use, e.g. "0.167.1"; None accepts any.
