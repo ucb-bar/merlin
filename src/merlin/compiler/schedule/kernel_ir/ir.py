@@ -776,6 +776,9 @@ class InstructionSet:
     provenance: Mapping[str, str] = field(default_factory=dict)
     #: Rules on the state left after a kernel's LAST instance (e.g. an unfinished accumulation).
     finish: Callable[[dict], list[str]] | None = None
+    #: Instructions the target's design forbids a compiler to emit -> the rule and its reason
+    #: (``Machine.forbidden``). Declared instructions may be among them; a kernel calling one is refused.
+    forbidden: Mapping[str, str] = field(default_factory=dict)
 
     def instr(self, name: str) -> InstrDef:
         if name not in self.instrs:
@@ -792,6 +795,8 @@ class InstructionSet:
             "facts": self.facts,
             "provenance": dict(self.provenance),
         }
+        if self.forbidden:
+            doc["forbidden"] = dict(self.forbidden)
         return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
 
 
