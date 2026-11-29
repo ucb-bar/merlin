@@ -19,7 +19,8 @@
     "thread": "continue",
     "deny_read": [
       "grader"
-    ]
+    ],
+    "cli_version": "0.167.1"
   },
   "grader": {
     "snapshot": true,

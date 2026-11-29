@@ -131,6 +131,8 @@ For each program drawn, it compiles with the repository's driver (under `codex s
 | `spike` | Spike, with `--extension=<target>` when `lib<target>.so` is installed beside it (Gemmini's is); `--isa rv64gcv` for vector code | about 0.2 s per program, compile and link included |
 | `verilator` | the chipyard Verilator simulation of the SoC (`$MERLIN_<TARGET>_VERILATOR`, else `sims/verilator/simulator-chipyard.harness-<Target>RocketConfig`), cycle-accurate | about 3,000 cycles per second: 5 s for an 8x8 program, 140 s for a 40x17x48 matmul on the Rocket core alone |
 
+Spike's models are not the hardware: Gemmini's Spike model crashes on Gemmini's no-op address form, which the RTL ignores, so it rejects correct Gemmini code (see the compiler experiment's grader README). Use Spike only where its model is known to match the target, and check any engine against the RTL on a correct compiler before using it as an in-loop tier.
+
 Tools come from the chipyard checkout in `MERLIN_EXT_CHIPYARD` (environment or `.env`). A host without them makes `run --verdict` exit 2 with no verdict, which the grader reports as a grader error rather than as a failing compiler.
 
 The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.

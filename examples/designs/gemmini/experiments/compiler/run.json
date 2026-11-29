@@ -26,7 +26,8 @@
     "runner": "exec",
     "model": "gpt-6.2-astra",
     "effort": "medium",
-    "thread": "continue"
+    "thread": "continue",
+    "cli_version": "0.167.1"
   },
   "grader": {
     "snapshot": true,
@@ -67,7 +68,7 @@
         ]
       },
       {
-        "name": "spike",
+        "name": "rtl",
         "cwd": "grader",
         "timeout_s": 900,
         "argv": [
@@ -77,13 +78,15 @@
           "run",
           "--verdict",
           "--engine",
-          "spike",
+          "verilator",
           "--count",
-          "4",
+          "3",
           "--families",
           "matmul",
+          "--max-dim",
+          "16",
           "--timeout",
-          "120",
+          "240",
           "--sandbox"
         ]
       },
