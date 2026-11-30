@@ -509,6 +509,7 @@ class Step:
     taken: bool = False  # a branch or jump redirected
     halt: str | None = None
     unknown_branch: bool = False
+    unknown_jump: bool = False  # an indirect jump through an unknown register; ``halt`` says which
     call: bool = False
     ret: bool = False
 
@@ -570,7 +571,8 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
         is_ret = inst.rd == 0 and inst.rs1 == 1 and inst.imm == 0
         write(nxt)
         if base is None:
-            return Step(nxt, halt=f"indirect jump through unknown {REG_NAMES[inst.rs1]} (write {source})")
+            return Step(nxt, halt=f"indirect jump through unknown {REG_NAMES[inst.rs1]} (write {source})",
+                        unknown_jump=True)
         target = (base + inst.imm) & ~1 & m.mask if m.pc_unit == "byte" else (base + inst.imm) & m.mask
         return Step(target, taken=True, call=inst.rd != 0, ret=is_ret)
     elif k == "branch":

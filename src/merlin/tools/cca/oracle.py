@@ -14,6 +14,13 @@ program's own addresses on the stack depend on them. The verdict is ``ok`` when 
 command matches the trace in order (address, and each register value both sides know), and CCA
 either issued every command of the trace or stopped saying it could not continue: an unknown
 value, an undecodable word, or the step budget.
+
+The trace also records where each branch and indirect jump went, execution by execution, outside
+the calls CCA skips (``ExecutedPath``). Following it (``follow``), CCA takes the direction of a
+branch on an unknown value, or the target of a jump through one, from the execution, each an
+assumption in its result marked ``from: trace``, and so lifts past a program's check of results
+only the accelerator computed, to the end of the program. It stops where a transfer it computes
+goes elsewhere than the execution's, and the comparison then covers the full command stream.
 """
 
 from __future__ import annotations
@@ -25,8 +32,8 @@ from pathlib import Path
 from typing import Iterable
 
 from merlin.tools.cca import api
+from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target
 from merlin.tools.cca.lifting import lift as lift_program
-from merlin.tools.cca.lifting import load_elf, load_target
 
 SCHEMA = "merlin.cca_oracle"
 ENGINES = ("spike", "verilator")
@@ -34,7 +41,24 @@ ROCC_OPCODES = frozenset({0x0B, 0x2B, 0x5B, 0x7B})  # custom-0 to custom-3
 ENTRY_STATE = {"sp": 2, "gp": 3, "tp": 4}  # registers CCA takes from the execution at the entry
 _VERILATOR_LINE = re.compile(r"C(\d+):\s+\d+ \[(\d)\] pc=\[([0-9a-f]+)\] W\[r\s*(\d+)=([0-9a-f]+)\]\[(\d)\] "
                              r"R\[r\s*(\d+)=([0-9a-f]+)\] R\[r\s*(\d+)=([0-9a-f]+)\] inst=\[([0-9a-f]+)\]")
-_EXPLICIT_STOPS = ("branch on an unknown value", "indirect jump through unknown", "step budget")
+_EXPLICIT_STOPS = ("branch on an unknown value", "indirect jump through unknown", "step budget", "called ")
+_ENDS = ("returned from the entry", "the program called ")  # stops at the end of the program
+
+
+def _transfer(word: int) -> str | None:
+    """``branch``, ``jump`` (indirect), ``call`` (jal with a link) or ``None``, from the word alone."""
+    if word & 3 == 3:
+        op = word & 0x7F
+        if op == 0x63:
+            return "branch"
+        if op == 0x67:
+            return "jump"
+        return "call" if op == 0x6F and word >> 7 & 31 else None
+    if word & 3 == 1 and word >> 13 & 7 in (6, 7):  # c.beqz, c.bnez
+        return "branch"
+    if word & 3 == 2 and word >> 13 & 7 == 4 and word >> 2 & 31 == 0 and word >> 7 & 31:  # c.jr, c.jalr
+        return "jump"
+    return None
 
 
 @dataclass(frozen=True)
@@ -51,10 +75,12 @@ class Command:
 
 @dataclass
 class Trace:
-    """The commands inside the window, whether the window ended, and the registers known at the entry."""
+    """The commands inside the window, whether the window ended, the registers known at the entry,
+    and where the window's branches and indirect jumps went."""
     commands: list[Command]
     complete: bool
     entry_registers: dict  # register index -> value
+    path: ExecutedPath = field(default_factory=ExecutedPath)
 
 
 def _spike(lines: Iterable[str], hart: int):
@@ -89,17 +115,22 @@ def _verilator(lines: Iterable[str], hart: int):
 
 
 def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None = None, hart: int = 0,
-             limit: int | None = None) -> Trace:
+             limit: int | None = None, skip: Iterable[int] = ()) -> Trace:
     """The commands in a trace; the window is incomplete when it holds more than ``limit`` commands.
 
     With ``entry``, only commands from the first instruction at ``entry`` until the return to its
     caller count; the return address is the address after the instruction that transferred there.
+    The path leaves out what runs inside a call (``jal`` with a link) to a ``skip`` address, as the
+    lift skips such calls.
     """
     if engine not in ENGINES:
         raise ValueError(f"engine must be one of {', '.join(ENGINES)}")
     retired = _spike(lines, hart) if engine == "spike" else _verilator(lines, hart)
+    skip = frozenset(skip)
     regs: dict[int, int] = {0: 0}
     out, inside, back, prev, at_entry = [], entry is None, None, None, {}
+    path = ExecutedPath()
+    pending, skipping = None, None  # (pc, transfer, size) awaiting its successor; a skipped call's return
     for pc, word, reads, writes in retired:
         regs.update(reads)
         regs[0] = 0
@@ -111,17 +142,33 @@ def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None =
             else:
                 prev = (pc, word)
         elif pc == back:
-            return Trace(out, True, at_entry)
-        if inside and word & 0x7F in ROCC_OPCODES:
-            if limit is not None and len(out) >= limit:
-                return Trace(out, False, at_entry)
-            out.append(Command(pc, word, {"rs1": regs.get(word >> 15 & 31), "rs2": regs.get(word >> 20 & 31)}))
+            return Trace(out, True, at_entry, path)
+        if inside:
+            if pending is not None:
+                at, transfer, size = pending
+                if transfer == "branch":
+                    path.branches.setdefault(at, bytearray()).append(pc != at + size)
+                elif transfer == "jump":
+                    path.jumps.setdefault(at, []).append(pc)
+                elif pc in skip:
+                    skipping = at + size
+                pending = None
+            if skipping == pc:
+                skipping = None
+            if skipping is None:
+                transfer = _transfer(word)
+                if transfer is not None:
+                    pending = (pc, transfer, 4 if word & 3 == 3 else 2)
+            if word & 0x7F in ROCC_OPCODES:
+                if limit is not None and len(out) >= limit:
+                    return Trace(out, False, at_entry, path)
+                out.append(Command(pc, word, {"rs1": regs.get(word >> 15 & 31), "rs2": regs.get(word >> 20 & 31)}))
         for rd, value in writes:
             if value is None:
                 regs.pop(rd, None)
             else:
                 regs[rd] = value
-    return Trace(out, True, at_entry)
+    return Trace(out, True, at_entry, path)
 
 
 def entry_registers(trace: Trace) -> dict[str, int]:
@@ -166,6 +213,8 @@ def compare(trace: Trace, lifted: dict) -> dict:
     early = len(events) < len(executed)
     if mismatch is not None:
         verdict, why = "mismatch", f"command {mismatch['index']}: {', '.join(mismatch['differs'])}"
+    elif status["reason"].startswith("left the executed path"):
+        verdict, why = "diverged", status["reason"]
     elif status.get("truncated"):
         verdict, why = "truncated", f"only {len(events)} lifted commands kept; raise max_events"
     elif early and not _explicit(status["reason"]):
@@ -173,30 +222,38 @@ def compare(trace: Trace, lifted: dict) -> dict:
                                       f"while the execution issued {'more than ' * (not trace_complete)}{len(executed)}"
     else:
         verdict, why = "ok", "stopped explicitly" if early else "issued every command of the execution"
+    traced = [a for a in status.get("assumptions", ()) if a.get("from") == "trace"]
+    full = verdict == "ok" and not early and trace_complete and status["reason"].startswith(_ENDS)
     return {"schema": SCHEMA, "executed": len(executed), "trace_complete": trace_complete, "lifted": len(events),
             "cca_registers": lifted.get("program", {}).get("registers", {}),
             "matched": matched, "unknown_operands": unknown, "first_mismatch": mismatch, "cca_stopped_early": early,
             "stop": {"reason": status["reason"], "pc": f"0x{status['pc']:x}", "steps": status["steps"]},
-            "verdict": verdict, "why": why}
+            "assumed_from_trace": {"decisions": sum(a["applied"] for a in traced),
+                                   "instructions": len({a["pc"] for a in traced})},
+            "full": full, "verdict": verdict, "why": why}
 
 
 def check(*, elf: Path, target: Path, facts: Path, trace: Path, engine: str = "spike", entry: str | None = None,
           registers: dict | None = None, budget: int = 1_000_000_000, max_events: int = 1_000_000,
-          out: Path | None = None) -> dict:
+          out: Path | None = None, follow: bool = False) -> dict:
     """Lift ``elf`` and compare it with the trace of one execution; ``out`` keeps the lift and ``oracle.json``.
 
-    ``registers`` are set on top of the ``ENTRY_STATE`` registers the trace shows at the entry.
+    ``registers`` are set on top of the ``ENTRY_STATE`` registers the trace shows at the entry. With
+    ``follow``, CCA takes each decision on an unknown value from the trace's path (module docstring).
     """
     program = load_elf(Path(elf))
+    tgt = load_target(Path(target), Path(facts))
+    skip = {program.symbols[s] for s in tgt.skip_calls if s in program.symbols}
     with open(trace, errors="replace") as lines:
-        run = commands(lines, engine, entry=program.symbols[entry or "main"])
+        run = commands(lines, engine, entry=program.symbols[entry or "main"], skip=skip)
     registers = {**entry_registers(run), **(registers or {})}
+    path = run.path if follow else None
     if out is not None:
         lifted = api.lift(target=target, facts=facts, out=out, elf=elf, entry=entry, registers=registers,
-                          budget=budget, max_events=max_events)
+                          budget=budget, max_events=max_events, path=path)
     else:
-        lifted = lift_program(program, load_target(Path(target), Path(facts)), entry=entry,
-                              registers=registers, budget=budget, max_events=max_events)
+        lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, max_events=max_events,
+                              path=path)
     result = compare(run, lifted)
     result.update(program=str(elf), trace=str(trace), engine=engine)
     if out is not None:
