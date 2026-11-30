@@ -42,6 +42,10 @@ the same way in ``Verdict.measured``. They never change ``passed`` either (a tie
 a baseline fails every program the baseline failed, so it must not gate); a run's objective reads
 its score from them (:class:`merlin.agent.config.Objective`).
 
+A tier that uses a host-wide resource only one user may hold at a time (``"exclusive": "fpga"``)
+holds :func:`merlin.common.cpu_pool.limit` of that name, with concurrency 1, while it runs: tiers of
+parallel runs and pipelines queue for it instead of failing.
+
 An argument written ``{python}`` is replaced by the interpreter running the
 architect, and Merlin's source directory is put first on ``PYTHONPATH``, so a
 grader can use Merlin (``{python} -m merlin.oot check``) from any directory.
@@ -190,6 +194,12 @@ class CommandGrader:
     env: dict[str, str] = field(default_factory=dict)
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
+        if self.tier.exclusive is None:
+            return self._grade(workspace, round_index, run_dir)
+        with cpu_pool.limit(self.tier.exclusive, 1, priority=cpu_pool.GRADE, label=f"tier {self.tier.name}"):
+            return self._grade(workspace, round_index, run_dir)
+
+    def _grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         launch = LAUNCH.get() or Launch()
         extra = dict(launch.env)
         if cpu.ENV in self.env:  # a tier that chose its own class keeps it: nothing lowers it
