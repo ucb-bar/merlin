@@ -88,21 +88,21 @@ class VirtualTileSignature:
 
 def virtual_tile_signatures(design):
     """Derive the set of pure reduction ops eligible for virtual dialect generation."""
-    policy = design.numerics["policy"]
-    integer = policy.get("model") == {"engine": "integer_reference"}
-    if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
-            or policy.get("internal_arithmetic") != {
-                "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
-                "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
-            or policy.get("subnormal_operand_flush") is not True
-            or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
-                                            "rounding", "reduction_order", "reduction_cadence")]
-            != ["fp8_e4m3", "bf16", "bf16", "accumulator_format", "rne", "index_sequential", "per_step"]
-            or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
-        return {}
     signatures = {}
-    element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
     for name, mapping in design.software["mappings"].items():
+        policy = design.reduction_policy(name)
+        integer = policy.get("model") == {"engine": "integer_reference"}
+        if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
+                or policy.get("internal_arithmetic") != {
+                    "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
+                    "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
+                or policy.get("subnormal_operand_flush") is not True
+                or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
+                                                "rounding", "reduction_order", "reduction_cadence")]
+                != ["fp8_e4m3", "bf16", "bf16", "accumulator_format", "rne", "index_sequential", "per_step"]
+                or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
+            continue
+        element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
         reduction = design.numerics["reductions"][mapping["reduction"]]
         formats = [design.numerics["formats"][reduction[r]] for r in ("operand", "partial_sum", "accumulator", "result")]
         if integer:

@@ -12,7 +12,7 @@ def floating_recipe(design, mapping):
             or design.software["mappings"][mapping]["operation"] != "matmul"
             or not design.tile_storage(mapping)["fits"]):
         return None
-    policy = design.numerics["policy"]
+    policy = design.reduction_policy(mapping)
     low, high = policy["internal_arithmetic"]["operand_domain"]["exponent_range"]
     # E4M3 carries a sign, a biased four-bit exponent and three fraction bits.
     bias, mantissa_bits = 7, 3
