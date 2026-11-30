@@ -195,6 +195,8 @@ def test_float_inputs_and_outputs_in_the_harness():
     literal = run._array("float", "x", np.array([0.1, -3.5e-8], F32))
     values = [float.fromhex(v.strip().rstrip("f")) for v in literal.split("{")[1].split("}")[0].split(",")]
     assert np.array_equal(np.array(values, F32), np.array([0.1, -3.5e-8], F32))
+    special = run._array("float", "y", np.array([np.nan, -np.inf], F32))
+    assert '__builtin_nanf("")' in special and "-__builtin_inff()" in special
 
 
 def test_costs_ignore_the_shape_labels():
