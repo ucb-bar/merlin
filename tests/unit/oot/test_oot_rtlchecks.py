@@ -232,9 +232,19 @@ def _repo(tmp_path) -> Path:
 
 
 def test_missing_facts_are_a_grader_error(tmp_path, capsys):
-    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--facts", str(tmp_path / "none.json")]
+    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--facts", str(tmp_path / "none")]
     assert cli.main(argv) == 2
     assert "RTL facts" in capsys.readouterr().err
+
+
+def test_facts_are_the_extract_directory(tmp_path):
+    (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
+    assert R.facts_path(tmp_path) == tmp_path / "facts.json"
+    with pytest.raises(R.FactsMissing, match="not a merlin circt extract output directory"):
+        R.facts_path(tmp_path / "facts.json")
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(R.FactsMissing, match="no facts.json"):
+        R.facts_path(tmp_path / "empty")
 
 
 def test_a_target_without_a_protocol_is_a_grader_error(tmp_path, capsys):
@@ -243,7 +253,7 @@ def test_a_target_without_a_protocol_is_a_grader_error(tmp_path, capsys):
     raw["target"] = "radiance"
     (repo / "merlin-oot.json").write_text(json.dumps(raw))
     (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
-    assert cli.main(["rtl-checks", str(repo), "--verdict", "--facts", str(tmp_path / "facts.json")]) == 2
+    assert cli.main(["rtl-checks", str(repo), "--verdict", "--facts", str(tmp_path)]) == 2
     assert "no RTL-check protocol" in capsys.readouterr().err
 
 

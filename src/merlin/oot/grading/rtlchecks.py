@@ -112,16 +112,19 @@ class RtlFacts:
 
 
 def facts_path(given: Path | None, target: str | None = None, design: Path | None = None) -> Path:
-    """``given``, else ``$MERLIN_RTL_FACTS`` for the target's design (environment, the design's ``.env``,
-    the root ``.env``: :func:`merlin.oot.designs.env`)."""
+    """``facts.json`` in the ``merlin circt extract`` output directory ``given``, else ``$MERLIN_RTL_FACTS`` for the
+    target's design (environment, the design's ``.env``, the root ``.env``: :func:`merlin.oot.designs.env`)."""
     where = designs.directory(target, design) if target else None
     value = str(given) if given else designs.env("MERLIN_RTL_FACTS", where)
     if not value:
         raise FactsMissing("no RTL facts: pass --facts or set MERLIN_RTL_FACTS (environment, the design's .env "
                            "or the root .env)")  # fmt: skip
-    path = Path(value)
+    directory = Path(value)
+    if not directory.is_dir():
+        raise FactsMissing(f"RTL facts {directory} are not a merlin circt extract output directory")
+    path = directory / "facts.json"
     if not path.is_file():
-        raise FactsMissing(f"RTL facts {path} do not exist")
+        raise FactsMissing(f"RTL facts {directory} hold no facts.json")
     return path
 
 
