@@ -37,8 +37,18 @@ def test_design_without_an_accumulator_store_is_refused_by_the_block_schedule():
         geometry_from_machine(m)
 
 
-def test_undeclared_compute_organization_and_banks_stay_unknown():
+def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
+    # MX-Gemmini retains the weights of its weight-stationary mesh (ConfigsFP.scala Dataflow.WS, LoopMatmul.scala
+    # preloads B and streams A); its accumulator partition stays undeclared
     m = machine("mx_gemmini")
+    assert (m.array_edge, [(u.quantity, u.where) for u in m.unknowns]) == (16, [("memory.banks", "accumulator")])
+    assert geometry_from_machine(m).block == 16
+    # without the retained operand nothing says how it computes
+    import shutil
+    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec", tmp_path / "spec")
+    text = (spec / "sw.py").read_text()
+    (spec / "sw.py").write_text(text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):])
+    m = from_design(load_design(spec), None)
     assert m.array_edge is None
     assert {(u.quantity, u.where) for u in m.unknowns} == {("memory.banks", "accumulator"), ("unit.kind", "compute")}
     with pytest.raises(BlockScheduleError, match="no square array edge"):
