@@ -108,7 +108,7 @@ def verify_frontend_roundtrip(directory):
         raise AssertionError("model2MLIR output differs from the capsule's recorded source SSA")
 
 
-def capture(design, mapping, directory):
+def capture(design, mapping, directory, *, logical_inputs=None):
     """Produce a real TorchAO export and a closed model2MLIR program for one design tile."""
     import numpy as np
     import torch
@@ -118,11 +118,19 @@ def capture(design, mapping, directory):
     recipe = floating_recipe(design, mapping)
     if recipe is None:
         raise ValueError("mapping has no supported finite FP8 to ordered BF16 profile")
+    if logical_inputs is None:
+        inputs = _inputs(recipe)
+    else:
+        m, n, k = recipe["tile_mnk"]
+        lhs, rhs = (np.asarray(value) for value in logical_inputs)
+        for value, shape in ((lhs, (m, k)), (rhs, (k, n))):
+            if value.shape != shape or value.dtype != np.float32 or not np.isfinite(value).all():
+                raise ValueError(f"expected finite logical float32 operand of shape {shape}")
+        inputs = (np.ascontiguousarray(lhs), np.ascontiguousarray(rhs.T if recipe["transpose_weights"] else rhs))
     if directory.exists() and any(directory.iterdir()):
         raise FileExistsError(directory)
     directory.mkdir(parents=True, exist_ok=True)
     recipe.update(mapping=mapping, design_sha256=design.sha256)
-    inputs = _inputs(recipe)
     model = _model(recipe)
     args = tuple(torch.from_numpy(v) for v in inputs)
     module = torch.export.export(model, args)
