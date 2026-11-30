@@ -8,9 +8,9 @@ From the Merlin checkout, this example uses a bundled small PyTorch capture. It 
 
 ```sh
 merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec \
-  --auto-dispatch --out out/dispatch-example
+  --auto-dispatch --out out/scratch/dispatch-example
 merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec \
-  --plan out/dispatch-example/selected-plan.json --out out/dispatch-replay
+  --plan out/scratch/dispatch-example/selected-plan.json --out out/scratch/dispatch-replay
 ```
 
 Open `forward/dispatch-search.json`. Each **alternative** records the covered operations, site names, boundary tensor IDs, types, implementation parameters and design identity. Each **component** contains a baseline and compatible covers of the same sites. Each **representative** identifies a class and one occurrence to measure. `complete_for_candidates` says whether the local search exhausted that component's menu. The selected plan pins the input bundle, transformed IR, design, baseline and alternatives. Replay rechecks legality. A manually edited selection is a requested experiment.
@@ -32,7 +32,7 @@ With the simulator toolchain and an OOT compiler on the Python environment's PAT
 export MERLIN_DISPATCH_OOT=/path/to/compiler
 export MERLIN_DISPATCH_ENGINE=gsim
 merlin lower BUNDLE --design SPEC --dispatch-runner examples/compilation/measure_oot_dispatch.py \
-  --dispatch-budget 16 --dispatch-repeats 3 --out out/dispatch-study
+  --dispatch-budget 16 --dispatch-repeats 3 --out out/scratch/dispatch-study
 ```
 
 The budget counts representative comparisons **per program**. Each comparison runs both arms for each repeat, alternating their order. The runner measures a complete forward, including host, packing, device, transfer and synchronization work. The provided adapter uses the existing OOT compile, link, simulator and whole-phase byte-comparison harness. It binds normalized weight layouts and times the emitted RV64 program. A receipt names the ELF, engine fidelity and execution context. The simulator's fidelity determines what its cycle counter establishes.
