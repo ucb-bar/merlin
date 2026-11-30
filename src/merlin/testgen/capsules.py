@@ -99,7 +99,8 @@ def _calibrated_programs(design, root, mapping, case):
 
 
 def _build(design, root, programs, bundles, store, z3, section_bundles=()):
-    from merlin.api import prepare
+    from merlin.api import load_bundle, prepare
+    from .family_profile import capture_profile, summarize
     from merlin.contracts.quant_proof import quantization_certificate, quantization_evidence
     from merlin.testgen.support import generate_support
 
@@ -153,9 +154,15 @@ def _build(design, root, programs, bundles, store, z3, section_bundles=()):
         folder.mkdir(parents=True)
         shutil.copyfile(path, folder / "program.mlir")
         inputs.append((folder, {"kind": "supplied_ir", "source": Path(path).name}))
-    for index, bundle in enumerate(bundles):
-        digest = sha256_file(Path(bundle) / "bundle.json")
-        for phase, program in enumerate(prepare(bundle)):
+    captures = {}
+    selected = {w.get("capture") for w in design.application.get("workloads", ())}
+    for index, path in enumerate(bundles):
+        bundle = load_bundle(path)
+        digest = sha256_file(bundle.path / "bundle.json")
+        prepared = prepare(bundle)
+        if bundle.workload in selected and digest not in captures:
+            captures[digest] = capture_profile(design, bundle, prepared)
+        for phase, program in enumerate(prepared):
             folder = root / "workloads" / str(index) / str(phase)
             folder.mkdir(parents=True)
             (folder / "program.mlir").write_text(program.prepared_text)
@@ -163,9 +170,20 @@ def _build(design, root, programs, bundles, store, z3, section_bundles=()):
     for index, bundle in enumerate(section_bundles):
         from .workload_capsule import workload_sections
         inputs.extend(workload_sections(design, bundle, support, root / "sections" / str(index)))
+        digest = sha256_file(Path(bundle) / "bundle.json")
+        if digest not in captures:
+            captures[digest] = capture_profile(design, load_bundle(bundle))
+    profile = {}
+    if captures:
+        from merlin.oot.grading.families import workload_witnesses
+
+        report = summarize(design, list(captures.values()))
+        write_pretty_json(root / "family-profile.json", report)
+        profile = {"family_profile": "family-profile.json"}
+        inputs.extend(workload_witnesses(report, root / "families"))
     cases = [_program(design, root, folder, origin, store) for folder, origin in inputs]
     return {"schema": "merlin.oot.capsules.v1", "target": design.name, "design_sha256": design.sha256,
-            "quantization_proof": quant_proof, "finite_step": step, "programs": cases, "proofs": store.records}
+            **profile, "quantization_proof": quant_proof, "finite_step": step, "programs": cases, "proofs": store.records}
 
 
 def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), lean_project=None, lake="lake", z3=None):

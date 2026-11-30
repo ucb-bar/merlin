@@ -32,7 +32,6 @@ accumulates each), which is what a cycle-approximate engine (Annotated Spike) is
 from __future__ import annotations
 
 import hashlib
-import math
 import random
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -42,6 +41,7 @@ import numpy as np
 from merlin.api import load_bundle, prepare
 from merlin.common import cpu_pool
 from merlin.compiler.frontend import ir
+from merlin.compiler.frontend.residuals import Residual, dependency_slice, producer, residuals
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run, eval_seed
 from merlin.oot.repository.composition import resolve
@@ -54,16 +54,7 @@ CONSTANT_OPS = ("arith.constant", "tensor.empty")
 
 
 @dataclass
-class Block:
-    """One residual block of a prepared program: top-level ops ``start``..``end`` (the ReLU after the add)."""
-
-    program: str
-    index: int  # which residual block of the program, in program order
-    start: int
-    end: int
-    shortcut: str  # "identity" or "projection"
-    shape: tuple[int, ...]  # the block output's
-    macs: int
+class Block(Residual):
     data: str = ""
     inputs: list = field(default_factory=list, repr=False)
     golden: np.ndarray | None = field(default=None, repr=False)
@@ -79,104 +70,8 @@ class Block:
                 "macs": self.macs, "ops": self.end - self.start + 1, **data}  # fmt: skip
 
 
-def _attr(op, name: str):
-    value = op.attributes.get(name)
-    return getattr(value, "data", None) if value is not None else None
-
-
-def _producer(value):
-    """The op that defines ``value``; None for a block argument."""
-    return getattr(value, "op", None)
-
-
-def _is_relu(op) -> bool:
-    """``max(x, 0)`` on f32 as ``prepare`` writes it: one input, ``cmpf olt x, 0`` and a select."""
-    if op is None or op.name != "linalg.generic" or len(op.operands) != 2:
-        return False
-    names = [inner.name for inner in op.body.block.ops]
-    return names == ["arith.constant", "arith.cmpf", "arith.select", "linalg.yield"]
-
-
-def _is_residual_add(op) -> bool:
-    """An f32 ``linalg.generic`` adding two same-shaped tensors, both read in full (not a broadcast bias)."""
-    if op.name != "linalg.generic" or len(op.operands) != 3:
-        return False
-    names = [inner.name for inner in op.body.block.ops]
-    if names != ["arith.addf", "linalg.yield"]:
-        return False
-    shapes = [tuple(v.type.get_shape()) for v in op.operands]
-    if len(set(shapes)) != 1 or ir.element_type(op.results[0].type) != "f32":
-        return False
-    maps = [str(m.data) for m in op.properties["indexing_maps"].data]
-    return len(set(maps)) == 1
-
-
-def _quantized_source(value):
-    """The f32 tensor a projection branch quantizes: walk back along first operands to the int8 conversion."""
-    op = _producer(value)
-    for _ in range(64):
-        if op is None:
-            return None
-        if op.name == "linalg.generic" and ir.element_type(op.results[0].type) == "i8" and op.operands \
-                and ir.element_type(op.operands[0].type) == "f32":  # fmt: skip
-            return op.operands[0]
-        op = _producer(op.operands[0]) if op.operands else None
-    return None
-
-
 def blocks(module, program: str) -> list[Block]:
-    """Every residual block of a prepared program, in program order."""
-    ops = list(ir.entry_function(module).body.block.ops)
-    position = {id(op): i for i, op in enumerate(ops)}
-    users: dict[int, list] = {}
-    for op in ops:
-        for v in op.operands:
-            users.setdefault(id(v), []).append(op)
-    found = []
-    for op in ops:
-        if not _is_residual_add(op):
-            continue
-        after = users.get(id(op.results[0]), [])
-        if len(after) != 1 or not _is_relu(after[0]):
-            continue
-        relu = after[0]
-        main, skip = op.operands[0], op.operands[1]
-        # An identity shortcut reads the previous block's output (a ReLU) or the function's argument.
-        direct = [v for v in (skip, main) if _producer(v) is None or _is_relu(_producer(v))]
-        shortcut, source = ("identity", direct[0]) if direct else ("projection", _quantized_source(skip))
-        if source is None:
-            continue
-        origin = _producer(source)
-        start = position[id(origin)] + 1 if origin is not None else 0
-        end = position[id(relu)]
-        members = _slice(relu, start, position)
-        macs = sum(_macs(ops[i]) for i in members)
-        found.append(Block(program, len(found), start, end, shortcut, tuple(relu.results[0].type.get_shape()), macs))
-    return found
-
-
-def _macs(op) -> int:
-    if op.name == "linalg.generic" and ir.integer_contraction(op):
-        lhs, rhs = (v.type.get_shape() for v in op.operands[:2])
-        return math.prod(lhs) * rhs[-1]
-    return 0
-
-
-def _slice(end_op, start: int, position: dict[int, int]) -> list[int]:
-    """Indices of the top-level ops ``end_op`` depends on from ``start`` on, in program order."""
-    seen, todo = set(), [end_op]
-    while todo:
-        op = todo.pop()
-        index = position.get(id(op))
-        if index is None or index < start or index in seen:
-            continue
-        seen.add(index)
-        for inner in op.walk():
-            for v in inner.operands:
-                producer = _producer(v)
-                if producer is not None and id(producer) in position:
-                    todo.append(producer)
-    return sorted(seen)
+    return [Block(**asdict(r)) for r in residuals(module, program)]
 
 
 def cut(module, block: Block) -> tuple[str, list]:
@@ -188,19 +83,19 @@ def cut(module, block: Block) -> tuple[str, list]:
     function = ir.entry_function(module)
     ops = list(function.body.block.ops)
     position = {id(op): i for i, op in enumerate(ops)}
-    members = _slice(ops[block.end], block.start, position)
+    members = dependency_slice(ops[block.end], block.start, position)
     inside = {id(r) for i in members for r in ops[i].results}
     top = {id(a) for a in function.body.block.args} | {id(r) for op in ops for r in op.results}
     external, constants = [], []
     for i in members:
         for inner in ops[i].walk():
             for v in inner.operands:
-                producer = _producer(v)
+                source = producer(v)
                 if id(v) not in top or id(v) in inside or any(v is e for e in external):
                     continue  # local to a region, defined inside the block, or already an argument
-                if producer is not None and _constant(producer):
-                    if producer not in constants:
-                        constants.append(producer)
+                if source is not None and _constant(source):
+                    if source not in constants:
+                        constants.append(source)
                     continue
                 external.append(v)
     body = IRBlock(arg_types=[v.type for v in external])
@@ -219,13 +114,13 @@ def _constant(op) -> bool:
     """A value the cut copies: a constant, an empty tensor, or a splat of a constant."""
     if op.name in CONSTANT_OPS:
         return True
-    return op.name == "tensor.splat" and _producer(op.operands[0]) is not None \
-        and _producer(op.operands[0]).name == "arith.constant"  # fmt: skip
+    return op.name == "tensor.splat" and producer(op.operands[0]) is not None \
+        and producer(op.operands[0]).name == "arith.constant"  # fmt: skip
 
 
 def _copy(op, mapping: dict, body) -> None:
     if op.name == "tensor.splat" and op.operands[0] not in mapping:
-        _copy(_producer(op.operands[0]), mapping, body)
+        _copy(producer(op.operands[0]), mapping, body)
     if all(r in mapping for r in op.results):
         return
     clone = op.clone(value_mapper=mapping)

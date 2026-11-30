@@ -1,7 +1,7 @@
 """Program families cut from a real model: the work around the contractions that a matmul probe never sees.
 
 The probe's first families (``matmul``, ``matmul_bias``, ``matmul_chain``) exercise one
-or two integer products. A quantized CNN is more than its products: in ResNet-50 after
+or two integer products. A quantized CNN is more than its products: after
 Merlin's ``prepare`` every convolution arrives as an int8 im2col matmul wrapped in host
 operations (padding, strided slices, NCHW/NHWC transposes and reshapes, a concat of the
 kernel taps, the weight's own OIHW layout change), followed by a float epilogue
@@ -11,7 +11,7 @@ average-pool and finish with a fully connected layer. A compiler graded on produ
 can win every product and still lose the model to that work (see ``docs/model-coverage.md``).
 
 Each family here writes a program in the same prepared form as the model, op for op, at
-shapes drawn from the model's own distribution and scaled to fit ``max_dim``:
+generated extents scaled to fit ``max_dim``:
 
 ============  =================================================================================
 ``conv``      one quantized convolution layer: int8 NCHW input, OIHW weights, padding and the
@@ -29,10 +29,9 @@ shapes drawn from the model's own distribution and scaled to fit ``max_dim``:
               the residual add and ReLU; ``f32`` in, ``f32`` out
 ============  =================================================================================
 
-Kernel sizes and strides, shortcut kinds and pool kinds are drawn from the patterns
-ResNet-50 v1.5 int8 contains (:data:`RESNET50`, which records how often each occurs), each
-pattern equally likely, so that a tier of a few programs still meets the rare ones (the
-7x7 stem is one convolution in 53). Channel counts and spatial sizes are uniform under
+With a workload profile, the sampler weights observed template geometries by their
+frequency in the selected phases. Without observations it exercises a small set of
+generic cases uniformly. Channel counts and spatial sizes are uniform under
 ``max_dim``: the im2col rows ``Ho * Wo``, the input channels per kernel tap
 (``k * k * C <= max_dim`` when it fits) and the output channels are each at most ``max_dim``.
 
@@ -41,8 +40,7 @@ Scales are ``arith.constant`` splats chosen from the shape so that values stay i
 ``f32`` arguments, as in the prepared model. Every family is checked like the others by
 :mod:`merlin.oot.grading.run`: Merlin's reference evaluates the program on seeded inputs
 (int8 over the full range, ``f32`` standard normal), integer outputs must match byte for
-byte and ``f32`` outputs under ``merlin.verification``'s float policy. Nothing here names
-a model in the generated programs; the frequencies only choose which shapes are drawn.
+byte and ``f32`` outputs under ``merlin.verification``'s float policy.
 """
 
 from __future__ import annotations
@@ -51,15 +49,6 @@ import math
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
-
-#: How often each pattern occurs in ResNet-50 v1.5 int8 after ``prepare`` (batch 1, 224x224):
-#: 53 convolutions by (kernel, stride), 16 residual adds by shortcut and its stride (which is also the
-#: stride of the block's 3x3), and the two pools. Counted from the prepared program (docs/model-coverage.md).
-RESNET50 = {
-    "conv": {(1, 1): 33, (1, 2): 3, (3, 1): 13, (3, 2): 3, (7, 2): 1},
-    "shortcut": {("identity", 1): 12, ("projection", 1): 1, ("projection", 2): 3},
-    "pool": {"max": 1, "avg": 1},
-}
 
 #: RMS of the int8 values a convolution reads: uniform full-range arguments, or values quantized at
 #: :data:`QUANT` from roughly unit-variance floats (block internals).
@@ -337,9 +326,11 @@ def module(args: list[Arg], body: Writer, results: list[tuple[str, list[int], st
         f"\n{ret}\n  }}\n}}\n"  # fmt: skip
 
 
-def _pattern(rng: random.Random, table: dict):
-    """One of the patterns ``table`` counts, each equally likely."""
-    return rng.choice(sorted(table))
+def _pattern(rng, observations, default):
+    if observations:
+        selected, = rng.choices(observations, weights=[row["count"] for row in observations])
+        return selected["pattern"]
+    return rng.choice(default)
 
 
 def _spatial(rng: random.Random, max_dim: int) -> tuple[int, int]:
@@ -375,8 +366,8 @@ def conv_program(shape: dict) -> str:
     return module(args, body, [(q, out, "i8")])
 
 
-def draw_conv(rng: random.Random, max_dim: int) -> dict:
-    kernel, stride = _pattern(rng, RESNET50["conv"])
+def draw_conv(rng: random.Random, max_dim: int, observations=()) -> dict:
+    kernel, stride = _pattern(rng, observations, [(k, s) for k in (1, 3, 5) for s in (1, 2)])
     ho, wo = _spatial(rng, max_dim)
     return {"c": rng.randint(1, max(1, max_dim // (kernel * kernel))), "f": rng.randint(1, max_dim),
             "kernel": kernel, "stride": stride, "h": _input_size(rng, ho, kernel, stride),
@@ -405,8 +396,8 @@ def residual_program(shape: dict) -> str:
     return module(args, body, [(total, out, "f32"), (q, out, "i8")])
 
 
-def draw_residual(rng: random.Random, max_dim: int) -> dict:
-    kind, stride = _pattern(rng, RESNET50["shortcut"])
+def draw_residual(rng: random.Random, max_dim: int, observations=()) -> dict:
+    kind, stride = _pattern(rng, observations, [("identity", 1), ("projection", 1), ("projection", 2)])
     ho, wo = _spatial(rng, max_dim)
     shape = {"cm": rng.randint(1, max_dim), "f": rng.randint(1, max_dim), "ho": ho, "wo": wo, "shortcut": kind}
     if kind == "projection":
@@ -423,8 +414,8 @@ def pool_program(shape: dict) -> str:
     return module([Arg("input", (1, c, h, w), "f32")], body, [(q, out, "i8")])
 
 
-def draw_pool(rng: random.Random, max_dim: int) -> dict:
-    kind = _pattern(rng, RESNET50["pool"])
+def draw_pool(rng: random.Random, max_dim: int, observations=()) -> dict:
+    kind, = _pattern(rng, observations, [("max",), ("avg",)])
     ho, wo = _spatial(rng, max_dim)
     if kind == "max":  # 3x3, stride 2, padding 1
         h, w = _input_size(rng, ho, 3, 2), _input_size(rng, wo, 3, 2)
@@ -445,7 +436,7 @@ def fc_program(shape: dict) -> str:
     return module(args, body, [(body.bias(real, [1, n], "%bias"), [1, n], "f32")])
 
 
-def draw_fc(rng: random.Random, max_dim: int) -> dict:
+def draw_fc(rng: random.Random, max_dim: int, observations=()) -> dict:
     return {"c": rng.randint(1, max_dim), "n": rng.randint(1, max_dim)}
 
 
@@ -485,8 +476,8 @@ def block_program(shape: dict) -> str:
     return module([Arg("input", (1, cin, h, w), "f32"), *args], body, [(total, out, "f32")])
 
 
-def draw_block(rng: random.Random, max_dim: int) -> dict:
-    kind, stride = _pattern(rng, RESNET50["shortcut"])
+def draw_block(rng: random.Random, max_dim: int, observations=()) -> dict:
+    kind, stride = _pattern(rng, observations, [("identity", 1), ("projection", 1), ("projection", 2)])
     cm = rng.randint(1, max(1, max_dim // 4))
     f = 4 * cm  # the bottleneck's expansion
     ho, wo = _spatial(rng, max_dim // stride**2 or 1)
@@ -499,7 +490,7 @@ def draw_block(rng: random.Random, max_dim: int) -> dict:
 class Family:
     """A program family: draws a shape (``draw(rng, max_dim)``) and writes its program (``program(shape)``)."""
 
-    draw: Callable[[random.Random, int], dict]
+    draw: Callable[..., dict]
     program: Callable[[dict], str]
 
 
@@ -517,7 +508,7 @@ def tag(shape: dict) -> str:
     return "x".join(str(v)[0] if isinstance(v, str) else str(v) for v in shape.values())
 
 
-def draw(kind: str, rng: random.Random, max_dim: int) -> tuple[dict, str]:
+def draw(kind: str, rng: random.Random, max_dim: int, observations=()) -> tuple[dict, str]:
     """One program of family ``kind``: its shape, and its text in MLIR's generic form.
 
     The generic form is how a prepared model reaches a compiler (``prepare`` prints it), and parsing
@@ -527,8 +518,24 @@ def draw(kind: str, rng: random.Random, max_dim: int) -> tuple[dict, str]:
     from merlin.compiler.frontend import ir
 
     family = FAMILIES[kind]
-    shape = family.draw(rng, max_dim)
+    shape = family.draw(rng, max_dim, observations)
     return shape, ir.print_generic(ir.parse(family.program(shape)))
 
 
-__all__ = ["FAMILIES", "RESNET50", "Arg", "Family", "Writer", "bottleneck", "draw", "module", "tag"]
+def workload_witnesses(profile, root):
+    """One size-bounded prepared-form test for each distinct observed geometry."""
+    from merlin.common.digest import canonical_sha256
+
+    rng = random.Random(0)
+    digest = canonical_sha256(profile)
+    for kind, rows in sorted(profile["patterns"].items()):
+        for i, row in enumerate(rows):
+            folder = root / kind / str(i)
+            folder.mkdir(parents=True)
+            shape, text = draw(kind, rng, 8, [row])
+            (folder / "program.mlir").write_text(text)
+            yield folder, {"kind": "workload_family", "family": kind, "shape": shape,
+                           "pattern": row["pattern"], "observed_count": row["count"], "profile_sha256": digest}
+
+
+__all__ = ["FAMILIES", "Arg", "Family", "Writer", "bottleneck", "draw", "module", "tag"]
