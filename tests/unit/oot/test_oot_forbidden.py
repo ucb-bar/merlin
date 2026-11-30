@@ -9,7 +9,8 @@ from merlin.oot.grading import forbidden
 from merlin.oot.repository import layout
 
 GEMMINI = Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini"
-RULE = "software.forbidden_instructions.hardware_loop"
+MX = GEMMINI.parent / "mx_gemmini"
+RULE = "isa.LOOP_WS.compiler_use"
 
 
 def policy():
@@ -21,6 +22,15 @@ def test_the_policy_names_the_machine_ops_of_the_forbidden_instructions():
     assert p.ops["loop_ws"] == "LOOP_WS" and p.ops["loop_conv_ws_config_6"] == "LOOP_CONV_WS_CONFIG_6"
     assert "mvin" not in p.ops and forbidden.load(design=GEMMINI.parent / "atlas") is None
     assert forbidden.load(design=GEMMINI).rules == p.rules  # the design directory or its spec/
+    assert forbidden.load(design=MX) is None  # MX-Gemmini allows its loops
+
+
+def test_a_compiler_emitting_loops_passes_under_mx_gemmini(tmp_path, monkeypatch):
+    monkeypatch.delenv("MERLIN_LOOP_DENY", raising=False)
+    looping = make_compiler(tmp_path / "loops")
+    _emit_loops(looping)
+    assert forbidden.check_repository(looping, MX) == []
+    assert [f[:2] for f in forbidden.check_repository(looping, GEMMINI)] == [("error", forbidden.CODE)]
 
 
 def test_ops_insn_lines_and_words_of_forbidden_instructions_are_found():
@@ -105,7 +115,7 @@ def test_a_whole_phase_compile_holding_a_forbidden_op_fails(tmp_path):
     forbidden.fail_outcome(outcome, compiled, policy(), resolve(repo))
     assert not outcome.passed and outcome.detail.endswith("; correct")
     assert outcome.detail.startswith(f"decoder: stage isa (ir/2-isa.mlir) holds gemmini_isa.loop_conv_ws "
-                                     f"(LOOP_CONV_WS), forbidden by {RULE}")
+                                     f"(LOOP_CONV_WS), forbidden by isa.LOOP_CONV_WS.compiler_use")
     clean = Outcome("decoder", "whole_phase", {}, True, "correct")
     forbidden.fail_outcome(clean, compiled, None, resolve(repo))
     assert clean.passed
@@ -141,7 +151,7 @@ def test_a_generated_isa_from_another_isa_is_stale(tmp_path, monkeypatch):
     assert [f.code for f in layout.check(repo).errors if f.code == generated.CODE] == [generated.CODE]
 
 
-def test_the_isa_hash_ignores_design_changes_outside_the_isa():
+def test_the_isa_hash_ignores_design_changes_outside_the_isa_but_not_the_compiler_use():
     import copy
     from dataclasses import replace
 
@@ -150,6 +160,10 @@ def test_the_isa_hash_ignores_design_changes_outside_the_isa():
 
     design = load_design(GEMMINI / "spec")
     software = copy.deepcopy(design.software)
-    del software["forbidden_instructions"]
+    software["programming"]["wait_instructions"] = ["MVOUT"]
     other = replace(design, software=software)
     assert other.sha256 != design.sha256 and isa_digest(other) == isa_digest(design)
+    isa = copy.deepcopy(design.isa)
+    next(row for row in isa["instructions"] if row["id"] == "LOOP_WS")["compiler_use"] = {"policy": "allowed",
+                                                                                          "reason": "a test"}
+    assert isa_digest(replace(design, isa=isa)) != isa_digest(design)

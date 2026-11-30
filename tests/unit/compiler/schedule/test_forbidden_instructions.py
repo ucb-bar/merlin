@@ -1,4 +1,8 @@
-"""Merlin's compiler refuses the instructions a design forbids: machine, kernel checks, emission, placement."""
+"""Merlin's compiler refuses the instructions a design forbids: machine, kernel checks, emission, placement.
+
+Gemmini's ISA forbids its hardware loops; MX-Gemmini's allows the same loops, so each point that
+refuses them on Gemmini lets them through on MX-Gemmini.
+"""
 
 import copy
 from dataclasses import replace
@@ -18,11 +22,15 @@ from merlin.compiler.schedule.kernel_ir.machine import MachError, Machine, Sync
 from merlin.contracts import load_design
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
-RULE = "software.forbidden_instructions.hardware_loop"
+RULE = "isa.LOOP_WS.compiler_use"
 
 
 def gemmini():
     return load_design(DESIGNS / "gemmini" / "spec")
+
+
+def mx_gemmini():
+    return load_design(DESIGNS / "mx_gemmini" / "spec")
 
 
 def with_software(design, change):
@@ -36,8 +44,13 @@ def test_the_machine_carries_the_designs_forbidden_instructions():
     assert m.forbidden["LOOP_WS"].startswith(f"{RULE}: LOOP_WS and LOOP_CONV_WS hand tiling")
     assert len(m.forbidden) == 15 and "MVIN" not in m.forbidden
     assert m.to_dict()["forbidden"] == dict(m.forbidden)
-    assert f"forbidden LOOP_CONV_WS: {RULE}" in m.text()
+    assert "forbidden LOOP_CONV_WS: isa.LOOP_CONV_WS.compiler_use" in m.text()
     assert from_design(load_design(DESIGNS / "atlas" / "spec")).forbidden == {}
+
+
+def test_mx_gemmini_derives_a_machine_from_its_loop_mapping():
+    m = from_design(mx_gemmini())  # the projection mapping's stages are LOOP_WS and its configuration
+    assert m.forbidden == {} and "forbidden" not in m.text()
 
 
 def test_a_mapping_stage_naming_a_forbidden_instruction_is_refused():
@@ -48,10 +61,14 @@ def test_a_mapping_stage_naming_a_forbidden_instruction_is_refused():
         from_design(design)
 
 
-def test_a_wait_naming_a_forbidden_instruction_is_refused():
-    design = with_software(gemmini(), lambda sw: sw["programming"].update(wait_instructions=["LOOP_CONV_WS"]))
-    with pytest.raises(ForbiddenInstruction, match=r"LOOP_CONV_WS at software.programming.wait_instructions"):
-        from_design(design)
+def test_a_wait_naming_a_forbidden_instruction_is_refused_on_gemmini_only():
+    def wait(sw):
+        sw["programming"].update(wait_instructions=["LOOP_CONV_WS"])
+
+    with pytest.raises(ForbiddenInstruction, match=r"LOOP_CONV_WS at software.programming.wait_instructions "
+                                                   r"is forbidden by isa.LOOP_CONV_WS.compiler_use"):
+        from_design(with_software(gemmini(), wait))
+    assert from_design(with_software(mx_gemmini(), wait)).syncs[0].instr == "LOOP_CONV_WS"
 
 
 def test_a_readout_binding_naming_a_forbidden_instruction_is_refused():
@@ -70,6 +87,8 @@ def test_machine_construction_refuses_a_forbidden_sync_or_delay():
     with pytest.raises(MachError, match="delay_instruction 'LOOP_WS'"):
         Machine("t", "interlocked", delay_instruction="LOOP_WS", forbidden=forbidden)
     assert Machine("t", "interlocked", syncs=(Sync("FENCE", "completion"),), forbidden=forbidden)
+    assert Machine("t", "interlocked", syncs=(Sync("LOOP_WS", "completion"),),
+                   forbidden=from_design(mx_gemmini()).forbidden)
 
 
 def _iset(forbidden=None):
@@ -94,6 +113,13 @@ def test_kernel_checks_refuse_a_call_of_a_forbidden_instruction():
     assert check_kernel(kernel, _iset()) == []
 
 
+def test_kernel_checks_let_mx_gemmini_call_its_loops():
+    machine = from_design(mx_gemmini())
+    kernel = _kernel("MVIN", "LOOP_WS")
+    assert check_forbidden(kernel, machine) == []
+    assert check_kernel(kernel, _iset(machine.forbidden)) == []
+
+
 def test_emission_refuses_a_forbidden_instruction():
     machine = from_design(gemmini())
     with pytest.raises(IsaError, match=rf"toy: LOOP_WS must not be emitted, forbidden by {RULE}"):
@@ -102,11 +128,21 @@ def test_emission_refuses_a_forbidden_instruction():
     assert _iset(machine.forbidden).digest() != _iset().digest()
 
 
+def test_emission_lets_mx_gemmini_emit_its_loops():
+    machine = from_design(mx_gemmini())
+    assert "loop_ws(1);" in emit_c_function(_kernel("MVIN", "LOOP_WS"), _iset(machine.forbidden), symbol="k")
+
+
 def test_placement_refuses_a_dispatch_whose_mapping_issues_a_forbidden_instruction():
     design = with_software(gemmini(), lambda sw: sw["mappings"]["matmul"]["stages"].append(
         {"role": "loop", "instruction": "LOOP_WS", "controls": []}))
     placement = SimpleNamespace(regions=[("gemmini", {"mapping": "matmul", "exit": "raw"}, ["matmul_0"])])
     with pytest.raises(ForbiddenInstruction, match=r"the dispatch of matmul_0 to gemmini \(mapping matmul, exit raw\) "
-                                                   r"uses a forbidden instruction: LOOP_WS"):
+                                                   rf"uses a forbidden instruction: LOOP_WS .*{RULE}"):
         _refuse_forbidden(placement, [design])
     _refuse_forbidden(placement, [gemmini()])
+
+
+def test_placement_lets_mx_gemmini_dispatch_its_loop_mapping():
+    placement = SimpleNamespace(regions=[("mx_gemmini", {"mapping": "projection", "exit": None}, ["matmul_0"])])
+    _refuse_forbidden(placement, [mx_gemmini(), gemmini()])

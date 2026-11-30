@@ -45,8 +45,25 @@ def test_forbidden_commands_are_reported_with_pc_class_and_rule(tmp_path):
     r = api.check(target=target, facts=facts, words=program)
     assert [(f["pc"], f["class"], f["instruction"], f["executed"]) for f in r["findings"]] == [
         (1, "LOOP_WS_CONFIG_BOUNDS", "LOOP_WS_CONFIG_BOUNDS", 1), (2, "LOOP_WS", "LOOP_WS", 1)]
-    assert {f["rule"] for f in r["findings"]} == {"software.forbidden_instructions.hardware_loop"}
+    assert [f["rule"] for f in r["findings"]] == ["isa.LOOP_WS_CONFIG_BOUNDS.compiler_use", "isa.LOOP_WS.compiler_use"]
+    assert r["findings"][1]["reason"].startswith("LOOP_WS and LOOP_CONV_WS hand tiling")
     assert r["lift"]["commands"] == 4 and len(r["forbidden"]) == 15
+
+
+def test_mx_gemmini_allows_the_loops_gemmini_forbids(tmp_path):
+    target, facts = binding(tmp_path, "mx_gemmini")
+    mx = {ins["id"]: ins["match"] >> 25 for ins in load_design(DESIGNS / "mx_gemmini" / "spec").isa["instructions"]}
+    program = words(tmp_path, *(command(mx[name]) for name in (
+        "LOOP_WS_CONFIG_SCALES", "LOOP_WS_CONFIG_BOUNDS", "LOOP_WS_CONFIG_ADDRS_AB", "LOOP_WS_CONFIG_KMIX",
+        "LOOP_WS", "LOOP_CONV_WS")))
+    r = api.check(target=target, facts=facts, words=program)
+    assert (r["target"], r["forbidden"], r["findings"]) == ("mx_gemmini", [], [])
+    assert r["lift"]["commands"] == 6
+    (tmp_path / "gemmini").mkdir()
+    gemmini, gemmini_facts = binding(tmp_path / "gemmini")
+    loops = words(tmp_path, command(mx["LOOP_WS"]), command(mx["LOOP_CONV_WS"]))
+    assert [f["instruction"] for f in api.check(target=gemmini, facts=gemmini_facts, words=loops)["findings"]] == [
+        "LOOP_WS", "LOOP_CONV_WS"]
 
 
 def test_a_program_without_them_is_clean_and_the_command_exits_accordingly(tmp_path, capsys):

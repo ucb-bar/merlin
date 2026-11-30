@@ -17,9 +17,10 @@ wherever both speak:
   The machine records which instructions the RTL decodes; one a mapping, a readout or a wait
   names must be decoded.
 
-A design whose mappings, readouts or waits name an instruction its software view forbids
-(``software.forbidden_instructions``, :mod:`merlin.contracts.forbidden`) is refused; the machine
-carries the forbidden instructions so kernel checks and emission refuse them too.
+A design whose mappings, readouts or waits name an instruction its ISA forbids compilers to emit
+(``isa.<instruction>.compiler_use``, :mod:`merlin.contracts.forbidden`) is refused; the machine
+carries the forbidden instructions so kernel checks and emission refuse them too. An instruction
+marked allowed, or not marked, is not refused.
 
 A disagreement raises with both values and their sources, agreement is recorded in the machine's
 provenance, and a quantity neither source determines is an :class:`Unknown` with its reason.

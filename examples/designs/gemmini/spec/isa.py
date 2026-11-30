@@ -347,6 +347,21 @@ COUNTER_OP_COUNTER_OP_RS1_FIELDS = fields([
     ('external', 31, 1),
 ])
 
+# Compiler use: regular Gemmini's compilers (Merlin's backend and an agent's compiler) must not emit
+# the hardware loops, LOOP_WS and LOOP_CONV_WS with their configuration commands. MX-Gemmini's
+# compilers may (its isa.py marks the same instructions allowed). The loops stay in this catalog with
+# their encodings, so CCA, the generated machine dialect and the graders still decode and name them.
+# A row without "compiler_use" is allowed. Merlin authors this annotation, not the hardware source,
+# so the SpecIR agreement check (examples/designs/check_source.py) leaves it out.
+HARDWARE_LOOP = {
+    'policy': 'forbidden',
+    'reason': 'LOOP_WS and LOOP_CONV_WS hand tiling, local addressing and command order to the '
+              "accelerator's own loop unrollers, which then issue MVIN, PRELOAD, COMPUTE and MVOUT "
+              'commands no compiler planned or checked. A compiler for this design issues those '
+              'commands itself. The loop instructions and their configuration commands stay in the ISA '
+              'so programs that use them can be recognized.',
+}
+
 ISA = {
     # Frozen source configuration used to derive these instruction layouts.
     "configuration_sha256": '8aecd1baba05b3743fc63b5d4267b18c7e2cebe4e5c5b50d8154b9b301f7e95d',
@@ -497,6 +512,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS', "priority": 8, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x1000007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -512,6 +528,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS_CONFIG_BOUNDS', "priority": 9, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x1200007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -527,6 +544,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS_CONFIG_ADDRS_AB', "priority": 10, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x1400007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -542,6 +560,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS_CONFIG_ADDRS_DC', "priority": 11, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x1600007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -557,6 +576,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS_CONFIG_STRIDES_AB', "priority": 12, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x1800007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -572,6 +592,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS_CONFIG_STRIDES_DC', "priority": 13, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x1a00007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -602,6 +623,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_CONV_WS', "priority": 15, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x1e00007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -617,6 +639,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_CONV_WS_CONFIG_1', "priority": 16, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x2000007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -632,6 +655,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_CONV_WS_CONFIG_2', "priority": 17, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x2200007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -647,6 +671,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_CONV_WS_CONFIG_3', "priority": 18, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x2400007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -662,6 +687,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_CONV_WS_CONFIG_4', "priority": 19, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x2600007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -677,6 +703,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_CONV_WS_CONFIG_5', "priority": 20, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x2800007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -692,6 +719,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_CONV_WS_CONFIG_6', "priority": 21, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x2a00007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -738,6 +766,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS_CONFIG_SPAD_AB', "priority": 24, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x3000007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
@@ -753,6 +782,7 @@ ISA = {
      ],
     },
     {"id": 'LOOP_WS_CONFIG_SPAD_C', "priority": 25, "encoding": "word",
+     "compiler_use": HARDWARE_LOOP,
      "width": 32, "mask": 0xfe00007f, "match": 0x3200007b,
      "operands": CONFIG_WORD_FIELDS, "operand_domains": [],
      "register_operands": [{'field': 'rd', 'register_file': 'host_gpr', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xd', 'offset': 14}}, {'field': 'rs1', 'register_file': 'host_gpr', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs1', 'offset': 13}}, {'field': 'rs2', 'register_file': 'host_gpr', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True, 'enable': {'field': 'xs2', 'offset': 12}}],
