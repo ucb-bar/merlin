@@ -47,6 +47,7 @@ ops and work (MACs plus elements written) that measured signatures represent.
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import shutil
@@ -552,11 +553,20 @@ def _grade(args) -> int:
 
 
 def _sections(args) -> int:
+    from merlin.oot import cli
+
     words = list(args.words)
     if words and words[0] == "grade":
-        if len(words) != 3:
-            raise SystemExit("usage: merlin oot sections grade REPO BUNDLE [options]")
-        args.repo, args.bundle = Path(words[1]), Path(words[2])
+        if len(words) > 3:
+            raise SystemExit("usage: merlin oot sections grade [REPO [BUNDLE]] [options]")
+        # As a grader tier: REPO defaults to $MERLIN_LOOP_WORKSPACE, BUNDLE to --bundle-env's variable.
+        args.repo = cli._repo(argparse.Namespace(repo=Path(words[1]) if len(words) > 1 else None))
+        args.bundle = Path(words[2]) if len(words) > 2 else None
+        found = cli.model_bundle(args)
+        if not found:
+            print(f"error: no model bundle: pass BUNDLE or set {args.bundle_env or cli.QUALIFY_BUNDLE}", flush=True)
+            return 2
+        args.bundle = Path(found)
         return _grade(args)
     if len(words) != 1:
         raise SystemExit("usage: merlin oot sections BUNDLE [options] | merlin oot sections grade REPO BUNDLE")
@@ -571,7 +581,9 @@ def register(commands) -> None:
     se = commands.add_parser("sections", help="a model's sections, signatures and multiplicity; grade the unique ones",
                              description="merlin oot sections BUNDLE [--write DIR]  |  "
                                          "merlin oot sections grade REPO BUNDLE [--stitched]")  # fmt: skip
-    se.add_argument("words", nargs="+", metavar="BUNDLE | grade REPO BUNDLE")
+    se.add_argument("words", nargs="+", metavar="BUNDLE | grade [REPO [BUNDLE]]")
+    se.add_argument("--bundle-env", metavar="NAME", help="grade without BUNDLE: the variable naming the bundle "
+                    f"(environment or .env; default {cli.QUALIFY_BUNDLE}); without REPO, $MERLIN_LOOP_WORKSPACE")  # fmt: skip
     se.add_argument("--granularity", choices=cut.GRANULARITIES, default="auto",
                     help="block: model2MLIR's module provenance; op: one section per contraction; cut: dataflow "
                     "cuts where the fewest values are live; auto: block, else cut (default)")  # fmt: skip
