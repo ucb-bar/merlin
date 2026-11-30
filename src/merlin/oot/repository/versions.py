@@ -67,7 +67,7 @@ def init(git_dir: Path, *, seed: Path | None = None) -> None:
 def commit(git_dir: Path, tree: Path, message: str) -> str:
     """Commit ``tree`` as the next state of ``main`` (even if nothing changed) and return the commit id."""
     # Everything that was graded, including files the author's .gitignore names, but not build output.
-    git(git_dir, "add", "--all", "--force", "--", ".", ":!build", ":!out", ":!**/__pycache__", work_tree=tree)
+    git(git_dir, "add", "--all", "--force", "--", ".", ":!build", ":!out", ":(exclude,glob)**/__pycache__/**", work_tree=tree)
     git(git_dir, "commit", "--allow-empty", "--quiet", "-m", message, work_tree=tree)
     return head(git_dir)
 
