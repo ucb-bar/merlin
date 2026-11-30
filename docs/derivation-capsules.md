@@ -27,9 +27,10 @@ With the LLVM/MLIR installation available, the ISA CMake project builds both dia
 ```sh
 cmake -G Ninja -S "$OOT/dialect/isa" -B "$OOT/build/dialects" -DMLIR_DIR="$MLIR_DIR"
 cmake --build "$OOT/build/dialects"
-"$OOT/build/dialects/machine-opt" --encode "$OOT/tests/machine/all.mlir"
 MACHINE_OPT="$OOT/build/dialects/machine-opt" python -m pytest -q "$OOT/tests/machine"
 ```
+
+The generated machine tests select the encoder mode for the design. For Atlas, `--encode-words tests/machine/all.mlir` checks individual instruction encodings and `--encode tests/machine/stream.mlir` checks the ordered program.
 
 ## What the OOT receives
 
