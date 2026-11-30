@@ -18,13 +18,15 @@ test = ["pytest>=8", "z3-solver"]
 [project.scripts]
 merlin = "merlin.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools.package-dir]
+merlin = "src/merlin"
+"merlin._optimization_prompts" = "lib/prompts"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 "merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
-"merlin.prompts" = ["**/*.md", "**/*.json"]
+"merlin.agent.prompts" = ["**/*.md"]
+"merlin._optimization_prompts" = ["**/*.md", "**/*.json"]
 "merlin.oot.engines" = ["pins/*.json"]

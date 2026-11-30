@@ -9,13 +9,20 @@
 | [Core discovery](../src/merlin/compiler/discovery/) | `merlin.compiler.discovery` | Match source math to declared mappings, enumerate legal dispatch and rewrite candidates, and supply proof witnesses |
 | [Global transformations](../lib/transformations/global-opt/) | `merlin.compiler.global_opt` | Optional rewrites an agent or OOT compiler can apply, including activation layout, padded-dot packing and tile-row packing |
 | `lib/transformations/target/<class>/` | `merlin.compiler.target.<class>` | Schedule families for one architecture class, each stating the traits it requires |
-| `lib/prompts/` | read as files | Guidance by compute organization, memory, host communication and numerics, selected by traits |
+| [Agent run prompts](../src/merlin/agent/prompts/) | `merlin.agent.prompts` | Harness rules, roles, review, tool guides and turn templates |
+| [Optimization guidance](../lib/prompts/) | `merlin.library` | General compiler methods plus guidance on compute, memory, communication and numerics selected by design traits |
 | `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | Kernel IR, primitives with their obligations, checks, cost, codegen, the machine model and block schedule |
 | `src/merlin/compiler/dialects/` | `merlin.compiler.dialects` | The `schedule` and `contract` dialects that record selected decisions and established facts |
 | `src/merlin/contracts/traits.py` | `merlin.contracts.traits` | The trait vocabulary and its derivation from a design description |
 | `src/merlin/contracts/hardware_facts.py` | `merlin.contracts.hardware_facts` | The hardware facts document scheduling contracts resolve `{"fact": [...]}` references in, built from a design description and its `merlin circt` facts, with each value's source |
 
-The import names come from symlinks under `src/merlin/compiler/`, so a source checkout and an installed wheel import the same modules.
+The compiler transformation packages use symlinks under `src/merlin/compiler/`. Setuptools includes both prompt collections in the Merlin distribution. The agent reads run templates from `merlin.agent.prompts`. Use `merlin.library.load()` for compiler optimization guidance.
+
+The design-independent guides cover how to measure evidence, generalize a compiler, identify bottlenecks and explore schedules. The selector includes these for every design. To provide optimization guidance to an experiment, stage it with the command below and use the experiment’s normal inputs. Task instructions and granted tools continue to determine each role’s run prompt.
+
+```sh
+merlin lib prompts examples/designs/atlas/spec --out out/atlas-hardware-guidance
+```
 
 ## How the pieces interact
 
@@ -42,7 +49,7 @@ schedule decisions ──► schedule dialect ──► kernel IR checks and cos
 
   A disagreement raises `GeometryDisagreement` (`DecodeDisagreement` for instructions) with both values and their sources, agreement is recorded in `provenance`, and a quantity neither source decides is an `Unknown`, never a default. Unit roles and queue depths are not derived: the facts find controllers and queues only by module names.
 - **Geometry** is the lossy projection the block schedule addresses. It refuses a machine without a square array edge or without an addressable accumulator store.
-- An agent receives the prompts whose required traits the design has, and the passes and families that apply. A pass reads its hardware numbers from `Machine` or `Geometry`; a scheduling contract reads them from the hardware facts document (`contracts.hardware_facts`), through `design_scheduling_contracts(design_dir, software, facts_dir=...)`.
+- The library selects hardware guides from the design traits. The experiment controls which selected materials the agent receives. A pass reads its hardware numbers from `Machine` or `Geometry`; a scheduling contract reads them from the hardware facts document (`contracts.hardware_facts`), through `design_scheduling_contracts(design_dir, software, facts_dir=...)`.
 
 ## Rules
 

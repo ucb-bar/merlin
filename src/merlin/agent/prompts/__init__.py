@@ -1,4 +1,6 @@
-"""Every word the agents are told lives here, as Markdown files; code only fills in the blanks.
+"""Markdown templates for agent roles, tool instructions, reviews and run turns.
+
+The compiler's hardware-trait guides are selected separately from ``lib/prompts``.
 
 =====================  ===========================================  ========================
 file                   what it is                                   sent

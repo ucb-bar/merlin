@@ -1,6 +1,6 @@
 """Select the library's optimization guidance for a design, and normalize programs for its passes.
 
-Each prompt in ``lib/prompts`` (imported as ``merlin.prompts``) starts with a frontmatter
+Each optimization guide in ``lib/prompts`` starts with a frontmatter
 block whose values are JSON::
 
     ---
@@ -83,7 +83,17 @@ def parse(path: Path, root: Path) -> Prompt:
 
 
 def prompt_root() -> Path:
-    return Path(str(resources.files("merlin.prompts")))
+    # setuptools maps the installed resource package to the authored lib/prompts tree.
+    package = "merlin._optimization_prompts"
+    try:
+        return Path(str(resources.files(package)))
+    except ModuleNotFoundError as exc:
+        # A direct PYTHONPATH=src checkout has no setuptools mapping.
+        source = Path(__file__).resolve()
+        root = source.parents[2]
+        if exc.name != package or source.parent != root / "src" / "merlin" or not (root / "lib/prompts").is_dir():
+            raise
+        return root / "lib/prompts"
 
 
 def load(root: Path | None = None) -> list[Prompt]:
