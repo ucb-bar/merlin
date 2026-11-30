@@ -15,8 +15,8 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
                  "queued_dependency", "hardware_hazards", "int8_int32acc"}, set()),
     ("atlas", {"systolic", "weight_stationary", "scratchpad", "banked", "explicit_dma", "mmio_csr", "in_order",
                "software_hazards", "fp8", "bf16"}, set()),
-    ("mx_gemmini", {"scratchpad", "accumulator", "banked", "explicit_dma", "rocc", "queued_dependency",
-                    "hardware_hazards", "fp8", "bf16", "block_scaled"}, {"compute"}),
+    ("mx_gemmini", {"systolic", "weight_stationary", "scratchpad", "accumulator", "banked", "explicit_dma", "rocc",
+                    "queued_dependency", "hardware_hazards", "fp8", "bf16", "block_scaled"}, set()),
 ])
 def test_traits_follow_the_declarations(name, expected, unknown):
     traits = derive(load_design(DESIGNS / name / "spec"))

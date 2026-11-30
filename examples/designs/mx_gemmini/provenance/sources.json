@@ -53,7 +53,7 @@
   "files": [
     {
       "path": "spec/sw.py",
-      "sha256": "4897896b03dca32942076f4074efe4fe67e007f16d287a2572a9152f39b5139f",
+      "sha256": "024ca398198f9629d0d6d5edd6adbac0f4a7ca6db09256fd2aa41a28dcfcb0c4",
       "source_path": "examples/designs/mx_gemmini/spec/sw.py",
       "source_sha256": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b"
     },
