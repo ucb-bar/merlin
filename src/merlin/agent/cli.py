@@ -143,18 +143,22 @@ def _status(args: argparse.Namespace) -> int:
         f"stop={state.stop_reason or 'running/interrupted'}, "
         f"tokens={state.total_tokens:,}{'' if state.usage_complete else '+ (lower bound)'}"
     )
-    for r in state.rounds:
+    rows = [(r, "") for r in state.rounds] + [(r, " overrun (after the stop; decides nothing)") for r in state.overrun]
+    for r, note in rows:
         v = r.verdict_obj
-        verdict = "error" if v.error else ("PASS" if v.passed else "fail")
+        verdict = "grade pending" if r.pending else "error" if v.error else ("PASS" if v.passed else "fail")
         status = (r.report or {}).get("status", "-")
         review = (r.notes.get("reviewer") or {}).get("verdict")
         print(
-            f"  round {r.index}: {r.turn_status:<10} {verdict:<5} {v.n_passed}/{len(v.checks)} "
+            f"  round {r.index}:{note} {r.turn_status:<10} {verdict:<5} {v.n_passed}/{len(v.checks)} "
             f"tier={v.tier or '-'} agent={status} audit={'clean' if r.audit.get('clean', True) else 'FLAGGED'}"
             + (f" review={review}" if review else "")
             + (f" grade={r.grade_s:.0f}s" if r.grade_s is not None else "")
+            + (f" same-as-round={r.same_as}" if r.same_as is not None else "")
             + (f" tools={json.dumps(r.tool_calls, separators=(',', ':'))}" if r.tool_calls else "")
         )
+    if state.best_round is not None:
+        print(f"  best round: {state.best_round}")
     if state.final:
         fraction = state.final.get("fraction")
         print(

@@ -2,7 +2,8 @@
 
 The review is advice. It never changes the grade or the stop decision; its
 findings reach the author through the next round's brief. A review turn that
-fails is noted and the round goes on.
+fails is noted and the round goes on. With background grading the reviewer runs
+before the round's grade is in, and is told so.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ def review_prompt(ctx: RoundContext, *, first_in_thread: bool) -> str:
     if verdict is not None:
         state = "passed" if verdict.passed else f"failed ({verdict.n_passed}/{len(verdict.checks)} checks)"
         parts.append(prompts.render("review/grade", round=ctx.index, state=state))
+    elif ctx.grades is not None and ctx.grades.background:  # graded in the background: not in yet
+        parts.append(prompts.render("review/pending", round=ctx.index))
     report = parse_reply(ctx.outcome.final_message) if ctx.outcome else None
     if report:
         parts.append(prompts.render("review/report", report=json.dumps(report, indent=2)))

@@ -9,7 +9,7 @@ See README.md in this package for the layout.
 """
 
 from merlin.agent.architect import Architect, RunError, RunResult
-from merlin.agent.config import Budget, ConfigError, Experiment, GradeTier, RunConfig, load_config
+from merlin.agent.config import Budget, ConfigError, Experiment, GradeSchedule, GradeTier, RunConfig, load_config
 from merlin.agent.nodes.steps.decide import StopReason
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "Budget",
     "ConfigError",
     "Experiment",
+    "GradeSchedule",
     "GradeTier",
     "RunConfig",
     "RunError",

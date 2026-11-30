@@ -1,4 +1,9 @@
-"""Run state, checkpointed after every round so an interrupted run can resume."""
+"""Run state, checkpointed after every round so an interrupted run can resume.
+
+With background grading a round is recorded before its grade is in (``pending``) and decided
+later, in round order: ``decided`` counts the rounds whose decision has been applied. Rounds the
+author ran after the decision that stopped the run move to ``overrun``.
+"""
 
 from __future__ import annotations
 
@@ -37,6 +42,14 @@ class RoundRecord:
     # Codex helper threads the agent spawned; their tokens are in usage. False: usage is a lower bound.
     helper_threads: int = 0
     usage_complete: bool = True
+    # Background grading: the grade is not in yet (``verdict`` is empty until it is).
+    pending: bool = False
+    # A digest of the graded snapshot's content (merlin.agent.nodes.steps.snapshot.digest).
+    digest: str | None = None
+    # The earlier round whose grade this one shares: their snapshots were identical.
+    same_as: int | None = None
+    # Seconds the grade waited for a free grading lane (background grading).
+    queued_s: float | None = None
 
     @property
     def verdict_obj(self) -> Verdict:
@@ -62,6 +75,15 @@ class RunState:
     rate_limit_waits: int = 0
     best_progress: list[float] | None = None
     stalled_rounds: int = 0
+    # Rounds (from the first) whose stop decision has been applied.
+    decided: int = 0
+    # The decided round with the best grade (merlin.agent.nodes.steps.decide.best_key), earliest on ties.
+    best_round: int | None = None
+    # Rounds the author ran, with background grading, after the decision that stopped the run:
+    # graded and recorded, but they decide nothing and the run's result does not include them.
+    overrun: list[RoundRecord] = field(default_factory=list)
+    # Seconds the loop waited for grades (blocking: every grade; background: only what a decision needed).
+    grade_wait_s: float = 0.0
     stop_reason: str | None = None
     # The final tiers' result, graded once after the run stopped: verdict, seed, grader digests.
     final: dict[str, Any] | None = None
@@ -82,6 +104,13 @@ class RunState:
     def last(self) -> RoundRecord | None:
         return self.rounds[-1] if self.rounds else None
 
+    def round(self, index: int) -> RoundRecord:
+        """The recorded round ``index``."""
+        for record in reversed(self.rounds):
+            if record.index == index:
+                return record
+        raise KeyError(f"round {index} is not recorded")
+
     def save(self, run_dir: Path) -> None:
         write_json(run_dir / STATE_FILE, asdict(self))
 
@@ -89,4 +118,6 @@ class RunState:
     def load(cls, run_dir: Path) -> RunState:
         data = json.loads((run_dir / STATE_FILE).read_text())
         data["rounds"] = [RoundRecord(**r) for r in data.get("rounds", ())]
+        data["overrun"] = [RoundRecord(**r) for r in data.get("overrun", ())]
+        data.setdefault("decided", len(data["rounds"]))  # a run from before decisions were counted
         return cls(**data)
