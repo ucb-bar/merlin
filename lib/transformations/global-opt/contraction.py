@@ -146,8 +146,16 @@ def _scaled_exit(producer, output_bits):
     scale = mul[3][2]
     if not math.isfinite(scale) or abs(scale) * 2**31 > float.fromhex("0x1.fffffep127"):
         raise _CutRefused("nonfinite_readout", members[-1])
+    execution = list(reversed(stages))
+    lower, upper = signed_bounds(output_bits)
+    names = {("round_even", None): "round_even", ("arith.maximumf", lower): "lower",
+             ("arith.minimumf", upper): "upper"}
+    if len(execution) == len(names) and set(execution) == names.keys():
+        from .readout_eqsat import reachable_orders
+        if tuple(names[s] for s in execution) not in reachable_orders(lower, upper):
+            raise _CutRefused("readout_order_unproved", members[-1])
     return members, scale, {
-        "source_stages": [list(stage) for stage in reversed(stages)],
+        "source_stages": [list(stage) for stage in execution],
         "rounded_interval": [lo, hi],
         "identity": "monotone_round_preserves_min_max",
     }
