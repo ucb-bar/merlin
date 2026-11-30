@@ -7,6 +7,7 @@ grades ``run``'s programs). A baseline compiler measures speed and never fails a
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -181,7 +182,8 @@ def _default_out(bundle: Path, engine, fidelity) -> Path:
 
 def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
                   timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
-                  jobs: int | None = None, priority: int | None = None, baseline=None) -> dict:  # fmt: skip
+                  jobs: int | None = None, priority: int | None = None, baseline=None,
+                  compile_only: bool = False) -> dict:  # fmt: skip
     """Compile every prepared phase of ``bundle`` whole, run it on its stored inputs and compare each result.
 
     Phases are worked on at once (:func:`grade`): up to ``jobs``, else up to the engine's
@@ -189,21 +191,22 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     order. ``baseline`` (a directory or ``PATH@REV``) runs the same phases on the same captures: the
     verdict adds ``run --baseline``'s speedup metrics and ``baseline_failed``, and a phase the baseline
     fails never fails the candidate. Phases go to ``<out>/phase-<i>``, or ``<out>/candidate/phase-<i>``
-    and ``<out>/baseline/phase-<i>`` with a baseline; ``out`` must be empty or new.
+    and ``<out>/baseline/phase-<i>`` with a baseline; ``out`` must be empty or new. ``compile_only``
+    compiles and links every phase (forbidden instructions included) and executes none (:class:`CompileOnly`).
     """
     out = Path(out or _default_out(Path(bundle), engine, fidelity)).resolve()
     specs = [str(repo)] if baseline is None else [str(baseline), str(repo)]
     places = [out] if baseline is None else [out / "baseline", out / "candidate"]
     grading = grade(specs, bundle, program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, out=out,
                     timeout_s=timeout_s, isa=isa, tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep,
-                    jobs=jobs, priority=priority, places=places)  # fmt: skip
+                    jobs=jobs, priority=priority, places=places, compile_only=compile_only)  # fmt: skip
     return grading.verdict_of(len(specs) - 1, None if baseline is None else 0)
 
 
 def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
           timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
           jobs: int | None = None, priority: int | None = None, baseline: int = 0,
-          places: list[Path] | None = None) -> versions.Grading:  # fmt: skip
+          places: list[Path] | None = None, compile_only: bool = False) -> versions.Grading:  # fmt: skip
     """Grade every version ``specs`` names (``[LABEL=]PATH[@REV]``) on the whole phases of ``bundle``, in one pool.
 
     Each phase's stored inputs and outputs are read once, when the first version builds it, and let
@@ -222,7 +225,7 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
         raise FileExistsError(f"whole-phase output must be empty: {out}")
     options = dict(program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, timeout_s=timeout_s, isa=isa,
                    tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep, jobs=jobs, priority=priority,
-                   places=places)  # fmt: skip
+                   places=places, compile_only=compile_only)  # fmt: skip
     return versions.together(specs, out, lambda found, out: _grade(found, Path(bundle), out, **options),
                              baseline=baseline)  # fmt: skip
 
@@ -247,10 +250,31 @@ def _cost(phase) -> float:
     return float(sum(s.macs for s in sites(phase.module, phase.name)) + elements + 1)
 
 
+class CompileOnly:
+    """In place of an engine (``compile_only``): a phase that compiled and linked passes, and nothing executes.
+
+    It holds no engine slot and reports no cycles: the check is that the whole model compiles, as one
+    invocation per phase, into an artifact that links against the harness (forbidden instructions fail it).
+    """
+
+    name, batch = "compile-only", 1
+
+    def __init__(self, engine):
+        self.limits = engine.limits
+
+    def hold(self, **_):
+        return contextlib.nullcontext()
+
+    def execute(self, tools, jobs, timeout_s) -> None:
+        for job in jobs:
+            job.outcome.passed, job.outcome.detail = True, "compiled and linked; not executed (compile only)"
+
+
 def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fidelity, sandbox, timeout_s, isa, tools,
-           unpinned, sims, design, keep, jobs, priority, places) -> versions.Grading:  # fmt: skip
+           unpinned, sims, design, keep, jobs, priority, places, compile_only=False) -> versions.Grading:  # fmt: skip
     manifests, choice = versions.engine_for(found_versions, fidelity=fidelity, engine=engine, tools=tools,
                                             unpinned=unpinned, sims=sims, design=design)  # fmt: skip
+    runner = CompileOnly(choice.engine) if compile_only else choice.engine
     if places is not None and len(places) != len(found_versions):
         raise ValueError(f"{len(places)} output directories for {len(found_versions)} versions")
     admitted = load_bundle(bundle)
@@ -272,6 +296,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         lane_out = Path(places[n]).resolve() if places is not None else out / version.label
         lane_out.mkdir(parents=True, exist_ok=True)
         report = execution.RunReport.chosen(choice, 0, [dict(d) for d in described], str(lane_out))
+        if compile_only:
+            report.engine, report.fidelity, report.engine_build, report.engine_choice = runner.name, None, None, None
         lane = versions.Lane(version, manifest, resolve(version.repo), list(cases), report, lane_out, costs=costs,
                              dests=[lane_out / f"phase-{i}" for i in range(len(phases))],
                              shares=list(range(len(phases))), prunes=False)  # fmt: skip
@@ -283,13 +309,19 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         return captured.arguments, None, captured.goldens
 
     def decorate(index: int, result: dict) -> dict:
+        if compile_only:  # no cycles to report: say what was checked
+            ok = sum(c["passed"] for c in result["checks"])
+            timed = ("cycles", "cycles_by_program", "untimed", "untimed_count", "engine_build")
+            result = result | {"summary": f"{ok}/{len(result['checks'])} phases compile and link (not executed)",
+                               "metrics": {k: v for k, v in result["metrics"].items() if k not in timed}
+                               | {"compile_only": True}}  # fmt: skip
         return result | {"bundle_sha256": digest, "workload": admitted.workload, "programs": lanes[index].report.programs,
                          "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
 
     # Inputs and output oracle live outside the candidate. Only the prepared IR goes to compile.
     jail = _jail((admitted.path, *(lane.out for lane in lanes))) if sandbox else None
     grading = versions.Grading(found_versions, [lane.report for lane in lanes], out=str(out), decorate=decorate)
-    versions.execute(lanes, grading, choice.engine, materials, tools=tools, seed=0, timeout_s=timeout_s, jail=jail,
+    versions.execute(lanes, grading, runner, materials, tools=tools, seed=0, timeout_s=timeout_s, jail=jail,
                      isa=isa, unpinned=unpinned, keep=keep, jobs=jobs, priority=priority,
                      cap=choice.engine.limits[0], drop=True)  # fmt: skip
     return grading
@@ -307,4 +339,4 @@ def _settle(lane, phases, policy, keep: bool):
     return finish
 
 
-__all__ = ["FLOAT_CTYPES", "ORACLE", "PREPARE", "float_check", "grade", "harness", "qualify_phase", "tidy"]
+__all__ = ["FLOAT_CTYPES", "CompileOnly", "ORACLE", "PREPARE", "float_check", "grade", "harness", "qualify_phase", "tidy"]

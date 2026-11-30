@@ -251,6 +251,8 @@ The full-model stage needs no special code: its whole-model compile, model secti
 
 An FPGA is used once, at the end, and only when the config asks: give its tier `"exclusive": "fpga"` and list it in the last stage's `confirm`. An exclusive tier may never grade rounds (the config is refused), runs at most once per stage (a later confirm in the same stage, after a repair or for a fallback, skips it and says so), and holds `cpu_pool.limit("fpga", 1)` while it runs, so pipelines running in parallel queue for the board instead of failing.
 
+Held-out tiers (`"final": true`) stay out of every stage: no stage grades rounds with them, and selection never sees them. Once the last stage has finished, the final tiers that no stage confirms grade the run's result once, as in a run without stages (`MERLIN_FINAL=1`, the evaluation seed), and `stages.json` records them under `final`. They decide nothing: no stage, tag or fallback reads them, and a grader error there is retried on `--resume`. A study of a staged config runs its first stage, with the config's final tiers, in every arm.
+
 ```sh
 python -m merlin.agent run staged.json                       # every stage, in order
 python -m merlin.agent run staged.json --parallel 2          # at most two arms at once

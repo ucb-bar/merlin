@@ -3,7 +3,8 @@ lower a model for one, and list the simulators a design declares to run their ou
 
 ``check``, ``probe``, ``run``, ``qualify``, ``offload`` and ``rtl-checks`` take ``--verdict`` to print a
 grading verdict, so they can be grader tiers; with no repository argument they grade ``$MERLIN_LOOP_WORKSPACE``.
-``rtl-checks`` is advisory: its verdict says ``"advisory": true`` and never gates a grade.
+``rtl-checks`` is advisory: its verdict says ``"advisory": true`` and never gates a grade, except for the rules
+``--gate`` names.
 ``run`` and ``qualify`` take ``--fidelity LEVEL`` (the first usable option of the design's
 ``sims/<LEVEL>.json``) or ``--engine NAME`` (that option only); ``sims`` lists them.
 ``run`` and ``qualify`` given several compilers (directories, or ``PATH@REV`` git revisions) grade them
@@ -49,12 +50,27 @@ def _simulator_options(parser, default: str) -> None:
                         "examples/designs/<target>)")  # fmt: skip
     parser.add_argument("--sims", type=Path, help="a sims/ directory to choose from instead of the design's")
     parser.add_argument("--priority", choices=tuple(cpu_pool.NAMES), help=PRIORITY_HELP)
+    parser.add_argument("--max-cycles", metavar="N|none", type=_max_cycles,
+                        help="FireSim (fpga-sim): stop a program after N target cycles, or 'none' for no limit "
+                        "(default: the declaration's run.max_cycles, at most 2^31-1)")  # fmt: skip
     parser.set_defaults(default_fidelity=default)
+
+
+def _max_cycles(value: str) -> str:
+    if value.strip().lower() == "none":
+        return "none"
+    if int(value) < 1:
+        raise ValueError(f"--max-cycles must be at least 1 or 'none', not {value}")
+    return str(int(value))
 
 
 def _simulator(args) -> dict:
     if getattr(args, "priority", None):  # in the environment, so the processes this run starts inherit it
         os.environ[cpu_pool.PRIORITY_ENV] = args.priority
+    if getattr(args, "max_cycles", None):  # read by the FireSim driver (merlin.oot.engines.drivers.firesim)
+        from merlin.oot.engines.drivers import firesim
+
+        os.environ[firesim.MAX_CYCLES_ENV] = args.max_cycles
     fidelity = args.fidelity or (None if args.engine else args.default_fidelity)
     return dict(engine=args.engine, fidelity=fidelity, unpinned=args.unpinned, sims=args.sims, design=args.design)
 
@@ -143,17 +159,43 @@ def _run(args) -> int:
         baseline = None
         if base:
             baseline = execution.run(base.resolve(), out=out / "baseline", tools=tools, **options)
+        if args.escalate:  # programs the engine read no result for are judged on another fidelity
+            again = {k: options[k] for k in ("count", "families", "max_dim", "sandbox", "timeout_s", "isa", "unpinned",
+                                             "sims", "design", "jobs")}  # fmt: skip
+            for repo, one in ((_repo(args), report), (base, baseline)):
+                if one is not None:
+                    execution.escalate(repo.resolve(), one, fidelity=args.escalate, tools=tools, **again)
     except (execution.ToolsMissing, disk.DiskFull) as exc:
         if args.verdict:  # a host without the engine (or without disk) is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
             return 2
         raise
     result = execution.verdict(report, baseline)
+    if args.min_speedup is not None:
+        result = min_speedup(result, args.min_speedup, baseline is not None)
     if args.verdict:
         print(json.dumps(result))
         return 0
     print(json.dumps({**result, "report": report.to_dict()}, indent=2))
     return 0 if result["passed"] else 1
+
+
+def min_speedup(result: dict, bound: float, baselined: bool) -> dict:
+    """``run --min-speedup X``: a ``speedup`` check that fails unless the geomean speedup over the baseline is at least X.
+
+    Without a baseline there is nothing to compare, so the check fails and says so: a confirm tier that
+    measures nothing must not pass.
+    """
+    speed = (result.get("metrics") or {}).get("speedup")
+    if not baselined:
+        check = {"name": "speedup", "passed": False, "detail": "no baseline: pass --baseline or --baseline-from-env "
+                 "with MERLIN_BASELINE set"}  # fmt: skip
+    elif speed is None:
+        check = {"name": "speedup", "passed": False, "detail": "no program was correct and timed on both versions"}
+    else:
+        check = {"name": "speedup", "passed": speed >= bound,
+                 "detail": f"geomean speedup over the baseline {speed}x, needs at least {bound}x"}  # fmt: skip
+    return {**result, "passed": result["passed"] and check["passed"], "checks": [*result["checks"], check]}
 
 
 def _run_versions(args) -> int:
@@ -187,6 +229,14 @@ def _run_versions(args) -> int:
     return 0 if result["passed"] else 1
 
 
+def model_bundle(args) -> str | None:
+    """The model bundle: ``--bundle``, else the variable ``--bundle-env`` names, else ``$MERLIN_QUALIFY_BUNDLE``
+    (each from the environment or ``.env``)."""
+    if getattr(args, "bundle", None):
+        return str(args.bundle)
+    return paths.env(getattr(args, "bundle_env", None) or QUALIFY_BUNDLE)
+
+
 def _sites(value: str) -> int | None:
     """``--sites N`` or ``--sites all`` (None: every eligible site)."""
     if value.strip().lower() == "all":
@@ -202,9 +252,13 @@ def _qualify(args) -> int:
     versions graded together (``A B@REV ...``, as ``run`` grades them), on sites or whole phases."""
     from merlin.oot.grading import phase, qualify
 
-    bundle = args.bundle or paths.env(QUALIFY_BUNDLE)
+    bundle = model_bundle(args)
     if not bundle:
-        print(f"error: no model bundle: pass --bundle or set {QUALIFY_BUNDLE} (environment or .env)", file=sys.stderr)
+        name = args.bundle_env or QUALIFY_BUNDLE
+        print(f"error: no model bundle: pass --bundle or set {name} (environment or .env)", file=sys.stderr)
+        return 2
+    if args.compile_only and not args.whole_phase:
+        print("error: --compile-only compiles whole phases: add --whole-phase", file=sys.stderr)
         return 2
     several = len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo)
     try:
@@ -212,8 +266,10 @@ def _qualify(args) -> int:
         options = dict(program=args.program, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
                        isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args))  # fmt: skip
         if args.whole_phase:
-            if not (args.fidelity or args.engine):
-                options["fidelity"] = "cycle-accurate"  # a whole phase is graded on RTL unless told otherwise
+            if not (args.fidelity or args.engine):  # a whole phase is graded on RTL unless told otherwise; a
+                # compile-only check executes nothing, so any engine of the target will do for its link
+                options["fidelity"] = "functional" if args.compile_only else "cycle-accurate"
+            options["compile_only"] = args.compile_only
             if args.out:
                 disk.check_free(args.out, what="whole-phase qualification", cap=disk.size(disk.GRADE_FLOOR))
         else:
@@ -380,11 +436,19 @@ def _rtl_checks(args) -> int:
     program and rule (``<program>/<rule>``, details with expected, got and a fix hint), and no golden
     values. No facts, toolchain or Spike, or a target without a protocol, is a grader error (exit 2).
     ``--min-level N`` makes the tier a no-op inside an agent run below level N (from the run's grant.json).
+    ``--gate RULE,...`` makes those rules gate (the tier fails on a finding of one) and the others stay
+    advisory; below ``--min-level`` only the gated rules are run and reported.
     """
     from merlin.oot.grading import rtlchecks
 
+    gate = tuple(r for r in (args.gate or "").split(",") if r)
+    unknown = [r for r in gate if r not in rtlchecks.RULES]
+    if unknown:
+        print(f"error: --gate names no rule: {', '.join(unknown)}; rules: {', '.join(rtlchecks.RULES)}", file=sys.stderr)
+        return 2
     level = rtlchecks.granted_level()
-    if args.min_level and level is not None and level < args.min_level:
+    below = bool(args.min_level and level is not None and level < args.min_level)
+    if below and not gate:
         summary = f"advisory RTL checks are an EL{args.min_level} treatment; this run is EL{level}"
         result = {"passed": True, "advisory": True, "summary": summary, "checks": []}
         print(json.dumps(result) if args.verdict else json.dumps(result, indent=2))
@@ -399,6 +463,8 @@ def _rtl_checks(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     result = rtlchecks.verdict(report)
+    if gate:
+        result = rtlchecks.gated(result, gate, advisory=not below)
     if args.verdict:
         print(json.dumps(result))
         return 0
@@ -423,7 +489,10 @@ def _register_rtl_checks(commands) -> None:
     rc.add_argument(
         "--out", type=Path, help="where traces go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
     )
-    rc.add_argument("--min-level", type=int, default=0, help="inside an agent run below this level, check nothing")
+    rc.add_argument("--min-level", type=int, default=0, help="inside an agent run below this level, check nothing "
+                    "(with --gate: only the gated rules)")  # fmt: skip
+    rc.add_argument("--gate", metavar="RULE,...", help="rules whose findings fail the tier (e.g. "
+                    "fence_before_return,output_store_coverage); the others stay advisory")  # fmt: skip
     rc.add_argument("--verdict", action="store_true", help="print an advisory grading verdict (JSON)")
     rc.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
     rc.set_defaults(func=_rtl_checks)
@@ -573,6 +642,10 @@ def register(commands) -> None:
         action="store_true",
         help="without --baseline, compare with $MERLIN_BASELINE (a seeded run's seed version), when it is set",
     )
+    ex.add_argument("--escalate", choices=FIDELITIES, metavar="LEVEL", help="run a program the engine gave no result "
+                    "for (a trap, crash or hang) again at LEVEL: it is judged there and left out of the speedup")  # fmt: skip
+    ex.add_argument("--min-speedup", type=float, metavar="X", help="with a baseline: also fail unless the geomean "
+                    "speedup over it is at least X (a confirm tier: is it faster on this engine?)")  # fmt: skip
     ex.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     ex.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
     ex.add_argument("--keep", action="store_true",
@@ -584,8 +657,12 @@ def register(commands) -> None:
                     "graded together on the same sites (or phases) and compared with the first")  # fmt: skip
     qu.add_argument("--bundle", type=Path,
                     help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE, environment or .env)")
+    qu.add_argument("--bundle-env", metavar="NAME", help=f"without --bundle, the variable naming the bundle (environment "
+                    f"or .env; default {QUALIFY_BUNDLE}), so tiers can grade several models")  # fmt: skip
     qu.add_argument("--program", help="one program of the bundle (default: all)")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
+    qu.add_argument("--compile-only", action="store_true", help="with --whole-phase: compile and link every phase, "
+                    "execute none (the whole model compiles; forbidden instructions still fail)")  # fmt: skip
     qu.add_argument("--blocks", action="store_true",
                     help="run the model's residual blocks (convolutions, epilogues, residual add, ReLU) instead of its "
                     "contraction sites; default fidelity cycle-approx")  # fmt: skip

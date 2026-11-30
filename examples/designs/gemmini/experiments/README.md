@@ -4,7 +4,7 @@ Each folder here is one experiment: a task an agent attempts on the Gemmini desi
 
 | Experiment | What the agent does | What it tests |
 | --- | --- | --- |
-| [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot`](../../../../docs/oot-repository-format.md) layout, as a versioned repository | the layout and the compiler-not-library rules (`merlin oot check`), compiling random unseen programs through every level (`merlin oot probe`), and executing them on the Gemmini RTL with every output compared to Merlin's reference (`merlin oot run`; see `compiler/grader/README.md`). |
+| [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot`](../../../../docs/oot-repository-format.md) layout, as a versioned repository, in three stages: correct, fast, whole model | the layout and the compiler-not-library rules (`merlin oot check`), compiling random unseen programs through every level (`merlin oot probe`), executing them on the Gemmini RTL with every output compared to Merlin's reference (`merlin oot run`), then the speed of its code and a whole ResNet-50 (see `compiler/grader/README.md`). |
 | [`raw-matmul/`](raw-matmul) | implements Gemmini's raw signed-i8 → i32 matrix path in Python | that the harness, the grader and the level ladder work on a real design. With int8 operands and 16-wide panels the declared 20-bit partial sum never overflows, so the task is an exact integer matrix product: too easy to separate the levels. Use it as a setup check and a template. |
 
 ## Before the first run
@@ -24,6 +24,20 @@ Each folder here is one experiment: a task an agent attempts on the Gemmini desi
 
    `--plan` lists every run with its directory and status, and the problems that would make the study invalid: an unknown tool, two arms with the same grant, a tool that cannot be served, a missing tool input, or an unpinned model or effort.
 4. **RTL facts (compiler experiment).** `compiler/run.json` supplies EL3's `cca` with `examples/designs/gemmini/cca.json` and the RTL facts, and EL4's `circt` with the same facts, through `task.tool_inputs`; the facts directory is `$MERLIN_GEMMINI_FACTS` (set it in the environment or `.env`). Extract it once with `merlin circt extract ... --name gemmini --out out/tools/circt/gemmini` (the full command is in [`../README.md`](../README.md#rtl-facts)), set `MERLIN_GEMMINI_FACTS` to that directory, and check it with `python -m merlin.agent doctor examples/designs/gemmini/experiments/compiler/study.json`, which reports each arm's inputs, calls the tools on them and confirms the agent's sandbox cannot read them at any level.
+
+## The compiler experiment's stages and simulators
+
+`compiler/run.json` is a staged run (see "Stages" in [`src/merlin/agent/README.md`](../../../../src/merlin/agent/README.md)): a `functional` stage until the compiler passes every gate, a `performance` stage (3 arms, up to 3 generations) that makes its code faster, and a `full-model` stage that compiles ResNet-50 whole and makes it faster. Each stage starts from the one before and keeps its gates.
+
+In plain terms, two simulators share the work:
+
+- **Correctness is judged on the RTL (gsim, `cycle-accurate`).** Gemmini's Spike model is not yet faithful: it crashes on an address form the RTL accepts (`0xE0007FFF`), and it passes code that forgets its final fence, which the RTL fails. So the correctness gates that execute programs stay on gsim, kept small (3 programs and one small model phase per round), and the command-stream check `rtl-checks` gates the fence and the output stores.
+- **Speed is scored on Annotated Spike (`cycle-approx`).** It is 46 to 210 times faster than gsim and ranks versions of one compiler well, so every score (24 product programs, 10 model-layer programs, the small phase, ResNet-50's 54 contraction sites, its sections and a whole-model estimate) comes from it. A program it cannot time is correct but left out of the score, and the brief names it; a program it crashes on is judged on gsim instead. A faster winner is confirmed on gsim (4 programs) before it is accepted.
+- **Whole models never run on gsim** (hundreds of CPU-hours). They are scored on Annotated Spike, and `compiler/run-fpga.json` confirms the result once on the FPGA (FireSim).
+
+Once the Spike address-decoding fix lands (a libgemmini patch and the timing model's address decoder), the correctness gates move to Annotated Spike too, with anything Spike crashes on or cannot time escalated to gsim; gsim then serves only the held-out `cycle-accurate` tier, escalations, confirmations and periodic calibration.
+
+`compiler/study.json`, the level study, runs the `functional` stage in every arm.
 
 ## Run
 

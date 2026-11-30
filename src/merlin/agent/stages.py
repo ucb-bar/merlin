@@ -488,6 +488,8 @@ class StageDriver:
         base = self.plan.base
         with experiment_record.recording(self.top, base.source) as outcome:
             status = self._stages(only)
+            if status == "done" and all(st["status"] in FINISHED for st in self.record["stages"]):
+                self._held_out()
             self.record["status"] = status
             self._save()
             outcome.update(status="interrupted" if status == "interrupted" else "done", compress=False,
@@ -553,6 +555,33 @@ class StageDriver:
             if only is not None:
                 return "done"
         return "done"
+
+    def _held_out(self) -> None:
+        """The base config's final tiers that no stage confirms, once, on the run's result (``final`` in stages.json).
+
+        They are the held-out checks: graded as a final tier is in a run without stages (``MERLIN_FINAL=1``,
+        the evaluation seed), every one of them, and they decide nothing: no stage, tag or fallback reads them.
+        A grader error is recorded and graded again on ``--resume``.
+        """
+        confirmed = {n for s in self.plan.stages for n in s.confirm}
+        tiers = [t for t in self.plan.base.tiers if t.final and t.name not in confirmed]
+        result = Candidate.from_dict(self.record.get("incumbent"))
+        if not tiers or result is None or (self.record.get("final") or {}).get("commit") == result.commit:
+            return
+        last, st = self.plan.stages[-1], self.record["stages"][-1]
+        verdict = self._grade(self._ladder(last, st, tiers, complete=True), result, self.top / "final")
+        write_json(self.top / "final" / f"{result.commit}.json", verdict.to_dict())
+        if verdict.error:
+            self.record["final_error"] = clip(verdict.error, 2000)
+            log.error("held-out tiers could not be graded: %s", clip(verdict.error, 300))
+            return
+        self.record.pop("final_error", None)
+        self.record["final"] = {
+            "commit": result.commit, "tiers": [t.name for t in tiers], "passed": verdict.passed,
+            "checks": f"{verdict.n_passed}/{len(verdict.checks)}", "summary": clip(verdict.summary, 2000),
+            "failing": [{"name": c.name, "detail": clip(c.detail, 600)} for c in verdict.failing()][:MAX_REGRESSED],
+            "seed": self.plan.base.eval_seed}  # fmt: skip
+        log.info("held-out tiers on the result %s: %s", result.commit[:12], "passed" if verdict.passed else "FAILED")
 
     def _start(self) -> Candidate | None:
         """The first stage's seed: the base config's seed, written into the run's history; else None."""
@@ -1068,6 +1097,11 @@ class StageDriver:
                     shown = "; ".join(f"`{p}` {_number(v)}" for p, v in list(per.items())[:MAX_PROGRAMS])
                     more = f"; ... and {len(per) - MAX_PROGRAMS} more" if len(per) > MAX_PROGRAMS else ""
                     lines.append(f"- `{tier}` per program: {shown}{more}.")
+                untimed = metrics.get("untimed")
+                if isinstance(untimed, list) and untimed:
+                    lines.append(f"- `{tier}` has no cycle estimate for: " + ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
+                                 + (f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else "")
+                                 + " (correct, left out of its speedup).")  # fmt: skip
                 numbers = {k: v for k, v in metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
                 if numbers:
                     lines.append(f"- `{tier}`: " + ", ".join(f"{k} {_number(v)}" for k, v in list(numbers.items())[:8])
@@ -1170,6 +1204,12 @@ def describe(record: Mapping[str, Any]) -> list[str]:
             if arm.get("status") != "done":
                 lines.append(f"    arm {arm['arm']}: {arm.get('status', 'not started')}"
                              + (f" ({arm['stop_reason']})" if arm.get("stop_reason") else ""))  # fmt: skip
+    final = record.get("final")
+    if final:
+        lines.append(f"  held-out tiers ({', '.join(final['tiers'])}): {'pass' if final['passed'] else 'FAIL'} "
+                     f"{final['checks']} on {final['commit'][:12]}; they decide nothing")  # fmt: skip
+    elif record.get("final_error"):
+        lines.append(f"  held-out tiers: grader error ({clip(record['final_error'], 200)}); --resume grades again")
     return lines
 
 
