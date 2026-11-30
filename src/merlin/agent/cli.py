@@ -6,7 +6,7 @@ Experiment flags on ``run`` and ``tools`` override the config, so an ablation
 study is one config and a list of flag sets::
 
     python -m merlin.agent run loop.json --level 3
-    python -m merlin.agent run loop.json --level 3 --without cca --run-dir out/agent/el3-cca
+    python -m merlin.agent run loop.json --level 3 --without cca   # out/experiments/<design>/<name>/runs/<id>
     python -m merlin.agent study study.json --plan     # every run, its directory and status; runs nothing
     python -m merlin.agent study study.json            # runs what is new, resumes what was interrupted
     python -m merlin.agent study study.json --parallel 4   # the same, four runs at once
@@ -78,7 +78,8 @@ def _experiment_flags(parser: argparse.ArgumentParser) -> None:
 
 
 def _configured(args: argparse.Namespace) -> RunConfig:
-    config = load_config(args.config, run_dir=getattr(args, "run_dir", None))
+    resume = bool(getattr(args, "resume", False))
+    config = load_config(args.config, run_dir=getattr(args, "run_dir", None), latest=resume)
     e = config.experiment
     experiment = dataclasses.replace(
         e,
@@ -109,7 +110,7 @@ def _run(args: argparse.Namespace) -> int:
 
 @_command
 def _study(args: argparse.Namespace) -> int:
-    study = load_study(args.study, out=args.out)
+    study = load_study(args.study, out=args.out, latest=args.plan or args.report)
     runs, problems = plan(study)
     if args.plan:
         print(f"{study.name}: {len(runs)} runs in {study.out}, {args.parallel or study.parallel} at once")
@@ -239,7 +240,7 @@ def _doctor(args: argparse.Namespace) -> int:
 def _final(args: argparse.Namespace) -> int:
     """Grade a stopped run's final tiers again, without agent turns."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    final = Architect(load_config(args.config, run_dir=args.run_dir)).grade_final()
+    final = Architect(load_config(args.config, run_dir=args.run_dir, latest=True)).grade_final()
     print(json.dumps({k: v for k, v in final.items() if k != "verdict"}, indent=2))
     return 0 if final.get("passed") else 1
 
@@ -247,7 +248,8 @@ def _final(args: argparse.Namespace) -> int:
 def register(commands) -> None:
     run = commands.add_parser("run", help="run or resume an experiment")
     run.add_argument("config", type=Path)
-    run.add_argument("--run-dir", type=Path, help="override the config's run directory")
+    run.add_argument("--run-dir", type=Path, help="override the config's run directory (default: a new run in "
+                     "out/experiments/<design>/<name>/runs/; with --resume, this config's newest)")  # fmt: skip
     run.add_argument("--loop", help="override the config's loop")
     run.add_argument("--runner", choices=RUNNERS, help="override codex.runner")
     run.add_argument("--max-rounds", type=int, help="override budget.max_rounds")
@@ -259,7 +261,8 @@ def register(commands) -> None:
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
-    study.add_argument("--out", type=Path, help="override the study's output directory")
+    study.add_argument("--out", type=Path, help="override the study's output directory (default: the newest unfinished "
+                       "run of this study under out/experiments/<design>/<name>/runs/, else a new one)")  # fmt: skip
     study.add_argument("--parallel", type=_positive, metavar="N",
                        help="runs at once, each in its own process (default: the study's \"parallel\", else 1)")  # fmt: skip
     study.set_defaults(func=_study)
