@@ -299,6 +299,9 @@ def test_loop_ws_flags_and_unmodelled_modes(mx):
         out, _, n = _launch(mx, "LOOP_WS", config, {**FLAGS, **flags}, live())
         assert out == {"ranges": [], "regions": []} and n["STORE_CMD"] == 0
     assert _launch(mx, "LOOP_WS", config, {**FLAGS, "spad_only": 1}, live())[2]["STORE_SPAD_CMD"] == 1
+    # a scratchpad loop never configures C: its BF16 stores write no host memory
+    spad = {k: v for k, v in config.items() if not k.startswith(("LOOP_WS_CONFIG_ADDRS", "LOOP_WS_CONFIG_STRIDES"))}
+    assert _launch(mx, "LOOP_WS", spad, {**FLAGS, "spad_only": 1}, live())[0] == {"ranges": [], "regions": []}
     assert _launch(mx, "LOOP_WS", {**config, "LOOP_WS_CONFIG_ADDRS_DC.c": 0}, FLAGS, live())[0]["ranges"] == []
     for flags, why in (({"resadd": 1}, "not resadd"), ({"activation": 2}, "not layernorm")):
         assert why in _launch(mx, "LOOP_WS", config, {**FLAGS, **flags}, live())[0]["unbounded"]

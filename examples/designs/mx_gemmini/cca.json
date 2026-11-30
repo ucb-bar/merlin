@@ -193,7 +193,7 @@
    ]
   },
   "LOOP_WS": {
-   "requires": "I > 0 and J > 0 and not resadd and not layernorm and C < 1 << addr_bits and C_stride < 1 << addr_bits and CONFIG_CMD.store.pool_size == 0",
+   "requires": "I > 0 and J > 0 and not resadd and not layernorm",
    "regions": [
     {
      "name": "C",
@@ -211,7 +211,7 @@
      "rows": "tag_paired * ((rows_full + 1) // 2) + (1 - tag_paired) * rows_full",
      "row_stride": "P",
      "row_bytes": "beat",
-     "requires": "st_pad_I < rows_full and pad_J + pair_pad < DIM and (iter_I - 1) * C_row_tile + (iter_J - 1) * C_col_tile < 1 << 32",
+     "requires": "st_pad_I < rows_full and pad_J + pair_pad < DIM and C < 1 << addr_bits and C_stride < 1 << addr_bits and CONFIG_CMD.store.pool_size == 0 and (iter_I - 1) * C_row_tile + (iter_J - 1) * C_col_tile < 1 << 32",
      "when": "stores_C"
     },
     {
