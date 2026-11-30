@@ -637,9 +637,13 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     With ``gate`` (``run --baseline``) a program passes only if the baseline passes it too, and a
     baseline build failure fails the verdict. Without it (``qualify --baseline``) the baseline only
     measures: its failures are listed in ``metrics.baseline_failed`` and change no check.
+
+    A correct program the engine could not time (an estimate may be missing) is neither a failure nor
+    free: it passes, it is left out of the geomeans and the speedup (taken over the programs both
+    versions were timed on), and it is named in ``metrics.untimed`` (``untimed_count``) and the summary.
     """
     others = {r.program: r for r in baseline.results} if baseline else {}
-    checks, cycles, speedups, profiles, base_cycles, base_failed = [], {}, {}, {}, {}, {}
+    checks, cycles, speedups, profiles, base_cycles, base_failed, untimed = [], {}, {}, {}, {}, {}, []
     for r in report.results:
         passed, detail = r.passed, r.detail
         if r.passed:
@@ -660,6 +664,9 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
                 speedups[r.program] = round(b.cycles / r.cycles, 4)
                 detail += f", baseline {b.cycles} cycles, speedup {speedups[r.program]}x"
         checks.append({"name": r.program, "passed": passed, "detail": detail})
+        b = others.get(r.program)
+        if r.passed and (not r.cycles or (b is not None and b.passed and not b.cycles)):
+            untimed.append(r.program)
     for name, failed in (("build", report.build_error), ("baseline build", gate and baseline and baseline.build_error)):
         if failed:
             checks.insert(0, {"name": name, "passed": False, "detail": failed})
@@ -670,6 +677,8 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
         metrics["engine_choice"] = report.engine_choice
     if profiles:
         metrics["profile_by_program"] = profiles
+    if untimed:
+        metrics["untimed"], metrics["untimed_count"] = untimed, len(untimed)
     if baseline is not None:
         metrics["baseline_cycles"] = geomean(r.cycles for r in baseline.results if r.passed)
         metrics["speedup"], metrics["speedup_by_program"] = geomean(speedups.values()), speedups
@@ -681,6 +690,8 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     # The summary says only what is correct: the agent's brief shows it at every feedback level, while
     # cycles and speedups (in metrics) reach the agent only at the performance level.
     summary = f"{correct}/{len(checks)} programs correct on {report.engine} (seed {report.seed})"
+    if untimed:
+        summary += f"; {len(untimed)} correct with no cycle estimate (not timed, not scored)"
     if report.engine_build is not None and not engine_build["pinned"]:
         summary += f"; engine build {engine_build['state']}, not pinned"
     return {"passed": passed, "summary": summary, "checks": checks, "metrics": metrics, "artifacts": artifacts,
