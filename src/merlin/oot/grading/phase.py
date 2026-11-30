@@ -1,9 +1,15 @@
-"""Grade complete prepared phases on the stored inputs and independent outputs of an admitted bundle."""
+"""Grade complete prepared phases on the stored inputs and independent outputs of an admitted bundle.
+
+Phases are independent, so they are compiled, linked and run at once, and several versions of a
+compiler are graded together on the same captures (:func:`grade`, as :mod:`merlin.oot.grading.versions`
+grades ``run``'s programs). A baseline compiler measures speed and never fails a phase.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -12,11 +18,10 @@ import numpy as np
 from merlin.api import load_bundle, prepare
 from merlin.common import cache
 from merlin.compiler.frontend import ir
-from merlin.oot.grading import forbidden
+from merlin.oot.grading import forbidden, versions
 from merlin.oot.grading import run as execution
-from merlin.oot.grading.probe import Program, _jail, _run
+from merlin.oot.grading.probe import Program, _jail
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import load
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy, load_program
 
@@ -164,99 +169,142 @@ def tidy(dest: Path, passed: bool, *, keep: bool = False) -> bool:
     return False
 
 
-def qualify_phase(
-    repo: Path,
-    bundle: Path,
-    *,
-    program=None,
-    engine=None,
-    fidelity=None,
-    sandbox=False,
-    out=None,
-    timeout_s=600.0,
-    isa=None,
-    tools=None,
-    unpinned=False,
-    sims=None,
-    design=None,
-    keep=False,
-):
+
+ORACLE = ("stored outputs per captured phase: integers byte for byte, floats under "
+          f"merlin.verification's float policy {FloatPolicy()}")  # fmt: skip
+
+
+def _default_out(bundle: Path, engine, fidelity) -> Path:
+    digest = hashlib.sha256((load_bundle(bundle).path / "bundle.json").read_bytes()).hexdigest()
+    return execution.default_out(f"phase-{engine or fidelity or 'cycle-accurate'}", int(digest[:8], 16))
+
+
+def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
+                  timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
+                  jobs: int | None = None, priority: int | None = None, baseline=None) -> dict:  # fmt: skip
+    """Compile every prepared phase of ``bundle`` whole, run it on its stored inputs and compare each result.
+
+    Phases are worked on at once (:func:`grade`): up to ``jobs``, else up to the engine's
+    ``run.concurrency`` (a whole phase's capture and ELF are large), and the checks keep the phases'
+    order. ``baseline`` (a directory or ``PATH@REV``) runs the same phases on the same captures: the
+    verdict adds ``run --baseline``'s speedup metrics and ``baseline_failed``, and a phase the baseline
+    fails never fails the candidate. Phases go to ``<out>/phase-<i>``, or ``<out>/candidate/phase-<i>``
+    and ``<out>/baseline/phase-<i>`` with a baseline; ``out`` must be empty or new.
+    """
+    out = Path(out or _default_out(Path(bundle), engine, fidelity)).resolve()
+    specs = [str(repo)] if baseline is None else [str(baseline), str(repo)]
+    places = [out] if baseline is None else [out / "baseline", out / "candidate"]
+    grading = grade(specs, bundle, program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, out=out,
+                    timeout_s=timeout_s, isa=isa, tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep,
+                    jobs=jobs, priority=priority, places=places)  # fmt: skip
+    return grading.verdict_of(len(specs) - 1, None if baseline is None else 0)
+
+
+def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
+          timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
+          jobs: int | None = None, priority: int | None = None, baseline: int = 0,
+          places: list[Path] | None = None) -> versions.Grading:  # fmt: skip
+    """Grade every version ``specs`` names (``[LABEL=]PATH[@REV]``) on the whole phases of ``bundle``, in one pool.
+
+    Each phase's stored inputs and outputs are read once, when the first version builds it, and let
+    go once every version has; versions that link a phase to the same ELF simulate it once
+    (:func:`merlin.oot.grading.versions.execute`). Without ``jobs``, at most the engine's
+    ``run.concurrency`` phases are in flight (built or waiting to run), which bounds the memory and
+    disk the captures and ELFs take. ``grading.verdicts()`` holds each version's :func:`qualify_phase`
+    verdict. Each version's phases go to ``<out>/<label>/phase-<i>`` (``places`` overrides the
+    directories); with ``sandbox`` the bundle and every version's directory are hidden from compiles.
+    """
+    tools = tools or execution.Tools.find()
+    if engine is None and fidelity is None:
+        fidelity = "cycle-accurate"
+    out = Path(out or _default_out(Path(bundle), engine, fidelity)).resolve()
+    if out.is_dir() and any(out.iterdir()):
+        raise FileExistsError(f"whole-phase output must be empty: {out}")
+    options = dict(program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, timeout_s=timeout_s, isa=isa,
+                   tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep, jobs=jobs, priority=priority,
+                   places=places)  # fmt: skip
+    return versions.together(specs, out, lambda found, out: _grade(found, Path(bundle), out, **options),
+                             baseline=baseline)  # fmt: skip
+
+
+def _forward(phase) -> str:
+    """The phase's prepared text with its entry named ``forward``: compiler-facing names never carry the model's."""
+    if phase.entry == "forward":
+        return phase.prepared_text
+    from xdsl.dialects.builtin import StringAttr
+
+    module = phase.module.clone()
+    ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
+    return ir.print_generic(module)
+
+
+def _cost(phase) -> float:
+    """A phase's expected work, to start the largest first: its contractions' MACs plus its tensors' elements."""
+    from merlin.oot.grading.qualify import sites
+
+    kind = ir.entry_function(phase.module).function_type
+    elements = sum(math.prod(t.get_shape()) for t in [*kind.inputs.data, *kind.outputs.data] if hasattr(t, "get_shape"))
+    return float(sum(s.macs for s in sites(phase.module, phase.name)) + elements + 1)
+
+
+def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fidelity, sandbox, timeout_s, isa, tools,
+           unpinned, sims, design, keep, jobs, priority, places) -> versions.Grading:  # fmt: skip
+    manifests, choice = versions.engine_for(found_versions, fidelity=fidelity, engine=engine, tools=tools,
+                                            unpinned=unpinned, sims=sims, design=design)  # fmt: skip
+    if places is not None and len(places) != len(found_versions):
+        raise ValueError(f"{len(places)} output directories for {len(found_versions)} versions")
     admitted = load_bundle(bundle)
     phases = [p for p in prepare(admitted) if program is None or p.name == program]
     if not phases:
         raise ValueError(f"no captured phase matching {program!r}")
-    manifest, plan = load(repo), resolve(repo)
-    tools = tools or execution.Tools.find()
-    if engine is None and fidelity is None:
-        fidelity = "cycle-accurate"
-    choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
-                              sims=sims, design=design)  # fmt: skip
-    engine = choice.engine.name
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
-    out = (
-        out or execution.default_out(f"phase-{engine}", int(digest[:8], 16))
-    ).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    if any(out.iterdir()):
-        raise FileExistsError(f"whole-phase output must be empty: {out}")
-    # Inputs and output oracle live outside the candidate. Only the prepared IR goes to compile.
-    jail = _jail((admitted.path, out)) if sandbox else None
-    env = tools.compile_env()
-    report = execution.RunReport.chosen(choice, 0, [], str(out))
-    policy = forbidden.load(manifest.target, design)
-    if manifest.build:
-        report.build_error = (
-            _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
-        )
-    for index, phase in enumerate(phases if not report.build_error else ()):
-        captured = load_program(admitted.path, phase.name, io_only=True)
-        # Keep compiler-facing filenames independent of the model/phase name.
-        text = phase.prepared_text
-        if phase.entry != "forward":
-            from xdsl.dialects.builtin import StringAttr
+    cases = [Program("forward", _forward(phase), {}, "whole_phase") for phase in phases]
+    costs = [_cost(phase) for phase in phases]
+    described = []
+    for phase, case in zip(phases, cases, strict=True):
+        kind = ir.entry_function(phase.module).function_type
+        described.append({**case.describe(), "name": phase.name, "phase": phase.name,
+                          "prepared_sha256": phase.prepared_sha256, "results": len(kind.outputs.data),
+                          "arguments": len(kind.inputs.data)})  # fmt: skip
+    policy = forbidden.load(choice.engine.option.target, design)
+    lanes = []
+    for n, (version, manifest) in enumerate(zip(found_versions, manifests, strict=True)):
+        lane_out = Path(places[n]).resolve() if places is not None else out / version.label
+        lane_out.mkdir(parents=True, exist_ok=True)
+        report = execution.RunReport.chosen(choice, 0, [dict(d) for d in described], str(lane_out))
+        lane = versions.Lane(version, manifest, resolve(version.repo), list(cases), report, lane_out, costs=costs,
+                             dests=[lane_out / f"phase-{i}" for i in range(len(phases))],
+                             shares=list(range(len(phases))), prunes=False)  # fmt: skip
+        lane.finish = _settle(lane, phases, policy, keep)
+        lanes.append(lane)
 
-            module = phase.module.clone()
-            ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
-            text = ir.print_generic(module)
-        case = Program("forward", text, {}, "whole_phase")
-        report.programs.append(
-            {
-                **case.describe(),
-                "phase": phase.name,
-                "prepared_sha256": phase.prepared_sha256,
-                "results": len(captured.goldens),
-                "arguments": len(captured.arguments),
-            }
-        )
-        result = execution._one(
-            repo,
-            manifest.compile,
-            plan,
-            case,
-            index,
-            0,
-            out / f"phase-{index}",
-            tools=tools,
-            engine=choice.engine,
-            target=manifest.target,
-            timeout_s=timeout_s,
-            jail=jail,
-            env=env,
-            isa=isa,
-            inputs=captured.arguments,
-            goldens=captured.goldens,
-        )
-        result.program = phase.name
-        forbidden.fail_outcome(result, out / f"phase-{index}" / "compile", policy, plan)
-        result.pruned = tidy(out / f"phase-{index}", result.passed, keep=keep)
-        report.results.append(result)
-    verdict = execution.verdict(report)
-    verdict.update(
-        bundle_sha256=digest,
-        workload=admitted.workload,
-        programs=report.programs,
-        oracle=("stored outputs per captured phase: integers byte for byte, floats under "
-                f"merlin.verification's float policy {FloatPolicy()}"),
-        out=str(out),
-    )
-    return verdict
+    def materials(index: int) -> tuple[list, None, list]:  # read when the first version builds the phase
+        captured = load_program(admitted.path, phases[index].name, io_only=True)
+        return captured.arguments, None, captured.goldens
+
+    def decorate(index: int, result: dict) -> dict:
+        return result | {"bundle_sha256": digest, "workload": admitted.workload, "programs": lanes[index].report.programs,
+                         "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
+
+    # Inputs and output oracle live outside the candidate. Only the prepared IR goes to compile.
+    jail = _jail((admitted.path, *(lane.out for lane in lanes))) if sandbox else None
+    grading = versions.Grading(found_versions, [lane.report for lane in lanes], out=str(out), decorate=decorate)
+    versions.execute(lanes, grading, choice.engine, materials, tools=tools, seed=0, timeout_s=timeout_s, jail=jail,
+                     isa=isa, unpinned=unpinned, keep=keep, jobs=jobs, priority=priority,
+                     cap=choice.engine.limits[0], drop=True)  # fmt: skip
+    return grading
+
+
+def _settle(lane, phases, policy, keep: bool):
+    """A lane's ``finish``: the outcome takes its phase's name, fails on a forbidden instruction in its compile,
+    and its directory is tidied at once (:func:`tidy`)."""
+
+    def finish(index: int, outcome: execution.Outcome) -> None:
+        outcome.program = phases[index].name
+        forbidden.fail_outcome(outcome, lane.dests[index] / "compile", policy, lane.plan)
+        outcome.pruned = tidy(lane.dests[index], outcome.passed, keep=keep)
+
+    return finish
+
+
+__all__ = ["FLOAT_CTYPES", "ORACLE", "PREPARE", "float_check", "grade", "harness", "qualify_phase", "tidy"]
