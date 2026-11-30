@@ -96,6 +96,7 @@ architect.run
      ├─ author turn ── rate limited, no work done ──► wait, rerun round k (or stop: rate_limited)
      │              ── never ran / quota ──► stop: agent_did_not_run / quota_exhausted (resumable)
      ├─ snapshot workspace ─► grade ladder of gating tiers (cheapest first, stop at first failure),
+     │                        then, if the ladder passed, every measure tier (an objective's score),
      │                        then every advisory tier (recorded and shown, never deciding)
      │                        [background grading: submitted; the round goes on with its grade pending]
      ├─ audit transcript for hidden paths
@@ -104,11 +105,14 @@ architect.run
      └─ decide (at once; with background grading, in round order when a decision is due), in order:
           grader error ─► stop (resumable)
           audit flagged ─► stop: audit_failed
-          grade passed  ─► stop: solved (every non-final tier passed)
+          grade passed  ─► stop: solved (every non-final tier passed; with an objective, go on)
+          [objective] score reached the target ─► stop: target_reached
           author said done/blocked and k+1 ≥ min_rounds ─► stop: agent_stopped
           no progress for plateau_rounds ─► stop: plateau
+          [objective] restore_after failing rounds in a row ─► workspace back to the best round
           otherwise ─► round k+1
- after the stop: final tiers grade the last graded round once ─► state.final, summary.json, reproduce.json
+ after the stop: final tiers grade the best round once ─► state.final, summary.json, reproduce.json
+                 compiler runs tag the best round as version-<n> (and with the stage name)
 ```
 
 The agent decides only how to change the workspace and what to report. Grading, auditing and stopping are decided by the architect, and the reviewer's opinion never overrides the grade.
@@ -137,8 +141,8 @@ What does not change. The run's decisions are the same as in blocking mode, what
 
 - Rounds are decided in order, one at a time, with the same rules (solved, plateau, surrender, audit, grader error). Before round `k` starts, every round up to `k - 1 - ahead` has been graded and decided; the run waits for exactly those grades and no others.
 - A budget stop (rounds, wall time, tokens, cost) or a failed turn first decides every earlier round, because in blocking mode those decisions would have come first.
-- The best round (`state.best_round`: passed first, then most checks, then score, the earlier round on ties; grader errors and flagged audits never count) is chosen from decided rounds only.
-- The final tiers, and fpga-sim, still run once after the stop, blocking, on the last decided round.
+- The best round (`state.best_round`: passed first, then most checks, then score, the earlier round on ties; with an objective, the best score of a passing round; grader errors and flagged audits never count) is chosen from decided rounds only.
+- The final tiers, and fpga-sim, still run once after the stop, blocking, on the best decided round.
 - Compiler runs commit each round to `oot.git` when it is decided, so the history and the version tag are the same as in blocking mode.
 
 Rounds past the stop. When a decision stops the run, the author has already run up to `ahead` more rounds. These *overrun* rounds are graded (nothing is cancelled) and recorded in `state.overrun` and in `rounds/<NNN>.overrun/`. They are not part of the result: they decide nothing, are never the best round, and are not committed. The workspace is put back to the last decided round's snapshot, so the final tiers, the version and a `--resume` see what blocking mode would have left. The cost is up to `ahead` extra author turns per run, and `usage` counts their tokens.
@@ -151,19 +155,41 @@ Interruptions and clean-up. Every grader tier runs in its own process group, whi
 
 ### Final tiers
 
-A tier marked `"final": true` holds the held-out checks. It never runs in a round, so the agent never sees how many of its checks fail and cannot tune against them. When the run stops, the architect grades the final tiers once on the last graded state: that round's snapshot, or for compiler runs the workspace checked out at that round's commit (`<run_dir>/final/workspace`). All final tiers run, even after one fails, so the result covers every held-out check. This happens before the version is tagged, so `reproduce.json` includes it.
+A tier marked `"final": true` holds the held-out checks. It never runs in a round, so the agent never sees how many of its checks fail and cannot tune against them. When the run stops, the architect grades the final tiers once on the best round (`state.best_round`, or the last graded round when no round qualifies): that round's snapshot, or for compiler runs the workspace checked out at that round's commit (`<run_dir>/final/workspace`). The last round can be worse than the best, so the result is the best round, and the version tag releases the same round. All final tiers run, even after one fails, so the result covers every held-out check. This happens before the version is tagged, so `reproduce.json` includes it.
 
 - Final tiers see everything other tiers see, plus `MERLIN_FINAL=1` and `MERLIN_EVAL_SEED` (from `"eval": {"seed": N}`; absent when no seed is set). A grader draws its held-out programs from that seed, so every arm of a study is graded on the same programs.
 - The result goes to `state.final`: `verdict`, `passed`, `fraction` (checks passed), `seed`, `graders` (sha256 of each final tier's directory), `commit` (compiler runs), `round`, `artifacts`. `summary.json` and the run result carry `final_passed` and `final_fraction`.
 - Files a final verdict lists under `artifacts` (`{"path", "sha256", "run"}`, path relative to the tier's directory) are copied into `<run_dir>/final/artifacts/` and listed with their sha256 and run command.
 - The final grade never changes the stop reason: `solved` means every non-final tier passed. A config needs at least one non-final tier.
-- If no round was graded (for example the agent never ran), final grading is skipped and `state.final.skipped` says why. A resumed run that stops without grading a new round keeps its final grade; one that graded new rounds is graded again on its new last round.
+- If no round was graded (for example the agent never ran), final grading is skipped and `state.final.skipped` says why. A resumed run that stops without grading a new round keeps its final grade; one whose best round changed is graded again on its new best round.
 - `python -m merlin.agent final CONFIG [--run-dir DIR]` grades a stopped run's final tiers again without agent turns. It updates `state.json` and `summary.json`, not the version tag.
 - `"hidden": true` tiers are refused at load: they ran every round and told the agent how many hidden checks failed, which is tuning against the test set.
 
 ### Advisory tiers
 
 A tier marked `"advisory": true` runs every round after the ladder, even when the ladder stopped at a failing tier, on the same snapshot and with the same environment. Its verdict is recorded in the round verdict under `advisory` (by tier name) and shown in the brief at feedback level `checks` and above, under "Advisory tiers (do not gate)". It never changes `passed`, the checks, the score, the top tier, the plateau counter or any stop decision. A grader error in an advisory tier is noted in the brief and recorded in its entry; it is not the round's grader error. A tier cannot be both advisory and final, and a config needs at least one tier that is neither. This is how an RTL-checks treatment (the historical EL4 feedback) plugs in: add the checker's grader command as an advisory tier.
+
+### Objectives: optimizing past passing
+
+Without an objective a run stops as `solved` when every gating tier passes. With one it keeps going and optimizes a score:
+
+```json
+"grader": {"tiers": [
+  {"name": "public", "argv": [...], "cwd": "grader"},
+  {"name": "perf", "argv": ["{python}", "-m", "merlin.oot", "run", "--baseline-from-env", ...], "cwd": "grader", "measure": true}]},
+"objective": {"tier": "perf", "metric": "speedup", "min_gain": 0.02, "target": 1.5},
+"budget": {"max_rounds": 12, "plateau_rounds": 3, "restore_after": 2},
+"stage": "performance"
+```
+
+- A tier marked `"measure": true` runs after the ladder, only when the ladder passed. Its verdict is recorded under `measured` in the round verdict (by tier name), like an advisory tier's, and it never changes `passed`. It must not gate: compared with a baseline, `merlin oot run` fails every program the baseline failed.
+- `objective.tier` must be a measure tier. A round counts only when its gating ladder passed; its score is that tier's `metrics[metric]` (`speedup`: the geomean over the baseline). Higher is better.
+- The best round is the counting round with the highest score, the earlier round on ties (`state.best_round`, and `state.best_objective`: `{"round", "score"}`). A round that does not count is stalled, and the brief shows it as `regression`.
+- The run stops on a plateau (`plateau_rounds` rounds without a gain of at least `min_gain`, relative to the best score), when the score reaches `target` (`target_reached`, exit 0), or on a budget. A grader error in the measure tier of a passing round stops it as `grader_error`.
+- `budget.restore_after`: after that many rounds in a row that do not count, the workspace gets the best round's files back (`state.restores`).
+- The brief gets an objective section at every feedback level: each round's score or `regression`, the incumbent (the best round so far), what counts as an improvement, and the budget left.
+- `stage` (compiler runs, which keep `oot.git`): the best round's commit is also tagged with the stage name, moved if it exists.
+- Decisions with an objective are the same in blocking and background grading.
 
 ### Measurements per tier
 
@@ -296,9 +322,10 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
 
 | Stop reason | Meaning | Exit |
 | --- | --- | --- |
-| `solved` | every non-final tier passed and the audit was clean; the only converged state | 0 |
+| `solved` | every non-final tier passed and the audit was clean (never with an objective) | 0 |
+| `target_reached` | with an objective: a passing round's score reached `objective.target` | 0 |
 | `max_rounds`, `wall_budget`, `token_budget`, `cost_budget` | a budget ran out | 1 |
-| `plateau` | `plateau_rounds` rounds with no gain in (checks passed, score) | 1 |
+| `plateau` | `plateau_rounds` rounds with no gain in (checks passed, score); with an objective, no gain of `min_gain` in the score | 1 |
 | `agent_stopped` | the author reported `done` or `blocked` on a failing grade, honoured only after `min_rounds` | 1 |
 | `audit_failed` | a command, file change or tool call named a hidden path | 1 |
 | `rate_limited`, `quota_exhausted`, `agent_did_not_run`, `grader_error` | interrupted from outside the agent's work; resume with `--resume` | 3 |
@@ -355,7 +382,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
 - `workspace` defaults to `<run_dir>/workspace`, and `run_dir` to `./out/agent/<name>`.
 - `task.tool_inputs` (`{"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS_DIR"}}`) binds tool parameters to files the run supplies; see [How tools reach the agent](#how-tools-reach-the-agent). A value is a path relative to the config, or `$NAME` (optionally `$NAME/sub/path`) for a machine path from the environment or `.env`. Bound paths join the hidden paths of every arm (and so `MERLIN_LOOP_DENY`). A run refuses to start when a `$NAME` is unset (the path could not be hidden) or when an input of a granted tool is missing. `grant.json` and `reproduce.json` record each input's path and sha256 (of a directory: its files and their names) and whether the grant received it.
 - A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`, optionally `"metrics"` and `"artifacts"`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND`, `MERLIN_LOOP_RUN_DIR` and `MERLIN_LOOP_DENY`; final tiers also `MERLIN_FINAL` and `MERLIN_EVAL_SEED`.
-- A crash, timeout or missing verdict is a `grader_error`, never a failing grade (in an advisory tier it is only noted). A tier may be `"final": true` or `"advisory": true`, not both.
+- A crash, timeout or missing verdict is a `grader_error`, never a failing grade (in an advisory tier it is only noted). A tier may be `"final": true`, `"advisory": true` or `"measure": true` (see [Objectives](#objectives-optimizing-past-passing)), at most one of them.
 - `grader.background`, `grader.lanes` and `grader.ahead` set when rounds are graded (see [Background grading](#background-grading)). Background grading needs `grader.snapshot`.
 - `price` is USD per million tokens (Merlin ships no prices). With it, `summary.json` and `reproduce.json` record `cost_usd`, and `budget.max_cost_usd` stops the run before a round once the cost reaches it (`cost_budget`). `max_cost_usd` without `price` is a config error. When some turn's usage is unknown, the cost is a lower bound (`usage_complete: false`).
 

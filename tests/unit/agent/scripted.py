@@ -52,3 +52,29 @@ class ScriptedRunner:
 
     def close(self):
         self.closed = True
+
+
+# ---- objectives: a measure tier that reads its score from the kernel ------------------------------------
+
+PERF = """import json, os, sys
+first = open(os.path.join(os.environ["MERLIN_LOOP_WORKSPACE"], "kernel.py")).readline().split()
+value = first[2] if first[:2] == ["#", "speedup"] else "none"
+if value == "crash":
+    sys.exit("the simulator crashed")
+metrics = {} if value == "none" else {"speedup": float(value), "cycles": round(1000 / float(value))}
+print(json.dumps({"passed": True, "summary": f"speedup {value}", "metrics": metrics}))
+"""
+
+
+def scored(speedup, kernel=None):
+    """A kernel (RIGHT unless given) whose measure tier reports ``speedup`` ("none": no metric, "crash": an error)."""
+    return f"# speedup {speedup}\n" + (RIGHT if kernel is None else kernel)
+
+
+def measure_tier(directory):
+    """The ``perf`` measure tier (:data:`PERF`), in ``directory`` (outside the workspace)."""
+    from merlin.agent.config import GradeTier
+
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "perf.py").write_text(PERF)
+    return GradeTier("perf", ("{python}", "perf.py"), directory, timeout_s=60, measure=True)

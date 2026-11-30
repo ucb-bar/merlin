@@ -159,6 +159,10 @@ def _status(args: argparse.Namespace) -> int:
         )
     if state.best_round is not None:
         print(f"  best round: {state.best_round}")
+    if state.best_objective is not None:
+        print(f"  best score: {state.best_objective['score']:.4g} (round {state.best_objective['round']})")
+    for restore in state.restores:
+        print(f"  restored round {restore['to']} after round {restore['after']}")
     if state.final:
         fraction = state.final.get("fraction")
         print(

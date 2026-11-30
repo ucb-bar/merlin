@@ -76,8 +76,9 @@ def head(git_dir: Path, ref: str = "HEAD") -> str:
     return git(git_dir, "rev-parse", ref)
 
 
-def tag(git_dir: Path, name: str, message: str) -> None:
-    git(git_dir, "tag", "--annotate", "--force", name, "-m", message)
+def tag(git_dir: Path, name: str, message: str, ref: str = "HEAD") -> None:
+    """Tag ``ref`` as ``name``, moving the tag if it exists."""
+    git(git_dir, "tag", "--annotate", "--force", name, ref, "-m", message)
 
 
 def versions(git_dir: Path) -> list[str]:
