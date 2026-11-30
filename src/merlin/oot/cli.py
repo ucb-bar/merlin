@@ -380,7 +380,7 @@ def _register_rtl_checks(commands) -> None:
         "rtl-checks", help="advisory RTL checks on the accelerator commands compiled programs issue"
     )
     rc.add_argument("repo", type=Path, nargs="?")
-    rc.add_argument("--facts", type=Path, help="RTL facts (default: $MERLIN_RTL_FACTS)")
+    rc.add_argument("--facts", type=Path, help="merlin circt extract output directory (default: $MERLIN_RTL_FACTS)")
     rc.add_argument("--design", type=Path, help="the design whose rtl-checks.json holds the command protocol "
                     "(default: $MERLIN_OOT_DESIGN, else examples/designs/<target>)")  # fmt: skip
     rc.add_argument("--count", type=int, default=3)

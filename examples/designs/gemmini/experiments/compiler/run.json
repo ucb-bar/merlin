@@ -12,10 +12,10 @@
     "tool_inputs": {
       "cca": {
         "target": "../../cca.json",
-        "facts": "$MERLIN_GEMMINI_FACTS_DIR"
+        "facts": "$MERLIN_GEMMINI_FACTS"
       },
       "circt": {
-        "facts": "$MERLIN_GEMMINI_FACTS_DIR"
+        "facts": "$MERLIN_GEMMINI_FACTS"
       }
     }
   },

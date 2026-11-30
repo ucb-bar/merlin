@@ -6,7 +6,7 @@ so an example folder can be run from anywhere::
     {"name": "requantize",
      "task": {"prompt_file": "task.md", "instructions_file": "instructions.md",
               "skills": ["skills/public-check"], "paths": {"DESIGN": "../spec"},
-              "tool_inputs": {"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS_DIR"}}},
+              "tool_inputs": {"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS"}}},
      "workspace_template": "starter",
      "loop": "improve",
      "experiment": {"level": 3, "with": [], "without": [], "feedback_level": "checks"},
