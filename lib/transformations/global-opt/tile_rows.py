@@ -1,9 +1,11 @@
 """Equality saturation for independent rows of two pure, ordered tile products."""
 
-from xdsl.dialects import builtin, equivalence, func, tensor
+from xdsl.dialects import builtin, equivalence, tensor
 from xdsl.transforms.eqsat_add_costs import EqsatAddCostsPass
 from xdsl.transforms.eqsat_create_egraphs import EqsatCreateEgraphsPass
 from xdsl.transforms.eqsat_extract import EqsatExtractPass
+
+from merlin.compiler.discovery.tile_rows import product_metadata_supported, row_packing_matches
 
 
 def _row_slice(value, start, rows):
@@ -13,52 +15,10 @@ def _row_slice(value, start, rows):
                                  builtin.TensorType(ty.element_type, (rows, width)))
 
 
-def _guard(concat, tile_op, tile_mnk):
-    """Require two full-width row selections, two independent tiles and an identical RHS."""
-    if concat.dim.value.data != 0 or len(concat.inputs) != 2:
-        return None
-    m, n, k = tile_mnk
-    if concat.result.type.get_shape() != (m, n):
-        return None
-    ranges, products = [], []
-    for value in concat.inputs:
-        op = value.owner
-        if not isinstance(op, tensor.ExtractSliceOp) or len(op.operands) != 1:
-            return None
-        dot = op.source.owner
-        if not isinstance(dot, tile_op) or dot.parent is not concat.parent or op.parent is not concat.parent:
-            return None
-        offsets, sizes, strides = [tuple(x.get_values()) for x in
-                                   (op.static_offsets, op.static_sizes, op.static_strides)]
-        if (len(offsets) != 2 or len(sizes) != 2 or strides != (1, 1)
-                or offsets[1] != 0 or sizes[1] != n or offsets[0] < 0 or sizes[0] < 1
-                or offsets[0]+sizes[0] > m or value.type.get_shape() != sizes
-                or value.type.element_type != op.source.type.element_type
-                or not value.type.encoding == op.source.type.encoding):
-            return None
-        ranges.append((offsets[0], sizes[0]))
-        products.append(dot)
-    if (products[0] is products[1] or products[0].operands[1] is not products[1].operands[1]
-            or sum(size for _, size in ranges) != m):
-        return None
-    return ranges
-
-
 def add_row_packing(module, ctx, tile_op, tile_mnk):
     """Add to the e-class of each legal concat using its checked input ranges."""
     module.verify()
-    # Limit the pass to a single isolated straight-line function whose operations
-    # this experiment can model. The upstream create pass visits top-level
-    # function operations and extraction erases unused alternatives.
-    functions = list(module.body.block.ops)
-    if (len(functions) != 1 or not isinstance(functions[0], func.FuncOp)
-            or len(functions[0].body.blocks) != 1):
-        return []
-    if any(not isinstance(op, (tile_op, tensor.ExtractSliceOp, tensor.ConcatOp, func.ReturnOp))
-           for op in functions[0].body.block.ops):
-        return []
-    matches = [(op, rows) for op in module.walk() if isinstance(op, tensor.ConcatOp)
-               and (rows := _guard(op, tile_op, tile_mnk)) is not None]
+    matches = row_packing_matches(module, lambda op: isinstance(op, tile_op) and product_metadata_supported(op), tile_mnk)
     if not matches:
         return []
     EqsatCreateEgraphsPass().apply(ctx, module)

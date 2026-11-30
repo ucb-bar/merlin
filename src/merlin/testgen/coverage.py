@@ -5,7 +5,7 @@ import json
 from collections import Counter
 
 from merlin.api import prepare
-from merlin.compiler.global_opt import discover
+from merlin.compiler.discovery import discover
 
 
 def read_witnesses(design, expected, executions):

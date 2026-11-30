@@ -1,5 +1,6 @@
-"""Discover bounded contraction dispatches in prepared tensor IR."""
+"""Optional whole-program transformations."""
 
-from .contraction import discover
+# Historical import used by existing OOT clients.
+from merlin.compiler.discovery import discover
 
 __all__ = ["discover"]

@@ -116,7 +116,7 @@ def padded_experiment(design, mapping_name: str, directory: Path):
 
 
 def certify_window(report, directory, lean_project=None, lake="lake"):
-    from merlin.testgen.eqsat import write_certificate
+    from merlin.compiler.discovery.certificate import write_certificate
 
     # The proof covers the logical patch reduction, with its original order.
     witness = {"input_nchw": [1, *report["input_chw"]], "filter_oihw": report["kernel_ockhkw"],

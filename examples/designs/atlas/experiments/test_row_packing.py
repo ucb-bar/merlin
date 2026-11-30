@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from merlin.compiler.discovery import discover
+from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.testgen.eqsat import generate
 
@@ -9,6 +11,20 @@ def test_row_pack_guards_on_input_program(tmp_path):
     baseline = generate(design, tmp_path / "baseline")
     assert baseline["alternatives"] == [2, 1]
     source = (tmp_path / "baseline/source.mlir").read_text()
+    module = ir.parse(source)
+    before = ir.print_generic(module)
+    assert discover(design, module)["rewrite_candidates"] == [
+        {"rule": "tile-rows", "root": 4, "mapping": "mxu0_matmul",
+         "row_ranges": [[16, 16], [0, 16]], "tile_mnk": [32, 32, 32]}
+    ]
+    assert ir.print_generic(module) == before
+    for malformed in (source.replace("xf8E4M3FN>", "xi8>"),
+                      source.replace("xbf16>", "xf32>"),
+                      source.replace('(%0, %2) :', '(%0, %2) {mode = "other"} :')):
+        assert malformed != source
+        parsed = ir.parse(malformed)
+        parsed.verify()
+        assert "rewrite_candidates" not in discover(design, parsed)
     path = tmp_path / "supplied.mlir"
     for i, (value, replacement, status) in enumerate((
         ("%3[16, 0]", "%3[5, 0]", "matched"),
@@ -18,6 +34,7 @@ def test_row_pack_guards_on_input_program(tmp_path):
     )):
         assert value in source
         path.write_text(source.replace(value, replacement))
+        assert bool(discover(design, path.read_text()).get("rewrite_candidates")) == (status == "matched")
         result = generate(design, tmp_path / str(i), program=path)
         assert result["status"] == status
         if status == "matched":

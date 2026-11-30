@@ -5,21 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import os
-import re
 import shutil
-import subprocess
 import tempfile
 
 import numpy as np
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.global_opt import discover
-from merlin.compiler.global_opt.readout_eqsat import readout_graph
+from merlin.compiler.discovery import discover
+from merlin.compiler.discovery.certificate import write_certificate
+from merlin.compiler.discovery.readout_eqsat import readout_graph
 from merlin.contracts.arithmetic import signed_bounds
 from merlin.contracts.readout import SCALED
-
-LEAN_MLIR_REVISION = "b8c4a771319a044854a4bbb49b8821381ef86ff8"
 
 
 def _sha(path):
@@ -82,43 +78,6 @@ def _readouts(design, mapping, exits, directory, program):
             "negative": {"lower": fractional, "input": 0, "byte_round_after_lower": int(round(fractional)),
                          "byte_lower_after_round": int(fractional),
                          "admitted_orders": orders}}
-
-
-def _lean_check(path, project, lake):
-    project = project.resolve()
-    proc = subprocess.run(["git", "-C", str(project), "rev-parse", "HEAD"], capture_output=True, text=True)
-    if proc.returncode or proc.stdout.strip() != LEAN_MLIR_REVISION:
-        raise ValueError(f"expected lean-mlir revision {LEAN_MLIR_REVISION}")
-    executable = shutil.which(lake)
-    if executable is None:
-        raise ValueError(f"Lake executable unavailable: {lake}")
-    executable = os.path.abspath(executable)
-    env = {**os.environ, "PATH": os.path.dirname(executable) + os.pathsep + os.environ["PATH"]}
-    run = subprocess.run([executable, "env", "lean", "-DwarningAsError=true", str(path.resolve())],
-                         cwd=project / "LeanMLIR", env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    allowed = {"propext", "Classical.choice", "Quot.sound"}
-    printed = set()
-    for name, axioms in re.findall(r"'Merlin\.Replay\.(\w+)' depends on axioms: \[([^\]]*)\]", run.stdout):
-        if set(axioms.split(", ")) - allowed:
-            raise ValueError(f"unexpected Lean axioms for {name}: {axioms}")
-        printed.add(name)
-    printed.update(re.findall(r"'Merlin\.Replay\.(\w+)' does not depend on any axioms", run.stdout))
-    expected = set(re.findall(r"^#print axioms (\w+)$", path.read_text(), re.MULTILINE))
-    if run.returncode or not printed or printed != expected:
-        raise ValueError("Lean certificate failed:\n" + run.stdout[-3500:])
-    path.with_suffix(".log").write_text(run.stdout)
-    return {"status": "kernel_checked", "lean_mlir_revision": LEAN_MLIR_REVISION,
-            "certificate_sha256": _sha(path), "scope": "projected region equations", "checked_definitions": sorted(printed)}
-
-
-def write_certificate(report, directory, lean_project=None, lake="lake"):
-    from merlin.testgen.eqsat_certificate import certificate
-
-    proof = directory / "Certificate.lean"
-    proof.write_text(certificate(report))
-    if lean_project is None:
-        return {"status": "emitted", "certificate_sha256": _sha(proof)}
-    return _lean_check(proof, Path(lean_project), lake)
 
 
 def generate(design, out, *, mapping=None, program=None, lean_project=None, lake="lake", rule=None, inputs=None):

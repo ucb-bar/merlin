@@ -335,7 +335,7 @@ def _compile_env(values, env):
     if not design or "input" not in values:
         yield environment
         return
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
     from merlin.compiler.placement import place
     from merlin.contracts import load_design
 

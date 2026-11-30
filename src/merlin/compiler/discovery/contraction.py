@@ -215,12 +215,7 @@ def _accumulator_consumer(producer, block, *, bias):
     return op
 
 
-def discover(design, text, *, limit=256, regions_only=False):
-    if type(limit) != int or limit < 1:
-        raise ValueError("positive enumeration limit required")
-    module = ir.parse(text) if isinstance(text, str) else text
-    module.verify()
-    ops = list(ir.entry_function(module).body.block.ops)
+def dispatch_candidates(design, ops, *, limit, regions_only):
     positions = {op: i for i, op in enumerate(ops)}
     choices, regions, refusals = [], [], []
     guards = {}

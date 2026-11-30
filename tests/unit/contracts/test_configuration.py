@@ -90,7 +90,7 @@ def test_configuration_does_not_execute_arbitrary_python(source, tmp_path):
 
 
 def test_source_comparison_rejects_real_drift_without_needing_specir():
-    module = importlib.util.spec_from_file_location("source_check", DESIGNS / "check_source.py")
+    module = importlib.util.spec_from_file_location("source_check", ROOT / "tests/integration/contracts/check_source.py")
     checker = importlib.util.module_from_spec(module)
     module.loader.exec_module(checker)
     design = load_design(DESIGNS / "gemmini/spec")

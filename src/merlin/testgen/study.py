@@ -38,7 +38,7 @@ def _producer(python) -> dict:
 
 def capture_workload(design, workload_id, mapping, producer, settings, dest):
     from merlin.api import prepare
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
 
     workload = next(
         (w for w in design.application["workloads"] if w["id"] == workload_id), None

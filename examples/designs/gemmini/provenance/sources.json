@@ -97,6 +97,6 @@
       "LOOP_WS_CONFIG_SPAD_AB.loop_ws_config_spad_ab.equations"
     ],
     "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
-    "command": "python examples/designs/check_source.py examples/designs/gemmini/spec"
+    "command": "python tests/integration/contracts/check_source.py examples/designs/gemmini/spec"
   }
 }

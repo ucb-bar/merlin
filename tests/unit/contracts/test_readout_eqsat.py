@@ -3,7 +3,7 @@ from itertools import permutations
 import pytest
 from xdsl.dialects import arith, builtin, equivalence
 
-from merlin.compiler.global_opt.readout_eqsat import read_orders, readout_graph
+from merlin.compiler.discovery.readout_eqsat import read_orders, readout_graph
 
 
 def test_guarded_closure_is_read_from_typed_ssa():
