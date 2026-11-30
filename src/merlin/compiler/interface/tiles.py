@@ -68,6 +68,9 @@ def verify_tile(op, design):
     mapping = attrs["mapping"]
     if mapping not in design.software["mappings"] or attrs != _pins(design, mapping):
         raise InterfaceError("tile mapping, unit or contract digest differs from the selected design")
+    from merlin.contracts.forbidden import forbidden, instruction_uses, refuse
+
+    refuse(forbidden(design), instruction_uses(design, mapping), what=f"tile {mapping}")
     inputs, output = _types(design, mapping, len(op.operands) == 3)
     if [v.type for v in op.operands] != inputs or [v.type for v in op.results] != [output]:
         raise InterfaceError(f"{mapping} tile expects {inputs} -> {output}")
