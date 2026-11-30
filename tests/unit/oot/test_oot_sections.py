@@ -157,13 +157,13 @@ def _fake_engine(monkeypatch, tmp_path, cycles):
 
     seen = []
 
-    def one(repo, command, plan, program, index, seed, dest, **kwargs):
+    def build(repo, command, plan, program, index, seed, dest, **kwargs):  # compiled, linked and run
         data = kwargs["goldens"]
         assert program.family == "whole_phase" and data
         seen.append(kwargs)
-        return execution.Outcome(program.name, program.family, {}, True, cycles=cycles(len(seen)))
+        return execution.Outcome(program.name, program.family, {}, True, cycles=cycles(len(seen))), None
 
-    monkeypatch.setattr(execution, "_one", one)
+    monkeypatch.setattr(execution, "_build", build)
     monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls: Tools()))
     sims = fake_sims(tmp_path / "sims", monkeypatch, "cycle-approx")
     return make_compiler(tmp_path / "repo"), sims, seen

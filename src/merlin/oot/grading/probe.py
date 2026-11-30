@@ -61,6 +61,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from merlin.common import cpu_pool
+from merlin.oot.grading import families
 from merlin.oot.repository import forms
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import OUTPUT, Manifest, load
@@ -162,8 +163,10 @@ def matmul_chain_program(m: int, k: int, n: int) -> str:
 """
 
 
-# Program classes a manifest can list under "accepts".
-PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmul_chain": matmul_chain_program}
+# Program classes a manifest can list under "accepts": the products above, and the families cut from a
+# real model (merlin.oot.grading.families), which draw their own shapes.
+PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmul_chain": matmul_chain_program,
+            **{name: family.program for name, family in families.FAMILIES.items()}}  # fmt: skip
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
@@ -201,6 +204,10 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
             programs.append(Program(f"{kind}_{mapping}_{i}", tile_program(selected, mapping, seeded=seeded),
                                     shape, kind))
+            continue
+        if kind in families.FAMILIES:
+            shape, text = families.draw(kind, rng, max_dim)
+            programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind))
             continue
         if forms.is_form(kind):
             shape, extra = forms.draw_shape(rng, kind, max_dim)
