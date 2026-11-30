@@ -61,4 +61,6 @@ def test_gemmini_mx_accumulator_rows_are_words_of_two_memories_and_one_command_i
     assert m.provenance["memory.accumulator.row_bits"].startswith("1024 = ")
     # the design marks MX_READ_SMEM disabled: no module of this elaboration decodes funct 28
     assert [i for i in m.decoded if not m.decodes(i)] == ["MX_READ_SMEM"]
-    assert {u.quantity for u in m.unknowns} == {"unit.kind"}
+    # the weight-stationary mesh is 16 x 16 PEs of 2 x 2 multipliers: no two-dimensional array fact to compare
+    assert m.array_edge == 16 and m.provenance["array_edge.rtl"].startswith("no square two-dimensional RTL compute array")
+    assert not m.unknowns
