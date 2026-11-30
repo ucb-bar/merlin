@@ -42,3 +42,23 @@ def test_bounds_and_transpose(tmp_path, monkeypatch, weight_on_left):
     record.arguments[0].kind = record.arguments[1].kind = "input"
     with pytest.raises(ValueError, match="stored weight"):
         panels.panel_from_program(bundle, program, (2, 3, 2))
+
+
+def test_fp32_matmul_checks_initializer_and_ssa_edges():
+    text = """builtin.module {
+      func.func @f(%x: tensor<2x2xf32>) -> tensor<2x2xf32> {
+        %zero = arith.constant 0.0 : f32
+        %init = tensor.splat %zero : tensor<2x2xf32>
+        %out = linalg.matmul ins(%x, %x : tensor<2x2xf32>, tensor<2x2xf32>)
+                             outs(%init : tensor<2x2xf32>) -> tensor<2x2xf32>
+        func.return %out : tensor<2x2xf32>
+      }
+    }"""
+    product = next(op for op in ir.parse(text).walk() if op.name == "linalg.matmul")
+    assert ir.fp32_matmul(product)
+    body = product.body.block
+    mul, add, _ = body.ops
+    add.operands = [mul.result, body.args[1]]
+    assert not ir.fp32_matmul(product)
+    nonzero = ir.parse(text.replace("constant 0.0", "constant 1.0"))
+    assert not ir.fp32_matmul(next(op for op in nonzero.walk() if op.name == "linalg.matmul"))
