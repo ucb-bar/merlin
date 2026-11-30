@@ -120,6 +120,12 @@ LOOP_WS_LOOP_WS_RS2_FIELDS = fields([
 ])
 
 LOOP_WS_CONFIG_BOUNDS_LOOP_WS_CONFIG_BOUNDS_RS1_FIELDS = fields([
+    ('pad_i', 0, 16),
+    ('pad_j', 16, 16),
+    ('pad_k', 32, 16),
+])
+
+LOOP_WS_CONFIG_BOUNDS_LOOP_WS_CONFIG_BOUNDS_RS2_FIELDS = fields([
     ('i', 0, 16),
     ('j', 16, 16),
     ('k', 32, 16),
@@ -586,7 +592,7 @@ ISA = {
           'requirement': None,
           "registers": [
               {"register": 'rs1', "width": 64, "fields": LOOP_WS_CONFIG_BOUNDS_LOOP_WS_CONFIG_BOUNDS_RS1_FIELDS},
-              {"register": 'rs2', "width": 64, "fields": LOOP_WS_CONFIG_BOUNDS_LOOP_WS_CONFIG_BOUNDS_RS1_FIELDS},
+              {"register": 'rs2', "width": 64, "fields": LOOP_WS_CONFIG_BOUNDS_LOOP_WS_CONFIG_BOUNDS_RS2_FIELDS},
           ]},
      ],
     },
