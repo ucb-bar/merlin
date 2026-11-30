@@ -23,6 +23,10 @@ round whose gating ladder passed, and the run keeps the best-scoring round (see 
     "objective": {"tier": "perf", "metric": "speedup", "min_gain": 0.02, "target": 1.5},
     "stage": "performance"
 
+A ``"stages"`` list runs the config as stages (functional, performance, full-model), each choosing its tiers
+and overriding the rest; :mod:`merlin.agent.stages` reads it, :func:`load_config` loads the base. A tier marked
+``"exclusive": "fpga"`` holds a host-wide limit of one while it runs (see :class:`GradeTier`).
+
 The agent's tools are never listed here directly: the experiment's level grants
 them, and ``with`` / ``without`` ablate (see :mod:`merlin.agent.experiments`).
 
@@ -80,6 +84,9 @@ class GradeTier:
     # A measure tier runs after the ladder, only when the ladder passed, and never changes passed. Its
     # result is recorded like an advisory tier's (Verdict.measured); an objective reads its score from it.
     measure: bool = False
+    # A host-wide resource only one tier may use at a time (e.g. "fpga"): the tier holds
+    # merlin.common.cpu_pool.limit(exclusive, 1) while it runs, so parallel pipelines queue for it.
+    exclusive: str | None = None
 
 
 @dataclass(frozen=True)
@@ -249,6 +256,8 @@ class RunConfig:
     objective: Objective | None = None
     # A stage name: the best round's commit in oot.git is also tagged with it (moved if it exists).
     stage: str | None = None
+    # The stage section of every round's brief, written by the stage driver (merlin.agent.stages).
+    stage_brief: str | None = None
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
@@ -265,6 +274,9 @@ class RunConfig:
         mixed = [t.name for t in self.tiers if t.measure and (t.final or t.advisory)]
         if mixed:
             raise ConfigError(f"grader tiers {mixed} are measure and also final or advisory; a tier is one of them")
+        unnamed = [t.name for t in self.tiers if t.exclusive is not None and not _STAGE.fullmatch(t.exclusive)]
+        if unnamed:
+            raise ConfigError(f"grader tiers {unnamed}: exclusive must name a resource (letters, digits, '.', '_', '-')")
         if all(t.final or t.advisory or t.measure for t in self.tiers):
             raise ConfigError(
                 "grader.tiers needs a tier that is not final and not advisory and not measure: only those grade rounds"
@@ -500,6 +512,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
                 final=bool(t.get("final", False)),
                 advisory=bool(t.get("advisory", False)),
                 measure=bool(t.get("measure", False)),
+                exclusive=None if t.get("exclusive") is None else str(t["exclusive"]),
             )
             for t in map(_tier, grader.get("tiers", ()))
         ),
