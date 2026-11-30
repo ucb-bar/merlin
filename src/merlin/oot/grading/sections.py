@@ -443,7 +443,10 @@ def grade(repo: Path, bundle: Path, *, granularity: str = "auto", program: str |
     passed = bool(checks) and all(c["passed"] for c in checks) and found.capture.get("ok", False)
     if not found.capture.get("ok", False):
         checks.insert(0, {"name": "capture", "passed": False, "detail": json.dumps(_plain(found.capture))[:2000]})
-    extrapolated = sum(seconds.get(o.name, 0) * o.group.multiplicity for o in found.chosen if o.occurrence == 1)
+    # The engine time the measured signatures would take at their multiplicity: the whole model's when complete,
+    # else the share ``estimate.coverage.represented.work`` of it.
+    extrapolated = sum(seconds.get(o.name, 0) * o.group.multiplicity for o in found.chosen
+                       if o.occurrence == 1 and cycles.get(o.name))  # fmt: skip
     correct = sum(c["passed"] for c in checks)
     model = f"{found.workload}/{found.format}"
     summary = (f"{model}: {correct}/{len(checks)} {'unique sections' if mode == 'separate' else 'stitched phases'} "
