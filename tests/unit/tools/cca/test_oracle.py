@@ -108,3 +108,37 @@ def test_a_wrong_value_or_a_command_never_issued_is_a_mismatch_and_an_unknown_va
     assert (r["verdict"], r["first_mismatch"]["index"], r["first_mismatch"]["executed"]) == ("mismatch", 2, None)
     r = compare(EXECUTED, lifted([(0x1018, "LOAD_CMD", {"rs1": None, "rs2": 0x40}), STORE_EVENT], "returned from the entry"))
     assert (r["verdict"], r["unknown_operands"]) == ("ok", 1)
+
+
+def branch(imm, rs1, rs2, f3):
+    imm &= 0x1FFF
+    return ((imm >> 12 & 1) << 31) | ((imm >> 5 & 0x3F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) \
+        | ((imm >> 1 & 0xF) << 8) | ((imm >> 11 & 1) << 7) | 0x63
+
+
+def test_the_trace_records_where_each_branch_and_indirect_jump_went_outside_skipped_calls():
+    run = [
+        (0x100C, 0x008000EF, [(1, 0x1010)]),     # jal ra, 0x1014: the entry's call
+        (0x1014, branch(8, 0, 0, 0), []),         # beq x0, x0, +8: taken
+        (0x101C, branch(8, 0, 0, 1), []),         # bne x0, x0, +8: not taken
+        (0x1020, 0x020000EF, [(1, 0x1024)]),     # jal ra, 0x1040: a skipped call
+        (0x1040, branch(8, 0, 0, 0), []),         # inside it: not part of the path
+        (0x1048, 0x00008067, []),                 # its ret
+        (0x1024, 0x0002_8067, []),                # jalr x0, 0(x5) to 0x1030
+        (0x1030, 0x8082, []),                     # c.jr ra (ret) back to 0x1010: the window ends
+        (0x1010, 0x00000013, []),
+    ]
+    lines = [f"core   0: 3 0x{pc:016x} (0x{word:08x})" + "".join(f" x{r:<2} 0x{v:016x}" for r, v in writes)
+             for pc, word, writes in run]
+    path = commands(lines, entry=0x1014, skip={0x1040}).path
+    assert path.branches == {0x1014: bytearray([1]), 0x101C: bytearray([0])}
+    assert path.jumps == {0x1024: [0x1030]}  # the window ends before the return resolves
+    assert commands(lines, entry=0x1014).path.branches[0x1040] == bytearray([1])
+
+
+def test_a_full_lift_reaches_the_end_of_the_program_and_a_departure_from_the_path_is_its_own_verdict():
+    r = compare(EXECUTED, lifted([LOAD_EVENT, STORE_EVENT], "the program called exit"))
+    assert (r["verdict"], r["full"]) == ("ok", True)
+    assert compare(EXECUTED, lifted([LOAD_EVENT, STORE_EVENT], "step budget of 9 instructions reached"))["full"] is False
+    r = compare(EXECUTED, lifted([LOAD_EVENT], "left the executed path at bne a0, a1, +8: execution 2 went to 0x10"))
+    assert (r["verdict"], r["full"]) == ("diverged", False)

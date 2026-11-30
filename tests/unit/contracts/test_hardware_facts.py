@@ -166,11 +166,11 @@ def test_fact_set_written_by_circt_round_trips_through_load(tmp_path):
 
 
 CIRCT = os.environ.get("MERLIN_CIRCT_FACTS")
-DONOR = os.environ.get("MERLIN_GEMMINI_FACTS")
+DONOR = os.environ.get("MERLIN_GEMMINI_DONOR_FACTS")
 
 
 @pytest.mark.skipif(not (CIRCT and DONOR), reason="set MERLIN_CIRCT_FACTS (merlin circt output root) and "
-                    "MERLIN_GEMMINI_FACTS (the donor introspection facts.json)")
+                    "MERLIN_GEMMINI_DONOR_FACTS (the donor introspection facts.json)")
 def test_gemmini_values_equal_the_donor_introspection_at_the_same_quantities():
     facts = hardware_facts.load(DESIGNS / "gemmini" / "spec", Path(CIRCT) / "gemmini").facts
     donor = json.loads(Path(DONOR).read_text())["facts"]

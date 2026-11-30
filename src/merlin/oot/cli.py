@@ -6,8 +6,9 @@ grading verdict, so they can be grader tiers; with no repository argument they g
 ``rtl-checks`` is advisory: its verdict says ``"advisory": true`` and never gates a grade.
 ``run`` and ``qualify`` take ``--fidelity LEVEL`` (the first usable option of the design's
 ``sims/<LEVEL>.json``) or ``--engine NAME`` (that option only); ``sims`` lists them.
-``run`` given several compilers (directories, or ``PATH@REV`` git revisions) grades them together
-on the same programs and compares them (:mod:`merlin.oot.grading.versions`).
+``run`` and ``qualify`` given several compilers (directories, or ``PATH@REV`` git revisions) grade them
+together on the same programs (sites, phases) and compare them (:mod:`merlin.oot.grading.versions`);
+``qualify --baseline`` measures one compiler's speed against another without letting the baseline fail it.
 """
 
 from __future__ import annotations
@@ -116,7 +117,7 @@ def _probe(args) -> int:
 def _compile(args) -> int:
     try:
         record = probe.compile(_repo(args), args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
-                               bundle=args.bundle)
+                               bundle=args.bundle, context=args.context)
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -185,28 +186,48 @@ def _run_versions(args) -> int:
     return 0 if result["passed"] else 1
 
 
+def _sites(value: str) -> int | None:
+    """``--sites N`` or ``--sites all`` (None: every eligible site)."""
+    if value.strip().lower() == "all":
+        return None
+    count = int(value)
+    if count < 1:
+        raise ValueError(f"--sites must be at least 1 or 'all', not {value}")
+    return count
+
+
 def _qualify(args) -> int:
-    from merlin.oot.grading import qualify
+    """``merlin oot qualify``: one compiler (``--baseline`` measures its speed against another), or several
+    versions graded together (``A B@REV ...``, as ``run`` grades them), on sites or whole phases."""
+    from merlin.oot.grading import phase, qualify
 
     bundle = args.bundle or paths.env(QUALIFY_BUNDLE)
     if not bundle:
         print(f"error: no model bundle: pass --bundle or set {QUALIFY_BUNDLE} (environment or .env)", file=sys.stderr)
         return 2
+    several = len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo)
     try:
+        base = execution.baseline_repo(args.baseline, args.baseline_from_env)
         options = dict(program=args.program, sandbox=args.sandbox, out=args.out, timeout_s=args.timeout,
-                       isa=args.isa, **_simulator(args))  # fmt: skip
+                       isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args))  # fmt: skip
         if args.whole_phase:
-            from merlin.oot.grading.phase import qualify_phase
-
             if not (args.fidelity or args.engine):
                 options["fidelity"] = "cycle-accurate"  # a whole phase is graded on RTL unless told otherwise
             if args.out:
                 disk.check_free(args.out, what="whole-phase qualification", cap=disk.size(disk.GRADE_FLOOR))
-            result = qualify_phase(_repo(args), Path(bundle).resolve(), keep=args.keep, **options)
         else:
-            result = qualify.qualify(_repo(args), Path(bundle).resolve(), count=args.sites, seed=args.seed,
-                                     max_macs=args.max_macs, jobs=args.jobs, **options)  # fmt: skip
-    except (execution.ToolsMissing, disk.DiskFull, OSError, ValueError) as exc:
+            options |= dict(count=args.sites, seed=args.seed, max_macs=args.max_macs)
+        if several:  # every version on the same sites (or phases); the baseline, if any, is graded first
+            specs = [*([str(base)] if base is not None else []), *(str(r) for r in args.repo)]
+            grading = (phase.grade if args.whole_phase else qualify.grade)(specs, Path(bundle).resolve(), **options)
+            result = grading.verdict()
+            if not args.verdict:
+                result = {**result, "grading": grading.to_dict()}
+        elif args.whole_phase:
+            result = phase.qualify_phase(_repo(args), Path(bundle).resolve(), baseline=base, **options)
+        else:
+            result = qualify.qualify(_repo(args), Path(bundle).resolve(), baseline=base, **options)
+    except (execution.ToolsMissing, disk.DiskFull, grading_versions.VersionError, OSError, ValueError) as exc:
         if args.verdict:  # no engine or no bundle on this host is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -380,7 +401,7 @@ def _register_rtl_checks(commands) -> None:
         "rtl-checks", help="advisory RTL checks on the accelerator commands compiled programs issue"
     )
     rc.add_argument("repo", type=Path, nargs="?")
-    rc.add_argument("--facts", type=Path, help="RTL facts (default: $MERLIN_RTL_FACTS)")
+    rc.add_argument("--facts", type=Path, help="merlin circt extract output directory (default: $MERLIN_RTL_FACTS)")
     rc.add_argument("--design", type=Path, help="the design whose rtl-checks.json holds the command protocol "
                     "(default: $MERLIN_OOT_DESIGN, else examples/designs/<target>)")  # fmt: skip
     rc.add_argument("--count", type=int, default=3)
@@ -548,26 +569,36 @@ def register(commands) -> None:
                     help="keep every program's ELF, objects and harness (default: passing programs keep only records)")
     ex.set_defaults(func=_run)
     qu = commands.add_parser("qualify", help="compile and run a model's own contraction sites, checked per site")
-    qu.add_argument("repo", type=Path, nargs="?")
+    qu.add_argument("repo", type=Path, nargs="*", metavar="REPO[@REV]",
+                    help="the compiler (default: $MERLIN_LOOP_WORKSPACE); several, or PATH@REV revisions, are "
+                    "graded together on the same sites (or phases) and compared with the first")  # fmt: skip
     qu.add_argument("--bundle", type=Path,
                     help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE, environment or .env)")
     qu.add_argument("--program", help="one program of the bundle (default: all)")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
-    qu.add_argument("--sites", type=int, default=3, help="how many contraction sites to run")
+    qu.add_argument("--sites", type=_sites, default=3, metavar="N|all",
+                    help="how many contraction sites to run, or 'all' (every eligible site)")
     qu.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
     _simulator_options(qu, execution.DEFAULT_FIDELITY)
-    qu.add_argument("--max-macs", type=int, default=1 << 21, help="skip sites with more multiply-accumulates")
+    qu.add_argument("--max-macs", type=int, default=1 << 21,
+                    help="skip sites with more multiply-accumulates (0: no bound)")
     qu.add_argument("--timeout", type=float, default=600.0, help="seconds per compile and per engine run")
-    qu.add_argument("--jobs", type=int, help=JOBS_HELP)
+    qu.add_argument("--jobs", type=int, help=JOBS_HELP + "; --whole-phase: by default no more phases in flight than "
+                    "the engine's run.concurrency")  # fmt: skip
     qu.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
     qu.add_argument(
         "--out", type=Path, help="where ELFs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., else a temp dir)"
     )
+    qu.add_argument("--baseline", type=Path, metavar="REPO[@REV]",
+                    help="a second compiler run on the same sites (or phases) and operands: per-site cycles side by "
+                    "side and a geomean speedup; a site it fails never fails the candidate")  # fmt: skip
+    qu.add_argument("--baseline-from-env", action="store_true",
+                    help="without --baseline, compare with $MERLIN_BASELINE (a seeded run's seed version), when set")
     qu.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     qu.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
     qu.add_argument("--keep", action="store_true",
-                    help="--whole-phase: keep every phase's ELF and captured bytes (default: a passing phase keeps "
-                    "its records only, and no phase keeps capture.bin once its ELF holds the bytes)")  # fmt: skip
+                    help="keep every site's (or phase's) ELF, objects and harness (default: a passing one keeps its "
+                    "records only, and no phase keeps capture.bin once its ELF holds the bytes)")  # fmt: skip
     qu.set_defaults(func=_qualify)
     si = commands.add_parser("sims", help="list each design's simulators per fidelity level: availability on this "
                              "host, pin state and the one a run would choose")  # fmt: skip
@@ -591,6 +622,7 @@ def register(commands) -> None:
     comp.add_argument("--out", type=Path, required=True)
     comp.add_argument("--timeout", type=float, default=600.0)
     comp.add_argument("--sandbox", action="store_true", help="run the repository's code under codex sandbox")
+    comp.add_argument("--context", type=Path, help="context.json emitted for this program by oot lower")
     comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
     comp.set_defaults(func=_compile)
     new = commands.add_parser("new", help="create a repository in the merlin.oot layout")

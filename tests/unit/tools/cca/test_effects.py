@@ -19,6 +19,16 @@ def test_expressions_compute_exactly_and_unknown_inputs_make_them_unknown():
         Expr("a ** 2", NAMES)
 
 
+def test_latest_falls_back_only_when_the_command_has_not_executed():
+    expr = Expr("a == latest(CFG.store.stride, a)", NAMES)
+    assert expr({"a": 1}) == 1  # no store-form CFG yet: the register still holds what it held
+    assert expr({"a": 1, "CFG.store.stride": 1}) == 1
+    assert expr({"a": 1, "CFG.store.stride": 0}) == 0
+    assert expr({"a": 1, "CFG.store.stride": None}) is None  # executed with an unknown value
+    with pytest.raises(EffectError, match="unsupported"):
+        Expr("latest(a + b, 0)", NAMES)
+
+
 def test_a_footprint_needs_its_requirement_and_every_term():
     region = Region(None, address=Expr("a", NAMES), row_bytes=Expr("b * element_bytes", NAMES | {"element_bytes"}),
                     rows=Expr("2", NAMES), row_stride=Expr("CFG.store.stride", NAMES))

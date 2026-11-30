@@ -1,0 +1,158 @@
+"""Capture and replay the finite FP8 operand quantizer and ordered BF16 contraction."""
+
+import json
+from pathlib import Path
+
+from merlin.contracts.quant_proof import floating_recipe
+from merlin.contracts.tile_runner import run
+from merlin.contracts.virtual import virtual_files
+
+
+def _model(recipe):
+    import torch
+    from torchao.float8.float8_utils import to_fp8_saturated
+
+    class OrderedProduct(torch.nn.Module):
+        def quantize(self, value):
+            finite = value.clamp(-recipe["max_magnitude"], recipe["max_magnitude"])
+            # The halfway value rounds to the even, smallest normal E4M3 significand.
+            normal_or_zero = torch.where(finite.abs() < recipe["flush_below"], finite * 0., finite)
+            return to_fp8_saturated(normal_or_zero, torch.float8_e4m3fn)
+
+        def forward(self, lhs, rhs):
+            a, b = self.quantize(lhs), self.quantize(rhs)
+            x, w = a.float(), b.float()
+            if not recipe["transpose_weights"]:
+                w = w.transpose(0, 1)
+            m, n, k = recipe["tile_mnk"]
+            acc = torch.zeros((m, n), dtype=torch.bfloat16)
+            for i in range(k):
+                # A pair of four-significand-bit E4M3 operands has an exact BF16 product.
+                product = x[:, i:i+1] * w[:, i:i+1].transpose(0, 1)
+                acc = (acc.float() + product).to(torch.bfloat16)
+            return a, b, acc
+
+    return OrderedProduct()
+
+
+def _inputs(recipe):
+    import numpy as np
+
+    m, n, k = recipe["tile_mnk"]
+    threshold = np.float32(recipe["flush_below"])
+    lo, hi = np.nextafter(threshold, np.float32(0)), np.nextafter(threshold, np.float32(1))
+    values = np.array([0., -0., lo, threshold, hi, -lo, -threshold, -hi,
+                       1.0625, -1.1875, 16., -16., 300., -320., .125, .5, -.25], np.float32)
+    rng = np.random.default_rng(11)
+    def operand(shape):
+        data = rng.choice(values, size=shape)
+        data.flat[:min(data.size, len(values))] = values[:data.size]
+        return data
+
+    return operand((m, k)), operand((n, k) if recipe["transpose_weights"] else (k, n))
+
+
+def _quantized_bytes(array, recipe):
+    """Independent E4M3 conversion then device subnormal flush, including signed zeros."""
+    import ml_dtypes
+    import numpy as np
+
+    value = np.clip(array, -recipe["max_magnitude"], recipe["max_magnitude"]).astype(ml_dtypes.float8_e4m3fn)
+    bits = value.view(np.uint8)
+    return np.where(bits & 0x78 == 0, bits & 0x80, bits).astype(np.uint8)
+
+
+def replay(directory):
+    """Compare framework, executed frontend IR and generated virtual tile against stored bytes."""
+    import numpy as np
+    import torch
+    from merlin.verification.reference import evaluate, parse
+
+    directory = Path(directory)
+    recipe = json.loads((directory / "recipe.json").read_text())
+    with np.load(directory / "tensors.npz", allow_pickle=False) as data:
+        inputs = [data["lhs"], data["rhs"]]
+        if not all(np.isfinite(x).all() for x in inputs):
+            raise ValueError("raw finite operand profile requires finite f32 input")
+        expected = [data["lhs_fp8"], data["rhs_fp8"], data["result_bf16"]]
+    eager = torch.export.load(directory / "program.pt2").module()(*(torch.from_numpy(x) for x in inputs))
+    actual = evaluate(parse((directory / "program.mlir").read_text()), inputs)
+    for i, dtype in enumerate((np.uint8, np.uint8, np.uint16)):
+        framework_bits = eager[i].contiguous().view(torch.uint8 if i < 2 else torch.uint16).numpy()
+        np.testing.assert_array_equal(framework_bits, expected[i], strict=True)
+        np.testing.assert_array_equal(actual[i].view(dtype), expected[i], strict=True)
+    for operand, bits in zip(inputs, expected[:2], strict=True):
+        np.testing.assert_array_equal(_quantized_bytes(operand, recipe), bits, strict=True)
+    mapping = recipe["mapping"]
+    output = run(directory, directory / "tests/tile" / f"{mapping}.mlir", mapping,
+                 expected[0].tobytes(), expected[1].tobytes())
+    if output != expected[2].astype("<u2").tobytes():
+        raise AssertionError("virtual tile bytes differ from the ordered framework result")
+    return {"checked_operand_bytes": expected[0].size + expected[1].size, "checked_result_words": expected[2].size,
+            "torchao": "executed", "model2mlir": "interpreted", "virtual_tile": "executed",
+            "machine_execution": "unmeasured", "full_model_quality": "unmeasured"}
+
+
+def verify_frontend_roundtrip(directory):
+    """Regenerate the recorded source SSA from the serialized export and captured inputs."""
+    import numpy as np
+    import torch
+    from m2m import convert
+
+    directory = Path(directory)
+    with np.load(directory / "tensors.npz", allow_pickle=False) as data:
+        args = tuple(torch.from_numpy(data[name]) for name in ("lhs", "rhs"))
+    compiled = convert(torch.export.load(directory / "program.pt2"), args)
+    compiled.module.verify()
+    if compiled.mlir_text != (directory / "program.mlir").read_text():
+        raise AssertionError("model2MLIR output differs from the capsule's recorded source SSA")
+
+
+def capture(design, mapping, directory, *, logical_inputs=None):
+    """Produce a real TorchAO export and a closed model2MLIR program for one design tile."""
+    import numpy as np
+    import torch
+    from m2m import convert
+
+    directory = Path(directory)
+    recipe = floating_recipe(design, mapping)
+    if recipe is None:
+        raise ValueError("mapping has no supported finite FP8 to ordered BF16 profile")
+    if logical_inputs is None:
+        inputs = _inputs(recipe)
+    else:
+        m, n, k = recipe["tile_mnk"]
+        lhs, rhs = (np.asarray(value) for value in logical_inputs)
+        for value, shape in ((lhs, (m, k)), (rhs, (k, n))):
+            if value.shape != shape or value.dtype != np.float32 or not np.isfinite(value).all():
+                raise ValueError(f"expected finite logical float32 operand of shape {shape}")
+        inputs = (np.ascontiguousarray(lhs), np.ascontiguousarray(rhs.T if recipe["transpose_weights"] else rhs))
+    if directory.exists() and any(directory.iterdir()):
+        raise FileExistsError(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    recipe.update(mapping=mapping, design_sha256=design.sha256)
+    model = _model(recipe)
+    args = tuple(torch.from_numpy(v) for v in inputs)
+    module = torch.export.export(model, args)
+    converted = convert(module, args)
+    converted.module.verify()
+    if any(op.name == "func.call" for op in converted.module.walk()):
+        raise ValueError("model2MLIR emitted an opaque call in the FP8 program")
+    torch.export.save(module, directory / "program.pt2")
+    (directory / "program.mlir").write_text(converted.mlir_text)
+    (directory / "recipe.json").write_text(json.dumps(recipe, indent=2) + "\n")
+    a, w, out = model(*args)
+    np.savez(directory / "tensors.npz", lhs=inputs[0], rhs=inputs[1], lhs_fp8=a.view(torch.uint8).numpy(),
+             rhs_fp8=w.view(torch.uint8).numpy(), result_bf16=out.view(torch.uint16).numpy())
+    generated = virtual_files(design)
+    for name in ("dialect/tile/tile.py", f"tests/tile/{mapping}.mlir"):
+        dest = directory / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(generated[name])
+    report = replay(directory)
+    (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    (directory / "test_replay.py").write_text(
+        "from pathlib import Path\nfrom merlin.testgen.float_quant import replay, verify_frontend_roundtrip\n\n\n"
+        "def test_quantized_tile():\n    replay(Path(__file__).parent)\n\n\n"
+        "def test_frontend_roundtrip():\n    verify_frontend_roundtrip(Path(__file__).parent)\n")
+    return report

@@ -23,7 +23,7 @@ Each folder here is one experiment: a task an agent attempts on the Gemmini desi
    `python -m merlin.agent doctor <run.json>` runs the live checks: the sandbox hides Merlin's source, the tool broker answers, graders can import Merlin, each level's tools load, model and effort are pinned, and private grader directories are hidden.
 
    `--plan` lists every run with its directory and status, and the problems that would make the study invalid: an unknown tool, two arms with the same grant, a tool that cannot be served, a missing tool input, or an unpinned model or effort.
-4. **RTL facts (compiler experiment).** `compiler/run.json` supplies EL3's `cca` with `examples/designs/gemmini/cca.json` and the RTL facts, and EL4's `circt` with the same facts, through `task.tool_inputs`; the facts directory is `$MERLIN_GEMMINI_FACTS_DIR` (set it in the environment or `.env`). Extract it once with `merlin circt extract ... --name gemmini --out out/tools/circt/gemmini` (the full command is in [`../README.md`](../README.md#rtl-facts)), set `MERLIN_GEMMINI_FACTS_DIR` to that directory, and check it with `python -m merlin.agent doctor examples/designs/gemmini/experiments/compiler/study.json`, which reports each arm's inputs, calls the tools on them and confirms the agent's sandbox cannot read them at any level.
+4. **RTL facts (compiler experiment).** `compiler/run.json` supplies EL3's `cca` with `examples/designs/gemmini/cca.json` and the RTL facts, and EL4's `circt` with the same facts, through `task.tool_inputs`; the facts directory is `$MERLIN_GEMMINI_FACTS` (set it in the environment or `.env`). Extract it once with `merlin circt extract ... --name gemmini --out out/tools/circt/gemmini` (the full command is in [`../README.md`](../README.md#rtl-facts)), set `MERLIN_GEMMINI_FACTS` to that directory, and check it with `python -m merlin.agent doctor examples/designs/gemmini/experiments/compiler/study.json`, which reports each arm's inputs, calls the tools on them and confirms the agent's sandbox cannot read them at any level.
 
 ## Run
 
@@ -31,12 +31,12 @@ Each folder here is one experiment: a task an agent attempts on the Gemmini desi
 python -m merlin.agent study examples/designs/gemmini/experiments/raw-matmul/study.json         # every arm
 python -m merlin.agent study examples/designs/gemmini/experiments/raw-matmul/study.json --only EL3
 python -m merlin.agent run   examples/designs/gemmini/experiments/raw-matmul/run.json --level 2  # one run
-python -m merlin.agent status out/agent/studies/gemmini-raw-matmul-levels/EL2/rep-0
+python -m merlin.agent status out/experiments/gemmini/raw-matmul/runs/<id>-study/EL2/rep-0
 ```
 
-- Runs go to `out/agent/studies/<study>/<grant id>/rep-<k>/`.
+- A study is one run of its experiment: `out/experiments/gemmini/<experiment>/runs/<UTC time>-study/<grant id>/rep-<k>/` ([docs/out-layout.md](../../../docs/out-layout.md)). A single `run` goes to `out/experiments/gemmini/<experiment>/runs/<UTC time>-run/`. `merlin out ls` lists them.
 - `--parallel N` (or `"parallel": N` in `study.json`) runs up to N runs at once, each in its own process. Each run's output goes to `console.txt` in its run directory, and the terminal shows one line per start and finish. If a run fails, the study reports it and finishes the others; start the study again to retry it. The results are the same whatever N is. All runs share the machine's CPU allowance (`MERLIN_CPUS`, default all CPUs), and grading goes first, so N mostly sets how many agent sessions run at once. Check the plan first: `--plan` shows how many will run at once.
-- Running the study again skips finished runs and resumes interrupted ones, such as after a rate limit or quota stop (exit code 3).
+- Running the study again continues its newest run: it skips finished runs and resumes interrupted ones, such as after a rate limit or quota stop (exit code 3). Once every arm has finished, starting the study again begins a new run; `--report` rebuilds the results of the newest one.
 - When it finishes, `results.md` and `results.json` in the study directory give, per arm: runs finished, runs solved, mean rounds, tokens and active time, and stop reasons.
 
 ## Make a new experiment

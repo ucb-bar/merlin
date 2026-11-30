@@ -42,7 +42,7 @@ def design():
     "obligation", [o for m in REPORT["mappings"] for o in m["obligations"]]
 )
 def test_obligation(obligation, design):
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
     from merlin.testgen.support import satisfies
 
     assert "case" in obligation, obligation
@@ -56,4 +56,6 @@ def test_obligation(obligation, design):
         for r in current["regions"]
         if r["mapping"] == case["mapping"]
     ]
-    assert satisfies(dict(case, regions=regions), obligation), obligation
+    groups = [{"exit": g["exit"], "parameters": g["parameters"], "sites": g["original_sites"]}
+              for g in current.get("grouped_products", ()) if g["mapping"] == case["mapping"]]
+    assert satisfies(dict(case, regions=regions, groups=groups), obligation), obligation

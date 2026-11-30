@@ -82,3 +82,48 @@ Original results remain attributed to their original compiler, frontend, simulat
   - there are no non-contraction device regions;
   - `merlin oot` repositories can take `merlin_iface` and declare their plan, dispatch forms, quantization schemes and knobs (`docs/oot-repository-format.md`, hooks), but no repository yet lowers a whole interface program with its host operations;
   - nothing is executed on a unit.
+
+### Atlas model2MLIR and OOT section compilation
+
+The Atlas application, instruction, mapping and numerical declarations live in
+`examples/designs/atlas/spec`. MXU1's anchored K32 reduction and MXU0's per-step
+reduction have different contracts even though their tensor element types match.
+The task's companion [Atlas OOT guide](../atlas-mlir/docs/merlin-oot.md) describes the
+native compiler. Its [section runner](../atlas-mlir/tools/model_section.py) and
+[replay instructions](../atlas-mlir/docs/merlin-model-sections.md) cover the workload path.
+
+1. `app.py` binds a workload and phase to a model2MLIR capture. Merlin follows the
+   live SSA edges of eligible rank-two FP32 products and distinguishes stored
+   weights from runtime inputs. The section records the original operation, shapes,
+   input provenance, window and reduction extent. Selection uses a recognized
+   multiply-add, its indexing and its arguments. A convolution can supply this
+   product after the frontend's im2col conversion.
+2. The OOT selects the admitted `reference_hw` TorchAO profile. For a complete
+   reduction the exporter observes each full parent operand, keeps its power-of-two
+   exponent fixed over K, pads the tail with positive zero and emits one bound
+   PyTorch call per instruction. The TorchAO export, interpreted model2MLIR and
+   the upstream reference check the quantized operands. MLIR carries the exact
+   FP8 and BF16 types and the SSA edge to each previous rounded partial.
+3. `merlin oot lower` checks the recipe, mapping, design and hardware identity.
+   The program receives a `merlin_iface.tile` for each explicitly bound call.
+   Placement records source tile counts and eligible reuse of weights or a
+   single-use BF16 partial. The OOT checks allocation and scheduling before
+   choosing physical reuse. Its compiler emits functional, virtual, timed machine
+   and LLVM IR, a machine image and an ISA word census. The instruction model
+   runs the emitted image and checks all outputs and the surrounding memory.
+4. After final readout the OOT restores the exponent sum. The upstream layer
+   wrapper supplies the destination cast and any bias. Separate receipts compare
+   these final values bitwise and report error against the unquantized source
+   product. Application quality thresholds and end-to-end performance remain open.
+
+The full FP32 phase interfaces are structural baselines with host placement. The
+complete-K model sections exercise authorized precision changes on selected live
+operands. Perplexity, action quality and end-to-end latency require a full-model run.
+
+The current local OOT descends from Nicolás Reed's Atlas PR 53. Its history
+includes the PR 48 timing rules and the runtime-alias fixes through `277df7b5`
+from PR 44. The later PR 44 loop-cache scheduler targets a different compiler
+interface. Merlin PR 65's complete-application cost comparison requires full host
+and device timings and a link model. Merlin PR 66's prerequisite checks target
+the historical source-proposal provider. Their pinned revisions remain available
+for those consumers. See [sources.lock.json](sources.lock.json).

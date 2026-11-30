@@ -37,6 +37,8 @@ class FormError(ValueError):
 
 def parse_form(name: str) -> frozenset[str]:
     """The features of a form name; raises :class:`FormError` for a name outside the grammar."""
+    if name == "dispatch_tile":
+        return frozenset({"tile"})
     head, *features = name.split("_")
     if head != PREFIX or any(f not in FEATURES for f in features) or len(set(features)) != len(features):
         raise FormError(f"{name!r} is not a dispatch form: dispatch[_feature...] with features from {FEATURES}")
@@ -82,7 +84,10 @@ def forms_of(text: str) -> list[dict[str, Any]]:
 
     rows = []
     for op in ir.entry_function(ir.parse(text)).body.block.ops:
-        if _name(op) == f"{DIALECT}.dispatch":
+        if _name(op) == f"{DIALECT}.tile":
+            rows.append({"form": "dispatch_tile", "sites": [], "unit": op.attributes["unit"].data,
+                         "mapping": op.attributes["mapping"].data})
+        elif _name(op) == f"{DIALECT}.dispatch":
             rows.append({"form": form_of(op), "sites": [s.data for s in op.attributes["sites"].data],
                          "unit": op.attributes["unit"].data})
     return rows
@@ -98,6 +103,8 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
     Arguments are the left operand(s), the right operand and the bias, in that order;
     the results are the committed values. ``unit`` names the dispatch's unit.
     """
+    if form == "dispatch_tile":
+        raise FormError("generate typed tile programs from a bound design and mapping")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()
     lhs, rhs = _tensor((*lead, m, k), "i8"), _tensor((*lead, k, n), "i8")

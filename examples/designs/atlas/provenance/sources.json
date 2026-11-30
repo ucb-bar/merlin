@@ -74,6 +74,6 @@
     ],
     "uncompared_private_payload_fields": [],
     "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
-    "command": "python examples/designs/check_source.py examples/designs/atlas/spec"
+    "command": "python tests/integration/contracts/check_source.py examples/designs/atlas/spec --adapter examples/designs/atlas/provenance/specir.py"
   }
 }

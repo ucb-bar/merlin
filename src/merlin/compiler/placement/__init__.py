@@ -1,7 +1,7 @@
 """Which unit runs each contraction, and what stays on the host.
 
 Legality is Merlin's: for every unit (a design description), shared discovery
-(``merlin.compiler.global_opt.discover``) matches the regions that unit can run exactly.
+(``merlin.compiler.discovery.discover``) matches the regions that unit can run exactly.
 That fixes, per contraction site, a menu of alternatives: the host (always legal) and each
 unit's regions rooted at the site (a bare contraction, or with its bias preload, rectifier
 and scaled exit absorbed). Pairs of products that share a retained operand are offered
@@ -9,10 +9,10 @@ separately.
 
 The choice among legal alternatives is the plan's (``merlin.plan``, ``placement``):
 
-    {"units": ["gemmini"],            # preference order; default: every unit, in the order given
+    {"units": ["unit_a"],            # preference order; default: every unit, in the order given
      "prefer": "largest",             # or "smallest": how many operations a dispatch absorbs
      "shared_operands": false,        # merge two bare products that retain one operand
-     "sites": {"matmul_7": "host", "matmul_9": {"unit": "gemmini", "variant": 0}}}
+     "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
 listed as sites too, so the record says why each one stays on the host.
@@ -114,7 +114,7 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
 
 def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None, identity=None) -> Placement:
     """Place every contraction site of a normalized (and transformed) program."""
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
 
     names = [d.name for d in designs]
     if len(set(names)) != len(names) or HOST in names:
@@ -136,8 +136,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         base = [r for r in found["regions"] if "retain" not in r["parameters"]]
         pairs.extend((design.name, r) for r in found["regions"] if "retain" in r["parameters"])
         if plan["automatic"] is not None:
-            from merlin.compiler.global_opt.residency import grouped_product_regions
-            stacks.extend((design.name, r) for r in grouped_product_regions(ops, base))
+            stacks.extend((design.name, r) for r in found.get("grouped_products", ()))
         for region in base:
             root = region["ops"][0]
             menus[root].setdefault(design.name, []).append(region)

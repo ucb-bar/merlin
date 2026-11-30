@@ -1,0 +1,197 @@
+"""Build replayable OOT test capsules from design arithmetic and program candidates."""
+
+import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+
+from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
+from merlin.compiler.discovery import discover
+from merlin.compiler.frontend import ir
+from merlin.contracts.virtual import virtual_tile_signatures
+from merlin.oot.repository.manifest import load as load_oot
+
+from .capsule_proofs import ProofStore, program_proofs
+
+
+def _program(design, root, folder, origin, store):
+    source = (folder / "program.mlir").read_text()
+    module = ir.parse(source)
+    report = discover(design, module)
+    if origin["kind"] == "pytorch_convolution" and not any(
+            w["rule"] == "padded-dot" and w["mapping"] == origin["mapping"] for w in report.get("rewrite_candidates", ())):
+        raise ValueError("the derived padded convolution did not match the packing law")
+    links = program_proofs(design, module, report, folder, store)
+    if origin["kind"] == "torchao_float":
+        import numpy as np
+        from merlin.compiler.discovery.finite_certificate import finite_tile_certificate
+
+        ordered = [w for w in report.get("conditional_candidates", ()) if w["mapping"] == origin["mapping"]]
+        if len(ordered) != 1:
+            raise ValueError("the imported floating tile does not have one matching ordered reduction")
+        profile = json.loads((folder / "recipe.json").read_text())
+        with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
+            concrete = finite_tile_certificate(profile, tensors["lhs_fp8"], tensors["rhs_fp8"], tensors["result_bf16"])
+        origin["captured_words_proof"] = store.add(concrete)
+        origin["captured_words"] = profile["tile_mnk"][0] * profile["tile_mnk"][1]
+    write_pretty_json(folder / "candidates.json", report)
+    write_pretty_json(folder / "proof-index.json", links)
+    return {"directory": folder.relative_to(root).as_posix(), "origin": origin,
+            "program_sha256": sha256_text(source), "proof_links": len(links)}
+
+
+def _tile_case(design, root, mapping, signature):
+    from random import Random
+    from .tile_rows import tile_row_experiment
+
+    folder = root / "tiles" / mapping
+    folder.mkdir(parents=True)
+    m, n, k = signature.mnk
+    # Finite normals of both signs are also valid signed integer bytes.
+    rng = Random(0)
+    for name, size in (("a0", m*k), ("a1", m*k), ("weight", n*k)):
+        (folder / f"{name}.bin").write_bytes(bytes(rng.randrange(8, 120) | rng.choice((0, 128)) for _ in range(size)))
+    result = tile_row_experiment(design, mapping, folder, inputs=folder)
+    if not result.get("exact_output_elements") or not result["distinct_weights_refused"]:
+        raise ValueError("tile packing capsule failed")
+    write_pretty_json(folder / "execution.json", result)
+    shutil.copyfile(folder / "source.mlir", folder / "program.mlir")
+    return folder
+
+
+def _calibrated_programs(design, root, mapping, case):
+    from merlin.api import prepare
+    from .calibrated_exit import generate_calibrated_exit, supports_calibrated_exit
+    from .quant_search import compare_profiles
+    from .workload import write_workload
+
+    folder = root / "calibration" / mapping
+    folder.mkdir(parents=True)
+    workload = folder / "workload"
+    write_workload(design, case["name"], workload, linear=True)
+    # write_workload supplies eight deterministic independent calibration samples.
+    runs = compare_profiles(design, str(workload), mapping, 8, {}, None, 256, folder / "profiles")
+    # Keep the generated study portable after the staging directory is published.
+    runs["workload"] = "../workload"
+    write_pretty_json(folder / "profiles/search.json", runs)
+    for profile in runs["variants"]:
+        captured = folder / "profiles" / profile["directory"]
+        if not profile["host_verification_ok"]:
+            raise ValueError("calibrated TorchAO bundle failed reference verification")
+        for index, program in enumerate(prepare(captured / "bundle")):
+            phase = captured / f"phase-{index}"
+            phase.mkdir()
+            (phase / "program.mlir").write_text(program.prepared_text)
+            yield phase, {"kind": "torchao", "application_case": case["name"], "phase": program.name,
+                          "recipe_sha256": profile["recipe_sha256"], "bundle_sha256": profile["bundle_sha256"]}
+        recipe = json.loads((captured / "bundle/recipe.json").read_text())
+        if supports_calibrated_exit(recipe):
+            narrowed = captured / "quantized-exit"
+            generate_calibrated_exit(design, mapping, captured, workload, narrowed)
+            thresholds = json.loads((narrowed / "thresholds.json").read_text())
+            profile["calibrated_exit"] = {"status": thresholds["status"], "thresholds": "quantized-exit/thresholds.json"}
+            write_pretty_json(folder / "profiles/search.json", runs)
+            if thresholds["status"] != "equal_on_all_column_intervals":
+                continue
+            yield narrowed, {"kind": "calibrated_exit", "thresholds_sha256": sha256_file(narrowed / "thresholds.json"), "mapping": mapping, "application_case": case["name"],
+                             "bundle_sha256": profile["bundle_sha256"], "recipe_sha256": profile["recipe_sha256"],
+                             "calibration_sha256": sha256_file(narrowed / "calibration.json")}
+
+
+def _build(design, root, programs, bundles, store, z3, section_bundles=()):
+    from merlin.api import prepare
+    from merlin.contracts.quant_proof import quantization_certificate, quantization_evidence
+    from merlin.testgen.support import generate_support
+
+    quant = quantization_evidence(design)
+    write_pretty_json(root / "quantization.json", quant)
+    quant_proof = None
+    if any(m["grids"] or m["floating_recipe"] for m in quant["mappings"].values()):
+        quant_proof = store.add(quantization_certificate(quant))
+
+    step = None
+    if any(m["floating_recipe"] for m in quant["mappings"].values()):
+        from merlin.compiler.discovery.certificate import PROOFS
+        from merlin.compiler.discovery.finite_certificate import check_finite_step
+
+        path = root / "proofs" / "FiniteStep.smt2"
+        path.write_text((PROOFS / path.name).read_text())
+        step = {"file": "proofs/FiniteStep.smt2", "sha256": sha256_file(path), "status": "emitted"}
+        solver = z3 or shutil.which("z3")
+        if solver:
+            step.update(check_finite_step(path, solver))
+
+    inputs = []
+    support = {}
+    if any(m["grids"] for m in quant["mappings"].values()):
+        support = generate_support(design, root / "operators", bundles)
+        for case in support["cases"]:
+            if "directory" in case:
+                inputs.append((root / "operators" / case["directory"], {"kind": "pytorch",
+                               "overload": case["overload"], "form": case["form"], "mapping": case["mapping"]}))
+    for mapping, signature in virtual_tile_signatures(design).items():
+        if signature.mnk[0] >= 2:
+            inputs.append((_tile_case(design, root, mapping, signature), {"kind": "virtual_tile", "mapping": mapping}))
+    for mapping, numerical in quant["mappings"].items():
+        if numerical["floating_recipe"]:
+            from .float_quant import capture
+            folder = root / "floating" / mapping
+            folder.parent.mkdir(exist_ok=True)
+            capture(design, mapping, folder)
+            inputs.append((folder, {"kind": "torchao_float", "mapping": mapping}))
+        if numerical["grids"]:
+            from .padded_capsule import capture_padded
+            folder = root / "convolutions" / mapping
+            if capture_padded(design, mapping, folder):
+                inputs.append((folder, {"kind": "pytorch_convolution", "mapping": mapping}))
+            cases = [case for case in design.application.get("matmuls", ()) if case["mapping"] == mapping]
+            from merlin.contracts.quant_formats import mapping_formats
+            if cases and mapping_formats(design, mapping)["static_int8_adapter"]["formats"]:
+                inputs.extend(_calibrated_programs(design, root, mapping, cases[0]))
+    for index, path in enumerate(programs):
+        folder = root / "supplied" / str(index)
+        folder.mkdir(parents=True)
+        shutil.copyfile(path, folder / "program.mlir")
+        inputs.append((folder, {"kind": "supplied_ir", "source": Path(path).name}))
+    for index, bundle in enumerate(bundles):
+        digest = sha256_file(Path(bundle) / "bundle.json")
+        for phase, program in enumerate(prepare(bundle)):
+            folder = root / "workloads" / str(index) / str(phase)
+            folder.mkdir(parents=True)
+            (folder / "program.mlir").write_text(program.prepared_text)
+            inputs.append((folder, {"kind": "workload", "bundle_sha256": digest, "phase": program.name}))
+    for index, bundle in enumerate(section_bundles):
+        from .workload_capsule import workload_sections
+        inputs.extend(workload_sections(design, bundle, support, root / "sections" / str(index)))
+    cases = [_program(design, root, folder, origin, store) for folder, origin in inputs]
+    return {"schema": "merlin.oot.capsules.v1", "target": design.name, "design_sha256": design.sha256,
+            "quantization_proof": quant_proof, "finite_step": step, "programs": cases, "proofs": store.records}
+
+
+def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), lean_project=None, lake="lake", z3=None):
+    oot = Path(oot)
+    if load_oot(oot).target != design.name:
+        raise ValueError("OOT target differs from the design")
+    machine = json.loads((oot / "dialect/isa/machine.json").read_text())
+    if machine["design_sha256"] != design.sha256:
+        raise ValueError("OOT machine dialect was generated from a different design")
+    out = oot / "tests" / "capsules"
+    if out.exists() or out.is_symlink():
+        raise FileExistsError(f"capsule destination already exists: {out}")
+    with TemporaryDirectory(dir=out.parent, prefix=".capsules-") as tmp:
+        root = Path(tmp) / "capsules"
+        root.mkdir()
+        report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3, section_bundles)
+        write_pretty_json(root / "index.json", report)
+        shutil.copyfile(Path(__file__).with_name("capsule_replay.py"), root / "test_capsules.py")
+        links = [f"- [{r['directory']}]({r['directory']}/proof-index.json) ({r['origin']['kind']})"
+                 for r in report["programs"]]
+        (root / "README.md").write_text(
+            f"# {design.name} derivation capsules\n\n[Manifest](index.json) · [Quantization](quantization.json)\n\n"
+            "Each program has its input IR, candidate report, and a proof index into the shared proofs directory. "
+            "Run `python -m pytest tests/capsules` in the OOT with the capture environment active. "
+            "Set `MERLIN_DESIGN_SPEC` to replay discovery against the authored files. "
+            "Set `MERLIN_LEAN_PROJECT` and optionally `MERLIN_LAKE` for fresh kernel checks.\n\n"
+            + "\n".join(links) + "\n")
+        root.rename(out)
+    return report

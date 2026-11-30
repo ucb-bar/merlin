@@ -49,7 +49,77 @@
       "commit": "c3eb306d87def202de7476610ac920f96237a581",
       "tree": "85f700ad722cef56065a2a432eec935688525152",
       "role": "capture producer for src/merlin/compiler/frontend (m2m.bundle); local branch, not published"
+    },
+    "lean-mlir": {
+      "repository": "https://github.com/opencompl/lean-mlir.git",
+      "branch": "main",
+      "commit": "b8c4a771319a044854a4bbb49b8821381ef86ff8",
+      "tree": "0430455881cf5c717c38cb2250ebe7566b785196",
+      "role": "Optional kernel replay of typed SSA equality rewrites using the LeanMLIR subproject"
+    },
+    "model2mlir-capsules": {
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "3c556e0bf344484834f71328dcd804747fc72cd5",
+      "tree": "897f6a60a526800332c317f65c0289f1a3c4e68a",
+      "role": "Local producer for proof capsules, including the guarded native FP8 cast and integer dot reconstruction"
+    },
+    "merlin-atlas-feature": {
+      "repository": "https://github.com/ucb-bar/merlin.git",
+      "branch": "feat/atlas-model-compilation",
+      "commit": "bf38644ee763e507eadf6b1903c6f5dfe38828f6",
+      "tree": "cbdf07a1e80a94aef2942599e50454f57a10870d",
+      "role": "Atlas deployment integration lineage"
+    },
+    "merlin-atlas-pr65": {
+      "repository": "https://github.com/ucb-bar/merlin.git",
+      "branch": "refs/pull/65/head",
+      "commit": "6ba087c4374f08e1ed7814cbce5bcc02e9b66af5",
+      "tree": "b48e7f8019f9966fd8726e1cbb9636bee123b927",
+      "role": "External quantized deployment and complete-application cost comparison reference; donor test dependencies"
+    },
+    "merlin-atlas-pr66": {
+      "repository": "https://github.com/ucb-bar/merlin.git",
+      "branch": "refs/pull/66/head",
+      "commit": "5dc187578df528f48fdbd5d50fd5279145a52654",
+      "tree": "bbb55764d76a484adb7327ac90b73954a166c376",
+      "role": "Historical provider regression coverage and explicit prerequisites"
+    },
+    "atlas-deployment": {
+      "repository": "https://github.com/ucb-bar/atlas-mlir.git",
+      "branch": "refs/pull/53/head",
+      "commit": "938cc374484a15dc7bb4a19b3cd04dff233ba21b",
+      "tree": "a7f84311549a2581cfb8f2ec97eebe4ad095d1f6",
+      "role": "Direct ancestor of the local Atlas OOT and source of the native compiler and numerical reference"
+    },
+    "atlas-timing": {
+      "repository": "https://github.com/ucb-bar/atlas-mlir.git",
+      "branch": "refs/pull/48/head",
+      "commit": "481afcc0d8d7c4e5385cda0752f78fa424bb69e2",
+      "tree": "da7a4d745e486ffc0174f4e4da44e5977878c3f2",
+      "role": "Merged issue-rule table"
+    },
+    "atlas-operand-reuse": {
+      "repository": "https://github.com/ucb-bar/atlas-mlir.git",
+      "branch": "refs/pull/44/head",
+      "commit": "32813487269ea4753c7998ac3f49e06f985f83c9",
+      "tree": "f10a0fe0b815c60b18f3af49d16264da4c2d6d87",
+      "role": "Source of operand reuse experiments. Runtime alias guards through 277df7b5 merged locally"
+    },
+    "model2mlir-bound-tiles": {
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "aeba8f5482d876c628b1ec4714ed73b662eed7d2",
+      "tree": "80935bc7bffea9985037de1a0db71fa87d8c5548",
+      "role": "Local producer of typed FP8 and BF16 model section bundles"
+    },
+    "atlas-section-compiler": {
+      "repository": "https://github.com/ucb-bar/atlas-mlir.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "75bc5774cc0d705d3cd15aa39d9da03a433494f7",
+      "tree": "82cf6976ddd3ebaf368e25c5682767516df27adf",
+      "role": "Local OOT compiler, reference_hw capture adapter and checkpoint section replay"
     }
   },
-  "integration_status": "Reference sources. The model2MLIR frontend boundary (m2m.bundle -> src/merlin/compiler/frontend) is migrated and checked against model2mlir-frontend; no backend or joint installation is qualified."
+  "integration_status": "The m2m.bundle frontend and typed Atlas OOT section path are integrated locally. Complete-K sections have independent instruction-model and reference_hw checks. Full-model numerical and performance qualification remain open."
 }

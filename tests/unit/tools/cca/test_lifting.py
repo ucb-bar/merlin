@@ -275,7 +275,8 @@ def test_a_command_that_writes_memory_makes_its_footprint_unknown(setup):
                       assume_branches={9: True})
     st = lifted["status"]
     assert (st["reason"], st["pc"]) == ("ecall", 11)
-    assert st["assumptions"] == [{"kind": "branch direction", "pc": 9, "text": "beq s1, t1, +4", "taken": True, "applied": 1}]
+    assert st["assumptions"] == [{"kind": "branch direction", "pc": 9, "text": "beq s1, t1, +4", "taken": True,
+                                  "applied": 1, "from": "given"}]
     assert "branch at 0x9 (beq s1, t1, +4) taken" in (tmp / "a" / "report.html").read_text()
 
     # without an earlier LOAD_CMD the stride is unknown: every byte may have been written
@@ -287,6 +288,69 @@ def test_a_command_that_writes_memory_makes_its_footprint_unknown(setup):
     assert ("accelerator may have written any memory except nothing "
             "(STORE_CMD: row_stride LOAD_CMD.host_address is unknown)") in notes
 
+
+
+UNKNOWN_LOOP = [
+    i_type(3, 0, 0, 6, 0x13),      # 0: addi x6, x0, 3         trips
+    b_type(4, 0, 8, 1),            # 1: bne x8, x0, word 3     x8 is unknown
+    command(2, 7, 5),              # 2: LOAD_CMD
+    i_type(-1, 6, 0, 6, 0x13),     # 3: addi x6, x6, -1
+    b_type(-6, 0, 6, 1),           # 4: bne x6, x0, word 1
+    i_type(0, 9, 0, 0, 0x67),      # 5: jalr x0, 0(x9)         x9 is unknown
+    0x00000073,                    # 6: ecall
+    0x00000073,                    # 7: ecall
+]
+
+
+def test_decisions_on_unknown_values_apply_per_execution_and_are_reported_with_their_source(setup):
+    from merlin.tools.cca.lifting import ExecutedPath
+
+    tmp, facts, _, target = setup
+    words = tmp / "unknown.hex"
+    words.write_text("".join(f"{w:08x}\n" for w in UNKNOWN_LOOP))
+
+    def lift(name, **decisions):
+        lifted = api.lift(target=target, facts=facts, out=tmp / name, words=words, **decisions)
+        return lifted["status"], sum(s["count"] for s in lifted["sites"] if s["name"] == "LOAD_CMD")
+
+    st, loads = lift("none")
+    assert (st["reason"], st["pc"], loads) == ("branch on an unknown value (bne x8, x0, +4)", 1, 0)
+
+    st, _ = lift("jump", assume_branches={1: True})  # the jump through x9, never written, stops
+    assert (st["reason"].startswith("indirect jump through unknown s1"), st["pc"], st["unknown"]) == (True, 5, [])
+
+    # given: taken at every execution but the second; the jump's target for every execution
+    st, loads = lift("given", assume_branches={(1, 2): False, 1: True}, assume_jumps={5: 7})
+    assert (st["reason"], st["pc"], loads) == ("ecall", 7, 1)
+    assert [{k: a[k] for k in ("pc", "kind", "applied", "from")} | {"visits": a.get("visits")}
+            for a in st["assumptions"]] == [
+        {"pc": 1, "kind": "branch direction", "applied": 2, "from": "given", "visits": None},
+        {"pc": 1, "kind": "branch direction", "applied": 1, "from": "given", "visits": [[2, 2]]},
+        {"pc": 5, "kind": "jump target", "applied": 1, "from": "given", "visits": None}]
+
+    # an execution path decides each execution as it went, and every decision taken is reported
+    path = ExecutedPath({1: bytearray([1, 0, 0]), 4: bytearray([1, 1, 0])}, {5: [7]})
+    st, loads = lift("path", path=path)
+    assert (st["reason"], st["pc"], loads) == ("ecall", 7, 2)
+    assert st["assumptions"] == [
+        {"kind": "branch direction", "pc": 1, "text": "bne x8, x0, +4", "taken": False, "visits": [[2, 3]],
+         "applied": 2, "from": "trace"},
+        {"kind": "branch direction", "pc": 1, "text": "bne x8, x0, +4", "taken": True, "visits": [[1, 1]],
+         "applied": 1, "from": "trace"},
+        {"kind": "jump target", "pc": 5, "text": "jalr x0, 0(x9)", "target": 7, "visits": [[1, 1]], "applied": 1,
+         "from": "trace"}]
+    # a given decision wins over the path
+    st, _ = lift("both", path=path, assume_branches={(1, 3): True})
+    assert [(a["from"], a["visits"]) for a in st["assumptions"] if a["pc"] == 1] == \
+        [("given", [[3, 3]]), ("trace", [[2, 2]]), ("trace", [[1, 1]])]
+
+    # a path that runs out leaves the stop in place; a computed transfer off the path stops the lift
+    st, _ = lift("short", path=ExecutedPath({1: bytearray([1])}))
+    assert (st["reason"].startswith("branch on an unknown value"), st["pc"]) == (True, 1)
+    st, _ = lift("off", path=ExecutedPath({1: bytearray([1, 1, 1]), 4: bytearray([1, 0])}))
+    assert st["reason"] == "left the executed path at bne x6, x0, -6: execution 2 went to 0x1; in the trace it went to 0x5"
+    assert main(["cca", "lift", "--words", str(words), "--target", str(target), "--facts", str(facts), "--out",
+                 str(tmp / "cli"), "--assume-branch", "1=taken", "--assume-branch", "1@2=not-taken"]) == 0
 
 def test_values_computed_from_the_chosen_stack_pointer_are_not_stated(setup):
     from merlin.tools.cca.lifting import Program, lift
@@ -419,4 +483,5 @@ def test_a_banked_form_keeps_its_latest_values_per_selector_value():
                       "CFG.load.state1.stride": 64, "CFG.load.state2.state": 2, "CFG.load.state2.stride": 8}
     assert relative == {"CFG.load.stride", "CFG.load.state2.stride"}
     _remember(target, latest, relative, "CFG", {"load.state": None, "load.stride": 4}, set())  # any bank
-    assert latest == {"CFG.load.state": None, "CFG.load.stride": 4}
+    assert latest == {"CFG.load.state": None, "CFG.load.stride": 4, "CFG.load.state1.state": None,  # set, now unknown
+                      "CFG.load.state1.stride": None, "CFG.load.state2.state": None, "CFG.load.state2.stride": None}

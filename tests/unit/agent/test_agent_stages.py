@@ -1,0 +1,512 @@
+"""Stages: functional, performance and full-model stages, each generations of arms seeded from the incumbent.
+
+Every agent run is the real architect with a scripted author (:class:`Scripted`, module-level so arms can
+run in spawned processes); its steps come from ``scripts.json``, keyed by the run's place under
+``stages/``. Every grade is a real command tier: the requantize example's ``public`` tier, the ``perf``
+measure tier of ``scripted.py`` (the speedup the author writes on the kernel's first line), and marker
+tiers (:data:`MARK`) that fail when the kernel holds ``# <tier>-fail``.
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from scripted import EXAMPLE, RIGHT, WRONG, ScriptedRunner, measure_tier, report, scored
+
+from merlin.agent import Architect, ConfigError, load_config, stages
+from merlin.agent.codex import TurnStatus
+from merlin.agent.nodes.steps.grade import Check, Verdict
+from merlin.agent.state import RunState
+from merlin.common import cpu_pool
+from merlin.oot.repository import versions
+
+SCRIPTS = "MERLIN_TEST_STAGE_SCRIPTS"
+TIER_LOG = "MERLIN_TEST_STAGE_TIER_LOG"
+
+MARK = """import json, os, sys
+name = sys.argv[1]
+text = open(os.path.join(os.environ["MERLIN_LOOP_WORKSPACE"], "kernel.py")).read()
+bad = f"# {name}-fail" in text
+if os.environ.get("MERLIN_TEST_STAGE_TIER_LOG"):
+    with open(os.environ["MERLIN_TEST_STAGE_TIER_LOG"], "a") as log:
+        log.write(json.dumps({"tier": name, "seed": os.environ.get("MERLIN_EVAL_SEED"),
+                              "baseline": os.environ.get("MERLIN_BASELINE"), "final": os.environ.get("MERLIN_FINAL"),
+                              "priority": os.environ.get("MERLIN_CPU_PRIORITY")}) + "\\n")
+metrics = {"estimate_s": 12.5, "layers": 7} if name == "estimate" else {}
+print(json.dumps({"passed": not bad, "summary": name, "metrics": metrics,
+                  "checks": [{"name": "ok", "passed": not bad, "detail": f"{name} marker found" if bad else ""}]}))
+"""
+
+
+class Scripted:
+    """The architect with a scripted author: steps from ``$MERLIN_TEST_STAGE_SCRIPTS`` by the run's key.
+
+    A step is a kernel source (or None: no change), or ``{"source": ..., "status": "did_not_run"}``.
+    Every start is appended to ``calls.jsonl`` beside the scripts.
+    """
+
+    def __init__(self, config, extra_deny=()):
+        self.config, self.extra_deny = config, list(extra_deny)
+
+    def run(self, resume=False):
+        path = Path(os.environ[SCRIPTS])
+        parts = self.config.run_dir.parts
+        key = "/".join(parts[len(parts) - parts[::-1].index("stages") :])
+        with (path.parent / "calls.jsonl").open("a") as calls:
+            calls.write(json.dumps({"key": key, "resume": resume, "deny": [str(p) for p in self.extra_deny]}) + "\n")
+        steps = []
+        for step in json.loads(path.read_text())[key]:
+            if isinstance(step, dict):
+                steps.append((step.get("source"), TurnStatus(step["status"]), report()))
+            else:
+                steps.append((step, TurnStatus.COMPLETED, report()))
+        runner = ScriptedRunner(self.config.workspace, steps)
+        architect = Architect(self.config, runners={"author": runner}, sleep=lambda s: None,
+                              extra_deny=self.extra_deny)  # fmt: skip
+        return architect.run(resume=resume)
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setenv(SCRIPTS, str(tmp_path / "scripts.json"))
+    monkeypatch.setenv(TIER_LOG, str(tmp_path / "tiers.jsonl"))
+
+
+def script(tmp_path, steps):
+    (tmp_path / "scripts.json").write_text(json.dumps(steps))
+
+
+def calls(tmp_path):
+    path = tmp_path / "calls.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+
+def tier_log(tmp_path):
+    path = tmp_path / "tiers.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+
+def write_config(tmp_path, stage_list, **changes):
+    """The requantize example as a compiler run with extra tiers, and ``stages``."""
+    raw = json.loads(EXAMPLE.read_text())
+    base = EXAMPLE.parent
+    raw["task"] = {**raw["task"], "prompt_file": str(base / "task.md"),
+                   "instructions_file": str(base / "instructions.md"),
+                   "skills": [str(base / s) for s in raw["task"]["skills"]]}  # fmt: skip
+    raw["workspace_template"] = str(base / raw["workspace_template"])
+    raw["codex"]["deny_read"] = [str(base / "grader")]
+    raw["loop"] = "compiler"
+    tiers = [{**t, "cwd": str(base / t["cwd"])} for t in raw["grader"]["tiers"]]
+    graders = tmp_path / "graders"
+    graders.mkdir(exist_ok=True)
+    (graders / "mark.py").write_text(MARK)
+    perf = measure_tier(graders)
+    tiers.append({"name": "perf", "argv": list(perf.argv), "cwd": str(perf.cwd), "measure": True})
+    for name, extra in (("strict", {}), ("whole", {}), ("confirm", {}), ("estimate", {"measure": True}),
+                        ("fpga", {"exclusive": "fpga"})):  # fmt: skip
+        tiers.append({"name": name, "argv": ["{python}", "mark.py", name], "cwd": str(graders), **extra})
+    raw["grader"]["tiers"] = tiers
+    raw["budget"] = {**raw["budget"], "max_rounds": 2, "plateau_rounds": 0}
+    raw["stages"] = stage_list
+    raw.update(changes)
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(raw))
+    return path
+
+
+def plan(tmp_path, stage_list, **changes):
+    path = write_config(tmp_path, stage_list, **changes)
+    return stages.load(path, load_config(path, run_dir=tmp_path / "run"))
+
+
+def driver(p, **kw):
+    return stages.StageDriver(p, architect=Scripted, **kw)
+
+
+def record(p):
+    return json.loads((p.run_dir / "stages.json").read_text())
+
+
+def tree(p, ref, path="kernel.py"):
+    return versions.git(p.run_dir / "oot.git", "show", f"{ref}:{path}") + "\n"
+
+
+PERF = {"tier": "perf", "metric": "speedup", "min_gain": 0.02}
+FUNCTIONAL = {"name": "functional", "tiers": ["public"]}
+PERFORMANCE = {"name": "performance", "tiers": ["public", "strict", "perf"], "objective": PERF,
+               "experiment": {"feedback_level": "performance"}}  # fmt: skip
+FULL_MODEL = {"name": "full-model", "tiers": ["public", "strict", "whole", "perf", "estimate"], "objective": PERF,
+              "confirm": ["fpga"]}  # fmt: skip
+
+
+# ---- advancing through the stages ---------------------------------------------------------------------
+
+
+def test_the_stages_advance_from_functional_to_performance_to_full_model(tmp_path, monkeypatch):
+    held = []
+    real = cpu_pool.limit
+
+    def limit(name, concurrency, **kw):
+        held.append((name, concurrency))
+        return real(name, concurrency, **kw)
+
+    monkeypatch.setattr(cpu_pool, "limit", limit)
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE, FULL_MODEL])
+    script(tmp_path, {
+        "functional/gen-0/arm-0": [WRONG, RIGHT],
+        "performance/gen-0/arm-0": [scored(1.2), scored(1.4)],
+        "full-model/gen-0/arm-0": [scored(1.5), scored(1.3)],
+    })  # fmt: skip
+    assert driver(p).run() == "done"
+    rec = record(p)
+    assert rec["status"] == "done" and [s["status"] for s in rec["stages"]] == ["done"] * 3
+    functional, performance, full = rec["stages"]
+    # Each stage starts from the one before: its arm is seeded from the incumbent's commit.
+    assert functional["seed"] is None and performance["seed"]["commit"] == functional["commit"]
+    assert full["seed"]["commit"] == performance["commit"]
+    arm = RunState.load(Path(performance["generations"][0]["arms"][0]["run_dir"]))
+    assert arm.seed["commit"] == functional["commit"]
+    # Each stage's result is tagged with its name in the run's history.
+    history = p.run_dir / "oot.git"
+    for st in rec["stages"]:
+        assert versions.head(history, f"{st['name']}^{{commit}}") == st["commit"] and st["outcome"] == "winner"
+    assert tree(p, "functional") == RIGHT and tree(p, "performance") == scored(1.4)
+    assert tree(p, "full-model") == scored(1.5)  # the best round, not the last
+    assert performance["score"] == 1.4 and full["score"] == 1.5
+    # The full-model stage records what its measure tiers reported on the result.
+    assert full["measured"]["estimate"] == {"estimate_s": 12.5, "layers": 7}
+    # Earlier gates are regression gates; the exclusive FPGA tier ran once, as a confirm, serialized host-wide.
+    assert performance["regression_gates"] == ["public"] and full["regression_gates"] == ["public", "strict"]
+    assert full["confirm"][full["commit"]]["passed"] and ("fpga", 1) in held
+    assert [t["tier"] for t in tier_log(tmp_path)].count("fpga") == 1
+    # Selection grades share one seed per stage, the stage's seed as baseline, and the GRADE class.
+    selected = [t for t in tier_log(tmp_path) if t["tier"] == "estimate" and t["seed"]]  # in-loop grades draw anew
+    assert len(selected) == 2 and all(t["seed"] == str(full["select_seed"]) and t["baseline"] for t in selected)
+    assert all(t["priority"] == "GRADE" for t in tier_log(tmp_path))
+    # Every round's brief carries the stage section.
+    brief = (Path(performance["generations"][0]["arms"][0]["run_dir"]) / "rounds" / "000" / "brief.md").read_text()
+    assert "# Stage: performance" in brief and "optimizes `speedup` as measured by tier `perf`" in brief
+    assert "Regression gates (earlier stages' gates, which the incumbent passes): `public`" in brief
+    assert "New in this stage: `strict`." in brief and "At most 2 rounds." in brief
+    assert f"starts from, commit {functional['commit'][:12]}." in brief and "Gating checks: 4/4 pass" in brief
+    first = (Path(functional["generations"][0]["arms"][0]["run_dir"]) / "rounds" / "000" / "brief.md").read_text()
+    assert "This is the first stage: there are no regression gates yet." in first and "None yet" in first
+    full_brief = (Path(full["generations"][0]["arms"][0]["run_dir"]) / "rounds" / "000" / "brief.md").read_text()
+    assert "confirmed once by `fpga`" in full_brief and "speedup: 1.4." in full_brief
+
+
+def test_stages_json_records_every_step(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})
+    driver(p).run()
+    st = record(p)["stages"][0]
+    assert st["plan"] == {"tiers": ["public"], "confirm": [], "arms": 1, "generations": 1, "objective": None,
+                          "repair": {"max_rounds": 2}, "integration": None}  # fmt: skip
+    assert st["gates"] == ["public"] and st["regression_gates"] == [] and st["outcome"] == "winner"
+    gen = st["generations"][0]
+    arm = gen["arms"][0]
+    assert arm["status"] == "done" and arm["stop_reason"] == "solved" and arm["version"]["label"] == "arm-0"
+    assert gen["selection"]["winner"] == "arm-0" and gen["selection"]["passed"] == {"arm-0": True}
+    assert gen["result"] == arm["version"] == st["winner"] == st["incumbent"]
+    assert st["confirm"][st["commit"]]["summary"] == "no confirm tiers"
+    assert record(p)["incumbent"] == st["incumbent"] and st["tag"] == "functional"
+
+
+# ---- configuration ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stage_list", "message"),
+    [
+        ([{**FUNCTIONAL, "tiers": ["public", "strict"]}, PERFORMANCE | {"tiers": ["public", "perf"]}],
+         "stage 'performance' drops gating tiers \\['strict'\\] of the earlier stage 'functional'"),
+        ([FUNCTIONAL, FULL_MODEL | {"tiers": ["public", "whole", "fpga"]}], "exclusive tiers"),
+        ([FUNCTIONAL | {"arms": 2, "focus": ["one"]}], "focus must be a list of 2 lines"),
+        ([FUNCTIONAL | {"integration": True}], "it needs arms > 1"),
+        ([FUNCTIONAL | {"tier": ["public"]}], "unknown fields tier"),
+        ([FUNCTIONAL | {"tiers": ["public", "nope"]}], "\\['nope'\\] name no grader tier"),
+        ([FUNCTIONAL, FUNCTIONAL], "named twice"),
+        ([FUNCTIONAL | {"name": "version-2"}], "plain tag name"),
+        ([FUNCTIONAL | {"objective": {"tier": "public"}}], "stage 'functional': objective.tier 'public' must be a measure"),
+        ([FUNCTIONAL | {"objective": PERF}], "objective.tier 'perf' names no grader tier"),
+        ([FUNCTIONAL | {"tiers": ["perf"]}], "needs a tier that is not final"),
+        ([FUNCTIONAL | {"experiment": {"feedback_level": "loud"}}], "unknown experiment.feedback_level"),
+        ([FUNCTIONAL | {"budget": {"rounds": 2}}], "budget must be an object with fields among"),
+        ([], "stages must be a list of at least one stage"),
+    ],
+)
+def test_config_errors(tmp_path, stage_list, message):
+    with pytest.raises(ConfigError, match=message):
+        plan(tmp_path, stage_list)
+
+
+def test_a_top_level_objective_is_refused_with_stages(tmp_path):
+    with pytest.raises(ConfigError, match="sets objective per stage"):
+        plan(tmp_path, [FUNCTIONAL], objective=PERF)
+
+
+def test_a_stage_config_overrides_the_base(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE | {"arms": 2, "focus": ["a", "b"], "budget": {"max_rounds": 5},
+                                                 "grader": {"background": True, "lanes": 3}}])  # fmt: skip
+    config = stages.stage_config(p, p.stages[1], tmp_path / "x", seed=None, brief="hello")
+    assert [t.name for t in config.tiers] == ["public", "perf", "strict"]  # the grader's order: cheapest first
+    assert config.objective.tier == "perf" and config.experiment.feedback_level == "performance"
+    assert config.budget.max_rounds == 5 and config.budget.plateau_rounds == 0
+    assert config.grading.background and config.grading.lanes == 3 and config.stage_brief == "hello"
+    assert config.workspace == tmp_path / "x" / "workspace" and p.stages[1].integration == {"max_rounds": 2}
+    repair = stages.stage_config(p, p.stages[1], tmp_path / "x", seed=None, budget={"max_rounds": 1}, objective=False)
+    assert repair.objective is None and repair.budget.max_rounds == 1
+
+
+# ---- selection, in parallel processes -----------------------------------------------------------------
+
+
+def test_parallel_arms_are_graded_together_and_the_best_passing_one_wins(tmp_path):
+    p = plan(tmp_path, [PERFORMANCE | {"arms": 3, "integration": False, "focus": ["tiling", "fusion", "dma"]}])
+    script(tmp_path, {
+        "performance/gen-0/arm-0": [scored(2.0) + "# strict-fail\n"] * 2,  # the fastest, but fails a gate
+        "performance/gen-0/arm-1": [scored(1.1), scored(1.3)],
+        "performance/gen-0/arm-2": [scored(1.25), scored(1.0)],
+    })  # fmt: skip
+    assert driver(p, parallel=3).run() == "done"
+    st = record(p)["stages"][0]
+    selection = st["generations"][0]["selection"]
+    assert selection["winner"] == "arm-1" and selection["ranked"] == ["arm-1", "arm-2", "arm-0"]
+    assert selection["scores"] == {"arm-1": 1.3, "arm-2": 1.25, "arm-0": None}
+    assert selection["passed"] == {"arm-1": True, "arm-2": True, "arm-0": False}
+    assert selection["reasons"]["arm-0"] == "fails gate strict"
+    assert selection["reasons"]["arm-1"] == "passes every gate; best speedup 1.3"
+    assert selection["reasons"]["arm-2"] == "passes every gate; speedup 1.25, below arm-1"
+    assert tree(p, "performance") == scored(1.3) and st["outcome"] == "winner"
+    # Each arm ran in its own process, with its console, its focus in the brief, and the others hidden from it.
+    for k, focus in enumerate(["tiling", "fusion", "dma"]):
+        run_dir = p.run_dir / "stages" / "performance" / "gen-0" / f"arm-{k}"
+        assert (run_dir / "console.txt").is_file() or (run_dir / "console.txt.zst").is_file()
+        assert "## Your focus" in (run_dir / "rounds" / "000" / "brief.md").read_text()
+        assert focus in (run_dir / "rounds" / "000" / "brief.md").read_text()
+    for call in calls(tmp_path):
+        own = call["key"].rsplit("/", 1)[1]
+        others = {f"arm-{k}" for k in range(3)} - {own}
+        assert {Path(d).name for d in call["deny"]} >= others | {"oot.git", "stages.json"}
+
+
+def test_select_ranks_passing_versions_by_the_metric_then_failing_ones():
+    def v(passed, speedup=None, n=1, error=None):
+        measured = {"perf": {"metrics": {"speedup": speedup}}} if speedup is not None else {}
+        checks = (Check("public/a", passed),) * n
+        return Verdict(passed, checks, tier="public" if passed else None, error=error, measured=measured)
+
+    grades = {"a": v(True, 1.1), "b": v(False, 9.0), "c": v(True, 1.3), "d": v(True), "e": v(False, error="boom")}
+    chosen = stages.select(grades, ["public"], stages.Objective("perf"))
+    assert chosen["winner"] == "c" and chosen["ranked"][:3] == ["c", "a", "d"]
+    assert chosen["reasons"]["b"] == "fails gate public" and chosen["reasons"]["e"].startswith("grader error")
+    assert chosen["reasons"]["d"] == "passes every gate; no speedup, below c"
+    assert stages.select({"b": v(False)}, ["public"], None)["winner"] is None
+    # A measure tier that could not run says nothing about the version: the decision waits for a resume.
+    crashed = Verdict(True, measured={"perf": {"error": "simulator crashed"}})
+    assert stages.grade_error(crashed, stages.Objective("perf")) == "simulator crashed"
+    assert stages.grade_error(crashed, None) is None and stages.grade_error(v(True, 1.0), stages.Objective("perf")) is None
+
+
+def test_each_generation_starts_from_the_last_ones_result_and_the_incumbent_can_stay(tmp_path):
+    p = plan(tmp_path, [PERFORMANCE | {"generations": 2}])
+    script(tmp_path, {
+        "performance/gen-0/arm-0": [scored(1.2), None],
+        "performance/gen-1/arm-0": [scored(1.1), None],  # worse than the incumbent it started from
+    })  # fmt: skip
+    assert driver(p).run() == "done"
+    st = record(p)["stages"][0]
+    first, second = st["generations"]
+    assert first["result"]["label"] == "arm-0" and second["seed"] == first["result"]
+    assert RunState.load(Path(second["arms"][0]["run_dir"])).seed["commit"] == first["result"]["commit"]
+    assert second["selection"]["ranked"] == ["incumbent", "arm-0"] and second["result"]["label"] == "incumbent"
+    assert st["incumbent"]["commit"] == first["result"]["commit"] and tree(p, "performance") == scored(1.2)
+    brief = (Path(second["arms"][0]["run_dir"]) / "rounds" / "000" / "brief.md").read_text()
+    assert "This is generation 2 of 2, arm 1 of 1." in brief and "speedup: 1.2." in brief
+
+
+# ---- integration --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("integrated", "kept"), [(1.5, True), (1.31, False)])
+def test_an_integration_round_is_kept_only_when_it_beats_the_winner(tmp_path, integrated, kept):
+    p = plan(tmp_path, [PERFORMANCE | {"arms": 2}])
+    script(tmp_path, {
+        "performance/gen-0/arm-0": [scored(1.1), scored(1.2)],
+        "performance/gen-0/arm-1": [scored(1.3), scored(1.0)],
+        "performance/gen-0/integration": [scored(integrated), scored(1.0)],
+    })  # fmt: skip
+    assert driver(p, parallel=1).run() == "done"
+    st = record(p)["stages"][0]
+    gen = st["generations"][0]
+    integration = gen["integration"]
+    assert gen["selection"]["winner"] == "arm-1" and integration["seed"]["label"] == "arm-1"
+    assert integration["kept"] is kept and integration["score"] == integrated
+    assert tree(p, "performance") == scored(integrated if kept else 1.3)
+    assert gen["result"]["label"] == ("integration" if kept else "arm-1")
+    assert integration["reason"] == ("passes every gate and beats the winner" if kept else
+                                     "kept the winner: the integration result's speedup 1.31 is not 2% above the "
+                                     "winner's 1.3")  # fmt: skip
+    # Its brief points at the losing arm's report and notes, copied where the integration run may read them.
+    losers = integration["losers"]["arm-0"]
+    assert [Path(x).name for x in losers] == ["REPORT.md"] and Path(losers[0]).is_file()
+    brief = (p.run_dir / "stages" / "performance" / "gen-0" / "integration" / "rounds" / "000" / "brief.md").read_text()
+    assert "## Combine the arms" in brief and losers[0] in brief
+    deny = next(c["deny"] for c in calls(tmp_path) if c["key"].endswith("integration"))
+    assert not any(Path(d).name == "losers" for d in deny) and any(Path(d).name == "arm-0" for d in deny)
+
+
+# ---- confirm, repair and fallback ---------------------------------------------------------------------
+
+
+CONFIRMED = PERFORMANCE | {"confirm": ["confirm"]}
+REGRESSED = scored(1.4) + "# confirm-fail\n"
+
+
+def test_a_winner_that_fails_confirm_is_repaired(tmp_path):
+    p = plan(tmp_path, [CONFIRMED])
+    script(tmp_path, {
+        "performance/gen-0/arm-0": [scored(1.2), REGRESSED],
+        "performance/repair": [scored(1.35)],
+    })  # fmt: skip
+    assert driver(p).run() == "done"
+    st = record(p)["stages"][0]
+    winner, repair = st["winner"], st["repair"]
+    assert st["confirm"][winner["commit"]]["passed"] is False
+    assert repair["kept"] and repair["regressed"][0]["name"] == "confirm/ok" and st["outcome"] == "repair"
+    assert st["status"] == "done" and tree(p, "performance") == scored(1.35)
+    assert st["confirm"][repair["result"]["commit"]]["passed"]
+    # The repair run decides as a functional stage (it stops once the gates pass) and shows the objective.
+    state = RunState.load(Path(repair["run_dir"]))
+    assert state.stop_reason == "solved" and len(state.rounds) == 1 and state.seed["commit"] == winner["commit"]
+    brief = (Path(repair["run_dir"]) / "rounds" / "000" / "brief.md").read_text()
+    assert "## What regressed" in brief and "`confirm/ok`: confirm marker found" in brief
+    assert "still optimizes `speedup`" in brief and "This is the stage's repair run" in brief
+
+
+def test_a_failed_repair_falls_back_to_the_next_best_version_then_to_the_seed(tmp_path):
+    p = plan(tmp_path, [CONFIRMED | {"arms": 2, "integration": False}])
+    script(tmp_path, {
+        "performance/gen-0/arm-0": [REGRESSED, None],
+        "performance/gen-0/arm-1": [scored(1.2), None],
+        "performance/repair": [REGRESSED],
+    })  # fmt: skip
+    assert driver(p, parallel=1).run() == "done"
+    st = record(p)["stages"][0]
+    assert st["repair"]["kept"] is False and st["repair"]["reason"] == "fails confirm"
+    assert st["outcome"] == "fallback" and st["status"] == "fallback" and st["incumbent"]["label"] == "arm-1"
+    assert st["fallbacks"] == [{"label": "arm-1", "spec": st["incumbent"]["spec"], "confirmed": True}]
+    assert tree(p, "performance") == scored(1.2)
+
+
+def test_with_nothing_confirmed_the_stage_keeps_its_seed(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, CONFIRMED | {"arms": 2, "integration": False}])
+    script(tmp_path, {
+        "functional/gen-0/arm-0": [RIGHT],
+        "performance/gen-0/arm-0": [REGRESSED, None],
+        "performance/gen-0/arm-1": [scored(1.2) + "# confirm-fail\n", None],
+        "performance/repair": [REGRESSED],
+    })  # fmt: skip
+    assert driver(p, parallel=1).run() == "done"
+    functional, performance = record(p)["stages"]
+    assert performance["outcome"] == "seed" and performance["status"] == "fallback"
+    assert performance["fallbacks"][-1]["label"] == "seed" and [f["label"] for f in performance["fallbacks"]] == [
+        "arm-1", "seed"]  # fmt: skip
+    assert performance["incumbent"]["commit"] == functional["commit"]
+    assert versions.head(p.run_dir / "oot.git", "performance^{commit}") == functional["commit"]
+
+
+def test_a_first_stage_with_no_passing_version_fails_the_run(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [WRONG, WRONG]})
+    assert driver(p).run() == "failed"
+    rec = record(p)
+    assert [s["status"] for s in rec["stages"]] == ["failed", "pending"] and rec["status"] == "failed"
+    assert rec["stages"][0]["generations"][0]["selection"]["reasons"]["arm-0"] == "fails gate public"
+
+
+def test_an_exclusive_confirm_tier_runs_once_per_stage(tmp_path):
+    p = plan(tmp_path, [PERFORMANCE | {"confirm": ["fpga", "confirm"]}])
+    script(tmp_path, {
+        "performance/gen-0/arm-0": [scored(1.2) + "# fpga-fail\n", None],
+        "performance/repair": [scored(1.1)],
+    })  # fmt: skip
+    assert driver(p).run() == "done"
+    st = record(p)["stages"][0]
+    assert [t["tier"] for t in tier_log(tmp_path)].count("fpga") == 1 and st["exclusive_used"] == ["fpga"]
+    assert st["outcome"] == "repair" and st["confirm"][st["commit"]]["skipped"] == ["fpga"]
+
+
+# ---- resuming -----------------------------------------------------------------------------------------
+
+
+def test_an_interrupted_stage_resumes_its_unfinished_arm_only(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE | {"arms": 2, "integration": False}])
+    script(tmp_path, {
+        "functional/gen-0/arm-0": [RIGHT],
+        "performance/gen-0/arm-0": [scored(1.2), scored(1.25)],
+        "performance/gen-0/arm-1": [scored(1.1), {"source": None, "status": "did_not_run"}],
+    })  # fmt: skip
+    assert driver(p, parallel=1).run() == "interrupted"
+    rec = record(p)
+    assert rec["status"] == "interrupted" and [s["status"] for s in rec["stages"]] == ["done", "interrupted"]
+    arms = rec["stages"][1]["generations"][0]["arms"]
+    assert [a["status"] for a in arms] == ["done", "interrupted"] and arms[1]["stop_reason"] == "agent_did_not_run"
+    with pytest.raises(stages.RunError, match="already holds a staged run"):
+        driver(p).run()
+    script(tmp_path, {"performance/gen-0/arm-1": [scored(1.4)]})
+    before = len(calls(tmp_path))
+    assert driver(p, parallel=1).run(resume=True) == "done"
+    again = calls(tmp_path)[before:]
+    assert [(c["key"], c["resume"]) for c in again] == [("performance/gen-0/arm-1", True)]
+    st = record(p)["stages"][1]
+    assert st["generations"][0]["selection"]["winner"] == "arm-1" and tree(p, "performance") == scored(1.4)
+    assert len(RunState.load(Path(arms[1]["run_dir"])).rounds) == 2  # round 1 continued the interrupted run
+
+
+def test_one_stage_at_a_time(tmp_path):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT], "performance/gen-0/arm-0": [scored(1.2), None]})
+    with pytest.raises(stages.RunError, match="starts from stage 'functional'"):
+        driver(p).run(only="performance")
+    assert driver(p).run(only="functional") == "done"
+    assert [s["status"] for s in record(p)["stages"]] == ["done", "pending"]
+    assert driver(p).run(only="performance") == "done"
+    assert [s["status"] for s in record(p)["stages"]] == ["done", "done"]
+    assert driver(p).run(only="functional") == "done"  # finished: nothing runs again
+    with pytest.raises(stages.RunError, match="no stage 'nope'"):
+        driver(p).run(only="nope")
+
+
+# ---- the command line, and configs without stages -----------------------------------------------------
+
+
+def test_the_cli_runs_stages_and_status_shows_them(tmp_path, monkeypatch, capsys):
+    from merlin.agent.cli import main
+
+    monkeypatch.setattr(stages, "Architect", Scripted)
+    path = write_config(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT], "performance/gen-0/arm-0": [scored(1.2), None]})
+    assert main(["run", str(path), "--run-dir", str(tmp_path / "run")]) == 0
+    out = capsys.readouterr().out
+    assert "functional" in out and "tag performance at" in out
+    assert main(["status", str(tmp_path / "run")]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].endswith("2 stages, done") and "result winner" in lines[2] and "score 1.2" in lines[2]
+    assert main(["run", str(path), "--run-dir", str(tmp_path / "run")]) == 2  # already holds a staged run
+
+
+def test_a_config_without_stages_runs_as_before(tmp_path, capsys):
+    from merlin.agent.cli import main
+
+    assert not stages.declared(EXAMPLE) and stages.declared(write_config(tmp_path, [FUNCTIONAL]))
+    assert main(["run", str(EXAMPLE), "--stage", "functional", "--run-dir", str(tmp_path / "x")]) == 2
+    assert "need a config with stages" in capsys.readouterr().err
+    config = load_config(EXAMPLE, run_dir=tmp_path / "plain")
+    assert config.stage_brief is None
+    runner = ScriptedRunner(config.workspace, [(RIGHT, TurnStatus.COMPLETED, report())])
+    result = Architect(config, runners={"author": runner}, sleep=lambda s: None).run()
+    assert result.reason.value == "solved" and "# Stage" not in runner.requests[0].prompt
+    assert not (tmp_path / "plain" / "stages.json").exists()

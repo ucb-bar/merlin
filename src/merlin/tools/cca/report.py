@@ -132,7 +132,7 @@ def render(lifted: dict) -> str:
         ("skipped calls", st["skipped_calls"] or "none"),
         ("memory writes", _memory_writes(st.get("memory_writes"))),
         ("hardware loops", hardware_loops_line(lifted).removeprefix("hardware loops: ")),
-        ("assumptions", "; ".join(_assumption(a) for a in st.get("assumptions", ())) or "none")]], ["", ""])
+        ("assumptions", "; ".join(assumption_line(a) for a in st.get("assumptions", ())) or "none")]], ["", ""])
     roles = _table([[_e(r), _e(n), _e(ROLES.get(r, ""))] for r, n in summary["by_role"].items()], ["role", "commands", "meaning"])
 
     commands = []
@@ -297,9 +297,17 @@ def _memory_writes(written: dict | None) -> str:
     return f"{written['commands']} commands wrote {written['bytes']} bytes{unbounded}"
 
 
-def _assumption(a: dict) -> str:
-    direction = "taken" if a["taken"] else "not taken"
-    return f"branch at {_hex(a['pc'])} ({a['text']}) {direction} when its operands are unknown, applied {a['applied']} times"
+def assumption_line(a: dict) -> str:
+    """One assumption a lift applied: the instruction, what it was taken to do, at which executions, from where."""
+    if a["kind"] == "branch direction":
+        what = f"branch at {_hex(a['pc'])} ({a['text']}) {'taken' if a['taken'] else 'not taken'}"
+    else:
+        what = f"jump at {_hex(a['pc'])} ({a['text']}) to {_hex(a['target'])}"
+    when = "when its operands are unknown"
+    if "visits" in a:
+        shown = ", ".join(str(lo) if lo == hi else f"{lo}-{hi}" for lo, hi in a["visits"][:8])
+        when = f"at execution{'s' * (a['applied'] != 1)} {shown}{', ...' * (len(a['visits']) > 8)} (operands unknown)"
+    return f"{what} {when}, applied {a['applied']} times, from {a['from']}"
 
 
 def _described(spec: dict | None) -> str:
@@ -355,7 +363,7 @@ def show_summary(lifted: dict) -> str:
               for op in lifted.get("hardware_loops", ())[:SHOWN_LOOPS]]
     if len(lifted.get("hardware_loops", ())) > SHOWN_LOOPS:
         lines.append(f"  ... {len(lifted['hardware_loops']) - SHOWN_LOOPS} more (show --event N for one)")
-    lines += [f"assumed: {_assumption(a)}" for a in st.get("assumptions", ())]
+    lines += [f"assumed: {assumption_line(a)}" for a in st.get("assumptions", ())]
     lines += [f"finding: {f['message']} at {_hex(f['pc'])} ({f['count']} times)" for f in lifted.get("findings", ())]
     for site in lifted["sites"]:
         lines.append(f"  {_hex(site['pc']):>12} {site['name']:<26} x{site['count']:<7} loops {site['loops']}")

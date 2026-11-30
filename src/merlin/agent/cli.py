@@ -6,14 +6,18 @@ Experiment flags on ``run`` and ``tools`` override the config, so an ablation
 study is one config and a list of flag sets::
 
     python -m merlin.agent run loop.json --level 3
-    python -m merlin.agent run loop.json --level 3 --without cca --run-dir out/agent/el3-cca
+    python -m merlin.agent run loop.json --level 3 --without cca   # out/experiments/<design>/<name>/runs/<id>
+    python -m merlin.agent run staged.json --parallel 3   # a config with "stages": runs them in order
+    python -m merlin.agent run staged.json --stage performance   # runs or resumes one stage of the newest run
     python -m merlin.agent study study.json --plan     # every run, its directory and status; runs nothing
     python -m merlin.agent study study.json            # runs what is new, resumes what was interrupted
     python -m merlin.agent study study.json --parallel 4   # the same, four runs at once
     python -m merlin.agent study study.json --report   # rebuilds results.* from the run directories; runs nothing
 
 Exit codes: 0 solved, 1 stopped without solving, 2 bad config or run directory,
-3 interrupted (rate limit, quota, agent did not run, grader error) and resumable.
+3 interrupted (rate limit, quota, agent did not run, grader error) and resumable. A staged run
+exits 0 when every stage it ran finished (some may have fallen back), 1 when a stage found no
+version to keep, 3 when it was interrupted.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import logging
 import sys
 from pathlib import Path
 
+from merlin.agent import stages
 from merlin.agent.architect import (
     Architect,
     RunError,
@@ -78,7 +83,9 @@ def _experiment_flags(parser: argparse.ArgumentParser) -> None:
 
 
 def _configured(args: argparse.Namespace) -> RunConfig:
-    config = load_config(args.config, run_dir=getattr(args, "run_dir", None))
+    # --resume and --stage continue this config's newest run unless --run-dir names one.
+    latest = bool(getattr(args, "resume", False) or getattr(args, "stage", None))
+    config = load_config(args.config, run_dir=getattr(args, "run_dir", None), latest=latest)
     e = config.experiment
     experiment = dataclasses.replace(
         e,
@@ -101,15 +108,29 @@ def _configured(args: argparse.Namespace) -> RunConfig:
 @_command
 def _run(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    if stages.declared(args.config):
+        return _run_stages(args)
+    if args.stage or args.parallel:
+        raise ConfigError("--stage and --parallel need a config with stages")
     config = _configured(args)
     result = Architect(config).run(resume=args.resume)
     print(json.dumps(json.loads((config.run_dir / "summary.json").read_text()), indent=2))
     return result.exit_code
 
 
+def _run_stages(args: argparse.Namespace) -> int:
+    """A config with ``stages``: run them in order (or only ``--stage``), resuming with ``--resume``."""
+    plan = stages.load(args.config, _configured(args))
+    status = stages.StageDriver(plan, parallel=args.parallel).run(resume=args.resume, only=args.stage)
+    record = json.loads((plan.run_dir / stages.STAGES_FILE).read_text())
+    print("\n".join(stages.describe(record)))
+    print(f"\n{plan.run_dir / stages.STAGES_FILE}")
+    return {"done": 0, "failed": 1}.get(status, 3)
+
+
 @_command
 def _study(args: argparse.Namespace) -> int:
-    study = load_study(args.study, out=args.out)
+    study = load_study(args.study, out=args.out, latest=args.plan or args.report)
     runs, problems = plan(study)
     if args.plan:
         print(f"{study.name}: {len(runs)} runs in {study.out}, {args.parallel or study.parallel} at once")
@@ -135,6 +156,9 @@ def _study(args: argparse.Namespace) -> int:
 
 @_command
 def _status(args: argparse.Namespace) -> int:
+    if (args.run_dir / stages.STAGES_FILE).is_file():
+        print("\n".join(stages.describe(json.loads((args.run_dir / stages.STAGES_FILE).read_text()))))
+        return 0
     if not (args.run_dir / STATE_FILE).is_file():
         raise RunError(f"no run in {args.run_dir}")
     state = RunState.load(args.run_dir)
@@ -159,6 +183,10 @@ def _status(args: argparse.Namespace) -> int:
         )
     if state.best_round is not None:
         print(f"  best round: {state.best_round}")
+    if state.best_objective is not None:
+        print(f"  best score: {state.best_objective['score']:.4g} (round {state.best_objective['round']})")
+    for restore in state.restores:
+        print(f"  restored round {restore['to']} after round {restore['after']}")
     if state.final:
         fraction = state.final.get("fraction")
         print(
@@ -239,7 +267,7 @@ def _doctor(args: argparse.Namespace) -> int:
 def _final(args: argparse.Namespace) -> int:
     """Grade a stopped run's final tiers again, without agent turns."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    final = Architect(load_config(args.config, run_dir=args.run_dir)).grade_final()
+    final = Architect(load_config(args.config, run_dir=args.run_dir, latest=True)).grade_final()
     print(json.dumps({k: v for k, v in final.items() if k != "verdict"}, indent=2))
     return 0 if final.get("passed") else 1
 
@@ -247,11 +275,16 @@ def _final(args: argparse.Namespace) -> int:
 def register(commands) -> None:
     run = commands.add_parser("run", help="run or resume an experiment")
     run.add_argument("config", type=Path)
-    run.add_argument("--run-dir", type=Path, help="override the config's run directory")
+    run.add_argument("--run-dir", type=Path, help="override the config's run directory (default: a new run in "
+                     "out/experiments/<design>/<name>/runs/; with --resume, this config's newest)")  # fmt: skip
     run.add_argument("--loop", help="override the config's loop")
     run.add_argument("--runner", choices=RUNNERS, help="override codex.runner")
     run.add_argument("--max-rounds", type=int, help="override budget.max_rounds")
     run.add_argument("--resume", action="store_true", help="continue an interrupted run in the same run directory")
+    run.add_argument("--stage", metavar="NAME", help="a config with stages: run or resume only this stage (earlier "
+                     "stages must have finished; default run directory: this config's newest)")  # fmt: skip
+    run.add_argument("--parallel", type=_positive, metavar="N",
+                     help="a config with stages: arms at once, each in its own process (default: all of a stage's)")  # fmt: skip
     _experiment_flags(run)
     run.set_defaults(func=_run)
     study = commands.add_parser("study", help="run every arm of a study, resuming where it stopped")
@@ -259,7 +292,8 @@ def register(commands) -> None:
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
-    study.add_argument("--out", type=Path, help="override the study's output directory")
+    study.add_argument("--out", type=Path, help="override the study's output directory (default: the newest unfinished "
+                       "run of this study under out/experiments/<design>/<name>/runs/, else a new one)")  # fmt: skip
     study.add_argument("--parallel", type=_positive, metavar="N",
                        help="runs at once, each in its own process (default: the study's \"parallel\", else 1)")  # fmt: skip
     study.set_defaults(func=_study)

@@ -41,6 +41,16 @@ def register(subparsers):
     search.add_argument("--limit", type=int, default=256)
     search.add_argument("--out", required=True, type=Path)
     search.set_defaults(func=_checked(_quant_search))
+    eqsat = subparsers.add_parser("eqsat", help="derive and check equivalent readout or tile programs")
+    eqsat.add_argument("spec", type=Path)
+    eqsat.add_argument("--mapping", help="select a mapping when the design declares more than one")
+    eqsat.add_argument("--rule", choices=("readout", "tile-rows", "padded-dot"), help="choose a rule explicitly")
+    eqsat.add_argument("--inputs", type=Path, help="row inputs: argN.bin for a supplied program, or a0.bin, a1.bin, weight.bin for the generated example")
+    eqsat.add_argument("--program", type=Path, help="analyze a concrete tensor program in the supported domain")
+    eqsat.add_argument("--out", required=True, type=Path)
+    eqsat.add_argument("--lean-project", type=Path, help="checkout of opencompl/lean-mlir for kernel replay")
+    eqsat.add_argument("--lake", default="lake", help="Lake executable for the project's pinned Lean toolchain")
+    eqsat.set_defaults(func=_checked(_eqsat))
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
@@ -65,12 +75,26 @@ def register(subparsers):
     regress.add_argument("--workload", required=True)
     regress.add_argument("--selection", required=True, type=Path)
     regress.set_defaults(func=_checked(_regress))
+    capsules = subparsers.add_parser("capsules", help="derive runnable tests and proof artifacts in an OOT repository")
+    capsules.add_argument("spec", type=Path)
+    capsules.add_argument("--oot", type=Path, required=True)
+    capsules.add_argument("--program", action="append", default=[], type=Path)
+    capsules.add_argument("--bundle", action="append", default=[], type=Path)
+    capsules.add_argument("--section-bundle", action="append", default=[], type=Path,
+                          help="draw PyTorch test sections from a bundle bound by app.py")
+    capsules.add_argument("--lean-project", type=Path)
+    capsules.add_argument("--lake", default="lake")
+    capsules.add_argument("--z3", help="Z3 executable for the IEEE floating step counterexample query")
+    capsules.set_defaults(func=_checked(_capsules))
     candidates = subparsers.add_parser("candidates", help="enumerate guarded dispatch regions in prepared MLIR")
     candidates.add_argument("spec", type=Path)
     candidates.add_argument("program", type=Path)
     candidates.add_argument("--limit", type=int, default=256)
+    candidates.add_argument("--proof-out", type=Path, help="write the graphs, instantiated Lean proofs and candidate index")
+    candidates.add_argument("--lean-project", type=Path, help="kernel-check the emitted certificates")
+    candidates.add_argument("--lake", default="lake")
     candidates.set_defaults(func=_checked(_candidates))
-    recipe = subparsers.add_parser("recipe", help="derive a PT2E stored-weight quantization recipe")
+    recipe = subparsers.add_parser("recipe", help="derive a quantizer from the selected arithmetic and readout")
     recipe.add_argument("spec", type=Path)
     recipe.add_argument("--mapping", required=True)
     recipe.add_argument("--calibration-count", type=int)
@@ -165,6 +189,14 @@ def _quant_search(args):
     return 0 if all(v["host_verification_ok"] for v in result["variants"]) else 1
 
 
+def _eqsat(args):
+    from merlin.testgen.eqsat import generate
+
+    generate(load_design(args.spec), args.out, mapping=args.mapping, program=args.program,
+             lean_project=args.lean_project, lake=args.lake, rule=args.rule, inputs=args.inputs)
+    print(args.out / "README.md")
+
+
 def _support(args):
     from merlin.testgen.support import generate_support
     try:
@@ -198,15 +230,40 @@ def _regress(args):
     return 0 if result["ok"] else 1
 
 
+def _capsules(args):
+    from merlin.testgen.capsules import write_capsules
+
+    result = write_capsules(load_design(args.spec), args.oot, programs=args.program, bundles=args.bundle,
+                            section_bundles=args.section_bundle, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
+    print(f"{args.oot / 'tests/capsules/index.json'} ({len(result['programs'])} programs, {len(result['proofs'])} certificates)")
+
+
 def _candidates(args):
-    from merlin.compiler.global_opt import discover
-    result = discover(load_design(args.spec), args.program.read_text(), limit=args.limit)
+    from merlin.compiler.discovery import discover
+    design, source = load_design(args.spec), args.program.read_text()
+    if args.proof_out:
+        from merlin.testgen.capsule_proofs import write_program_evidence
+        result = write_program_evidence(design, source, args.limit, args.proof_out, args.lean_project, args.lake)
+    else:
+        if args.lean_project:
+            raise ValueError("supply --proof-out to keep the checked candidate certificates")
+        result = discover(design, source, limit=args.limit)
     print(json.dumps(result, indent=2))
 
 
 def _recipe(args):
     from .readout import recipe
-    print(json.dumps(recipe(load_design(args.spec), args.mapping, calibration_count=args.calibration_count, workload=args.workload, quant_format=args.format), indent=2))
+    from .quant_proof import floating_recipe
+
+    design = load_design(args.spec)
+    profile = floating_recipe(design, args.mapping)
+    if profile is not None:
+        if args.workload or args.calibration_count is not None or args.format not in (None, profile["operand_dtype"]):
+            raise ValueError("the ordered floating tile recipe uses raw finite operands at unit scale")
+    else:
+        profile = recipe(design, args.mapping, calibration_count=args.calibration_count,
+                         workload=args.workload, quant_format=args.format)
+    print(json.dumps(profile, indent=2))
 
 
 def _workload(args):

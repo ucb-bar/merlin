@@ -298,7 +298,8 @@ def run(
                     design=design)  # fmt: skip
     runner = choice.engine
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target)
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+                    manifest=manifest, design=design)
     out = (out or default_out(runner.name, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(out))
@@ -630,10 +631,15 @@ def geomean(values) -> float | None:
     return round(math.exp(sum(math.log(v) for v in values) / len(values)), 3) if values else None
 
 
-def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
-    """A grading verdict: one check per program, cycles (and speedups over ``baseline``) and the ELFs."""
+def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool = True) -> dict:
+    """A grading verdict: one check per program, cycles (and speedups over ``baseline``) and the ELFs.
+
+    With ``gate`` (``run --baseline``) a program passes only if the baseline passes it too, and a
+    baseline build failure fails the verdict. Without it (``qualify --baseline``) the baseline only
+    measures: its failures are listed in ``metrics.baseline_failed`` and change no check.
+    """
     others = {r.program: r for r in baseline.results} if baseline else {}
-    checks, cycles, speedups, profiles = [], {}, {}, {}
+    checks, cycles, speedups, profiles, base_cycles, base_failed = [], {}, {}, {}, {}, {}
     for r in report.results:
         passed, detail = r.passed, r.detail
         if r.passed:
@@ -642,14 +648,19 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
             profiles[r.program] = r.profile
         if baseline is not None:
             b = others.get(r.program)
-            passed = passed and b is not None and b.passed
+            if b is not None and b.passed:
+                base_cycles[r.program] = b.cycles
+            else:
+                base_failed[r.program] = b.detail if b is not None else (baseline.build_error or "not run")
+            if gate:
+                passed = passed and b is not None and b.passed
             if b is not None and not b.passed:  # a failing check is shown at every level: no cycles in it
-                detail = f"{'correct' if r.passed else detail}; baseline failed: {b.detail}"
-            if passed and r.cycles and b.cycles:  # an approximate engine may have no estimate for either
+                detail = f"{'correct' if r.passed and gate else detail}; baseline failed: {b.detail}"
+            if r.passed and b is not None and b.passed and r.cycles and b.cycles:  # an estimate may be missing
                 speedups[r.program] = round(b.cycles / r.cycles, 4)
                 detail += f", baseline {b.cycles} cycles, speedup {speedups[r.program]}x"
         checks.append({"name": r.program, "passed": passed, "detail": detail})
-    for name, failed in (("build", report.build_error), ("baseline build", baseline and baseline.build_error)):
+    for name, failed in (("build", report.build_error), ("baseline build", gate and baseline and baseline.build_error)):
         if failed:
             checks.insert(0, {"name": name, "passed": False, "detail": failed})
     engine_build = report.engine_build or {"pinned": False, "state": "unchecked"}
@@ -662,6 +673,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None) -> dict:
     if baseline is not None:
         metrics["baseline_cycles"] = geomean(r.cycles for r in baseline.results if r.passed)
         metrics["speedup"], metrics["speedup_by_program"] = geomean(speedups.values()), speedups
+        metrics["baseline_cycles_by_program"], metrics["baseline_failed"] = base_cycles, base_failed
     artifacts = [{"path": r.elf, "sha256": r.sha256, "run": f"fpga-run-elf {r.elf} {r.program}"}
                  | ({"pruned": True} if r.pruned else {}) for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)

@@ -22,7 +22,7 @@ Open `forward/dispatch-search.json`. Each **alternative** records the covered op
 - A row-stacked dispatch groups rank-two raw products with identical RHS. Concatenating the left operands gives one larger matrix product, and slices restore every original output in order. Left operands can have different row counts. A second rule batches independent equal-shape products, including products with different weights. It packs both inputs into rank three, emits one batched contraction and splits the result. Packing and unpacking are visible in the interface and part of the timed forward. Both rules offer adjacent pairs and maximal compatible runs. Early consumers and intervening effects restrict the span.
 - A cost comparison groups alternatives by typed scalar operations, indexing, host producers and consumers, SSA aliasing, design, exit, storage and parameters. The group ID identifies a candidate for an experiment. Moving a decision to another site still requires a fresh timing of the combined program.
 
-The shared rule implementations live under `lib/transformations/global-opt/`. The placement and comparison logic lives in `src/merlin/compiler/placement/`. The OOT compiler implements the physical schedule and the ABI.
+Merlin derives the legal alternatives in [core discovery](../src/merlin/compiler/discovery/). The [global transformation library](../lib/transformations/global-opt/) can materialize guarded rewrites selected by an agent. The placement and comparison logic lives in `src/merlin/compiler/placement/`. The OOT compiler implements the physical schedule and the ABI.
 
 ## Run measurements
 

@@ -64,7 +64,7 @@ def mapping_formats(design, mapping):
         "readouts": exits,
         "integer_grids": [],
     }
-    policy = design.numerics.get("policy", {})
+    policy = design.reduction_policy(mapping)
     # Projection policies describe decoder alternatives for a selected operand encoding.
     projections = policy.get("projection_formats", [])
     operand = roles["operand"]
@@ -83,6 +83,10 @@ def mapping_formats(design, mapping):
             for p in projections
         ]
         report["operand_scale"] = policy.get("operand_scale")
+    if operand["kind"] == "floating":
+        from .quant_proof import floating_recipe
+        if (profile := floating_recipe(design, mapping)) is not None:
+            report["floating_recipe"] = profile
     reason = rule["unsupported"]
     if not reason and (
         row["operation"] != "matmul" or not signed_dot_equations(design, rule)

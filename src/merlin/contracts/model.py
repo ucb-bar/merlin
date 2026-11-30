@@ -62,7 +62,7 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "forbidden_instructions"},
+            "sw": {"readout_bindings"},
             "isa": {"stream", "configuration_sha256"},
             "nums": {"readouts", "regression"},  # absent budgets select exact comparison
         }
@@ -153,10 +153,12 @@ class Design:
         if "stream" in self.isa:
             stream_rules(self.isa)
         instructions = {row["id"]: row for row in self.isa["instructions"]}
-        validate_forbidden(self.software, instructions)
+        validate_forbidden(self.isa["instructions"])
         for name, reduction in self.numerics["reductions"].items():
-            if set(reduction) != {"operand", "partial_sum", "accumulator", "result", "mac", "add", "readout", "unsupported"}:
+            if set(reduction) - {"policy"} != {"operand", "partial_sum", "accumulator", "result", "mac", "add", "readout", "unsupported"}:
                 raise ValueError(f"{name}: invalid reduction fields")
+            if "policy" in reduction and (not isinstance(reduction["policy"], dict) or not reduction["policy"].get("model")):
+                raise ValueError(f"{name}: reduction policy requires an arithmetic model")
             for role in ("operand", "partial_sum", "accumulator", "result"):
                 if reduction[role] not in self.numerics["formats"]:
                     raise ValueError(f"{name}: unknown numerical format")
@@ -252,6 +254,10 @@ class Design:
             if type(case["seed"]) is not int or case["seed"] < 0:
                 raise ValueError("test seed must be a nonnegative integer")
         canonical(self.record())
+
+    def reduction_policy(self, mapping):
+        reduction = self.software["mappings"][mapping]["reduction"]
+        return self.numerics["reductions"][reduction].get("policy", self.numerics["policy"])
 
     def memory(self, name):
         memory = self.software["memories"][name]

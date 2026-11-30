@@ -13,7 +13,8 @@ the only thing that varies; the architect records it as the grant id. An arm may
 also set ``"feedback"`` (treatments) and ``"feedback_level"`` (how much the brief
 tells the author, default ``checks`` whatever the run config says); both are part
 of the grant id (``EL3@performance~unused-tools``). Each run
-goes to ``<out>/<grant id>/rep-<k>``. Running a study again skips finished runs
+goes to ``<out>/<grant id>/rep-<k>``, where ``<out>`` is one run of the study's experiment,
+``out/experiments/<design>/<name>/runs/<id>`` (:func:`default_study_dir`). Running a study again skips finished runs
 and resumes interrupted ones, so a study can be stopped and restarted at will.
 
 ``"parallel": N`` (or ``--parallel N``) runs up to N runs at once, each in its own process
@@ -65,7 +66,8 @@ from merlin.agent.nodes.tools import unavailable
 from merlin.agent.prices import Price, cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.stats import quartiles, wilson
-from merlin.common import disk
+from merlin.common import disk, paths
+from merlin.common import experiment as experiment_record
 
 log = logging.getLogger("merlin.agent")
 # A parallel run's stdout, stderr and log, inside its own run directory; a .txt, so the run's own
@@ -110,7 +112,28 @@ class PlannedRun:
         return "resume"
 
 
-def load_study(path: Path, *, out: Path | None = None) -> Study:
+def default_study_dir(path: Path, name: str, *, design: str | None = None, latest: bool = False) -> Path:
+    """Where a study goes when neither ``--out`` nor the file's ``"out"`` says (docs/out-layout.md).
+
+    A study is one run of its experiment, ``<out>/experiments/<design>/<name>/runs/<UTC time>-<file stem>``
+    (the design and name from the study file's folder, else ``misc/<study name>``). Starting it again
+    resumes the newest such run that is not ``done``; once it is, the next start is a new run. With
+    ``latest`` (``--plan``, ``--report``) it is the newest run whatever its status. A study started before
+    ``experiments/`` (``<out>/agent/studies/<name>``) is used while the new layout holds none.
+    """
+    exp_design, exp_name = experiment_record.identify(path, name, design=design)
+    found = experiment_record.latest(exp_design, exp_name, path.stem, unfinished=not latest)
+    if found is not None:
+        return found
+    if experiment_record.latest(exp_design, exp_name, path.stem) is None:
+        for legacy in (paths.legacy_agent_dir() / "studies" / name, Path.cwd() / "out" / "agent" / "studies" / name):
+            if legacy.is_dir():
+                return legacy
+    return paths.run_dir(exp_design, exp_name, path.stem, create=False)
+
+
+def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> Study:
+    """Read a study file. ``out`` overrides the file's ``"out"``; without either, :func:`default_study_dir`."""
     path = path.resolve()
     try:
         raw = json.loads(path.read_text())
@@ -133,8 +156,9 @@ def load_study(path: Path, *, out: Path | None = None) -> Study:
     if repeats < 1:
         raise ConfigError(f"{path}: repeats must be at least 1")
     resolved_out = out or (
-        path.parent / raw["out"] if raw.get("out") else Path.cwd() / "out" / "agent" / "studies" / name
-    )
+        path.parent / raw["out"] if raw.get("out") else
+        default_study_dir(path, name, design=raw.get("design"), latest=latest)
+    )  # fmt: skip
     seed = raw.get("eval_seed")
     parallel = raw.get("parallel", 1)
     if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
@@ -216,12 +240,19 @@ def run_study(
     todo = [(r, status) for r, status in todo if status != "done"]
     width = parallel or study.parallel
     run = _in_processes if width > 1 and len(todo) > 1 else _in_turn
-    failed = run(study, runs, todo, architect, width)
-    for planned, why in failed:
-        log.error("run %s rep %d failed: %s", planned.grant, planned.repeat, why)
-    if failed:
-        log.error("%d of %d runs failed; starting the study again resumes them", len(failed), len(todo))
-    return write_results(study, runs)
+    # A study in out/experiments/<design>/<name>/runs/ records itself there. Its arms compress their own
+    # logs; the study never does, since another process may be running other arms of it (--only).
+    with experiment_record.recording(study.out, study.path) as outcome:
+        failed = run(study, runs, todo, architect, width)
+        for planned, why in failed:
+            log.error("run %s rep %d failed: %s", planned.grant, planned.repeat, why)
+        if failed:
+            log.error("%d of %d runs failed; starting the study again resumes them", len(failed), len(todo))
+        rows = write_results(study, runs)
+        done = sum(r.status == "done" for r in runs)
+        outcome.update(status="done" if done == len(runs) else "partial", compress=False,
+                       detail=f"{done}/{len(runs)} runs done")  # fmt: skip
+    return rows
 
 
 def _others(runs: list[PlannedRun], planned: PlannedRun) -> list[Path]:
@@ -242,33 +273,61 @@ def _in_turn(study, runs, todo, architect, width) -> list[tuple[PlannedRun, str]
 
 def _in_processes(study, runs, todo, architect, width) -> list[tuple[PlannedRun, str]]:
     """Up to ``width`` runs at once, each in a spawned process, started in plan order."""
+    jobs = [
+        Job(f"{planned.grant} rep {planned.repeat}", planned.run_dir, status,
+            _arm, (study, planned, status == "resume", _others(runs, planned), architect))
+        for planned, status in todo
+    ]  # fmt: skip
+    by_dir = {planned.run_dir: planned for planned, _ in todo}
+    return [(by_dir[job.run_dir], why) for job, why in in_processes(jobs, width)]
+
+
+@dataclass(frozen=True)
+class Job:
+    """One agent run for :func:`in_processes`: ``target(*args)`` in a process of its own, in ``run_dir``.
+
+    ``target`` and ``args`` must be picklable (a module-level function, plain data). ``status`` is what
+    the log says it starts as (``new`` or ``resume``).
+    """
+
+    name: str
+    run_dir: Path
+    status: str
+    target: Any
+    args: tuple = ()
+
+
+def in_processes(jobs: list[Job], width: int) -> list[tuple[Job, str]]:
+    """Up to ``width`` jobs at once, each in a spawned process, started in order; returns the failed ones.
+
+    Each process's stdout, stderr and log go to ``<run dir>/console.txt``. A job that fails is reported
+    and the others carry on; an interruption stops every running process (each resumes next time).
+    Shared by studies (one job per run) and the stage driver (one job per arm of a generation).
+    """
     context = multiprocessing.get_context("spawn")
-    pending, live, failed = list(todo), {}, []
+    pending, live, failed = list(jobs), {}, []
     try:
         while pending or live:
             while pending and len(live) < width:
-                planned, status = pending.pop(0)
-                args = (study, planned, status == "resume", _others(runs, planned), architect)
-                proc = context.Process(target=_arm, args=args, name=f"{planned.grant}-rep-{planned.repeat}")
+                job = pending.pop(0)
+                proc = context.Process(target=_in_console, args=(job.run_dir, job.target, job.args), name=job.name)
                 proc.start()
-                live[proc.sentinel] = (proc, planned, time.monotonic())
-                log.info("started %s rep %d (%s); console: %s", planned.grant, planned.repeat, status,
-                         planned.run_dir / CONSOLE)  # fmt: skip
+                live[proc.sentinel] = (proc, job, time.monotonic())
+                log.info("started %s (%s); console: %s", job.name, job.status, job.run_dir / CONSOLE)
             for sentinel in multiprocessing.connection.wait(list(live)):
-                proc, planned, started = live.pop(sentinel)
+                proc, job, started = live.pop(sentinel)
                 proc.join()
                 took = f"{(time.monotonic() - started) / 60:.1f} min"
                 if proc.exitcode == 0:
-                    log.info("finished %s rep %d in %s: %s", planned.grant, planned.repeat, took, _stopped(planned))
+                    log.info("finished %s in %s: %s", job.name, took, _stopped(job.run_dir))
                 else:
-                    failed.append((planned, f"exit {proc.exitcode} after {took}: {_last_line(planned)}"))
-                    log.info("failed %s rep %d in %s; see %s", planned.grant, planned.repeat, took,
-                             planned.run_dir / CONSOLE)  # fmt: skip
-                _compress_console(planned)
+                    failed.append((job, f"exit {proc.exitcode} after {took}: {_last_line(job.run_dir)}"))
+                    log.info("failed %s in %s; see %s", job.name, took, job.run_dir / CONSOLE)
+                _compress_console(job.run_dir)
     finally:
-        for proc, planned, _ in live.values():  # interrupted: stop what is still running; it resumes next time
+        for proc, _, _ in live.values():  # interrupted: stop what is still running; it resumes next time
             proc.terminate()
-        for proc, planned, _ in live.values():
+        for proc, _, _ in live.values():
             proc.join(30)
             if proc.is_alive():
                 proc.kill()
@@ -276,37 +335,42 @@ def _in_processes(study, runs, todo, architect, width) -> list[tuple[PlannedRun,
     return failed
 
 
-def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], architect) -> None:
-    """One run in its own process, its stdout, stderr and log appended to ``<run dir>/console.txt``."""
-    planned.run_dir.mkdir(parents=True, exist_ok=True)
-    with (planned.run_dir / CONSOLE).open("a") as console:
+def _in_console(run_dir: Path, target, args: tuple) -> None:
+    """``target(*args)`` with this process's stdout, stderr and log appended to ``<run dir>/console.txt``."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with (run_dir / CONSOLE).open("a") as console:
         os.dup2(console.fileno(), 1)  # the file descriptors, so tools the run starts write there too
         os.dup2(console.fileno(), 2)
     sys.stdout.reconfigure(line_buffering=True)
     sys.stderr.reconfigure(line_buffering=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", force=True)
+    target(*args)
+
+
+def _arm(study: Study, planned: PlannedRun, resume: bool, others: list[Path], architect) -> None:
+    """One run of a study, in its own process (:func:`in_processes`)."""
     config = arm_config(study, planned.experiment, planned.run_dir)
     architect(config, extra_deny=others).run(resume=resume)
 
 
-def _stopped(planned: PlannedRun) -> str:
+def _stopped(run_dir: Path) -> str:
     try:
-        return RunState.load(planned.run_dir).stop_reason or "no stop reason"
+        return RunState.load(run_dir).stop_reason or "no stop reason"
     except (OSError, ValueError, KeyError):
         return "no state"
 
 
-def _last_line(planned: PlannedRun) -> str:
+def _last_line(run_dir: Path) -> str:
     """The console's last line: for a run that raised, the exception."""
     try:
-        lines = (planned.run_dir / CONSOLE).read_text(errors="replace").strip().splitlines()
+        lines = (run_dir / CONSOLE).read_text(errors="replace").strip().splitlines()
     except OSError:
         return "no console"
     return lines[-1] if lines else "no output"
 
 
-def _compress_console(planned: PlannedRun) -> None:
-    path = planned.run_dir / CONSOLE
+def _compress_console(run_dir: Path) -> None:
+    path = run_dir / CONSOLE
     try:
         if path.stat().st_size >= disk.EVIDENCE_MIN:
             disk.compress(path)

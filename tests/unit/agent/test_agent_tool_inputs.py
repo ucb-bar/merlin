@@ -100,8 +100,8 @@ def test_a_tool_input_may_not_overlap_the_workspace(tmp_path):
 def test_the_gemmini_compiler_experiment_binds_the_cca_target_and_the_facts():
     config = load_config(COMPILER / "run.json")
     specs = {b.name: b.spec for b in config.tool_inputs}
-    assert specs == {"cca.target": "../../cca.json", "cca.facts": "$MERLIN_GEMMINI_FACTS_DIR",
-                     "circt.facts": "$MERLIN_GEMMINI_FACTS_DIR"}  # fmt: skip
+    assert specs == {"cca.target": "../../cca.json", "cca.facts": "$MERLIN_GEMMINI_FACTS",
+                     "circt.facts": "$MERLIN_GEMMINI_FACTS"}  # fmt: skip
     target = next(b for b in config.tool_inputs if b.name == "cca.target")
     assert target.path == REPO / "examples" / "designs" / "gemmini" / "cca.json" and target.path.is_file()
 

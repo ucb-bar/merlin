@@ -32,6 +32,15 @@ brief is built. Every grade finished by then is shown; the others appear in the 
 ``pending``, and the verdict sections (summary, failing checks, regressions, performance)
 describe the latest graded round, which the brief names.
 
+A run with an objective (:class:`merlin.agent.config.Objective`) adds an objective section at
+every level (:func:`objective_brief`): each round's score, or ``regression`` when it failed a
+gating tier; the incumbent (the best round so far, which the run keeps); what counts as an
+improvement; and the budget left.
+
+A run the stage driver started (:mod:`merlin.agent.stages`) adds its stage section
+(``config.stage_brief``: the stage goal, the regression gates, the incumbent, the budget, the
+arm's focus) to every brief.
+
 Two additions do not come from the rounds:
 
 - an operator notice: ``<run_dir>/notice.md``, if present, is appended once and
@@ -50,7 +59,8 @@ from typing import TYPE_CHECKING, Any
 
 from merlin.agent import prompts
 from merlin.agent.codex.transcript import clip
-from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS
+from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, RunConfig
+from merlin.agent.nodes.steps.decide import score
 from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
 
@@ -186,6 +196,80 @@ def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL) -> str:
     return text + "\n"
 
 
+def objective_brief(state: RunState, config: RunConfig, index: int) -> str | None:
+    """The objective section of round ``index``'s brief, or None when the run has no objective."""
+    o = config.objective
+    if o is None:
+        return None
+    metric = f"`{o.metric}`"
+    lines = [
+        "## Objective",
+        "",
+        f"This run optimizes {metric} as measured by tier `{o.tier}`; higher is better. A round counts only when "
+        "it passes every gating tier. A round that fails one is a regression and does not count, whatever "
+        "it measures. Passing does not end the run: the round with the best score is the result.",
+    ]
+    graded = [r for r in state.rounds if not r.pending]
+    if state.rounds:
+        lines += ["", f"| round | {o.metric} |", "|---|---|"]
+        lines += [f"| {r.index} | {_score_cell(r, o)} |" for r in state.rounds]
+    best = None
+    for r in graded:
+        value = score(r, o)
+        if value is not None and (best is None or value > best[1]):
+            best = (r.index, value)
+    lines.append("")
+    if best is None:
+        lines.append("- Incumbent: none yet. No round has passed every gating tier with a score.")
+    else:
+        lines.append(f"- Incumbent: round {best[0]}, {o.metric} {best[1]:.4g}. It is the best score so far, "
+                     "and the run keeps it as its result.")  # fmt: skip
+        if graded and graded[-1].index != best[0]:
+            last = graded[-1]
+            value = score(last, o)
+            said = f"{o.metric} {value:.4g}, no gain over the incumbent" if value is not None else _score_cell(last, o)
+            lines.append(f"- Latest graded round: round {last.index}, {said}.")
+        gain = f"{o.min_gain:.0%} over the best" if o.min_gain else "more than the best"
+        lines.append(f"- An improvement needs {o.metric} of at least {best[1] + o.min_gain * abs(best[1]):.4g} "
+                     f"({gain}).")  # fmt: skip
+    if o.target is not None:
+        lines.append(f"- The run stops once {o.metric} reaches {o.target:.4g}.")
+    lines += _budget_lines(state, config, index)
+    for restore in state.restores[-3:]:
+        lines.append(f"- After round {restore['after']} the workspace was put back to round {restore['to']}'s "
+                     "files (the best round at the time).")  # fmt: skip
+    return "\n".join(lines) + "\n"
+
+
+def _score_cell(record, objective) -> str:
+    if record.pending:
+        return "pending"
+    v = record.verdict_obj
+    if v.error:
+        return "grader error"
+    value = score(record, objective)
+    if value is not None:
+        return f"{value:.4g}"
+    return "no score" if v.passed and record.audit.get("clean", True) else "regression"
+
+
+def _budget_lines(state: RunState, config: RunConfig, index: int) -> list[str]:
+    b = config.budget
+    left = max(0, b.max_rounds - index)
+    lines = [f"- Budget left: {left} round{'' if left == 1 else 's'}, this one included."]
+    if b.plateau_rounds:
+        stall = max(1, b.plateau_rounds - state.stalled_rounds)
+        lines.append(f"- The run stops after {stall} more round{'' if stall == 1 else 's'} without an improvement.")
+    if b.restore_after:
+        lines.append(f"- After {b.restore_after} rounds in a row that do not count, the workspace is put back "
+                     "to the incumbent's files.")  # fmt: skip
+    if b.max_wall_s is not None:
+        lines.append(f"- Time left: {max(0.0, b.max_wall_s - state.active_wall_s) / 60:.0f} minutes of agent time.")
+    if b.max_total_tokens is not None:
+        lines.append(f"- Tokens left: {max(0, b.max_total_tokens - state.total_tokens):,}.")
+    return lines
+
+
 def unused_tools(state: RunState, tools: Mapping[str, tuple[str, ...]]) -> str | None:
     """The ``unused-tools`` treatment: granted Merlin tools with no call last round, or None."""
     if not state.rounds or not tools:
@@ -299,10 +383,11 @@ class Measure:
 
 
 def _measures(v: Verdict) -> list[Measure]:
-    """Every tier of a round verdict that reported cycles, gating tiers first, then advisory tiers."""
+    """Every tier of a round verdict that reported cycles: gating tiers, then measure tiers, then advisory tiers."""
     found = [Measure(t, m) for t, m in v.metrics_by_tier.items()]
     if not v.metrics_by_tier and v.metrics:  # a verdict recorded before metrics were kept per tier
         found.append(Measure("all tiers", v.metrics))
+    found += [Measure(t, a["metrics"]) for t, a in v.measured.items() if a.get("metrics")]
     found += [Measure(t, a["metrics"], True) for t, a in v.advisory.items() if a.get("metrics")]
     return [m for m in found if "cycles" in m.metrics]
 
@@ -454,6 +539,8 @@ class Brief:
 
             collect(ctx.state, ctx.grades, ctx.run_dir)
         parts = [build(ctx.state, ctx.config.experiment.feedback_level)]
+        parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
+        parts.append(ctx.config.stage_brief)
         if "unused-tools" in ctx.config.experiment.feedback:
             parts.append(unused_tools(ctx.state, ctx.merlin_tools))
         parts.append(take_notice(ctx.run_dir, ctx.round_dir))

@@ -10,8 +10,15 @@ on an unknown value, or the step budget, and the stop reason is part of the resu
 
 A command the target declares as writing memory makes the bytes it may have written unknown
 (``effects.py``), so a later branch on them stops instead of following a path the program never
-took. A declared branch assumption replaces that stop with a fixed direction; every assumption
-used is part of the result.
+took. A declared assumption replaces that stop with a direction (or, for an indirect jump through
+an unknown register, a target), for every execution of the instruction or for one; a recorded
+execution path (``ExecutedPath``, such as an oracle's trace) supplies the rest. Every assumption
+used is part of the result, with where it came from.
+
+A relocatable object (a compiler's ``forward.o``) is placed and relocated first (``objects.py``)
+and lifted from a chosen entry, its pointer arguments bound to buffers. A call to a function the
+object does not define runs as its C semantics when the lift summarises it (``memset``,
+``memcpy``, ``memmove``), is skipped or stops as the target says, and otherwise stops the lift.
 
 A hardware loop (``hardware_loops``) is a command the accelerator unrolls into primitive commands
 from configuration that earlier commands set. The RTL keeps that configuration in ``slots`` banks
@@ -34,7 +41,7 @@ from pathlib import Path
 
 from merlin.tools.cca.effects import EffectError, Expr, constants, footprints, local_addresses, write_note
 from merlin.tools.cca.loops import natural_loops
-from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Machine, State, decode, execute,
+from merlin.tools.cca.riscv import (CALLER_SAVED, FP_CALLER_SAVED, REG_NAMES, Machine, State, Step, decode, execute,
                                     expand_compressed, field_of, text, written_registers)
 from merlin.tools.cca.roles import bind_roles
 from merlin.tools.circt.facts import FactSet
@@ -371,12 +378,15 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
 class Program:
     path: str
     sha256: str
-    kind: str  # "elf" or "words"
+    kind: str  # "elf", "object" (relocatable, placed by ``objects.py``) or "words"
     segments: list  # (base, bytes, label)
     symbols: dict  # name -> address
     words: list | None = None  # for word-addressed programs
     lines: dict = field(default_factory=dict)  # pc -> (source file:line, text)
     code: list = field(default_factory=list)  # (first, end) of each executable section
+    externals: dict = field(default_factory=dict)  # address -> a symbol the object uses but does not define
+    placement: dict = field(default_factory=dict)  # section -> address an object's section was placed at
+    relocations: dict = field(default_factory=dict)  # "applied"/"skipped" -> relocation name -> count
 
     def symbol_at(self, address: int) -> str | None:
         return next((n for n, a in self.symbols.items() if a == address), None)
@@ -386,11 +396,24 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def load_elf(path: Path) -> Program:
+def load_elf(path: Path, place: dict[str, int] | None = None) -> Program:
+    """A linked executable as its loadable segments, or a relocatable object placed (``objects.py``).
+
+    ``place`` gives an object's sections their addresses by name; an executable is already placed.
+    """
     data = Path(path).read_bytes()
     if data[:4] != b"\x7fELF" or data[5] != 1:
         raise LiftError(f"{path}: not a little-endian ELF file")
     is64 = data[4] == 2
+    if struct.unpack_from("<H", data, 16)[0] == 1:  # ET_REL
+        from merlin.tools.cca.objects import ObjectError, load_object
+
+        try:
+            return load_object(path, data, place)
+        except ObjectError as error:
+            raise LiftError(str(error)) from None
+    if place:
+        raise LiftError(f"{path}: a linked executable is already placed; place applies to relocatable objects")
     hdr = struct.unpack_from("<16sHHIQQQIHHHHHH" if is64 else "<16sHHIIIIIHHHHHH", data)
     phoff, shoff, phentsize, phnum, shentsize, shnum = hdr[5], hdr[6], hdr[9], hdr[10], hdr[11], hdr[12]
     segments = []
@@ -449,6 +472,110 @@ def load_words(path: Path, source: Path | None = None) -> Program:
         if len(rows) == len(words):
             program.lines = dict(enumerate(rows))
     return program
+
+
+# ---- control-flow decisions -------------------------------------------------------------------
+
+@dataclass
+class ExecutedPath:
+    """Where one execution's branches and indirect jumps went, execution by execution.
+
+    ``branches`` holds one byte per execution of a branch (1 when it was taken), ``jumps`` the
+    target of each execution of an indirect jump. Executions count from the entry, leaving out the
+    calls the lift skips, so the n-th execution here is the n-th the lift reaches on the same path.
+    """
+
+    branches: dict[int, bytearray] = field(default_factory=dict)
+    jumps: dict[int, list[int]] = field(default_factory=dict)
+    source: str = "trace"
+
+
+def _ranges(visits: list[int]) -> list[list[int]]:
+    out = []
+    for v in visits:
+        if out and v == out[-1][1] + 1:
+            out[-1][1] = v
+        else:
+            out.append([v, v])
+    return out
+
+
+class Decisions:
+    """The directions and targets a lift follows where the values deciding them are unknown.
+
+    ``branches`` maps a branch's pc, or ``(pc, visit)`` for its visit-th execution (from 1), to
+    whether it is taken; ``jumps`` maps an indirect jump's pc, or ``(pc, visit)``, to its target.
+    A given decision for the visit wins over one for every visit; ``path`` decides the rest, as the
+    execution it was recorded from went. Every decision taken is kept for the result: the lift
+    follows nothing it does not report.
+    """
+
+    def __init__(self, branches: dict | None = None, jumps: dict | None = None, path: ExecutedPath | None = None):
+        self.given = {"branch direction": dict(branches or {}), "jump target": dict(jumps or {})}
+        self.path = path
+        self.counting = path is not None or any(isinstance(k, tuple) for d in self.given.values() for k in d)
+        self.visits: dict[int, int] = defaultdict(int)
+        self.used: dict[tuple, list] = {}  # (kind, pc, value, source, per visit) -> [times applied, visits]
+        for kind, given in self.given.items():
+            for key, value in given.items():
+                if not isinstance(key, tuple):
+                    self.used[(kind, key, value, "given", False)] = [0, []]
+
+    def visit(self, pc: int) -> int:
+        """Count one more execution of the transfer at ``pc``; its number, or 0 when nothing is per visit."""
+        if not self.counting:
+            return 0
+        self.visits[pc] += 1
+        return self.visits[pc]
+
+    def _executed(self, kind: str, pc: int, visit: int):
+        if self.path is None or not visit:
+            return None
+        rows = self.path.branches.get(pc) if kind == "branch direction" else self.path.jumps.get(pc)
+        if rows is None or visit > len(rows):
+            return None
+        return bool(rows[visit - 1]) if kind == "branch direction" else rows[visit - 1]
+
+    def decide(self, kind: str, pc: int, visit: int):
+        """The direction (``branch direction``) or target (``jump target``) to follow, or ``None``."""
+        given = self.given[kind]
+        if visit and (pc, visit) in given:
+            value, key = given[(pc, visit)], (kind, pc, given[(pc, visit)], "given", True)
+        elif pc in given:
+            value, key = given[pc], (kind, pc, given[pc], "given", False)
+        else:
+            value = self._executed(kind, pc, visit)
+            if value is None:
+                return None
+            key = (kind, pc, value, self.path.source, True)
+        row = self.used.setdefault(key, [0, []])
+        row[0] += 1
+        if key[4]:
+            row[1].append(visit)
+        return value
+
+    def departure(self, pc: int, visit: int, inst, nxt: int, to: int, unit: str) -> str | None:
+        """Why a transfer the lift computed leaves the recorded path, or ``None`` when it follows it."""
+        kind = "branch direction" if inst.kind == "branch" else "jump target"
+        went = self._executed(kind, pc, visit)
+        if went is None:
+            return None
+        if kind == "branch direction":
+            went = pc + (inst.imm if unit == "byte" else inst.imm >> 1) if went else nxt
+        if went == to:
+            return None
+        return f"execution {visit} went to 0x{to:x}; in the {self.path.source} it went to 0x{went:x}"
+
+    def rows(self, texts: dict) -> list[dict]:
+        out = []
+        for (kind, pc, value, source, per_visit), (applied, visits) in sorted(
+                self.used.items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][3], kv[0][4], kv[0][2])):
+            row = {"kind": kind, "pc": pc, "text": texts.get(pc),
+                   **({"taken": value} if kind == "branch direction" else {"target": value})}
+            if per_visit:
+                row["visits"] = _ranges(visits)
+            out.append({**row, "applied": applied, "from": source})
+        return out
 
 
 # ---- lifting ----------------------------------------------------------------------------------
@@ -598,9 +725,11 @@ def _clobbers(program: Program, state: State, entry: int) -> tuple[set[int], set
 def _entry_pc(program: Program, entry) -> int:
     if isinstance(entry, int):
         return entry
-    name = entry or ("main" if program.kind == "elf" else None)
+    name = entry or ("main" if program.kind != "words" else None)
     if name is None:
         return 0
+    if program.kind == "object" and entry is None and name not in program.symbols:
+        raise LiftError(f"{program.path}: an object has no main; pass the entry symbol")
     if name not in program.symbols:
         raise LiftError(f"entry symbol {name!r} not in {program.path}")
     return program.symbols[name]
@@ -608,11 +737,19 @@ def _entry_pc(program: Program, entry) -> int:
 
 def lift(program: Program, target: Target, *, entry: str | int | None = None, registers: dict | None = None,
          budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000,
-         assume_branches: dict[int, bool] | None = None) -> dict:
+         assume_branches: dict | None = None, assume_jumps: dict | None = None,
+         path: ExecutedPath | None = None, buffers: dict | None = None) -> dict:
     """Run ``program`` from ``entry`` and return its commands, loops and operand provenance.
 
-    ``assume_branches`` maps a branch's pc to the direction (taken or not) to follow when its operands
-    are unknown. A branch with known operands runs as computed.
+    ``buffers`` maps an argument register to ``(name, bytes, address or None)``: a buffer of unknown
+    contents, at the address given or one the lift chooses above the stack, whose address the
+    register holds, such as an input or output pointer of a compiled function.
+
+    ``assume_branches`` maps a branch's pc, or ``(pc, visit)`` for its visit-th execution, to the
+    direction (taken or not) to follow when its operands are unknown; ``assume_jumps`` likewise gives
+    the target of an indirect jump through an unknown register. ``path`` decides the rest as one
+    execution went (:class:`Decisions`), and the lift stops where a transfer it computes leaves that
+    path. A branch with known operands runs as computed.
     """
     m = target.machine
     state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32, image=program.segments)
@@ -622,7 +759,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         state.set_reg(reg, value, state.new_write(0, (), value, why, relative))
         state.pinned.add(state.reg_ids[reg])
 
-    if program.kind == "elf":
+    if program.kind != "words":
         top = max((b + len(d) for b, d, _ in program.segments), default=0)
         stack_top = (top + (1 << 20) + 0xFFF) & ~0xFFF
         setup(2, stack_top, "initial stack pointer (chosen by the lift)", relative=True)
@@ -630,11 +767,15 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             setup(3, program.symbols["__global_pointer$"], "__global_pointer$")
         setup(1, RETURN_SENTINEL, "return address of the entry")
     for name, value in (registers or {}).items():
-        reg = REG_NAMES.index(name) if name in REG_NAMES else int(name.lstrip("x"))
-        setup(reg, value, f"given {name} = 0x{value:x}")
+        setup(_reg_index(name), value, f"given {name} = 0x{value:x}")
+    placed = _place_buffers(buffers or {}, (stack_top or 0x1000_0000) + 0x10000, program)
+    for reg, row in placed.items():
+        setup(_reg_index(reg), row["address"], f"buffer {row['name']} ({row['bytes']} bytes at 0x{row['address']:x})")
     pc = entry_pc = _entry_pc(program, entry)
-    skip = {program.symbols[s]: s for s in target.skip_calls if s in program.symbols}
-    stops = {program.symbols[s]: s for s in target.stop_calls if s in program.symbols}
+    called = {**program.externals, **{a: n for n, a in program.symbols.items()}}
+    skip = {a: n for a, n in called.items() if n in target.skip_calls}
+    stops = {a: n for a, n in called.items() if n in target.stop_calls}
+    external_calls: dict[str, int] = {}
 
     decoded: dict[int, tuple] = {}  # pc -> (word, size, inst, text)
     edges: dict[tuple[int, int], int] = defaultdict(int)
@@ -642,7 +783,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     callees: dict[int, int] = defaultdict(int)  # function entry -> times entered
     events, sites, skipped, clobbers = [], {}, {}, {}
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
-    assumed = {pc_: [taken, 0] for pc_, taken in (assume_branches or {}).items()}  # pc -> [taken, times applied]
+    decisions = Decisions(assume_branches, assume_jumps, path)
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
@@ -659,6 +800,16 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         if steps >= budget:
             stop = {"reason": f"step budget of {budget} instructions reached", "pc": pc}
             break
+        if pc in program.externals:  # a function the object uses but does not define
+            name = program.externals[pc]
+            why = _summarise(name, state, pc, program)
+            if why is not None:
+                stop = {"reason": why, "pc": pc}
+                break
+            external_calls[name] = external_calls.get(name, 0) + 1
+            steps += 1
+            pc = state.regs[1]
+            continue
         cached = decoded.get(pc)
         if cached is None:
             word, size = _fetch(program, m, pc, state)
@@ -740,7 +891,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     for prefix, condition in hl.overwrites:
                         if condition(env) != 0:  # holds, or unknown
                             for key in [k for k in latest if k.startswith(prefix + ".")]:
-                                del latest[key]
+                                latest[key] = None  # executed, value now unknown
                     bank["values"].update(hl.resets)
                     bank["relative"] -= {k for k, _ in hl.resets}
                     for key, _ in hl.resets:
@@ -772,19 +923,35 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     edges[(pc, nxt)] += 1
                     pc = nxt
                     continue
+            visit = decisions.visit(pc) if inst.kind in ("branch", "jalr") else 0
+            base = state.reg_ids[inst.rs1]  # before a jalr links over it
             result = execute(state, pc, inst)
+            if result.unknown_jump:
+                jump_to = decisions.decide("jump target", pc, visit)
+                if jump_to is not None:
+                    result = Step(jump_to, taken=True, call=inst.rd != 0,
+                                  ret=inst.rd == 0 and inst.rs1 == 1 and inst.imm == 0)
             if result.halt:
                 stop = {"reason": result.halt, "pc": pc}
+                if result.unknown_jump:
+                    roots = (base,)
+                    state.pinned.update(roots)
+                    stop |= {"writes": _chain(state, roots, 12), "unknown": _origins(state, roots)}
                 break
-            if result.unknown_branch and pc in assumed:
-                assumed[pc][1] += 1
-                result.next_pc = pc + (inst.imm if m.pc_unit == "byte" else inst.imm >> 1) if assumed[pc][0] else nxt
-            elif result.unknown_branch:
-                roots = (state.reg_ids[inst.rs1], state.reg_ids[inst.rs2])
-                state.pinned.update(roots)
-                stop = {"reason": f"branch on an unknown value ({asm})", "pc": pc, "writes": _chain(state, roots, 12),
-                        "unknown": _origins(state, roots)}
-                break
+            if result.unknown_branch:
+                taken = decisions.decide("branch direction", pc, visit)
+                if taken is None:
+                    roots = (state.reg_ids[inst.rs1], state.reg_ids[inst.rs2])
+                    state.pinned.update(roots)
+                    stop = {"reason": f"branch on an unknown value ({asm})", "pc": pc,
+                            "writes": _chain(state, roots, 12), "unknown": _origins(state, roots)}
+                    break
+                result.next_pc = pc + (inst.imm if m.pc_unit == "byte" else inst.imm >> 1) if taken else nxt
+            elif visit and decisions.path is not None and result.next_pc != RETURN_SENTINEL:
+                why = decisions.departure(pc, visit, inst, nxt, result.next_pc, m.pc_unit)
+                if why is not None:
+                    stop = {"reason": f"left the executed path at {asm}: {why}", "pc": pc}
+                    break
             to = result.next_pc
             if result.taken and (result.call or result.ret):
                 kind = "call" if result.call else "ret"
@@ -823,7 +990,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         "schema": SCHEMA,
         "program": {"path": program.path, "sha256": program.sha256, "kind": program.kind,
                     "entry": program.symbol_at(entry_pc) or entry_pc,
-                    "registers": {k: f"0x{v:x}" for k, v in (registers or {}).items()}},
+                    "registers": {k: f"0x{v:x}" for k, v in (registers or {}).items()},
+                    **({"buffers": {r["name"]: {"register": reg, "address": r["address"], "bytes": r["bytes"]}
+                                    for reg, r in placed.items()}} if placed else {}),
+                    **({"placement": program.placement, "relocations": program.relocations,
+                        "externals": sorted(program.externals.values())} if program.kind == "object" else {})},
         "target": {"design": target.design, "description": target.description, "facts": target.facts_dir,
                    "spec": target.spec,
                    "machine": {"xlen": m.xlen, "pc_unit": m.pc_unit, "delay_slots": m.delay_slots,
@@ -833,8 +1004,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                    "registers": {_reg_name(target, r): v for r, v in enumerate(state.regs)
                                  if r and v is not None and not state.relative(state.reg_ids[r])},
                    "events_kept": len(events), "truncated": len(events) >= max_events, "skipped_calls": skipped,
-                   "assumptions": [{"kind": "branch direction", "pc": a, "text": texts.get(a),
-                                    "taken": taken, "applied": n} for a, (taken, n) in sorted(assumed.items())],
+                   "external_calls": external_calls,
+                   "assumptions": decisions.rows(texts),
                    "memory_writes": written, "hardware_loops": dict(launches)},
         "findings": list(outside.values()),
         "hardware_loops": operations,
@@ -907,7 +1078,7 @@ def _remember(target: Target, latest: dict, relative_keys: set, name: str, field
         value, head = fields[f"{form}.{selector}"], f"{prefix}.{selector}"
         if value is None:  # any bank may have changed
             for key in [k for k in latest if k.startswith(head) and k[len(head):len(head) + 1].isdigit()]:
-                del latest[key]
+                latest[key] = None
             continue
         keys |= {f"{head}{value}.{k[len(form) + 1:]}": k for k in fields if k.startswith(form + ".")}
     for key, f in keys.items():
@@ -1026,6 +1197,61 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
                  "fields": shown}
         events.append(event)
     return event, values, field_values, relative | {f["name"] for f, _ in site["fields"] if f["from"] in relative}
+
+
+def _reg_index(name: str) -> int:
+    return REG_NAMES.index(name) if name in REG_NAMES else int(name.lstrip("x"))
+
+
+def _place_buffers(buffers: dict, start: int, program: Program) -> dict:
+    """Each argument register's buffer with its address: the one given, or the next free one from ``start``."""
+    out, cursor = {}, start
+    taken = [(b, b + len(d)) for b, d, _ in program.segments]
+    for reg, (name, size, address) in buffers.items():
+        if address is None:
+            address = cursor
+        for lo, hi in taken:
+            if address < hi and lo < address + size:
+                raise LiftError(f"buffer {name} [0x{address:x}, 0x{address + size:x}) overlaps [0x{lo:x}, 0x{hi:x})")
+        taken.append((address, address + size))
+        cursor = max(cursor, (address + size + 0xFFFF) & ~0xFFF)
+        out[reg] = {"name": name, "address": address, "bytes": size}
+    return out
+
+
+SUMMARIES = ("memcpy", "memmove", "memset")
+_SUMMARY_LIMIT = 1 << 26  # bytes a summarised call may move
+
+
+def _summarise(name: str, state: State, pc: int, program: Program) -> str | None:
+    """Run a call to an external C library function as its C semantics; ``None``, or why it cannot.
+
+    ``memset`` writes the byte ``a1`` (unknown when ``a1`` is), ``memcpy`` and ``memmove`` copy
+    ``a2`` bytes keeping where each came from; each returns its destination in ``a0`` and, under the
+    calling convention, leaves the other caller-saved registers unknown.
+    """
+    if name not in SUMMARIES:
+        return f"called {name}, which {program.path} does not define and the lift does not summarise"
+    dst, src, n = state.regs[10], state.regs[11], state.regs[12]
+    if dst is None or n is None or (name != "memset" and src is None):
+        return f"called {name} with an unknown {'destination' if dst is None else 'size' if n is None else 'source'}"
+    if n > _SUMMARY_LIMIT:
+        return f"called {name} for {n} bytes, more than the {_SUMMARY_LIMIT} a summary moves"
+    if state.regs[1] is None:
+        return f"called {name} with an unknown return address"
+    if name == "memset":
+        value = None if src is None else src & 0xFF
+        wid = state.new_write(pc, (state.reg_ids[11],), value, "memset")
+        for k in range(n):
+            state.memory.write((dst + k) & state.machine.mask, value, wid, state)
+    else:
+        moved = [state.read_byte((src + k) & state.machine.mask) for k in range(n)]
+        for k, (byte, wid) in enumerate(moved):
+            state.memory.write((dst + k) & state.machine.mask, byte, wid, state)
+    kept = state.regs[10], state.reg_ids[10]
+    state.forget(pc, f"call to {name} (summarised)", set(CALLER_SAVED) - {1, 10}, FP_CALLER_SAVED)
+    state.set_reg(10, *kept)
+    return None
 
 
 def _reg_name(target: Target, index: int) -> str:

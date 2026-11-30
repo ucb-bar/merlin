@@ -4,7 +4,7 @@ The four views and shared `config.py` in `spec/` use the same [public format](..
 
 ```sh
 merlin design inspect examples/designs/mx_gemmini/spec
-python examples/designs/check_shared.py examples/designs/mx_gemmini/spec
+python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/spec
 ```
 
 `isa.py` contains all 42 described instruction selectors and their RV64 RoCC register payloads. It preserves scale-memory, codebook, mixed-K and vector fields, including disabled or reserved forms. A successful encoding check describes bits, not availability or legal execution. The optional `--specir` check in `check_shared.py` compares the same records with SpecIR's existing consumers.
@@ -15,6 +15,6 @@ python examples/designs/check_shared.py examples/designs/mx_gemmini/spec
 
 `app.py` preserves six decoder-layer profiles, their stages and projection requirement, and the GPT-OSS routed-expert parameters. Kernel comparison requires the selected independent BF16 golden. Whole-model acceptance still requires checkpoint, corpus, token-policy and perplexity-bound choices.
 
-MX floating-point arithmetic is not implemented by the public integer reference. Consequently, `merlin design generate ... --case query_projection` reports unsupported execution rather than substituting INT8 arithmetic. Native projection lowering, complete scheduling and hardware execution are separate backend work. The native description includes hardware-loop commands, but this addition does not implement a new compiler backend.
+MX floating-point arithmetic is not implemented by the public integer reference. Consequently, `merlin design generate ... --case query_projection` reports unsupported execution rather than substituting INT8 arithmetic. Native projection lowering, complete scheduling and hardware execution are separate backend work. The native description includes hardware-loop commands, but this addition does not implement a new compiler backend. Unlike Gemmini's, this `isa.py` marks the loop instructions and their configuration commands `"compiler_use": {'policy': 'allowed', ...}`: a compiler for this design may emit them.
 
 Source commits, file hashes and hardware/workload pins are retained in `provenance/sources.json`. The upstream notices are under `provenance/licenses/`. No private specIR implementation is included.

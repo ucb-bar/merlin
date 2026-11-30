@@ -17,9 +17,9 @@ import time
 from pathlib import Path
 
 import pytest
-from scripted import EXAMPLE, KERNEL, RIGHT, TRUNCATES, WRONG, ScriptedRunner, report, review
+from scripted import EXAMPLE, KERNEL, RIGHT, TRUNCATES, WRONG, ScriptedRunner, measure_tier, report, review, scored
 
-from merlin.agent import Architect, ConfigError, GradeSchedule, StopReason, load_config
+from merlin.agent import Architect, ConfigError, GradeSchedule, Objective, StopReason, load_config
 from merlin.agent.codex import TurnStatus
 from merlin.agent.nodes.steps import snapshot as snapshots
 from merlin.agent.nodes.steps.background import Grades
@@ -27,6 +27,7 @@ from merlin.agent.nodes.steps.grade import Verdict
 from merlin.agent.nodes.tools import jobs
 from merlin.agent.state import RunState
 from merlin.common import cpu_pool
+from merlin.oot.repository import versions
 
 OK = TurnStatus.COMPLETED
 
@@ -87,9 +88,12 @@ class Delayed:
 
 
 def make(tmp_path, name, steps, *, background, lanes=2, ahead=1, delay=lambda i: 0.0, gates=None, loop="improve",
-         reviewer=None, turn_s=0.0, crash_at=None, **budget):  # fmt: skip
+         reviewer=None, turn_s=0.0, crash_at=None, objective=None, stage=None, **budget):  # fmt: skip
     config = load_config(EXAMPLE, run_dir=tmp_path / name)
     config = dataclasses.replace(config, loop=loop, grading=GradeSchedule(background, lanes, ahead))
+    if objective is not None:  # the perf measure tier scores what the scripted author writes (scripted.scored)
+        tiers = (*config.tiers, measure_tier(tmp_path / "perf"))
+        config = dataclasses.replace(config, tiers=tiers, objective=objective, stage=stage)
     if budget:
         config = dataclasses.replace(config, budget=dataclasses.replace(config.budget, **budget))
     runners = {"author": Slow(config.workspace, list(steps), turn_s=turn_s, crash_at=crash_at)}
@@ -175,6 +179,48 @@ def test_background_grading_decides_exactly_as_blocking_grading(tmp_path, script
         for r in result.state.rounds:
             on_disk = json.loads((arch.run_dir / "rounds" / f"{r.index:03d}" / "verdict.json").read_text())
             assert on_disk == json.loads(json.dumps(r.verdict))
+
+
+FAILS = WRONG  # fails the gating tier, whatever speedup it claims
+OBJECTIVES = {
+    # a failing start, a restore after two failing rounds, a best that no later round beats by 2%: a plateau
+    "plateau-restore": {
+        "steps": [scored(9.0, FAILS), scored(1.10), scored(9.0, FAILS), scored(8.0, FAILS), scored(1.25),
+                  scored(1.26), scored(1.26), scored(1.20)],
+        "objective": Objective("perf"),
+        "max_rounds": 10, "plateau_rounds": 3, "restore_after": 2,
+        "expected": (StopReason.PLATEAU, 5, [{"after": 3, "to": 1}]),
+    },
+    # a failing round with the highest score counts for nothing; the target stops the run
+    "target": {
+        "steps": [scored(1.1), scored(3.0, FAILS), scored(1.4), scored(1.6)],
+        "objective": Objective("perf", target=1.5),
+        "max_rounds": 6, "plateau_rounds": 2,
+        "expected": (StopReason.TARGET_REACHED, 3, []),
+    },
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("script", sorted(OBJECTIVES))
+def test_background_grading_decides_an_objective_exactly_as_blocking_grading(tmp_path, script):
+    spec = dict(OBJECTIVES[script])
+    steps = [(source, *C) for source in spec.pop("steps")]
+    reason, best, restores = spec.pop("expected")
+    steps += [steps[-1]] * (spec["max_rounds"] - len(steps))
+    runs = []
+    for name, background, lanes, ahead, delay in (("blocking", False, 2, 1, "instant"), ("bg-a", True, 2, 1, "instant"),
+                                                  ("bg-b", True, 1, 2, "random"), ("bg-c", True, 2, 1, "older-slower")):
+        arch, _ = make(tmp_path, name, steps, background=background, lanes=lanes, ahead=ahead, delay=DELAYS[delay],
+                       turn_s=0.02 if background else 0.0, loop="compiler", stage="performance", **spec)  # fmt: skip
+        result = arch.run()
+        state = result.state
+        history = arch.run_dir / "oot.git"
+        released = {ref: versions.git(history, "show", f"{ref}:kernel.py") for ref in ("version-1", "performance")}
+        runs.append((outcome(result), state.best_objective, state.restores, state.versions[0]["round"], released))
+        assert (result.reason, state.best_round, state.restores) == (reason, best, restores), name
+        assert versions.head(history, "performance^{commit}") == state.round(best).commit
+        assert released["version-1"] + "\n" == (arch.run_dir / "rounds" / f"{best:03d}" / "snapshot" / "kernel.py").read_text()
+    assert all(run == runs[0] for run in runs[1:])
 
 
 def test_status_shows_pending_shared_and_overrun_rounds(tmp_path, capsys):
@@ -276,7 +322,7 @@ def test_finished_snapshots_keep_build_output_only_when_best_or_last(tmp_path):
         for r in result.state.rounds
         if (arch.run_dir / "rounds" / f"{r.index:03d}" / "snapshot" / "build").exists()
     }
-    assert kept == {1, 3}  # the best, and the last (which the final tiers grade)
+    assert kept == {1, 3}  # the best (which the final tiers grade), and the last decided
     runs = {p.name[:9] for p in (arch.run_dir / "oot-run").iterdir()}
     assert runs == {"round-001", "round-003"}
     overrun = result.state.overrun
