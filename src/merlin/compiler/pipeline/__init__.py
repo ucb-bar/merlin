@@ -276,7 +276,9 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         outline(function, placement.regions, kinds)
         from merlin.compiler.interface.tiles import materialize_tiles, reuse_candidates
 
-        tiles = materialize_tiles(module, designs, tile_recipe)
+        allowed_units = plan["placement"].get("units")
+        tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
+        tiles = materialize_tiles(module, tile_designs, tile_recipe)
         placed = placement.record()
         if tiles:
             placed["bound_tiles"] = tiles
