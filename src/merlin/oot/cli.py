@@ -585,6 +585,9 @@ def register(commands) -> None:
     si.set_defaults(func=_sims)
     _register_rtl_checks(commands)
     _register_offload(commands)
+    from merlin.oot.grading import sections
+
+    sections.register(commands)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")
