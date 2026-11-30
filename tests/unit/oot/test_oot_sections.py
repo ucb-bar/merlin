@@ -189,6 +189,19 @@ def test_grade_stitched_apportions_by_work(bundle, tmp_path, monkeypatch):
     assert result["metrics"]["cycles"] == round(1000 * found.totals["work"] / ran)
 
 
+def test_grade_as_a_grader_tier_finds_the_workspace_and_the_bundle_variable(bundle, tmp_path, monkeypatch, capsys):
+    repo, sims, seen = _fake_engine(monkeypatch, tmp_path, lambda n: 100)
+    monkeypatch.setenv("MERLIN_LOOP_WORKSPACE", str(repo))
+    monkeypatch.setenv("MERLIN_BUNDLE_SECTIONS_TEST", str(bundle))
+    argv = ["sections", "grade", "--bundle-env", "MERLIN_BUNDLE_SECTIONS_TEST", "--sims", str(sims),
+            "--out", str(tmp_path / "graded"), "--verdict"]  # fmt: skip
+    assert cli.main(argv) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["passed"] and len(seen) == 3 and verdict["metrics"]["cycles"] == 500
+    assert cli.main(["sections", "grade", "--bundle-env", "MERLIN_BUNDLE_NONE", "--verdict"]) == 2
+    assert "set MERLIN_BUNDLE_NONE" in capsys.readouterr().out
+
+
 def test_cli_lists_and_writes(bundle, tmp_path, capsys):
     assert cli.main(["sections", str(bundle), "--json"]) == 0
     record = json.loads(capsys.readouterr().out)

@@ -310,3 +310,71 @@ def test_select_takes_the_fastest_passing_version_ties_to_the_earlier_and_falls_
     assert own.winner == "fast_copy" and {r["label"]: r["reasons"] for r in own.ranking}["fast"] == ["not this one"]
     lowest = versions.select(grading, ["passed"], "sites_chosen")  # a verdict metric; all equal: the first
     assert lowest.winner == "slow" and versions.select(grading, ["passed"], "speedup").to_dict()["winner"] == "fast"
+
+
+# ---- a staged pipeline's tiers --------------------------------------------------------------------------
+
+
+def test_compile_only_compiles_and_links_every_phase_and_runs_none(tmp_path, fake, phases, capsys, monkeypatch):
+    result = phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / "o", sims=fake["sims"], tools=_tools(),
+                                 fidelity="functional", compile_only=True)  # fmt: skip
+    assert result["passed"] and fake["executed"] == [] and len(fake["built"]) == len(phases)
+    assert result["summary"] == "3/3 phases compile and link (not executed)"
+    assert result["metrics"]["compile_only"] and "cycles" not in result["metrics"]
+    assert all(c["detail"].startswith("compiled and linked; not executed") for c in result["checks"])
+    monkeypatch.setenv("MERLIN_BUNDLE_TEST", str(BUNDLE))
+    monkeypatch.delenv(cli.QUALIFY_BUNDLE, raising=False)
+    argv = ["qualify", str(fake["repos"]["fast"]), "--bundle-env", "MERLIN_BUNDLE_TEST", "--whole-phase",
+            "--compile-only", "--sims", str(fake["sims"]), "--out", str(tmp_path / "cli"), "--verdict"]  # fmt: skip
+    assert cli.main(argv) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["passed"] and verdict["metrics"]["engine"] == "compile-only" and fake["executed"] == []
+    assert cli.main(["qualify", "--bundle-env", "MERLIN_BUNDLE_NONE", "--verdict"]) == 2
+    assert "set MERLIN_BUNDLE_NONE" in capsys.readouterr().err
+    assert cli.main(["qualify", "--bundle", str(BUNDLE), "--compile-only", "--verdict"]) == 2  # whole phases only
+
+
+def test_programs_without_a_cycle_estimate_are_correct_named_and_left_out_of_the_speedup():
+    def outcomes(*cycles):
+        return [execution.Outcome(f"p{i}", "matmul", {}, True, cycles=c) for i, c in enumerate(cycles)]
+
+    report = execution.RunReport("spike-timing", 1, results=outcomes(100, None, 300, 50))
+    base = execution.RunReport("spike-timing", 1, results=outcomes(200, 400, None, 100))
+    verdict = execution.verdict(report, base)
+    metrics = verdict["metrics"]
+    assert verdict["passed"] and metrics["untimed"] == ["p1", "p2"] and metrics["untimed_count"] == 2
+    assert metrics["speedup_by_program"] == {"p0": 2.0, "p3": 2.0} and metrics["speedup"] == 2.0
+    assert "2 correct with no cycle estimate" in verdict["summary"]
+    assert "untimed" not in execution.verdict(execution.RunReport("e", 1, results=outcomes(5)))["metrics"]
+
+
+def test_min_speedup_fails_a_version_not_faster_by_enough():
+    report = execution.RunReport("gsim", 1, results=[execution.Outcome("p", "matmul", {}, True, cycles=100)])
+    base = execution.RunReport("gsim", 1, results=[execution.Outcome("p", "matmul", {}, True, cycles=110)])
+    verdict = execution.verdict(report, base)
+    assert cli.min_speedup(verdict, 1.0, True)["passed"]
+    slower = cli.min_speedup(verdict, 1.2, True)
+    assert not slower["passed"] and slower["checks"][-1]["detail"] == ("geomean speedup over the baseline 1.1x, needs "
+                                                                     "at least 1.2x")  # fmt: skip
+    alone = execution.verdict(report)
+    assert not cli.min_speedup(alone, 1.0, False)["passed"]  # nothing measured is not a confirmation
+
+
+def test_a_program_the_engine_gives_no_result_is_judged_on_another_fidelity(tmp_path, fake):
+    repo = fake["repos"]["fast"]
+    first = execution.run(repo, fidelity="cycle-approx", count=3, seed=5, families=("matmul",), sims=fake["sims"],
+                          out=tmp_path / "o", tools=_tools())  # fmt: skip
+    crashed = first.results[1]
+    crashed.passed, crashed.cycles = False, None
+    crashed.detail = "spike-timing exit 1 with no result (a trap, hang or crash): bad address"
+    first.results[2].passed, first.results[2].detail = False, "3 output elements wrong; first: x"  # a real failure
+    fake["executed"].clear()
+    again = execution.escalate(repo, first, fidelity="cycle-accurate", count=3, families=("matmul",),
+                               sims=fake["sims"], tools=_tools())  # fmt: skip
+    assert len(fake["executed"]) == 1  # only the program that gave no result runs again
+    escalated = again.results[1]
+    assert escalated.passed and escalated.cycles is None and escalated.program == crashed.program
+    assert escalated.detail.startswith("correct on local-cycle-accurate; local-cycle-approx gave no result")
+    assert escalated.profile["escalated"]["fidelity"] == "cycle-accurate" and escalated.profile["escalated"]["cycles"]
+    assert not again.results[2].passed  # wrong outputs are not escalated
+    assert execution.verdict(again)["metrics"]["untimed"] == [crashed.program]
