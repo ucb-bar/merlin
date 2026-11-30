@@ -6,6 +6,8 @@ grading verdict, so they can be grader tiers; with no repository argument they g
 ``rtl-checks`` is advisory: its verdict says ``"advisory": true`` and never gates a grade.
 ``run`` and ``qualify`` take ``--fidelity LEVEL`` (the first usable option of the design's
 ``sims/<LEVEL>.json``) or ``--engine NAME`` (that option only); ``sims`` lists them.
+``run`` given several compilers (directories, or ``PATH@REV`` git revisions) grades them together
+on the same programs and compares them (:mod:`merlin.oot.grading.versions`).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from merlin.common import cpu_pool, disk, paths
 from merlin.oot.engines import FIDELITIES
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
+from merlin.oot.grading import versions as grading_versions
 from merlin.oot.repository import layout, scaffold, versions
 from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
 
@@ -55,8 +58,11 @@ def _simulator(args) -> dict:
 
 
 def _repo(args) -> Path:
-    if args.repo is not None:
-        return args.repo.resolve()
+    repo = args.repo
+    if isinstance(repo, list):  # run's REPO[@REV] ...: one repository here (several go to _run_versions)
+        repo = repo[0] if repo else None
+    if repo is not None:
+        return repo.resolve()
     return Path(os.environ.get("MERLIN_LOOP_WORKSPACE", ".")).resolve()
 
 
@@ -120,6 +126,8 @@ def _compile(args) -> int:
 
 
 def _run(args) -> int:
+    if len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo):
+        return _run_versions(args)
     options = dict(
         count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
         timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
@@ -143,6 +151,37 @@ def _run(args) -> int:
         print(json.dumps(result))
         return 0
     print(json.dumps({**result, "report": report.to_dict()}, indent=2))
+    return 0 if result["passed"] else 1
+
+
+def _run_versions(args) -> int:
+    """``merlin oot run A B@REV ...``: every version on the same programs, one verdict each and a comparison.
+
+    The first version is the baseline speeds are measured against; ``--baseline`` (or
+    ``--baseline-from-env``) adds one before the others instead.
+    """
+    specs = [str(r) for r in args.repo]
+    base = execution.baseline_repo(args.baseline, args.baseline_from_env)
+    if base is not None:
+        specs.insert(0, str(base))
+    options = dict(
+        count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
+        timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
+    )  # fmt: skip
+    try:
+        out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
+        disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
+        grading = grading_versions.grade(specs, out=out, **options)
+    except (execution.ToolsMissing, disk.DiskFull, grading_versions.VersionError) as exc:
+        if args.verdict:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        raise
+    result = grading.verdict()
+    if args.verdict:
+        print(json.dumps(result))
+        return 0
+    print(json.dumps({**result, "grading": grading.to_dict()}, indent=2))
     return 0 if result["passed"] else 1
 
 
@@ -483,7 +522,9 @@ def register(commands) -> None:
     )
     pr.set_defaults(func=_probe)
     ex = commands.add_parser("run", help="compile unseen programs, run them on a simulator and check every output")
-    ex.add_argument("repo", type=Path, nargs="?")
+    ex.add_argument("repo", type=Path, nargs="*", metavar="REPO[@REV]",
+                    help="the compiler (default: $MERLIN_LOOP_WORKSPACE); several, or PATH@REV git revisions, are "
+                    "graded together on the same programs and compared with the first")  # fmt: skip
     _simulator_options(ex, execution.DEFAULT_FIDELITY)
     ex.add_argument("--count", type=int, default=4)
     ex.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
