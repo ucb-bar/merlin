@@ -40,16 +40,29 @@ and no plateau; a grader error in one is recorded there, not as the round's erro
 An argument written ``{python}`` is replaced by the interpreter running the
 architect, and Merlin's source directory is put first on ``PYTHONPATH``, so a
 grader can use Merlin (``{python} -m merlin.oot check``) from any directory.
+
+Each tier runs in its own process group, which is killed when the tier ends, times out or
+is interrupted, so nothing it started outlives it. Inside an agent run (:data:`LAUNCH`, set
+by :mod:`merlin.agent.nodes.steps.background`) a tier also gets that grade's environment
+and its process group is noted in the run's scratch directory, for the next session to
+kill should the run itself be killed.
+
+The ``Grade`` step grades the round at once (blocking), or, when the run grades in the
+background (``grader.background``), submits the snapshot and lets the round go on; the
+verdict is filled in later (:mod:`merlin.agent.nodes.steps.background`).
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -147,42 +160,72 @@ def parse_verdict(stdout: str) -> Verdict:
     raise ValueError("no JSON verdict with a boolean 'passed' field on stdout")
 
 
+@dataclass(frozen=True)
+class Launch:
+    """How tiers start inside an agent run: extra environment, and who hears of each process group."""
+
+    env: Mapping[str, str] = field(default_factory=dict)
+    started: Callable[[int], None] = lambda pgid: None
+    finished: Callable[[int], None] = lambda pgid: None
+
+
+#: The launch of the grade running in this thread (unset: a tier runs with no extras).
+LAUNCH: contextvars.ContextVar[Launch | None] = contextvars.ContextVar("merlin_grade_launch", default=None)
+
+
 @dataclass
 class CommandGrader:
     tier: GradeTier
     env: dict[str, str] = field(default_factory=dict)
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
+        launch = LAUNCH.get() or Launch()
+        extra = dict(launch.env)
+        if cpu.ENV in self.env:  # a tier that chose its own class keeps it: nothing lowers it
+            extra.pop(cpu_pool.PRIORITY_FILE_ENV, None)
         env = {
             **os.environ,
             **cache.env(),
             **_merlin_path(),
             **cpu.env(cpu_pool.GRADE),
             **self.env,
+            **extra,
             "MERLIN_LOOP_WORKSPACE": str(workspace),
             "MERLIN_LOOP_ROUND": str(round_index),
             "MERLIN_LOOP_RUN_DIR": str(run_dir),
         }
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 [sys.executable if a == "{python}" else a for a in self.tier.argv],
                 cwd=self.tier.cwd,
                 env=env,
-                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=self.tier.timeout_s,
+                start_new_session=True,
             )
+        except OSError as exc:
+            return Verdict(False, error=f"tier {self.tier.name} could not start: {exc}")
+        launch.started(proc.pid)
+        try:
+            stdout, stderr = proc.communicate(timeout=self.tier.timeout_s)
         except subprocess.TimeoutExpired:
+            _end(proc)
             return Verdict(
                 False,
                 error=f"tier {self.tier.name} timed out after {self.tier.timeout_s:.0f}s",
             )
-        except OSError as exc:
-            return Verdict(False, error=f"tier {self.tier.name} could not start: {exc}")
+        except BaseException:  # interrupted (Ctrl-C, or SIGTERM turned into SystemExit): take the tier down too
+            _end(proc)
+            raise
+        finally:
+            _kill_group(proc.pid)  # whatever the tier left running in its group
+            launch.finished(proc.pid)
         try:
-            verdict = parse_verdict(proc.stdout)
+            verdict = parse_verdict(stdout)
         except ValueError as exc:
-            detail = clip(proc.stderr.strip() or proc.stdout.strip(), 2000)
+            detail = clip(stderr.strip() or stdout.strip(), 2000)
             return Verdict(
                 False,
                 error=f"tier {self.tier.name} (exit {proc.returncode}): {exc}\n{detail}",
@@ -193,6 +236,18 @@ class CommandGrader:
             for a in verdict.artifacts
         )
         return replace(verdict, artifacts=artifacts)
+
+
+def _kill_group(pgid: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+
+
+def _end(proc: subprocess.Popen) -> None:
+    """Kill a tier's whole process group and reap it."""
+    _kill_group(proc.pid)
+    with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+        proc.communicate(timeout=5)
 
 
 def _merlin_path() -> dict[str, str]:
@@ -291,12 +346,24 @@ def ladder_from_tiers(tiers: Sequence[GradeTier], *, complete: bool = False) -> 
 
 @dataclass(frozen=True)
 class Grade:
-    """Grade what the turn left behind (the snapshot, or the workspace itself), and time it."""
+    """Grade what the turn left behind (the snapshot, or the workspace itself), and time it.
+
+    When the run grades in the background, submit the snapshot instead and leave ``ctx.verdict``
+    unset: the round is recorded with its grade pending.
+    """
 
     name: str = "grade"
 
     def run(self, ctx: RoundContext) -> None:
         target = ctx.graded_path or ctx.config.workspace
+        grades = ctx.grades
+        if grades is not None and grades.background:
+            grades.submit(ctx.index, target, ctx.digest, ctx.state)
+            return
         started = time.monotonic()
-        ctx.verdict = ctx.grader.grade(target, ctx.index, ctx.run_dir)
+        if grades is None:
+            ctx.verdict = ctx.grader.grade(target, ctx.index, ctx.run_dir)
+        else:
+            ctx.verdict = grades.now(ctx.grader, target, ctx.index)
         ctx.grade_s = round(time.monotonic() - started, 3)
+        ctx.state.grade_wait_s += ctx.grade_s

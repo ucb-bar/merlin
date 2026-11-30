@@ -95,16 +95,40 @@ def after_round(state: RunState, budget: Budget, record: RoundRecord) -> StopRea
     return None
 
 
+def best_key(record: RoundRecord) -> tuple | None:
+    """How good a graded round is (passed, then checks passed, then score); None if it cannot be the best.
+
+    A grader error says nothing about the work, and a flagged audit's grade is not accepted.
+    """
+    verdict = record.verdict_obj
+    if record.pending or verdict.error or not record.audit.get("clean", True):
+        return None
+    return (verdict.passed, *verdict.progress_key())
+
+
+def track_best(state: RunState, record: RoundRecord) -> None:
+    """Make ``record`` the run's best round if it beats the best so far (the earlier round wins ties)."""
+    key = best_key(record)
+    if key is None:
+        return
+    if state.best_round is None or key > best_key(state.round(state.best_round)):
+        state.best_round = record.index
+
+
 @dataclass(frozen=True)
 class Decide:
-    """Apply :func:`after_round` to the round just recorded."""
+    """Apply :func:`after_round` to the round being decided, and keep the best round."""
 
     name: str = "decide"
 
     def run(self, ctx: RoundContext) -> StopReason | None:
-        record = ctx.state.last
-        if record is None or record.index != ctx.index:
-            raise RuntimeError("Decide needs a Record step before it")
+        try:
+            record = ctx.state.round(ctx.index)
+        except KeyError:
+            raise RuntimeError("Decide needs a Record step before it") from None
+        if record.pending:
+            raise RuntimeError(f"round {ctx.index} is decided before its grade is in")
+        track_best(ctx.state, record)
         reason = after_round(ctx.state, ctx.config.budget, record)
         ctx.state.save(ctx.run_dir)
         return reason

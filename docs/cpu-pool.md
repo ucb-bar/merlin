@@ -22,6 +22,13 @@ parallelism from the CPU count, so together they asked for several times the mac
   `GRADE`. The agent sets the variable for what it starts (`merlin.agent.nodes.cpu`): `GRADE` for
   grader tiers, `CHECK` for the broker and its helpers. `merlin oot run --priority check` sets it
   for one run.
+- **Lowering a running process.** `MERLIN_CPU_PRIORITY_FILE` names a file holding a class. It is
+  read at every request, and when it names a lower class than the request would get, the request
+  takes that lower class. It never raises a class. Slots already held, and requests already
+  waiting, keep theirs. An agent run that grades in the background gives each grade such a file:
+  when a newer snapshot arrives, it writes `CHECK` into the older grades' files, so their next
+  compiles and simulations wait behind the newest snapshot's (see
+  [the agent README](../src/merlin/agent/README.md#background-grading)).
 - **Nested requests reuse the slot already held.** A thread that holds a slot and asks for another
   runs inside the one it has. Waiting there could deadlock, with every slot held by someone
   waiting for a second one. A child process started with `cpu_pool.child_env()` while a slot is
@@ -47,6 +54,7 @@ shares a cache therefore shares a pool. `MERLIN_CPU_POOL=<dir>` moves it.
 | `MERLIN_CPUS` | the allowance, in CPUs (default: this process's affinity) |
 | `MERLIN_CPU_POOL` | the pool directory, or `off` |
 | `MERLIN_CPU_PRIORITY` | the default class: `agent`, `grade`, `prepare`, `check` (any case), or a number |
+| `MERLIN_CPU_PRIORITY_FILE` | a file naming a class; read at every request, it can lower the default class, never raise it |
 | `MERLIN_CPU_HELD` | set by `child_env()` inside a slot; the child runs inside its parent's slot |
 | `MERLIN_OOT_JOBS` | the most programs one `merlin oot run` works on at once (default: the allowance) |
 
