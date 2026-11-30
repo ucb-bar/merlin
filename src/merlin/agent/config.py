@@ -11,7 +11,8 @@ so an example folder can be run from anywhere::
      "loop": "improve",
      "experiment": {"level": 3, "with": [], "without": [], "feedback_level": "checks"},
      "codex": {"runner": "exec", "effort": "low", "deny_read": ["grader"]},
-     "grader": {"tiers": [{"name": "public", "argv": ["python3", "grade.py"], "cwd": "grader"}]},
+     "grader": {"tiers": [{"name": "public", "argv": ["python3", "grade.py"], "cwd": "grader"}],
+                "background": false, "lanes": 2, "ahead": 1},
      "budget": {"max_rounds": 3},
      "audit": {"forbidden": ["grade.py"]}}
 
@@ -43,6 +44,7 @@ __all__ = [
     "FEEDBACK_LEVELS",
     "ConfigError",
     "Experiment",
+    "GradeSchedule",
     "GradeTier",
     "OotSpec",
     "RunConfig",
@@ -65,6 +67,24 @@ class GradeTier:
     # An advisory tier runs every round after the ladder, even when the ladder stopped early. Its result
     # is recorded and shown in the brief, but never decides passed, score, plateau or the stop.
     advisory: bool = False
+
+
+@dataclass(frozen=True)
+class GradeSchedule:
+    """When rounds are graded: between rounds (blocking, the default) or in the background.
+
+    In the background, a round's snapshot is graded while the author's next round runs. Decisions
+    stay in round order and identical to blocking mode: before round ``k`` starts, every round up to
+    ``k - 1 - ahead`` has been graded and decided, waiting for exactly those grades. So the author
+    may run at most ``ahead`` rounds past the last decided one, and when a decision stops the run
+    those rounds are graded and recorded as ``overrun``, never part of the result.
+    """
+
+    background: bool = False
+    # At most this many round grades run at once; later ones queue, the newest snapshot first.
+    lanes: int = 2
+    # Rounds the author may run past the last decided round (background only).
+    ahead: int = 1
 
 
 @dataclass(frozen=True)
@@ -186,6 +206,7 @@ class RunConfig:
     codex: CodexSettings = field(default_factory=CodexSettings)
     tiers: tuple[GradeTier, ...] = ()
     snapshot: bool = True
+    grading: GradeSchedule = field(default_factory=GradeSchedule)
     budget: Budget = field(default_factory=Budget)
     forbidden: tuple[str, ...] = ()
     # Seed for the programs final tiers draw (MERLIN_EVAL_SEED); a study sets one for all its arms.
@@ -207,6 +228,11 @@ class RunConfig:
             raise ConfigError(f"grader tiers {both} are both final and advisory; a tier is one or the other")
         if all(t.final or t.advisory for t in self.tiers):
             raise ConfigError("grader.tiers needs a tier that is not final and not advisory: only those grade rounds")
+        g = self.grading
+        if g.lanes < 1 or g.ahead < 1:
+            raise ConfigError("grader.lanes and grader.ahead must be at least 1")
+        if g.background and not self.snapshot:
+            raise ConfigError("grader.background needs grader.snapshot: a grade cannot run on a workspace being edited")
         unknown = [f for f in self.experiment.feedback if f not in FEEDBACK]
         if unknown:
             raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
@@ -360,6 +386,11 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
             for t in map(_tier, grader.get("tiers", ()))
         ),
         snapshot=bool(grader.get("snapshot", True)),
+        grading=GradeSchedule(
+            background=bool(grader.get("background", False)),
+            lanes=int(grader.get("lanes", GradeSchedule.lanes)),
+            ahead=int(grader.get("ahead", GradeSchedule.ahead)),
+        ),
         budget=Budget(**budget),
         forbidden=tuple(str(p) for p in raw.get("audit", {}).get("forbidden", ())),
         eval_seed=raw.get("eval", {}).get("seed"),

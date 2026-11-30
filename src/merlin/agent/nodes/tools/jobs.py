@@ -19,6 +19,11 @@ session end (:meth:`Jobs.close`) running jobs are killed with their whole proces
 directory is removed. A job outlives a killed broker by at most a moment (the kernel sends it
 SIGTERM when its launcher dies, and it kills its group), and the next session removes the
 scratch directories of sessions whose process is gone.
+
+A session may also note the process groups it starts in its scratch directory
+(:func:`record_group`, ``<scratch>/groups/<pgid>``; the architect's grader tiers do). Before the
+sweep removes a dead session's directory it kills those groups, if their processes' environment
+still names that directory (so a reused process id is never mistaken for one of them).
 """
 
 from __future__ import annotations
@@ -57,15 +62,48 @@ def session_scratch() -> Path:
 
 
 def sweep(where: Path | None = None) -> list[Path]:
-    """Remove the scratch directories whose owning process no longer exists; returns them."""
+    """Remove the scratch directories whose owning process no longer exists, after killing what they recorded."""
     removed = []
     for path in Path(where or tempfile.gettempdir()).glob(f"{_PREFIX}*-*"):
         found = re.match(rf"{_PREFIX}(\d+)-", path.name)
         if not found or not path.is_dir() or _alive(int(found.group(1))):
             continue
+        kill_groups(path)
         shutil.rmtree(path, ignore_errors=True)
         removed.append(path)
     return removed
+
+
+def record_group(scratch: Path, pgid: int) -> None:
+    """Note a process group this session started, so a sweep can kill it should the session die first."""
+    groups = scratch / "groups"
+    groups.mkdir(parents=True, exist_ok=True)
+    (groups / str(pgid)).touch()
+
+
+def forget_group(scratch: Path, pgid: int) -> None:
+    (scratch / "groups" / str(pgid)).unlink(missing_ok=True)
+
+
+def kill_groups(scratch: Path) -> list[int]:
+    """Kill the recorded process groups of ``scratch`` that still have a process whose environment names it."""
+    groups = scratch / "groups"
+    recorded = {int(p.name) for p in groups.glob("*") if p.name.isdigit()} if groups.is_dir() else set()
+    if not recorded:
+        return []
+    marker, killed = str(scratch).encode(), []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            stat = (proc / "stat").read_text()
+            pgrp = int(stat.rsplit(")", 1)[1].split()[2])  # after "pid (comm) state ppid"
+            if pgrp not in recorded or pgrp in killed or marker not in (proc / "environ").read_bytes():
+                continue
+        except (OSError, ValueError, IndexError):  # gone meanwhile, or not ours to read
+            continue
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgrp, signal.SIGKILL)
+            killed.append(pgrp)
+    return killed
 
 
 def _alive(pid: int) -> bool:

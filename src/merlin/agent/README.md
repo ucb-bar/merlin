@@ -16,6 +16,7 @@ merlin/agent/
     tools/         one module per tool: design, frontend, verify, cca, circt, codex_builtin
       broker.py      the Merlin MCP server that serves granted Merlin actions
     steps/         one module per step: brief, turn, snapshot, grade, audit, review, record, version, decide
+      background.py  grading rounds while the author keeps working (grader.background)
   experiments/     level1.py ... level4.py: nested tool grants
   config.py        the run config file
   state.py         the checkpoint (rounds, sessions, usage)
@@ -59,6 +60,8 @@ Several things can run at once on one host. They all share one CPU allowance, `m
 - **The author's own runs.** `oot_run` blocks until it finishes, as before. Called with `wait: false`, it queues the run as a background job and returns a job id right away, so the agent can keep working. The job compiles a copy of the workspace taken when it was submitted. `oot_status` shows whether a job is queued (and its place in the queue), running or done. `oot_result` returns the same reply a blocking `oot_run` gives, or the job's status if it does not finish within `wait_s` seconds. At most `codex.jobs` jobs (default 2) run at once per session. Later ones wait their turn; none is refused. Jobs end with the session (for the `exec` runner, the turn). When the session ends, any running job is killed, along with everything it started. The session's files go too: job snapshots, run outputs and the scratch directory. A job's snapshot is deleted as soon as the job finishes.
 - **Helpers.** `codex.helpers` now defaults to 3: up to three Codex helper sub-agents beside the lead (`0` turns them off). They use the same broker, so their `oot_run` calls take the allowance at the agent's class. Each helper spends its own tokens. A helper starts with a copy of its parent's conversation, mostly cached input, and in one measured turn a single helper added 24k input tokens to the lead's 34k (see `codex/README.md`). Merlin ships no prices (`prices.py`): set `price` to turn tokens into USD. Helper usage is read back from Codex's session files and counted in every token and cost figure and in `max_total_tokens` and `max_cost_usd`. So a run can reach those budgets in fewer rounds; set `"helpers": 0` to compare with older runs. `helpers` is part of the thread fingerprint and of `reproduce.json`.
 
+- **Round grades.** With `"grader": {"background": true}`, a round's grade runs while the author works on the next round. See [Background grading](#background-grading).
+
 Each process learns its class from `$MERLIN_CPU_PRIORITY` (`AGENT`, `GRADE`, `PREPARE`, `CHECK`, or a number; `nodes/cpu.py`), and child processes inherit it. Grader tiers get `GRADE`, which a tier's own `env` can override. The broker, and so the author's and helpers' `oot_run` calls and jobs, gets `CHECK`. `doctor` reports the allowance, helpers, jobs and parallel runs on its `cpu allowance` line.
 
 ## Building a compiler
@@ -94,10 +97,11 @@ architect.run
      │              ── never ran / quota ──► stop: agent_did_not_run / quota_exhausted (resumable)
      ├─ snapshot workspace ─► grade ladder of gating tiers (cheapest first, stop at first failure),
      │                        then every advisory tier (recorded and shown, never deciding)
+     │                        [background grading: submitted; the round goes on with its grade pending]
      ├─ audit transcript for hidden paths
      ├─ [review loop] reviewer turn, read-only; findings go into the next brief, never into the decision
      ├─ record round, checkpoint
-     └─ decide, in order:
+     └─ decide (at once; with background grading, in round order when a decision is due), in order:
           grader error ─► stop (resumable)
           audit flagged ─► stop: audit_failed
           grade passed  ─► stop: solved (every non-final tier passed)
@@ -108,6 +112,42 @@ architect.run
 ```
 
 The agent decides only how to change the workspace and what to report. Grading, auditing and stopping are decided by the architect, and the reviewer's opinion never overrides the grade.
+
+### Background grading
+
+By default the author waits while each round is graded. Grading a compiler can take as long as the
+author's turn, so a run spends about half its time waiting. With background grading the next round
+starts as soon as the snapshot is taken, and the grade runs beside it.
+
+Turn it on in the config:
+
+```json
+"grader": {"background": true, "lanes": 2, "ahead": 1, "tiers": [...]}
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `background` | `false` | grade rounds in the background. `false` is the old behaviour: each round is graded before the next starts |
+| `lanes` | `2` | at most this many round grades run at once; later ones wait for a free lane |
+| `ahead` | `1` | how many rounds the author may run past the last round whose stop decision has been made |
+
+What the author sees. Each brief shows every grade that has finished by the time the round starts. A round still being graded shows as `pending` in the table, and the brief says which round the failing checks and other details belong to. In the review loop the reviewer runs before the grade is in, and is told so. So the author gets the same feedback, but sometimes a round later.
+
+What does not change. The run's decisions are the same as in blocking mode, whatever the timing:
+
+- Rounds are decided in order, one at a time, with the same rules (solved, plateau, surrender, audit, grader error). Before round `k` starts, every round up to `k - 1 - ahead` has been graded and decided; the run waits for exactly those grades and no others.
+- A budget stop (rounds, wall time, tokens, cost) or a failed turn first decides every earlier round, because in blocking mode those decisions would have come first.
+- The best round (`state.best_round`: passed first, then most checks, then score, the earlier round on ties; grader errors and flagged audits never count) is chosen from decided rounds only.
+- The final tiers, and fpga-sim, still run once after the stop, blocking, on the last decided round.
+- Compiler runs commit each round to `oot.git` when it is decided, so the history and the version tag are the same as in blocking mode.
+
+Rounds past the stop. When a decision stops the run, the author has already run up to `ahead` more rounds. These *overrun* rounds are graded (nothing is cancelled) and recorded in `state.overrun` and in `rounds/<NNN>.overrun/`. They are not part of the result: they decide nothing, are never the best round, and are not committed. The workspace is put back to the last decided round's snapshot, so the final tiers, the version and a `--resume` see what blocking mode would have left. The cost is up to `ahead` extra author turns per run, and `usage` counts their tokens.
+
+Which grades go first. The newest snapshot matters most to the author. When a newer snapshot is submitted, every older grade still queued or running drops to `CHECK` in the shared CPU allowance, and the newest runs at `GRADE`. A grade a decision is waiting for goes back to `GRADE`, and it takes the next free lane before any other. Otherwise, a free lane goes to the newest queued snapshot. Lowering a grade never stops it: work it already holds keeps its CPUs, and only its later compiles and simulations queue behind (`MERLIN_CPU_PRIORITY_FILE`, [docs/cpu-pool.md](../../../docs/cpu-pool.md)). The one grade that is skipped is a redundant one: a snapshot with the same content as one already graded or being graded (same `digest`) shares that grade, and its record says `same_as`. A grader error is never shared; that snapshot is graded again.
+
+Why the default is off. Background grading costs up to `ahead` extra turns per run, and it changes what an experiment measures: the author sees each grade later. Arms of one study should therefore use the same setting, and runs made before this setting existed stay comparable. Turn it on when grading is slow compared with a turn. `lanes: 2` lets one grade finish while the next starts without taking much of the machine from other runs. `ahead: 1` gets most of the overlap (each grade has one whole turn to finish) at the cost of at most one extra turn. The setting is recorded in `reproduce.json` (`grading`) and `summary.json` (`grading`, `grade_wait_s`, `overrun_rounds`, `best_round`).
+
+Interruptions and clean-up. Every grader tier runs in its own process group, which is killed when the tier ends, times out or is interrupted. A run keeps its grading notes in a scratch directory (`merlin-agent-<pid>-*` in the temporary directory). On a normal end, an exception or SIGTERM, the run kills every tier still running and removes that directory. After a SIGKILL, the next run on the machine kills what the dead run left running and removes its directory. A run that died with grades pending grades those rounds again on `--resume`. Once a round is decided and is neither the best nor the last decided round, its build output (`build/` and `out/` in its snapshot, and its `oot-run/round-<NNN>-*` outputs) is deleted, in both modes. The snapshot's sources stay as the record of what was graded.
 
 ### Final tiers
 
@@ -272,7 +312,8 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
   versions/<version>/ compiler runs: the tree of each version, with experiment/REPORT.md and reproduce.json
   prompts/<role>.md   the exact developer instructions each role received
   state.json          checkpoint: rounds, per-role sessions (thread, usage, fingerprint), usage, stop reason
-  summary.json        written when the run stops: outcome, final grade, never_passed, agent_s vs grade_s, cost_usd
+  summary.json        written when the run stops: outcome, final grade, best_round, never_passed, agent_s vs grade_s
+                      and grade_wait_s, grading, overrun_rounds, cost_usd
   final/              the final tiers' verdict.json, copied artifacts/, and (compiler runs) the graded workspace/
   notice.md           an operator notice waiting for the next brief (then moved into that round)
   workspace/          the agents' working tree, copied once from workspace_template
@@ -284,8 +325,10 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
     brief.md          feedback given at the start of the round
     notice.md         the operator notice this round's brief delivered, if any
     <role>/attempt-<k>/   one Codex turn: prompt.md, events.raw.jsonl, events.jsonl, final.json, ...
-    snapshot/         the workspace as graded
+    snapshot/         the workspace as graded (build/ and out/ removed once the round is neither best nor last)
     verdict.json  audit.json
+  rounds/<NNN>.overrun/   background grading: a round the author ran after the stopping decision
+  oot-run/round-<NNN>-*   what a round's `merlin oot run` tiers produced (removed with the round's build output)
 ```
 
 ## Configuration
@@ -298,7 +341,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
   "loop": "improve",
   "experiment": {"level": 1, "with": [], "without": [], "feedback": [], "feedback_level": "checks"},
   "codex": {"runner": "exec", "effort": "low", "thread": "continue", "deny_read": ["grader"], "helpers": 3, "jobs": 2},
-  "grader": {"snapshot": true, "tiers": [
+  "grader": {"snapshot": true, "background": false, "lanes": 2, "ahead": 1, "tiers": [
     {"name": "public", "argv": ["python3", "grade.py", "public"], "cwd": "grader", "timeout_s": 60},
     {"name": "final", "argv": ["python3", "grade.py", "final"], "cwd": "grader", "timeout_s": 60, "final": true}]},
   "eval": {"seed": 1},
@@ -313,6 +356,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
 - `task.tool_inputs` (`{"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS_DIR"}}`) binds tool parameters to files the run supplies; see [How tools reach the agent](#how-tools-reach-the-agent). A value is a path relative to the config, or `$NAME` (optionally `$NAME/sub/path`) for a machine path from the environment or `.env`. Bound paths join the hidden paths of every arm (and so `MERLIN_LOOP_DENY`). A run refuses to start when a `$NAME` is unset (the path could not be hidden) or when an input of a granted tool is missing. `grant.json` and `reproduce.json` record each input's path and sha256 (of a directory: its files and their names) and whether the grant received it.
 - A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`, optionally `"metrics"` and `"artifacts"`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND`, `MERLIN_LOOP_RUN_DIR` and `MERLIN_LOOP_DENY`; final tiers also `MERLIN_FINAL` and `MERLIN_EVAL_SEED`.
 - A crash, timeout or missing verdict is a `grader_error`, never a failing grade (in an advisory tier it is only noted). A tier may be `"final": true` or `"advisory": true`, not both.
+- `grader.background`, `grader.lanes` and `grader.ahead` set when rounds are graded (see [Background grading](#background-grading)). Background grading needs `grader.snapshot`.
 - `price` is USD per million tokens (Merlin ships no prices). With it, `summary.json` and `reproduce.json` record `cost_usd`, and `budget.max_cost_usd` stops the run before a round once the cost reaches it (`cost_budget`). `max_cost_usd` without `price` is a config error. When some turn's usage is unknown, the cost is a lower bound (`usage_complete: false`).
 
 ## Relation to the earlier harnesses
@@ -333,7 +377,6 @@ Changed:
 
 Not ported:
 
-- background grading during a turn (the author's own `oot_run` can now run in the background; round grading still runs between turns)
 - campaign and joint modes
 - certification repair
 - Phase-2 search

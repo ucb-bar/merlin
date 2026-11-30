@@ -15,6 +15,10 @@ Grade       runs the grading ladder outside the sandbox
 Audit       flags commands, file changes and tool calls naming hidden paths
 Review      asks a read-only subagent for problems the grade may not show
 Record      appends the round to the run state and checkpoints it
+Version     commits the graded snapshot (compiler runs)
 Decide      applies the stop rules
 ==========  =================================================================
+
+Steps after ``Record`` need the round's verdict and run when the round is decided:
+at once, or in round order with background grading (:mod:`.background`).
 """
