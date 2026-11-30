@@ -3,7 +3,9 @@
 A run starts CPU-bound work in other processes: grader tiers (``merlin oot run`` on a round's
 snapshot) and the Merlin broker (the author's ``oot_run``, its helpers' too). Each learns its
 class from ``$MERLIN_CPU_PRIORITY`` (:data:`ENV`), a class name (``AGENT``, ``GRADE``,
-``PREPARE``, ``CHECK``) or its number; :func:`env` sets it, :func:`priority` reads it.
+``PREPARE``, ``CHECK``) or its number; :func:`env` sets it, :func:`priority` reads it. A background
+grade also gets ``$MERLIN_CPU_PRIORITY_FILE``, a file the run rewrites to lower the grade's class when
+a newer snapshot arrives (:mod:`merlin.agent.nodes.steps.background`).
 Grader tiers get ``GRADE``; the broker gets ``CHECK``, so the author's own checks wait behind
 grading. A child process inherits the variable, so work it starts keeps its parent's class.
 
@@ -15,7 +17,6 @@ of ``cpus`` around the call.
 from __future__ import annotations
 
 import inspect
-import os
 from collections.abc import Callable, Mapping
 from typing import TypeVar
 
@@ -33,14 +34,11 @@ def name(priority: int) -> str:
 
 
 def priority(default: int = cpu_pool.GRADE, environ: Mapping[str, str] | None = None) -> int:
-    """The class ``$MERLIN_CPU_PRIORITY`` names (a name, any case, or a number); ``default`` when unset or unknown."""
-    raw = (os.environ if environ is None else environ).get(ENV, "").strip()
-    if raw.upper() in CLASSES:
-        return CLASSES[raw.upper()]
-    try:
-        return int(raw)
-    except ValueError:
-        return default
+    """The class ``$MERLIN_CPU_PRIORITY`` names (a name, any case, or a number); ``default`` when unset or unknown.
+
+    A class that ``$MERLIN_CPU_PRIORITY_FILE`` names lowers it (:func:`merlin.common.cpu_pool.priority`).
+    """
+    return cpu_pool.priority(default, environ)
 
 
 def env(priority: int) -> dict[str, str]:
