@@ -31,6 +31,12 @@ per program side by side, the programs whose pass or fail differs between versio
 version's speed against the baseline version (the first, unless ``baseline`` names another):
 the baseline's cycles over the version's per program, geometric mean over programs both pass;
 above 1 is faster.
+
+A model's sites and whole phases are graded the same way: :func:`merlin.oot.grading.qualify.grade`
+and :func:`merlin.oot.grading.phase.grade` build one :class:`Lane` per version over the same
+captured operands and hand them to :func:`execute`, the pool ``grade`` uses. :func:`select` picks
+the version a stage keeps: the highest metric among the versions that pass every gate, else the
+baseline.
 """
 
 from __future__ import annotations
