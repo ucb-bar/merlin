@@ -75,10 +75,12 @@ class Program:
     text: str
     shape: dict[str, int]
     family: str = "matmul"
+    sampling: dict | None = None
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
         return {"name": self.name, "family": self.family, "shape": self.shape,
+                **({"sampling": self.sampling} if self.sampling is not None else {}),
                 "sha256": hashlib.sha256(self.text.encode()).hexdigest()}  # fmt: skip
 
 
@@ -170,7 +172,7 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
-         unit: str = "unit", manifest=None, design=None) -> list[Program]:
+         unit: str = "unit", manifest=None, design=None, profile=None) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
     ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
     tile_mappings = getattr(manifest, "tile_mappings", ())
@@ -192,6 +194,13 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         selected = load_design(path)
         if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
             raise ValueError("tile probe targets a mapping outside the selected design")
+    if set(kinds) & families.FAMILIES.keys():
+        from merlin.common.digest import canonical_sha256
+        from merlin.testgen.family_profile import grading_profile
+
+        if profile is None:
+            profile = grading_profile(design, unit)
+        sampling_sha = canonical_sha256(profile) if profile else None
     for i in range(count):
         kind = kinds[i % len(kinds)]
         if kind == "dispatch_tile":
@@ -206,8 +215,11 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                                     shape, kind))
             continue
         if kind in families.FAMILIES:
-            shape, text = families.draw(kind, rng, max_dim)
-            programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind))
+            variants = profile["patterns"][kind] if profile else ()
+            shape, text = families.draw(kind, rng, max_dim, variants)
+            sampling = {"basis": "workload_frequency" if variants else "generic_coverage",
+                        "profile_sha256": sampling_sha}
+            programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind, sampling))
             continue
         if forms.is_form(kind):
             shape, extra = forms.draw_shape(rng, kind, max_dim)

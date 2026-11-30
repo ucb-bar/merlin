@@ -21,13 +21,6 @@ from merlin.verification import reference
 F32 = np.float32
 
 
-def test_the_recorded_distribution_is_resnet50s():
-    table = families.RESNET50
-    assert sum(table["conv"].values()) == 53  # 53 convolutions; the classifier is the 54th contraction
-    assert sum(table["shortcut"].values()) == 16  # 16 bottleneck blocks, 4 of them with a projection
-    assert table["shortcut"][("identity", 1)] == 12
-
-
 @pytest.mark.parametrize("kind", sorted(families.FAMILIES))
 def test_draws_are_seeded_bounded_and_generic(kind):
     first, again = draw(8, 5, kinds=(kind,), max_dim=16), draw(8, 5, kinds=(kind,), max_dim=16)
@@ -43,12 +36,12 @@ def test_draws_are_seeded_bounded_and_generic(kind):
 
 
 @pytest.mark.parametrize(("kind", "key", "support"), [
-    ("conv", lambda s: (s["kernel"], s["stride"]), set(families.RESNET50["conv"])),
-    ("residual", lambda s: (s["shortcut"], s.get("stride", 1)), set(families.RESNET50["shortcut"])),
-    ("block", lambda s: (s["shortcut"], s["stride"]), set(families.RESNET50["shortcut"])),
-    ("pool", lambda s: s["pool"], set(families.RESNET50["pool"])),
+    ("conv", lambda s: (s["kernel"], s["stride"]), {(k, stride) for k in (1, 3, 5) for stride in (1, 2)}),
+    ("residual", lambda s: (s["shortcut"], s.get("stride", 1)), {("identity", 1), ("projection", 1), ("projection", 2)}),
+    ("block", lambda s: (s["shortcut"], s["stride"]), {("identity", 1), ("projection", 1), ("projection", 2)}),
+    ("pool", lambda s: s["pool"], {"max", "avg"}),
 ])  # fmt: skip
-def test_every_pattern_of_the_model_is_drawn(kind, key, support):
+def test_generic_sampler_covers_its_template_geometries(kind, key, support):
     rng = random.Random(0)
     seen = {key(families.FAMILIES[kind].draw(rng, 16)) for _ in range(200)}
     assert seen == support

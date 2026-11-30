@@ -75,6 +75,11 @@ def register(subparsers):
     regress.add_argument("--workload", required=True)
     regress.add_argument("--selection", required=True, type=Path)
     regress.set_defaults(func=_checked(_regress))
+    profile = subparsers.add_parser("family-profile", help="count eligible test-family geometries in app.py workload captures")
+    profile.add_argument("spec", type=Path)
+    profile.add_argument("--bundle", type=Path, action="append", required=True)
+    profile.add_argument("--out", type=Path, required=True)
+    profile.set_defaults(func=_checked(_family_profile))
     capsules = subparsers.add_parser("capsules", help="derive runnable tests and proof artifacts in an OOT repository")
     capsules.add_argument("spec", type=Path)
     capsules.add_argument("--oot", type=Path, required=True)
@@ -228,6 +233,15 @@ def _regress(args):
     result = score(load_design(args.spec), args.workload, args.selection)
     print(json.dumps(result, indent=2, allow_nan=False))
     return 0 if result["ok"] else 1
+
+
+def _family_profile(args):
+    from merlin.common.digest import write_pretty_json
+    from merlin.testgen.family_profile import workload_profile
+
+    report = workload_profile(load_design(args.spec), args.bundle)
+    write_pretty_json(args.out, report, mkdir=True)
+    print(args.out)
 
 
 def _capsules(args):

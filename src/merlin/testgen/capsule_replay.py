@@ -44,6 +44,20 @@ def test_program_and_proof_coverage(case):
         assert json.loads(json.dumps(discover(load_design(spec), program.read_text()))) == report
 
 
+@pytest.mark.skipif("family_profile" not in INDEX, reason="no selected application capture")
+def test_workload_family_geometries(tmp_path):
+    from merlin.oot.grading.families import workload_witnesses
+
+    profile = json.loads((ROOT / INDEX["family_profile"]).read_text())
+    assert profile["design_sha256"] == INDEX["design_sha256"]
+    cases = [c for c in INDEX["programs"] if c["origin"]["kind"] == "workload_family"]
+    witnesses = list(workload_witnesses(profile, tmp_path / "families"))
+    assert len(cases) == len(witnesses)
+    for (folder, origin), case in zip(witnesses, cases, strict=True):
+        assert origin == case["origin"]
+        assert sha256_file(folder / "program.mlir") == case["program_sha256"]
+
+
 @pytest.mark.parametrize("digest", INDEX["proofs"])
 def test_certificate(digest, tmp_path):
     from merlin.compiler.discovery.certificate import check_certificate

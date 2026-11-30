@@ -203,9 +203,19 @@ The new families sit next to `matmul`, `matmul_bias` and `matmul_chain`:
 - `merlin oot probe/run --families` draws them.
 - They use the same seeds, harness and oracle as the product families.
 
-Each family writes its program in the prepared model's own form, op for op, in MLIR's generic form, the way `prepare` hands a model over. Shapes and patterns are drawn as follows:
-- Kernel sizes and strides, shortcut kinds and pool kinds are drawn from the patterns ResNet-50 contains (`RESNET50`, verified against the census above). Each pattern is equally likely, so short tiers still meet the 7x7 stem.
-- Channels and spatial sizes are bounded by `--max-dim`.
+The sampler reads the selected capture and phase aliases from `app.py`. Original ATen sites supply convolution windows, pooling parameters and biased linear rows. A linear layer uses the same weight and bias independently for every leading index, so each row yields a valid one-row FC geometry. Prepared SSA identifies both residual branches, their shared activation, projection stride and channel expansion. Older floating bundles can supply the same observations through their im2col affine maps, OIHW/NCHW shapes, padding, pooling reductions and bias adds. The receipt records source and prepared IR hashes, each matched site or operation, unmatched source overloads where the capture supplied an inventory, and the match conditions. Each occurrence contributes its phase's declared execution count.
+
+`merlin design capsules SPEC --oot OOT --bundle BUNDLE` writes `tests/capsules/family-profile.json` and one bounded MLIR witness per observed geometry in `tests/capsules/families/`. These synthetic int8 programs exercise the selected geometry even when the capture is floating point. Framework and full-workload numerical qualification remain separate. The following commands generate and grade the family tests for an existing OOT compiler.
+
+```sh
+export MERLIN_OOT_DESIGN=examples/designs/gemmini/spec
+bundle=out/gemmini-experiment/evaluation/resnet50
+python examples/compilation/workload_families.py "$MERLIN_OOT_DESIGN" "$bundle" out/family-example
+export MERLIN_FAMILY_PROFILE="$PWD/out/family-example/family-profile.json"
+merlin oot probe "$OOT" --count 8 --seed 5 --families conv,residual,pool,fc,block
+```
+
+The agent's probe and execution graders use the same seeded sampler. A grader may set `MERLIN_FAMILY_BUNDLES` to a path-separated list of admitted bundles or use `MERLIN_FAMILY_PROFILE` for a grader-owned receipt. An existing `MERLIN_QUALIFY_BUNDLE` bound by the design also selects the profile. Within a requested family the sampler draws geometry in proportion to observed execution counts and draws bounded channel and spatial extents. The grader records `generic_coverage` when no observed geometry supplies a requested family. Unselected models and absent geometries contribute zero to reported workload counts.
 
 | Family | What it is | Outputs |
 |---|---|---|
