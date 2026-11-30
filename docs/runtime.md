@@ -1,0 +1,31 @@
+# Where the full graph runs
+
+Merlin owns assembly, execution order, live state, and result readback. An OOT compiler returns compiled code and the bindings needed to call it. The workload supplies inputs and defines the application’s state updates. A target adapter implements individual device calls, including operand packing, instruction submission and synchronization. The shared implementation lives in [src/merlin/runtime](../src/merlin/runtime/).
+
+## Returning compiled MLIR
+
+A compiler that implements the native `merlin.c` ABI writes a `compile.json` containing the conversion passes, intermediate stages, and final LLVM-dialect MLIR. The generated OOT driver sets `"abi": "merlin.c"`. The last stage names the file that defines `forward`. Arguments are pointers to dense input arrays followed by pointers to caller-owned results in signature order. The device must finish writing the results before returning. The [OOT format](oot-repository-format.md) describes the stage and ABI checks.
+
+Merlin validates the returned stages, translates LLVM-dialect MLIR, checks the entry signature, emits an RV64GC object and links the executable. An OOT that emits a relocatable object or assembly can return its path in the same record. In that case the compiler is responsible for the binary calling convention. A device with its own instruction format supplies an adapter that binds its compiled image and ABI to an executable graph region. [Artifact handling](../src/merlin/runtime/artifact.py) · [Native linker](../src/merlin/runtime/toolchain.py)
+
+## Running a captured session
+
+The entry point takes an OOT compiler repository, a model2MLIR bundle and a new output directory. The example below uses the checked-in three-phase int8 capture, a compatible Gemmini compiler and the simulator declared in the design. It requires the configured MLIR tools, RV64 bare-metal toolchain and simulator.
+
+```sh
+merlin runtime run-oot "$OOT" tests/fixtures/frontend/session-int8 \
+  --design examples/designs/gemmini/spec --engine spike --repeat step=2 \
+  --out out/scratch/runtime/session
+```
+
+The bundle defines three edges. The output of `encode` becomes the first input of `step`. The first `step` invocation reads its initial state and feeds its output back as the second invocation’s state. The final `step` output goes to `head`. The same interface accepts new inputs by phase name and runtime input ordinal. [Runnable example with a new seed](../examples/compilation/runtime_session.py) · [Independent numerical test](../tests/integration/runtime/test_native_session_live.py)
+
+For an interface-input compiler Merlin uses the selected dispatch forms. For a prepared-input compiler with a design, Merlin asks discovery whether it recognizes a direct, rewrite or conditional device candidate in the phase. It sends a candidate-bearing phase to the OOT and compiles a phase with no recognized candidates on the control CPU. The Gemmini example compiles two projections through the OOT and the final strided slice through upstream MLIR. A bare-metal host phase must be supported by the installed lowering passes and its linked runtime services. Merlin records placement and evidence per phase. [Placement](../src/merlin/runtime/host_phase.py) · [Assembly and execution](../src/merlin/runtime/native.py)
+
+The generated `session.elf` contains the phase implementations, initial arguments, state buffers, and ordered calls. `phase-*/` holds the compiler inputs and returned code. `session.json` records placements, bindings, repeat counts, engine identity and ELF digest. `outputs.npz` contains the tensors read from the final invocation. Timing claims depend on the selected engine’s fidelity.
+
+## Running mixed host/device regions
+
+For a backend with native image and host bindings, `assemble_regions` takes ordered operations with SSA reads and writes. It groups consecutive host operations and keeps device calls and explicit intrinsic boundaries in order. `link_regions` checks graph inputs, definitions and returns before binding any call. During execution, each result becomes the next consumer’s input and its slot is released after the final reader. `link_calls` applies the same execution contract across phases and application state updates. [Graph executor](../src/merlin/runtime/graph.py) · [Region and state tests](../tests/unit/runtime/test_graph.py)
+
+Atlas uses this interface for the mixed regions of each phase, and for the prefill/decode cache and denoising loop across phases. The Atlas OOT binds compiled host functions and synchronized NPU image invocations. The Atlas experiment uses its functional instruction model. This execution mode does not require a single RV64 ELF for the Atlas graph. [Atlas bindings](../../atlas-mlir/python/atlas_mlir_native/mixed.py) · [Runtime replay results](../REVIEW.md#executed-programs)

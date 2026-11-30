@@ -141,7 +141,7 @@ The command must write `{out}/compile.json`:
 
 `merlin oot compile REPO INPUT --out DIR` runs this and checks the record: one stage per level in chain order, each IR file non-empty and holding ops of its dialect, and every conversion pass reported. `merlin.oot.grading.probe.compile()` is the same check as a Python call.
 
-`artifact` and `abi` are optional for `check` and `probe` and required by `merlin oot run`. The artifact is the code generated from the final stage: a RISC-V object file or assembly (`.o`, `.s` or `.S`, inside `{out}`) for RV64GC, `lp64d`, `-mcmodel=medany`. Both scaffolds produce it: the C++ driver and the xDSL repository's last conversion (`emit(text, out)`) run `mlir-translate --mlir-to-llvmir` and `llc -mtriple=riscv64-unknown-elf -code-model=medium -filetype=obj` on the final IR. A target that needs its own code generation (for example `.insn` lines for custom instructions) replaces `emit`.
+The generated C++ and xDSL drivers return the final LLVM-dialect stage and declare `"abi": "merlin.c"`. Merlin translates and assembles that stage for RV64GC/lp64d, links it with the caller and runs the executable. An OOT with custom code generation can also set `artifact` to a relocatable object or assembly file (`.o`, `.s`, or `.S`) inside its compile directory. The xDSL driver calls an optional `emit(text, out)` hook for this. Compile-only inspection accepts intermediate evidence without an execution ABI. For multiple phases, [Merlin's runtime](runtime.md) links one executable with live state bindings.
 
 ### The C ABI (`merlin.c`)
 

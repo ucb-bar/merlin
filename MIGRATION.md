@@ -131,7 +131,7 @@ for those consumers. See [sources.lock.json](sources.lock.json).
 
 ### Complete Atlas workload execution
 
-The sibling Atlas OOT executes all 22 TinyLlama layers in prefill and decode, the SmolVLA visual-language prefix and ten-step action trajectory, and the ResNet-50 classifier. All six phases use the OOT's `compile_mixed` and `load_mixed` entry points. The compiler partitions each phase into an ordered host/device program with explicit SSA inputs, outputs and returns. Each example supplies real inputs, threads phase state and checks its outputs against an independent run.
+Merlin executes Atlas OOT regions for all 22 TinyLlama layers in prefill and decode, the SmolVLA visual-language prefix and ten-step action trajectory, and the ResNet-50 classifier. All six phases use the OOT's `compile_mixed` and `load_mixed` entry points. The OOT returns compiled region bindings. Merlin assembles and executes the ordered host/device graph and carries SSA values between regions and phases. The examples supply inputs, define workload state updates and check the outputs against independent runs. [Runtime ownership and execution](docs/runtime.md)
 
 The source can be a model2MLIR function or a captured PyTorch phase linked to its typed MLIR. Native phase imports retain tuple results, scalar quantization parameters and source identities. Host regions use the arithmetic of their source, including PyTorch's BF16 operations and inference batch normalization. Device contractions reach machine code through a model2MLIR tile bundle, Merlin placement and the Atlas compiler. The runtime obtains the tile dimensions and operand/result storage from the selected design and checks them against the native ISA and allocator before scheduling images.
 

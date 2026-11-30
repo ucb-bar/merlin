@@ -22,18 +22,12 @@ from typing import Any
 
 import numpy as np
 
+from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.processes import run
 from merlin.infra.toolchains import resolve
 from merlin.verification import reference
 
-#: Upstream lowering to the LLVM dialect: bufferize with identity layouts, return results
-#: through caller-owned buffers, free temporaries, and lower every dialect to LLVM.
-PIPELINE = ("builtin.module(func.func(linalg-generalize-named-ops),"
-            "one-shot-bufferize{bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map},"
-            "buffer-results-to-out-params{modify-public-functions hoist-static-allocs},buffer-deallocation-pipeline,"
-            "func.func(convert-linalg-to-loops),convert-scf-to-cf,expand-strided-metadata,lower-affine,"
-            "convert-math-to-llvm,convert-math-to-libm,finalize-memref-to-llvm,convert-arith-to-llvm,"
-            "convert-index-to-llvm,convert-cf-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts)")
+PIPELINE = tensor_to_llvm()
 
 
 def _anchor(module: Any) -> list[str]:

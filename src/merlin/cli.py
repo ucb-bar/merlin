@@ -19,6 +19,7 @@ GROUPS = {
     "lower": "merlin.compiler.pipeline.cli",
     "lib": "merlin.library",
     "oot": "merlin.oot.cli",
+    "runtime": "merlin.runtime.cli",
     "agent": "merlin.agent.cli",
     "cache": "merlin.common.cache_cli",
     "out": "merlin.common.out_cli",

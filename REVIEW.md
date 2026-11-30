@@ -17,6 +17,10 @@ Open the [design contracts](src/merlin/contracts/README.md) to follow spec loadi
 
 ## Executed programs
 
+The latest whole-graph replays use the [Merlin runtime](docs/runtime.md). Each check below compares returned tensors against the independent reference for the captured input. The Atlas results also identify the images and instruction model used. [TinyLlama](out/experiments/atlas/merlin-runtime/tiny_llama/check.json) · [SmolVLA](out/experiments/atlas/merlin-runtime/smolvla/check.json) · [ResNet-50](out/experiments/atlas/merlin-runtime/resnet50/check.json)
+
+The [native recurrent session](out/experiments/gemmini/merlin-runtime/session/session.json) records the two OOT phases, final host slice, and live input bindings in one RV64 ELF.
+
 | Workload | Open the compiled host/device partitions | Open the numerical check |
 |---|---|---|
 | TinyLlama | [Prefill](out/experiments/atlas/oot/out/merlin-full-model/tiny_llama/execution/mixed/prefill/program.json) · [Decode](out/experiments/atlas/oot/out/merlin-full-model/tiny_llama/execution/mixed/decode/program.json) | [Logits and KV cache](out/experiments/atlas/oot/out/merlin-full-model/tiny_llama/execution/run.json) |

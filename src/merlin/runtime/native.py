@@ -1,0 +1,158 @@
+"""Assemble OOT merlin.c phase artifacts into a single live RISC-V session."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import numpy as np
+from xdsl.dialects.builtin import StringAttr
+
+from merlin.common import cpu_pool
+from merlin.compiler.frontend import Bundle, ir, open_bundle, prepare
+from merlin.contracts import load_design
+from merlin.infra.artifacts import file_sha256
+from merlin.oot import designs
+from merlin.oot.engines import Job, Outcome, select
+from merlin.oot.grading import forbidden
+from merlin.oot.repository import driver, hooks
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.manifest import IFACE, load
+from merlin.runtime.toolchain import CFLAGS, GCC, Tools
+
+from .abi import signature
+from .artifact import link_input
+from .host_phase import compile_host, phase_placement
+from .native_session import read_outputs, write_harness
+
+
+def _phase_object(tools, artifact, directory, index):
+    """Give each OOT forward a private namespace; leave platform imports unresolved for the final link."""
+    obj = artifact
+    if artifact.suffix != ".o":
+        obj = directory / "phase-input.o"
+        subprocess.run([tools.bin / GCC, *CFLAGS, "-c", artifact, "-o", obj], check=True)
+    # Renaming forward before localizing globals keeps local helper definitions isolated between phases.
+    entry = f"merlin_phase_{index}"
+    renamed, final = directory / "renamed.o", directory / "phase.o"
+    copy = tools.bin / "riscv64-unknown-elf-objcopy"
+    subprocess.run([copy, "--redefine-sym", f"forward={entry}", obj, renamed], check=True)
+    subprocess.run([copy, "--keep-global-symbol", entry, renamed, final], check=True)
+    return final
+
+
+def _run_driver(command, repo, values, timeout, env):
+    error = driver.run_command(command, repo, values, timeout, None, env=env)
+    if error:
+        raise RuntimeError(f"OOT compiler: {error}")
+
+
+def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None, engine=None, fidelity=None,
+                    timeout_s=600.0):
+    """Compile, link and run one session on its declared engine; return the last phase's output arrays.
+
+    `inputs[(phase_name, input_ordinal)]` supplies new external inputs, including initial recurrent
+    state. The default for each unbound input is its capture. `repeats` gives invocation counts by
+    phase. Every downstream bound input uses the last live producer output. The supplied output
+    directory must be fresh and retains the IR, compile records, ELF, engine output and result NPZ.
+    """
+    repo, out = Path(repo).resolve(), Path(out).resolve()
+    admitted = open_bundle(bundle.path if isinstance(bundle, Bundle) else Path(bundle).resolve())
+    manifest = load(repo)
+    if manifest.kind != "compiler":
+        raise ValueError("session execution requires an OOT compiler")
+    design_path = design or os.environ.get("MERLIN_OOT_DESIGN")
+    design = forbidden.spec_dir(design_path)
+    if design_path is not None and design is None:
+        raise ValueError(f"{design_path}: missing design spec")
+    if design is None:
+        design = forbidden.spec_dir(designs.directory(manifest.target))
+    contract = load_design(design) if design is not None else None
+    if contract is not None and contract.name != manifest.target:
+        raise ValueError(f"design {contract.name!r} does not match compiler target {manifest.target!r}")
+    if design is not None:
+        design = design.resolve()
+    compiler_hooks = hooks.load(repo, manifest)
+    recipe = hooks.recipe_of(admitted.path)
+    problems = [f"{k}: {v}" for k, v in compiler_hooks.problems] + hooks.admit_recipe(compiler_hooks.schemes, recipe)
+    if problems:
+        raise hooks.HookRefusal(problems)
+    tools = Tools.find()
+    choice = select(manifest.target, engine=engine, fidelity=fidelity, tools=tools,
+                    design=design.parent if design is not None else None)
+    runner = choice.engine
+    plan = resolve(repo)
+    policy = forbidden.load(manifest.target, design)
+    out.mkdir(parents=True, exist_ok=False)
+    lowered = out / "lowered"
+    design_env = {"MERLIN_OOT_DESIGN": str(design)} if design is not None else {}
+    env = tools.compile_env() | design_env
+    objects, phases, placements = [], [], []
+    with cpu_pool.slot(label="assemble OOT graph"):
+        report = None
+        if manifest.input == IFACE:
+            if contract is None:
+                raise ValueError("interface-input compiler requires a design")
+            report = hooks.lower(repo, admitted.path, [contract], lowered, check_level="none")
+            if not report["ok"]:
+                raise ValueError("OOT compiler does not accept all selected dispatches")
+        if manifest.build:
+            _run_driver(manifest.build, repo, {}, timeout_s, env)
+        for i, program in enumerate(prepare(admitted)):
+            phase = out / f"phase-{i}"
+            compiled = phase / "compile"
+            compiled.mkdir(parents=True)
+            source = phase / "source.mlir"
+            values = {"input": str(source), "out": str(compiled), "bundle": str(admitted.path)}
+            layouts = {}
+            forms = report["programs"][program.name]["forms"] if report is not None else None
+            placement = phase_placement(program, contract, forms)
+            placements.append({"name": program.name, "repeat": (repeats or {}).get(program.name, 1), **placement})
+            host = placement["executor"] == "host"
+            if manifest.input == IFACE and not host:
+                directory = lowered / program.name
+                module = ir.parse((directory / "interface.mlir").read_text())
+                record = json.loads((directory / "lowering.json").read_text())
+                layouts = {row["argument"]: row for row in record["normalized"]["weight_layouts"]}
+                values["context"] = str(directory / "context.json")
+            else:
+                module = program.module.clone()
+            ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
+            source.write_text(ir.print_generic(module))
+            params = signature(source.read_text())
+            if host:
+                artifact = compile_host(source, compiled, len(params), timeout_s)
+            else:
+                _run_driver(manifest.compile, repo, values, timeout_s, env)
+                if error := driver.check_compile_record(plan, compiled):
+                    raise ValueError(f"{program.name}: {error}")
+                outcome = Outcome(program.name, "whole_phase", {}, True)
+                forbidden.fail_outcome(outcome, compiled, policy, plan)
+                if not outcome.passed:
+                    raise ValueError(outcome.detail)
+                record = json.loads((compiled / "compile.json").read_text())
+                artifact = link_input(compiled, record, parameter_count=len(params))
+            objects.append(_phase_object(tools, artifact, phase, i))
+            phases.append((params, layouts))
+        harness, arguments = write_harness(out, admitted, repeats or {}, inputs or {}, phases)
+        elf = out / "session.elf"
+        if any(p["executor"] == "host" for p in placements):
+            objects.append(Path(__file__).with_name("memref_copy.c"))
+        if error := tools.link([harness, arguments, *objects], elf):
+            raise RuntimeError(f"session link: {error}")
+    outcome = Outcome("session", "session", {}, False)
+    with runner.hold(label="execute OOT graph"):
+        runner.execute(tools, [Job(elf, out, manifest.target, outcome)], timeout_s)
+    if not outcome.passed:
+        raise RuntimeError(f"session execution: {outcome.detail}")
+    arrays = read_outputs(out / f"{runner.name}.log", admitted.programs[-1])
+    np.savez(out / "outputs.npz", **{f"result{i}": value for i, value in enumerate(arrays)})
+    (out / "session.json").write_text(json.dumps({
+        "schema": "merlin.runtime.native_session.v1", "engine": runner.name, "fidelity": runner.fidelity,
+        "engine_build": choice.engine_build, "elf_sha256": file_sha256(elf), "cycles": outcome.cycles,
+        "phases": placements,
+        "bindings": admitted.bindings, "outputs": "outputs.npz",
+    }, indent=2) + "\n")
+    return arrays

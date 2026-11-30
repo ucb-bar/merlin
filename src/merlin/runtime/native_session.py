@@ -1,0 +1,174 @@
+"""Merlin's bare-metal merlin.c session harness and exact output readback."""
+
+from __future__ import annotations
+
+import json
+import re
+from math import prod
+from pathlib import Path
+
+import numpy as np
+
+from merlin.oot.engines import MARKER
+from merlin.verification.numerical import read_npz, read_safetensors
+from merlin.verification.reference import storage_dtype
+
+
+def session_bindings(bundle):
+    """Map (consumer, runtime-input ordinal) to (producer, result ordinal)."""
+    sources = {}
+    for edge in bundle.bindings:
+        sink = edge["to"]["program"], edge["to"]["input"]
+        source = edge["from"]["program"], edge["from"]["result"]
+        if sink in sources:
+            raise ValueError(f"ambiguous producers for {sink}")
+        sources[sink] = source
+    return sources
+
+
+def _tensor_bytes(ref):
+    return prod(ref.shape) * np.dtype(storage_dtype(ref.dtype)).itemsize
+
+
+def _argument(program, arg, supplied, files):
+    if supplied is None:
+        file = arg.tensor.file
+        path = (program.directory / file).resolve()
+        if file not in program.record["files"] or not path.is_relative_to(program.directory.resolve()):
+            raise ValueError(f"unexpected execution argument source {file!r}")
+        if file not in files:
+            read = read_safetensors if file.endswith(".safetensors") else read_npz
+            files[file] = read(path)
+        value = files[file][arg.tensor.key]
+    else:
+        value = np.asarray(supplied)
+    if value.shape != arg.tensor.shape or value.dtype != np.dtype(storage_dtype(arg.tensor.dtype)):
+        raise ValueError(f"{program.name} argument {arg.name}: expected {arg.tensor.dtype}{arg.tensor.shape}")
+    return value
+
+
+def write_harness(out, bundle, repeats, inputs, phases):
+    """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
+    if set(repeats) - {p.name for p in bundle.programs} or any(
+        type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
+    ):
+        raise ValueError("repeat counts require declared phase names and positive int32 values")
+    sources = session_bindings(bundle)
+    pending = dict(inputs)
+    phase_indexes = {p.name: i for i, p in enumerate(bundle.programs)}
+    def output(phase, idx):
+        return f"out_{phase_indexes[phase]}_{idx}"
+
+    declarations, calls, asm = [], [], []
+    binary = out / "arguments.bin"
+    with binary.open("wb") as stream:
+        for i, (p, phase) in enumerate(zip(bundle.programs, phases, strict=True)):
+            params, layouts = phase
+            if len(params) != len(p.arguments) + len(p.results):
+                raise ValueError(f"{p.name}: compiled function arity differs from bundle")
+            argtypes = ["void *" if v.output else "const void *" for v in params]
+            declarations.append(f"extern void merlin_phase_{i}({', '.join(argtypes) or 'void'});")
+            files, arguments, feedback = {}, [], []
+            input_index = 0
+            for j, (arg, param) in enumerate(zip(p.arguments, params[:len(p.arguments)], strict=True)):
+                key = (p.name, input_index)
+                source = None
+                if arg.kind == "input":
+                    source = sources.get(key)
+                    input_index += 1
+                if param.element != arg.tensor.dtype or param.shape != tuple(layouts.get(j, {}).get("bound_shape", arg.tensor.shape)):
+                    raise ValueError(f"{p.name} argument {j}: compiled signature differs from binding")
+                if source is not None and source[0] != p.name:
+                    arguments.append(output(*source))
+                    continue
+                value = _argument(p, arg, pending.pop(key, None) if arg.kind == "input" else None, files)
+                if j in layouts:
+                    value = value.transpose(layouts[j]["permutation"])
+                    if value.shape != param.shape:
+                        raise ValueError(f"{p.name} argument {j}: invalid physical weight layout")
+                value = np.ascontiguousarray(value)
+                symbol, offset = f"in_{i}_{j}", stream.tell()
+                value.tofile(stream)
+                asm.extend([".section .rodata", ".balign 64", f".globl {symbol}", f"{symbol}:",
+                            f".incbin {json.dumps(str(binary.resolve()))}, {offset}, {value.nbytes}" if value.nbytes else ".byte 0"])
+                declarations.append(f"extern const unsigned char {symbol}[];")
+                if source is not None and repeats.get(p.name, 1) > 1:
+                    state = f"state_{i}_{j}"
+                    declarations.append(f"static unsigned char {state}[{max(value.nbytes, 1)}] __attribute__((aligned(64)));")
+                    arguments.append(f"(t ? {state} : {symbol})")
+                    feedback.append(f"    memcpy({state}, {output(*source)}, {value.nbytes});")
+                else:
+                    arguments.append(symbol)
+            for j, (res, param) in enumerate(zip(p.results, params[len(p.arguments):], strict=True)):
+                if (param.element, param.shape) != (res.tensor.dtype, res.tensor.shape):
+                    raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")
+                symbol = output(p.name, j)
+                declarations.append(
+                    f"static unsigned char {symbol}[{max(_tensor_bytes(res.tensor), 1)}] __attribute__((aligned(64)));"
+                )
+                arguments.append(symbol)
+            calls.append(f"  for (int t = 0; t < {repeats.get(p.name, 1)}; ++t) {{")
+            calls.append(f"    merlin_phase_{i}({', '.join(arguments)});")
+            calls.extend(feedback)
+            calls.append("  }")
+            files.clear()
+    if pending:
+        raise ValueError(f"unknown or producer-bound session inputs: {list(pending)}")
+    last = bundle.programs[-1]
+    calls.append("  unsigned long elapsed = cycle() - start;")
+    for n, result in enumerate(last.results):
+        calls.append(f"  emit({n}, {output(last.name, n)}, {_tensor_bytes(result.tensor)});")
+    # Use fixed-size rows so a UART, emulator or remote console need not support unbounded lines.
+    code = r"""
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+static unsigned long cycle(void) {
+  unsigned long v; __asm__ volatile("rdcycle %0" : "=r"(v) :: "memory"); return v;
+}
+static void emit(unsigned index, unsigned char *data, size_t bytes) {
+  static const char hex[] = "0123456789abcdef";
+  for (size_t off = 0; off < bytes; off += 32) {
+    char text[65];
+    size_t n = bytes - off < 32 ? bytes - off : 32;
+    for (size_t j = 0; j < n; ++j) {
+      text[2*j] = hex[data[off+j] >> 4];
+      text[2*j+1] = hex[data[off+j] & 15];
+    }
+    text[2*n] = 0;
+    printf("merlin-output %u %lu %s\n", index, (unsigned long)off, text);
+  }
+}
+"""
+    code += "\n".join(declarations) + "\nint main(void) {\n  unsigned long start = cycle();\n" + "\n".join(calls)
+    code += f'\n  printf("{MARKER} cycles=%lu mismatches=0\\n", elapsed);\n  return 0;\n}}\n'
+    harness, arguments = out / "session.c", out / "arguments.S"
+    harness.write_text(code)
+    arguments.write_text("\n".join(asm) + "\n")
+    return harness, arguments
+
+
+def read_outputs(log: Path, program):
+    """Recover returned bytes in ordinal and offset order, including scalar and empty tensors."""
+    buffers = [bytearray() for result in program.results]
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            if not line.startswith("merlin-output "):
+                continue
+            match = re.fullmatch(r"merlin-output (\d+) (\d+) ([0-9a-f]{2,64})", line.strip())
+            if not match:
+                raise ValueError("invalid session readback")
+            ordinal, offset = map(int, match.groups()[:2])
+            if ordinal >= len(buffers) or len(buffers[ordinal]) != offset:
+                raise ValueError("invalid session readback ordinal or offset")
+            row = bytes.fromhex(match.group(3))
+            if offset + len(row) > _tensor_bytes(program.results[ordinal].tensor):
+                raise ValueError("oversized session readback")
+            buffers[ordinal].extend(row)
+    result = []
+    for raw, item in zip(buffers, program.results, strict=True):
+        if len(raw) != _tensor_bytes(item.tensor):
+            raise ValueError("incomplete session readback")
+        result.append(np.frombuffer(raw, dtype=storage_dtype(item.tensor.dtype)).reshape(item.tensor.shape))
+    return tuple(result)

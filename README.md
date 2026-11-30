@@ -6,7 +6,9 @@ This branch is a minimal starting point for rebuilding Merlin one component at a
 
 The Atlas, Gemmini and MX-Gemmini descriptions under `examples/designs/<design>/spec/` use the public four-file format: `sw.py`, `nums.py`, `isa.py`, and `app.py`. `merlin.contracts` reads them without executing Python or importing specIR. Gemmini's bounded raw-integer matrix tests are executable through the independent reference and emit standard MLIR. Atlas and MX-Gemmini instruction descriptions are readable, while unsupported numerical execution and hardware obligations remain explicit. See [the format and examples](docs/design-format.md).
 
-The sibling Atlas OOT runs complete TinyLlama, SmolVLA and ResNet-50 workloads through its functional instruction model. The local experiments include the source graphs, typed MLIR, physical images and full numerical results. [Explore the runs](out/experiments/atlas/oot/out/merlin-full-model/README.md) · [Replay instructions](../atlas-mlir/examples/merlin_models/README.md)
+Merlin executes complete TinyLlama, SmolVLA and ResNet-50 graphs with compiled regions from the sibling Atlas OOT and its functional instruction model. The local experiments include the source graphs, typed MLIR, physical images and full numerical results. [Explore the runs](out/experiments/atlas/oot/out/merlin-full-model/README.md) · [Replay instructions](../atlas-mlir/examples/merlin_models/README.md)
+
+[Merlin’s runtime](docs/runtime.md) assembles returned OOT code, executes the complete host/device graph and connects live state between phases.
 
 Follow [fusion and dispatch discovery, numerical recipe selection, and OOT capture](docs/fusion-dispatch-quantization.md) from a PyTorch test through workload placement.
 

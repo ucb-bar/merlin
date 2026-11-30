@@ -18,6 +18,7 @@ from typing import Any
 from merlin.common.paths import model_dir
 from merlin.compiler.frontend import Bundle, FrontendProgram, open_bundle
 from merlin.compiler.frontend import prepare as _prepare
+from merlin.runtime.native import run_oot_session
 
 
 def load_bundle(path: str | Path) -> Bundle:
@@ -97,4 +98,4 @@ def inspect(bundle: Bundle | str | Path, **options: Any) -> Path:
     return inspect_bundle(_bundle(bundle).path, **options)
 
 
-__all__ = ["inspect", "load_bundle", "lower", "normalize", "prepare", "verify"]
+__all__ = ["inspect", "load_bundle", "lower", "normalize", "prepare", "run_oot_session", "verify"]
