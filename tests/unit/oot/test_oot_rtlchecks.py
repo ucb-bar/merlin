@@ -194,6 +194,16 @@ def test_a_store_past_the_output_is_found(facts):
     assert "run past its end" in failing(trace, facts)["output_store_coverage"].message
 
 
+def test_float_outputs_are_sized_by_their_element_width(facts):
+    """residual and conv programs return f32 results: covered by the same bytes as i32 ones."""
+    trace = recorded("matmul_0_40x17x23")
+    for param in trace.params:
+        if param["output"]:
+            assert param["element"] == "i32"
+            param["element"] = "f32"
+    assert statuses(trace, facts)["output_store_coverage"] == "pass"
+
+
 def test_no_accelerator_command_is_a_finding(facts):
     trace = recorded("matmul_bias_0_2x5x5")
     trace.events = [e for e in trace.events if e["op"] != "rocc"]

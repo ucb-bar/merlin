@@ -85,7 +85,7 @@ PROTOCOL_FILE = "rtl-checks.json"
 NM = "riscv64-unknown-elf-nm"
 CUSTOM = {0x0B: 0, 0x2B: 1, 0x5B: 2, 0x7B: 3}  # RISC-V custom-N major opcodes
 MRET = 0x30200073
-ELEMENT_BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8}
+ELEMENT_BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "f16": 2, "bf16": 2, "f32": 4, "f64": 8}
 NOTE = (
     "ADVISORY RTL-derived hardware-legality checks over the accelerator command stream forward() issued (recovered "
     "from a Spike commit log; every bound comes from the target's CIRCT-extracted RTL facts). Does NOT gate "
