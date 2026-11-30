@@ -179,11 +179,21 @@ def test_missing_hooks_are_errors_and_an_unused_plan_is_a_warning(tmp_path):
     assert report.ok and any(f.code == "plan" for f in report.findings)
 
 
+def _without_retained_inputs(tmp_path) -> Path:
+    """The MX-Gemmini description without its stationary operand: no compute organization follows from it."""
+    import shutil
+    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec", tmp_path / "spec")
+    text = (spec / "sw.py").read_text()
+    (spec / "sw.py").write_text(text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):])
+    return spec
+
+
 def test_families_are_checked_against_the_design_traits(tmp_path):
     repo = _iface_compiler(tmp_path / "r")
     _edit(repo / "merlin-oot.json", lambda m: m.update(families=["systolic"]))
     assert layout.check(repo, design=DESIGNS / "gemmini" / "spec").ok
-    found = _codes(repo, design=DESIGNS / "mx_gemmini" / "spec")
+    assert layout.check(repo, design=DESIGNS / "mx_gemmini" / "spec").ok
+    found = _codes(repo, design=_without_retained_inputs(tmp_path))
     assert "requires systolic" in found["families"][0]
     warned = layout.check(repo)
     assert warned.ok and any(f.code == "families" for f in warned.findings)
