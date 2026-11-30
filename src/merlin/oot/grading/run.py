@@ -398,8 +398,9 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
              jobs: int | None = None, priority: int | None = None) -> RunReport:  # fmt: skip
     """Run again on ``fidelity`` each program ``report``'s engine read no result for (a trap, crash or hang).
 
-    For an engine that may reject code the hardware runs (Gemmini's Spike model and the RTL-legal
-    no-op address ``0xE0007FFF``): such a program is judged by ``fidelity`` instead of failing. Its
+    For an engine that may reject code the hardware runs (chipyard's Gemmini Spike model crashed on
+    the RTL-legal no-op address ``0xE0007FFF``; the vendored one does not, and escalation stays as the
+    guard for any other gap): such a program is judged by ``fidelity`` instead of failing. Its
     outcome keeps no cycles (they would come from another engine), so it counts as correct or wrong
     but is left out of the geomean and the speedup (``metrics.untimed``); its profile says ``escalated``.
     The programs are drawn again as ``report`` drew them (same count, seed, families and bound).

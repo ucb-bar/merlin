@@ -19,24 +19,24 @@ The held-out tiers (`"final": true`) belong to no stage. Once the last stage has
 Two simulators run Gemmini programs here:
 
 - **gsim** (`cycle-accurate`): the GemminiRocketConfig RTL, compiled to C++. It is the judge of correctness. It is slow: about 3,300 cycles per second plus about 7 s per program.
-- **Annotated Spike** (`spike-timing`, `cycle-approx`): Spike with a timing model. It is 46 to 210 times faster than gsim and estimates cycles. Within one compiler's lineage it ranks versions well (speedup errors of 2-13%); across different compilers it can rank them wrongly (one real compiler is overestimated by 35%, the fixtures underestimated by 15%).
+- **Annotated Spike** (`spike-timing`, `cycle-approx`): Spike with a timing model. It is 46 to 210 times faster than gsim and estimates cycles. Its model is calibrated against gsim: on 789 programs of four compiler lineages, the error on lineages held out of the fit is median 2.7-7% and p95 8.6-16.8%, and at least 97% of program pairs are ordered as gsim orders them (before calibration the gemmini-mlir-backed compiler was overestimated by 28% and the weight-stationary lineages underestimated by 10-22%; now every version's bias is within 7.5%). See `examples/designs/gemmini/sims/README.md`.
 
-Annotated Spike cannot judge correctness yet, for two reasons:
+Annotated Spike had two gaps as a judge of correctness. The first is fixed; the second still holds:
 
-1. **It rejects code the RTL runs.** Gemmini's Spike library decodes local addresses differently from the RTL. A compiler from an earlier EL2 run uses the no-op address form `0xE0007FFF`, which the RTL ignores and Spike indexes, so Spike crashes. That compiler passed every RTL run tried and failed every Spike run.
-2. **It passes code the RTL fails.** Spike executes each Gemmini command at once, so a compiler that returns without its final fence passes on Spike (9 of 9) but not on the RTL (7 of 9).
+1. **It rejected code the RTL runs (fixed).** Chipyard's Gemmini Spike library decoded local addresses differently from the RTL. A compiler from an earlier EL2 run uses the no-op address form `0xE0007FFF`, which the RTL ignores and that library indexed, so Spike crashed: the compiler passed every RTL run and failed every Spike run. Both Spike levels now load spike-timing's vendored `libgemmini.so`, which decodes local addresses as the RTL's `LocalAddr` does, and the timing provider shares the decoder. The same EL2 compiler now passes 16 of 16 programs at `functional`, `cycle-approx` and `cycle-accurate` alike, and 255 distinct address-form programs pass on Spike.
+2. **It passes code the RTL fails (still true).** Spike executes each Gemmini command at once, so it cannot see a race between the accelerator and the host: a compiler that returns without its final fence passes on Spike (9 of 9) but not on the RTL (7 of 9). That is why `rtl-checks` gates `fence_before_return`.
 
-So, for now:
+The tiers are set as follows:
 
 - Every correctness gate that executes programs runs on gsim, kept small: `rtl` (3 programs) and `public-phase` (one small phase). They are the only in-loop gsim tiers.
 - `rtl-checks` gates `fence_before_return` and `output_store_coverage` (`--gate`). These read the command stream, so they catch a missing fence or an unstored output that Spike would pass.
 - Every number that scores a version comes from Annotated Spike: `speed`, `model-families`, `public-phase-speed`, `model-sites`, `sections`, `estimate`. These are measure tiers: they never fail a version.
 - A program Annotated Spike crashes on (a trap, crash or hang) is run again on gsim (`--escalate cycle-accurate`): it is judged there and left out of the speedup, never failed for Spike's sake.
 - A program Annotated Spike runs correctly but cannot time (loop FSMs, output-stationary dataflow, about 4% of large programs in a "cold write" case) is neither a failure nor free. It passes, it is left out of the speedup (taken over the programs both versions were timed on), and the verdict (`metrics.untimed`) and the author's brief name it.
-- Before a performance winner is accepted, `speed-rtl` checks the gain on gsim: 4 fresh programs, and the winner must be at least as fast as the stage's starting compiler (`--min-speedup 1.0`). The Annotated Spike report recommends confirming on gsim only when the predicted gain is within the model's error (about 10% within a lineage, about 40% across lineages). A config cannot express that condition, so the confirmation always runs; it costs about 90 s.
+- Before a performance winner is accepted, `speed-rtl` checks the gain on gsim: 4 fresh programs, and the winner must be at least as fast as the stage's starting compiler (`--min-speedup 1.0`). The Annotated Spike report recommends confirming on gsim only when the predicted gain is within the model's error (calibrated: median 3-7%, p95 up to about 17% on a lineage held out of the fit). A config cannot express that condition, so the confirmation always runs; it costs about 90 s.
 - Full models are never run on gsim (hundreds of CPU-hours for ResNet-50). They are scored on Annotated Spike and confirmed on the FPGA.
 
-**After the Spike fixes land** (the libgemmini address-decoding patch, the timing model's address decoder, with the fence check already gating), `rtl` and `public-phase` move to `cycle-approx`, and any program Spike crashes on or cannot time escalates to gsim. gsim is then used only for the final `cycle-accurate` tier, those escalations, the confirmations and a periodic calibration batch.
+**The Spike fixes have landed** (the libgemmini address-decoding patch and the timing provider's address decoder, with the fence check already gating). They are what `rtl` and `public-phase` were waiting for to move to `cycle-approx`, with any program Spike crashes on or cannot time escalated to gsim. gsim is then used only for the final `cycle-accurate` tier, those escalations, the confirmations and a periodic calibration batch.
 
 ## The tiers
 

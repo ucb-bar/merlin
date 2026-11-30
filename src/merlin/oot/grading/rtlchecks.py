@@ -20,8 +20,11 @@ where it issues; RISC-V fences, and host loads and stores that touch an output a
 stay in program order. Only ``forward()`` is traced, from its entry to its return.
 Without the model a command that returns a value (``xd``) reads 0 and the outputs are
 not computed: the trace is what ``forward()`` issues, which is all the checks read.
-(A target's own Spike model is not needed; Gemmini's is not used because it rejects
-address forms the RTL accepts, see ``examples/designs/gemmini/experiments/compiler/grader/README.md``.)
+(A target's own Spike model is not needed: the trace takes each command's operands where it
+issues. Gemmini's Spike model now decodes local addresses as the RTL does, but it executes each
+command at once, so it cannot see a race such as a missing final fence; ``fence_before_return``
+here can, which is why the Gemmini compiler experiment gates it. See
+``examples/designs/gemmini/sims/README.md``.)
 
 What the commands mean is the target's *protocol*, declared as data in its design,
 ``<design>/rtl-checks.json`` (``merlin.oot.rtl_checks_protocol``; found like the
