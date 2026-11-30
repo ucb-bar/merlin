@@ -13,7 +13,8 @@ from merlin.testgen.eqsat import generate
 
 def verify(spec, directory, lean_project=None, lake="lake"):
     design = load_design(spec)
-    mapping, = design.software["mappings"]
+    from merlin.contracts.virtual import virtual_tile_signatures
+    mapping, = virtual_tile_signatures(design)
     row = design.software["mappings"][mapping]
     m, n, k = row["tile"]
     directory.mkdir(parents=True, exist_ok=False)

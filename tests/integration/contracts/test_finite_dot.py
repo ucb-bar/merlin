@@ -13,7 +13,8 @@ def test_real_quantized_capture_recognition_and_refusals(tmp_path):
     pytest.importorskip("ml_dtypes")
     pytest.importorskip("torchao.float8.float8_utils")
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
-    mapping, = design.software["mappings"]
+    from merlin.contracts.virtual import virtual_tile_signatures
+    mapping, = virtual_tile_signatures(design)
     report = capture(design, mapping, tmp_path / "capsule")
     assert report["checked_operand_bytes"] == 2048 and report["checked_result_words"] == 1024
     text = (tmp_path / "capsule/program.mlir").read_text()

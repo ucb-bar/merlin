@@ -64,7 +64,7 @@ def mapping_formats(design, mapping):
         "readouts": exits,
         "integer_grids": [],
     }
-    policy = design.numerics.get("policy", {})
+    policy = design.reduction_policy(mapping)
     # Projection policies describe decoder alternatives for a selected operand encoding.
     projections = policy.get("projection_formats", [])
     operand = roles["operand"]
