@@ -122,6 +122,7 @@
     {
      "name": "scratchpad rows",
      "when": "not from_acc",
+     "requires": "c <= 64",
      "address": "host_address",
      "rows": "n",
      "row_stride": "S",

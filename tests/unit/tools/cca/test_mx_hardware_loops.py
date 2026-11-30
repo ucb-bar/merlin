@@ -141,6 +141,7 @@ def test_an_accumulator_store_writes_the_beats_its_mode_pairs(mx, mode, n, cols)
         # from the scratchpad: rows of columns bytes, whatever the mode
         out = store.evaluate({**env, "local_address": 5, "columns": 48}, MASK)["ranges"]
         assert out == _union(rtl_store(0x4000, n, 48, False, stride, qa, qw, False))
+        assert "c <= 64" in store.evaluate({**env, "local_address": 5, "columns": 80}, MASK)["unbounded"]
 
 
 def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
