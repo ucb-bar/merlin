@@ -12,7 +12,10 @@ least 64 KiB). Nothing in Merlin reads them back once a run has ended; they stay
 :func:`guard` runs before an experiment starts: below ``$MERLIN_MIN_FREE`` free bytes on the
 filesystem that will hold its output (default 200G) it raises :class:`DiskFull`, and when the shared
 cache holds more than ``$MERLIN_CACHE_BUDGET`` (default 500G) it removes least recently used cache
-entries until it fits (``merlin cache gc --max-size``; pinned and leased entries stay).
+entries until it fits (``merlin cache gc --max-size``; pinned and leased entries stay). When free space
+is low (below twice ``$MERLIN_MIN_FREE``, or below it) it also logs the experiments under ``out/`` that
+have not been used for ``$MERLIN_IDLE_DAYS`` (default 30) days, largest first, as archive candidates
+(``merlin out archive``). It only reports them; nothing is archived automatically.
 """
 
 from __future__ import annotations
@@ -35,6 +38,9 @@ MIN_FREE_ENV = "MERLIN_MIN_FREE"
 BUDGET_ENV = "MERLIN_CACHE_BUDGET"
 DEFAULT_MIN_FREE = "200G"
 DEFAULT_BUDGET = "500G"
+IDLE_DAYS_ENV = "MERLIN_IDLE_DAYS"
+#: Free space below this many times ``$MERLIN_MIN_FREE`` is "low": the guard reports archive candidates.
+LOW_FACTOR = 2
 #: What a finished run compresses: evidence files nothing reads back, at least this large.
 EVIDENCE_SUFFIXES = (".jsonl", ".log")
 EVIDENCE_MIN = 64 << 10
@@ -93,6 +99,11 @@ def _open_compressed(path: Path, mode: str) -> IO:
             raise RuntimeError(f"{path} is zstd-compressed and this Python has no zstd (install zstandard)")
         return zstd.open(path, mode)
     return gzip.open(path, mode)
+
+
+def open_compressed(path: Path, mode: str) -> IO:
+    """Open ``path`` through zstd (``.zst``) or gzip (anything else), e.g. as a tar stream (``merlin out archive``)."""
+    return _open_compressed(Path(path), mode)
 
 
 def compress(path: Path) -> tuple[Path, int, int]:
@@ -242,15 +253,43 @@ def keep_cache_in_budget() -> int:
     return plan.bytes_freed
 
 
+def report_archive_candidates(*, limit: int = 10) -> list:
+    """Log the idle experiments under ``out/`` (``merlin out``), largest first; returns them. Never archives."""
+    from merlin.common import out as out_area
+
+    try:
+        idle = out_area.candidates(float(config_env(IDLE_DAYS_ENV) or out_area.IDLE_DAYS))
+    except (OSError, ValueError) as exc:
+        log.warning("could not list archive candidates: %s", exc)
+        return []
+    for row in idle[:limit]:
+        log.warning("archive candidate: %s/%s, %s, last used %s (merlin out archive %s/%s)", row.design, row.name,
+                    human(row.bytes), out_area.day(row.last_used), row.design, row.name)  # fmt: skip
+    if idle:
+        log.warning("%d experiments idle; `merlin out ls` lists them, `merlin out archive` packs one", len(idle))
+    return idle
+
+
 def guard(path: Path, *, what: str = "this run") -> int:
-    """Before an experiment starts: keep the cache in budget, then refuse a full disk. Returns the free bytes."""
+    """Before an experiment starts: keep the cache in budget, then refuse a full disk. Returns the free bytes.
+
+    When space is low (below ``LOW_FACTOR`` times ``$MERLIN_MIN_FREE``) it reports archive candidates too.
+    """
     try:
         keep_cache_in_budget()
     except OSError as exc:  # a cache that cannot be cleaned is not a reason to refuse the run
         log.warning("cache budget check failed: %s", exc)
-    return check_free(path, what=what)
+    try:
+        free = check_free(path, what=what)
+    except DiskFull:
+        report_archive_candidates()
+        raise
+    if free < LOW_FACTOR * min_free():
+        report_archive_candidates()
+    return free
 
 
-__all__ = ["BUDGET_ENV", "GRADE_FLOOR", "MIN_FREE_ENV", "Compressed", "DiskFull", "budget", "check_free",
-           "compress", "finish_run", "free_bytes", "guard", "human", "keep_cache_in_budget", "min_free", "open_text",
-           "read_text", "resolve", "size", "suffix"]  # fmt: skip
+__all__ = ["BUDGET_ENV", "GRADE_FLOOR", "IDLE_DAYS_ENV", "LOW_FACTOR", "MIN_FREE_ENV", "Compressed",
+           "DiskFull", "budget", "check_free", "compress", "finish_run", "free_bytes", "guard", "human",
+           "keep_cache_in_budget", "min_free", "open_compressed", "open_text", "read_text",
+           "report_archive_candidates", "resolve", "size", "suffix"]  # fmt: skip
