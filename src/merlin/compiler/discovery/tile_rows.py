@@ -4,7 +4,7 @@ from xdsl.dialects import builtin, func, tensor
 from xdsl.ir import Operation
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.virtual import virtual_tile_signatures
+from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
 
 def _row_ranges(concat, is_product, tile_mnk):

@@ -196,7 +196,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             raise ValueError("tile probe targets a mapping outside the selected design")
     if set(kinds) & families.FAMILIES.keys():
         from merlin.common.digest import canonical_sha256
-        from merlin.testgen.family_profile import grading_profile
+        from merlin.testgen.workload.families import grading_profile
 
         if profile is None:
             profile = grading_profile(design, unit)

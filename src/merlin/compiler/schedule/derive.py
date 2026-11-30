@@ -18,7 +18,7 @@ wherever both speak:
   names must be decoded.
 
 A design whose mappings, readouts or waits name an instruction its ISA forbids compilers to emit
-(``isa.<instruction>.compiler_use``, :mod:`merlin.contracts.forbidden`) is refused; the machine
+(``isa.<instruction>.compiler_use``, :mod:`merlin.contracts.isa.policy`) is refused; the machine
 carries the forbidden instructions so kernel checks and emission refuse them too. An instruction
 marked allowed, or not marked, is not refused.
 
@@ -38,8 +38,8 @@ from merlin.compiler.schedule.kernel_ir.machine import (
     Unit,
     Unknown,
 )
-from merlin.contracts.forbidden import ForbiddenInstruction, forbidden, instruction_uses, refuse
-from merlin.contracts.traits import derive as derive_traits
+from merlin.contracts.isa.policy import ForbiddenInstruction, forbidden, instruction_uses, refuse
+from merlin.contracts.hardware.traits import derive as derive_traits
 from merlin.tools.circt.facts import FactSet
 
 _COMPUTE_KINDS = (("systolic", "systolic"), ("vector", "vector"), ("simt", "simt"), ("scalar", "scalar"))

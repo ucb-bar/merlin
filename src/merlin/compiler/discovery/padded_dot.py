@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.arithmetic import signed_dot_derivation
+from merlin.contracts.numerics.arithmetic import signed_dot_derivation
 from xdsl.dialects import tensor
 from xdsl.dialects.builtin import NoneAttr, TensorType
 from xdsl.dialects.linalg.ops import GenericOp

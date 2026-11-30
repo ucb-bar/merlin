@@ -55,7 +55,7 @@ The generated machine tests select the encoder mode for the design. For Atlas, `
 
 **Floating tiles.** Core recognizes the ordered reduction and its actual two FP8 operand producers in the imported SSA. The quantizer proof checks the clamp, signed-zero flush, half-way threshold and cast on finite f32 inputs. The SMT query searches all admitted IEEE E4M3 input pairs and finite BF16 accumulators for a difference between the host and device step, including signed-zero behavior. The per-case Lean certificate independently computes the ordered fixed-point dot, rounds each update and compares every emitted BF16 word. The virtual tile and the standalone hardware comparison use the same captured inputs. This recipe uses TorchAO's saturated FP8 conversion with unit scale. Model-wide scale choice and quality evaluation remain empirical.
 
-The shared entry point is [core discovery](../src/merlin/compiler/discovery/__init__.py). The [capsule builder](../src/merlin/testgen/capsules.py) consumes those records. Target-specific simulator adapters remain with their design examples.
+The shared entry point is [core discovery](../src/merlin/compiler/discovery/__init__.py). The [capsule builder](../src/merlin/testgen/capsules/generate.py) consumes those records. Target-specific simulator adapters remain with their design examples.
 
 ## Using the evidence in a compiler experiment
 

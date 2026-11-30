@@ -4,7 +4,7 @@
 Hardware references supply structural bounds; software supplies computation,
 layouts, effects and ordering for the existing planners. Neither a declaration
 nor a review label qualifies execution. The hardware facts are a
-``merlin.hardware_facts`` document (:mod:`merlin.contracts.hardware_facts`),
+``merlin.hardware_facts`` document (:mod:`merlin.contracts.hardware.facts`),
 built from a design description and, optionally, the RTL facts of ``merlin circt``.
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from merlin.contracts import hardware_facts
+from merlin.contracts.hardware import facts as hardware_facts
 from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate
 from merlin.compiler.target.systolic.dense.contracts import DenseSchedulingContract, resolve_dense_contract
 from merlin.compiler.target.common.loops.configuration import ConfigurationAdapter, ConfigurationEffects
@@ -228,7 +228,7 @@ def design_scheduling_contracts(design_dir, software_path, *, target, facts_dir=
 
     ``design_dir`` is a design's ``spec`` directory and ``facts_dir`` an optional
     ``merlin circt`` output directory. The facts document is derived by
-    :func:`merlin.contracts.hardware_facts.load`; the software specification pins
+    :func:`merlin.contracts.hardware.facts.load`; the software specification pins
     its SHA-256. Revalidation derives it again from the same directories.
     """
     design_dir = Path(design_dir).resolve(strict=True)

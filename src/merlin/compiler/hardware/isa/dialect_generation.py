@@ -20,7 +20,7 @@ from xdsl.ir import Dialect, Operation, SSAValue
 from xdsl.traits import EffectInstance, MemoryEffect, MemoryEffectKind, Resource
 from xdsl.utils.exceptions import VerifyException
 
-from merlin.contracts import hardware_facts
+from merlin.contracts.hardware import facts as hardware_facts
 import merlin.compiler.hardware.isa.spec as isa_spec
 from merlin.compiler.hardware.isa.spec import (
     Argument,

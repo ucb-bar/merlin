@@ -20,7 +20,7 @@ from xdsl.utils.exceptions import VerifyException
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir, quant
-from merlin.testgen.capsule_proofs import ProofStore, program_proofs
+from merlin.testgen.capsules.proofs import ProofStore, program_proofs
 from merlin.contracts import load_design
 from merlin.verification import reference
 from m2m import convert

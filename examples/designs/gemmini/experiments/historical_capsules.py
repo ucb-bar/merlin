@@ -14,7 +14,7 @@ from merlin.compiler.discovery import discover
 from merlin.compiler.discovery.certificate import check_certificate
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
-from merlin.testgen.capsule_proofs import ProofStore, program_proofs
+from merlin.testgen.capsules.proofs import ProofStore, program_proofs
 
 # The two experiment rosters, 159 replay results and their frozen per-case receipts.
 ROWS = "617d602a1f225e810063d29688536a13a770846ae1f14fd013cd8b2751251996"

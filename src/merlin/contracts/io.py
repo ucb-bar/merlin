@@ -9,8 +9,8 @@ import operator
 from pathlib import Path
 import pprint
 
-from .arithmetic import floating, scalar, signed, unsigned
-from .isa import fields
+from .numerics.arithmetic import floating, scalar, signed, unsigned
+from .isa.encoding import fields
 from .model import Design, VIEWS
 
 _BUILDERS = {"signed": signed, "unsigned": unsigned, "floating": floating, "scalar": scalar, "fields": fields}

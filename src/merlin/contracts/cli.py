@@ -145,7 +145,7 @@ def _checked(callback):
 
 
 def _dispatch(args):
-    from merlin.testgen.dispatch import write_dispatch
+    from merlin.testgen.support.dispatch import write_dispatch
 
     write_dispatch(load_design(args.spec), args.bundles, args.execution, args.limit, args.out)
     print(args.out / "README.md")
@@ -153,7 +153,7 @@ def _dispatch(args):
 
 def _quant_dataflow(args):
     from merlin.common.digest import sha256_bytes
-    from merlin.testgen.quant_dataflow import compare_realization, compare_reference, infer_policy
+    from merlin.testgen.quantization.dataflow import compare_realization, compare_reference, infer_policy
 
     if args.capture_record and not args.compare:
         raise ValueError("--capture-record requires the corresponding --compare recipe")
@@ -175,13 +175,13 @@ def _quant_dataflow(args):
 
 
 def _quant_formats(args):
-    from .quant_formats import quant_formats
+    from .numerics.formats import quant_formats
 
     print(json.dumps(quant_formats(load_design(args.spec)), indent=2))
 
 
 def _quant_search(args):
-    from merlin.testgen.quant_search import compare_profiles
+    from merlin.testgen.quantization.search import compare_profiles
 
     try:
         result = compare_profiles(load_design(args.spec), args.workload, args.mapping, args.calibration_count,
@@ -218,13 +218,13 @@ def _support(args):
 
 
 def _capture(args):
-    from merlin.testgen.study import capture_workload
+    from merlin.testgen.workload.capture import capture_workload
     print(capture_workload(load_design(args.spec), args.workload, args.mapping, args.m2m_python,
                            args.set, args.out))
 
 
 def _coverage(args):
-    from merlin.testgen.coverage import coverage
+    from merlin.testgen.support.coverage import coverage
     print(json.dumps(coverage(load_design(args.spec), args.inventory, args.bundles, args.execution), indent=2))
 
 
@@ -237,7 +237,7 @@ def _regress(args):
 
 def _family_profile(args):
     from merlin.common.digest import write_pretty_json
-    from merlin.testgen.family_profile import workload_profile
+    from merlin.testgen.workload.families import workload_profile
 
     report = workload_profile(load_design(args.spec), args.bundle)
     write_pretty_json(args.out, report, mkdir=True)
@@ -256,7 +256,7 @@ def _candidates(args):
     from merlin.compiler.discovery import discover
     design, source = load_design(args.spec), args.program.read_text()
     if args.proof_out:
-        from merlin.testgen.capsule_proofs import write_program_evidence
+        from merlin.testgen.capsules.proofs import write_program_evidence
         result = write_program_evidence(design, source, args.limit, args.proof_out, args.lean_project, args.lake)
     else:
         if args.lean_project:
@@ -266,8 +266,8 @@ def _candidates(args):
 
 
 def _recipe(args):
-    from .readout import recipe
-    from .quant_proof import floating_recipe
+    from .numerics.readout import recipe
+    from .numerics.proof import floating_recipe
 
     design = load_design(args.spec)
     profile = floating_recipe(design, args.mapping)
@@ -286,7 +286,7 @@ def _workload(args):
 
 
 def _machine(args):
-    from .machine import generate_machine
+    from .dialects.machine import generate_machine
     generate_machine(load_design(args.spec), args.out)
 
 

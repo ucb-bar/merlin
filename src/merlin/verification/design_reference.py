@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from merlin.contracts.arithmetic import ScalarEvaluator
+from merlin.contracts.numerics.arithmetic import ScalarEvaluator
 
 
 def matmul(design, mapping, lhs, rhs):

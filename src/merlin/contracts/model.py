@@ -6,10 +6,10 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from .arithmetic import validate_scalar
-from .forbidden import validate as validate_forbidden
-from .isa import validate_modes
-from .stream import stream_rules
+from .numerics.arithmetic import validate_scalar
+from .isa.policy import validate as validate_forbidden
+from .isa.encoding import validate_modes
+from .isa.stream import stream_rules
 
 SCHEMA = "merlin.design"
 VIEWS = {"sw": "SOFTWARE", "nums": "NUMERICS", "isa": "ISA", "app": "APPLICATION"}
@@ -236,7 +236,7 @@ class Design:
                             raise ValueError("stage control constant does not fit its field")
                     elif not isinstance(control["selector"], str) or not control["selector"]:
                         raise ValueError("stage selector must name a scheduling parameter")
-        from .readout import validate_readouts
+        from .numerics.readout import validate_readouts
         validate_readouts(self)
         seen = set()
         for case in self.application["matmuls"]:

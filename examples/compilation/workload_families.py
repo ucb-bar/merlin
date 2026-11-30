@@ -13,7 +13,7 @@ from pathlib import Path
 from merlin.common.digest import write_pretty_json
 from merlin.contracts import load_design
 from merlin.oot.grading.families import workload_witnesses
-from merlin.testgen.family_profile import workload_profile
+from merlin.testgen.workload.families import workload_profile
 
 
 def main():

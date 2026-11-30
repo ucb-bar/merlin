@@ -153,7 +153,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.panels.verification",
     "merlin.compiler.target.common.pipeline.contracts",
     "merlin.compiler.target.common.pipeline.actions",
-    "merlin.contracts.hardware_facts",
+    "merlin.contracts.hardware.facts",
 )
 
 

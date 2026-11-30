@@ -1,8 +1,8 @@
 """Model2MLIR recipe admission for OOTs initialized from an authored design."""
 
 from merlin.common.digest import canonical_sha256, is_sha256
-from merlin.contracts.quant_formats import mapping_formats
-from merlin.contracts.readout import ACTIVATION_OBSERVERS, recipe
+from merlin.contracts.numerics.formats import mapping_formats
+from merlin.contracts.numerics.readout import ACTIVATION_OBSERVERS, recipe
 
 SCHEMA = "merlin.oot.derived_quantization.v1"
 

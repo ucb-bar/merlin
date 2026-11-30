@@ -327,7 +327,7 @@ def check_families(manifest: Manifest, design: Path | None) -> tuple[list[str], 
     if design is None:
         return [], ["families are not checked against a design: pass --design or set $MERLIN_OOT_DESIGN"]
     from merlin.contracts import load_design
-    from merlin.contracts.traits import derive
+    from merlin.contracts.hardware.traits import derive
 
     traits = derive(load_design(design))
     for family in manifest.families:

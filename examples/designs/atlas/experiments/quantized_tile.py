@@ -15,8 +15,8 @@ from merlin.compiler.discovery.finite_dot import finite_dot_candidates
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
-from merlin.contracts.quant_proof import floating_recipe
-from merlin.testgen.float_quant import replay
+from merlin.contracts.numerics.proof import floating_recipe
+from merlin.testgen.quantization.floating import replay
 
 
 def _sha(path):

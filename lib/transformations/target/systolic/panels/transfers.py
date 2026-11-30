@@ -15,7 +15,7 @@ from math import lcm, prod
 
 from merlin.compiler.target.common.pipeline.storage_contracts import StorageWindow
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
-from merlin.contracts import hardware_facts
+from merlin.contracts.hardware import facts as hardware_facts
 
 # ---- panel_transfers ---------------------------------------------------------------------------
 
@@ -97,7 +97,7 @@ def resolve_panel_transfer_limits(declaration, facts):
     copy, zero-fill and completion semantics separately. Neither these values
     nor a declaration establish actual instruction or execution qualification.
     No compute dimension, memory width or default supplies a missing bound.
-    ``facts`` is a hardware facts document (:mod:`merlin.contracts.hardware_facts`).
+    ``facts`` is a hardware facts document (:mod:`merlin.contracts.hardware.facts`).
     """
     facts = hardware_facts.check(facts)
     numeric = (

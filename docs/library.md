@@ -13,8 +13,8 @@
 | [Optimization guidance](../lib/prompts/) | `merlin.library` | General compiler methods plus guidance on compute, memory, communication and numerics selected by design traits |
 | `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | Kernel IR, primitives with their obligations, checks, cost, codegen, the machine model and block schedule |
 | `src/merlin/compiler/dialects/` | `merlin.compiler.dialects` | The `schedule` and `contract` dialects that record selected decisions and established facts |
-| `src/merlin/contracts/traits.py` | `merlin.contracts.traits` | The trait vocabulary and its derivation from a design description |
-| `src/merlin/contracts/hardware_facts.py` | `merlin.contracts.hardware_facts` | The hardware facts document scheduling contracts resolve `{"fact": [...]}` references in, built from a design description and its `merlin circt` facts, with each value's source |
+| `src/merlin/contracts/hardware/traits.py` | `merlin.contracts.hardware.traits` | The trait vocabulary and its derivation from a design description |
+| `src/merlin/contracts/hardware/facts.py` | `merlin.contracts.hardware.facts` | The hardware facts document scheduling contracts resolve `{"fact": [...]}` references in, built from a design description and its `merlin circt` facts, with each value's source |
 
 The compiler transformation packages use symlinks under `src/merlin/compiler/`. Setuptools includes both prompt collections in the Merlin distribution. The agent reads run templates from `merlin.agent.prompts`. Use `merlin.library.load()` for compiler optimization guidance.
 
@@ -45,7 +45,7 @@ schedule decisions ──► schedule dialect ──► kernel IR checks and cos
   - The square stationary tile must be the edge of a square two-dimensional RTL compute array when one exists. Other shapes are recorded, not compared.
   - With a command binding (`cca.json`; the CLI uses the one beside the spec), each instruction joins the RTL command with the same mask and match, as in `merlin cca`. `Machine.decodes` answers whether the RTL accepts an instruction, and an instruction a mapping, readout or wait names must be decoded.
 
-  - A design's ISA may forbid instructions to every compiler (`compiler_use` on an `isa.py` row, `merlin.contracts.forbidden`; Gemmini forbids its hardware loops, MX-Gemmini allows them). `from_design` refuses a design whose mapping, readout or wait names one, and the machine carries them in `forbidden`: `check_forbidden(kernel, machine)` reports a call of one, an `InstructionSet` built with them refuses it in `check_kernel` and `emit_c_function`, and `merlin lower` refuses a dispatch whose mapping or exit issues one.
+  - A design's ISA may forbid instructions to every compiler (`compiler_use` on an `isa.py` row, `merlin.contracts.isa.policy`; Gemmini forbids its hardware loops, MX-Gemmini allows them). `from_design` refuses a design whose mapping, readout or wait names one, and the machine carries them in `forbidden`: `check_forbidden(kernel, machine)` reports a call of one, an `InstructionSet` built with them refuses it in `check_kernel` and `emit_c_function`, and `merlin lower` refuses a dispatch whose mapping or exit issues one.
 
   A disagreement raises `GeometryDisagreement` (`DecodeDisagreement` for instructions) with both values and their sources, agreement is recorded in `provenance`, and a quantity neither source decides is an `Unknown`, never a default. Unit roles and queue depths are not derived: the facts find controllers and queues only by module names.
 - **Geometry** is the lossy projection the block schedule addresses. It refuses a machine without a square array edge or without an addressable accumulator store.
