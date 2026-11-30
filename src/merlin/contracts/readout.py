@@ -285,20 +285,17 @@ def equivalent_round_clamp_orders(lower, upper):
     A lower and upper bound commute for an ordered interval. A monotone round
     commutes with a min/max at a fixed point of that round.
     """
-    if not math.isfinite(lower) or not math.isfinite(upper) or lower > upper:
-        raise ValueError("expected a finite ordered interval")
-    bounds = {"lower": lower, "upper": upper}
-    pending = [("round_even", "lower", "upper")]
-    seen = set(pending)
+    from merlin.compiler.discovery.readout_eqsat import reachable_orders
+
+    terms = reachable_orders(lower, upper)
+    # Keep the existing breadth-first witness numbering for replayable exports.
+    start = ("round_even", "lower", "upper")
+    pending = [start]
+    remaining = set(terms) - {start}
     for order in pending:
         for i in range(len(order) - 1):
-            a, b = order[i:i+2]
-            if "round_even" in (a, b):
-                endpoint = bounds[b if a == "round_even" else a]
-                if round(endpoint) != endpoint:
-                    continue
-            other = (*order[:i], b, a, *order[i+2:])
-            if other not in seen:
-                seen.add(other)
-                pending.append(other)
+            adjacent = (*order[:i], order[i+1], order[i], *order[i+2:])
+            if adjacent in remaining:
+                remaining.remove(adjacent)
+                pending.append(adjacent)
     return pending

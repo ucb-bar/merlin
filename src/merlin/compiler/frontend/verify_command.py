@@ -34,5 +34,6 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", type=Path, help="write the full report here")
     parser.add_argument("--native", action="store_true",
                         help="also compile for the host CPU with upstream MLIR/LLVM, run, time and check")
-    parser.add_argument("--workdir", type=Path, help="native build directory (default out/native/...)")
+    parser.add_argument("--workdir", type=Path,
+                        help="native build directory (default out/models/<workload>/<format>/native)")
     parser.set_defaults(func=_run)

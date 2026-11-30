@@ -65,7 +65,7 @@
     },
     {
       "path": "spec/isa.py",
-      "sha256": "e07494ea00094f3cf5a2ada823a9b00ad6114b69e47b2f2d6097b5688524d54f",
+      "sha256": "5fff35d845bc8e8197190bcbf9c3fffafcf8c0dc8f0af6ada02fbbe3a068618a",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a"
     },
@@ -115,6 +115,6 @@
     "public_additions": [],
     "uncompared_private_payload_fields": [],
     "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
-    "command": "python examples/designs/check_source.py examples/designs/mx_gemmini/spec"
+    "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py"
   }
 }

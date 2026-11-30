@@ -8,11 +8,13 @@ is an expression over the command's spec fields and register operands, the lates
 command's field (``CONFIG_CMD.store.host_stride_bytes``), the spec's selected configuration
 (``sw.mesh_dim``) and constants (``config.DMA_MAX_BYTES``), the byte size of each spec format
 (``bytes.operand``), named values of a hardware loop or of the footprint itself (``values``, in
-order), and ``element_bytes``, chosen from the spec's numeric formats. A footprint or region applies only ``when`` its condition holds; an unknown
-condition, an unknown term or a failed ``requires`` makes it unbounded, as does a region declared
-``unbounded`` (with the reason) whenever it applies. A command whose footprint
-is unbounded, or declared ``unbounded``, may have written any byte the lift does not keep. The
-constant ``None`` stands for a value the description cannot know, such as state no command shows.
+order), and ``element_bytes``, chosen from the spec's numeric formats. ``latest(<command>.<field>,
+value)`` is that latest value, or ``value`` when the command has not executed, so a register the
+command sets still holds what it held before. A footprint or region applies only ``when`` its
+condition holds; an unknown condition, an unknown term or a failed ``requires`` makes it unbounded,
+as does a region declared ``unbounded`` (with the reason) whenever it applies. A command whose
+footprint is unbounded, or declared ``unbounded``, may have written any byte the lift does not keep.
+The constant ``None`` stands for a value the description cannot know, such as state no command shows.
 
 ``local_addresses`` names the spec fields that carry local (scratchpad or accumulator) rows and
 joins each spec memory to the RTL storage fact that implements it; the two must agree on banks,
@@ -83,6 +85,10 @@ class Expr:
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in FUNCTIONS and not node.keywords:
             for arg in node.args:
                 self._check(arg, names)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "latest"
+              and not node.keywords and len(node.args) == 2 and _dotted(node.args[0]) is not None):
+            self._check(node.args[0], names)
+            self._check(node.args[1], names)
         else:
             raise EffectError(f"{self.text!r}: unsupported {type(node).__name__}")
 
@@ -100,6 +106,9 @@ class Expr:
             if isinstance(node.op, ast.And):
                 return 0 if any(v == 0 for v in values) else None if None in values else 1
             return 1 if any(v for v in values) else None if None in values else 0
+        if isinstance(node, ast.Call) and node.func.id == "latest":
+            name = _dotted(node.args[0])
+            return env[name] if name in env else self._eval(node.args[1], env)
         if isinstance(node, ast.Call):
             args = [self._eval(a, env) for a in node.args]
             return None if None in args else FUNCTIONS[node.func.id](*args)

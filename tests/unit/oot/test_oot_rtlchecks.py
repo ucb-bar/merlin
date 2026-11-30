@@ -232,9 +232,19 @@ def _repo(tmp_path) -> Path:
 
 
 def test_missing_facts_are_a_grader_error(tmp_path, capsys):
-    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--facts", str(tmp_path / "none.json")]
+    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--facts", str(tmp_path / "none")]
     assert cli.main(argv) == 2
     assert "RTL facts" in capsys.readouterr().err
+
+
+def test_facts_are_the_extract_directory(tmp_path):
+    (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
+    assert R.facts_path(tmp_path) == tmp_path / "facts.json"
+    with pytest.raises(R.FactsMissing, match="not a merlin circt extract output directory"):
+        R.facts_path(tmp_path / "facts.json")
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(R.FactsMissing, match="no facts.json"):
+        R.facts_path(tmp_path / "empty")
 
 
 def test_a_target_without_a_protocol_is_a_grader_error(tmp_path, capsys):
@@ -243,7 +253,7 @@ def test_a_target_without_a_protocol_is_a_grader_error(tmp_path, capsys):
     raw["target"] = "radiance"
     (repo / "merlin-oot.json").write_text(json.dumps(raw))
     (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
-    assert cli.main(["rtl-checks", str(repo), "--verdict", "--facts", str(tmp_path / "facts.json")]) == 2
+    assert cli.main(["rtl-checks", str(repo), "--verdict", "--facts", str(tmp_path)]) == 2
     assert "no RTL-check protocol" in capsys.readouterr().err
 
 
@@ -271,9 +281,12 @@ def test_a_forbidden_command_is_a_policy_violation(tmp_path):
     checks = {c.id: c for c in R.screen(trace, rtl, GEMMINI, policy)}
     bad = checks["forbidden_instructions"]
     assert (bad.status, bad.severity) == ("fail", "error")
-    assert "issue LOOP_WS, forbidden by software.forbidden_instructions.hardware_loop" in bad.message
+    assert "issue LOOP_WS, forbidden by isa.LOOP_WS.compiler_use" in bad.message
     assert bad.got[0].endswith(f"LOOP_WS @0x{trace.events[last]['pc']:x}")
     coverage = checks["output_store_coverage"]
     assert coverage.status == "not_run"
     assert coverage.message.endswith("the design forbids them (forbidden_instructions)")
     assert "forbidden_instructions" not in {c.id for c in R.screen(trace, rtl, GEMMINI)}
+    mx = forbidden.load(design=Path(__file__).resolve().parents[3] / "examples" / "designs" / "mx_gemmini")
+    assert mx is None  # MX-Gemmini allows its loops: nothing to screen a LOOP_WS for
+    assert "forbidden_instructions" not in {c.id for c in R.screen(trace, rtl, GEMMINI, mx)}

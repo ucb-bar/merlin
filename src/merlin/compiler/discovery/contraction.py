@@ -146,8 +146,16 @@ def _scaled_exit(producer, output_bits):
     scale = mul[3][2]
     if not math.isfinite(scale) or abs(scale) * 2**31 > float.fromhex("0x1.fffffep127"):
         raise _CutRefused("nonfinite_readout", members[-1])
+    execution = list(reversed(stages))
+    lower, upper = signed_bounds(output_bits)
+    names = {("round_even", None): "round_even", ("arith.maximumf", lower): "lower",
+             ("arith.minimumf", upper): "upper"}
+    if len(execution) == len(names) and set(execution) == names.keys():
+        from .readout_eqsat import reachable_orders
+        if tuple(names[s] for s in execution) not in reachable_orders(lower, upper):
+            raise _CutRefused("readout_order_unproved", members[-1])
     return members, scale, {
-        "source_stages": [list(stage) for stage in reversed(stages)],
+        "source_stages": [list(stage) for stage in execution],
         "rounded_interval": [lo, hi],
         "identity": "monotone_round_preserves_min_max",
     }
@@ -207,12 +215,7 @@ def _accumulator_consumer(producer, block, *, bias):
     return op
 
 
-def discover(design, text, *, limit=256, regions_only=False):
-    if type(limit) != int or limit < 1:
-        raise ValueError("positive enumeration limit required")
-    module = ir.parse(text) if isinstance(text, str) else text
-    module.verify()
-    ops = list(ir.entry_function(module).body.block.ops)
+def dispatch_candidates(design, ops, *, limit, regions_only):
     positions = {op: i for i, op in enumerate(ops)}
     choices, regions, refusals = [], [], []
     guards = {}

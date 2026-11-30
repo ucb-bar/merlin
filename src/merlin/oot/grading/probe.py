@@ -167,9 +167,10 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
-         unit: str = "unit") -> list[Program]:
+         unit: str = "unit", manifest=None, design=None) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
     ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
+    tile_mappings = getattr(manifest, "tile_mappings", ())
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if unknown or not kinds:
         raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)} and dispatch forms")
@@ -178,8 +179,29 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             forms.parse_form(kind)
     rng = random.Random(seed)
     programs = []
+    selected = None
+    if "dispatch_tile" in kinds:
+        from merlin.contracts import load_design
+
+        path = design or os.environ.get("MERLIN_OOT_DESIGN")
+        if not path or not tile_mappings:
+            raise ValueError("typed tile probes require a selected design and implemented tile_mappings")
+        selected = load_design(path)
+        if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
+            raise ValueError("tile probe targets a mapping outside the selected design")
     for i in range(count):
         kind = kinds[i % len(kinds)]
+        if kind == "dispatch_tile":
+            from merlin.compiler.interface.tiles import tile_program
+
+            mapping = tile_mappings[(i // len(kinds)) % len(tile_mappings)]
+            row = selected.software["mappings"][mapping]
+            seeded = bool((i // (len(kinds) * len(tile_mappings))) % 2 and
+                          any(s["role"] == "load_seed" for s in row["stages"]))
+            shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
+            programs.append(Program(f"{kind}_{mapping}_{i}", tile_program(selected, mapping, seeded=seeded),
+                                    shape, kind))
+            continue
         if forms.is_form(kind):
             shape, extra = forms.draw_shape(rng, kind, max_dim)
             text = forms.program(kind, shape["m"], shape["k"], shape["n"], unit=unit, **extra)
@@ -240,7 +262,8 @@ def probe(
         raise RuntimeError("only compiler repositories are probed; a kernels repository has no compile command")
     plan = resolve(repo)
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), unit=manifest.target)
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), unit=manifest.target,
+                    manifest=manifest)
     report = ProbeReport(seed, programs=[p.describe() for p in programs])
     jail = _jail(deny) if sandbox else None
     if manifest.build:
@@ -263,7 +286,7 @@ def _require_input_dependence(report: ProbeReport) -> None:
 
 
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
-            bundle: Path | None = None) -> dict:
+            bundle: Path | None = None, context: Path | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
@@ -275,6 +298,8 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     plan = resolve(repo)
     out.mkdir(parents=True, exist_ok=True)
     values = {"input": str(source.resolve()), "out": str(out.resolve())}
+    if context is not None:
+        values["context"] = str(Path(context).resolve())
     if bundle is not None:
         values["bundle"] = str(Path(bundle).resolve())
     error = _run(manifest.compile, repo, values, timeout_s, _jail(()) if sandbox else None)
@@ -335,7 +360,7 @@ def _compile_env(values, env):
     if not design or "input" not in values:
         yield environment
         return
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
     from merlin.compiler.placement import place
     from merlin.contracts import load_design
 

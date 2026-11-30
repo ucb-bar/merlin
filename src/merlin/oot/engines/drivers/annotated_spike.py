@@ -14,7 +14,7 @@ Roles a declaration names:
 
 ``spike``      the observer build (``timing/build.py``)
 ``provider``   the target's timing provider library
-``model``      the timing profile (``merlin.annotated_spike_model.v1``)
+``model``      the timing profile (``merlin.annotated_spike_model``)
 ``extension``  the functional extension the profile was bound to
 
 and ``run``: ``extension`` (its ``--extension`` name), ``memory`` (Spike's ``-m`` memory map of
@@ -23,9 +23,9 @@ whose cycle-counter reads bound the window; default ``main`` and ``forward``). T
 the spike source identity and the digests of both libraries, in load order; any other build
 runs functionally but reports no estimate. Each job writes:
 
-``spike-timing-scope.json``           ``merlin.spike_scope_binding.v1``: the two counter-read PCs
+``spike-timing-scope.json``           ``merlin.spike_scope_binding``: the two counter-read PCs
 ``spike-timing-scope-evidence.json``  the disassembly they were read from (its sha256 is the evidence)
-``spike-timing.json``                 the engine's report (``merlin.annotated_spike_report.v2``)
+``spike-timing.json``                 the engine's report (``merlin.annotated_spike_report``)
 """
 
 from __future__ import annotations
@@ -41,8 +41,8 @@ from merlin.common import cpu_pool
 from merlin.oot.engines.base import Engine, Job, ToolsMissing, register
 
 SCOPE, EVIDENCE, REPORT = "spike-timing-scope.json", "spike-timing-scope-evidence.json", "spike-timing.json"
-SCOPE_SCHEMA = "merlin.spike_scope_binding.v1"
-REPORT_SCHEMA = "merlin.annotated_spike_report.v2"
+SCOPE_SCHEMA = "merlin.spike_scope_binding"
+REPORT_SCHEMA = "merlin.annotated_spike_report"
 OBJDUMP = "riscv64-unknown-elf-objdump"
 ROLES = ("spike", "provider", "model", "extension")
 

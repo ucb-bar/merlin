@@ -62,7 +62,7 @@ FLAVORS = ("cpp", "xdsl")
 PREPARED, IFACE = "merlin.prepared", "merlin_iface"
 INPUTS = (PREPARED, IFACE)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "extends", "units", "operations", "kernels", "summary"}
+        "families", "tile_mappings", "extends", "units", "operations", "kernels", "summary"}
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
 KINDS = ("compiler", "kernels")
@@ -133,6 +133,7 @@ class Manifest:
     units: tuple[str, ...] = ()
     operations: tuple[Operation, ...] = ()
     kernels: tuple[Kernel, ...] = ()
+    tile_mappings: tuple[str, ...] = ()
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
     @property
@@ -212,6 +213,11 @@ def parse(raw: dict[str, Any]) -> Manifest:
     global_opt = need(raw, "global_opt", "manifest")
     if not isinstance(global_opt, dict) or set(global_opt) != {"pipeline"}:
         raise ManifestError("global_opt is {\"pipeline\": path}; the other hooks live at fixed paths under global-opt/")
+    tile_mappings = raw.get("tile_mappings", [])
+    if (not isinstance(tile_mappings, list)
+            or any(not isinstance(m, str) or not _NAME.fullmatch(m) for m in tile_mappings)
+            or len(set(tile_mappings)) != len(tile_mappings)):
+        raise ManifestError("tile_mappings must contain distinct mapping names")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
@@ -224,11 +230,14 @@ def parse(raw: dict[str, Any]) -> Manifest:
         kind="compiler",
         accepts=_accepts(raw.get("accepts"), source),
         families=_families(raw.get("families", ())),
+        tile_mappings=tuple(tile_mappings),
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
         operations=_operations(raw.get("operations", ()), need),
         raw=raw,
     )
+    if bool(manifest.tile_mappings) != ("dispatch_tile" in manifest.accepts):
+        raise ManifestError("dispatch_tile requires the supported tile_mappings")
     _check_chain(manifest)
     return manifest
 

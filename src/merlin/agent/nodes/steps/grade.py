@@ -37,6 +37,15 @@ it stopped at a failing tier. Their verdicts go to ``Verdict.advisory`` by tier 
 and never change ``passed``, ``checks``, ``score`` or ``tier``, so they decide no stop
 and no plateau; a grader error in one is recorded there, not as the round's error.
 
+Measure tiers (``"measure": true``) run after the ladder only when it passed, and are recorded
+the same way in ``Verdict.measured``. They never change ``passed`` either (a tier that compares with
+a baseline fails every program the baseline failed, so it must not gate); a run's objective reads
+its score from them (:class:`merlin.agent.config.Objective`).
+
+A tier that uses a host-wide resource only one user may hold at a time (``"exclusive": "fpga"``)
+holds :func:`merlin.common.cpu_pool.limit` of that name, with concurrency 1, while it runs: tiers of
+parallel runs and pipelines queue for it instead of failing.
+
 An argument written ``{python}`` is replaced by the interpreter running the
 architect, and Merlin's source directory is put first on ``PYTHONPATH``, so a
 grader can use Merlin (``{python} -m merlin.oot check``) from any directory.
@@ -99,6 +108,8 @@ class Verdict:
     metrics_by_tier: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Advisory tiers' verdicts (as dicts), by tier name: recorded and shown, never deciding.
     advisory: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Measure tiers' verdicts (as dicts), by tier name: run only on a passing ladder; an objective scores them.
+    measured: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def n_passed(self) -> int:
@@ -112,7 +123,10 @@ class Verdict:
         return [c for c in self.checks if not c.passed]
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if not self.measured:  # only runs with measure tiers record them, so other records read as before
+            del data["measured"]
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Verdict:
@@ -127,6 +141,7 @@ class Verdict:
             artifacts=tuple(data.get("artifacts") or ()),
             metrics_by_tier={str(k): dict(v) for k, v in (data.get("metrics_by_tier") or {}).items()},
             advisory={str(k): dict(v) for k, v in (data.get("advisory") or {}).items()},
+            measured={str(k): dict(v) for k, v in (data.get("measured") or {}).items()},
         )
 
 
@@ -179,6 +194,12 @@ class CommandGrader:
     env: dict[str, str] = field(default_factory=dict)
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
+        if self.tier.exclusive is None:
+            return self._grade(workspace, round_index, run_dir)
+        with cpu_pool.limit(self.tier.exclusive, 1, priority=cpu_pool.GRADE, label=f"tier {self.tier.name}"):
+            return self._grade(workspace, round_index, run_dir)
+
+    def _grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         launch = LAUNCH.get() or Launch()
         extra = dict(launch.env)
         if cpu.ENV in self.env:  # a tier that chose its own class keeps it: nothing lowers it
@@ -266,9 +287,12 @@ class Ladder:
     complete: bool = False
     # Advisory tiers: run after the ladder whatever it decided, recorded in Verdict.advisory.
     advisory: Sequence[CommandGrader] = ()
+    # Measure tiers: run after the ladder only when it passed, recorded in Verdict.measured.
+    measure: Sequence[CommandGrader] = ()
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
-        """Run tiers in order and stop at the first that fails (unless ``complete``), then the advisory tiers.
+        """Run tiers in order and stop at the first that fails (unless ``complete``), then the measure
+        tiers (only when the ladder passed), then the advisory tiers.
 
         The combined score is the number of tiers passed plus the partial score of
         each failing tier, so climbing a rung always counts as progress. ``tier`` is
@@ -277,7 +301,10 @@ class Ladder:
         artifacts are concatenated.
         """
         verdict = self._ladder(workspace, round_index, run_dir)
-        advisory = {g.tier.name: _advisory(g, workspace, round_index, run_dir) for g in self.advisory}
+        if verdict.passed and self.measure:
+            measured = {g.tier.name: _advisory(g, workspace, round_index, run_dir) for g in self.measure}
+            verdict = replace(verdict, measured=measured)
+        advisory ={g.tier.name: _advisory(g, workspace, round_index, run_dir) for g in self.advisory}
         return replace(verdict, advisory=advisory) if advisory else verdict
 
     def _ladder(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
@@ -330,7 +357,7 @@ class Ladder:
 
 
 def _advisory(grader: CommandGrader, workspace: Path, round_index: int, run_dir: Path) -> dict[str, Any]:
-    """One advisory tier's verdict as a dict; whatever goes wrong is recorded as its error, nothing more."""
+    """One advisory (or measure) tier's verdict as a dict; whatever goes wrong is recorded as its error."""
     try:
         v = grader.grade(workspace, round_index, run_dir)
     except Exception as exc:  # an advisory tier must never break the round
@@ -339,9 +366,10 @@ def _advisory(grader: CommandGrader, workspace: Path, round_index: int, run_dir:
 
 
 def ladder_from_tiers(tiers: Sequence[GradeTier], *, complete: bool = False) -> Ladder:
-    """A ladder of the gating tiers, with the advisory ones run after it."""
-    gating = [CommandGrader(t) for t in tiers if not t.advisory]
-    return Ladder(gating, complete, [CommandGrader(t) for t in tiers if t.advisory])
+    """A ladder of the gating tiers, with the measure and advisory ones run after it."""
+    gating = [CommandGrader(t) for t in tiers if not t.advisory and not t.measure]
+    advisory = [CommandGrader(t) for t in tiers if t.advisory]
+    return Ladder(gating, complete, advisory, [CommandGrader(t) for t in tiers if t.measure])
 
 
 @dataclass(frozen=True)

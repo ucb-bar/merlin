@@ -1,0 +1,1 @@
+Goal: make the code the compiler generates faster. This stage optimizes `$metric` as measured by tier `$tier`; higher is better. A version counts only when it passes every gate. Passing does not end the run: the version with the best score is the result.

@@ -98,9 +98,38 @@ class DependencyWitness:
     unknown_effect_indices: tuple[int, ...]
 
 
-Witness = IntegerWitness | ShapeWitness | LoopWitness | BufferReuseWitness | DependencyWitness
+@dataclass(frozen=True)
+class UnrollWitness:
+    operation_index: int
+    lower: int
+    upper: int
+    step: int
+    factor: int
+    index_bits: int
+    iterations: int
+    full_groups: int
+    remainder: int
+    source_sha256: str
+    carried_types: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ScalarRewriteWitness:
+    operation_index: int
+    operation: str
+    rule: str
+    width: int
+    operation_sha256: str
+    representative_index: int | None = None
+    loop_index: int | None = None
+
+
+Witness = (IntegerWitness | ShapeWitness | LoopWitness | BufferReuseWitness | DependencyWitness
+           | ScalarRewriteWitness | UnrollWitness)
 
 _WITNESS_KINDS = {
+    UnrollWitness: "unroll",
+    ScalarRewriteWitness: "scalar_rewrite",
     IntegerWitness: "integer",
     ShapeWitness: "shape",
     LoopWitness: "loop",
@@ -142,9 +171,7 @@ TRANSFORM_SCOPES = {
 def _witness_kinds(schema: str) -> dict:
     if schema != "merlin.shared_transform":
         raise ValueError("unknown transformation certificate schema")
-    from merlin.compiler.global_opt.transforms.structural_rewrites import ScalarRewriteWitness, UnrollWitness
-
-    return {**_WITNESS_KINDS, ScalarRewriteWitness: "scalar_rewrite", UnrollWitness: "unroll"}
+    return _WITNESS_KINDS
 
 
 @dataclass(frozen=True)
@@ -208,7 +235,7 @@ class TransformationChange:
                 raise ValueError("invalid transformation witness fields")
             if dtype is ShapeWitness:
                 data["shape"] = tuple(data["shape"])
-            elif dtype is LoopWitness:
+            elif dtype in (LoopWitness, UnrollWitness):
                 data["carried_types"] = tuple(data["carried_types"])
             elif dtype is BufferReuseWitness:
                 intervals = []
@@ -224,8 +251,6 @@ class TransformationChange:
                 data["edges"] = tuple(tuple(edge) for edge in data["edges"])
                 data["order"] = tuple(data["order"])
                 data["unknown_effect_indices"] = tuple(data["unknown_effect_indices"])
-            elif encoded["kind"] == "unroll":
-                data["carried_types"] = tuple(data["carried_types"])
             witnesses.append(dtype(**data))
         decoded = dict(certificate)
         decoded["witnesses"] = tuple(witnesses)

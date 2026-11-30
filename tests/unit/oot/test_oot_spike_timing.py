@@ -89,7 +89,7 @@ def test_the_binding_names_its_evidence():
     binding, evidence = scope_binding(window, elf_sha256="e" * 64, scope_sha256="5" * 64)
     assert set(binding) == {"schema", "elf_sha256", "input_sha256", "scope_sha256", "begin_pc", "end_pc",
                             "occurrence", "evidence_sha256"}  # the observer refuses any other key  # fmt: skip
-    assert binding["schema"] == "merlin.spike_scope_binding.v1" and binding["occurrence"] == 0
+    assert binding["schema"] == "merlin.spike_scope_binding" and binding["occurrence"] == 0
     assert binding["input_sha256"] == binding["elf_sha256"] == "e" * 64  # the inputs are inside the ELF
     assert binding["begin_pc"] == 0x800027E0 and binding["end_pc"] == 0x80002800
     assert evidence["lines"] == window["lines"] and evidence["elf_sha256"] == "e" * 64
@@ -97,9 +97,9 @@ def test_the_binding_names_its_evidence():
 
 
 def report(**changes) -> dict:
-    """A merlin.annotated_spike_report.v2 report, cut down from a real run of a harness ELF."""
+    """A merlin.annotated_spike_report report, cut down from a real run of a harness ELF."""
     base = {
-        "schema": "merlin.annotated_spike_report.v2", "profile": "phase1-public", "model_sha256": "9c" * 32,
+        "schema": "merlin.annotated_spike_report", "profile": "phase1-public", "model_sha256": "9c" * 32,
         "timing_complete": True, "estimated_cycles": 4627, "engine_qualification": "not_established",
         "functional_status": "PASS", "instructions": 10000,
         "feature_observation": {"complete": True, "scope_instructions": 2412, "unresolved": [],

@@ -7,7 +7,7 @@ from pathlib import Path
 from merlin.api import prepare
 from merlin.common.digest import sha256_file, sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
-from merlin.compiler.global_opt import discover
+from merlin.compiler.discovery import discover
 from merlin.testgen.coverage import matching_witnesses, read_witnesses
 
 

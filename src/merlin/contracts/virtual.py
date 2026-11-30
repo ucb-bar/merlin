@@ -1,5 +1,6 @@
 """Generate typed, pre-allocation contraction ops from a mapping and its numerical contract."""
 
+from dataclasses import dataclass
 import inspect
 
 from .arithmetic import bounded_signed_dot
@@ -70,21 +71,64 @@ def tile_product(activation, weight, m, n, k, transposed):
     return bytes(result)
 
 
+@dataclass(frozen=True)
+class VirtualTileSignature:
+    """The dense tensor ABI of a pure tile admitted by the numerical contract."""
+
+    mnk: tuple[int, int, int]
+    transposed: bool
+    element: str
+    result: str
+
+    @property
+    def shapes(self):
+        m, n, k = self.mnk
+        return (m, k), (n, k) if self.transposed else (k, n), (m, n)
+
+
+def virtual_tile_signatures(design):
+    """Derive the set of pure reduction ops eligible for virtual dialect generation."""
+    signatures = {}
+    for name, mapping in design.software["mappings"].items():
+        policy = design.reduction_policy(name)
+        integer = policy.get("model") == {"engine": "integer_reference"}
+        if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
+                or policy.get("internal_arithmetic") != {
+                    "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
+                    "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
+                or policy.get("subnormal_operand_flush") is not True
+                or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
+                                                "rounding", "reduction_order", "reduction_cadence")]
+                != ["fp8_e4m3", "bf16", "bf16", "accumulator_format", "rne", "index_sequential", "per_step"]
+                or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
+            continue
+        element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
+        reduction = design.numerics["reductions"][mapping["reduction"]]
+        formats = [design.numerics["formats"][reduction[r]] for r in ("operand", "partial_sum", "accumulator", "result")]
+        if integer:
+            if (mapping["result"].get("readout") != {"dtype": "sint", "bits": 32}
+                    or not bounded_signed_dot(design, name, mapping["tile"][2])):
+                continue
+        elif ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
+              [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
+              or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
+              or [s["role"] for s in mapping["stages"]] !=
+                 ["load_weights", "first_product", "next_product", "readout"]):
+            continue
+        if not name.isascii() or not name.isidentifier():
+            raise ValueError("invalid virtual mapping identifier")
+        signatures[name] = VirtualTileSignature(tuple(mapping["tile"]), mapping["transpose_weights"], element, result)
+    return signatures
+
+
 def virtual_files(design):
-    policy = design.numerics["policy"]
-    integer = policy.get("model") == {"engine": "integer_reference"}
-    if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
-            or policy.get("internal_arithmetic") != {
-                "operand_domain": {"exponent_range": [1, 14], "signed_zero": True},
-                "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
-            or policy.get("subnormal_operand_flush") is not True
-            or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
-                                            "rounding", "reduction_order", "reduction_cadence")]
-            != ["fp8_e4m3", "bf16", "bf16", "accumulator_format", "rne", "index_sequential", "per_step"]
-            or any(policy.get(key) != {"nonfinite": "forbid"} for key in ("input_domain", "output_domain"))):
+    signatures = virtual_tile_signatures(design)
+    if not signatures:
         return {}
+    first = next(iter(signatures.values()))
+    element, result = first.element, first.result
+    integer = element == "i8"
     dialect = design.name + "_tile"
-    element, result = ("i8", "i32") if integer else ("f8E4M3FN", "bf16")
     impl = integer_tile_product if integer else tile_product
     helpers = (integer_tile_product,) if integer else (_fp8_units, _round_acc, _bf16_word, tile_product)
     module = [
@@ -101,24 +145,10 @@ def virtual_files(design):
         f'def Tile : Dialect {{ let name = "{dialect}"; let cppNamespace = "::{dialect}"; }}',
     ]
     classes, impls, files = [], [], {}
-    for name, mapping in design.software["mappings"].items():
-        reduction = design.numerics["reductions"][mapping["reduction"]]
-        formats = [design.numerics["formats"][reduction[r]] for r in ("operand", "partial_sum", "accumulator", "result")]
-        if integer:
-            if (mapping["result"].get("readout") != {"dtype": "sint", "bits": 32}
-                    or not bounded_signed_dot(design, name, mapping["tile"][2])):
-                continue
-        elif ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
-              [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
-              or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-              or [s["role"] for s in mapping["stages"]] !=
-                 ["load_weights", "first_product", "next_product", "readout"]):
-            continue
-        if not name.isascii() or not name.isidentifier():
-            raise ValueError("invalid virtual mapping identifier")
-        m, n, k = mapping["tile"]
-        transposed = mapping["transpose_weights"]
-        shapes = [(m, k), (n, k) if transposed else (k, n), (m, n)]
+    for name, signature in signatures.items():
+        m, n, k = signature.mnk
+        transposed = signature.transposed
+        shapes = signature.shapes
         cls = "Tile_" + name
         classes.append(cls)
         module.extend(["@irdl_op_definition", f"class {cls}(IRDLOperation):", f'    name = "{dialect}.{name}"',
@@ -163,8 +193,6 @@ def test_product(tmp_path):
                     root / "tests/tile/{name}.mlir", "{name}", a, w, out], check=True)
     assert out.read_bytes() == bytes({len(expected_word) * (m * n - 1)}) + {expected_word!r}
 '''
-    if not classes:
-        return {}
     module.extend([f'Tile = Dialect("{dialect}", [{", ".join(classes)}], [])',
                    '@register_impls', 'class TileFunctions(InterpreterFunctions):', *impls])
     files["dialect/tile/tile.py"] = "\n".join(module)

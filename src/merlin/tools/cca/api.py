@@ -11,7 +11,7 @@ from merlin.infra.toolchains import ToolNotFound, resolve
 from merlin.tools.cca import comparison, report
 from merlin.tools.cca.applicability import applicability
 from merlin.tools.cca.lifting import lift as lift_program
-from merlin.tools.cca.lifting import load_elf, load_target, load_words
+from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
 
 _OBJDUMP_LINE = re.compile(r"^\s*([0-9a-f]+):\s+(\S.*)$")
 
@@ -31,23 +31,39 @@ def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
     return rows, f"{tool.path} ({tool.version().split(';')[1].strip() if ';' in tool.version() else tool.version()})"
 
 
-def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words: Path | None = None,
-         source: Path | None = None, entry: str | None = None, registers: dict[str, int] | None = None,
-         budget: int = 1_000_000_000, max_events: int = 5_000, assume_branches: dict[int, bool] | None = None) -> dict:
-    """Write ``lifted.json`` and ``report.html`` to ``out``.
-
-    ``elf`` is a linked RISC-V executable. ``words`` is one hexadecimal instruction word per line
-    (``source`` optionally gives the assembly it came from, one instruction per line).
-    ``assume_branches`` maps a branch pc to the direction taken (``True``) or not, followed when the
-    branch's operands are unknown, such as a program's check of results only the accelerator wrote.
-    """
+def _program(elf: Path | None, words: Path | None, source: Path | None, place: dict | None):
+    """The program to lift, and llvm-objdump's text of it (a placed object's addresses are not the file's)."""
     if (elf is None) == (words is None):
         raise ValueError("pass exactly one of elf or words")
+    if words is not None:
+        return load_words(Path(words), Path(source) if source else None), {}, None
+    program = load_elf(Path(elf), place)
+    objdump, tool = disassembly(Path(elf)) if program.kind == "elf" else ({}, None)
+    return program, objdump, tool
+
+
+def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words: Path | None = None,
+         source: Path | None = None, entry: str | None = None, registers: dict[str, int] | None = None,
+         budget: int = 1_000_000_000, max_events: int = 5_000, assume_branches: dict | None = None,
+         assume_jumps: dict | None = None, path: ExecutedPath | None = None, place: dict[str, int] | None = None,
+         buffers: dict | None = None) -> dict:
+    """Write ``lifted.json`` and ``report.html`` to ``out``.
+
+    ``elf`` is a linked RISC-V executable, or a relocatable object whose sections ``place`` puts at
+    addresses by name (``objects.py``; the rest follow one another). ``words`` is one hexadecimal
+    instruction word per line (``source`` optionally gives the assembly it came from, one
+    instruction per line). ``buffers`` binds argument registers to buffers (:func:`lifting.lift`).
+    ``assume_branches`` maps a branch pc, or ``(pc, visit)`` for its visit-th execution, to the
+    direction taken (``True``) or not, followed when the branch's operands are unknown, such as a
+    program's check of results only the accelerator wrote; ``assume_jumps`` gives the target of an
+    indirect jump through an unknown register the same way, and ``path`` decides the rest as one
+    recorded execution went (:class:`merlin.tools.cca.lifting.Decisions`).
+    """
+    program, objdump, tool = _program(elf, words, source, place)
     tgt = load_target(Path(target), Path(facts))
-    objdump, tool = disassembly(Path(elf)) if elf else ({}, None)
-    program = load_elf(Path(elf)) if elf else load_words(Path(words), Path(source) if source else None)
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
-                          max_events=max_events, assume_branches=assume_branches)
+                          max_events=max_events, assume_branches=assume_branches, assume_jumps=assume_jumps,
+                          path=path, buffers=buffers)
     lifted["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -103,20 +119,21 @@ def _code_words(program):
 def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | None = None,
           source: Path | None = None, design: Path | None = None, entry: str | None = None,
           registers: dict[str, int] | None = None, budget: int = 1_000_000_000, max_events: int = 5_000,
-          assume_branches: dict[int, bool] | None = None) -> dict:
+          assume_branches: dict | None = None, place: dict[str, int] | None = None,
+          buffers: dict | None = None) -> dict:
     """Every command of a program that a design forbids a compiler to emit.
 
-    The policy is ``software.forbidden_instructions`` of ``design`` (a ``spec`` directory), by
+    The policy is the ``compiler_use`` of the ISA rows of ``design`` (a ``spec`` directory), by
     default the design the target description names. Commands join design instructions through
     the target's layouts, as in :func:`lift`. Each finding has its pc, command class, instruction,
     rule and how often the lift executed it. A command in the code that the lift did not reach (it
-    stopped, or a branch went the other way) is reported with ``executed`` 0.
+    stopped, or a branch went the other way) is reported with ``executed`` 0. ``elf`` may be a
+    relocatable object, lifted from ``entry`` with its sections placed as in :func:`lift`.
     """
     from merlin.contracts.forbidden import forbidden
     from merlin.contracts.io import load_design
 
-    if (elf is None) == (words is None):
-        raise ValueError("pass exactly one of elf or words")
+    program, objdump, _ = _program(elf, words, source, place)
     tgt = load_target(Path(target), Path(facts))
     if design is None:
         if tgt.spec is None:
@@ -124,10 +141,8 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
         design = Path(tgt.spec["path"])
     spec = load_design(design)
     policy = forbidden(spec)
-    objdump, _ = disassembly(Path(elf)) if elf else ({}, None)
-    program = load_elf(Path(elf)) if elf else load_words(Path(words), Path(source) if source else None)
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
-                          max_events=max_events, assume_branches=assume_branches)
+                          max_events=max_events, assume_branches=assume_branches, buffers=buffers)
 
     def instruction(name):
         layout = tgt.layouts.get(name)

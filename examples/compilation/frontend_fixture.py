@@ -3,7 +3,7 @@
     python examples/compilation/frontend_fixture.py [BUNDLE]
 
 The default bundle is the int8 test fixture. The inspection is written under
-``out/frontend/`` (ignored by git).
+``out/models/<workload>/<format>/inspect/`` (ignored by git; docs/out-layout.md).
 """
 
 import sys
@@ -20,4 +20,4 @@ for program in prepare(bundle):
           f"{program.rewrites['quantize_per_tensor']} quantize ops lowered, {len(program.warnings)} warnings")
 report = verify(bundle)
 print(f"independent numerical checks: {'passed' if report['ok'] else 'FAILED'}")
-print(inspect(bundle, out=ROOT / "out" / "frontend" / bundle.workload / bundle.format) / "REPORT.md")
+print(inspect(bundle) / "REPORT.md")

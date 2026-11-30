@@ -4,6 +4,8 @@ This branch is a minimal starting point for rebuilding Merlin one component at a
 
 The Atlas, Gemmini and MX-Gemmini descriptions under `examples/designs/<design>/spec/` use the public four-file format: `sw.py`, `nums.py`, `isa.py`, and `app.py`. `merlin.contracts` reads them without executing Python or importing specIR. Gemmini's bounded raw-integer matrix tests are executable through the independent reference and emit standard MLIR. Atlas and MX-Gemmini instruction descriptions are readable, while unsupported numerical execution and hardware obligations remain explicit. See [the format and examples](docs/design-format.md).
 
+Generate and replay mathematical certificates, PyTorch operator tests, and application sections with `merlin design capsules`. [Proofs, OOT artifacts and replay commands](docs/derivation-capsules.md)
+
 `sources.lock.json` records the source revisions selected on 2026-11-28:
 
 | Source | Revision | Purpose |
@@ -28,12 +30,27 @@ merlin setup                                         # then use .venv/bin/merlin
 PYTHONPATH=src python3 -m merlin.common.checkout     # the same, before any Python has Merlin's dependencies
 ```
 
-- **`.env` files.** The root `.env` and each `examples/designs/<design>/.env` are copied from a checkout that is already configured. That is `$MERLIN_ENV_FROM` or `--from DIR` if set. Otherwise it is the nearest checkout around this one (the task checkout a worktree sits in, or the `main/` checkout), and then one under `$MERLIN_EXT_SEARCH`. Each copy starts with a comment naming where it came from. Paths into the source checkout point here when this checkout has the file. Files that only the source has built stay at the source. Runs (`MERLIN_OUT_ROOT`) stay local unless you pass `--share-runs`. If there is no source, the `.env.example` templates are copied and the empty variables are listed. An existing `.env` is kept unless you pass `--force`.
+- **`.env` files.** The root `.env` and each `examples/designs/<design>/.env` are copied from a checkout that is already configured. That is `$MERLIN_ENV_FROM` or `--from DIR` if set. Otherwise it is the nearest checkout around this one (the task checkout a worktree sits in, or the `main/` checkout), and then one under `$MERLIN_EXT_SEARCH`. `$MERLIN_ENV_CEILING` (`:`-separated directories, like `GIT_CEILING_DIRECTORIES`) stops the walk up at the first of them it reaches. Each copy starts with a comment naming where it came from. Paths into the source checkout point here when this checkout has the file. Files that only the source has built stay at the source. Runs (`MERLIN_OUT_ROOT`) stay local unless you pass `--share-runs`. If there is no source, the `.env.example` templates are copied and the empty variables are listed. An existing `.env` is kept unless you pass `--force`.
 - **Cache.** A block at the end of the root `.env` points `MERLIN_CACHE` at the source checkout's cache, and the uv, pip, model and ccache caches under it ([docs/cache.md](docs/cache.md)). The worktree has no cache of its own.
 - **Python.** The environment goes in `.venv`, which git ignores. If `MERLIN_VENV` names a shared venv, `.venv` is a small overlay on it and nothing is installed. Otherwise, `uv venv` and `uv pip install -e '.[test]'` run with the shared uv cache and hard links. `uv pip` does not write a `uv.lock`, and the repository keeps none.
 - **Simulators.** `merlin oot sims --check` runs for each design, and setup prints the engine each fidelity level would use on this host. A missing simulator is only a warning.
 
+## Where output goes
+
+Everything Merlin generates lives under `out/` (or `$MERLIN_OUT_ROOT`) in fixed places: `models/` for
+captured models, `tools/` for RTL facts and CCA lifts, `experiments/<design>/<name>/runs/<run id>/`
+for each launch of an experiment, `scratch/` for throwaway output, and `archive/` for packed cold
+experiments. `merlin out ls`, `du`, `index`, `archive`, `restore` and `gc` show it and keep it small.
+See [docs/out-layout.md](docs/out-layout.md).
+
 Before you remove a worktree, run `merlin setup --teardown`. Add `--dry-run` first to see what it would free. It deletes `out/`, `.venv`, `tmp/` and other generated directories, and drops the worktree's cache leases, pins and registered entries. If `out/` holds files that are not in the shared cache, it refuses unless you pass `--force`. It never runs git.
+
+## Third-party sources
+
+Two repositories are submodules under `third_party/`, pinned by commit. Neither is cloned by default; initialize the one you need.
+
+- **`third_party/model2MLIR`** ([ucb-bar/model2MLIR](https://github.com/ucb-bar/model2MLIR), branch `refactor/incremental-migration`) is the frontend that captures `m2m.bundle` programs. Merlin never imports it; it reads its bundles. `git submodule update --init third_party/model2MLIR` checks it out. `MERLIN_M2M_DIR` names a different checkout and takes precedence.
+- **`third_party/llvm-project`** (upstream LLVM) is the MLIR and clang that native verification (`mlir-opt`, `mlir-translate`, `clang`) and C++ repositories (`MLIR_DIR`) build against. `tools/build-llvm.sh [PREFIX]` fetches it shallowly, builds MLIR and clang for X86 and RISC-V with assertions, and installs to `PREFIX` (default `out/toolchains/llvm`). Set `MERLIN_MLIR_INSTALL=PREFIX` in the root `.env`; `MERLIN_<TOOL>` still selects an individual binary.
 
 ## Inspect a source
 
@@ -56,14 +73,14 @@ Use an existing repository or a task-managed editable checkout. Fetch the named 
 
 ## Kernel lifting (CCA)
 
-`merlin cca` (`src/merlin/tools/cca`) recovers accelerator commands and their operands from machine code. A program runs on an exact RISC-V scalar emulator. Every other word is classified using the command catalog extracted from the RTL. Each command is reported with its operand values, the instructions that produced them, its fields linked to the RTL slices reading them, its role, and its loops. `merlin cca compare` lists the differences between two implementations. For two lifts of one design, it also matches each difference to the hardware's capabilities: commands the RTL decodes for a role that one implementation uses and the other does not, and the RTL readers of each field they set differently. `merlin cca check` lifts a program and reports, with pc and command class, every command its design forbids a compiler to emit (`software.forbidden_instructions`), including ones the lift did not reach; it exits 1 when there are any. Each design's `cca.json` names its `spec/` description, which gives the register operands, payload fields and fixed opcode bits, and declares what neither the RTL nor the description holds: roles and machine conventions.
+`merlin cca` (`src/merlin/tools/cca`) recovers accelerator commands and their operands from machine code. A program runs on an exact RISC-V scalar emulator. Every other word is classified using the command catalog extracted from the RTL. Each command is reported with its operand values, the instructions that produced them, its fields linked to the RTL slices reading them, its role, and its loops. `merlin cca compare` lists the differences between two implementations. For two lifts of one design, it also matches each difference to the hardware's capabilities: commands the RTL decodes for a role that one implementation uses and the other does not, and the RTL readers of each field they set differently. `merlin cca check` lifts a program and reports, with pc and command class, every command its design forbids a compiler to emit (`compiler_use` in the design's `isa.py`), including ones the lift did not reach; it exits 1 when there are any. Each design's `cca.json` names its `spec/` description, which gives the register operands, payload fields and fixed opcode bits, and declares what neither the RTL nor the description holds: roles and machine conventions.
 
 ```sh
 pip install -e '.[test]'
 pytest tests/unit
 ```
 
-`tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables.
+`tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables. Every `MERLIN_<DESIGN>_FACTS` (`MERLIN_GEMMINI_FACTS`, `MERLIN_ATLAS_FACTS`, `MERLIN_GEMMINI_MX_FACTS`) names a `merlin circt extract --out` directory, and `MERLIN_CIRCT_FACTS` names the directory holding them as `gemmini/`, `atlas/` and `gemmini-mx/`. The one file is `MERLIN_GEMMINI_DONOR_FACTS`, the donor introspection `facts.json` that `tests/unit/contracts/test_hardware_facts.py` compares the extracted values against.
 
 ## Frontend: model2MLIR bundles
 
@@ -88,7 +105,7 @@ model2MLIR or torch:
 
 ```sh
 m2m capture tiny_llama --format int8 --recipe merlin_tiny_llama.json --out B   # model2MLIR
-merlin frontend inspect B --verify          # out/frontend/tiny_llama/int8/REPORT.md
+merlin frontend inspect B --verify          # out/models/tiny_llama/int8/inspect/REPORT.md
 merlin frontend prepare B -o prepared/      # prepared MLIR per program
 merlin verify B [--native]                  # numerical checks; --native also runs each program on the host CPU
 python examples/compilation/frontend_fixture.py
@@ -96,11 +113,12 @@ python examples/compilation/frontend_fixture.py
 
 The same steps are `merlin.api.load_bundle`, `prepare`, `verify` and `inspect` in Python.
 
-`merlin frontend inspect [--verify] [--native]` writes `out/frontend/<workload>/<format>/`: the received,
+`merlin frontend inspect [--verify] [--native]` writes `out/models/<workload>/<format>/inspect/`: the received,
 validated and prepared stages of every program, censuses, contraction shapes, rule
 findings, a snippet per op family, an optional diff against a previous MLIR file
-(`--baseline PROGRAM=FILE`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/frontend/INDEX.md`
-lists every inspected bundle. `tests/integration/compiler` checks the release bundles
+(`--baseline PROGRAM=FILE`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/models/INDEX.md`
+lists every inspected bundle. Capture bundles into `out/models/<workload>/<format>/bundle/` so
+experiments can reuse them ([docs/out-layout.md](docs/out-layout.md)). `tests/integration/compiler` checks the release bundles
 listed in `MERLIN_TEST_BUNDLES`.
 
 ## Lowering to `merlin_iface`

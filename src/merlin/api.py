@@ -1,11 +1,13 @@
 """Merlin's Python API for captured programs.
 
-    bundle = load_bundle("out/tiny_llama/int8")   # an m2m.bundle directory
+    bundle = load_bundle("out/models/tiny_llama/int8/bundle")  # an m2m.bundle directory
     programs = prepare(bundle)                     # admitted, checked and prepared programs
     normalized = normalize(bundle)                 # the exact rewrites every program receives
     lowered = lower(bundle, [load_design(spec)])   # merlin_iface per program (docs/lowering.md)
     report = verify(bundle)                        # independent numerical checks
-    inspect(bundle, verify=True)                   # out/frontend/<workload>/<format>/REPORT.md
+    inspect(bundle, verify=True)                   # out/models/<workload>/<format>/inspect/REPORT.md
+
+Default output locations follow docs/out-layout.md.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from merlin.common.paths import model_dir
 from merlin.compiler.frontend import Bundle, FrontendProgram, open_bundle
 from merlin.compiler.frontend import prepare as _prepare
 
@@ -65,7 +68,7 @@ def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l
     """Prepare and run the independent numerical checks of every program and binding.
 
     With ``native``, each program is also compiled for the host CPU with upstream MLIR/LLVM
-    (into ``workdir``, default ``out/native/<workload>/<format>``), executed, timed and checked.
+    (into ``workdir``, default ``out/models/<workload>/<format>/native``), executed, timed and checked.
     """
     from merlin.verification.numerical import FloatPolicy, binding_consistency, verify_program
 
@@ -77,7 +80,7 @@ def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l
     if native:
         from merlin.verification.native import native_check
 
-        root = Path(workdir) if workdir is not None else Path("out") / "native" / bundle.workload / bundle.format
+        root = Path(workdir) if workdir is not None else model_dir(bundle.workload, bundle.format) / "native"
         for p in prepared:
             programs[p.name]["native"] = native_check(bundle.path, p.name, p.prepared_text, root / p.name,
                                                       policy=policy)

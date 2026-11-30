@@ -90,14 +90,19 @@ def test_configuration_does_not_execute_arbitrary_python(source, tmp_path):
 
 
 def test_source_comparison_rejects_real_drift_without_needing_specir():
-    module = importlib.util.spec_from_file_location("source_check", DESIGNS / "check_source.py")
+    module = importlib.util.spec_from_file_location("source_check", ROOT / "tests/integration/contracts/check_source.py")
     checker = importlib.util.module_from_spec(module)
     module.loader.exec_module(checker)
     design = load_design(DESIGNS / "gemmini/spec")
     source = {key: deepcopy(design.configuration[key]) for key in ("constants", "parameters", "domains")}
-    source.update(instructions=deepcopy(design.isa["instructions"]), policy=design.numerics["policy"],
-                  omitted=[], source_hashes={})
-    assert checker.compare(design, source)["checked"]["instructions"] == 27
+    # The authored source declares no compiler_use: that is Merlin's annotation, reported, not compared.
+    native = [{k: v for k, v in row.items() if k != "compiler_use"} for row in deepcopy(design.isa["instructions"])]
+    source.update(instructions=native, policy=design.numerics["policy"], omitted=[], source_hashes={})
+    report = checker.compare(design, source)
+    assert report["checked"]["instructions"] == 27
+    assert len(report["uncompared_merlin_annotations"]) == 15
+    assert "LOOP_WS.compiler_use" in report["uncompared_merlin_annotations"]
+    assert design.isa["instructions"][8]["compiler_use"]["policy"] == "forbidden"  # the comparison copies, not strips
     source["instructions"][0]["payloads"][0]["registers"][0]["fields"][0]["width"] += 1
     with pytest.raises(ValueError, match="CONFIG differs"):
         checker.compare(design, source)

@@ -23,7 +23,7 @@ SCHEMA = "m2m.bundle"
 _MAX_HEADER_BYTES = 16 << 20
 
 # safetensors and numpy dtypes -> MLIR element type spelling used in bundle.json.
-_SAFETENSORS_DTYPES = {"F64": "f64", "F32": "f32", "F16": "f16", "BF16": "bf16", "I64": "i64",
+_SAFETENSORS_DTYPES = {"F64": "f64", "F32": "f32", "F16": "f16", "BF16": "bf16", "F8_E4M3": "f8E4M3FN", "I64": "i64",
                        "I32": "i32", "I16": "i16", "I8": "i8", "U8": "ui8", "BOOL": "i1"}
 _NUMPY_DTYPES = {"float64": "f64", "float32": "f32", "float16": "f16", "int64": "i64",
                  "int32": "i32", "int16": "i16", "int8": "i8", "uint8": "ui8", "bool": "i1"}

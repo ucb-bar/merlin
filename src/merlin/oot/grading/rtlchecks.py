@@ -42,7 +42,7 @@ The checks, per program:
 ``output_store_coverage`` accelerator and host stores write every byte of every output, and no store
                           that touches an output runs past it
 ``forbidden_instructions`` no command is one the design forbids a compiler to emit
-                          (``software.forbidden_instructions``; :mod:`merlin.oot.grading.forbidden`)
+                          (``isa.<instruction>.compiler_use``; :mod:`merlin.oot.grading.forbidden`)
 
 A check that cannot be decided (facts lack a bound, a store uses native pooling, ...)
 is reported as not run with its reason, never as a pass. Not ported: the old FileCheck
@@ -112,16 +112,19 @@ class RtlFacts:
 
 
 def facts_path(given: Path | None, target: str | None = None, design: Path | None = None) -> Path:
-    """``given``, else ``$MERLIN_RTL_FACTS`` for the target's design (environment, the design's ``.env``,
-    the root ``.env``: :func:`merlin.oot.designs.env`)."""
+    """``facts.json`` in the ``merlin circt extract`` output directory ``given``, else ``$MERLIN_RTL_FACTS`` for the
+    target's design (environment, the design's ``.env``, the root ``.env``: :func:`merlin.oot.designs.env`)."""
     where = designs.directory(target, design) if target else None
     value = str(given) if given else designs.env("MERLIN_RTL_FACTS", where)
     if not value:
         raise FactsMissing("no RTL facts: pass --facts or set MERLIN_RTL_FACTS (environment, the design's .env "
                            "or the root .env)")  # fmt: skip
-    path = Path(value)
+    directory = Path(value)
+    if not directory.is_dir():
+        raise FactsMissing(f"RTL facts {directory} are not a merlin circt extract output directory")
+    path = directory / "facts.json"
     if not path.is_file():
-        raise FactsMissing(f"RTL facts {path} do not exist")
+        raise FactsMissing(f"RTL facts {directory} hold no facts.json")
     return path
 
 
@@ -814,7 +817,8 @@ def rtl_checks(
     tools = tools or Tools.find()
     spike(tools)  # raises ToolsMissing before any work
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim)
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+                    manifest=manifest, design=design)
     out = (out or default_out("rtl-checks", seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = Report(manifest.target, seed, rtl, [p.describe() for p in programs], out=str(out))

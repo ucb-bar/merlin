@@ -41,6 +41,7 @@ import ast
 import contextlib
 import hashlib
 import json
+import os
 import re
 import tempfile
 from collections.abc import Iterator
@@ -226,7 +227,11 @@ def _schemes(hooks: Hooks) -> None:
             hooks.problems.append(("quantization", f"{SCHEMES} is missing: declare the recipes this compiler consumes"))
         return
     problems: list[str] = []
-    if not isinstance(raw, dict) or raw.get("schema") != SCHEMES_SCHEMA:
+    from . import scheme_contracts
+
+    if isinstance(raw, dict) and raw.get("schema") == scheme_contracts.SCHEMA:
+        problems.extend(scheme_contracts.validate(raw))
+    elif not isinstance(raw, dict) or raw.get("schema") != SCHEMES_SCHEMA:
         problems.append(f"schema must be {SCHEMES_SCHEMA}")
     else:
         unknown = set(raw) - {"schema", "summary", *SCHEME_FIELDS, "recipes"}
@@ -342,9 +347,17 @@ def recipe_of(bundle: Path) -> dict[str, Any] | None:
     reference = (record.get("quantization") or {}).get("recipe") or {}
     if not reference.get("path"):
         return None
-    path = Path(bundle) / reference["path"]
-    return {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "recipe": json.loads(path.read_text())}
+    path = (Path(bundle) / reference["path"]).resolve()
+    if not path.is_relative_to(Path(bundle).resolve()):
+        raise HookRefusal(["quantization recipe must be stored in the bundle"])
+    payload = path.read_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
+    recipe = json.loads(payload)
+    # Historical quant_recipe bundles store a canonical policy hash distinct from
+    # the serialization. Tile bundles explicitly bind the stored recipe bytes.
+    if recipe.get("schema") == "merlin.oot.tile_recipe.v1" and reference.get("sha256") != digest:
+        raise HookRefusal(["quantization recipe differs from its recorded hash"])
+    return {"path": str(path), "sha256": digest, "recipe": recipe}
 
 
 def _admit(declared: Any, actual: Any, where: str, problems: list[str]) -> None:
@@ -368,6 +381,12 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
     if recipe is None:
         return []
     body = recipe.get("recipe", recipe)
+    from . import scheme_contracts
+
+    if schemes.get("schema") == scheme_contracts.SCHEMA:
+        if scheme_contracts.contract_digest(body) in schemes["contracts"]:
+            return []
+        return [f"The recipe does not match a numerical contract derived from design {schemes['design_sha256']}."]
     problems: list[str] = []
     if body.get("schema") not in schemes["recipes"]:
         problems.append(f"recipe schema {body.get('schema')!r}; this compiler consumes {schemes['recipes']}")
@@ -414,10 +433,10 @@ def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) 
     return ""
 
 
-def context(hooks: Hooks, *, recipe: dict[str, Any] | None = None, candidates: str | None = None) -> dict[str, Any]:
+def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None, candidates: str | None = None) -> dict[str, Any]:
     """What Merlin hands the driver beside the program (``{context}``)."""
     return {"schema": CONTEXT_SCHEMA, "input": hooks.manifest.input, "knobs": hooks.knob_values(),
-            "quantization": recipe, "dispatch_candidates": candidates}
+            "quantization": recipe, "dispatch_candidates": candidates, **({"designs": designs} if designs else {})}
 
 
 @contextlib.contextmanager
@@ -425,7 +444,11 @@ def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | Non
                  candidates: str | None = None) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="merlin-oot-context-") as temporary:
         path = Path(temporary) / "context.json"
-        path.write_text(json.dumps(context(load(repo, manifest), recipe=recipe, candidates=candidates), indent=1))
+        from merlin.contracts import load_design
+
+        selected = os.environ.get("MERLIN_OOT_DESIGN")
+        paths = {load_design(selected).name: str(Path(selected).resolve())} if selected else {}
+        path.write_text(json.dumps(context(load(repo, manifest), recipe=recipe, candidates=candidates, designs=paths), indent=1))
         yield path
 
 
@@ -456,8 +479,19 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     problems = admit_recipe(hooks.schemes, recipe)
     if problems:
         raise HookRefusal(problems)
-    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level)
+    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level,
+                             tile_recipe=recipe["recipe"] if recipe else None)
     write(lowered, out, hooks.plan)
+    from merlin.contracts import load_design, write_design
+
+    paths = {}
+    for design in designs:
+        directory = out / "designs" / design.sha256
+        if not directory.exists():
+            write_design(design, directory)
+        if load_design(directory).sha256 != design.sha256:
+            raise HookRefusal(["output already contains a different design at " + str(directory)])
+        paths[design.name] = str(directory.resolve())
     programs = {}
     for result in lowered:
         from merlin.oot.repository.forms import forms_of
@@ -466,8 +500,12 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         census: dict[str, int] = {}
         for row in rows:
             census[row["form"]] = census.get(row["form"], 0) + 1
-        refused = [row for row in rows if row["form"] not in manifest.accepts]
-        (out / result.name / "context.json").write_text(json.dumps(context(hooks, recipe=recipe), indent=1) + "\n")
+        refused = [row for row in rows if row["form"] not in manifest.accepts or
+                   row["form"] == "dispatch_tile" and row["mapping"] not in manifest.tile_mappings]
+        directory = out / result.name
+        candidates = str((directory / "dispatch-search.json").resolve()) if result.dispatch_search is not None else None
+        driver_context = context(hooks, recipe=recipe, designs=paths, candidates=candidates)
+        (directory / "context.json").write_text(json.dumps(driver_context, indent=1) + "\n")
         programs[result.name] = {"forms": census, "refused": refused,
                                  "check": result.record.get("check", {}).get("final", {}).get("ok")}
     record = {"schema": LOWERING_SCHEMA, "repo": str(repo), "target": manifest.target,

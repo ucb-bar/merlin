@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 from xdsl.builder import Builder
 from xdsl.dialects import arith, builtin, memref, scf
@@ -15,7 +14,9 @@ from xdsl.transforms.common_subexpression_elimination import CSEDriver
 from xdsl.transforms.dead_code_elimination import LiveSet, is_trivially_dead
 from xdsl.transforms.loop_invariant_code_motion import can_be_hoisted
 
-from merlin.compiler.ir.certificates import IntegerWitness, ShapeWitness, ir_digest, ir_text, parse_ir
+from merlin.compiler.ir.certificates import (
+    IntegerWitness, ScalarRewriteWitness, ShapeWitness, UnrollWitness, ir_digest, ir_text, parse_ir,
+)
 
 # ---- normalization -----------------------------------------------------------------------------
 
@@ -106,21 +107,6 @@ def simplify_integers(module: builtin.ModuleOp) -> tuple[IntegerWitness, ...]:
 #
 # This mechanism selects no profitable factor. It preserves each original body
 # evaluation, including its effects and loop-carried state, in its original order.
-
-
-@dataclass(frozen=True)
-class UnrollWitness:
-    operation_index: int
-    lower: int
-    upper: int
-    step: int
-    factor: int
-    index_bits: int
-    iterations: int
-    full_groups: int
-    remainder: int
-    source_sha256: str
-    carried_types: tuple[str, ...]
 
 
 def _depth(loop: scf.ForOp) -> int:
@@ -273,17 +259,6 @@ def validate_unrolled_change(change) -> None:
 #
 # These records carry no proof authority. Their replay validator is part of the
 # explicit structural-checker trusted computing base, separately from Lean lemmas.
-
-
-@dataclass(frozen=True)
-class ScalarRewriteWitness:
-    operation_index: int
-    operation: str
-    rule: str
-    width: int
-    operation_sha256: str
-    representative_index: int | None = None
-    loop_index: int | None = None
 
 
 SCALAR_SCOPES = {

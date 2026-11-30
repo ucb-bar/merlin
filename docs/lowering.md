@@ -28,7 +28,7 @@ The split follows one rule. **Anything that decides what the program computes, o
 
 - **Numerics** (quantization scope, scales, integer approximations) are decided by model2MLIR from a recipe. Merlin admits or refuses them.
 - **Normalization and cleanup** change no value, and no target would decline them, so they always run.
-- **Legality** of a region on a unit comes from the unit's design description, through shared discovery (`global_opt.discover`): its mappings, numerics and readout bindings. An agent that could declare a region legal could make the program compute something else.
+- **Legality** of a region on a unit comes from the unit's design description, through shared discovery (`merlin.compiler.discovery.discover`): its mappings, numerics and readout bindings. An agent that could declare a region legal could make the program compute something else.
 - **Boundaries** are mechanical once placement is fixed. Their correctness is the outlining rules below, not a choice.
 - **Selectable:** which exact transforms run, and their order and options; which legal alternative each site takes (host, a unit, which fused variant); the unit preference order; and whether two products that share an operand become one dispatch. These depend on a target's costs, which an agent experiment measures. The host is always legal.
 
@@ -153,7 +153,7 @@ Gemmini's description already declares a matching readout:
 - an `i32` bias preload;
 - `relu_after_narrow`.
 
-The protocol recipes are derived from it. Discovery (`global_opt.contraction`) only recognizes a uniform scalar scale and an `i32` bias argument, so it offers no fused variant for this IR form.
+The protocol recipes are derived from it. Discovery (`merlin.compiler.discovery.contraction`) only recognizes a uniform scalar scale and an `i32` bias argument, so it offers no fused variant for this IR form.
 
 Matching the form is the next legality rule, and it brings back the previous backend's absorbed epilogues (`bias_add`, `acc_scale_by_column`, `relu`). The rule needs three things:
 - matching through the layout change;

@@ -184,7 +184,8 @@ def offload(
     if not spike.is_file():
         raise ToolsMissing(f"no spike in {tools.bin}")
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target)
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+                    manifest=manifest)
     out = (out or default_out("offload", seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = Report(manifest.target, seed, max_host_fraction, [p.describe() for p in programs], out=str(out))

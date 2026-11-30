@@ -209,7 +209,7 @@ def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
 
 
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
-          check_level: str = "final", keep_stages: bool = False, dispatch_runner=None) -> list[Lowered]:
+          check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from merlin.api import _bundle
     from merlin.compiler.frontend import prepare
@@ -274,10 +274,23 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds)
+        from merlin.compiler.interface.tiles import materialize_tiles, reuse_candidates
+
+        allowed_units = plan["placement"].get("units")
+        tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
+        tiles = materialize_tiles(module, tile_designs, tile_recipe)
+        placed = placement.record()
+        if tiles:
+            placed["bound_tiles"] = tiles
+            placed["dispatches"] += len(tiles)
+            placed["tile_reuse_candidates"] = reuse_candidates(function, designs)
+            if placement.search is not None:
+                placement.search["bound_tile_count"] = len(tiles)
+                placement.search["tile_reuse_candidates"] = placed["tile_reuse_candidates"]
         stamp(module, prepared.name, placement.units)
         module.verify()
         lap("materialize")
-        census = verify_interface(module)
+        census = verify_interface(module, designs)
         text = ir.print_generic(module)
         lap("emit")
         record: dict[str, Any] = {
@@ -285,7 +298,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
             "phases": list(PHASES), "plan_sha256": digest(plan), "units": placement.units,
             "normalized": normalized.record(), "transforms": applied, "cleanup": cleanup,
             "interface": {"sha256": hashlib.sha256(text.encode()).hexdigest(), **census},
-            "placement": {k: v for k, v in placement.record().items() if k != "sites"},
+            "placement": {k: v for k, v in placed.items() if k != "sites"},
         }
         if check_level != "none":
             report = check(bundle.path, prepared, normalized, text, before=reference)
@@ -294,7 +307,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")
         lap("check")
         record["timing"] = timing
-        results.append(Lowered(prepared.name, text, placement.record(), record, stages, placement.search))
+        results.append(Lowered(prepared.name, text, placed, record, stages, placement.search))
     return results
 
 

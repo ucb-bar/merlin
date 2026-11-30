@@ -1,0 +1,44 @@
+"""Weight-side selection preserves orientation and K order in a bounded panel."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from merlin.compiler.frontend import ir
+from merlin.testgen import workload_panel as panels
+
+
+@pytest.mark.parametrize("weight_on_left", (True, False))
+def test_bounds_and_transpose(tmp_path, monkeypatch, weight_on_left):
+    module = ir.parse("""builtin.module {
+      func.func @forward(%a: tensor<3x4xf32>, %b: tensor<4x5xf32>) -> tensor<3x5xf32> {
+        %zero = arith.constant 0.0 : f32
+        %init = tensor.splat %zero : tensor<3x5xf32>
+        %out = linalg.matmul ins(%a, %b : tensor<3x4xf32>, tensor<4x5xf32>)
+                             outs(%init : tensor<3x5xf32>) -> tensor<3x5xf32>
+        func.return %out : tensor<3x5xf32>
+      }
+    }""")
+    a = np.arange(12, dtype=np.float32).reshape(3, 4)
+    b = np.arange(20, dtype=np.float32).reshape(4, 5)
+    monkeypatch.setattr(panels, "load_program", lambda *args, **kw: SimpleNamespace(arguments=(a, b)))
+    (tmp_path / "bundle.json").write_text("{}")
+    kinds = ["parameter", "input"] if weight_on_left else ["input", "parameter"]
+    record = SimpleNamespace(arguments=[SimpleNamespace(kind=k) for k in kinds],
+                             record={"files": {}, "arguments": [{"kind": k} for k in kinds]})
+    bundle = SimpleNamespace(format="fp32", workload="unit", path=tmp_path, manifest={"workload": {}})
+    program = SimpleNamespace(module=module, program=record, name="f", prepared_sha256="test")
+    lhs, rhs, source = panels.panel_from_program(bundle, program, (2, 3, 2))
+    expected = (a[:3, :2] @ b[:2, :2]).T if weight_on_left else a[:2, :2] @ b[:2, :3]
+    np.testing.assert_array_equal(lhs @ rhs, expected, strict=True)
+    assert source["parent_result_transposed"] == weight_on_left
+    assert source["complete_reduction"] is False
+    assert source["evaluated_producers"] == {}
+    full_a, full_w, source = panels.panel_from_program(bundle, program, (2, 3, 2), full_reduction=True)
+    assert source["complete_reduction"] is True
+    assert source["model2mlir_parent_check"]["checked_output_elements"] == 6
+    np.testing.assert_array_equal((full_a @ full_w)[:2, :3], ((a @ b).T if weight_on_left else a @ b)[:2, :3])
+    record.arguments[0].kind = record.arguments[1].kind = "input"
+    with pytest.raises(ValueError, match="stored weight"):
+        panels.panel_from_program(bundle, program, (2, 3, 2))

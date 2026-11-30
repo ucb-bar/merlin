@@ -1,6 +1,7 @@
 """Inspect what Merlin's frontend received, validated and prepared, as plain files.
 
-``inspect_bundle`` writes one directory per bundle (default ``out/frontend/<workload>/<format>``):
+``inspect_bundle`` writes one directory per bundle (default ``out/models/<workload>/<format>/inspect``,
+see docs/out-layout.md):
 
     REPORT.md                      everything below as tables, with links
     inspect.json                   machine-readable summary
@@ -20,7 +21,8 @@
       performance.json             wall time of capture (from bundle.json), each frontend stage,
                                    verification, and native compilation and execution
 
-``out/frontend/INDEX.md`` lists every inspected bundle. Apart from ``performance.json``
+``out/models/INDEX.md`` lists every inspected bundle (with an explicit ``out``, the ``INDEX.md`` two
+levels up, as ``out/frontend/INDEX.md`` was). Apart from ``performance.json``
 and the Performance section of REPORT.md, inspecting the same bundle twice writes the
 same bytes.
 """
@@ -33,6 +35,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from merlin.common.paths import model_dir, models_dir
 from merlin.compiler.frontend import ir, quant
 from merlin.compiler.frontend.bundle import Bundle, open_bundle
 from merlin.compiler.frontend.prepare import FrontendProgram, FrontendRefusal, prepare_program
@@ -274,7 +277,7 @@ def _report(bundle: Bundle, programs: dict[str, Any], session: list[dict[str, An
 
 def _index(root: Path) -> None:
     rows = []
-    for path in sorted(root.glob("*/*/inspect.json")):
+    for path in sorted([*root.glob("*/*/inspect.json"), *root.glob("*/*/inspect/inspect.json")]):
         summary = json.loads(path.read_text())
         for name, entry in summary["programs"].items():
             verify = entry.get("verify", {}).get("ok", "not run")
@@ -294,7 +297,7 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
                    verify: bool = False, native: bool = False, snapshots: bool = True) -> Path:
     """Write the inspection directory of one bundle; returns it."""
     bundle = open_bundle(bundle_path)
-    root = Path(out) if out is not None else Path("out") / "frontend" / bundle.workload / bundle.format
+    root = Path(out) if out is not None else model_dir(bundle.workload, bundle.format) / "inspect"
     baselines = baselines or {}
     unknown = set(baselines) - {p.name for p in bundle.programs}
     if unknown:
@@ -321,7 +324,7 @@ def inspect_bundle(bundle_path: str | Path, *, out: str | Path | None = None,
                                               "programs": {name: {k: v for k, v in entry.items() if k != "performance"}
                                                            for name, entry in programs.items()}})
         (staging / "REPORT.md").write_text(_report(bundle, programs, session) + "\n")
-    _index(root.parent.parent)
+    _index(root.parent.parent if out is not None else models_dir())
     return root
 
 

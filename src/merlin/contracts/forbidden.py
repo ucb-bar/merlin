@@ -1,15 +1,18 @@
-"""Instructions a design forbids its compilers to emit: ``SOFTWARE["forbidden_instructions"]``.
+"""Instructions a design forbids its compilers to emit: ``compiler_use`` on the ISA's instruction rows.
 
-The software view may name rules, each a set of instruction ids of the design's ISA and the reason
-they must not be emitted::
+An instruction row of ``isa.py`` may say whether compilers for the design may emit it, and why::
 
-    'forbidden_instructions': {'hardware_loop': {'instructions': ['LOOP_WS', ...],
-                                                 'reason': 'why a compiler for this design must not emit them'}}
+    {"id": 'LOOP_WS', ..., "compiler_use": {'policy': 'forbidden',
+                                            'reason': 'why a compiler for this design must not emit it'}}
+
+The policy is ``forbidden`` or ``allowed``. A row without ``compiler_use`` is allowed, so a design
+that marks nothing forbids nothing; ``allowed`` records a decision where a design differs from a
+related one (MX-Gemmini's compilers may emit the hardware loops regular Gemmini forbids).
 
 A forbidden instruction stays in the ISA: it is still decoded, generated as a machine op and
-recognized in programs (``merlin cca check``). The rule binds what a compiler emits. Merlin's
+recognized in programs (``merlin cca check``). The policy binds what a compiler emits. Merlin's
 schedule derivation, kernel checks, kernel emission and placement refuse it, and the agent
-compiler experiments grade it. A design without the key forbids nothing.
+compiler experiments grade it. Every refusal cites ``isa.<instruction id>.compiler_use``.
 """
 
 from __future__ import annotations
@@ -17,8 +20,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-KEY = "forbidden_instructions"
-SOURCE = f"software.{KEY}"
+KEY = "compiler_use"
+POLICIES = ("allowed", "forbidden")
 
 
 class ForbiddenInstruction(ValueError):
@@ -27,54 +30,44 @@ class ForbiddenInstruction(ValueError):
 
 @dataclass(frozen=True)
 class Rule:
-    name: str
-    instructions: tuple[str, ...]
+    """The ``compiler_use`` of one forbidden instruction."""
+
+    instruction: str
     reason: str
 
     @property
     def source(self) -> str:
-        return f"{SOURCE}.{self.name}"
+        return f"isa.{self.instruction}.{KEY}"
 
     def why(self) -> str:
         """``<source>: <reason>``, the text every refusal carries."""
         return f"{self.source}: {self.reason}"
 
 
-def validate(software: dict, instructions: Iterable[str]) -> None:
-    """Check the rules of a software view against the ISA's instruction ids."""
-    if KEY not in software:
-        return
-    known = set(instructions)
-    rules = software[KEY]
-    if not isinstance(rules, dict) or not rules:
-        raise ValueError(f"{SOURCE}: expected a non-empty dictionary of named rules")
-    seen: dict[str, str] = {}
-    for name, rule in rules.items():
-        if not isinstance(name, str) or not name.isidentifier():
-            raise ValueError(f"{SOURCE}: rule names are identifiers, not {name!r}")
-        if not isinstance(rule, dict) or set(rule) != {"instructions", "reason"}:
-            raise ValueError(f"{SOURCE}.{name}: a rule has exactly instructions and reason")
-        if not isinstance(rule["reason"], str) or not rule["reason"].strip():
-            raise ValueError(f"{SOURCE}.{name}: a rule states its reason")
-        ids = rule["instructions"]
-        if not isinstance(ids, list) or not ids:
-            raise ValueError(f"{SOURCE}.{name}: a rule names at least one instruction")
-        for instruction in ids:
-            if instruction not in known:
-                raise ValueError(f"{SOURCE}.{name}: {instruction!r} is not an instruction of the ISA")
-            if instruction in seen:
-                raise ValueError(f"{SOURCE}: {instruction} is in both {seen[instruction]} and {name}")
-            seen[instruction] = name
+def validate(instructions: Iterable[dict]) -> None:
+    """Check the ``compiler_use`` of every instruction row that declares one."""
+    for row in instructions:
+        if KEY not in row:
+            continue
+        where = f"isa.{row['id']}.{KEY}"
+        use = row[KEY]
+        if not isinstance(use, dict) or set(use) != {"policy", "reason"}:
+            raise ValueError(f"{where}: expected exactly policy and reason")
+        if use["policy"] not in POLICIES:
+            raise ValueError(f"{where}: the policy is one of {', '.join(POLICIES)}, not {use['policy']!r}")
+        if not isinstance(use["reason"], str) or not use["reason"].strip():
+            raise ValueError(f"{where}: states its reason")
 
 
 def rules(design) -> tuple[Rule, ...]:
-    return tuple(Rule(name, tuple(rule["instructions"]), rule["reason"])
-                 for name, rule in design.software.get(KEY, {}).items())
+    """The forbidden instructions of ``design``'s ISA, in decode priority."""
+    return tuple(Rule(row["id"], row[KEY]["reason"]) for row in design.isa["instructions"]
+                 if row.get(KEY, {}).get("policy") == "forbidden")
 
 
 def forbidden(design) -> dict[str, Rule]:
-    """Instruction id -> the rule that forbids it; empty for a design without rules."""
-    return {instruction: rule for rule in rules(design) for instruction in rule.instructions}
+    """Instruction id -> the rule that forbids it; empty for a design that forbids nothing."""
+    return {rule.instruction: rule for rule in rules(design)}
 
 
 def instruction_uses(design, mapping: str | None = None, exit: str | None = None) -> dict[str, list[str]]:
@@ -126,5 +119,5 @@ def refuse(policy: Mapping[str, Rule], uses: Mapping[str, Iterable[str]] | Itera
         raise ForbiddenInstruction(f"{what} uses a forbidden instruction: " + "; ".join(found))
 
 
-__all__ = ["KEY", "SOURCE", "ForbiddenInstruction", "Rule", "forbidden", "instruction_uses", "refuse", "rules",
+__all__ = ["KEY", "POLICIES", "ForbiddenInstruction", "Rule", "forbidden", "instruction_uses", "refuse", "rules",
            "validate", "violations"]
