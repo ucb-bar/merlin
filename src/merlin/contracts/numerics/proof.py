@@ -2,34 +2,7 @@
 
 from importlib.resources import files
 
-
-def floating_recipe(design, mapping):
-    """A guarded raw FP8 quantizer for a finite, ordered BF16 contraction."""
-    from ..dialects.virtual import virtual_tile_signatures
-
-    signature = virtual_tile_signatures(design).get(mapping)
-    if (signature is None or signature.element != "f8E4M3FN" or signature.result != "bf16"
-            or design.software["mappings"][mapping]["operation"] != "matmul"
-            or not design.tile_storage(mapping)["fits"]):
-        return None
-    policy = design.reduction_policy(mapping)
-    low, high = policy["internal_arithmetic"]["operand_domain"]["exponent_range"]
-    # E4M3 carries a sign, a biased four-bit exponent and three fraction bits.
-    bias, mantissa_bits = 7, 3
-    smallest = 2.0 ** (low - bias)
-    step = smallest / (1 << mantissa_bits)
-    maximum = (2.0 - 2.0**-mantissa_bits) * 2.0 ** (high - bias)
-    return {
-        "operand_dtype": signature.element, "accumulator_dtype": signature.result,
-        "readout_dtype": signature.result, "rounding": policy["rounding"],
-        "reduction_order": policy["reduction_order"], "reduction_cadence": policy["reduction_cadence"],
-        "exponent_range": [low, high], "max_magnitude": maximum, "min_normal": smallest,
-        "flush_below": smallest - step / 2, "preserve_signed_zero": True,
-        "source_dtype": "f32", "source_domain": "finite", "scale": 1.0,
-        "tile_mnk": list(signature.mnk), "transpose_weights": signature.transposed,
-        "adapter": "torchao.float8.float8_utils.to_fp8_saturated",
-        "scale_policy": "identity (raw device operands); workload calibration is separate",
-    }
+from .recipes import floating_recipe  # Published import path.
 
 
 def quantization_evidence(design):

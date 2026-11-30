@@ -10,7 +10,7 @@ from xdsl.ir.affine import AffineExpr, AffineMap
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.numerics.proof import floating_recipe
+from merlin.contracts.numerics.recipes import floating_recipe
 
 
 class _Mismatch(Exception):

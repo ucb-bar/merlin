@@ -84,7 +84,7 @@ def mapping_formats(design, mapping):
         ]
         report["operand_scale"] = policy.get("operand_scale")
     if operand["kind"] == "floating":
-        from .proof import floating_recipe
+        from .recipes import floating_recipe
         if (profile := floating_recipe(design, mapping)) is not None:
             report["floating_recipe"] = profile
     reason = rule["unsupported"]

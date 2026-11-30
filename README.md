@@ -8,6 +8,8 @@ The Atlas, Gemmini and MX-Gemmini descriptions under `examples/designs/<design>/
 
 The sibling Atlas OOT runs complete TinyLlama, SmolVLA and ResNet-50 workloads through its functional instruction model. The local experiments include the source graphs, typed MLIR, physical images and full numerical results. [Explore the runs](out/experiments/atlas/oot/out/merlin-full-model/README.md) · [Replay instructions](../atlas-mlir/examples/merlin_models/README.md)
 
+Follow [fusion and dispatch discovery, numerical recipe selection, and OOT capture](docs/fusion-dispatch-quantization.md) from a PyTorch test through workload placement.
+
 Generate and replay mathematical certificates, PyTorch operator tests, and application sections with `merlin design capsules`. [Proofs, OOT artifacts and replay commands](docs/derivation-capsules.md)
 
 `sources.lock.json` records the source revisions selected on 2026-11-28:

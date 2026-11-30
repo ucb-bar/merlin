@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from merlin.contracts.numerics.proof import floating_recipe
+from merlin.contracts.numerics.recipes import floating_recipe
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import virtual_files
 

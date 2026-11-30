@@ -115,3 +115,32 @@ def test_w4a4_survives_between_two_quantized_layers(tmp_path, monkeypatch):
             w.min() >= -7 and w.max() <= 7 for w in weights
         )
         assert v["programs"][0]["candidate_regions"] == 2 and v["host_verification_ok"]
+
+
+def test_application_capture_and_operator_search_use_the_same_grid(tmp_path, monkeypatch):
+    import sys
+    from dataclasses import replace
+    from merlin.common import cache
+    from merlin.compiler.quantization.workload import capture_workload
+
+    pytest.importorskip("m2m.api")
+    pytest.importorskip("torchao")
+    monkeypatch.setenv("ATEN_CPU_CAPABILITY", "default")
+    monkeypatch.setenv(cache.ROOT_ENV, str(tmp_path / "cache"))
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    source = tmp_path / "linear"
+    write_workload(design, "partial_tiles", source, linear=True)
+    workload = {"id": "test_linear", "capture": str(source), "phases": ["forward"]}
+    design = replace(design, application={**design.application, "workloads": [workload]})
+    run = capture_workload(design, "test_linear", "matmul", sys.executable, [], tmp_path / "capture",
+                           quant_format="W4A4", observer="minmax", calibration_count=2)
+    search = tmp_path / "search"
+    compare_profiles(design, "test_linear", "matmul", 2, [], None, 256, search, quant_format="W4A4")
+    variant = search / "W4A4/minmax"
+    selected = json.loads((run / "recipe.json").read_text())
+    assert selected == json.loads((variant / "bundle/recipe.json").read_text())
+    assert selected["epilogue"]["exits"] == {"accumulator": True, "requant": False}
+    phase = json.loads((variant / "dispatch.json").read_text())["programs"][0]
+    placement = json.loads((run / "forward/placement.json").read_text())
+    assert placement["candidates"] == phase["candidates"]
+    assert placement["operations"] == phase["operations"]
