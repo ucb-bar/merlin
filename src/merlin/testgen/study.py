@@ -9,7 +9,7 @@ from pathlib import Path
 
 from merlin.common import cache, disk
 from merlin.common.digest import sha256_text
-from merlin.common.paths import env as config_env
+from merlin.common.paths import model2mlir_dir
 from merlin.contracts.readout import recipe
 
 
@@ -24,11 +24,11 @@ def _sha(path):
 def _producer(python) -> dict:
     """Which model2MLIR captures: its interpreter and, when it is a checkout, its commit and changes."""
     found = {"python": os.fspath(Path(python).resolve()) if Path(python).exists() else os.fspath(python)}
-    checkout = config_env("MERLIN_M2M_DIR") or config_env("MERLIN_MODEL2MLIR")
+    checkout = model2mlir_dir()
     if checkout:
         from merlin.oot.engines.declarations import git_state
 
-        state = git_state(Path(checkout))
+        state = git_state(checkout)
         if state is not None:
             head, changes = state
             # uncommitted changes make the commit alone meaningless: key on them as well

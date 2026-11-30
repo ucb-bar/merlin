@@ -302,6 +302,27 @@ def env(key: str, default: str | None = None) -> str | None:
     return os.environ.get(key) or _dotenv().get(key) or default
 
 
+def mlir_dir() -> Path | None:
+    """MLIR's CMake package: ``MLIR_DIR``, else ``$MERLIN_MLIR_INSTALL/lib/cmake/mlir``.
+
+    ``tools/build-llvm.sh`` builds that install from the ``third_party/llvm-project`` submodule.
+    """
+    install = env("MERLIN_MLIR_INSTALL")
+    for candidate in (env("MLIR_DIR"), install and str(Path(install) / "lib" / "cmake" / "mlir")):
+        if candidate and Path(candidate).is_dir():
+            return Path(candidate)
+    return None
+
+
+def model2mlir_dir() -> Path | None:
+    """The model2MLIR checkout: ``MERLIN_M2M_DIR``, else the ``third_party/model2MLIR`` submodule once initialized."""
+    explicit = env("MERLIN_M2M_DIR")
+    if explicit:
+        return Path(explicit)
+    submodule = repo_root() / "third_party" / "model2MLIR"
+    return submodule if (submodule / ".git").exists() else None
+
+
 def target_env_name(target: str, what: str) -> str:
     """The per-target environment variable name ``MERLIN_<TARGET>_<WHAT>``.
 

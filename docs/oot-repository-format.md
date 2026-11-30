@@ -27,7 +27,7 @@ Every target compiler lives in its own repository, `<target>-mlir`, in one layou
 | root build file | `CMakeLists.txt` (`find_package(MLIR)`); `compiler.build` builds it | `pyproject.toml`, mapping `dialect/`, `conversion/` and `global-opt/` to `<target>_mlir.*` |
 | driver | `tools/compile.py` runs `build/bin/<target>-opt` once per step | `tools/compile.py` imports each conversion in order |
 
-`merlin oot new --target T --flavor cpp|xdsl --levels a,b DEST` creates either flavor. The C++ scaffold configures and builds against the LLVM/MLIR toolchain (`a47bddcc`) in about ten seconds. Neither scaffold contains any lowering: its dialects have no ops and its conversions fail with "not implemented", so `check` and `probe` fail until a real compiler is written.
+`merlin oot new --target T --flavor cpp|xdsl --levels a,b DEST` creates either flavor. The C++ scaffold configures and builds against the LLVM/MLIR toolchain (`third_party/llvm-project`, built by `tools/build-llvm.sh`; `MLIR_DIR`, else `$MERLIN_MLIR_INSTALL/lib/cmake/mlir`) in about ten seconds. Neither scaffold contains any lowering: its dialects have no ops and its conversions fail with "not implemented", so `check` and `probe` fail until a real compiler is written.
 
 ## Kinds, accepted programs, composition
 
