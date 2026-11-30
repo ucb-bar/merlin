@@ -316,6 +316,9 @@ def test_decisions_on_unknown_values_apply_per_execution_and_are_reported_with_t
     st, loads = lift("none")
     assert (st["reason"], st["pc"], loads) == ("branch on an unknown value (bne x8, x0, +4)", 1, 0)
 
+    st, _ = lift("jump", assume_branches={1: True})  # the jump through x9, never written, stops
+    assert (st["reason"].startswith("indirect jump through unknown s1"), st["pc"], st["unknown"]) == (True, 5, [])
+
     # given: taken at every execution but the second; the jump's target for every execution
     st, loads = lift("given", assume_branches={(1, 2): False, 1: True}, assume_jumps={5: 7})
     assert (st["reason"], st["pc"], loads) == ("ecall", 7, 1)

@@ -912,6 +912,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     pc = nxt
                     continue
             visit = decisions.visit(pc) if inst.kind in ("branch", "jalr") else 0
+            base = state.reg_ids[inst.rs1]  # before a jalr links over it
             result = execute(state, pc, inst)
             if result.unknown_jump:
                 jump_to = decisions.decide("jump target", pc, visit)
@@ -919,11 +920,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     result = Step(jump_to, taken=True, call=inst.rd != 0,
                                   ret=inst.rd == 0 and inst.rs1 == 1 and inst.imm == 0)
             if result.halt:
-                roots = (state.reg_ids[inst.rs1],)
-                state.pinned.update(roots)
-                stop = {"reason": result.halt, "pc": pc,
-                        **({"writes": _chain(state, roots, 12), "unknown": _origins(state, roots)}
-                           if result.unknown_jump else {})}
+                stop = {"reason": result.halt, "pc": pc}
+                if result.unknown_jump:
+                    roots = (base,)
+                    state.pinned.update(roots)
+                    stop |= {"writes": _chain(state, roots, 12), "unknown": _origins(state, roots)}
                 break
             if result.unknown_branch:
                 taken = decisions.decide("branch direction", pc, visit)
