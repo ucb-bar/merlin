@@ -347,19 +347,42 @@ The Gemmini compiler experiment has the tier in a second config, `examples/desig
 `probe` and `run` draw synthetic shapes. `merlin oot qualify` asks whether a compiler handles the contraction sites of a real model, with the model's shapes and data:
 
 ```
-merlin oot qualify [REPO] --bundle PATH [--program NAME] [--sites N] [--seed S] [--fidelity LEVEL | --engine NAME]
-                          [--max-macs M] [--sandbox] [--verdict] [--timeout T] [--out DIR] [--unpinned]
-                          [--design DIR] [--sims DIR]
+merlin oot qualify [REPO[@REV] ...] --bundle PATH [--program NAME] [--sites N|all] [--seed S]
+                          [--fidelity LEVEL | --engine NAME] [--max-macs M] [--baseline REPO[@REV] | --baseline-from-env]
+                          [--whole-phase] [--jobs N] [--keep] [--sandbox] [--verdict] [--timeout T] [--out DIR]
+                          [--unpinned] [--design DIR] [--sims DIR]
 ```
 
 `--bundle` is a model2MLIR `m2m.bundle` directory (default: `$MERLIN_QUALIFY_BUNDLE`). Merlin's frontend admits and prepares it (`merlin.api.prepare`), and every top-level integer contraction of each program (`--program` picks one) is a site: a canonical `i8 x i8 -> i32` matmul, named `<program>.<prov.region_id>`. Convolutions are sites because the capture already lowers them to im2col matmuls; nothing is lowered here. The command then:
 
-1. chooses `--sites` sites with the seed (default `$MERLIN_EVAL_SEED`, else fresh), one per distinct shape before any repeat; batched sites and sites above `--max-macs` multiply-accumulates (default 2^21) are skipped, and the verdict lists every skipped site with its reason;
+1. chooses `--sites` sites with the seed (default `$MERLIN_EVAL_SEED`, else fresh), one per distinct shape before any repeat, or every eligible site with `--sites all`. Batched sites and sites above `--max-macs` multiply-accumulates (default 2^21; `0` means no bound) are skipped, and the verdict lists every skipped site with its reason;
 2. writes each chosen site as the probe's `matmul` program at the site's own (M, K, N), in the same `merlin.prepared` form the probe uses;
 3. takes the site's operands from the model: the reference evaluates the prepared program on the bundle's arguments and keeps the activations and weights that reach the site, and checks that the site's program reproduces the model's contraction output exactly. A bundle without stored tensors gets seeded int8 operands instead. Each check says which (`model operands` or `random operands`);
 4. compiles, links and executes each program exactly as `merlin oot run` does, on the simulator chosen the same way (default `--fidelity functional`), and compares every output element with the reference.
 
-The verdict has one check per site, named after the site; `metrics` adds `model` (`<workload>/<format>`), `bundle_sha256` (of `bundle.json`), `sites_total`, `sites_eligible`, `sites_chosen` and `max_macs` to `run`'s cycles; `artifacts` lists one self-checking ELF per site; `skipped` lists the sites not run. A missing bundle or engine, or an engine build that differs from its pin, makes `--verdict` exit 2 (a grader error).
+The verdict has one check per site, named after the site; `metrics` adds `model` (`<workload>/<format>`), `bundle_sha256` (of `bundle.json`), `sites_total`, `sites_eligible`, `sites_chosen` and `max_macs` to `run`'s cycles; `artifacts` lists one self-checking ELF per site; `skipped` lists the sites not run. As in `run`, a passing site keeps only its records (its ELF's sha256 stays in the verdict) unless `--keep` is given, and an unchanged compiler reuses its earlier outcome for a site from the runs cache, keyed by the site's operands as well as its program (`$MERLIN_OOT_FRESH=1` runs everything again). A missing bundle or engine, or an engine build that differs from its pin, makes `--verdict` exit 2 (a grader error).
+
+**Against a baseline.** `--baseline REPO[@REV]` runs a second compiler on the same sites with the same operands, in the same pool of workers. The verdict keeps the candidate's checks and adds the metrics `run --baseline` reports, under the same names, so a grader config reads `metrics.speedup` the same way from either command:
+
+- `cycles_by_program` and `baseline_cycles_by_program`: each site's cycles for the candidate and for the baseline, side by side;
+- `speedup`: the geometric mean, over the sites both pass, of the baseline's cycles over the candidate's (above 1 is faster), and `speedup_by_program` per site;
+- `baseline_cycles`: the baseline's geometric mean;
+- `baseline_failed`: the sites the baseline failed, with why.
+
+Unlike `run --baseline`, a site the baseline fails does not fail the candidate. It is listed in `baseline_failed`, its check says so, and it is left out of the speedup. The baseline is there to measure against, not to judge. `--baseline-from-env` takes the baseline from `$MERLIN_BASELINE`, as `run` does. With a baseline the sites go to `<out>/candidate/` and `<out>/baseline/`.
+
+**Several versions.** Given several compilers, or a `PATH@REV` revision, `qualify` grades them together on the same sites, the way `run` grades versions (see "Grading several versions together"). The sites are chosen and their operands captured once; each version's programs, compiles and simulations share one pool; versions that link a site to the same ELF (same sha256) simulate it once. Each version's verdict is the one it gets alone. `--verdict` prints one check per version, each version's own verdict under `versions`, and the comparison in `metrics` (`cycles` per site side by side, `speedup` per version against the first). With `--baseline`, the baseline is graded first and is the one compared against. `--whole-phase` does the same with whole phases. From Python, `merlin.oot.grading.qualify.grade(specs, bundle, ...)` and `merlin.oot.grading.phase.grade(specs, bundle, ...)` return the same `Grading` as `versions.grade`.
+
+**Choosing a version.** `merlin.oot.grading.versions.select(grading, gates, metric)` picks the version a stage should keep. It returns the version with the highest `metric` among those that pass every gate, and the baseline (with `fallback` set) when none does. Ties go to the version listed first, so the same grading always gives the same answer. Its `ranking` lists every version, eligible ones first by metric, then the excluded ones with the reasons they were excluded. A gate is one of:
+
+- `"passed"`: the version's verdict passes;
+- the name of a check that must pass, such as a site (`"forward.matmul_0"`) or `"quantization"`;
+- `"<metric> <op> <number>"`, such as `"speedup >= 1.05"`;
+- a Python callable `(label, verdict)` that returns why the version fails, or `None`.
+
+The metric is looked up in the comparison first (`speedup`, `cycles_geomean`) and then in the version's own verdict (`cycles`, `sites_chosen`). A version with no value for it is excluded.
+
+Measured on this host on the int8 frontend fixture, every outcome executed (`MERLIN_OOT_FRESH=1`), with the Gemmini fixture compiler at `-O2` as the candidate and at `-O0` as the baseline. `qualify --sites all --baseline` ran the 3 sites on both compilers (6 simulations) in 0.8 s on `spike-timing` (`--fidelity cycle-approx`, speedup 1.63) and in 4.4 s on gsim (`cycle-accurate`, speedup 1.87). Grading the two compilers one after another took 1.6 s and 8.6 s. Every site passed on both, and each compiler's per-site cycles were the ones it gets alone. `tests/integration/oot/test_oot_model_versions_live.py` checks that grading versions together on the sites gives each version's verdict alone, on Spike, `spike-timing` and gsim.
 
 On this host, with the Verilator simulation of Gemmini: the int8 frontend fixture's 3 sites take about 4 s each; SmolVLA int8 has 47 sites, 3 within 2^21 MACs (3.5 minutes in all); ResNet-50 int8 has 54, of which only the final fully connected layer (1x2048x1000, 1.2 million cycles) is within 2^21, and it takes about 7 minutes. Simulation time follows the number of output elements checked as well as the MACs.
 
@@ -454,5 +477,18 @@ An agent run that builds a compiler (`loop: "compiler"`, `oot: {...}` in its con
 `merlin oot new out/gemmini --target gemmini --flavor xdsl --levels tile,isa --design examples/designs/gemmini/spec` seeds the ISA package and its encoding tests. Build the standalone native verifier with CMake from `dialect/isa`. The compiler experiment selects the same generator through `oot.design_input`, which names an input in `task.paths`. The target author supplies tile operations, conversions and the global pipeline. Shared candidate discovery lives in Merlin. When `MERLIN_OOT_DESIGN` is set, Merlin runs shared discovery before invoking the compiler and sets `MERLIN_DISPATCH_CANDIDATES` to a temporary JSON file. The configured design-backed agent experiment supplies this interface both during grading and in the agent’s OOT broker tools. The file binds the incoming IR and design hashes to candidate regions, partitions and search completeness. A driver can read it from a global pass or conversion, select a plan, and lower it. Rewrites must preserve or revalidate those matches.
 
 `merlin oot qualify REPO --whole-phase --bundle BUNDLE --fidelity cycle-accurate --out DIR` passes each entire prepared phase to the OOT compiler in one invocation. It checks the stage record, links the emitted object or assembly against a harness, and compares each result with the stored capture: integer and boolean results byte for byte, `f32` and `f64` results under `merlin.verification`'s float policy (bit-identical, or the same non-finite values in place with cosine at least 0.9999 and relative L2 error at most 1e-3 over the rest). The capture comes from the framework's own kernels, so a compiler that follows the IR exactly can differ from it in the last bits (summation order, `exp`); a donor backend that matches Merlin's reference bit for bit is 1-2 ulp from the capture on the int8 fixture. Anything `forward` needs beyond `memset`, `memcpy` and `printf` (a heap, `libm`) must be in the compiled object: the harness links with `-nostdlib -lgcc`. The output directory must be fresh or empty. The compiler receives the program before the harness is written. With sandboxed grading the bundle and grader output directory are hidden from the compile subprocess. The driver must accept every live result and the host operations between accelerator dispatches.
+
+Phases are independent, so they are compiled, linked and run at once, and the checks keep the phases' order. A phase's stored tensors are read only when it is built and released afterwards, and its capture and ELF can be large, so by default no more phases are in flight than the engine's `run.concurrency` allows. `--jobs N` sets the number instead (`--jobs 1` runs them one after another). `--baseline` and `--baseline-from-env` work as they do for sites: the same phases on the same captures, the speedup metrics in the verdict, and a phase the baseline fails reported in `baseline_failed`, never failed. Several versions are graded together as for sites, sharing each phase's capture, and simulating a phase once for all versions that link it to the same ELF. The phases go to `<out>/phase-<i>/`, or `<out>/candidate/` and `<out>/baseline/` with a baseline, or `<out>/<label>/` per version.
+
+Measured on the three phases of the Gemmini experiment's fusion test bundle (`repo/tests/fusions/bundle`: two shared-operand matmul pairs and a matmul with a floor readout), compiled whole to plain C for the host core by a measurement-only compiler, with identical cycles both ways:
+
+| | `spike-timing` (`cycle-approx`) | gsim (`cycle-accurate`) |
+| --- | ---: | ---: |
+| one after another (`--jobs 1`) | 1.3 s | 34.0 s |
+| at once (default) | 0.7 s | 13.5 s |
+| with an `-O0` baseline | 1.0 s (speedup 6.49) | 54.5 s (speedup 6.94) |
+| three versions together (`-O2`, `-O0`, a copy of `-O2`; 6 simulations for 9 phases) | 1.1 s | 54.6 s |
+
+A whole phase is one ELF and one simulation, so its size sets the time. Three ResNet-50 sections (an int8 product and its `f32` cast, the products on Gemmini through primitive commands and the cast on the host core), graded whole on `spike-timing`, were correct and took 70 s (3136x256x64, 51 million MACs), 97 s (3136x576x64, 116 million) and 276 s (12544x147x64, 118 million, four times the outputs). About 0.4 s goes to each million MACs in Gemmini's functional model. Most of the rest is the harness preparing and checking every output byte (25 of the 27 million instructions on the first section), which a full model avoids because it checks only its final results. At that rate a full ResNet-50 forward (about 4.1 billion MACs) would take roughly half an hour to an hour in one `spike-timing` run, depending on how much work the compiler leaves on the host core.
 
 A passing whole-phase receipt covers the stored invocation of each phase. Qualification of placement needs a recorded mapping from the source regions and dispatch sites to executed accelerator commands. Qualification of a multi-phase session needs live state and outputs passed across calls and the workload metric evaluated with the application's regression policy. Neither credit follows from the stage names, the existence of kernels, or isolated site grades.
