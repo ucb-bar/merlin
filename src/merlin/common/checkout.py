@@ -6,10 +6,11 @@ Setup is idempotent and never creates git worktrees or clones; it prepares the c
 1. **Host bindings.** The root ``.env`` and each design's ``examples/designs/<design>/.env`` are
    copied from a configured checkout of Merlin: ``$MERLIN_ENV_FROM`` (or ``--from``), else the
    nearest one around this checkout (``<ancestor>/merlin`` or ``<ancestor>/main/merlin``: the task
-   checkout a sub-agent's worktree sits in, or the ``main/`` checkout beside a task), else one under
-   ``$MERLIN_EXT_SEARCH``. A copy starts with a comment naming its source. A path inside the source
-   checkout moves to this one when this one has it (tracked files, its own ``.venv``); a generated
-   file only the source has (extracted facts, a venv under its ``out/``) stays at the source.
+   checkout a sub-agent's worktree sits in, or the ``main/`` checkout beside a task; the walk up
+   stops at the first directory in ``$MERLIN_ENV_CEILING``), else one under ``$MERLIN_EXT_SEARCH``.
+   A copy starts with a comment naming its source. A path inside the source checkout moves to this
+   one when this one has it (tracked files, its own ``.venv``); a generated file only the source
+   has (extracted facts, a venv under its ``out/``) stays at the source.
    ``MERLIN_OUT_ROOT`` always moves here, so runs stay local, unless ``--share-runs``. With no
    source, the ``.env.example`` templates are copied and their empty variables listed. An existing
    ``.env`` is kept unless ``--force``.
@@ -59,6 +60,7 @@ from merlin.common.paths import read_dotenv
 FROM_ENV = "MERLIN_ENV_FROM"
 VENV_ENV = "MERLIN_VENV"
 SEARCH_ENV = "MERLIN_EXT_SEARCH"
+CEILING_ENV = "MERLIN_ENV_CEILING"
 DOTENV = ".env"
 TEMPLATE = ".env.example"
 DESIGNS = Path("examples/designs")
@@ -93,15 +95,28 @@ def find_root(start: Path) -> Path | None:
 # ---- where the settings come from ------------------------------------------------------------
 
 
+def around(root: Path, environ: Mapping[str, str]) -> list[Path]:
+    """The ancestors of ``root`` the nearest-checkout search looks in, nearest first: all of them, or up to and
+    including the first one named in ``$MERLIN_ENV_CEILING`` (``:``-separated, like ``GIT_CEILING_DIRECTORIES``)."""
+    ceilings = {Path(c).expanduser().resolve() for c in filter(None, environ.get(CEILING_ENV, "").split(os.pathsep))}
+    found = []
+    for ancestor in root.parents:
+        found.append(ancestor)
+        if ancestor.resolve() in ceilings:
+            break
+    return found
+
+
 def candidates(root: Path, environ: Mapping[str, str], given: Path | None = None) -> list[Path]:
     """Checkouts to copy ``.env`` files from, in order: ``given``/``$MERLIN_ENV_FROM`` alone, else the
-    checkouts around ``root`` (nearest first), then those under ``$MERLIN_EXT_SEARCH``."""
+    checkouts around ``root`` (nearest first, no higher than ``$MERLIN_ENV_CEILING``), then those under
+    ``$MERLIN_EXT_SEARCH``."""
     explicit = given or (Path(environ[FROM_ENV]) if environ.get(FROM_ENV) else None)
     if explicit is not None:
         explicit = explicit.expanduser()
         return [explicit.parent if explicit.name == DOTENV else explicit]
     names = dict.fromkeys((root.name, "merlin"))
-    found = [a / sub / n for a in root.parents for sub in ("", "main") for n in names]
+    found = [a / sub / n for a in around(root, environ) for sub in ("", "main") for n in names]
     for entry in filter(None, environ.get(SEARCH_ENV, "").split(os.pathsep)):
         found += [Path(entry) / n for n in names] + [Path(entry)]
     return found
@@ -753,7 +768,8 @@ def configure(parser) -> None:
     parser.add_argument("--root", type=Path, help="the checkout (default: the one containing the current directory)")
     parser.add_argument("--from", dest="source", type=Path, metavar="CHECKOUT",
                         help=f"copy .env files from this checkout (default: ${FROM_ENV}, else the nearest configured "
-                             f"checkout around this one, else one under ${SEARCH_ENV})")  # fmt: skip
+                             f"checkout around this one, up to ${CEILING_ENV}, else one under "
+                             f"${SEARCH_ENV})")  # fmt: skip
     parser.add_argument("--dry-run", action="store_true", help="print the plan; change nothing")
     parser.add_argument("--force", action="store_true",
                         help="replace existing .env files and a broken .venv; with --teardown, delete files that are "
@@ -781,6 +797,6 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["BEGIN", "END", "FROM_ENV", "VENV_ENV", "Plan", "Teardown", "apply", "apply_teardown", "cache_block",
-           "candidates", "check_sims", "copied", "find_root", "find_source", "plan", "plan_teardown", "rebase",
-           "setup", "teardown"]
+__all__ = ["BEGIN", "CEILING_ENV", "END", "FROM_ENV", "VENV_ENV", "Plan", "Teardown", "apply", "apply_teardown",
+           "around", "cache_block", "candidates", "check_sims", "copied", "find_root", "find_source", "plan",
+           "plan_teardown", "rebase", "setup", "teardown"]
