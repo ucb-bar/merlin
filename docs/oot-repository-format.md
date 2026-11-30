@@ -181,9 +181,9 @@ A grader runs `check` and `probe` as its first two tiers (`["{python}", "-m", "m
 `check` and `probe` are structural: a well-formed but wrong instruction stream passes both. `merlin oot run` executes it, following the ladder rule that a cheap tier may eliminate but never certify:
 
 ```
-merlin oot run [REPO] [--fidelity functional|cycle-approx|cycle-accurate|fpga-sim | --engine NAME]
-                      [--count N] [--seed S] [--families ...] [--max-dim D] [--sandbox] [--verdict]
-                      [--baseline REPO] [--isa rv64gcv] [--out DIR] [--unpinned] [--design DIR] [--sims DIR]
+merlin oot run [REPO[@REV] ...] [--fidelity functional|cycle-approx|cycle-accurate|fpga-sim | --engine NAME]
+                                [--count N] [--seed S] [--families ...] [--max-dim D] [--sandbox] [--verdict]
+                                [--baseline REPO] [--isa rv64gcv] [--out DIR] [--unpinned] [--design DIR] [--sims DIR]
 ```
 
 For each program drawn, it compiles with the repository's driver (under `codex sandbox` with `--sandbox`; the command sees `RISCV` and the RISC-V GCC toolchain on `PATH`), computes the expected outputs on seeded random inputs with `merlin.verification.reference`, and links the artifact into a small bare-metal harness: inputs and expected outputs embedded, the cycle counter read (`rdcycle`) around one call to `forward`, every output element compared, and the result printed and returned through `tohost`. The harness reuses riscv-tests' `crt.S`, `syscalls.c` and `test.ld` (from the chipyard checkout in `MERLIN_EXT_CHIPYARD`; a host without it makes `run --verdict` exit 2, a grader error). The ELF then runs on a simulator with a time limit (`--timeout`, also the compile limit). `crt.S` and `syscalls.c` are compiled once per toolchain, flags and riscv-tests sources into the cache (`builds/riscv-runtime-*`) and every harness links against those objects, which saves about 85 ms per program and makes the same program link to the same ELF bytes. Programs are independent, so `run` and `qualify` work on several at once: up to `--jobs N`, else `$MERLIN_OOT_JOBS`, else the host's CPU allowance, never more than the programs. Each worker compiles, links and executes one program. The real limit is the host's CPU pool, shared by every Merlin process ([cpu-pool.md](cpu-pool.md)): a program holds one CPU slot to compile and link, then takes a place under its engine's `run.concurrency` and holds `run.cpus` slots to simulate. Slots are taken at `--priority` (default `$MERLIN_CPU_PRIORITY`, else `grade`; `check` for an author's self-check, served after grading). The most expensive programs start first; results keep the drawn order. A simulator that batches (FireSim, one FPGA) gets its programs built at once and executed one group at a time. On 8 fixture programs, `--fidelity cycle-accurate` took 4.8 s on gsim with 8 workers instead of 29.9 s one after another, with identical cycles.
@@ -271,6 +271,34 @@ Spike's models are not the hardware: Gemmini's Spike model crashes on Gemmini's 
 The verdict has one check per program, `metrics` (`cycles`: geomean over correct programs, `cycles_by_program`, `engine`, `fidelity`, `engine_choice`, `engine_build`) and `artifacts`, one per ELF: `{"path", "sha256", "run": "fpga-run-elf <path> <name>"}`. The ELFs check themselves, so the same files run on FireSim unchanged. They are written to `--out`, else `$MERLIN_LOOP_RUN_DIR/oot-run/<round-NNN|final>-<engine>-seed<S>/`, else a temporary directory; each program's directory keeps the compiler's output, `harness.c`, the ELF and the engine's log.
 
 `--baseline REPO` runs the same programs, with the same inputs, through a second repository. A program passes only if both are correct, and `metrics` adds `baseline_cycles`, `speedup` (geomean of baseline cycles over candidate cycles) and `speedup_by_program`. This is a light performance comparison, not a benchmark. `--baseline-from-env` takes the baseline from `$MERLIN_BASELINE`, which the architect sets for every grader of a seeded run to the seed version extracted at `<run_dir>/baseline/`. A tier opts in explicitly, so a performance study is a seeded run whose final tier is `merlin oot run --fidelity cycle-accurate --baseline-from-env ...`.
+
+### Grading several versions together
+
+```
+merlin oot run [LABEL=]REPO[@REV] [LABEL=]REPO[@REV] ... [the options above]
+```
+
+Given more than one compiler, or a git revision, `run` grades them together on the same programs. Each one is a *version*: a directory, or `PATH@REV`, a revision of the git repository at `PATH` (a checkout, a subdirectory of one, a bare repository, or an agent run directory, whose `oot.git` holds every graded round, so `RUN_DIR@version-2` works). `LABEL=` names a version in the output; by default it is the directory's name, plus `@REV` for a revision. A path that exists is always a directory, even if its name contains `@`.
+
+A revision is not cloned and no worktree is made: its files are written with `git archive REV | tar -x` into `<out>/revisions/<label>/` and deleted when grading ends. Like any `git archive`, that leaves out submodules and files git does not track.
+
+Every version is graded exactly as `merlin oot run` grades it alone: same engine, same fidelity, same seed, same programs and inputs. Its verdict (cycles and pass or fail per program) is the one it would get alone. Grading them together saves work in four ways:
+
+- **Programs** are drawn once, and their seeded inputs and reference outputs are computed once. Versions that accept different families get the programs they would get alone.
+- **One pool.** Every version's programs go into one pool of workers, longest first across all versions, under the same CPU pool rules as one run (a CPU slot to compile and link, the engine's `run.concurrency` and `run.cpus` to simulate). `--jobs` bounds the whole grading, not each version. Nothing is sized to the whole machine once per version.
+- **Identical ELFs run once.** When two versions link a program to byte-identical ELFs (same sha256), only one is simulated and both take its outcome (`metrics.same_elf` says whose run each program took). The runs cache cannot do this by itself, because it keys outcomes by the compiler's tree, not by the ELF.
+- **The runs cache** still applies to each version: an unchanged version reuses its earlier outcomes, and new outcomes are recorded for every version that produced them.
+
+`--verdict` prints one check per version (it passes when all that version's programs pass), `versions` (each version's own verdict, as `run --verdict` prints it alone) and a comparison in `metrics`:
+
+- `cycles`: per program, each version's cycles side by side (`null` where it failed);
+- `differences`: the programs whose pass or fail differs between versions;
+- `speedup` and `speedup_by_program`: each version's speed against the baseline, the baseline's cycles over the version's, geometric mean over the programs both pass (above 1 is faster);
+- `simulations`, `shared` and `same_elf`: how many engine runs were executed, how many programs took another version's run of the same ELF, and whose.
+
+The baseline is the first version listed, or the repository `--baseline` names (it is then graded too, first). Each version's programs go to `<out>/<label>/`. From Python, `merlin.oot.grading.versions.grade(specs, ...)` takes `run`'s options and returns a `Grading` with `reports`, `verdicts()`, `comparison()` and `verdict()`.
+
+Measured on this host (32 CPUs, shared with other sessions) with gsim (`--engine gsim`, 6 programs, dimensions up to 96, every outcome executed with `MERLIN_OOT_FRESH=1`). The three versions were the Gemmini fixture compiler at `-O2` and at `-O0` (two revisions of one repository) and a copy of the `-O2` tree. Graded together they took 97 s: 18 programs, 12 simulations, and the copy's 6 ELFs taken from `-O2`. Graded one after another with `merlin oot run` they took 185 s. Every version's cycles and pass or fail were identical both ways (`-O0` ran at 0.53x the speed of `-O2`). `tests/integration/oot/test_oot_versions_live.py` checks the same thing on Spike and, when it is installed, on gsim.
 
 ### Estimated cycles (`cycle-approx`: `spike-timing`)
 
