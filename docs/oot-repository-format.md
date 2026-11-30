@@ -44,7 +44,7 @@ The split follows [lowering.md](lowering.md): anything that decides what the pro
 | Concern | The repository declares | Merlin |
 | --- | --- | --- |
 | Input | `input`: `merlin.prepared` (the frontend's prepared program) or `merlin_iface` (the placed program from `merlin lower`) | hands every program in that form |
-| What it lowers | `accepts`: program classes for prepared input (`matmul`, `matmul_bias`, `matmul_chain`); **dispatch forms** for interface input (below) | the probe and `run` draw exactly these; `merlin oot lower` refuses a dispatch of any other form |
+| What it lowers | `accepts`: program classes for prepared input (`matmul`, `matmul_bias`, `matmul_chain`, and the model families `conv`, `residual`, `pool`, `fc`, `block`: see [model-coverage.md](model-coverage.md)); **dispatch forms** for interface input (below) | the probe and `run` draw exactly these; `merlin oot lower` refuses a dispatch of any other form |
 | Global optimization (Merlin's passes) | `global-opt/plan.json` `transforms`: which exact library passes run (`layout.propagate`, `layout.islands`), in what order, with what options | runs them during lowering and checks the result bit for bit; a pass or option it does not offer is refused |
 | Fusion | `global-opt/plan.json` `placement`: `prefer` (`largest`/`smallest`), per-site `{unit, variant}` or `host`, `shared_operands` | offers only legal alternatives, from the design description (shared discovery); a choice outside the menu is refused |
 | Global optimization (the repository's passes) | `global-opt/pipeline.json` (`merlin.oot.pipeline`): `{name, module}` for xDSL (`module` in `passes/`, exposing `run(text)`), `{name}` for C++ (a pass in `<target>-opt`) | requires every pass reported in `compile.json` `passes`, in pipeline order, before the conversions |
@@ -136,7 +136,7 @@ The command must write `{out}/compile.json`:
 
 ### The C ABI (`merlin.c`)
 
-The artifact defines one function, `forward`, with one pointer per argument of the program's `func.func @forward`, in order, then one pointer per result. Each pointer is a row-major array with the tensor's static shape and element type (`i8` is `int8_t`, `i32` is `int32_t`), aligned to 64 bytes. For the probe's program families:
+The artifact defines one function, `forward`, with one pointer per argument of the program's `func.func @forward`, in order, then one pointer per result. Each pointer is a row-major array with the tensor's static shape and element type (`i8` is `int8_t`, `i32` is `int32_t`, `f32` is `float`), aligned to 64 bytes. Integer outputs are compared element for element; floating outputs (the model families' `f32` results) exactly or within `merlin.verification`'s float policy, as whole-phase grading compares them. For the probe's program families:
 
 ```c
 /* matmul:      out[m][n] = sum_k lhs[m][k] * rhs[k][n]          (int8 x int8, exact i32 sum) */
@@ -363,7 +363,9 @@ The verdict has one check per site, named after the site; `metrics` adds `model`
 
 On this host, with the Verilator simulation of Gemmini: the int8 frontend fixture's 3 sites take about 4 s each; SmolVLA int8 has 47 sites, 3 within 2^21 MACs (3.5 minutes in all); ResNet-50 int8 has 54, of which only the final fully connected layer (1x2048x1000, 1.2 million cycles) is within 2^21, and it takes about 7 minutes. Simulation time follows the number of output elements checked as well as the MACs.
 
-This qualifies the model's contraction layer, not the model. Each site runs alone, on operands Merlin's reference computed; no other op (quantize, requantize, normalization, activation, layout) is compiled and nothing passes from one site to the next. Whole-model execution still needs either a compiler that handles every op of the prepared program, or a host runtime that runs the other ops itself and dispatches each contraction to the compiled code.
+`--blocks` runs the model's residual blocks instead (`src/merlin/oot/grading/blocks.py`): each block (its convolutions with their im2col layout and float epilogues, requantizations, the shortcut, the residual add and ReLU) is cut out of the prepared program as a standalone program at the model's shapes, on the operands the model feeds it, and must reproduce the model's block output exactly before it is graded. Its default fidelity is `cycle-approx` and it has no `--max-macs` bound unless one is given: a ResNet-50 block is about 2x10^8 multiply-accumulates.
+
+Without `--blocks`, this qualifies the model's contraction layer, not the model. Each site runs alone, on operands Merlin's reference computed; no other op (quantize, requantize, normalization, activation, layout) is compiled and nothing passes from one site to the next. Whole-model execution still needs either a compiler that handles every op of the prepared program, or a host runtime that runs the other ops itself and dispatches each contraction to the compiled code.
 
 ## Computing on the accelerator (`merlin oot offload`)
 
