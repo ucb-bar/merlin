@@ -5,14 +5,15 @@ MERLIN_GEMMINI_FACTS (a `merlin circt extract` directory) and MERLIN_SPIKE (a sp
 Gemmini extension; its `../lib` joins LD_LIBRARY_PATH). Spike runs the program once, and its trace
 gives the stack, global and thread pointers at main, every command main issues, and where each
 branch and indirect jump went. CCA then runs main(0, 0) from those pointers for at most
-MERLIN_CCA_BUDGET scalar instructions (default 60 million; the longest lift that ends takes 49
-million), following the trace (``oracle`` ``follow``) where a decision rests on an unknown value,
-such as the program's check of results only the accelerator computed; each such decision is an
-assumption of the lift marked ``from: trace``. The verdict compares the full command stream: CCA
-must reach the end of the program (or its step budget, explicitly) without leaving the traced
-path, and issue every command Spike executed with the same operands. A Spike that exceeds
-MERLIN_SPIKE_TIMEOUT seconds (default 900), dies, or exits nonzero (the program failed under
-Spike's Gemmini model) leaves no oracle, and the test skips. Run in parallel with `-n 16`.
+MERLIN_CCA_BUDGET scalar instructions (default 100 million; the longest lift,
+conv_with_input_dilation_and_rot180, takes 94 million), following the trace (``oracle``
+``follow``) where a decision rests on an unknown value, such as the program's check of results
+only the accelerator computed; each such decision is an assumption of the lift marked
+``from: trace``. The verdict compares the full command stream: CCA must reach the end of the
+program (or a lowered step budget, explicitly) without leaving the traced path, and issue every
+command Spike executed with the same operands. A Spike that exceeds MERLIN_SPIKE_TIMEOUT seconds
+(default 900), dies, or exits nonzero (matmul_spad and mvin_mvout_spad: Spike's Gemmini model
+has no STORE_SPAD_CMD) leaves no oracle, and the test skips. Run in parallel with `-n 16`.
 """
 
 import json
@@ -79,7 +80,7 @@ def test_cca_lifts_the_full_command_stream_spike_executes(elf, tmp_path):
     if trace is None:
         pytest.skip(f"oracle unavailable: {why}")
     lifted = lift(program, target, registers={"a0": 0, "a1": 0, **oracle.entry_registers(trace)},
-                  budget=int(os.environ.get("MERLIN_CCA_BUDGET", 60_000_000)), max_events=1_000_000,
+                  budget=int(os.environ.get("MERLIN_CCA_BUDGET", 100_000_000)), max_events=1_000_000,
                   path=trace.path)
     result = oracle.compare(trace, lifted)
     assumed = lifted["status"]["assumptions"]
