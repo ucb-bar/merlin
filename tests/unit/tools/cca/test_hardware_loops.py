@@ -1,11 +1,12 @@
-"""Gemmini's LOOP_WS and LOOP_CONV_WS footprints and unroll counts against the RTL's unrolling FSMs.
+"""Gemmini's MVOUT, LOOP_WS and LOOP_CONV_WS footprints and unroll counts against the RTL's FSMs.
 
-The reference below transliterates the iterators of LoopMatmul.scala and LoopConv.scala (gemmini
-8c3f9923) for the 16x16 int8 configuration: ``floorAdd`` steps, tile sizes, the 32-bit DRAM offset
-cast, and each primitive command a loop issues. A primitive MVOUT writes ``rows`` rows of ``cols``
-elements, one store stride apart; a pooled one writes each output pixel ``pool_out_dim`` columns
-per row (StoreController.scala). The declared footprints and counts must give the same bytes and
-the same number of commands.
+The reference below transliterates, for the 16x16 int8 configuration of gemmini 8c3f9923, the
+iterators of LoopMatmul.scala and LoopConv.scala (``floorAdd`` and ``sFloorAdd`` steps, tile
+sizes, the 32-bit DRAM offset cast, input dilation's skipped iterations, and each primitive
+command a loop issues), the request counters of StoreController.scala (plain, pooled and
+one-dimensional MVOUTs, with ``wrappingAdd`` in each register's width) and the rows LoadController.scala
+reads for an MVIN. The declared footprints and counts must give the same bytes and the same number
+of commands.
 """
 
 import itertools
@@ -64,6 +65,131 @@ def _union(rows) -> list:
 
 def _mvout_bytes(mvouts, stride):
     return _union((a + r * stride, a + r * stride + cols * eb) for a, rows, cols, eb in mvouts for r in range(rows))
+
+
+# ---- StoreController ----------------------------------------------------------------------------
+
+def _wrap_add(u, n, max_plus_one, max_bits, u_bits, en=True):
+    """Util.wrappingAdd (Util.scala:17-31): ``max_plus_one - 1`` wraps in its width, the sum in the register's."""
+    if not en:
+        return u
+    m = (1 << max_bits) - 1
+    top = (max_plus_one - 1) & m
+    if top == 0:
+        return 0
+    if n != 0 and u >= (top - n + 1) & m:
+        return (n - (top - u) - 1) & ((1 << u_bits) - 1)
+    return (u + n) & ((1 << u_bits) - 1)
+
+
+def rtl_mvout(address, rows, cols, acc, full, st, counters=(0, 0)):
+    """``(address, bytes)`` of each memory write one MVOUT makes, and the pooling pixel counters it leaves.
+
+    StoreController.scala: ``rows`` is 5 bits and ``cols`` 7 (MvoutRs2), the pool registers 2 and
+    8 bits (GemminiISA.scala:124-135), the row counter 12 bits and the block counter 8 (:54-55).
+    A plain MVOUT sends a request per column block of each row, ``stride`` apart (:127); pooling
+    (``pool_stride`` set, :73) sends one per window position of each ``porows x pocols`` output
+    pixel; one-dimensional mode (``pool_size`` without ``pool_stride``, :74) one per pixel of the
+    ``orows x ocols`` grid, its row counter counting to their product (:144, :217). Pooled and
+    one-dimensional requests go to ``(porow * pool_out_dim + pocol) * stride`` from the address
+    (:136, :167). Counters move on each request (:207-223) and the command ends as :230-309 say.
+    A request writes when ``store_en`` (:184-186): StreamWriter writes ``block * 16`` bytes plus
+    ``len`` elements (DMA.scala:606), full accumulator elements only from an accumulator row read
+    full that is not garbage, as a pooling window position outside the grid is (:131-134,
+    Scratchpad.scala:312-317).
+    """
+    stride = st["stride"]
+    pooling = st["pool_stride"] != 0
+    one_d = st["pool_size"] != 0 and not pooling
+    blocks = (cols // DIM + (cols % DIM != 0)) & 0x7F
+    last_block = (blocks - 1) & 0x7F
+    m1d = st["orows"] * st["ocols"]
+    size_last = (st["pool_size"] - 1) & 3
+    rc = bc = wr = wc = 0
+    pr, pc = counters
+    writes = []
+
+    def fire():
+        nonlocal rc, bc, wr, wc, pr, pc
+        vaddr = address + ((pr * st["pool_out_dim"] + pc) * stride if pooling or one_d else rc * stride)
+        length = ((cols - 1) & 0x7F) % DIM + 1 if bc == last_block else DIM
+        garbage = False
+        if pooling:
+            orow, ocol = pr * st["pool_stride"] + wr - st["upad"], pc * st["pool_stride"] + wc - st["lpad"]
+            garbage = orow < 0 or ocol < 0 or orow >= st["orows"] or ocol >= st["ocols"]
+        wide = acc and full and not garbage
+        if (wr == size_last and wc == size_last) if pooling else bc == last_block:
+            writes.append((vaddr, bc * DIM + length * (4 if wide else 1)))
+        if not pooling:
+            if one_d:
+                pc, pr = _wrap_add(pc, 1, st["ocols"], 8, 8), _wrap_add(pr, 1, st["orows"], 8, 8,
+                                                                        pc == (st["ocols"] - 1) & 0xFF)
+            rc = _wrap_add(rc, 1, m1d, 16, 12) if one_d else _wrap_add(rc, 1, rows, 5, 12, bc == last_block)
+            bc = _wrap_add(bc, 1, blocks, 7, 8)
+        else:
+            window_done = wr == size_last and wc == size_last
+            pixel_row_done = pc == (st["pocols"] - 1) & 0xFF and window_done
+            wc, wr = _wrap_add(wc, 1, st["pool_size"], 2, 2), _wrap_add(wr, 1, st["pool_size"], 2, 2, wc == size_last)
+            pc, pr = (_wrap_add(pc, 1, st["pocols"], 8, 8, window_done),
+                      _wrap_add(pr, 1, st["porows"], 8, 8, pixel_row_done))
+
+    fire()  # waiting_for_command sends the first request
+    for _ in range(1 << 20):
+        if pooling:
+            idle = pr == 0 and pc == 0 and wr == 0 and wc == 0
+            last = idle or (pr == (st["porows"] - 1) & 0xFF and pc == (st["pocols"] - 1) & 0xFF
+                            and wr == size_last and wc == size_last)
+            if not idle:
+                fire()
+            if last:
+                return writes, (pr, pc)
+        else:
+            only = bc == 0 and rc == 0
+            last = bc == last_block and (rc == (m1d - 1) & 0xFFFF if one_d else rc == (rows - 1) & 0x1F)
+            if not only:
+                fire()
+            if last or only:
+                return writes, (pr, pc)
+    raise AssertionError("the MVOUT did not end")
+
+
+PLAIN = {"stride": 40, "pool_stride": 0, "pool_size": 0, "pool_out_dim": 0, "porows": 0, "pocols": 0, "orows": 0,
+         "ocols": 0, "upad": 0, "lpad": 0}
+STORE_CONFIG = {"stride": "host_stride_bytes", "pool_stride": "pool_stride", "pool_size": "pool_size",
+                "pool_out_dim": "pool_out_dim", "porows": "pool_out_rows", "pocols": "pool_out_columns",
+                "orows": "out_rows", "ocols": "out_columns", "upad": "upper_padding", "lpad": "left_padding"}
+ONE_D = {**PLAIN, "pool_size": 1, "orows": 3, "ocols": 5, "pool_out_dim": 7}
+POOLED = {**PLAIN, "pool_stride": 2, "pool_size": 3, "pool_out_dim": 9, "porows": 4, "pocols": 3, "orows": 7,
+          "ocols": 6, "upad": 1, "lpad": 1}
+
+
+@pytest.mark.parametrize("st, rows, cols, acc, full", [
+    (PLAIN, 16, 16, 1, 0), (PLAIN, 5, 40, 0, 0), (PLAIN, 0, 3, 1, 0), (PLAIN, 7, 20, 1, 1), (PLAIN, 3, 0, 1, 0),
+    (ONE_D, 16, 16, 1, 0), (ONE_D, 0, 9, 1, 1), ({**ONE_D, "orows": 0}, 1, 16, 1, 0),
+    ({**ONE_D, "orows": 100, "ocols": 100}, 1, 16, 1, 0), (ONE_D, 1, 17, 1, 0), ({**ONE_D, "pool_size": 3}, 1, 4, 0, 0),
+    (POOLED, 16, 16, 1, 0), (POOLED, 16, 12, 1, 1), (POOLED, 16, 0, 1, 0), (POOLED, 16, 40, 1, 0),
+    ({**POOLED, "porows": 0, "pocols": 2}, 16, 8, 1, 0), ({**POOLED, "pool_size": 0, "upad": 3}, 16, 8, 1, 1),
+    ({**POOLED, "pool_stride": 1, "pool_size": 2, "orows": 3, "ocols": 0}, 16, 8, 1, 1)])
+def test_mvout_writes_exactly_the_bytes_its_store_controller_writes(gemmini, st, rows, cols, acc, full):
+    """Unbounded only for an MVOUT of no columns (its blocks wrap), and a one-dimensional one wider
+    than a block (the RTL asserts it is not, :226) or past the 12-bit row counter."""
+    _, writes, _, consts = gemmini
+    env = {**consts, "host_address": 0x9000, "source_rows": rows, "source_columns": cols,
+           "source_is_accumulator": acc, "source_read_full": full,
+           **{f"CONFIG_CMD.store.{STORE_CONFIG[k]}": v for k, v in st.items()}}
+    written = writes["STORE_CMD"].evaluate(env, MASK)
+    rtl, counters = rtl_mvout(0x9000, rows, cols, acc, full, st)
+    one_d = st["pool_size"] and not st["pool_stride"]
+    if not st["pool_stride"] and cols == 0 or one_d and (cols > DIM or not 0 < st["orows"] * st["ocols"] <= 1 << 12):
+        assert "unbounded" in written
+        return
+    assert written["ranges"] == _union((a, a + n) for a, n in rtl)
+    assert counters == (0, 0)  # the next pooled or one-dimensional MVOUT starts from its first pixel
+
+
+def test_a_one_dimensional_mvout_past_the_row_counter_stops_at_4096_pixels_mid_grid():
+    writes, counters = rtl_mvout(0, 1, 16, 1, 0, {**ONE_D, "orows": 100, "ocols": 100})
+    assert len(writes) == 4096 and counters == (40, 96)  # hence unbounded
 
 
 # ---- LoopMatmul ---------------------------------------------------------------------------------
@@ -213,15 +339,48 @@ def test_loop_ws_reads_a_b_and_d_tiles_with_the_live_load_strides(gemmini):
     assert "unbounded" in _launch(gemmini, "LOOP_WS", config, flags, {**live, "CONFIG_CMD.load.state2.shrink": 1})[1]
 
 
+def test_loop_ws_after_a_launch_that_set_residual_add_otherwise_is_unbounded(gemmini):
+    """LoopMatmul.scala:924 keeps one is_resadd register, which each LOOP_WS sets (:1105) and every unit
+    reads when it takes a loop (:1121-1238): a launch that changes it changes how a loop still running
+    in the other slot loads, executes and stores."""
+    config = {"LOOP_WS_CONFIG_BOUNDS.max_i": 2, "LOOP_WS_CONFIG_BOUNDS.max_j": 2, "LOOP_WS_CONFIG_BOUNDS.max_k": 1,
+              "LOOP_WS_CONFIG_BOUNDS.pad_i": 0, "LOOP_WS_CONFIG_BOUNDS.pad_j": 0, "LOOP_WS_CONFIG_BOUNDS.pad_k": 0,
+              "LOOP_WS_CONFIG_ADDRS_AB.a_address": 0x10000, "LOOP_WS_CONFIG_ADDRS_AB.b_address": 0x20000,
+              "LOOP_WS_CONFIG_ADDRS_DC.d_address": 0, "LOOP_WS_CONFIG_ADDRS_DC.c_address": 0x1000,
+              "LOOP_WS_CONFIG_STRIDES_DC.c_stride": 32, "LOOP_WS_CONFIG_STRIDES_AB.a_stride": 32,
+              "LOOP_WS_CONFIG_STRIDES_AB.b_stride": 32}
+    flags = {k: 0 for k in ("skip_store", "scratchpad_only", "full_c", "activation", "low_d", "skip_load_a",
+                            "skip_load_b", "skip_load_d", "skip_execute", "transpose_a", "transpose_b")}
+    live = {"CONFIG_CMD.store.host_stride_bytes": 32, "CONFIG_CMD.store.pool_stride": 0,
+            "CONFIG_CMD.store.pool_size": 0}
+    for resadd in (0, 1):
+        own = {**flags, "residual_add": resadd}
+        first = _launch(gemmini, "LOOP_WS", config, own, live)[0]  # no LOOP_WS before: no loop is running
+        assert first["ranges"] == [[0x1000, 0x1400]]
+        assert _launch(gemmini, "LOOP_WS", config, own, {**live, "LOOP_WS.residual_add": resadd})[0] == first
+        changed = _launch(gemmini, "LOOP_WS", config, own, {**live, "LOOP_WS.residual_add": 1 - resadd})[0]
+        assert "resadd_steady" in changed["unbounded"]
+        stays = _launch(gemmini, "LOOP_WS", config, {**own, "skip_store": 1},
+                        {**live, "LOOP_WS.residual_add": 1 - resadd})
+        assert "unbounded" in stays[0]  # even a launch that stores nothing
+    assert "unbounded" in _launch(gemmini, "LOOP_WS", config, {**flags, "residual_add": 0},
+                                  {**live, "LOOP_WS.residual_add": None})[0]
+
+
 # ---- LoopConv -----------------------------------------------------------------------------------
 
 def rtl_conv_st(c, store_stride):
-    """LoopConvSt's MVOUTs as written bytes, through StoreController's pooling for pooled ones."""
-    out, ochs = [], c["pochs"]
+    """LoopConvSt's MVOUTs (LoopConv.scala:885-1059) as the bytes StoreController writes for them.
+
+    A pooled conv first sends a store-form CONFIG of its pooling (:928-951), which ConfigMvoutRs1 cuts
+    to 2 and 8 bits; ``None`` when that CONFIG sets neither pool_stride nor pool_size, as each MVOUT
+    then moves out the rows its unset (DontCare) row count says.
+    """
+    out, ochs, n = [], c["pochs"], 0
     if c["output"] == 0:
         return [], 0
     if c["no_pool"]:
-        n = 0
+        st = {**PLAIN, "stride": store_stride}
         for b, orow, ocol, och in itertools.product(range(c["batches"]), range(c["orows"]),
                                                     range(0, c["ocols"], DIM), range(0, ochs, DIM)):
             I, J = min(DIM, c["ocols"] - ocol), min(DIM, ochs - och)
@@ -229,35 +388,36 @@ def rtl_conv_st(c, store_stride):
                 off = ((orow * c["out_cols"] * c["batch_size"] + ocol * c["batch_size"] + b) * c["out_channels"] + och)
             else:
                 off = (b * c["out_rows"] * c["out_cols"] + orow * c["out_cols"] + ocol) * c["out_stride"] + och
-            out.append((c["output"] + (off & 0xFFFFFFFF), I, J, 1))
+            out += rtl_mvout(c["output"] + (off & 0xFFFFFFFF), I, J, 1, 0, st)[0]
             n += 1
-        return _mvout_bytes(out, store_stride), n
-    spans, n = [], 0
-    pool_out_dim, porows, pocols = c["pool_out_cols"] & 0xFF, c["porows"] & 0xFF, c["pocols"] & 0xFF
+        return _union((a, a + k) for a, k in out), n
+    st = {"stride": c["out_stride"] & 0xFFFFFFFF, "pool_stride": c["pool_stride"] & 3, "pool_size": c["pool_size"] & 3,
+          "pool_out_dim": c["pool_out_cols"] & 0xFF, "porows": c["porows"] & 0xFF, "pocols": c["pocols"] & 0xFF,
+          "orows": c["orows"] & 0xFF, "ocols": c["ocols"] & 0xFF, "upad": c["pupad"] & 3, "lpad": c["plpad"] & 3}
+    if not st["pool_stride"] and not st["pool_size"]:
+        return None, None
+    counters = (0, 0)
     for b, och in itertools.product(range(c["batches"]), range(0, ochs, DIM)):
         base = c["output"] + (b * c["pool_out_cols"] * c["pool_out_rows"]) * c["out_stride"] + och
-        J = min(DIM, ochs - och)
+        writes, counters = rtl_mvout(base, 0, min(DIM, ochs - och), 1, 0, st, counters)
+        out += writes
         n += 1
-        for porow, pocol in itertools.product(range(porows), range(pocols)):
-            a = base + (porow * pool_out_dim + pocol) * c["out_stride"]  # StoreController pool_vaddr
-            spans.append((a, a + J))
-    return _union(spans), n
+    return _union((a, a + k) for a, k in out), n
 
 
 CONV = {"batch_size": 2, "out_channels": 20, "out_rows": 5, "out_cols": 7, "pool_out_rows": 3, "pool_out_cols": 4,
         "batches": 2, "orows": 5, "ocols": 7, "pochs": 20, "out_stride": 24, "output": 0x40000, "porows": 3,
-        "pocols": 4, "trans_output_1203": 0, "no_pool": 1}
+        "pocols": 4, "pool_stride": 2, "pool_size": 3, "pupad": 1, "plpad": 0, "trans_output_1203": 0, "no_pool": 1}
 CONFIG_OF = {"batch_size": "1.batch", "out_channels": "1.output_channels", "out_rows": "1.output_rows",
              "out_cols": "1.output_columns", "pool_out_rows": "1.pool_output_rows", "pool_out_cols": "2.pool_output_columns",
              "batches": "2.batches", "pochs": "2.channels", "porows": "2.rows", "pocols": "2.columns",
-             "orows": "4.output_rows", "ocols": "4.output_columns", "out_stride": "4.output_stride",
-             "output": "5.output_address"}
+             "pool_stride": "2.pool_stride", "pool_size": "2.pool_size", "orows": "4.output_rows",
+             "ocols": "4.output_columns", "out_stride": "4.output_stride", "output": "5.output_address"}
 
 
 def _conv(gemmini, c, store_stride, **flags):
     config = {f"LOOP_CONV_WS_CONFIG_{CONFIG_OF[k]}": v for k, v in c.items() if k in CONFIG_OF}
-    config |= {"LOOP_CONV_WS_CONFIG_2.pool_stride": 2, "LOOP_CONV_WS_CONFIG_2.pool_size": 3,
-               "LOOP_CONV_WS_CONFIG_6.input_address": 0, "LOOP_CONV_WS_CONFIG_5.weight_address": 0,
+    config |= {"LOOP_CONV_WS_CONFIG_6.input_address": 0, "LOOP_CONV_WS_CONFIG_5.weight_address": 0,
                "LOOP_CONV_WS_CONFIG_6.bias_address": 0}
     fields = {"no_pool": c["no_pool"], "transpose_output_1203": c["trans_output_1203"], "max_pixels_per_row": 0,
               "transpose_input_3120": 0, "transpose_weight_0132": 0, "transpose_weight_1203": 0, "depthwise": 0,
@@ -270,46 +430,213 @@ def _conv(gemmini, c, store_stride, **flags):
 @pytest.mark.parametrize("change", [{}, {"ocols": 16}, {"ocols": 35, "out_cols": 40}, {"pochs": 33, "out_channels": 40},
                                     {"trans_output_1203": 1}, {"trans_output_1203": 1, "ocols": 20, "out_cols": 20},
                                     {"no_pool": 0}, {"no_pool": 0, "pocols": 260, "pool_out_cols": 300},
-                                    {"output": 0}])
+                                    {"no_pool": 0, "porows": 256, "pool_size": 4}, {"no_pool": 0, "pool_stride": 5},
+                                    {"no_pool": 0, "pool_stride": 4, "pool_size": 1},
+                                    {"no_pool": 0, "pool_stride": 4, "pool_size": 1, "orows": 300, "ocols": 3},
+                                    {"no_pool": 0, "pool_stride": 4, "pool_size": 4}, {"output": 0}])
 def test_loop_conv_ws_writes_exactly_the_pixels_its_store_unit_moves_out(gemmini, change):
     c = {**CONV, **change}
     for store_stride in (c["out_stride"], 9, 200):
         written, _, counts = _conv(gemmini, c, store_stride)
         expected, n = rtl_conv_st(c, store_stride)
+        if expected is None:  # neither pooling nor one-dimensional: the MVOUTs' row counts are unset
+            assert "pool_size" in written["unbounded"]
+            continue
         assert written["ranges"] == expected
         assert counts["STORE_CMD"] == n
 
 
+def _s_floor_add(u, n, max_plus_one, low, en=True):
+    """Util.sFloorAdd (Util.scala:47-54)."""
+    return u if not en else low if u + n > max_plus_one - 1 else u + n
+
+
+def _conv_sizes(c):
+    """LoopConvState.derived_params (LoopConv.scala:1110-1129): unpadded input rows and columns."""
+    dil = c["input_dilated"]
+    kd = c["kernel_dilation"]
+    rows = c["orows"] * c["stride"] + c["krows"] + (kd - 1) * (c["krows"] - 1) - 1 - c["upad"] - c["dpad"]
+    cols = c["ocols"] * c["stride"] + c["kcols"] + (kd - 1) * (c["kcols"] - 1) - 1 - c["lpad"] - c["rpad"]
+    return (rows + dil) >> dil, (cols + dil) >> dil
+
+
+def rtl_conv_input(c):
+    """LoopConvLdInput's MVINs (LoopConv.scala:258-399) and the bytes LoadController reads for them.
+
+    The iterators walk ich, then icol by the block's pixels ``I``, then irow by ``1 << downsample``,
+    then b, from the (undilated) padding; a block that starts outside the image moves in zeros from
+    address 0, which LoadController does not read (LoadController.scala:72, Scratchpad.scala:362).
+    The rest read ``I >> downsample`` rows of ``K`` bytes, the stride its CONFIG gives apart (:281,
+    :329); LoadController's 4-bit row counter reads 16 rows for a count of 0 (LoadController.scala:40,
+    96-170) and one row for stride 0. Returns the MVIN count and the bytes read.
+    """
+    dil, ds, tr = c["input_dilated"], c["downsample"], c["transpose_input_3120"]
+
+    def und(x):
+        return (x + dil) >> dil
+
+    irows, icols = _conv_sizes(c)
+    ichs, batches = c["kchs"], c["batches"]
+    max_chs = min(batches if tr else ichs, 4 * DIM)
+    stride = (c["batch_size"] if tr else c["in_stride"]) << ds
+    b, irow, icol, ich, n, reads = 0, -und(c["upad"]), -und(c["lpad"]), 0, 0, []
+    while True:
+        zeros = irow < 0 or irow >= irows or icol < 0 or icol >= icols
+        if tr:
+            off = ((ich * c["in_cols"] * c["in_rows"] + irow * c["in_cols"] + icol) * batches + b)
+        else:
+            off = ((b * c["in_rows"] * c["in_cols"] + irow * c["in_cols"] + icol) * c["in_stride"] + ich)
+        if icol < 0:
+            I = min(-icol, DIM)
+        elif icol >= icols:
+            I = min(icols + und(c["rpad"]) - icol, DIM)
+        else:
+            I = min(icols - icol, DIM << ds)
+        K = min(batches - b, max_chs) if tr else min(ichs - ich, max_chs)
+        n += 1
+        if not zeros:
+            address, rows = c["input"] + (off & 0xFFFFFFFF), (I >> ds) & 0x1F
+            reads += [(address + r * stride, address + r * stride + K)
+                      for r in range(1 if stride == 0 else rows or 16)]
+        nich = _s_floor_add(ich, 1 if tr else max_chs, ichs, 0)
+        nicol = _s_floor_add(icol, I, icols + und(c["rpad"]), -und(c["lpad"]), nich == 0)
+        nirow = _s_floor_add(irow, 1 << ds, irows + und(c["dpad"]), -und(c["upad"]),
+                             nicol == -und(c["lpad"]) and nich == 0)
+        nb = _s_floor_add(b, max_chs if tr else 1, batches, 0,
+                          nirow == -und(c["upad"]) and nicol == -und(c["lpad"]) and nich == 0)
+        ich, icol, irow, b = nich, nicol, nirow, nb
+        if b == 0 and irow == -und(c["upad"]) and icol == -und(c["lpad"]) and ich == 0:
+            return n, _union(reads)
+
+
+def rtl_conv_execute(c):
+    """LoopConvExecute's PRELOADs, COMPUTE_AND_FLIPs and COMPUTE_AND_STAYs (LoopConv.scala:646-836).
+
+    With input dilation an iteration whose input row or column is odd is skipped: it issues nothing
+    and moves the column by 1 (:646-647, :790-792); otherwise the column moves a block, doubled when
+    dilated. A COMPUTE flips the weights when it is the first since the output pixels last wrapped.
+    """
+    dil, tr, kd = c["input_dilated"], c["transpose_input_3120"], c["kernel_dilation"]
+    ppr = max(c["max_pixels_per_row"], 1)
+    och = krow = kcol = kch = b = orow = ocol = 0
+    new_weights, pre, flips, stays, state = True, 0, 0, 0, "pre"
+    while True:
+        skip = dil and ((krow * kd + orow - c["upad"]) % 2 or (kcol * kd + ocol - c["lpad"]) % 2)
+        if state == "pre":
+            pre += not skip
+            state = "comp"
+            continue
+        if not skip:
+            flips, stays, new_weights = flips + new_weights, stays + (not new_weights), False
+        ocol_it = 1 if skip or tr else DIM << dil
+        nocol = _floor_add(ocol, ocol_it, c["ocols"])
+        norow = _floor_add(orow, 1, c["orows"], nocol == 0)
+        nb = _floor_add(b, DIM if tr else 1, c["batches"], norow == 0 and nocol == 0)
+        wrapped = nb == 0 and norow == 0 and nocol == 0
+        nkch = _floor_add(kch, DIM, c["kchs"], wrapped)
+        nkcol = _floor_add(kcol, ppr, c["kcols"], nkch == 0 and wrapped)
+        nkrow = _floor_add(krow, 1, c["krows"], nkcol == 0 and nkch == 0 and wrapped)
+        noch = _floor_add(och, DIM, c["pochs"], nkrow == 0 and nkcol == 0 and nkch == 0 and wrapped)
+        new_weights = new_weights or wrapped
+        och, krow, kcol, kch, b, orow, ocol = noch, nkrow, nkcol, nkch, nb, norow, nocol
+        if wrapped and not (och or krow or kcol or kch):
+            return pre, flips, stays
+        state = "pre"
+
+
 def rtl_conv_counts(c):
-    """Commands of LoopConvLdBias, LoopConvLdWeight and LoopConvExecute without dilation."""
-    ochs, kchs, mppr = c["pochs"], c["kchs"], max(c["max_pixels_per_row"], 1)
+    """Commands of LoopConvLdBias and LoopConvLdWeight."""
+    ochs, kchs = c["pochs"], c["kchs"]
     bias = sum(1 for _ in itertools.product(range(c["batches"]), range(c["orows"]), range(0, c["ocols"], DIM),
                                             range(0, ochs, min(ochs, 1 * DIM))))
     t = c["transpose_weight_0132"]
     och_it, kch_it = (DIM, min(kchs, 4 * DIM)) if t else (min(ochs, 4 * DIM), DIM)
     weights = len(range(0, ochs, och_it)) * c["krows"] * c["kcols"] * len(range(0, kchs, kch_it))
-    flips = len(range(0, ochs, DIM)) * c["krows"] * len(range(0, c["kcols"], mppr)) * len(range(0, kchs, DIM))
-    b_it, ocol_it = (DIM, 1) if c["transpose_input_3120"] else (1, DIM)
-    return bias, weights, flips, flips * len(range(0, c["batches"], b_it)) * c["orows"] * len(range(0, c["ocols"], ocol_it))
+    return bias, weights
 
 
-@pytest.mark.parametrize("c", [
-    {"pochs": 20, "kchs": 3, "krows": 3, "kcols": 3, "batches": 2, "orows": 5, "ocols": 7, "max_pixels_per_row": 0,
-     "transpose_weight_0132": 0, "transpose_input_3120": 0},
+CONV_IN = {"batch_size": 2, "batches": 2, "in_rows": 9, "in_cols": 9, "in_stride": 3, "kchs": 3, "krows": 3,
+           "kcols": 3, "kernel_dilation": 1, "stride": 1, "orows": 7, "ocols": 7, "upad": 0, "dpad": 0, "lpad": 0,
+           "rpad": 0, "pochs": 20, "input": 0x100000, "transpose_input_3120": 0, "downsample": 0, "input_dilated": 0,
+           "max_pixels_per_row": 0, "transpose_weight_0132": 0}
+IN_CONFIG = {"batch_size": "1.batch", "in_rows": "1.input_rows", "stride": "1.stride", "batches": "2.batches",
+             "pochs": "2.channels", "kchs": "3.kernel_channels", "krows": "3.kernel_rows", "kcols": "3.kernel_columns",
+             "lpad": "3.left_padding", "in_cols": "3.input_columns", "dpad": "3.down_padding", "upad": "3.up_padding",
+             "rpad": "3.right_padding", "kernel_dilation": "4.kernel_dilation", "orows": "4.output_rows",
+             "ocols": "4.output_columns", "in_stride": "4.input_stride", "input": "6.input_address"}
+CONV_INPUTS = [
+    {}, {"upad": 1, "dpad": 1, "lpad": 1, "rpad": 1, "orows": 9, "ocols": 9, "in_stride": 70, "kchs": 70},
+    {"ocols": 40, "in_cols": 42, "lpad": 17, "rpad": 2, "batches": 3, "batch_size": 4},
+    {"downsample": 1, "stride": 2, "krows": 1, "kcols": 1, "orows": 5, "ocols": 20, "in_rows": 10, "in_cols": 40},
+    {"downsample": 1, "stride": 2, "krows": 2, "kcols": 2, "orows": 5, "ocols": 16, "in_rows": 11, "in_cols": 33,
+     "upad": 1, "rpad": 0, "in_cols": 64},
+    {"input_dilated": 1, "orows": 9, "ocols": 9, "upad": 1, "dpad": 1, "lpad": 2, "rpad": 1, "in_rows": 5,
+     "in_cols": 5},
+    {"input_dilated": 1, "orows": 6, "ocols": 40, "upad": 2, "dpad": 0, "lpad": 1, "rpad": 2, "in_rows": 4,
+     "in_cols": 21, "kernel_dilation": 2, "krows": 2, "max_pixels_per_row": 2},
+    {"transpose_input_3120": 1, "batches": 20, "batch_size": 24, "kchs": 5, "in_rows": 9, "in_cols": 9},
+    {"transpose_input_3120": 1, "batches": 70, "batch_size": 70, "ocols": 30, "in_cols": 32, "upad": 1, "lpad": 1},
+    {"transpose_input_3120": 1, "downsample": 1, "stride": 2, "krows": 1, "kcols": 1, "orows": 4, "ocols": 17,
+     "in_rows": 8, "in_cols": 34, "batches": 5, "batch_size": 5},
+    {"transpose_input_3120": 1, "input_dilated": 1, "batches": 18, "batch_size": 18, "orows": 7, "ocols": 7,
+     "upad": 1, "lpad": 1, "dpad": 1, "rpad": 1, "in_rows": 4, "in_cols": 4, "kernel_dilation": 3},
+]
+
+
+def _conv_input(gemmini, c):
+    config = {f"LOOP_CONV_WS_CONFIG_{IN_CONFIG[k]}": v for k, v in c.items() if k in IN_CONFIG}
+    config |= {"LOOP_CONV_WS_CONFIG_5.weight_address": 0, "LOOP_CONV_WS_CONFIG_5.output_address": 0,
+               "LOOP_CONV_WS_CONFIG_6.bias_address": 0}
+    fields = {k: c[k] for k in ("transpose_input_3120", "downsample", "input_dilated", "max_pixels_per_row",
+                                "transpose_weight_0132")}
+    fields |= {"no_pool": 1, "depthwise": 0, "transpose_weight_1203": 0, "transpose_output_1203": 0, "no_bias": 0}
+    return _launch(gemmini, "LOOP_CONV_WS", config, fields, {})
+
+
+@pytest.mark.parametrize("change", CONV_INPUTS)
+def test_loop_conv_ws_reads_exactly_the_input_its_load_unit_moves_in(gemmini, change):
+    c = {**CONV_IN, **change}
+    _, read, counts = _conv_input(gemmini, c)
+    mvins, expected = rtl_conv_input(c)
+    assert read["ranges"] == expected
+    assert counts["LOAD_CMD"] == mvins
+    _, read, counts = _conv_input(gemmini, {**c, "input": 0})
+    assert read["ranges"] == [] and counts["LOAD_CMD"] == 0
+
+
+def test_a_downsampled_input_block_of_one_pixel_reads_sixteen_rows():
+    c = {**CONV_IN, **CONV_INPUTS[4]}
+    assert _conv_sizes(c)[1] == 33  # pixels 0, 2, .., 30, then a block of pixel 32 alone, moved in as 0 rows
+    _, reads = rtl_conv_input(c)
+    assert max((a - c["input"]) // c["in_stride"] % c["in_cols"] for a, _ in reads) == 32 + 2 * 15
+
+
+def test_loop_conv_ws_input_offsets_past_32_bits_are_unbounded(gemmini):
+    c = {**CONV_IN, "in_stride": 1 << 16, "in_rows": 1 << 10, "in_cols": 1 << 10}
+    assert "1 << 32 does not hold" in _conv_input(gemmini, c)[1]["unbounded"]
+
+
+@pytest.mark.parametrize("c", CONV_INPUTS + [
     {"pochs": 70, "kchs": 90, "krows": 1, "kcols": 7, "batches": 17, "orows": 2, "ocols": 33, "max_pixels_per_row": 3,
-     "transpose_weight_0132": 1, "transpose_input_3120": 1}])
+     "transpose_weight_0132": 1, "transpose_input_3120": 1},
+    {"input_dilated": 1, "pochs": 40, "kchs": 20, "krows": 4, "kcols": 5, "orows": 3, "ocols": 70, "upad": 3,
+     "lpad": 0, "kernel_dilation": 3, "max_pixels_per_row": 3},
+    {"input_dilated": 1, "transpose_input_3120": 1, "batches": 33, "orows": 1, "ocols": 2, "krows": 2, "kcols": 2,
+     "upad": 1, "lpad": 1, "kernel_dilation": 2},
+    {"input_dilated": 1, "orows": 1, "ocols": 1, "krows": 3, "kcols": 3}])  # odd kernel rows and columns all skipped
 def test_loop_conv_ws_unrolls_into_the_commands_its_units_issue(gemmini, c):
-    config = {"LOOP_CONV_WS_CONFIG_2.channels": c["pochs"], "LOOP_CONV_WS_CONFIG_3.kernel_channels": c["kchs"],
-              "LOOP_CONV_WS_CONFIG_3.kernel_rows": c["krows"], "LOOP_CONV_WS_CONFIG_3.kernel_columns": c["kcols"],
-              "LOOP_CONV_WS_CONFIG_2.batches": c["batches"], "LOOP_CONV_WS_CONFIG_4.output_rows": c["orows"],
-              "LOOP_CONV_WS_CONFIG_4.output_columns": c["ocols"], "LOOP_CONV_WS_CONFIG_5.weight_address": 1,
-              "LOOP_CONV_WS_CONFIG_6.bias_address": 1, "LOOP_CONV_WS_CONFIG_6.input_address": 1,
-              "LOOP_CONV_WS_CONFIG_5.output_address": 0}
-    fields = {k: c[k] for k in ("max_pixels_per_row", "transpose_weight_0132", "transpose_input_3120")}
-    fields |= {"input_dilated": 0, "no_pool": 1, "depthwise": 0, "transpose_weight_1203": 0, "no_bias": 0}
+    c = {**CONV_IN, **c}
+    config = {f"LOOP_CONV_WS_CONFIG_{IN_CONFIG[k]}": v for k, v in c.items() if k in IN_CONFIG}
+    config |= {"LOOP_CONV_WS_CONFIG_5.weight_address": 1, "LOOP_CONV_WS_CONFIG_6.bias_address": 1,
+               "LOOP_CONV_WS_CONFIG_5.output_address": 0}
+    fields = {k: c[k] for k in ("max_pixels_per_row", "transpose_weight_0132", "transpose_input_3120", "input_dilated",
+                                "downsample")}
+    fields |= {"no_pool": 1, "depthwise": 0, "transpose_weight_1203": 0, "no_bias": 0}
     _, _, counts = _launch(gemmini, "LOOP_CONV_WS", config, fields, {})
-    bias, weights, flips, matmuls = rtl_conv_counts(c)
+    bias, weights = rtl_conv_counts(c)
+    preloads, flips, stays = rtl_conv_execute(c)
     assert (counts["LOAD3_CMD"], counts["LOAD2_CMD"]) == (bias, weights)
     assert (counts["COMPUTE_AND_FLIP_CMD"], counts["PRELOAD_CMD"], counts["COMPUTE_AND_STAY_CMD"]) == \
-        (flips, matmuls, matmuls - flips)
+        (flips, preloads, stays)
+    assert counts["LOAD_CMD"] == rtl_conv_input(c)[0]
     assert counts["CONFIG_CMD"] == 3 + c["transpose_input_3120"]
