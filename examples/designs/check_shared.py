@@ -4,6 +4,7 @@ import argparse
 import json
 
 from merlin.contracts import load_design
+from merlin.contracts.forbidden import KEY as COMPILER_USE
 from merlin.contracts.isa import decode, decode_payload, encode, encode_payload
 
 
@@ -19,13 +20,17 @@ def check(spec, *, specir=False):
         spaces = [AddressSpace(name, **space) for name, space in design.software["address_spaces"].items()]
         if program_abi(*spaces, completion=design.software["programming"]["completion"])["address_spaces"] != design.software["address_spaces"]:
             raise ValueError("SpecIR address units differ from the shared description")
-    for mode in design.isa["instructions"]:
+    # SpecIR's consumers read the hardware records. ``compiler_use`` is Merlin's annotation of what its
+    # compilers may emit, which the authored source does not declare, so they get the rows without it.
+    native = [{key: value for key, value in mode.items() if key != COMPILER_USE}
+              for mode in design.isa["instructions"]]
+    for mode, native_mode in zip(design.isa["instructions"], native):
         operands = {field["name"]: field.get("minimum", 0) for field in mode["operands"]}
         word = encode(design.isa["instructions"], mode["id"], operands)
         if decode(design.isa["instructions"], word) != (mode["id"], operands):
             raise ValueError("instruction round-trip failed")
-        if specir and (other_encode(design.isa["instructions"], mode["id"], operands) != word
-                       or other_decode(design.isa["instructions"], word) != (mode["id"], operands)):
+        if specir and (other_encode(native, mode["id"], operands) != word
+                       or other_decode(native, word) != (mode["id"], operands)):
             raise ValueError("SpecIR instruction interpretation differs")
         counts["instructions"] += 1
         for form in mode.get("payloads", ()):
@@ -34,8 +39,8 @@ def check(spec, *, specir=False):
             if selector := form.get("selector"):
                 operands[selector["register"]][selector["field"]] = selector["value"]
             values = encode_payload(mode, form["name"], operands)
-            if specir and (other_encode_payload(mode, form["name"], operands) != values
-                           or other_payload(mode, values) != decode_payload(mode, values)):
+            if specir and (other_encode_payload(native_mode, form["name"], operands) != values
+                           or other_payload(native_mode, values) != decode_payload(mode, values)):
                 raise ValueError("SpecIR payload interpretation differs")
             counts["payloads"] += 1
     for function in design.numerics["functions"].values():

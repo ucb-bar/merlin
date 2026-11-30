@@ -1,9 +1,10 @@
 """The design's forbidden instructions in what an out-of-tree compiler emits.
 
-A design may forbid its compilers some instructions (``software.forbidden_instructions``,
+A design's ISA may forbid its compilers some instructions (``isa.<instruction>.compiler_use``,
 :mod:`merlin.contracts.forbidden`): Gemmini forbids its hardware loops, ``LOOP_WS`` and
-``LOOP_CONV_WS`` with their configuration commands. They stay in the generated machine dialect, so
-a compiler can name and recognize them, but a compiled program must not issue them.
+``LOOP_CONV_WS`` with their configuration commands, which MX-Gemmini allows. They stay in the
+generated machine dialect, so a compiler can name and recognize them, but a compiled program must
+not issue them. A design that forbids nothing is not scanned.
 
 ``merlin oot check`` (the ``format`` tier) compiles one small fresh program of every family the
 manifest accepts with the repository's own driver (under ``codex sandbox`` when grading, that is
@@ -145,7 +146,7 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
     policy = load(None, design)
     if policy is None or manifest.kind != "compiler":
         return []
-    rules = ", ".join(sorted({r.source for r in policy.rules.values()}))
+    rules = f"the {len(policy.rules)} instruction(s) the {policy.target} ISA forbids (compiler_use)"
     if manifest.build:
         return [("warning", CODE, f"not checked against {rules}: the compiler has a build step; the probe builds it")]
     kinds = tuple(k for k in manifest.accepts if k in PROGRAMS or forms.is_form(k))

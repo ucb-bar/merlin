@@ -1,1 +1,1 @@
-Use Python with xDSL for dialects and rewrites. Keep `merlin-oot.json`'s chain as scaffolded unless you add a level, and keep `NOTES.md` current. Never emit an instruction the design forbids (`forbidden_instructions` in `$DESIGN/sw.py`).
+Use Python with xDSL for dialects and rewrites. Keep `merlin-oot.json`'s chain as scaffolded unless you add a level, and keep `NOTES.md` current. Never emit an instruction the design forbids (`"compiler_use": {'policy': 'forbidden', ...}` on its row in `$DESIGN/isa.py`).

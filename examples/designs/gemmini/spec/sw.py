@@ -128,16 +128,4 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                                                                           'and its visibility to the '
                                                                           'software completion event.'}},
                                 'engine': {'region': 'examples.designs.gemmini.spec.block.sequencer.ReservationStation.report_completions'}}},
- 'forbidden_instructions': {
-     'hardware_loop': {
-         'instructions': ['LOOP_WS', 'LOOP_WS_CONFIG_BOUNDS', 'LOOP_WS_CONFIG_ADDRS_AB', 'LOOP_WS_CONFIG_ADDRS_DC',
-                          'LOOP_WS_CONFIG_STRIDES_AB', 'LOOP_WS_CONFIG_STRIDES_DC', 'LOOP_WS_CONFIG_SPAD_AB',
-                          'LOOP_WS_CONFIG_SPAD_C', 'LOOP_CONV_WS', 'LOOP_CONV_WS_CONFIG_1', 'LOOP_CONV_WS_CONFIG_2',
-                          'LOOP_CONV_WS_CONFIG_3', 'LOOP_CONV_WS_CONFIG_4', 'LOOP_CONV_WS_CONFIG_5',
-                          'LOOP_CONV_WS_CONFIG_6'],
-         'reason': 'LOOP_WS and LOOP_CONV_WS hand tiling, local addressing and command order to the '
-                   "accelerator's own loop unrollers, which then issue MVIN, PRELOAD, COMPUTE and MVOUT "
-                   'commands no compiler planned or checked. A compiler for this design issues those '
-                   'commands itself. The loop instructions and their configuration commands stay in the ISA '
-                   'so programs that use them can be recognized.'}},
  'unresolved': ['Bind the platform host-memory visibility event before claiming completed device execution.']}

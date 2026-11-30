@@ -23,7 +23,7 @@
       "source_path": "examples/designs/gemmini/spec/isa.py",
       "differs_from_source_commit": true,
       "reference_sha256": "a2497665d94402594e1703a11489d37e54ec6e6ab65fecb33dba4fed4bd82372",
-      "sha256": "2b16132ce26cc694471a0aa0dd6b50dcdf2ffb3c982df3fe3dfedd6e018209bb"
+      "sha256": "6a9d1b6cb061815f89a7bb19f7cd303f6bd23b8f01d6a8085779e83581ba1775"
     },
     {
       "path": "spec/app.py",
