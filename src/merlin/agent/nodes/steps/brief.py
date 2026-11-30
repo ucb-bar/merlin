@@ -37,6 +37,10 @@ every level (:func:`objective_brief`): each round's score, or ``regression`` whe
 gating tier; the incumbent (the best round so far, which the run keeps); what counts as an
 improvement; and the budget left.
 
+A run the stage driver started (:mod:`merlin.agent.stages`) adds its stage section
+(``config.stage_brief``: the stage goal, the regression gates, the incumbent, the budget, the
+arm's focus) to every brief.
+
 Two additions do not come from the rounds:
 
 - an operator notice: ``<run_dir>/notice.md``, if present, is appended once and
@@ -536,6 +540,7 @@ class Brief:
             collect(ctx.state, ctx.grades, ctx.run_dir)
         parts = [build(ctx.state, ctx.config.experiment.feedback_level)]
         parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
+        parts.append(ctx.config.stage_brief)
         if "unused-tools" in ctx.config.experiment.feedback:
             parts.append(unused_tools(ctx.state, ctx.merlin_tools))
         parts.append(take_notice(ctx.run_dir, ctx.round_dir))

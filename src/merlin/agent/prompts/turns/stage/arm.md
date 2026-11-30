@@ -1,0 +1,1 @@
+This is generation $generation of $generations, arm $arm of $arms. When this run stops, its best version is graded again, together with the other arms' versions and the incumbent, on the same programs and against the same baseline. The version that passes every gate and ranks best becomes the incumbent the next generation or stage starts from.

@@ -11,6 +11,10 @@ tools/bound/<tool>.md  the guide when the run supplies its inputs   once per thr
 tools/_bound.md        which inputs the run supplies to a tool      once per thread
 turns/task.md          the task, at the start of a thread           first turn of a thread
 turns/continue.md      the nudge after the feedback brief           later turns
+turns/seed.md          where a seeded run starts                    first brief of a seed
+turns/stage.md         a stage's goal, gates, incumbent, budget     every brief of a stage
+turns/stage/*.md       a stage brief's goal, focus, integration,    every brief of a stage
+                       repair sections
 review/*.md            the pieces of a review request               each review turn
 =====================  ===========================================  ========================
 
