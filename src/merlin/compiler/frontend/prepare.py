@@ -113,22 +113,26 @@ def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, r
     checker.check("C01", "E", [f for f in functions if f not in entry] if len(entry) == 1 else functions or ["<none>"],
                   f"expected exactly one function @{program.entry} with a body")
     checker.check("C02", "E", [op for op in module.walk() if op.name == "func.call"], "opaque func.call ops")
-    unregistered = [op for op in module.walk() if op.name == "builtin.unregistered"]
+    from merlin.compiler.interface.tiles import SOURCE
+
+    tiles = [op for op in module.walk() if ir.op_name(op) == SOURCE]
+    allowed_elements = ALLOWED_ELEMENTS | ({"bf16", "f8E4M3FN"} if tiles else set())
+    unregistered = [op for op in module.walk() if op.name == "builtin.unregistered" and ir.op_name(op) != SOURCE]
     if received:
         unregistered = [op for op in unregistered if ir.op_name(op) != quant.QUANTIZE]
     checker.check("C03", "E", unregistered, "unregistered ops")
     checker.check("C04", "E", [op for op in module.walk()
-                               if ir.op_name(op).split(".")[0] not in ALLOWED_DIALECTS | ({"quant_ext"} if received else set())
+                               if ir.op_name(op) != SOURCE and ir.op_name(op).split(".")[0] not in ALLOWED_DIALECTS | ({"quant_ext"} if received else set())
                                or (op.name.startswith("cf.") and op.name != "cf.assert")],
                   f"ops outside {sorted(ALLOWED_DIALECTS)}")
     dynamic, elements = [], []
     for op, value_type in _tensor_types(module):
         if any(d < 0 for d in value_type.get_shape()):
             dynamic.append(op)
-        if str(value_type.element_type) not in ALLOWED_ELEMENTS:
+        if str(value_type.element_type) not in allowed_elements:
             elements.append(op)
     checker.check("C05", "E", dynamic, "dynamic tensor shapes")
-    checker.check("C06", "E", elements, f"element types outside {sorted(ALLOWED_ELEMENTS)}")
+    checker.check("C06", "E", elements, f"element types outside {sorted(allowed_elements)}")
     checker.check("C14", "E", [op for op in module.walk() if ir.op_name(op).split(".")[0] in ("torch", "aten")],
                   "framework dialect ops")
     checker.check("C14", "W", [op for op in module.walk() if op.name in ("linalg.matmul", "linalg.batch_matmul")],

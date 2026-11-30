@@ -454,22 +454,24 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
            isa, tools, unpinned, sims, design, keep, jobs, priority) -> Grading:  # fmt: skip
     manifests, choice = engine_for(versions, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
                                    sims=sims, design=design)  # fmt: skip
-    drawn: dict[tuple[str, ...], list] = {}
-    costs: dict[tuple[str, ...], list[float]] = {}
+    drawn = {}
+    costs = {}
     lanes: list[Lane] = []
     for version, manifest in zip(versions, manifests, strict=True):
         kinds = tuple(families or manifest.accepts)
-        if kinds not in drawn:
-            drawn[kinds] = draw(count, seed, kinds=kinds, max_dim=max_dim, unit=manifest.target)
-            costs[kinds] = execution.expected_costs(drawn[kinds])
-        programs = drawn[kinds]
+        key = (kinds, getattr(manifest, "tile_mappings", ()), manifest.target if "dispatch_tile" in kinds else None)
+        if key not in drawn:
+            drawn[key] = draw(count, seed, kinds=kinds, max_dim=max_dim, unit=manifest.target,
+                                manifest=manifest, design=design)
+            costs[key] = execution.expected_costs(drawn[key])
+        programs = drawn[key]
         lane_out = out / version.label
         report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(lane_out))
         identity = None if keep else execution._identity(version.repo, manifest, report, tools, isa,
                                                          batch=choice.engine.batch)  # fmt: skip
         keys = [execution._key(identity, p, i, seed) if identity else None for i, p in enumerate(programs)]
         lanes.append(Lane(version, manifest, resolve(version.repo), programs, report, lane_out, keys=keys,
-                           found=[execution._reused(key) if key else None for key in keys], costs=costs[kinds],
+                           found=[execution._reused(key) if key else None for key in keys], costs=costs[key],
                            shares=[(p.text, i) for i, p in enumerate(programs)]))  # fmt: skip
 
     def materials(share: tuple[str, int]) -> tuple[list, list, None]:  # seeded inputs and the reference's outputs

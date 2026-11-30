@@ -117,7 +117,7 @@ def _probe(args) -> int:
 def _compile(args) -> int:
     try:
         record = probe.compile(_repo(args), args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
-                               bundle=args.bundle)
+                               bundle=args.bundle, context=args.context)
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -622,6 +622,7 @@ def register(commands) -> None:
     comp.add_argument("--out", type=Path, required=True)
     comp.add_argument("--timeout", type=float, default=600.0)
     comp.add_argument("--sandbox", action="store_true", help="run the repository's code under codex sandbox")
+    comp.add_argument("--context", type=Path, help="context.json emitted for this program by oot lower")
     comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
     comp.set_defaults(func=_compile)
     new = commands.add_parser("new", help="create a repository in the merlin.oot layout")
