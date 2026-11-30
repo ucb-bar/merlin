@@ -1,0 +1,1 @@
+Goal: repair the stage's winner. This is the stage's repair run: it stops as soon as every gating tier passes, and the confirm tiers then grade its result again. The result replaces the winner only if it passes every gate and the confirm tiers. $objective
