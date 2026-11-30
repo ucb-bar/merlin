@@ -31,11 +31,11 @@ Imports flow one way: `codex`, `prompts` <- `nodes`, `experiments`, `subagents` 
 
 ```sh
 PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json
-PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3 --run-dir out/agent/el3
-PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3 --without cca --run-dir out/agent/el3-cca
+PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3   # out/experiments/misc/requantize/runs/<id>
+PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3 --without cca --run-dir out/scratch/el3-cca
 PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --loop review --runner sdk
-PYTHONPATH=src python -m merlin.agent status out/agent/el3
-PYTHONPATH=src python -m merlin.agent final examples/agent/requantize/run.json --run-dir out/agent/el3   # grade final tiers again
+PYTHONPATH=src python -m merlin.agent status out/experiments/misc/requantize/runs/<id>
+PYTHONPATH=src python -m merlin.agent final examples/agent/requantize/run.json   # grade the newest run's final tiers again
 PYTHONPATH=src python -m merlin.agent tools examples/agent/requantize/run.json --level 4   # what would be granted; runs nothing
 PYTHONPATH=src python -m merlin.agent levels
 PYTHONPATH=src python -m merlin.agent loops
@@ -352,7 +352,7 @@ The architect checks the budgets, builds a `RoundContext`, and runs the loop's s
 ```
 
 - Relative paths resolve against the config file.
-- `workspace` defaults to `<run_dir>/workspace`, and `run_dir` to `./out/agent/<name>`.
+- `workspace` defaults to `<run_dir>/workspace`, and `run_dir` to a new `out/experiments/<design>/<experiment>/runs/<UTC time>-<config stem>/`: the design and experiment come from the config's folder `examples/designs/<design>/experiments/<experiment>/`, else `misc/<name>` (or `"design"` in the config). `--resume` and `final` without `--run-dir` take the newest run of the config. The run writes `run.json` there and updates the experiment's `experiment.json` ([docs/out-layout.md](../../../docs/out-layout.md)).
 - `task.tool_inputs` (`{"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS_DIR"}}`) binds tool parameters to files the run supplies; see [How tools reach the agent](#how-tools-reach-the-agent). A value is a path relative to the config, or `$NAME` (optionally `$NAME/sub/path`) for a machine path from the environment or `.env`. Bound paths join the hidden paths of every arm (and so `MERLIN_LOOP_DENY`). A run refuses to start when a `$NAME` is unset (the path could not be hidden) or when an input of a granted tool is missing. `grant.json` and `reproduce.json` record each input's path and sha256 (of a directory: its files and their names) and whether the grant received it.
 - A grading tier prints one JSON verdict (`{"passed", "score", "summary", "checks": [...]}`, optionally `"metrics"` and `"artifacts"`) and can read `MERLIN_LOOP_WORKSPACE`, `MERLIN_LOOP_ROUND`, `MERLIN_LOOP_RUN_DIR` and `MERLIN_LOOP_DENY`; final tiers also `MERLIN_FINAL` and `MERLIN_EVAL_SEED`.
 - A crash, timeout or missing verdict is a `grader_error`, never a failing grade (in an advisory tier it is only noted). A tier may be `"final": true` or `"advisory": true`, not both.
