@@ -199,7 +199,7 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
 
 def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
     """Refuse a dispatch whose mapping or exit issues an instruction its design forbids."""
-    from merlin.contracts.forbidden import forbidden, instruction_uses, refuse
+    from merlin.contracts.isa.policy import forbidden, instruction_uses, refuse
 
     by_name = {d.name: d for d in designs}
     for unit, region, sites in placement.regions:

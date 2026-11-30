@@ -9,8 +9,8 @@ from merlin.compiler.discovery.certificate import check_certificate, projected_c
 from merlin.compiler.discovery.finite_operand import finite_operand_terms, finite_operand_witness
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
-from merlin.contracts.quant_proof import floating_recipe
-from merlin.testgen.float_quant import _inputs, _model
+from merlin.contracts.numerics.proof import floating_recipe
+from merlin.testgen.quantization.floating import _inputs, _model
 
 
 @pytest.fixture(scope="module")
@@ -19,7 +19,7 @@ def capture():
     convert = pytest.importorskip("m2m.api").convert
     pytest.importorskip("torchao.float8.float8_utils")
     design = load_design(Path(__file__).resolve().parents[1] / "spec")
-    from merlin.contracts.virtual import virtual_tile_signatures
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
     mapping, = virtual_tile_signatures(design)
     recipe = floating_recipe(design, mapping)
     module = _model(recipe)

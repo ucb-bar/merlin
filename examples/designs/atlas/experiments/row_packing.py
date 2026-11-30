@@ -6,14 +6,14 @@ from pathlib import Path
 from random import Random
 
 from merlin.contracts import load_design
-from merlin.contracts.tile_runner import run
-from merlin.contracts.virtual import virtual_files
+from merlin.contracts.dialects.tile_runner import run
+from merlin.contracts.dialects.virtual import virtual_files
 from merlin.testgen.eqsat import generate
 
 
 def verify(spec, directory, lean_project=None, lake="lake"):
     design = load_design(spec)
-    from merlin.contracts.virtual import virtual_tile_signatures
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
     mapping, = virtual_tile_signatures(design)
     row = design.software["mappings"][mapping]
     m, n, k = row["tile"]

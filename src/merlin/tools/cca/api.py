@@ -130,7 +130,7 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
     stopped, or a branch went the other way) is reported with ``executed`` 0. ``elf`` may be a
     relocatable object, lifted from ``entry`` with its sections placed as in :func:`lift`.
     """
-    from merlin.contracts.forbidden import forbidden
+    from merlin.contracts.isa.policy import forbidden
     from merlin.contracts.io import load_design
 
     tgt = load_target(Path(target), Path(facts))

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from merlin.compiler.frontend import ir
-from merlin.testgen import workload_panel as panels
+from merlin.testgen.workload import panel as panels
 
 
 @pytest.mark.parametrize("weight_on_left", (True, False))

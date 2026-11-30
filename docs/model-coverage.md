@@ -111,7 +111,7 @@ The other paths:
 - **Whole-phase grading** (`phase.py`) compiles the whole prepared module and checks every output against the bundle. Two tiers use it:
   - `public-phase` grades the frontend fixture: one 3x3 im2col conv (16x27x4), LayerNorm, GELU, mean and ReLU. It has no residual add, no pool, no stride 2, no 1x1 or 7x7 conv.
   - `whole-phase` grades the full model at `cycle-accurate`. A ResNet-50 phase is about 10^9 cycles (history, below), and Verilator runs about 3,000 cycles/s. The tier's 18,000 s limit cannot cover that, so in practice no ResNet-50 phase is ever graded.
-- **testgen** (`src/merlin/testgen/`) draws design-derived matrix cases (`cases.py`), captures workloads (`study.py`, `workload.py`), and describes device regions and the residual host work of a prepared program (`dispatch.py`). It generates no grader programs. Nothing in it executes non-contraction work.
+- **testgen** (`src/merlin/testgen/`) draws design-derived matrix cases (`matmul/cases.py`), captures workloads (`workload/capture.py`, `workload/materialize.py`), and describes device regions and the residual host work of a prepared program (`support/dispatch.py`). It generates no grader programs. Nothing in it executes non-contraction work.
 
 | ResNet-50 pattern | Correctness tested? | Performance measured? | Tier / fidelity | In the graded kernel, or host code outside it? |
 |---|---|---|---|---|

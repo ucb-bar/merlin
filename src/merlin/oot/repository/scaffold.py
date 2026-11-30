@@ -116,7 +116,7 @@ def create(
     schemes = SCHEMES
     if design is not None:
         from merlin.contracts import load_design
-        from merlin.contracts.machine import machine_files
+        from merlin.contracts.dialects.machine import machine_files
         from .scheme_contracts import design_schemes
 
         spec = load_design(design)

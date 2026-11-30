@@ -8,7 +8,7 @@ from xdsl.dialects import arith, builtin, equivalence, func, math as xmath
 from xdsl.ir import Block, Region
 
 from merlin.contracts.isa import decode, decode_payload, encode, encode_payload
-from merlin.contracts.readout import SCALED
+from merlin.contracts.numerics.readout import SCALED
 
 
 def _units(value):

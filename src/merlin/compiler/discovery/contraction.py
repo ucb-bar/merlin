@@ -4,8 +4,8 @@ import math
 from itertools import product
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.arithmetic import signed_bounds, signed_dot_derivation
-from merlin.contracts.readout import SCALED
+from merlin.contracts.numerics.arithmetic import signed_bounds, signed_dot_derivation
+from merlin.contracts.numerics.readout import SCALED
 
 
 def _const(value):

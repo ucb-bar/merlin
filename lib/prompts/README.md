@@ -1,6 +1,6 @@
 # Prompts
 
-Optimization guidance for compiler-author agents, written per architecture class rather than per design. `merlin lib prompts SPEC` derives the design's traits (`merlin.contracts.traits`) and selects every prompt whose `requires` traits are all present and, when `any` is non-empty, at least one of whose `any` traits is present.
+Optimization guidance for compiler-author agents, written per architecture class rather than per design. `merlin lib prompts SPEC` derives the design's traits (`merlin.contracts.hardware.traits`) and selects every prompt whose `requires` traits are all present and, when `any` is non-empty, at least one of whose `any` traits is present.
 
 | Directory | Guidance on |
 | --- | --- |

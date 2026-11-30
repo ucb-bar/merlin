@@ -6,12 +6,14 @@ In VS Code, open this Merlin folder and use **File → Add Folder to Workspace**
 
 ## Implementation
 
+Open the [design contracts](src/merlin/contracts/README.md) to follow spec loading, numerical rules and ISA-derived dialects. The [test generation guide](src/merlin/testgen/README.md) maps each CLI command to its source and the files it writes in an OOT repository. Agent-run instructions live in [agent/prompts](src/merlin/agent/prompts/). The [optimization prompt library](lib/prompts/README.md) explains how Merlin selects compiler guidance from hardware traits.
+
 | Change | Source | Evidence |
 |---|---|---|
 | One compiler interface for whole phases | [Mixed-program compiler and loader](out/experiments/atlas/oot/python/atlas_mlir_native/mixed.py) · [Minimal matrix product example](out/experiments/atlas/oot/examples/merlin_models/mixed_example.py) | [Host-only and mixed programs from the same input](out/experiments/atlas/oot/out/merlin-full-model/anonymous/) |
 | Tile dimensions, storage and continuation limits | [Atlas spec](examples/designs/atlas/spec/) · [OOT ABI validation](out/experiments/atlas/oot/python/atlas_mlir_native/tile_abi.py) | [Runtime and variable-capacity tests](out/experiments/atlas/oot/tests/test_model_executor.py) |
 | Platform-owned CCA object placement | [Gemmini platform](examples/designs/gemmini/cca.json) · [ELF loader](src/merlin/tools/cca/objects.py) | [Linked and relocatable RISC-V tests](tests/integration/tools/cca/test_objects.py) |
-| Workload-derived test frequencies | [Workload declarations](examples/designs/atlas/spec/app.py) · [Profile extraction](src/merlin/testgen/family_profile.py) · [Grader sampling](src/merlin/oot/grading/families.py) | [Source witnesses and counts](out/experiments/atlas/oot/out/merlin-full-model/resnet50_v1_5/capsules/family-profile.json) · [Generated test suite](out/experiments/atlas/oot/out/merlin-full-model/resnet50_v1_5/capsules/README.md) |
+| Workload-derived test frequencies | [Workload declarations](examples/designs/atlas/spec/app.py) · [Profile extraction](src/merlin/testgen/workload/families.py) · [Grader sampling](src/merlin/oot/grading/families.py) | [Source witnesses and counts](out/experiments/atlas/oot/out/merlin-full-model/resnet50_v1_5/capsules/family-profile.json) · [Generated test suite](out/experiments/atlas/oot/out/merlin-full-model/resnet50_v1_5/capsules/README.md) |
 
 ## Executed programs
 

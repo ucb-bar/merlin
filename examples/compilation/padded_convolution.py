@@ -6,8 +6,8 @@ from pathlib import Path
 from random import Random
 import struct
 
-from merlin.contracts.tile_runner import run
-from merlin.contracts.virtual import virtual_files
+from merlin.contracts.dialects.tile_runner import run
+from merlin.contracts.dialects.virtual import virtual_files
 
 
 def _nearest_bf16(value):

@@ -135,7 +135,7 @@ def integer_contraction_derivation(op: Any) -> dict | None:
 
 def _signed_dot_body(block):
     """Prove the yielded i32 expression is acc + sext(lhs) * sext(rhs)."""
-    from merlin.contracts.equivalence import prove_equation
+    from merlin.contracts.numerics.equivalence import prove_equation
 
     lhs, rhs, acc = (["arg", name] for name in ("lhs", "rhs", "acc"))
     if [str(arg.type) for arg in block.args] != ["i8", "i8", "i32"]:

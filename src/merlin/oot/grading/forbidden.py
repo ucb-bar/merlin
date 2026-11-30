@@ -1,7 +1,7 @@
 """The design's forbidden instructions in what an out-of-tree compiler emits.
 
 A design's ISA may forbid its compilers some instructions (``isa.<instruction>.compiler_use``,
-:mod:`merlin.contracts.forbidden`): Gemmini forbids its hardware loops, ``LOOP_WS`` and
+:mod:`merlin.contracts.isa.policy`): Gemmini forbids its hardware loops, ``LOOP_WS`` and
 ``LOOP_CONV_WS`` with their configuration commands, which MX-Gemmini allows. They stay in the
 generated machine dialect, so a compiler can name and recognize them, but a compiled program must
 not issue them. A design that forbids nothing is not scanned.
@@ -11,7 +11,7 @@ manifest accepts with the repository's own driver (under ``codex sandbox`` when 
 when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wrote:
 
 - every stage IR for operations of a forbidden instruction: ``<dialect>.<op>`` with the machine
-  dialect's op name (:func:`merlin.contracts.machine.operations`, the instruction id in lower case),
+  dialect's op name (:func:`merlin.contracts.dialects.machine.operations`, the instruction id in lower case),
   for each dialect of the chain and the design's generated ``<target>_isa``;
 - every stage IR and an assembly artifact for ``.insn r OPCODE, FUNCT3, FUNCT7`` lines and
   ``.word`` constants, decoded with the design's instruction catalog.
@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from merlin.contracts.forbidden import Rule, forbidden
+from merlin.contracts.isa.policy import Rule, forbidden
 
 CODE = "forbidden-instructions"
 CUSTOM_OPCODES = {0: 0x0B, 1: 0x2B, 2: 0x5B, 3: 0x7B}
@@ -74,7 +74,7 @@ def load(target: str | None = None, design: Path | str | None = None) -> Policy 
     """The policy of ``design`` (a design directory or its ``spec/``), else of ``$MERLIN_OOT_DESIGN``, else,
     with ``target``, of its shipped design. None when there is no design or it forbids nothing."""
     from merlin.contracts import load_design
-    from merlin.contracts.machine import operations
+    from merlin.contracts.dialects.machine import operations
     from merlin.oot import designs
 
     if design is not None:

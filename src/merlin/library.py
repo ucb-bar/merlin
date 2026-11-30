@@ -14,7 +14,7 @@ block whose values are JSON::
 
 A prompt applies to a design when the design has every ``requires`` trait and, when ``any``
 is non-empty, at least one of its ``any`` traits. Traits come from
-:func:`merlin.contracts.traits.derive`; no prompt is selected by design name.
+:func:`merlin.contracts.hardware.traits.derive`; no prompt is selected by design name.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from merlin.contracts.traits import TRAITS, Traits
+from merlin.contracts.hardware.traits import TRAITS, Traits
 
 FIELDS = ("id", "title", "requires", "any", "facts", "sources")
 
@@ -139,7 +139,7 @@ def register(subparsers):
 
 def _prompts(args) -> int:
     from merlin.contracts import load_design
-    from merlin.contracts.traits import derive
+    from merlin.contracts.hardware.traits import derive
 
     traits = derive(load_design(args.spec))
     every = load()
