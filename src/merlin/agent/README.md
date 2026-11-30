@@ -234,7 +234,7 @@ What each stage says:
 - `arms` and `generations` (default 1 each): each generation runs `arms` agent runs side by side, each in its own process, all starting from the incumbent; `focus` gives each arm one line of direction.
 - `confirm`: tiers that grade the stage's winner once, after its last generation. Agents never see them during the stage.
 - `experiment`, `grader`, `budget`: override the base config's for this stage (feedback level, background grading, rounds).
-- `repair` (default `{"max_rounds": 2}`, `false` for none) and `integration` (default on when `arms > 1`; an object overrides its budget): see below. `goal` replaces the default goal sentence in the brief.
+- `repair` (default `{"max_rounds": 2}`, `false` for none) and `integration` (default on when `arms > 1`, a short run of at most 2 rounds; an object overrides its budget): see below. `goal` replaces the default goal sentence in the brief.
 
 How a stage runs:
 
