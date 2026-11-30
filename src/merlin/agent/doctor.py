@@ -166,12 +166,12 @@ def _grader_python() -> Check:
 
 
 def _mlir() -> Check:
-    import os
+    from merlin.common.paths import mlir_dir
 
-    candidates = [os.environ.get("MLIR_DIR", ""), "/work/merlin/toolchains/llvm-a47bddcc/install/lib/cmake/mlir"]
-    found = next((c for c in candidates if c and Path(c).is_dir()), None)
+    found = mlir_dir()
     return Check(
-        "MLIR toolchain (C++ repositories)", "info", found or "not found: set MLIR_DIR to build C++ repositories"
+        "MLIR toolchain (C++ repositories)", "info",
+        str(found) if found else "not found: run tools/build-llvm.sh and set MERLIN_MLIR_INSTALL",
     )
 
 

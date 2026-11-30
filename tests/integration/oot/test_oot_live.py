@@ -4,7 +4,6 @@ Each test is skipped when its tool is missing, so the suite runs anywhere.
 """
 
 import json
-import os
 import shutil
 import sys
 from pathlib import Path
@@ -14,12 +13,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "unit" / "oot"))
 from oot_fixtures import make_compiler  # noqa: E402
 
+from merlin.common.paths import mlir_dir  # noqa: E402
 from merlin.oot.grading import probe  # noqa: E402
 from merlin.oot.repository import layout, scaffold
 
 needs_codex = pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
-MLIR_DIR = os.environ.get("MLIR_DIR") or "/work/merlin/toolchains/llvm-a47bddcc/install/lib/cmake/mlir"
-needs_mlir = pytest.mark.skipif(not Path(MLIR_DIR).is_dir() or not shutil.which("cmake"), reason="no MLIR toolchain")
+MLIR_DIR = str(mlir_dir() or "")
+needs_mlir = pytest.mark.skipif(not MLIR_DIR or not shutil.which("cmake"), reason="no MLIR toolchain")
 
 MALICIOUS_DRIVER = """import json, sys, pathlib
 out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])

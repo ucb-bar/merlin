@@ -25,7 +25,6 @@ def producer(tmp_path, monkeypatch):
     monkeypatch.setenv(cache.ROOT_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(cache, "_MEMO", {})
     monkeypatch.delenv("MERLIN_M2M_DIR", raising=False)
-    monkeypatch.delenv("MERLIN_MODEL2MLIR", raising=False)
     fake = tmp_path / "python"
     fake.write_text(FAKE.format(calls=tmp_path / "calls", bundle=BUNDLE))
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)

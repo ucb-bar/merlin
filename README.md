@@ -35,6 +35,13 @@ PYTHONPATH=src python3 -m merlin.common.checkout     # the same, before any Pyth
 
 Before you remove a worktree, run `merlin setup --teardown`. Add `--dry-run` first to see what it would free. It deletes `out/`, `.venv`, `tmp/` and other generated directories, and drops the worktree's cache leases, pins and registered entries. If `out/` holds files that are not in the shared cache, it refuses unless you pass `--force`. It never runs git.
 
+## Third-party sources
+
+Two repositories are submodules under `third_party/`, pinned by commit. Neither is cloned by default; initialize the one you need.
+
+- **`third_party/model2MLIR`** ([ucb-bar/model2MLIR](https://github.com/ucb-bar/model2MLIR), branch `refactor/incremental-migration`) is the frontend that captures `m2m.bundle` programs. Merlin never imports it; it reads its bundles. `git submodule update --init third_party/model2MLIR` checks it out. `MERLIN_M2M_DIR` names a different checkout and takes precedence.
+- **`third_party/llvm-project`** (upstream LLVM) is the MLIR and clang that native verification (`mlir-opt`, `mlir-translate`, `clang`) and C++ repositories (`MLIR_DIR`) build against. `tools/build-llvm.sh [PREFIX]` fetches it shallowly, builds MLIR and clang for X86 and RISC-V with assertions, and installs to `PREFIX` (default `out/toolchains/llvm`). Set `MERLIN_MLIR_INSTALL=PREFIX` in the root `.env`; `MERLIN_<TOOL>` still selects an individual binary.
+
 ## Inspect a source
 
 `tools/sources.py` reads the lock file and existing Git repositories. It uses the pinned commit rather than files in a potentially modified checkout. Python 3.10+ and Git are sufficient. It does not install packages, fetch code, change checkouts, or run experiments.

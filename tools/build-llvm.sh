@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Build the pinned LLVM/MLIR (third_party/llvm-project) that Merlin's native verification and
+# C++ repositories use: mlir-opt, mlir-translate, clang, FileCheck and MLIR's CMake package.
+#
+# usage: tools/build-llvm.sh [PREFIX]
+#   PREFIX defaults to $MERLIN_OUT_ROOT/toolchains/llvm (out/toolchains/llvm). The build tree is
+#   PREFIX/../llvm-build. Afterwards set MERLIN_MLIR_INSTALL=PREFIX in the root .env.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+src="$root/third_party/llvm-project"
+out="${MERLIN_OUT_ROOT:-$root/out}"
+prefix="$(realpath -m "${1:-$out/toolchains/llvm}")"
+build="$(dirname "$prefix")/llvm-build"
+
+if [ ! -f "$src/llvm/CMakeLists.txt" ]; then
+  git -C "$root" submodule update --init --depth 1 third_party/llvm-project
+fi
+ccache=OFF
+command -v ccache >/dev/null && ccache=ON
+
+cmake -G Ninja -S "$src/llvm" -B "$build" \
+  -DLLVM_ENABLE_PROJECTS="mlir;clang" \
+  -DLLVM_TARGETS_TO_BUILD="X86;RISCV" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLLVM_ENABLE_ASSERTIONS=ON \
+  -DLLVM_ENABLE_RTTI=OFF \
+  -DMLIR_ENABLE_EXECUTION_ENGINE=ON \
+  -DLLVM_INCLUDE_TESTS=OFF \
+  -DLLVM_INSTALL_UTILS=ON \
+  -DLLVM_CCACHE_BUILD="$ccache" \
+  -DLLVM_PARALLEL_LINK_JOBS=8 \
+  -DCMAKE_INSTALL_PREFIX="$prefix"
+ninja -C "$build" install
+echo "MERLIN_MLIR_INSTALL=$prefix"
