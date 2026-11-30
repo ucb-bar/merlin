@@ -1,4 +1,8 @@
-"""Record: append the round to the run state and write its verdict and audit next to it."""
+"""Record: append the round to the run state and write its verdict and audit next to it.
+
+With background grading the verdict is usually not in yet: the round is recorded as pending, and
+its verdict is filled in (and ``verdict.json`` written) when the grade finishes.
+"""
 
 from __future__ import annotations
 
@@ -16,16 +20,18 @@ class Record:
 
     def run(self, ctx: RoundContext) -> StepResult:
         outcome, verdict, audit = ctx.outcome, ctx.verdict, ctx.audit
-        if outcome is None or verdict is None or audit is None:
+        pending = verdict is None and ctx.grades is not None and ctx.grades.background
+        if outcome is None or (verdict is None and not pending) or audit is None:
             raise RuntimeError("Record needs a Turn, a Grade and an Audit step before it")
-        write_json(ctx.round_dir / "verdict.json", verdict.to_dict())
+        if verdict is not None:
+            write_json(ctx.round_dir / "verdict.json", verdict.to_dict())
         write_json(ctx.round_dir / "audit.json", audit.to_dict())
         ctx.state.rounds.append(
             RoundRecord(
                 index=ctx.index,
                 turn_status=outcome.status.value,
                 thread_id=outcome.thread_id,
-                verdict=verdict.to_dict(),
+                verdict={} if verdict is None else verdict.to_dict(),
                 audit=audit.to_dict(),
                 report=parse_reply(outcome.final_message),
                 usage=outcome.usage.to_dict() if outcome.usage else None,
@@ -36,10 +42,16 @@ class Record:
                 tool_calls=dict(outcome.tool_calls),
                 helper_threads=outcome.helper_threads,
                 usage_complete=outcome.usage is not None and outcome.usage_complete,
+                pending=pending,
+                digest=ctx.digest,
             )
         )
         ctx.state.next_round = ctx.index + 1
         ctx.state.save(ctx.run_dir)
+        if verdict is None:
+            log.info("round %d: %s, grade pending, %s tokens, %.0fs", ctx.index, outcome.status.value,
+                     "?" if outcome.usage is None else f"{outcome.usage.total_tokens:,}", outcome.duration_s)  # fmt: skip
+            return None
         log.info(
             "round %d: %s, %s, %d/%d checks, tier %s, %s tokens, %.0fs",
             ctx.index,

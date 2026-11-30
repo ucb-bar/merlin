@@ -8,7 +8,12 @@ It is code, not a model, so every run is reproducible and comparable:
 2. **Staff.** Open one Codex session per role the loop names
    (:mod:`merlin.agent.subagents`), each with its own sandbox, tools and thread.
 3. **Run.** Every round, check the budgets, then run the loop's steps in order
-   (:mod:`merlin.agent.loops`) until a step returns a stop reason.
+   (:mod:`merlin.agent.loops`) until a step returns a stop reason. The steps after
+   ``Record`` (``Version``, ``Decide``) need the round's verdict: they run when the
+   round is *decided*, at once when grading blocks, and in round order, as soon as a
+   decision needs them, when rounds are graded in the background (``grader.background``,
+   :mod:`merlin.agent.nodes.steps.background`). The decisions are the same either way;
+   rounds the author ran past a stopping decision are kept apart as ``overrun``.
 4. **Record.** Checkpoint after every round, so ``resume`` continues an
    interrupted run, and write ``summary.json`` when it stops.
 5. **Final grade.** When the run stops, grade the final tiers once on the last
@@ -24,11 +29,14 @@ the agent only through the broker, which serves exactly the granted actions.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import importlib
 import json
 import os
 import shutil
+import signal
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -42,6 +50,8 @@ from merlin.agent.codex.transcript import write_json
 from merlin.agent.config import RunConfig
 from merlin.agent.experiments import Grant
 from merlin.agent.loops import Loop
+from merlin.agent.nodes.steps import snapshot as snapshots
+from merlin.agent.nodes.steps.background import Grades, Result, fill
 from merlin.agent.nodes.steps.base import RETRY, RoundContext, log
 from merlin.agent.nodes.steps.decide import StopReason, before_round
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
@@ -56,7 +66,7 @@ from merlin.agent.nodes.tools import (
     unbindable,
 )
 from merlin.agent.prices import cost
-from merlin.agent.state import STATE_FILE, RunState
+from merlin.agent.state import STATE_FILE, RoundRecord, RunState
 from merlin.agent.subagents import ROLES, Session
 from merlin.common import cache, disk
 from merlin.oot.repository import layout, provenance, scaffold, versions
@@ -234,6 +244,7 @@ class Architect:
             if t.transport is Transport.BROKER
         }
         self._sleep = sleep
+        self._pruned: set[int] = set()  # rounds whose build output is gone
 
     @property
     def run_dir(self) -> Path:
@@ -348,11 +359,11 @@ class Architect:
         log.info("extending %s from %s at %s (%s)", target, source, ref, commit[:12])
         return tree, commit
 
-    def _grade_seed(self, state: RunState) -> None:
+    def _grade_seed(self, state: RunState, grades: Grades) -> None:
         """Grade the seed before round 0. The run inherits no results; this grade only informs the first brief."""
         seed_dir = self.run_dir / "rounds" / "seed"
         snapshot = versions.snapshot_into(self.config.workspace, seed_dir / "snapshot")
-        verdict = self.grader.grade(snapshot, -1, self.run_dir)
+        verdict = grades.now(self.grader, snapshot, -1)
         write_json(seed_dir / "verdict.json", verdict.to_dict())
         state.seed["verdict"] = verdict.to_dict()
         state.save(self.run_dir)
@@ -387,19 +398,21 @@ class Architect:
 
     def run(self, *, resume: bool = False) -> RunResult:
         state = self._start(resume)
-        if state.seed is not None and "verdict" not in state.seed:
-            self._grade_seed(state)
-        sessions = self._sessions(state)
-        log.info("%s: loop %s, %s, roles %s", self.config.name, self.loop.name, self.grant.id, ", ".join(sessions))
-        reason: StopReason | None = None
-        try:
-            while reason is None:
-                reason = before_round(state, self.config.budget, self.config.price) or self._round(state, sessions)
-        finally:
-            for session in sessions.values():
-                session.close()
-        state.stop_reason = reason.value
-        self._final(state)
+        schedule = self.config.grading
+        with _sigterm_raises(), Grades(self.grader, self.run_dir, background=schedule.background,
+                                       lanes=schedule.lanes) as grades:  # fmt: skip
+            if state.seed is not None and "verdict" not in state.seed:
+                self._grade_seed(state, grades)
+            sessions = self._sessions(state)
+            log.info("%s: loop %s, %s, roles %s, %s grading", self.config.name, self.loop.name, self.grant.id,
+                     ", ".join(sessions), "background" if grades.background else "blocking")  # fmt: skip
+            try:
+                reason = self._rounds(state, sessions, grades)
+            finally:
+                for session in sessions.values():
+                    session.close()
+            state.stop_reason = reason.value
+            self._final(state, grades)
         if self.versioned and self.history.is_dir():
             self._release(state, reason)
         state.save(self.run_dir)
@@ -409,20 +422,53 @@ class Architect:
         log.info("stopped: %s%s", reason.value, " (converged)" if reason is StopReason.SOLVED else "")
         return RunResult(reason, state, self.grant)
 
-    def _round(self, state: RunState, sessions: dict[str, Session]) -> StopReason | None:
-        index = state.next_round
-        ctx = RoundContext(
+    def _rounds(self, state: RunState, sessions: dict[str, Session], grades: Grades) -> StopReason:
+        """Run rounds until a stop; decide each round in order, as late as the schedule allows.
+
+        Blocking: round ``k`` is decided before round ``k + 1`` starts. Background: before round ``k``
+        starts, rounds up to ``k - 1 - ahead`` are decided; a budget or turn stop first decides every
+        earlier round, since in blocking mode those decisions would have come first.
+        """
+        ahead = self.config.grading.ahead if grades.background else 0
+        self._resubmit(state, grades)
+        while True:
+            reason = self._settle(state, sessions, grades, state.next_round - 1 - ahead)
+            if reason is None:
+                reason = before_round(state, self.config.budget, self.config.price) or self._round(
+                    state, sessions, grades
+                )
+                if reason is not None:
+                    reason = self._settle(state, sessions, grades, state.next_round - 1) or reason
+            if reason is not None:
+                self._set_overrun_apart(state, grades)
+                return reason
+
+    def _context(self, state: RunState, sessions: dict[str, Session], grades: Grades, index: int) -> RoundContext:
+        return RoundContext(
             config=self.config,
             state=state,
             index=index,
-            round_dir=self.run_dir / "rounds" / f"{index:03d}",
+            round_dir=self._round_dir(index),
             sessions=sessions,
             grader=self.grader,
             deny=self.deny,
             sleep=self._sleep,
             merlin_tools=self.merlin_tools,
+            grades=grades,
         )
-        for step in self.loop.steps:
+
+    def _round_dir(self, index: int) -> Path:
+        return self.run_dir / "rounds" / f"{index:03d}"
+
+    @property
+    def _split(self) -> int:
+        """Where the loop's steps split: those up to ``Record`` run in the round, the rest when it is decided."""
+        return [s.name for s in self.loop.steps].index("record") + 1
+
+    def _round(self, state: RunState, sessions: dict[str, Session], grades: Grades) -> StopReason | None:
+        """One round up to its record: brief, turns, snapshot, grade (or its submission), audit, record."""
+        ctx = self._context(state, sessions, grades, state.next_round)
+        for step in self.loop.steps[: self._split]:
             result = step.run(ctx)
             if result is RETRY:
                 return None
@@ -431,9 +477,97 @@ class Architect:
                 return result
         return None
 
+    def _settle(self, state: RunState, sessions: dict[str, Session], grades: Grades, upto: int) -> StopReason | None:
+        """Decide every undecided round up to ``upto``, in order, waiting for exactly their grades.
+
+        Each round gets its verdict, then the steps after ``Record`` (``Version``, ``Decide``) run on it.
+        """
+        while state.decided < len(state.rounds) and state.rounds[state.decided].index <= upto:
+            record = state.rounds[state.decided]
+            if record.pending:
+                started = time.monotonic()
+                fill(record, self._await(record, grades), self._round_dir(record.index))
+                state.grade_wait_s += time.monotonic() - started
+            ctx = self._context(state, sessions, grades, record.index)
+            snapshot = ctx.round_dir / "snapshot"
+            ctx.graded_path = snapshot if self.config.snapshot and snapshot.is_dir() else None
+            ctx.digest, ctx.verdict, ctx.grade_s = record.digest, record.verdict_obj, record.grade_s
+            reason = None
+            for step in self.loop.steps[self._split :]:
+                result = step.run(ctx)
+                if isinstance(result, StopReason):
+                    reason = result
+                    break
+            state.decided += 1
+            self._prune(state)
+            state.save(self.run_dir)
+            if reason is not None:
+                return reason
+        return None
+
+    def _await(self, record: RoundRecord, grades: Grades) -> Result:
+        """A pending round's grade: from the background session, or graded now (a resumed run that now blocks)."""
+        if grades.background:
+            return grades.result(record.index, wait=True)
+        started = time.monotonic()
+        verdict = grades.now(self.grader, self._round_dir(record.index) / "snapshot", record.index)
+        return Result(verdict, round(time.monotonic() - started, 3))
+
+    def _resubmit(self, state: RunState, grades: Grades) -> None:
+        """A resumed background run: grade again the rounds whose grade the interruption lost."""
+        if not grades.background:
+            return
+        for record in state.rounds:
+            if record.pending:
+                log.info("round %d: its grade was lost when the run stopped; grading it again", record.index)
+                grades.submit(record.index, self._round_dir(record.index) / "snapshot", record.digest, state)
+
+    def _set_overrun_apart(self, state: RunState, grades: Grades) -> None:
+        """Move rounds run after the stopping decision out of the result, once their grades are in.
+
+        They are graded (nothing is cancelled) and kept in ``state.overrun``, their directories renamed
+        ``rounds/<NNN>.overrun`` (``.overrun-2`` and so on after a resume); the workspace goes back to the last decided round's snapshot, so what
+        follows (final tiers, the version, a resume) sees exactly what blocking mode would have.
+        """
+        extra = state.rounds[state.decided :]
+        if not extra:
+            return
+        started = time.monotonic()
+        for record in extra:
+            if record.pending:
+                fill(record, self._await(record, grades), self._round_dir(record.index))
+        state.grade_wait_s += time.monotonic() - started
+        del state.rounds[state.decided :]
+        for record in extra:
+            moved, n = self.run_dir / "rounds" / f"{record.index:03d}.overrun", 1
+            while moved.exists():  # a resumed run that ran past a stop again
+                n += 1
+                moved = moved.with_name(f"{record.index:03d}.overrun-{n}")
+            if self._round_dir(record.index).is_dir():
+                self._round_dir(record.index).rename(moved)
+            snapshots.prune(moved, self.run_dir, record.index)
+        state.overrun += extra
+        last = state.last
+        state.next_round = last.index + 1 if last else 0
+        snapshot = self._round_dir(last.index) / "snapshot" if last else None
+        if snapshot is not None and snapshot.is_dir():
+            snapshots.restore(snapshot, self.config.workspace)
+        log.info("rounds %s ran past the stop; recorded as overrun, workspace back at round %s",
+                 ", ".join(str(r.index) for r in extra), last.index if last else "-")  # fmt: skip
+        state.save(self.run_dir)
+
+    def _prune(self, state: RunState) -> None:
+        """Drop the build output of decided rounds that are neither the best nor the last decided one."""
+        keep = {state.best_round, state.rounds[state.decided - 1].index if state.decided else None}
+        for record in state.rounds[: state.decided]:
+            if record.index in keep or record.index in self._pruned or record.pending:
+                continue
+            snapshots.prune(self._round_dir(record.index), self.run_dir, record.index)
+            self._pruned.add(record.index)
+
     # ---- final grade ----------------------------------------------------------------------
 
-    def _final(self, state: RunState, *, again: bool = False) -> None:
+    def _final(self, state: RunState, grades: Grades | None = None, *, again: bool = False) -> None:
         """Grade the final tiers once on the last graded round, into ``state.final``.
 
         A resumed run that stops again without a new graded round keeps its final grade;
@@ -462,7 +596,10 @@ class Architect:
             return
         target = self._final_target(last)
         started = time.monotonic()
-        verdict = self.final_grader.grade(target, last.index, self.run_dir)
+        if grades is not None:
+            verdict = grades.now(self.final_grader, target, last.index)
+        else:
+            verdict = self.final_grader.grade(target, last.index, self.run_dir)
         fraction = verdict.n_passed / len(verdict.checks) if verdict.checks else float(verdict.passed)
         state.final = {
             **result,
@@ -619,6 +756,7 @@ class Architect:
             },
             "experiment": {**self.grant.to_dict(), "grant": self.grant.id},
             "budget": dataclasses.asdict(cfg.budget),
+            "grading": dataclasses.asdict(cfg.grading),
             "oot": dataclasses.asdict(cfg.oot) if cfg.oot else None,
             "task": {
                 "task_sha256": provenance.text_digest(cfg.task),
@@ -637,6 +775,8 @@ class Architect:
             "outcome": {
                 "stop_reason": reason.value,
                 "rounds": len(state.rounds),
+                "overrun_rounds": len(state.overrun),
+                "best_round": state.best_round,
                 "total_tokens": state.total_tokens,
                 "usage": state.usage,
                 "usage_complete": state.usage_complete,
@@ -674,6 +814,7 @@ class Architect:
             "converged": reason is StopReason.SOLVED,
             "resumable": reason.resumable,
             "rounds": len(state.rounds),
+            "best_round": state.best_round,
             "final_verdict": last.verdict if last else None,
             **self._final_summary(state),
             "never_passed": _never_passed(state),
@@ -684,6 +825,11 @@ class Architect:
             # Time in agent turns (all roles, retries included) against time spent grading rounds.
             "agent_s": round(state.active_wall_s, 1),
             "grade_s": round(sum(r.grade_s or 0.0 for r in state.rounds), 3),
+            # How grades were scheduled, and how long the loop waited for them (background: only for decisions).
+            "grading": "background" if self.config.grading.background else "blocking",
+            "grade_wait_s": round(state.grade_wait_s, 3),
+            # Rounds run past the stopping decision (background grading): graded, outside the result.
+            "overrun_rounds": [r.index for r in state.overrun],
             "threads": {role: s.get("thread_id") for role, s in state.sessions.items()},
             "versions": state.versions,
             "seed": {k: v for k, v in (state.seed or {}).items() if k != "verdict"} or None,
@@ -693,6 +839,29 @@ class Architect:
         """USD spent, when the run has a price (a lower bound if some turn's usage was unknown)."""
         spent = cost(state.usage, self.config.price)
         return None if spent is None else round(spent, 4)
+
+
+@contextlib.contextmanager
+def _sigterm_raises():
+    """While a run is in progress on the main thread, SIGTERM raises SystemExit.
+
+    So the run ends as on any exception: sessions close, every running grader tier is killed with
+    its process group, and the grading session's scratch directory is removed. A handler someone
+    else installed is left alone.
+    """
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) is not \
+            signal.SIG_DFL:  # fmt: skip
+        yield
+        return
+
+    def terminate(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _never_passed(state: RunState) -> list[str]:

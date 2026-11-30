@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from merlin.agent.codex import TurnOutcome
 from merlin.agent.config import RunConfig
@@ -15,6 +15,9 @@ from merlin.agent.nodes.steps.decide import StopReason
 from merlin.agent.nodes.steps.grade import Ladder, Verdict
 from merlin.agent.state import RunState
 from merlin.agent.subagents import Session
+
+if TYPE_CHECKING:
+    from merlin.agent.nodes.steps.background import Grades
 
 log = logging.getLogger("merlin.agent")
 
@@ -47,6 +50,9 @@ class RoundContext:
     brief: str | None = None
     outcome: TurnOutcome | None = None
     graded_path: Path | None = None
+    # The snapshot's content digest (Snapshot), and the run's grading session (None: grade inline).
+    digest: str | None = None
+    grades: Grades | None = None
     verdict: Verdict | None = None
     grade_s: float | None = None
     audit: AuditResult | None = None

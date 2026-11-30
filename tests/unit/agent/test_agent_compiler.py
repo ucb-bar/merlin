@@ -195,3 +195,41 @@ def test_a_seeded_run_gives_every_tier_the_seed_version_as_its_baseline(tmp_path
     record = json.loads((second.workspace / "experiment" / "reproduce.json").read_text())
     assert record["seed"] == {"source": str(first.run_dir), "ref": "version-1", "commit": seed["commit"],
                               "baseline": "baseline"}  # fmt: skip
+
+
+def test_background_grading_leaves_the_same_history_and_version(tmp_path):
+    """The author runs one round past the solve while it is graded; that round is neither committed nor released."""
+    import dataclasses
+
+    from merlin.agent import GradeSchedule
+
+    class Keeps(Author):
+        def run_turn(self, request):
+            if self.turn == 2:  # the round past the stop: edits that must not reach the version
+                (self.workspace / "LATER.md").write_text("after the solve\n")
+            return super().run_turn(request)
+
+    def tree(arch, ref):
+        listing = versions.git(arch.run_dir / "oot.git", "ls-tree", "-r", ref).splitlines()
+        # Records name the run; compiled bytecode embeds its source's mtime: neither says what was graded.
+        skip = ("experiment/REPORT.md", "experiment/reproduce.json")
+        return [line for line in listing if not line.endswith(skip) and "__pycache__" not in line]
+
+    runs = {}
+    for background in (False, True):
+        (tmp_path / str(background)).mkdir()
+        config = _config(tmp_path / str(background), "first")
+        config = dataclasses.replace(config, grading=GradeSchedule(background=background),
+                                     budget=dataclasses.replace(config.budget, max_rounds=3))  # fmt: skip
+        arch = Architect(config, runners={"author": Keeps(config.workspace)})
+        runs[background] = (arch, arch.run())
+    (blocking, plain), (background, overlapped) = runs[False], runs[True]
+    assert overlapped.reason is plain.reason is StopReason.SOLVED
+    assert [r.index for r in overlapped.state.overrun] == [2] and not plain.state.overrun
+    log = [versions.git(a.run_dir / "oot.git", "log", "--format=%s").splitlines() for a in (blocking, background)]
+    assert log[0] == log[1]
+    for before, after in zip(plain.state.rounds, overlapped.state.rounds, strict=True):
+        assert tree(blocking, before.commit) == tree(background, after.commit)
+    assert tree(blocking, "version-1") == tree(background, "version-1")
+    assert not (background.config.workspace / "LATER.md").exists()
+    assert (background.run_dir / "rounds" / "002.overrun" / "snapshot" / "LATER.md").is_file()

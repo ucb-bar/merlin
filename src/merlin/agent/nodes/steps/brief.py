@@ -27,6 +27,11 @@ its grant, not of this feedback, and no level changes it. The brief lists no too
 agent sees each granted action's description in its tool list and its guide in
 ``prompts/tools/``.
 
+With background grading (``grader.background``) some rounds may not be graded yet when the
+brief is built. Every grade finished by then is shown; the others appear in the table as
+``pending``, and the verdict sections (summary, failing checks, regressions, performance)
+describe the latest graded round, which the brief names.
+
 Two additions do not come from the rounds:
 
 - an operator notice: ``<run_dir>/notice.md``, if present, is appended once and
@@ -73,13 +78,17 @@ def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL) -> str | None:
     if not state.rounds:
         return seed_brief(state.seed, level) if state.seed else None
     names = _at_least(level, "checks")
-    columns = _cycle_columns(state) if _at_least(level, "performance") else []
+    graded = [r for r in state.rounds if not r.pending]
+    columns = _cycle_columns(graded) if _at_least(level, "performance") else []
     if names:
         head = "| round | passed | checks | score | top tier |" + "".join(f" {c.header} |" for c in columns)
         lines = ["# Grading feedback", "", head, "|---|---|---|---|---|" + "---|" * len(columns)]
     else:
         lines = ["# Grading feedback", "", "| round | passed | checks |", "|---|---|---|"]
     for r in state.rounds:
+        if r.pending:
+            lines.append(f"| {r.index} | pending |" + " - |" * (len(columns) + 3 if names else 1))
+            continue
         v = r.verdict_obj
         status = "error" if v.error else ("yes" if v.passed else "no")
         if not names:
@@ -92,13 +101,34 @@ def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL) -> str | None:
         )
     if columns:
         lines += _column_legend(columns)
+    lines += _pending_lines(state.rounds, graded)
+    if graded:
+        lines += _verdict_lines(graded, level)
+    lines += _round_lines(state.rounds[-1])
+    return "\n".join(lines) + "\n"
 
-    last = state.rounds[-1]
+
+def _pending_lines(rounds, graded) -> list[str]:
+    waiting = [r.index for r in rounds if r.pending]
+    if not waiting:
+        return []
+    named = ", ".join(map(str, waiting))
+    which = f"round {named} is" if len(waiting) == 1 else f"rounds {named} are"
+    latest = (f"The latest finished grade is round {graded[-1].index}'s, and what follows describes it."
+              if graded else "No round has been graded yet.")  # fmt: skip
+    return ["", f"The grade of {which} still running; it will appear in a later brief. {latest}"]
+
+
+def _verdict_lines(graded, level: str) -> list[str]:
+    """What the latest graded round's verdict says, at the feedback level."""
+    names = _at_least(level, "checks")
+    lines: list[str] = []
+    last = graded[-1]
     v = last.verdict_obj
     if v.error:
         # Grader failures are infrastructure problems; their detail may name hidden paths.
         lines += ["", "The last grade could not be computed. Treat the earlier feedback as current."]
-    regressed = _regressions(state)
+    regressed = _regressions(graded)
     if names:
         if v.summary:
             lines += ["", "## Grader summary", "", v.summary]
@@ -115,10 +145,15 @@ def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL) -> str | None:
         counted = "1 check that passed in an earlier round fails" if n == 1 else f"{n} checks that passed earlier fail"
         lines += ["", "## Regressions", "", f"{counted} now."]
     if _at_least(level, "performance"):
-        lines += _performance_lines(state)
+        lines += _performance_lines(graded)
     if _at_least(level, "profile"):
         lines += _profile_lines(last.index, v)
+    return lines
 
+
+def _round_lines(last) -> list[str]:
+    """What the latest round left besides its grade: the author's report, the review, a timeout."""
+    lines: list[str] = []
     report = last.report or {}
     if report.get("summary"):
         lines += ["", "## Your last report", "", str(report["summary"])]
@@ -133,7 +168,7 @@ def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL) -> str | None:
             "",
             "Your last turn hit the time limit. Your edits were kept; finish them before starting anything new.",
         ]
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL) -> str:
@@ -191,11 +226,12 @@ def _check_lines(failing) -> list[str]:
     return lines
 
 
-def _regressions(state: RunState) -> list[str]:
-    if len(state.rounds) < 2:
+def _regressions(graded) -> list[str]:
+    """Checks failing in the latest graded round that passed in an earlier one."""
+    if len(graded) < 2:
         return []
-    ever_passed = {c.name for r in state.rounds[:-1] for c in r.verdict_obj.checks if c.passed}
-    return [c.name for c in state.rounds[-1].verdict_obj.failing() if c.name in ever_passed]
+    ever_passed = {c.name for r in graded[:-1] for c in r.verdict_obj.checks if c.passed}
+    return [c.name for c in graded[-1].verdict_obj.failing() if c.name in ever_passed]
 
 
 # ---- advisory tiers ------------------------------------------------------------------------
@@ -288,9 +324,9 @@ class _Column:
         return "-" if m is None or m.cycles is None else f"{m.cycles:,.0f}"
 
 
-def _cycle_columns(state: RunState) -> list[_Column]:
+def _cycle_columns(graded) -> list[_Column]:
     columns: dict[tuple[str, bool], _Column] = {}
-    for r in state.rounds:
+    for r in graded:
         for m in _measures(r.verdict_obj):
             key = (m.tier, m.advisory)
             columns.setdefault(key, _Column(m.tier, m.advisory, {})).by_round[r.index] = m
@@ -312,8 +348,8 @@ def _column_legend(columns: list[_Column]) -> list[str]:
     return lines
 
 
-def _performance_lines(state: RunState) -> list[str]:
-    last = state.rounds[-1]
+def _performance_lines(graded) -> list[str]:
+    last = graded[-1]
     measures = _measures(last.verdict_obj)
     lines = ["", f"## Performance after round {last.index}", ""]
     if not measures:
@@ -331,7 +367,7 @@ def _performance_lines(state: RunState) -> list[str]:
             n = len(by_program)
             over = f"{n} correct program{'' if n == 1 else 's'}"
             lines.append(f"- geomean: {m.cycles:,.0f} cycles ({m.label}) over {over}")
-        lines += _previous(state, m)
+        lines += _previous(graded, m)
         speedup, baseline = m.metrics.get("speedup"), m.metrics.get("baseline_cycles")
         if isinstance(speedup, (int, float)) and speedup:
             base = f"; baseline geomean {baseline:,.0f} cycles" if isinstance(baseline, (int, float)) else ""
@@ -348,9 +384,9 @@ def _performance_lines(state: RunState) -> list[str]:
     return lines
 
 
-def _previous(state: RunState, m: Measure) -> list[str]:
+def _previous(graded, m: Measure) -> list[str]:
     """The same tier's last earlier measurement, or a warning that it was taken on another basis."""
-    for r in reversed(state.rounds[:-1]):
+    for r in reversed(graded[:-1]):
         for earlier in _measures(r.verdict_obj):
             if (earlier.tier, earlier.advisory) != (m.tier, m.advisory) or earlier.cycles is None:
                 continue
@@ -413,6 +449,10 @@ class Brief:
     name: str = "brief"
 
     def run(self, ctx: RoundContext) -> None:
+        if ctx.grades is not None:  # every grade finished by now goes into the brief
+            from merlin.agent.nodes.steps.background import collect
+
+            collect(ctx.state, ctx.grades, ctx.run_dir)
         parts = [build(ctx.state, ctx.config.experiment.feedback_level)]
         if "unused-tools" in ctx.config.experiment.feedback:
             parts.append(unused_tools(ctx.state, ctx.merlin_tools))
