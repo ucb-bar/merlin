@@ -96,11 +96,11 @@ def test_the_verdict_names_model_sites_and_feeds_their_operands(tmp_path, monkey
         def compile_env(self):
             return {}
 
-    def one(repo, command, plan, program, index, seed, dest, **kwargs):
+    def build(repo, command, plan, program, index, seed, dest, **kwargs):  # compiled, linked and run
         seen[program.name] = kwargs["inputs"]
-        return execution.Outcome(program.name, program.family, program.shape, True, "100 cycles", cycles=100)
+        return execution.Outcome(program.name, program.family, program.shape, True, "100 cycles", cycles=100), None
 
-    monkeypatch.setattr(execution, "_one", one)
+    monkeypatch.setattr(execution, "_build", build)
     sims = fake_sims(tmp_path / "sims", monkeypatch, "functional")
     result = qualify.qualify(repo, BUNDLE, count=2, seed=3, out=tmp_path / "out", tools=Tools(), sims=sims)
     # Sites run at once, so they reach the engine in any order; the checks keep the chosen order.
@@ -141,15 +141,15 @@ def test_whole_phase_passes_one_module_with_the_captured_oracle(tmp_path, monkey
         def compile_env(self):
             return {}
 
-    def one(repo, command, plan, program, index, seed, dest, **kwargs):
+    def build(repo, command, plan, program, index, seed, dest, **kwargs):
         assert program.text == phase.prepared_text
         assert len(qualify.sites(reference.parse(program.text), phase.name)) == 3
         for field, expected in [("inputs", data.arguments), ("goldens", data.goldens)]:
             for got, want in zip(kwargs[field], expected, strict=True):
                 np.testing.assert_array_equal(got, want)
-        return execution.Outcome(program.name, program.family, {}, True, cycles=1)
+        return execution.Outcome(program.name, program.family, {}, True, cycles=1), None
 
-    monkeypatch.setattr(execution, "_one", one)
+    monkeypatch.setattr(execution, "_build", build)
     sims = fake_sims(tmp_path / "sims", monkeypatch, "cycle-accurate")
     result = qualify_phase(repo, BUNDLE, out=tmp_path / "out", tools=Tools(), sims=sims)
     assert result["metrics"]["engine"] == "fake-cycle-accurate" and result["metrics"]["engine_build"]["pinned"]

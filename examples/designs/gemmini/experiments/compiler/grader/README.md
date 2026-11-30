@@ -34,6 +34,16 @@ There is no `spike-timing` tier either, although Annotated Spike (`cycle-approx`
 
 To compare finished compilers with exact cycles, for example two versions of a run, grade them together: `merlin oot run <run>@version-1 <run>@version-2 --fidelity cycle-accurate --seed S`. Both get the same programs and inputs, each gets the verdict it would get alone, and the output puts their cycles side by side with the second's speed against the first. Grading them together shares the programs, the CPU pool and the simulation of any byte-identical ELF, so it takes about half the time of grading them one after another (see "Grading several versions together" in `docs/oot-repository-format.md`).
 
+The model tiers can score a full-model optimization stage the same way:
+
+- `merlin oot qualify --sites all` runs every contraction site of the bundle within `--max-macs` (`--max-macs 0` runs every site, whatever its size).
+- `--baseline-from-env` (or `--baseline REPO`) runs the seed version on the same sites with the same operands. The verdict then reports each site's cycles for both and a geomean `metrics.speedup`, under the same names `merlin oot run --baseline` uses. A site the baseline gets wrong is listed in `metrics.baseline_failed` and does not fail the candidate.
+- `--whole-phase` takes the same `--baseline`. Its phases run at once, at most the engine's `run.concurrency` at a time unless `--jobs` says otherwise.
+- All of these work at any fidelity. `--fidelity cycle-approx` (Annotated Spike) gives estimated cycles in seconds where gsim takes minutes; grade final cycles at `cycle-accurate`.
+- `merlin oot qualify <run>@version-1 <run>@version-2 ...` grades several versions on the same sites (or, with `--whole-phase`, phases), sharing the captured operands and the simulation of identical ELFs. A stage driver then calls `merlin.oot.grading.versions.select(grading, ["passed"], "speedup")` to keep the fastest version that passes, or the baseline when none does.
+
+See "Model qualification" in `docs/oot-repository-format.md`.
+
 Timeouts come from runs on this host: Verilator simulates about 3,000 cycles per second: 5 s for an 8x8 program, 140 s for a 40x17x48 matmul computed on the Rocket core alone (393k cycles). With dimensions up to 24, a CPU-only program takes about a minute; one that uses Gemmini takes far less.
 
 The `rtl-checks` tier is the historical EL4 feedback treatment: EL4 grants the RTL facts tool and also adds advisory RTL checks to every grade. A study gives every arm the same grader, and tiers cannot be chosen per level, so the tier is in this one config for all arms and its `--min-level 4` makes it a no-op (an empty advisory verdict) when the run's `grant.json` names a lower level. It needs the RTL facts in `MERLIN_RTL_FACTS` on the grading host; without them an EL4 grade reports a grader error for this tier. The intended wiring, once tiers can be selected per arm, is to attach the tier to the EL4 arm directly and drop `--min-level`. On the Gemmini fixture compiler (correct on the RTL) it reports no findings in about 0.3 s per program, and it finds each injected fault: an illegal funct, a scratchpad row past the end, a missing final fence and a missing store configuration (`tests/integration/oot/test_oot_rtlchecks_live.py`).
