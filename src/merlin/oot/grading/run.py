@@ -542,12 +542,13 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
 
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
-         goldens: list[np.ndarray] | None = None, priority: int | None = None) -> Outcome:  # fmt: skip
+         goldens: list[np.ndarray] | None = None, priority: int | None = None,
+         expected: list[np.ndarray] | None = None) -> Outcome:  # fmt: skip
     """Build ``program`` (:func:`_build`), then execute it under the engine's share of the CPU pool."""
     level = cpu_pool.priority() if priority is None else priority
     outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
                           timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens,
-                          priority=level)  # fmt: skip
+                          priority=level, expected=expected)  # fmt: skip
     if job is not None:
         with engine.hold(priority=level, label=f"{engine.name} {program.name}"):
             start = time.monotonic()
@@ -558,21 +559,27 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
 
 def _build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
            target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
-           goldens: list[np.ndarray] | None = None, priority: int | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
-    """Compile ``program``, write its harness and link the ELF, holding one CPU slot: the outcome so far, and the job."""
+           goldens: list[np.ndarray] | None = None, priority: int | None = None,
+           expected: list[np.ndarray] | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
+    """Compile ``program``, write its harness and link the ELF, holding one CPU slot: the outcome so far, and the job.
+
+    ``inputs`` and ``expected`` (the reference outputs on them) may be computed once for several
+    compilers of the same program (:mod:`merlin.oot.grading.versions`); by default they come from the seed.
+    """
     level = cpu_pool.priority() if priority is None else priority
     with cpu_pool.slot(priority=level, label=f"compile {program.name}"):
         start = time.monotonic()
         outcome, job = _compile_and_link(repo, command, plan, program, index, seed, dest, tools=tools, target=target,
                                          timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs,
-                                         goldens=goldens)  # fmt: skip
+                                         goldens=goldens, expected=expected)  # fmt: skip
         outcome.seconds = round(time.monotonic() - start, 2)
         return outcome, job
 
 
 def _compile_and_link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
                       target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None,
-                      goldens: list[np.ndarray] | None) -> tuple[Outcome, Job | None]:  # fmt: skip
+                      goldens: list[np.ndarray] | None,
+                      expected: list[np.ndarray] | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
     outcome = Outcome(program.name, program.family, program.shape, False)
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
     try:
@@ -598,7 +605,8 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     if inputs is None:
         inputs = inputs_for(params, seed, index)
     if goldens is None:
-        expected = reference.evaluate(reference.parse(program.text), inputs)
+        if expected is None:
+            expected = reference.evaluate(reference.parse(program.text), inputs)
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
         sources = [dest / "harness.c"]
     else:
