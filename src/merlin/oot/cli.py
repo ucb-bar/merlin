@@ -29,6 +29,7 @@ from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
 QUALIFY_BUNDLE = "MERLIN_QUALIFY_BUNDLE"  # the model bundle qualify grades when no --bundle is given
+SITE_MAX_MACS = 1 << 21  # qualify's default bound on a contraction site
 JOBS_HELP = (f"at most this many programs worked on at once (default: ${execution.JOBS_ENV}, else the CPU "
              "allowance; the host's CPU pool is the real limit); an engine that batches (FireSim) still executes "
              "one group at a time")  # fmt: skip
@@ -216,8 +217,17 @@ def _qualify(args) -> int:
             if args.out:
                 disk.check_free(args.out, what="whole-phase qualification", cap=disk.size(disk.GRADE_FLOOR))
         else:
-            options |= dict(count=args.sites, seed=args.seed, max_macs=args.max_macs)
-        if several:  # every version on the same sites (or phases); the baseline, if any, is graded first
+            max_macs = SITE_MAX_MACS if args.max_macs is None else args.max_macs
+            options |= dict(count=args.sites, seed=args.seed, max_macs=max_macs)
+        if args.blocks:
+            if several or base is not None or args.whole_phase:
+                raise ValueError("--blocks grades one compiler: not with --whole-phase, --baseline or several versions")
+            from merlin.oot.grading.blocks import qualify_blocks
+
+            options.pop("keep")
+            options["max_macs"] = args.max_macs
+            result = qualify_blocks(_repo(args), Path(bundle).resolve(), **options)
+        elif several:  # every version on the same sites (or phases); the baseline, if any, is graded first
             specs = [*([str(base)] if base is not None else []), *(str(r) for r in args.repo)]
             grading = (phase.grade if args.whole_phase else qualify.grade)(specs, Path(bundle).resolve(), **options)
             result = grading.verdict()
@@ -576,12 +586,16 @@ def register(commands) -> None:
                     help="an m2m.bundle directory (default: $MERLIN_QUALIFY_BUNDLE, environment or .env)")
     qu.add_argument("--program", help="one program of the bundle (default: all)")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
+    qu.add_argument("--blocks", action="store_true",
+                    help="run the model's residual blocks (convolutions, epilogues, residual add, ReLU) instead of its "
+                    "contraction sites; default fidelity cycle-approx")  # fmt: skip
     qu.add_argument("--sites", type=_sites, default=3, metavar="N|all",
-                    help="how many contraction sites to run, or 'all' (every eligible site)")
+                    help="how many contraction sites (or --blocks: blocks) to run, or 'all' (every eligible site)")
     qu.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
     _simulator_options(qu, execution.DEFAULT_FIDELITY)
-    qu.add_argument("--max-macs", type=int, default=1 << 21,
-                    help="skip sites with more multiply-accumulates (0: no bound)")
+    qu.add_argument("--max-macs", type=int,
+                    help=f"skip sites with more multiply-accumulates (default {SITE_MAX_MACS}; 0: no bound; "
+                    "--blocks: no limit)")  # fmt: skip
     qu.add_argument("--timeout", type=float, default=600.0, help="seconds per compile and per engine run")
     qu.add_argument("--jobs", type=int, help=JOBS_HELP + "; --whole-phase: by default no more phases in flight than "
                     "the engine's run.concurrency")  # fmt: skip
