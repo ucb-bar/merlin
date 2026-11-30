@@ -59,7 +59,7 @@ def _tile_case(design, root, mapping, signature):
     return folder
 
 
-def _calibrated_programs(design, root, mapping, case):
+def _calibrated_programs(design, root, mapping, case, quant_format):
     from merlin.api import prepare
     from merlin.testgen.quantization.calibrated_exit import generate_calibrated_exit, supports_calibrated_exit
     from merlin.testgen.quantization.search import compare_profiles
@@ -70,7 +70,7 @@ def _calibrated_programs(design, root, mapping, case):
     workload = folder / "workload"
     write_workload(design, case["name"], workload, linear=True)
     # write_workload supplies eight deterministic independent calibration samples.
-    runs = compare_profiles(design, str(workload), mapping, 8, {}, None, 256, folder / "profiles")
+    runs = compare_profiles(design, str(workload), mapping, 8, {}, None, 256, folder / "profiles", quant_format=quant_format)
     # Keep the generated study portable after the staging directory is published.
     runs["workload"] = "../workload"
     write_pretty_json(folder / "profiles/search.json", runs)
@@ -98,7 +98,7 @@ def _calibrated_programs(design, root, mapping, case):
                              "calibration_sha256": sha256_file(narrowed / "calibration.json")}
 
 
-def _build(design, root, programs, bundles, store, z3, section_bundles=()):
+def _build(design, root, programs, bundles, store, z3, section_bundles, calibrated_formats):
     from merlin.api import load_bundle, prepare
     from merlin.testgen.workload.families import capture_profile, summarize
     from merlin.contracts.numerics.proof import quantization_certificate, quantization_evidence
@@ -148,7 +148,7 @@ def _build(design, root, programs, bundles, store, z3, section_bundles=()):
             cases = [case for case in design.application.get("matmuls", ()) if case["mapping"] == mapping]
             from merlin.contracts.numerics.formats import mapping_formats
             if cases and mapping_formats(design, mapping)["static_int8_adapter"]["formats"]:
-                inputs.extend(_calibrated_programs(design, root, mapping, cases[0]))
+                inputs.extend(_calibrated_programs(design, root, mapping, cases[0], calibrated_formats.get(mapping)))
     for index, path in enumerate(programs):
         folder = root / "supplied" / str(index)
         folder.mkdir(parents=True)
@@ -186,7 +186,16 @@ def _build(design, root, programs, bundles, store, z3, section_bundles=()):
             **profile, "quantization_proof": quant_proof, "finite_step": step, "programs": cases, "proofs": store.records}
 
 
-def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), lean_project=None, lake="lake", z3=None):
+def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), lean_project=None, lake="lake", z3=None,
+                   calibrated_formats=None):
+    from merlin.contracts.numerics.formats import mapping_formats, select_grid
+
+    calibrated_formats = dict(calibrated_formats or {})
+    cases = {case["mapping"] for case in design.application.get("matmuls", ())}
+    for mapping, grid in calibrated_formats.items():
+        if mapping not in cases:
+            raise ValueError(f"no application matrix case for calibrated capsule mapping {mapping}")
+        select_grid(mapping_formats(design, mapping), grid)
     oot = Path(oot)
     if load_oot(oot).target != design.name:
         raise ValueError("OOT target differs from the design")
@@ -199,7 +208,7 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
     with TemporaryDirectory(dir=out.parent, prefix=".capsules-") as tmp:
         root = Path(tmp) / "capsules"
         root.mkdir()
-        report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3, section_bundles)
+        report = _build(design, root, programs, bundles, ProofStore(root, lean_project, lake), z3, section_bundles, calibrated_formats)
         write_pretty_json(root / "index.json", report)
         shutil.copyfile(Path(__file__).with_name("capsule_replay.py"), root / "test_capsules.py")
         links = [f"- [{r['directory']}]({r['directory']}/proof-index.json) ({r['origin']['kind']})"

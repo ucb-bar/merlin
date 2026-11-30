@@ -1,15 +1,16 @@
 """Compare design-derived TorchAO profiles on the same workload inputs."""
 
-import json
 import tempfile
 from itertools import product
 from pathlib import Path
 
 from merlin.api import load_bundle, verify
-from merlin.common.digest import canonical_sha256, write_pretty_json
+from merlin.common.digest import write_pretty_json
+from merlin.compiler.quantization.capture import check_capture
 from merlin.contracts.numerics.formats import mapping_formats, select_grid
-from merlin.contracts.numerics.readout import ACTIVATION_OBSERVERS, recipe
-from merlin.oot.repository import hooks, manifest
+from merlin.contracts.numerics.recipes import ACTIVATION_OBSERVERS, recipe
+from merlin.oot.repository import hooks
+from merlin.oot.repository.quantization import schemes_for
 from merlin.testgen.support.dispatch import report_bundles
 
 
@@ -58,14 +59,7 @@ def compare_profiles(
             "no inferred grid is compatible with the workload capture policy"
         )
     source = load_workload(app["capture"] if app else workload, overrides)
-    schemes = None
-    if oot:
-        configuration = hooks.load(oot, manifest.load(oot))
-        if configuration.problems or configuration.schemes is None:
-            raise ValueError(
-                f"cannot read OOT quantization schemes: {configuration.problems}"
-            )
-        schemes = configuration.schemes
+    schemes = schemes_for(oot, design) if oot else None
     phases = (
         [app.get("capture_phases", {}).get(p, p) for p in app["phases"]]
         if app
@@ -96,21 +90,8 @@ def compare_profiles(
             folder.mkdir(parents=True)
             path = capture(source, format="int8", out=folder / "bundle", recipe=policy)
             bundle = load_bundle(path)
-            pinned = bundle.manifest["quantization"]["recipe"]
-            stored = json.loads((path / "recipe.json").read_text())
-            body = {
-                k: v for k, v in stored.items() if k not in {"why", "recipe_sha256"}
-            }
-            if (
-                pinned["path"] != "recipe.json"
-                or stored != policy
-                or pinned["sha256"] != canonical_sha256(body)
-                or pinned["sha256"] != policy["recipe_sha256"]
-            ):
-                raise ValueError("capture did not use the derived recipe")
+            check_capture(path, policy, workload=source.name, phases=phases)
             records = bundle.manifest["programs"]
-            if phases is not None and [r["name"] for r in records] != phases:
-                raise ValueError("captured program roster differs from app.py")
             fixtures = {}
             for record in records:
                 files = record["files"]

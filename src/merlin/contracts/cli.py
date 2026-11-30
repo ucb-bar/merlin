@@ -61,6 +61,10 @@ def register(subparsers):
     study.add_argument("--workload", required=True)
     study.add_argument("--mapping", required=True)
     study.add_argument("--m2m-python", required=True, type=Path)
+    study.add_argument("--format", help="logical grid from quant-formats (default: full port width)")
+    study.add_argument("--oot", type=Path, help="require the selected OOT to admit this numerical policy")
+    study.add_argument("--observer", default="histogram", help="activation observer for PT2E calibration")
+    study.add_argument("--calibration-count", type=int, help="override the workload calibration sample count")
     study.add_argument("--set", action="append", default=[])
     study.add_argument("--out", required=True, type=Path)
     study.set_defaults(func=_checked(_capture))
@@ -83,6 +87,8 @@ def register(subparsers):
     capsules = subparsers.add_parser("capsules", help="derive runnable tests and proof artifacts in an OOT repository")
     capsules.add_argument("spec", type=Path)
     capsules.add_argument("--oot", type=Path, required=True)
+    capsules.add_argument("--calibrated-format", nargs=2, action="append", default=[], metavar=("MAPPING", "GRID"),
+                          help="use this mapping's inferred logical grid in calibrated PyTorch capsules")
     capsules.add_argument("--program", action="append", default=[], type=Path)
     capsules.add_argument("--bundle", action="append", default=[], type=Path)
     capsules.add_argument("--section-bundle", action="append", default=[], type=Path,
@@ -104,6 +110,15 @@ def register(subparsers):
     recipe.add_argument("--mapping", required=True)
     recipe.add_argument("--calibration-count", type=int)
     recipe.add_argument("--workload")
+    recipe.add_argument("--oot", type=Path, help="request the selected backend's admitted recipe")
+    section = subparsers.add_parser("quant-section", help="capture a PyTorch section using the selected OOT quantizer")
+    section.add_argument("spec", type=Path)
+    section.add_argument("--oot", type=Path, required=True)
+    section.add_argument("--mapping", required=True)
+    section.add_argument("--inputs", type=Path, required=True, help="NPZ with logical lhs and rhs arrays")
+    section.add_argument("--full-reduction", action="store_true")
+    section.add_argument("--out", type=Path, required=True)
+    section.set_defaults(func=_checked(_quant_section))
     recipe.add_argument("--format", help="logical grid from quant-formats (default: full port width)")
     recipe.set_defaults(func=_checked(_recipe))
     workload = subparsers.add_parser("workload", help="generate a runnable model2MLIR workload")
@@ -218,9 +233,10 @@ def _support(args):
 
 
 def _capture(args):
-    from merlin.testgen.workload.capture import capture_workload
+    from merlin.compiler.quantization.workload import capture_workload
     print(capture_workload(load_design(args.spec), args.workload, args.mapping, args.m2m_python,
-                           args.set, args.out))
+                           args.set, args.out, quant_format=args.format, observer=args.observer,
+                           calibration_count=args.calibration_count, oot=args.oot))
 
 
 def _coverage(args):
@@ -247,8 +263,11 @@ def _family_profile(args):
 def _capsules(args):
     from merlin.testgen.capsules import write_capsules
 
+    selected = dict(args.calibrated_format)
+    if len(selected) != len(args.calibrated_format):
+        raise ValueError("select one calibrated format per mapping")
     result = write_capsules(load_design(args.spec), args.oot, programs=args.program, bundles=args.bundle,
-                            section_bundles=args.section_bundle, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
+                            section_bundles=args.section_bundle, calibrated_formats=selected, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
     print(f"{args.oot / 'tests/capsules/index.json'} ({len(result['programs'])} programs, {len(result['proofs'])} certificates)")
 
 
@@ -266,10 +285,16 @@ def _candidates(args):
 
 
 def _recipe(args):
-    from .numerics.readout import recipe
-    from .numerics.proof import floating_recipe
+    from .numerics.recipes import floating_recipe, recipe
 
     design = load_design(args.spec)
+    if args.oot is not None:
+        from merlin.oot.repository.quantization import QuantizationProvider
+
+        if args.workload or args.calibration_count is not None or args.format is not None:
+            raise ValueError("an OOT recipe takes its numerical policy from the selected provider")
+        print(json.dumps(QuantizationProvider(args.oot, design).recipe(args.mapping), indent=2))
+        return
     profile = floating_recipe(design, args.mapping)
     if profile is not None:
         if args.workload or args.calibration_count is not None or args.format not in (None, profile["operand_dtype"]):
@@ -278,6 +303,18 @@ def _recipe(args):
         profile = recipe(design, args.mapping, calibration_count=args.calibration_count,
                          workload=args.workload, quant_format=args.format)
     print(json.dumps(profile, indent=2))
+
+
+def _quant_section(args):
+    import numpy as np
+    from merlin.oot.repository.quantization import QuantizationProvider
+
+    provider = QuantizationProvider(args.oot, load_design(args.spec))
+    with np.load(args.inputs, allow_pickle=False) as inputs:
+        if not {"lhs", "rhs"} <= set(inputs.files):
+            raise ValueError("section inputs must contain lhs and rhs")
+        provider.capture(args.mapping, inputs["lhs"], inputs["rhs"], args.out, full_reduction=args.full_reduction)
+    print(args.out / "recipe.json")
 
 
 def _workload(args):

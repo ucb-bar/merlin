@@ -65,7 +65,7 @@ as shell exports for your own shell.
   same cycles. Reuse needs a pinned engine build. It is off in final tiers (`MERLIN_FINAL=1`), with
   `--keep`, and with `MERLIN_OOT_FRESH=1`. Compile errors, link errors and timeouts are never stored:
   they are cheap to repeat, and may not repeat.
-- **Captures** (`merlin design capture`, through `merlin.testgen.workload.capture.capture_workload`) are keyed by
+- **Captures** (`merlin design capture`, through `merlin.compiler.quantization.workload.capture_workload`) are keyed by
   - the workload
   - the recipe digest
   - the settings and their input files
