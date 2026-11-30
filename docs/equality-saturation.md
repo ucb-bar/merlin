@@ -13,7 +13,9 @@ The target author supplies numerical semantics and a hardware mapping in the exi
 
 Run `merlin design candidates SPEC PROGRAM.mlir` on prepared tensor IR or a supported virtual tile function. The same core entry point supplies placement, test generation and the OOT compile context. Its `regions` and `partitions` describe direct dispatch choices. When applicable, `grouped_products` describes compatible row or batch groups and `rewrite_candidates` identifies sites that first require a program rewrite. A candidate refers to operation positions in that input. An OOT compiler that applies a rewrite must rediscover legality on the resulting program before dispatch. The report covers the implemented rules and their guards.
 
-## Three implemented rules
+For the complete candidate and capsule workflow, including partition proofs, floating-step arithmetic and TorchAO calibrations, see [From a design to an OOT capsule](derivation-capsules.md).
+
+## Readout, row packing, and padded convolution
 
 **Round and clamp.** For a scaled signed-byte readout, project the finite value after the binary32 multiply. The readout class starts with the observed source order, or the declared hardware order when running without a program. Match adjacent nodes inside e-classes. Insert a swapped pair when the fixed-point or ordered-bound condition holds, and repeat until no new member appears. Read back operations and actual constant operands from the verified xDSL graph to instantiate each Lean SSA program. The finite binary32 value projection identifies positive and negative zero at the final integer exit. The compiled proofs establish monotonicity of ties-to-even and fixation of integral bounds over exact integer multiples of 2⁻¹⁴⁹. Separate source analysis checks the multiply, conversion, finite domain and live uses. At a lower endpoint of 1.5, moving the clamp across rounding changes the final byte at input zero from 2 to 1. [E-graph search](../src/merlin/compiler/discovery/readout_eqsat.py) · [Compiler admission](../src/merlin/compiler/discovery/contraction.py)
 

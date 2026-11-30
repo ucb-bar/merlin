@@ -69,6 +69,12 @@ def _elem(t) -> str:
 
 
 def storage_dtype(element: str):
+    if element in {"bf16", "f8E4M3FN"}:
+        try:
+            import ml_dtypes
+        except ImportError as error:
+            raise ReferenceError("bf16 and f8E4M3FN execution requires ml_dtypes") from error
+        return ml_dtypes.bfloat16 if element == "bf16" else ml_dtypes.float8_e4m3fn
     if element not in _STORAGE:
         raise ReferenceError(f"no numpy storage for element type {element!r}")
     return _STORAGE[element]
@@ -201,7 +207,7 @@ def _constant(op):
         return _store(array, element)
     data = getattr(value, "value", None)
     raw = data.data if data is not None and hasattr(data, "data") else value
-    if element in ("f32", "f16", "f64"):
+    if element in ("f32", "f16", "f64", "bf16", "f8E4M3FN"):
         return np.asarray(float(raw), dtype=_compute_dtype(element))[()]
     if element == "i1":
         return np.bool_(int(raw) != 0)
@@ -494,11 +500,11 @@ def _ordered_float_reduction(split) -> bool:
     """Scalar fast-math permission belongs to the actual combiner, never provenance/shape."""
     for combiner, _ in split:
         element = _elem(combiner.results[0].type)
-        if element not in {"f16", "f32", "f64"}:
+        if element not in {"f16", "f32", "f64", "bf16", "f8E4M3FN"}:
             continue
         # NumPy promotes low-precision reduction intermediates. Reassociation does
         # not authorize changing each source operation's declared precision.
-        if element == "f16":
+        if element in {"f16", "bf16", "f8E4M3FN"}:
             return True
         flags = getattr(getattr(combiner, "fastmath", None), "data", ())
         if not any(getattr(flag, "value", None) == "reassoc" for flag in flags):
@@ -576,7 +582,8 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
 
     if reduced:
         contraction = _contraction(op, block, elements)
-        if contraction is not None and len(outputs) == 1:
+        if (contraction is not None and len(outputs) == 1
+                and not {"bf16", "f8E4M3FN"}.intersection(elements)):
             (li, lchain), (ri, rchain), product = contraction
             benv: dict[int, Any] = {}
 
@@ -817,6 +824,8 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
     name = op.name
     if name == "builtin.unregistered" and op.op_name.data == QUANTIZE:
         return [quantize_per_tensor(op, env)]
+    if name == "builtin.unregistered" and op.op_name.data == "quant_ext.dequantize_per_tensor":
+        return [_dequantize_per_tensor(op, env)]
     if name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
         from merlin.verification.interface import evaluate_dispatch
 
@@ -832,6 +841,8 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
         maps = op.properties.get("indexing_maps")
         a, b, c = (env[id(o)] for o in op.operands)
         element = _elem(op.results[0].type)
+        if any(_elem(v.type) in {"bf16", "f8E4M3FN"} for v in op.operands):
+            raise LinalgNumpyError("low-precision matmul requires an explicit ordered reduction")
         if maps is not None:
             identity = [str(m.data) for m in maps.data] == [
                 "(d0, d1, d2) -> (d0, d2)",
@@ -945,6 +956,24 @@ def _view(op, env) -> np.ndarray:
 
 
 # ------------------------------------------------------------------------------ quantization
+
+
+def _dequantize_per_tensor(op, env) -> np.ndarray:
+    """Cast to f32 before subtracting the scalar zero point and multiplying the scalar scale."""
+    if len(op.operands) != 3 or len(op.results) != 1:
+        raise ReferenceError("per-tensor dequantization requires three operands and one result")
+    x, scale, zp = op.operands
+    result_type = op.results[0].type
+    if (_elem(x.type) not in {"i8", "ui8", "i16", "i32"} or _elem(scale.type) != "f32"
+            or _elem(zp.type) not in {"i32", "i64"} or _elem(result_type) != "f32"
+            or _shape(x.type) != _shape(result_type) or _shape(scale.type) or _shape(zp.type)):
+        raise ReferenceError("unsupported per-tensor dequantize signature")
+    value, factor, zero_point = (np.asarray(env[id(v)]) for v in op.operands)
+    if (value.dtype != storage_dtype(_elem(x.type)) or factor.shape or zero_point.shape
+            or factor.dtype != np.float32 or zero_point.dtype != storage_dtype(_elem(zp.type))):
+        raise ReferenceError("per-tensor dequantize operands disagree with their declared types")
+    centered = value.astype(np.float32) - zero_point.astype(np.float32)
+    return _contiguous(centered * factor)
 
 
 def quantize_per_tensor(op, env) -> np.ndarray:

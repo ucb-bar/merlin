@@ -226,7 +226,11 @@ def _schemes(hooks: Hooks) -> None:
             hooks.problems.append(("quantization", f"{SCHEMES} is missing: declare the recipes this compiler consumes"))
         return
     problems: list[str] = []
-    if not isinstance(raw, dict) or raw.get("schema") != SCHEMES_SCHEMA:
+    from . import scheme_contracts
+
+    if isinstance(raw, dict) and raw.get("schema") == scheme_contracts.SCHEMA:
+        problems.extend(scheme_contracts.validate(raw))
+    elif not isinstance(raw, dict) or raw.get("schema") != SCHEMES_SCHEMA:
         problems.append(f"schema must be {SCHEMES_SCHEMA}")
     else:
         unknown = set(raw) - {"schema", "summary", *SCHEME_FIELDS, "recipes"}
@@ -368,6 +372,12 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
     if recipe is None:
         return []
     body = recipe.get("recipe", recipe)
+    from . import scheme_contracts
+
+    if schemes.get("schema") == scheme_contracts.SCHEMA:
+        if scheme_contracts.contract_digest(body) in schemes["contracts"]:
+            return []
+        return [f"The recipe does not match a numerical contract derived from design {schemes['design_sha256']}."]
     problems: list[str] = []
     if body.get("schema") not in schemes["recipes"]:
         problems.append(f"recipe schema {body.get('schema')!r}; this compiler consumes {schemes['recipes']}")

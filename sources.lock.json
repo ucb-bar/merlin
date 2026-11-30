@@ -56,6 +56,13 @@
       "commit": "b8c4a771319a044854a4bbb49b8821381ef86ff8",
       "tree": "0430455881cf5c717c38cb2250ebe7566b785196",
       "role": "Optional kernel replay of typed SSA equality rewrites using the LeanMLIR subproject"
+    },
+    "model2mlir-capsules": {
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "3c556e0bf344484834f71328dcd804747fc72cd5",
+      "tree": "897f6a60a526800332c317f65c0289f1a3c4e68a",
+      "role": "Local producer for proof capsules, including the guarded native FP8 cast and integer dot reconstruction"
     }
   },
   "integration_status": "Reference sources. The model2MLIR frontend boundary (m2m.bundle -> src/merlin/compiler/frontend) is migrated and checked against model2mlir-frontend; no backend or joint installation is qualified."

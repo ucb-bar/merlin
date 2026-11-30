@@ -39,6 +39,8 @@ def _inputs(shape, batched, form):
         lhs[..., 1, 0] = 4
     values = [1, 3, -1, -3, 100, -100]
     rhs[..., 0, : min(n, len(values))] = values[:n]
+    if form == "independent":
+        return [lhs, rhs, draw(m, k), draw(k, n)]
     if form == "shared_rhs":
         return [lhs, rhs, draw(m, k)]
     if form == "shared_lhs":
@@ -62,6 +64,8 @@ def _expected(design, mapping, exit_name, form, args):
         return [raw]
     if form == "bias":
         return [raw + extra[0]]
+    if form == "independent":
+        return [raw, dot(*extra)]
     if form == "shared_rhs":
         return [raw, dot(extra[0], rhs)]
     if form == "shared_lhs":
@@ -152,6 +156,8 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         arguments=len(args),
         outputs=len(wanted),
         mlir_sha256=hashlib.sha256(converted.mlir_text.encode()).hexdigest(),
+        groups=[{"parameters": g["parameters"], "sites": g["original_sites"], "exit": g["exit"]}
+                for g in report.get("grouped_products", ()) if g["mapping"] == mapping],
         regions=[
             {
                 "exit": r["exit"],
@@ -171,6 +177,7 @@ def _obligations(design, mapping, raw, bindings):
         ("raw", raw, True, "tile"),
         ("raw", raw, True, "tail"),
         ("raw", raw, True, "batched_tail"),
+        ("independent", raw, True, "tail"),
     ]
     if any("bias_preload" in b for b in bindings.values()):
         obligations.append(("bias", raw, True, "tail"))
@@ -208,6 +215,9 @@ def _region_matches(row, form, exit_name):
     sites = {
         s["site"] for s in row.get("sites", []) if s["overload"] == row["overload"]
     }
+    if form == "independent":
+        return any(g["exit"] == exit_name and g["parameters"].get("batch_products") == 2
+                   and len(sites.intersection(g["sites"])) == 2 for g in row.get("groups", ()))
     for r in row.get("regions", []):
         if not sites.intersection(r["sites"]):
             continue
@@ -320,7 +330,7 @@ def satisfies(row, obligation):
         r["exit"] == obligation["raw_exit"] and not r["parameters"].get("retain")
         for r in row.get("regions", [])
     )
-    required_raw = 2 if obligation["form"].startswith("shared_") else 1
+    required_raw = 2 if obligation["form"].startswith("shared_") or obligation["form"] == "independent" else 1
     return (
         row["status"] == "checked"
         and actual == obligation["expect_match"]

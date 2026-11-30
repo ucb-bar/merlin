@@ -113,13 +113,16 @@ def create(
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty")
     generated = {}
+    schemes = SCHEMES
     if design is not None:
         from merlin.contracts import load_design
         from merlin.contracts.machine import machine_files
+        from .scheme_contracts import design_schemes
 
         spec = load_design(design)
         if spec.name != target or flavor != "xdsl" or "isa" not in levels:
             raise ValueError("the design needs a matching target and an xDSL isa level")
+        schemes = design_schemes(spec)
         generated = machine_files(spec)
         if "tile" not in levels:
             generated = {p: text for p, text in generated.items() if not p.startswith(("dialect/tile/", "tests/tile/")) and p != "tools/run_tile.py"}
@@ -134,6 +137,11 @@ def create(
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
     raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
+    for dialect in raw["dialects"]:
+        if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
+            dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
+        if dialect["level"] == "tile" and "dialect/tile/tile.py" in generated:
+            dialect["summary"] = "Typed tile computations with executable semantics derived from the design contract."
     manifest = parse(raw)  # the scaffold's own manifest must be valid
     files: dict[str, str] = {
         MANIFEST: json.dumps(raw, indent=2) + "\n",
@@ -145,10 +153,18 @@ def create(
         "global-opt/heuristics/README.md": HEURISTICS,
         "global-opt/heuristics/knobs.json": _json({"schema": "merlin.oot.knobs", "knobs": [], "values": {}}),
         "global-opt/quantization/README.md": QUANTIZATION,
-        "global-opt/quantization/schemes.json": _json(SCHEMES),
+        "global-opt/quantization/schemes.json": _json(schemes),
         "experiment/README.md": EXPERIMENT,
         "tests/README.md": TESTS,
     }
+    if design is not None:
+        files["global-opt/quantization/README.md"] = DERIVED_QUANTIZATION
+        files["tests/README.md"] += (
+            "\nRun the generated machine checks with `python -m pytest tests/machine`. "
+            "Set `MACHINE_OPT` to the native machine verifier to cross-check encodings.\n"
+            "\nGenerate the mathematical witnesses and replay tests with "
+            "`merlin design capsules SPEC --oot .`. The index is written to `tests/capsules/README.md`.\n"
+        )
     if input == IFACE:
         files["global-opt/plan.json"] = _json(PLAN)
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
@@ -258,6 +274,18 @@ Every tunable value is a knob in `knobs.json` (`merlin.oot.knobs`): `name`, `typ
 domain, hands the resolved values to the driver in `{context}`, and requires the driver
 to report them in `compile.json` `knobs`.
 """
+DERIVED_QUANTIZATION = """# Quantization
+
+Merlin derives [the admissible numerical contracts](schemes.json) from operand formats,
+reduction order, tile mappings, readout bindings and workload quantization policies.
+Each entry pins the numerical recipe as a whole, including the pairing of ranges and
+the order of rounding and saturation. Positive calibration sample counts may vary.
+
+When a bundle contains a recipe, Merlin compares it with these contracts before
+handing the recipe to the OOT compiler. Admission checks input compatibility.
+The compiler must also implement the corresponding lowering. Run `merlin design
+capsules SPEC --oot .` to produce TorchAO and numerical witnesses for supported mappings.
+"""
 QUANTIZATION = """# Quantization
 
 ## Source
@@ -290,17 +318,21 @@ commits, task, grader, level and tools, model, effort, budget). Do not edit it.
 """
 TESTS = """# Tests
 
-One test per dialect level (ops parse, verify and print) and per conversion
-(input in, expected IR out), plus end-to-end compiles of whole programs.
+Add a test for each implemented conversion using input IR and expected output IR.
+Run end-to-end compilation tests once the full conversion chain is implemented.
 """
 
 
 def _readme(raw: dict) -> str:
     levels = "\n".join(f"| `{d['level']}` | `{d['name']}` | {d['summary']} |" for d in raw["dialects"])
     chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), OUTPUT])
+    fusion = (
+        " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
+        if raw["input"] == IFACE else ""
+    )
     return f"""# {raw["target"]}-mlir
 
-A Merlin out-of-tree compiler for {raw["target"]} ({raw["flavor"]} flavor, `merlin.oot`).
+Merlin out-of-tree compiler starter for {raw["target"]} ({raw["flavor"]} flavor, `merlin.oot`).
 
 ## Dialect levels
 
@@ -310,18 +342,21 @@ A Merlin out-of-tree compiler for {raw["target"]} ({raw["flavor"]} flavor, `merl
 
 ## Conversion chain
 
-`{chain}`; each step lives in `conversion/<from>_to_<to>/`.
+`{chain}`
+
+The generated driver calls each step in `conversion/<from>_to_<to>/`. The starter
+provides conversion entry points. The backend author or agent implements and tests
+the rewrites before running end-to-end compilation.
 
 ## Global optimization
 
-`global-opt/`: the hooks Merlin reads (`docs/oot-repository-format.md` in Merlin):
-`plan.json` (Merlin's transforms and fusion choices, for `merlin_iface` input),
-`pipeline.json` (this repository's own passes), `heuristics/knobs.json` and
-`quantization/schemes.json`.
+The OOT driver reads [its pass pipeline](global-opt/pipeline.json). Merlin reads
+[heuristic knobs](global-opt/heuristics/knobs.json) and [quantization schemes](global-opt/quantization/schemes.json).{fusion}
+See `docs/oot-repository-format.md` in the Merlin checkout for the integration contract.
 
 ## Build and compile
 
-See `merlin-oot.json` (`compiler.build`, `compiler.compile`).
+The [OOT manifest](merlin-oot.json) records the build and compile commands.
 """
 
 

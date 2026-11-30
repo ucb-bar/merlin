@@ -1,0 +1,161 @@
+"""Recognize the source SSA recurrence of an ordered finite floating tile."""
+
+import math
+
+from xdsl.dialects import equivalence, tensor
+from xdsl.dialects.builtin import FloatAttr, NoneAttr, StringAttr, TensorType
+from xdsl.dialects.linalg.ops import GenericOp, TransposeOp
+from xdsl.ir import Block, Region
+from xdsl.ir.affine import AffineExpr, AffineMap
+from xdsl.rewriter import Rewriter
+
+from merlin.compiler.frontend import ir
+from merlin.contracts.quant_proof import floating_recipe
+
+
+class _Mismatch(Exception):
+    pass
+
+
+def _require(condition):
+    if not condition:
+        raise _Mismatch
+
+
+def _dense(value, shape, element):
+    ty = value.type
+    _require(isinstance(ty, TensorType) and ty.get_shape() == shape and isinstance(ty.encoding, NoneAttr)
+             and str(ty.element_type) == element)
+
+
+def _metadata(op):
+    return all(key.startswith("prov.") for key in op.attributes)
+
+
+def _point(value, shape, dtype, name, args, maps=None):
+    """Recover input SSA values only for a pointwise, unflagged, single-scalar-op body."""
+    _dense(value, shape, dtype)
+    op = value.owner
+    _require(isinstance(op, GenericOp) and _metadata(op) and len(op.results) == len(op.outputs) == 1
+             and set(op.properties) == {"indexing_maps", "iterator_types", "operandSegmentSizes"}
+             and len(op.inputs) == len(args) and op.outputs[0].type == value.type
+             and [v.data.value for v in op.iterator_types] == ["parallel", "parallel"])
+    identity = AffineMap.identity(2)
+    _require([v.data for v in op.indexing_maps] == [*(maps or [identity] * len(args)), identity])
+    body = op.body.block
+    _require(len(list(body.ops)) == 2)
+    scalar, *tail = list(body.ops)
+    _require(scalar.name == name and not scalar.regions and not scalar.successors and _metadata(scalar)
+             and set(scalar.properties) <= {"fastmath"} and not getattr(scalar.properties.get("fastmath"), "data", ())
+             and tuple(scalar.operands) == tuple(body.args[:-1]) and len(tail) == 1 and _metadata(tail[0])
+             and tail[0].name == "linalg.yield" and tuple(tail[0].operands) == tuple(scalar.results)
+             and len(scalar.results) == 1)
+    for item, (dims, elem) in zip(op.inputs, args, strict=True):
+        _dense(item, dims, elem)
+    return tuple(op.inputs)
+
+
+def _column(value, rows, k, column):
+    _dense(value, (rows, 1), "f32")
+    op = value.owner
+    _require(isinstance(op, tensor.ExtractSliceOp) and _metadata(op) and len(op.operands) == 1
+             and tuple(op.static_offsets.get_values()) == (0, column)
+             and tuple(op.static_sizes.get_values()) == (rows, 1)
+             and tuple(op.static_strides.get_values()) == (1, 1))
+    carrier, = _point(op.operands[0], (rows, k), "f32", "arith.extf", [((rows, k), "f8E4M3FN")])
+    return carrier
+
+
+def _match(result, recipe, positions):
+    m, n, k = recipe["tile_mnk"]
+    # The row-major weight ABI in this recurrence has shape N x K before slicing.
+    _require(recipe["transpose_weights"] and recipe["reduction_cadence"] == "per_step")
+    dims = (m, n)
+    d0, d1 = AffineExpr.dimension(0), AffineExpr.dimension(1)
+    c0 = AffineExpr.constant(0)
+    outer = [AffineMap(2, 0, (d0, c0)), AffineMap(2, 0, (c0, d1))]
+    carriers = None
+    steps = []
+    acc = result
+    for i in reversed(range(k)):
+        _require(acc.owner in positions)
+        steps.append(positions[acc.owner])
+        total, = _point(acc, dims, "bf16", "arith.truncf", [(dims, "f32")])
+        widened, product = _point(total, dims, "f32", "arith.addf", [(dims, "f32")] * 2)
+        acc, = _point(widened, dims, "f32", "arith.extf", [(dims, "bf16")])
+        a, b = _point(product, dims, "f32", "arith.mulf", [((m, 1), "f32"), ((1, n), "f32")], outer)
+        transpose = b.owner
+        _require(isinstance(transpose, TransposeOp) and _metadata(transpose)
+                 and tuple(transpose.permutation.get_values()) == (1, 0))
+        body = transpose.body.block
+        _require(len(list(body.ops)) == 1 and body.first_op.name == "linalg.yield"
+                 and tuple(body.first_op.operands) == (body.args[0],))
+        pair = (_column(a, m, k, i), _column(transpose.inputs[0], n, k, i))
+        _require(carriers is None or pair == carriers)
+        carriers = pair
+    zero = acc.owner
+    _require(isinstance(zero, tensor.SplatOp) and _metadata(zero) and len(zero.operands) == 1)
+    literal = zero.operands[0].owner
+    _require(getattr(literal, "name", "") == "arith.constant" and _metadata(literal)
+             and isinstance(literal.value, FloatAttr) and literal.value.value.data == 0
+             and math.copysign(1., literal.value.value.data) == 1. and str(literal.value.type) == "bf16")
+    # This artifact exposes source indices, so block-argument carriers need a separate adapter.
+    _require(carriers is not None and all(v.owner in positions and len(v.owner.results) == 1 for v in carriers))
+    return [positions[v.owner] for v in carriers], list(reversed(steps))
+
+
+def finite_dot_candidates(design, module):
+    block = ir.entry_function(module).body.block
+    ops = list(block.ops)
+    positions = {op: i for i, op in enumerate(ops)}
+    roots = [op for op in positions if isinstance(op, GenericOp) and len(op.results) == 1
+             and isinstance(op.results[0].type, TensorType) and str(op.results[0].type.element_type) == "bf16"]
+    candidates = []
+    if not roots:
+        return candidates
+    for mapping in design.software["mappings"]:
+        recipe = floating_recipe(design, mapping)
+        if recipe is None:
+            continue
+        for root in roots:
+            try:
+                operands, steps = _match(root.results[0], recipe, positions)
+            except _Mismatch:
+                continue
+            from .finite_operand import finite_operand_witness
+            carriers = [finite_operand_witness(ops[i].results[0], recipe, positions) for i in operands]
+            requirements = [
+                f"argument {c['source_argument']} has finite f32 elements" if c else
+                f"operation {op} produces admissible finite FP8 bytes"
+                for op, c in zip(operands, carriers, strict=True)]
+            requirements.append("the ordered binary32/BF16 step agrees with the declared finite accumulator")
+            candidates.append({
+                "rule": "ordered-finite-dot", "mapping": mapping, "root": positions[root], "operand_ops": operands,
+                "source_steps": steps, "tile_mnk": recipe["tile_mnk"], "k": len(steps),
+                "recurrence": "c[0]=+0; c[i+1]=RNE_BF16(f32(c[i]) + f32(a[:,i]) * f32(w[:,i]))",
+                "quantizer_domain": {"operand": "E4M3FN", "exponent_range": recipe["exponent_range"],
+                                     "exponent_zero": "signed_zero_only"},
+                "status": "conditional",
+                "operand_proofs": carriers, "requirements": requirements,
+            })
+    return candidates
+
+
+def finite_dot_graph(design, module, witness):
+    """A conditional proof artifact. Extraction requires discharge of its listed hypotheses."""
+    clone = module.clone()
+    if witness not in finite_dot_candidates(design, clone):
+        raise ValueError("ordered product witness does not match this source")
+    ops = list(ir.entry_function(clone).body.block.ops)
+    root = ops[witness["root"]]
+    a, w = [ops[i].results[0] for i in witness["operand_ops"]]
+    tile = ir.context().get_op(f"{design.name}_tile.{witness['mapping']}").create(
+        operands=[a, w], result_types=[root.results[0].type])
+    original = root.clone()
+    choices = equivalence.ClassOp(original.results[0], tile.results[0])
+    graph = equivalence.GraphOp([root.results[0].type], Region(Block([original, tile, choices,
+                                                                       equivalence.YieldOp(choices.result)])))
+    graph.attributes["merlin.requires"] = StringAttr(" AND ".join(witness["requirements"]))
+    Rewriter.replace_op(root, graph)
+    clone.verify()
+    return ir.print_generic(clone)

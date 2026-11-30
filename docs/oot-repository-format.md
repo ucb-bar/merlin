@@ -14,7 +14,7 @@ Every target compiler lives in its own repository, `<target>-mlir`, in one layou
     fusion/README.md       how the compiler lowers each dispatch form it accepts
     passes/                the passes pipeline.json names
     heuristics/knobs.json  merlin.oot.knobs: every tunable value, its domain and the facts it rests on
-    quantization/schemes.json  merlin.oot.quantization: the recipes the compiler consumes (README.md: how)
+    quantization/schemes.json  admitted numerical recipes for this compiler
   tools/                   the compiler driver (and <target>-opt for C++)
   tests/                   per dialect level, per conversion, and whole programs
   experiment/              written by Merlin for every version: REPORT.md, reproduce.json
@@ -48,7 +48,7 @@ The split follows [lowering.md](lowering.md): anything that decides what the pro
 | Global optimization (Merlin's passes) | `global-opt/plan.json` `transforms`: which exact library passes run (`layout.propagate`, `layout.islands`), in what order, with what options | runs them during lowering and checks the result bit for bit; a pass or option it does not offer is refused |
 | Fusion | `global-opt/plan.json` `placement`: `prefer` (`largest`/`smallest`), per-site `{unit, variant}` or `host`, `shared_operands` | offers only legal alternatives, from the design description (shared discovery); a choice outside the menu is refused |
 | Global optimization (the repository's passes) | `global-opt/pipeline.json` (`merlin.oot.pipeline`): `{name, module}` for xDSL (`module` in `passes/`, exposing `run(text)`), `{name}` for C++ (a pass in `<target>-opt`) | requires every pass reported in `compile.json` `passes`, in pipeline order, before the conversions |
-| Quantization | `global-opt/quantization/schemes.json` (`merlin.oot.quantization`): allowed values per recipe field | refuses a bundle whose recipe falls outside them, before lowering or qualifying; hands an admitted recipe to the driver |
+| Quantization | `global-opt/quantization/schemes.json` with exact design-derived recipe digests or per-field constraints | refuses a bundle whose recipe falls outside them, before lowering or qualifying; hands an admitted recipe to the driver |
 | Heuristics | `global-opt/heuristics/knobs.json` (`merlin.oot.knobs`): each knob's type, domain, default and `facts`, plus the selected `values` | checks every value against its domain, hands the resolved values to the driver, and requires `compile.json` to report them |
 | Schedule families | `families`: library families the compiler uses (`systolic`, ...) | `check --design` (or `$MERLIN_OOT_DESIGN`) requires the design to have the traits each family states |
 | Per-compile context | `{context}` in `compiler.compile` | writes a `merlin.oot.context` file: input form, knob values, quantization recipe (path, sha256, content), dispatch candidates when a design is set |
@@ -57,7 +57,16 @@ Unknown manifest keys, unknown placeholders and extra `global_opt` keys are erro
 
 **Dispatch forms.** A form is `dispatch` followed by the features it uses, in this order: `batched` (rank-3 products), `shared` (two bare products sharing their right operand), `bias` (an `i32` bias preloaded per column), `relu`, `scale` (the commit scales, rounds half to even, clamps and narrows to `i8`). So `dispatch` is a bare 2-D product committed in `i32`, and `dispatch_bias_relu_scale` absorbs a whole quantized epilogue. A shared dispatch holds bare products. Which form a model's dispatch takes is decided while lowering: legality from the design, the choice from `plan.json`. A repository that cannot lower a fused form leaves it out of `accepts` and sets `prefer: smallest`, or overrides sites in the plan.
 
-**Quantization schemes.** The fields a scheme may constrain are `activation`, `weight`, `accumulator_dtype`, `bias_domain`, `families`, `epilogue` and `dynamic`, as nested objects whose leaves are lists of allowed values. `recipes`, `activation`, `weight` and `accumulator_dtype` are required:
+A repository initialized with a design uses `merlin.oot.derived_quantization.v1`.
+Its `design_sha256` identifies the spec and `contracts` maps canonical SHA-256 digests
+to readable names. The admission check binds the entire numerical recipe, including
+paired quantizer endpoints, accumulation order, and readout. Integer calibration
+sample counts may be any positive integer. The digest excludes that count, the
+integer recipe's explanatory `why` and its producer-supplied checksum. A floating
+profile binds all fields, including its tile dimensions and finite input domain.
+Run `merlin design capsules SPEC --oot .` for runnable witnesses.
+
+**Field-based quantization schemes.** In `merlin.oot.quantization`, the fields a scheme may constrain are `activation`, `weight`, `accumulator_dtype`, `bias_domain`, `families`, `epilogue` and `dynamic`, as nested objects whose leaves are lists of allowed values. `recipes`, `activation`, `weight` and `accumulator_dtype` are required:
 
 ```json
 {"schema": "merlin.oot.quantization", "recipes": ["quant_recipe"],
