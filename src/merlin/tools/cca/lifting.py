@@ -16,9 +16,10 @@ used is part of the result.
 A hardware loop (``hardware_loops``) is a command the accelerator unrolls into primitive commands
 from configuration that earlier commands set. The RTL keeps that configuration in ``slots`` banks
 and launches loops into them in turn, so each configuration command fills the bank the next launch
-uses. A launch is recorded as a loop operation: its configuration and the pc of each command that
-set it, the declared shape, addresses and strides, the bytes it writes and reads, the primitive
-commands it unrolls into, and which values are unknown or never configured.
+uses. Values the RTL clears when a loop retires (``resets``) return to their reset value in that
+bank after each launch. A launch is recorded as a loop operation: its configuration and the pc of
+each command that set it, the declared shape, addresses and strides, the bytes it writes and reads,
+the primitive commands it unrolls into, and which values are unknown or never configured.
 """
 
 from __future__ import annotations
@@ -80,10 +81,12 @@ class HardwareLoop:
     """A command the accelerator unrolls from the configuration in one of ``slots`` banks.
 
     ``values`` are named expressions, in order, over the launch's fields, its bank's configuration
-    (``<command>.<field>``) and the target's constants; ``shape``, ``addresses`` and ``strides`` name
-    the values a loop operation shows. ``unrolls_to`` counts primitive commands by name, when
-    ``unrolls_when`` holds. After a launch, the latest values of each ``overwrites`` prefix are
-    unknown when its condition holds or is unknown.
+    (``<command>.<field>``, and ``<command>``, 1 once that command configured the bank) and the
+    target's constants; ``shape``, ``addresses`` and ``strides`` name the values a loop operation
+    shows. ``unrolls_to`` counts primitive commands by name, when ``unrolls_when`` holds. ``resets``
+    gives the bank values the RTL sets when a loop retires and at reset; a bank holds them before its
+    first launch and again after each. After a launch, the latest values of each ``overwrites``
+    prefix are unknown when its condition holds or is unknown.
     """
 
     name: str
@@ -96,6 +99,7 @@ class HardwareLoop:
     unrolls_to: tuple[tuple[str, Expr], ...] = ()
     unrolls_when: Expr | None = None
     overwrites: tuple[tuple[str, Expr], ...] = ()
+    resets: tuple[tuple[str, int], ...] = ()
     source: str = ""
 
 
@@ -120,7 +124,11 @@ def _hardware_loops(doc: dict, layouts: dict, names: set[str], common: set[str])
             if n not in names:
                 raise LiftError(f"{where} names {n!r}, which the RTL catalog does not decode")
         own = {f["name"] for f in layouts[name].fields} | set(layouts[name].registers)
-        scope, values = own | common, []
+        scope, values = own | common | set(d["configured_by"]), []
+        resets = d.get("resets", {})
+        for key, value in resets.items():
+            if key.split(".", 1)[0] not in d["configured_by"] or key not in scope or type(value) is not int:
+                raise LiftError(f"{where}: resets {key!r} is not an integer value of a configuring command")
         for key, text in d.get("values", {}).items():
             if key in own:
                 raise LiftError(f"{where}: value {key!r} is also a field of {name}")
@@ -134,7 +142,7 @@ def _hardware_loops(doc: dict, layouts: dict, names: set[str], common: set[str])
                                  unrolls_to=tuple((k, Expr(t, scope)) for k, t in d.get("unrolls_to", {}).items()),
                                  unrolls_when=Expr(d["unrolls_when"], scope) if "unrolls_when" in d else None,
                                  overwrites=tuple((k, Expr(t, scope)) for k, t in d.get("overwrites", {}).items()),
-                                 source=d.get("source", ""))
+                                 resets=tuple(resets.items()), source=d.get("source", ""))
     return out
 
 
@@ -638,7 +646,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
-    banks = {n: [{"values": {}, "relative": set(), "pcs": {}} for _ in range(hl.slots)]
+    banks = {n: [{"values": dict(hl.resets), "relative": set(), "pcs": {}} for _ in range(hl.slots)]
              for n, hl in target.hardware_loops.items()}
     configures = {c: n for n, hl in target.hardware_loops.items() for c in hl.configured_by}
     operations = []  # hardware loop launches, as loop operations
@@ -733,11 +741,15 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                         if condition(env) != 0:  # holds, or unknown
                             for key in [k for k in latest if k.startswith(prefix + ".")]:
                                 del latest[key]
+                    bank["values"].update(hl.resets)
+                    bank["relative"] -= {k for k, _ in hl.resets}
+                    for key, _ in hl.resets:
+                        bank["pcs"].pop(key, None)
                     launches[name] += 1
                 owner = configures.get(name)
                 if owner is not None:
                     bank = banks[owner][launches[owner] % target.hardware_loops[owner].slots]
-                    bank["values"].update({f"{name}.{k}": v for k, v in fields.items()})
+                    bank["values"].update({name: 1} | {f"{name}.{k}": v for k, v in fields.items()})
                     bank["relative"] = {k for k in bank["relative"] if not k.startswith(name + ".")}
                     bank["relative"] |= {f"{name}.{k}" for k in fields if k in relative}
                     bank["pcs"][name] = pc

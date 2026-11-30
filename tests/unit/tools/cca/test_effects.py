@@ -67,3 +67,31 @@ def test_local_rows_decode_to_memory_bank_and_row():
                        "s_row": {"memory": "acc", "bank": 2, "row": 6, "outside": True},
                        "g_row": {"garbage": True}}
     assert [(name, mem.name) for name, mem in outside] == [("s_row", "acc")]
+
+
+def test_none_is_a_value_the_description_cannot_know():
+    assert Expr("a != 0 or None", NAMES)({"a": 1}) == 1
+    assert Expr("a != 0 or None", NAMES)({"a": 0}) is None
+    assert Expr("a and None", NAMES)({"a": 0}) == 0
+    assert Expr("b + (a or None)", NAMES)({"a": 0, "b": 1}) is None
+
+
+def test_named_values_and_unbounded_regions_of_a_footprint():
+    from types import SimpleNamespace
+
+    from merlin.tools.cca.effects import footprints
+    from merlin.tools.cca.lifting import Layout
+    layouts = {"ST": Layout(fields=({"name": "addr"}, {"name": "rows"}, {"name": "acc"}))}
+    design = SimpleNamespace(software={"configuration": {}}, configuration={}, numerics={"formats": {}})
+    regions = [{"address": "addr", "rows": "n", "row_stride": "pitch", "row_bytes": "2", "when": "not acc"},
+               {"name": "scales", "when": "acc", "unbounded": "walk state no command shows"}]
+    doc = {"ST": {"values": {"n": "bits(rows, 0, 4)", "pitch": "2 * n"}, "regions": regions}}
+    fp = footprints(doc, layouts, {"ST"}, design)["ST"]
+    assert fp.evaluate({"addr": 0x100, "rows": 0x13, "acc": 0}, 0xFFFF)["ranges"] == [
+        [0x100, 0x102], [0x106, 0x108], [0x10C, 0x10E]]  # 3 rows, 6 bytes apart
+    assert fp.evaluate({"addr": 0x100, "rows": 3, "acc": 1}, 0xFFFF) == {"unbounded": "scales: walk state no command shows"}
+    assert "unbounded" in fp.evaluate({"addr": 0x100, "rows": 3, "acc": None}, 0xFFFF)
+    with pytest.raises(EffectError, match="is already a field"):
+        footprints({"ST": {"values": {"rows": "1"}, "regions": regions}}, layouts, {"ST"}, design)
+    with pytest.raises(EffectError, match="unbounded region has its reason"):
+        footprints({"ST": {"regions": [{"unbounded": "x", "address": "addr"}]}}, layouts, {"ST"}, design)
