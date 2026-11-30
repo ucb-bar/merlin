@@ -33,6 +33,14 @@ PYTHONPATH=src python3 -m merlin.common.checkout     # the same, before any Pyth
 - **Python.** The environment goes in `.venv`, which git ignores. If `MERLIN_VENV` names a shared venv, `.venv` is a small overlay on it and nothing is installed. Otherwise, `uv venv` and `uv pip install -e '.[test]'` run with the shared uv cache and hard links. `uv pip` does not write a `uv.lock`, and the repository keeps none.
 - **Simulators.** `merlin oot sims --check` runs for each design, and setup prints the engine each fidelity level would use on this host. A missing simulator is only a warning.
 
+## Where output goes
+
+Everything Merlin generates lives under `out/` (or `$MERLIN_OUT_ROOT`) in fixed places: `models/` for
+captured models, `tools/` for RTL facts and CCA lifts, `experiments/<design>/<name>/runs/<run id>/`
+for each launch of an experiment, `scratch/` for throwaway output, and `archive/` for packed cold
+experiments. `merlin out ls`, `du`, `index`, `archive`, `restore` and `gc` show it and keep it small.
+See [docs/out-layout.md](docs/out-layout.md).
+
 Before you remove a worktree, run `merlin setup --teardown`. Add `--dry-run` first to see what it would free. It deletes `out/`, `.venv`, `tmp/` and other generated directories, and drops the worktree's cache leases, pins and registered entries. If `out/` holds files that are not in the shared cache, it refuses unless you pass `--force`. It never runs git.
 
 ## Third-party sources
@@ -95,7 +103,7 @@ model2MLIR or torch:
 
 ```sh
 m2m capture tiny_llama --format int8 --recipe merlin_tiny_llama.json --out B   # model2MLIR
-merlin frontend inspect B --verify          # out/frontend/tiny_llama/int8/REPORT.md
+merlin frontend inspect B --verify          # out/models/tiny_llama/int8/inspect/REPORT.md
 merlin frontend prepare B -o prepared/      # prepared MLIR per program
 merlin verify B [--native]                  # numerical checks; --native also runs each program on the host CPU
 python examples/compilation/frontend_fixture.py
@@ -103,11 +111,12 @@ python examples/compilation/frontend_fixture.py
 
 The same steps are `merlin.api.load_bundle`, `prepare`, `verify` and `inspect` in Python.
 
-`merlin frontend inspect [--verify] [--native]` writes `out/frontend/<workload>/<format>/`: the received,
+`merlin frontend inspect [--verify] [--native]` writes `out/models/<workload>/<format>/inspect/`: the received,
 validated and prepared stages of every program, censuses, contraction shapes, rule
 findings, a snippet per op family, an optional diff against a previous MLIR file
-(`--baseline PROGRAM=FILE`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/frontend/INDEX.md`
-lists every inspected bundle. `tests/integration/compiler` checks the release bundles
+(`--baseline PROGRAM=FILE`), numerical results, capture and frontend wall time (`performance.json`), and `REPORT.md`; `out/models/INDEX.md`
+lists every inspected bundle. Capture bundles into `out/models/<workload>/<format>/bundle/` so
+experiments can reuse them ([docs/out-layout.md](docs/out-layout.md)). `tests/integration/compiler` checks the release bundles
 listed in `MERLIN_TEST_BUNDLES`.
 
 ## Lowering to `merlin_iface`

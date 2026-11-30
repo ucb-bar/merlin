@@ -45,7 +45,7 @@ No private decorator, architecture object, hardware block or callback is needed 
 ```sh
 merlin design inspect examples/designs/gemmini/spec
 merlin design generate examples/designs/gemmini/spec \
-  --case three_panels --out out/design-tests/gemmini/three-panels
+  --case three_panels --out out/scratch/design-tests/gemmini/three-panels
 ```
 
 The standalone entry `python -m merlin.contracts` accepts the same subcommands without loading the other Merlin tools.

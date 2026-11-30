@@ -191,10 +191,13 @@ def runtime_dir() -> Path:
     return Path(os.environ["MERLIN_RUNTIME_DIR"]) if os.environ.get("MERLIN_RUNTIME_DIR") else data_path("runtime")
 
 
-# --- Generated-output roots. All generated products live under a single top-level ``out/`` with
-#     three subdirs (runs/ artifacts/ build/). These helpers are the SINGLE source of truth for the
-#     root names — callers must never hard-code the literal strings. Honors ``MERLIN_OUT_ROOT`` for
-#     relocated/installed checkouts (mirrors ``MERLIN_REPO_ROOT``). ---
+# --- Generated-output roots. All generated products live under a single top-level ``out/``
+#     (docs/out-layout.md): ``cached/`` the shared store (merlin.common.cache), ``models/`` captured
+#     model bundles, ``tools/`` derived tool outputs (circt facts, cca banks), ``experiments/`` one
+#     folder per experiment with its runs, ``build/``, ``artifacts/``, legacy ``runs/``, ``archive/``
+#     and ``scratch/``. These helpers are the SINGLE source of truth for the area names; callers never
+#     hard-code the literal strings. Honors ``MERLIN_OUT_ROOT`` for relocated/installed checkouts
+#     (mirrors ``MERLIN_REPO_ROOT``). ---
 #: The single generated-output root name. Callers never spell it; they call the helpers below.
 _OUT_ROOT_NAME = "out"
 
@@ -238,8 +241,90 @@ def tracked_out_dir() -> Path:
 
 
 def runs_dir() -> Path:
-    """Return ``<repo>/out/runs`` (aet-managed experiment runs)."""
+    """Return ``<repo>/out/runs``: legacy aet-managed suite runs. New experiments use :func:`run_dir`."""
     return out_dir() / "runs"
+
+
+def models_dir() -> Path:
+    """``<out>/models``: captured model bundles, ``<workload>/<format>/`` (``bundle/``, ``inspect/``, ``native/``)."""
+    return out_dir() / "models"
+
+
+def model_dir(workload: str, fmt: str) -> Path:
+    """``<out>/models/<workload>/<format>``: ``bundle/`` the captured m2m bundle, ``inspect/`` what
+    ``merlin frontend inspect`` wrote, ``native/`` host-CPU builds of ``merlin verify --native``."""
+    return models_dir() / _component(workload, "workload") / _component(fmt, "format")
+
+
+def tools_dir() -> Path:
+    """``<out>/tools``: derived tool outputs reused across experiments, ``<tool>/<design>/`` (circt facts, cca)."""
+    return out_dir() / "tools"
+
+
+def experiments_dir() -> Path:
+    """``<out>/experiments``: one folder per experiment, ``<design>/<name>/``."""
+    return out_dir() / "experiments"
+
+
+def archive_dir() -> Path:
+    """``<out>/archive``: packed cold experiments and runs, with ``INDEX.tsv`` (``merlin out archive``)."""
+    return out_dir() / "archive"
+
+
+def scratch_dir() -> Path:
+    """``<out>/scratch``: ephemeral output; ``merlin out gc`` removes entries older than a few days."""
+    return out_dir() / "scratch"
+
+
+def legacy_agent_dir() -> Path:
+    """``<out>/agent``: where agent runs and studies went before ``experiments/``. Read only, to resume them."""
+    return out_dir() / "agent"
+
+
+def _component(text: str, what: str) -> str:
+    """One path component of the layout: a non-empty name without separators, never ``.`` or ``..``."""
+    text = str(text)
+    if not text or text in (".", "..") or "/" in text or "\\" in text or "\0" in text:
+        raise ValueError(f"{what} must be a plain name, got {text!r}")
+    return text
+
+
+def experiment_dir(design: str, name: str) -> Path:
+    """``<out>/experiments/<design>/<name>``, mirroring ``examples/designs/<design>/experiments/<name>``."""
+    return experiments_dir() / _component(design, "design") / _component(name, "experiment name")
+
+
+def run_id(label: str | None = None, *, now: float | None = None) -> str:
+    """A run id: the UTC time (``20261130T142233Z``) plus ``-<label>``, sanitized; ids sort by start time."""
+    import re
+    import time
+
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(label or "")).strip("-.")[:48]
+    return f"{stamp}-{slug}" if slug else stamp
+
+
+def run_dir(design: str, name: str, label: str | None = None, *, create: bool = True) -> Path:
+    """A new, unique ``<experiment>/runs/<run id>`` (:func:`run_id`); created unless ``create`` is false.
+
+    Two launches in the same second get ``-2``, ``-3``, ... (``mkdir`` decides, so concurrent callers never
+    share a directory). Without ``create`` the path is only a proposal (nothing is written).
+    """
+    runs = experiment_dir(design, name) / "runs"
+    base = run_id(label)
+    for k in range(1, 1000):
+        candidate = runs / (base if k == 1 else f"{base}-{k}")
+        if not create:
+            if not candidate.exists():
+                return candidate
+            continue
+        runs.mkdir(parents=True, exist_ok=True)
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        return candidate
+    raise FileExistsError(f"no free run id for {base} in {runs}")
 
 
 def artifacts_dir() -> Path:
