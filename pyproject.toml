@@ -12,6 +12,7 @@ requires-python = ">=3.10"
 dependencies = ["xdsl==0.72.0", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
+float-reference = ["ml-dtypes>=0.5"]
 test = ["pytest>=8", "z3-solver"]
 
 [project.scripts]
@@ -24,6 +25,6 @@ where = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-"merlin.compiler.discovery" = ["proofs/*.lean"]
+"merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
 "merlin.prompts" = ["**/*.md", "**/*.json"]
 "merlin.oot.engines" = ["pins/*.json"]

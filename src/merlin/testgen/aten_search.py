@@ -89,6 +89,8 @@ class Witness(torch.nn.Module):
         raw = self.product(lhs, rhs)
         if self.form == "shared_rhs":
             return raw, self.product(extra[0], rhs)
+        if self.form == "independent":
+            return raw, self.product(extra[0], extra[1])
         if self.form == "shared_lhs":
             return raw, self.product(lhs, extra[0])
         if self.form == "raw":

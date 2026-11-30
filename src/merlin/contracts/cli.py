@@ -75,12 +75,26 @@ def register(subparsers):
     regress.add_argument("--workload", required=True)
     regress.add_argument("--selection", required=True, type=Path)
     regress.set_defaults(func=_checked(_regress))
+    capsules = subparsers.add_parser("capsules", help="derive runnable tests and proof artifacts in an OOT repository")
+    capsules.add_argument("spec", type=Path)
+    capsules.add_argument("--oot", type=Path, required=True)
+    capsules.add_argument("--program", action="append", default=[], type=Path)
+    capsules.add_argument("--bundle", action="append", default=[], type=Path)
+    capsules.add_argument("--section-bundle", action="append", default=[], type=Path,
+                          help="draw PyTorch test sections from a bundle bound by app.py")
+    capsules.add_argument("--lean-project", type=Path)
+    capsules.add_argument("--lake", default="lake")
+    capsules.add_argument("--z3", help="Z3 executable for the IEEE floating step counterexample query")
+    capsules.set_defaults(func=_checked(_capsules))
     candidates = subparsers.add_parser("candidates", help="enumerate guarded dispatch regions in prepared MLIR")
     candidates.add_argument("spec", type=Path)
     candidates.add_argument("program", type=Path)
     candidates.add_argument("--limit", type=int, default=256)
+    candidates.add_argument("--proof-out", type=Path, help="write the graphs, instantiated Lean proofs and candidate index")
+    candidates.add_argument("--lean-project", type=Path, help="kernel-check the emitted certificates")
+    candidates.add_argument("--lake", default="lake")
     candidates.set_defaults(func=_checked(_candidates))
-    recipe = subparsers.add_parser("recipe", help="derive a PT2E stored-weight quantization recipe")
+    recipe = subparsers.add_parser("recipe", help="derive a quantizer from the selected arithmetic and readout")
     recipe.add_argument("spec", type=Path)
     recipe.add_argument("--mapping", required=True)
     recipe.add_argument("--calibration-count", type=int)
@@ -216,15 +230,40 @@ def _regress(args):
     return 0 if result["ok"] else 1
 
 
+def _capsules(args):
+    from merlin.testgen.capsules import write_capsules
+
+    result = write_capsules(load_design(args.spec), args.oot, programs=args.program, bundles=args.bundle,
+                            section_bundles=args.section_bundle, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
+    print(f"{args.oot / 'tests/capsules/index.json'} ({len(result['programs'])} programs, {len(result['proofs'])} certificates)")
+
+
 def _candidates(args):
     from merlin.compiler.discovery import discover
-    result = discover(load_design(args.spec), args.program.read_text(), limit=args.limit)
+    design, source = load_design(args.spec), args.program.read_text()
+    if args.proof_out:
+        from merlin.testgen.capsule_proofs import write_program_evidence
+        result = write_program_evidence(design, source, args.limit, args.proof_out, args.lean_project, args.lake)
+    else:
+        if args.lean_project:
+            raise ValueError("supply --proof-out to keep the checked candidate certificates")
+        result = discover(design, source, limit=args.limit)
     print(json.dumps(result, indent=2))
 
 
 def _recipe(args):
     from .readout import recipe
-    print(json.dumps(recipe(load_design(args.spec), args.mapping, calibration_count=args.calibration_count, workload=args.workload, quant_format=args.format), indent=2))
+    from .quant_proof import floating_recipe
+
+    design = load_design(args.spec)
+    profile = floating_recipe(design, args.mapping)
+    if profile is not None:
+        if args.workload or args.calibration_count is not None or args.format not in (None, profile["operand_dtype"]):
+            raise ValueError("the ordered floating tile recipe uses raw finite operands at unit scale")
+    else:
+        profile = recipe(design, args.mapping, calibration_count=args.calibration_count,
+                         workload=args.workload, quant_format=args.format)
+    print(json.dumps(profile, indent=2))
 
 
 def _workload(args):

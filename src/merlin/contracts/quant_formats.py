@@ -83,6 +83,10 @@ def mapping_formats(design, mapping):
             for p in projections
         ]
         report["operand_scale"] = policy.get("operand_scale")
+    if operand["kind"] == "floating":
+        from .quant_proof import floating_recipe
+        if (profile := floating_recipe(design, mapping)) is not None:
+            report["floating_recipe"] = profile
     reason = rule["unsupported"]
     if not reason and (
         row["operation"] != "matmul" or not signed_dot_equations(design, rule)

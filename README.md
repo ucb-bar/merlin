@@ -4,6 +4,8 @@ This branch is a minimal starting point for rebuilding Merlin one component at a
 
 The Atlas, Gemmini and MX-Gemmini descriptions under `examples/designs/<design>/spec/` use the public four-file format: `sw.py`, `nums.py`, `isa.py`, and `app.py`. `merlin.contracts` reads them without executing Python or importing specIR. Gemmini's bounded raw-integer matrix tests are executable through the independent reference and emit standard MLIR. Atlas and MX-Gemmini instruction descriptions are readable, while unsupported numerical execution and hardware obligations remain explicit. See [the format and examples](docs/design-format.md).
 
+Generate and replay mathematical certificates, PyTorch operator tests, and application sections with `merlin design capsules`. [Proofs, OOT artifacts and replay commands](docs/derivation-capsules.md)
+
 `sources.lock.json` records the source revisions selected on 2026-11-28:
 
 | Source | Revision | Purpose |

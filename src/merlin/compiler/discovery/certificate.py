@@ -57,24 +57,27 @@ def certificate(report):
     profile = report["kind"]
     extra, terms = {"readout": (["Readout.lean"], _readout_terms), "row_pack": (["TileRows.lean"], _row_terms),
                     "padded-dot": ([], _patch_terms)}[profile]
-    files = ["MerlinEqSat.lean", *extra]
+    return projected_certificate(["MerlinEqSat.lean", *extra], terms(report))
+
+
+def projected_certificate(sources, terms, *, open_namespace="Merlin.EqSat"):
     # Emit a single portable certificate whose only external import is the pinned library.
     imports = []
     body = []
-    for file in files:
+    for file in sources:
         for line in (PROOFS / file).read_text().splitlines():
             if line.startswith("import "):
-                if line != "import MerlinEqSat" and line not in imports:
+                if line.removeprefix("import ") + ".lean" not in sources and line not in imports:
                     imports.append(line)
             else:
                 body.append(line)
-    body.extend(["namespace Merlin.Replay", "open Merlin.EqSat"])
-    body.extend(terms(report))
+    body.extend(["namespace Merlin.Replay", f"open {open_namespace}"])
+    body.extend(terms)
     body.append("end Merlin.Replay")
     return "\n".join([*imports, "", *body, ""])
 
 
-def _lean_check(path, project, lake):
+def check_certificate(path, project, lake):
     project = project.resolve()
     proc = subprocess.run(["git", "-C", str(project), "rev-parse", "HEAD"], capture_output=True, text=True)
     if proc.returncode or proc.stdout.strip() != LEAN_MLIR_REVISION:
@@ -106,4 +109,4 @@ def write_certificate(report, directory, lean_project=None, lake="lake"):
     proof.write_text(certificate(report))
     if lean_project is None:
         return {"status": "emitted", "certificate_sha256": hashlib.sha256(proof.read_bytes()).hexdigest()}
-    return _lean_check(proof, Path(lean_project), lake)
+    return check_certificate(proof, Path(lean_project), lake)
