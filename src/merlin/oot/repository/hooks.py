@@ -219,6 +219,15 @@ def _leaves(declared: Any, where: str, problems: list[str]) -> None:
         problems.append(f"{where}: give the allowed values as a non-empty list")
 
 
+def load_schemes(repo: Path, backend: Manifest) -> dict[str, Any]:
+    """Read and validate the numerical contracts without loading compiler passes."""
+    configuration = Hooks(repo, backend)
+    _schemes(configuration)
+    if configuration.problems:
+        raise HookRefusal([message for _, message in configuration.problems])
+    return configuration.schemes
+
+
 def _schemes(hooks: Hooks) -> None:
     path = hooks.root / SCHEMES
     raw = _read(path, hooks, "quantization")
@@ -521,5 +530,5 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
 __all__ = [
     "CONTEXT_SCHEMA", "KNOBS", "KNOBS_SCHEMA", "PIPELINE_SCHEMA", "PLAN", "SCHEMES", "SCHEMES_SCHEMA", "HookRefusal",
     "Hooks", "Knob", "Pass", "admit_forms", "admit_recipe", "check_families", "check_record", "context",
-    "context_file", "family_requirements", "load", "lower", "recipe_of",
+    "context_file", "family_requirements", "load", "load_schemes", "lower", "recipe_of",
 ]
