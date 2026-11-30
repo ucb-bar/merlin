@@ -13,17 +13,40 @@ def _register(text: str) -> tuple[str, int]:
     return name, int(value, 0)
 
 
-def _assumed_branch(text: str) -> tuple[int, bool]:
-    pc, _, direction = text.partition("=")
+def _assumed_branch(text: str) -> tuple[int | tuple[int, int], bool]:
+    at, _, direction = text.partition("=")
     if direction not in ("taken", "not-taken"):
-        raise ValueError(f"{text}: expected PC=taken or PC=not-taken")
-    return int(pc, 0), direction == "taken"
+        raise ValueError(f"{text}: expected PC=taken, PC=not-taken, or PC@VISIT= either")
+    pc, _, visit = at.partition("@")
+    return (int(pc, 0), int(visit)) if visit else int(pc, 0), direction == "taken"
+
+def _placed(text: str) -> tuple[str, int]:
+    name, _, address = text.partition("=")
+    return name, int(address, 0)
+
+
+def _buffer(text: str) -> tuple[str, tuple[str, int, int | None]]:
+    reg, _, rest = text.partition("=")
+    rest, _, address = rest.partition("@")
+    name, _, size = rest.partition(":")
+    if not (reg and name and size):
+        raise ValueError(f"{text}: expected REG=NAME:BYTES or REG=NAME:BYTES@ADDRESS")
+    return reg, (name, int(size, 0), int(address, 0) if address else None)
+
+
+def _object_options(p) -> None:
+    p.add_argument("--place", type=_placed, action="append", default=[], metavar="SECTION=ADDRESS",
+                   help="address of a relocatable object's section, e.g. .text=0x80000000 (repeatable; the rest "
+                        "follow one another)")
+    p.add_argument("--buffer", type=_buffer, action="append", default=[], metavar="REG=NAME:BYTES[@ADDRESS]",
+                   help="point an argument register at a buffer of unknown contents, e.g. a0=input:4096 "
+                        "(repeatable; the lift chooses the address unless one is given)")
 
 
 def register(commands) -> None:
     p = commands.add_parser("lift", help="recover accelerator commands and their operands from a program")
     given = p.add_mutually_exclusive_group(required=True)
-    given.add_argument("--elf", type=Path, help="linked RISC-V executable")
+    given.add_argument("--elf", type=Path, help="linked RISC-V executable, or relocatable object (with --entry)")
     given.add_argument("--words", type=Path, help="one hexadecimal instruction word per line")
     p.add_argument("--source", type=Path, help="assembly the words were assembled from")
     p.add_argument("--target", type=Path, required=True, help="design description (cca.json)")
@@ -33,9 +56,11 @@ def register(commands) -> None:
                    help="initial register value, e.g. a0=0x90000000 (repeatable)")
     p.add_argument("--assume-branch", type=_assumed_branch, action="append", default=[], metavar="PC=DIRECTION",
                    help="direction (taken or not-taken) of the branch at PC when its operands are unknown, e.g. a "
-                        "check of results only the accelerator wrote; reported with the lift (repeatable)")
+                        "check of results only the accelerator wrote; PC@N for its N-th execution only; "
+                        "reported with the lift (repeatable)")
     p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
     p.add_argument("--max-events", type=int, default=5_000, help="commands kept individually")
+    _object_options(p)
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_lift)
 
@@ -62,13 +87,16 @@ def register(commands) -> None:
                    help="initial register value, e.g. a0=0 (repeatable)")
     p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
     p.add_argument("--max-events", type=int, default=1_000_000, help="commands kept individually")
+    p.add_argument("--follow-trace", action="store_true",
+                   help="take the direction of each branch on an unknown value (and the target of each jump "
+                        "through one) from the trace, recorded as assumptions, and compare the full command stream")
     p.add_argument("--out", type=Path, help="write lifted.json, report.html and oracle.json here")
     p.set_defaults(func=_oracle)
 
     p = commands.add_parser("check", help="report the commands of a program that a design forbids a compiler to "
                                           "emit (software.forbidden_instructions); exit 1 when there are any")
     given = p.add_mutually_exclusive_group(required=True)
-    given.add_argument("--elf", type=Path, help="linked RISC-V executable")
+    given.add_argument("--elf", type=Path, help="linked RISC-V executable, or relocatable object (with --entry)")
     given.add_argument("--words", type=Path, help="one hexadecimal instruction word per line")
     p.add_argument("--source", type=Path, help="assembly the words were assembled from")
     p.add_argument("--target", type=Path, required=True, help="design description (cca.json)")
@@ -80,6 +108,7 @@ def register(commands) -> None:
     p.add_argument("--assume-branch", type=_assumed_branch, action="append", default=[], metavar="PC=DIRECTION",
                    help="direction (taken or not-taken) of the branch at PC when its operands are unknown")
     p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
+    _object_options(p)
     p.add_argument("--json", action="store_true", help="print the report as JSON")
     p.set_defaults(func=_check)
 
@@ -87,12 +116,13 @@ def register(commands) -> None:
 def _lift(args) -> int:
     lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
                       source=args.source, entry=args.entry, registers=dict(args.set), budget=args.budget,
-                      max_events=args.max_events, assume_branches=dict(args.assume_branch))
+                      max_events=args.max_events, assume_branches=dict(args.assume_branch), place=dict(args.place),
+                      buffers=dict(args.buffer))
     st = lifted["status"]
     print(f"{st['commands']} commands in {st['steps']} instructions; stopped: {st['reason']}")
     print(api.report.hardware_loops_line(lifted))
     for a in st["assumptions"]:
-        print(f"assumed branch at 0x{a['pc']:x} {'taken' if a['taken'] else 'not taken'} {a['applied']} times")
+        print("assumed " + api.report.assumption_line(a))
     print(f"wrote {args.out / 'lifted.json'} and {args.out / 'report.html'}")
     return 0
 
@@ -115,10 +145,14 @@ def _compare(args) -> int:
 def _oracle(args) -> int:
     r = oracle.check(elf=args.elf, target=args.target, facts=args.facts, trace=args.trace, engine=args.engine,
                      entry=args.entry, registers=dict(args.set), budget=args.budget, max_events=args.max_events,
-                     out=args.out)
+                     out=args.out, follow=args.follow_trace)
     print(f"{r['verdict']}: {r['why']}")
     print(f"executed {r['executed']}{'' if r['trace_complete'] else '+'}, lifted {r['lifted']}, "
           f"matched {r['matched']}; CCA stopped: {r['stop']['reason']}")
+    if args.follow_trace:
+        taken = r["assumed_from_trace"]
+        print(f"{'full lift to the end of the program' if r['full'] else 'not a full lift'}; "
+              f"{taken['decisions']} decision(s) at {taken['instructions']} instruction(s) taken from the trace")
     if r["first_mismatch"]:
         print(f"first mismatch: executed {r['first_mismatch']['executed']}, lifted {r['first_mismatch']['lifted']}")
     if args.out:
@@ -129,7 +163,7 @@ def _oracle(args) -> int:
 def _check(args) -> int:
     r = api.check(target=args.target, facts=args.facts, elf=args.elf, words=args.words, source=args.source,
                   design=args.design, entry=args.entry, registers=dict(args.set), budget=args.budget,
-                  assume_branches=dict(args.assume_branch))
+                  assume_branches=dict(args.assume_branch), place=dict(args.place), buffers=dict(args.buffer))
     if args.json:
         print(json.dumps(r, indent=1))
         return 1 if r["findings"] else 0
