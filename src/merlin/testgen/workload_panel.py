@@ -13,24 +13,6 @@ from merlin.verification.numerical import load_program
 from merlin.verification.reference import evaluate_op
 
 
-def _product(op):
-    if (op.name != "linalg.matmul" or len(op.inputs) != 2 or len(op.outputs) != 1
-            or any(ir.element_type(v.type) != "f32" for v in op.operands)
-            or not ir.is_zero_splat(op.outputs[0])):
-        return False
-    maps = op.properties.get("indexing_maps")
-    if maps is not None and [str(m.data) for m in maps] != [
-            "(d0, d1, d2) -> (d0, d2)", "(d0, d1, d2) -> (d2, d1)", "(d0, d1, d2) -> (d0, d1)"]:
-        return False
-    block = op.body.block
-    if [step.name for step in block.ops] != ["arith.mulf", "arith.addf", "linalg.yield"]:
-        return False
-    mul, add, end = block.ops
-    return (tuple(mul.operands) == tuple(block.args[:2])
-            and tuple(add.operands) == (mul.result, block.args[2])
-            and tuple(end.operands) == (add.result,))
-
-
 def _dependencies(value, block):
     """Retain top-level producers and their function arguments, including region captures."""
     ops, arguments, pending = set(), set(), [value]
@@ -61,7 +43,7 @@ def panel_from_program(bundle, program, tile_mnk, *, full_reduction=False):
     block = ir.entry_function(program.module).body.block
     record = program.program
     for index, op in enumerate(block.ops):
-        if not _product(op):
+        if not ir.fp32_matmul(op):
             continue
         dependencies = [_dependencies(operand, block) for operand in op.inputs]
         kinds = [{record.arguments[i].kind for i in args} for _, args in dependencies]

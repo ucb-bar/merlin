@@ -91,6 +91,25 @@ def is_zero_splat(value: Any) -> bool:
     return getattr(getattr(attribute, "value", None), "data", None) in (0, 0.0)
 
 
+def fp32_matmul(op: Any) -> bool:
+    """Recognize a zero-initialized, rank-two FP32 matrix product from maps, scalar body and SSA edges."""
+    if (op.name != "linalg.matmul" or len(op.inputs) != 2 or len(op.outputs) != 1
+            or len(op.results) != 1 or op.results[0].type != op.outputs[0].type
+            or any(element_type(v.type) != "f32" or len(v.type.get_shape()) != 2 for v in op.operands)
+            or not is_zero_splat(op.outputs[0])):
+        return False
+    maps = op.properties.get("indexing_maps")
+    if maps is not None and _maps(op) != _MATMUL_MAPS[0]:
+        return False
+    block = op.body.block
+    if [step.name for step in block.ops] != ["arith.mulf", "arith.addf", "linalg.yield"]:
+        return False
+    mul, add, end = block.ops
+    return (tuple(mul.operands) == tuple(block.args[:2])
+            and tuple(add.operands) == (mul.result, block.args[2])
+            and tuple(end.operands) == (add.result,))
+
+
 def integer_contraction(op: Any) -> bool:
     return integer_contraction_derivation(op) is not None
 
