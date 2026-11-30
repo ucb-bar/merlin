@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from merlin.compiler.global_opt import discover
+from merlin.compiler.discovery import discover
 from merlin.contracts import load_design
 from merlin.contracts.machine import generate_machine
 from merlin.contracts.machine_check import check
@@ -170,6 +170,7 @@ def test_shared_rhs_partitions(design):
     )
     report = discover(design, source)
     assert report["regions"][-1]["parameters"] == {"retain": "rhs"}
+    assert [group["parameters"] for group in report["grouped_products"]] == [{"row_stack": "rhs"}, {"batch_products": 2}]
     space = placement_space(source, report)
     assert space["illustrative_partition"] == [2]
     assert len(space["region_boundaries"][2]["outputs"]) == 2

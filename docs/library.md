@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | `src/merlin/compiler/{pipeline,placement,interface}/` | `merlin.compiler.pipeline` | The phases from a bundle to `merlin_iface`: which library passes a plan may select, placement among legal alternatives, dispatch materialization ([lowering.md](lowering.md)) |
 | `src/merlin/compiler/normalize/` | `merlin.compiler.normalize` | The exact rewrites every prepared program receives: canonicalization, CSE through provenance, weight layouts bound at build time, pointwise fusion, dead code |
-| `lib/transformations/global-opt/` | `merlin.compiler.global_opt` | Passes over the whole program above a target's dialects: contraction discovery, residency, activation layout |
+| [Core discovery](../src/merlin/compiler/discovery/) | `merlin.compiler.discovery` | Match source math to declared mappings, enumerate legal dispatch and rewrite candidates, and supply proof witnesses |
+| [Global transformations](../lib/transformations/global-opt/) | `merlin.compiler.global_opt` | Optional rewrites an agent or OOT compiler can apply, including activation layout, padded-dot packing and tile-row packing |
 | `lib/transformations/target/<class>/` | `merlin.compiler.target.<class>` | Schedule families for one architecture class, each stating the traits it requires |
 | `lib/prompts/` | read as files | Guidance by compute organization, memory, host communication and numerics, selected by traits |
 | `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | Kernel IR, primitives with their obligations, checks, cost, codegen, the machine model and block schedule |
@@ -110,7 +111,7 @@ Where each donor pass went, and the evidence (site counts are from these bundles
 | `prov_cse`, `tensor_provenance_cse` | Enforced: `eliminate-common` | Every op carries its own provenance, so identical work never merged; thousands of merges per program |
 | `weight_prepack`, `transpose_fuse` | Enforced: `bind-weight-layouts` | Every weight reaches its contraction through a transpose of a stored argument (54/54 ResNet-50, 155/155 TinyLlama, 116/116 SmolVLA flow_denoise). The donor passes keyed on `prov.transposed_b`, which model2MLIR does not emit |
 | `host-elementwise-fusion`, `fusion_guard` | Enforced: `fuse-pointwise` | Hundreds of single-use pointwise chains per program. The guard's concern (re-evaluating a producer) cannot arise because only single-use producers are fused. The donor guard injected code into its host runner and does not apply |
-| `epilogue_fusion`, `requant_fuse` | Target, fact-gated | Every int8 contraction's requantizing exit is recognized by `global_opt.discover` when the design's readout admits it. The donor passes keyed on `prov.role`, which model2MLIR does not emit |
+| `epilogue_fusion`, `requant_fuse` | Target, fact-gated | Every int8 contraction's requantizing exit is recognized by `merlin.compiler.discovery.discover` when the design's readout admits it. The donor passes keyed on `prov.role`, which model2MLIR does not emit |
 | `lower/host/propagation`, `lower/host/layout` | Library: `global_opt.layout` | Exact. On ResNet-50, propagation cancels 56 of 334 activation transposes and the connected island plan removes 41. Neither changes TinyLlama, so whether to run them is a target choice |
 | `quantization_scope`, `captured-quantization-scope`, `quant_hoist`, `weight_prequant`, `constant-weight-quantize` | Producer (already done) | Weights arrive quantized as int8 buffers and quantization scope is fixed by the recipe |
 | `int-softmax`, `int-gelu`, `int-silu`, `int-rsqrt`, `integer-nonlinear`, `int-softmax-table`, `layer-norm-chunked-sums`, `activation-polynomial*` | Producer, if ever wanted | They change numerics. The bundles keep `exp` and `rsqrt` in float, and model2MLIR's recipes offer none of them |

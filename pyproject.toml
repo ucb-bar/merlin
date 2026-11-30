@@ -24,6 +24,6 @@ where = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-"merlin.compiler.global_opt" = ["proofs/*.lean"]
+"merlin.compiler.discovery" = ["proofs/*.lean"]
 "merlin.prompts" = ["**/*.md", "**/*.json"]
 "merlin.oot.engines" = ["pins/*.json"]

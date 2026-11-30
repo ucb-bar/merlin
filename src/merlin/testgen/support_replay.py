@@ -42,7 +42,7 @@ def design():
     "obligation", [o for m in REPORT["mappings"] for o in m["obligations"]]
 )
 def test_obligation(obligation, design):
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
     from merlin.testgen.support import satisfies
 
     assert "case" in obligation, obligation

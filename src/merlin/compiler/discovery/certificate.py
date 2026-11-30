@@ -1,8 +1,15 @@
 """Instantiate pinned lean-mlir SSA rewrites on the guarded e-graph alternatives."""
 
+import hashlib
+import os
+import re
+import shutil
+import subprocess
 from importlib.resources import files
+from pathlib import Path
 
-PROOFS = files("merlin.compiler.global_opt") / "proofs"
+LEAN_MLIR_REVISION = "b8c4a771319a044854a4bbb49b8821381ef86ff8"
+PROOFS = files("merlin.compiler.discovery") / "proofs"
 
 
 def _order(stages):
@@ -65,3 +72,38 @@ def certificate(report):
     body.extend(terms(report))
     body.append("end Merlin.Replay")
     return "\n".join([*imports, "", *body, ""])
+
+
+def _lean_check(path, project, lake):
+    project = project.resolve()
+    proc = subprocess.run(["git", "-C", str(project), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if proc.returncode or proc.stdout.strip() != LEAN_MLIR_REVISION:
+        raise ValueError(f"expected lean-mlir revision {LEAN_MLIR_REVISION}")
+    executable = shutil.which(lake)
+    if executable is None:
+        raise ValueError(f"Lake executable unavailable: {lake}")
+    executable = os.path.abspath(executable)
+    env = {**os.environ, "PATH": os.path.dirname(executable) + os.pathsep + os.environ["PATH"]}
+    run = subprocess.run([executable, "env", "lean", "-DwarningAsError=true", str(path.resolve())],
+                         cwd=project / "LeanMLIR", env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    allowed = {"propext", "Classical.choice", "Quot.sound"}
+    printed = set()
+    for name, axioms in re.findall(r"'Merlin\.Replay\.(\w+)' depends on axioms: \[([^\]]*)\]", run.stdout):
+        if set(axioms.split(", ")) - allowed:
+            raise ValueError(f"unexpected Lean axioms for {name}: {axioms}")
+        printed.add(name)
+    printed.update(re.findall(r"'Merlin\.Replay\.(\w+)' does not depend on any axioms", run.stdout))
+    expected = set(re.findall(r"^#print axioms (\w+)$", path.read_text(), re.MULTILINE))
+    if run.returncode or not printed or printed != expected:
+        raise ValueError("Lean certificate failed:\n" + run.stdout[-3500:])
+    path.with_suffix(".log").write_text(run.stdout)
+    return {"status": "kernel_checked", "lean_mlir_revision": LEAN_MLIR_REVISION,
+            "certificate_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "scope": "projected region equations", "checked_definitions": sorted(printed)}
+
+
+def write_certificate(report, directory, lean_project=None, lake="lake"):
+    proof = directory / "Certificate.lean"
+    proof.write_text(certificate(report))
+    if lean_project is None:
+        return {"status": "emitted", "certificate_sha256": hashlib.sha256(proof.read_bytes()).hexdigest()}
+    return _lean_check(proof, Path(lean_project), lake)

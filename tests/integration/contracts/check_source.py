@@ -11,6 +11,7 @@ from dataclasses import asdict
 import hashlib
 import importlib
 import json
+import runpy
 from pathlib import Path
 
 from merlin.contracts import load_design
@@ -26,43 +27,27 @@ def plain(value):
         isinstance(value, (list, tuple)) and all(plain(item) for item in value))
 
 
-def native_snapshot(target):
-    """Read source declarations, not records reconstructed from Merlin's files."""
+def configuration(prefix, system):
+    config = importlib.import_module(prefix + ".config")
+    constants = {name: normalized(value) for name, value in vars(config).items()
+                 if name.isupper() and name not in ("SYSTEM_PARAMETERS", "PARAMETER_DOMAINS") and plain(value)}
+    domains = {domain.name: {"role": domain.role.value, "values": list(domain.candidates)}
+               for domain in config.PARAMETER_DOMAINS}
+    parameters = normalized(dict(system.parameters))
+    policy = normalized(importlib.import_module(prefix + ".nums").NUMERICS.record())
+    return constants, domains, parameters, policy
+
+
+
+def native_snapshot(target, configuration):
+    """Read declarations directly from the selected SpecIR source."""
     from spec.compiler_contract import payload_record
     from spec.programming_contract import _register_operands
 
     prefix = f"examples.designs.{target}.spec"
     system = importlib.import_module(prefix + ".sys").build()
     architecture = next(view for view in system.specifications if view.kind == "architecture")
-    software = next(view for view in system.specifications if view.kind == "software")
-    if target == "mx_gemmini":
-        mesh = software.mapping.mesh
-        constants = {
-            "MESH_DIM": mesh.dim, "XLEN": 64, "ROCC_OPCODE": 0x7b,
-            "SCALE_BLOCK": importlib.import_module(prefix + ".nums").SCALE_BLOCK,
-            "SCRATCHPAD_BYTES": mesh.scratchpad_rows * mesh.dim,
-            "SCRATCHPAD_BANKS": 4, "SCRATCHPAD_ROWS": mesh.scratchpad_rows,
-            "SCRATCHPAD_BANK_BYTES": mesh.bank_bytes, "ROW_ADDRESS_BITS": mesh.row_bits,
-            "ACCUMULATOR_BYTES": mesh.accumulator_rows * 8 * mesh.dim,
-            "ACCUMULATOR_ROWS": mesh.accumulator_rows, "ACCUMULATOR_ROW_BYTES": 8 * mesh.dim,
-            "BF16_RESULTS_PER_ROW": 4 * mesh.dim,
-            "PROJECTION": software.mapping.projection.name,
-            "MODEL": next(view for view in system.specifications if view.kind == "application").selected_decoder.name,
-        }
-        domains = {"mesh_dim": {"role": "architectural", "values": [4, 8, 16, 32]}}
-        parameters = {key: constants[name] for key, name in (
-            ("mesh_dim", "MESH_DIM"), ("projection", "PROJECTION"), ("model", "MODEL"),
-            ("scale_block", "SCALE_BLOCK"), ("scratchpad_rows", "SCRATCHPAD_ROWS"),
-            ("row_address_bits", "ROW_ADDRESS_BITS"), ("accumulator_rows", "ACCUMULATOR_ROWS"))}
-        policy = None
-    else:
-        config = importlib.import_module(prefix + ".config")
-        constants = {name: normalized(value) for name, value in vars(config).items()
-                     if name.isupper() and name not in ("SYSTEM_PARAMETERS", "PARAMETER_DOMAINS") and plain(value)}
-        domains = {domain.name: {"role": domain.role.value, "values": list(domain.candidates)}
-                   for domain in config.PARAMETER_DOMAINS}
-        parameters = normalized(dict(system.parameters))
-        policy = normalized(importlib.import_module(prefix + ".nums").NUMERICS.record())
+    constants, domains, parameters, policy = configuration(prefix, system)
     instructions, omitted = [], []
     for priority, instruction in enumerate(architecture.instruction_set.instructions):
         mask, match = instruction.mask_match
@@ -97,7 +82,7 @@ def native_snapshot(target):
             "source_hashes": hashes}
 
 
-def compare(design, source):
+def compare(design, source, public_additions=None):
     """Fail on drift in compared fields, report supported additions separately."""
     if design.configuration is None:
         raise ValueError("source comparison requires an explicit config.py")
@@ -112,25 +97,10 @@ def compare(design, source):
         raise ValueError(f"{design.name}: numerical policy differs from source")
     public = normalized(design.isa["instructions"])
     native = source["instructions"]
-    additions = []
-    # Whether a compiler may emit an instruction (``compiler_use``) is Merlin's decision about its
-    # compilers, not a hardware fact: the authored source has no such field, and the same hardware
-    # loops are forbidden on Gemmini and allowed on MX-Gemmini. Leave it out of the comparison and
-    # report it, so it neither reads as a disagreement nor passes as something the source confirmed.
+    # Compiler emission policy is a local annotation. Report each annotation outside
+    # the source agreement so that a missing field never looks source-confirmed.
     annotations = [f"{row['id']}.{COMPILER_USE}" for row in public if row.pop(COMPILER_USE, None) is not None]
-    # The historical Atlas emitter exposes this free field. It is not a new
-    # execution effect: the instruction updates one shared base, irrespective
-    # of channel. Preserve existing emitter compatibility without inventing a
-    # channel-specific base or changing the source's ignored-bit semantics.
-    if design.name == "atlas":
-        row = next(row for row in public if row["id"] == "DMA_CONFIG_ANY")
-        original = next(row for row in native if row["id"] == "DMA_CONFIG_ANY")
-        channel = {"name": "channel", "offset": 12, "width": 3, "step": 1, "unit": "dma_channel"}
-        if channel in row["operands"] and channel not in original["operands"]:
-            if "ignored" not in original.get("effect", ""):
-                raise ValueError("Atlas DMA_CONFIG_ANY no longer declares channel bits ignored")
-            row["operands"].remove(channel)
-            additions.append("DMA_CONFIG_ANY.channel exposes ignored bits 14:12 for legacy encoding")
+    additions = public_additions(public, native) if public_additions else []
     if public != native:
         for left, right in zip(public, native):
             if left != right:
@@ -150,13 +120,16 @@ def compare(design, source):
     }
 
 
-def check(path):
+def check(path, adapter=None):
     design = load_design(path)
-    return compare(design, native_snapshot(design.name))
+    hooks = runpy.run_path(str(adapter)) if adapter else {}
+    source = native_snapshot(design.name, hooks.get("configuration", configuration))
+    return compare(design, source, hooks.get("public_additions"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec")
+    parser.add_argument("--adapter", type=Path, help="trusted, design-owned SpecIR comparison adapter")
     args = parser.parse_args()
-    print(json.dumps(check(args.spec), indent=2))
+    print(json.dumps(check(args.spec, args.adapter), indent=2))

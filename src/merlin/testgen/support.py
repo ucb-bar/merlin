@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from xdsl.utils.exceptions import VerifyException
 
-from merlin.compiler.global_opt import discover
+from merlin.compiler.discovery import discover
 from merlin.contracts.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.contracts.readout import SCALED, equivalent_round_clamp_orders, evaluate
 from merlin.testgen.dispatch import placement_space

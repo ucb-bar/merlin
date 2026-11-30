@@ -4,7 +4,7 @@ The four views and shared `config.py` in `spec/` use the same [public format](..
 
 ```sh
 merlin design inspect examples/designs/mx_gemmini/spec
-python examples/designs/check_shared.py examples/designs/mx_gemmini/spec
+python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/spec
 ```
 
 `isa.py` contains all 42 described instruction selectors and their RV64 RoCC register payloads. It preserves scale-memory, codebook, mixed-K and vector fields, including disabled or reserved forms. A successful encoding check describes bits, not availability or legal execution. The optional `--specir` check in `check_shared.py` compares the same records with SpecIR's existing consumers.

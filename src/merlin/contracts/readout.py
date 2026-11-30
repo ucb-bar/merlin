@@ -285,7 +285,7 @@ def equivalent_round_clamp_orders(lower, upper):
     A lower and upper bound commute for an ordered interval. A monotone round
     commutes with a min/max at a fixed point of that round.
     """
-    from merlin.compiler.global_opt.readout_eqsat import reachable_orders
+    from merlin.compiler.discovery.readout_eqsat import reachable_orders
 
     terms = reachable_orders(lower, upper)
     # Keep the existing breadth-first witness numbering for replayable exports.

@@ -115,6 +115,6 @@
     "public_additions": [],
     "uncompared_private_payload_fields": [],
     "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
-    "command": "python examples/designs/check_source.py examples/designs/mx_gemmini/spec"
+    "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py"
   }
 }

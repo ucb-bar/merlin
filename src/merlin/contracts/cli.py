@@ -217,7 +217,7 @@ def _regress(args):
 
 
 def _candidates(args):
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
     result = discover(load_design(args.spec), args.program.read_text(), limit=args.limit)
     print(json.dumps(result, indent=2))
 

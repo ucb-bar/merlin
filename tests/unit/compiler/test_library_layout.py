@@ -4,16 +4,13 @@ import ast
 import json
 import re
 from pathlib import Path
+import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 LIB = ROOT / "lib"
-CORE = [ROOT / "src/merlin/compiler" / d for d in ("schedule", "dialects", "ir", "normalize")] + [ROOT / "src/merlin/contracts"]
+CORE = [ROOT / "src/merlin/compiler" / d for d in ("schedule", "dialects", "ir", "normalize", "discovery", "placement")] + [ROOT / "src/merlin/contracts"]
 LIBRARY_PACKAGES = ("merlin.compiler.global_opt", "merlin.compiler.target")
-#: Core-to-library imports that remain, each with the reason; the list may only shrink.
-ALLOWED = {
-    ("src/merlin/compiler/ir/certificates.py", "merlin.compiler.global_opt.transforms.structural_rewrites"):
-        "decoding a change certificate needs the witness types that pass defines",
-}
 #: Load-time imports of shared library roster members that are not on the roster, each with the
 #: reason; the list may only shrink.
 OUTSIDE_ROSTER = {
@@ -51,9 +48,29 @@ def imported_modules(path):
 
 def test_core_does_not_import_the_library():
     found = [(p.relative_to(ROOT).as_posix(), m) for p in python_files(*CORE) if p.name != "cli.py"
-             for m in imported_modules(p) if m.startswith(LIBRARY_PACKAGES)
-             and (p.relative_to(ROOT).as_posix(), m) not in ALLOWED]
+             for m in imported_modules(p) if m.startswith(LIBRARY_PACKAGES)]
     assert not found, f"core modules reach the library directly: {found}"
+
+
+def test_dispatch_discovery_runs_with_agent_library_unavailable():
+    program = """
+import sys
+from pathlib import Path
+
+class BlockLibrary:
+    def find_spec(self, fullname, path, target=None):
+        if fullname.startswith(("merlin.compiler.global_opt", "merlin.compiler.target")):
+            raise AssertionError(fullname)
+
+sys.meta_path.insert(0, BlockLibrary())
+from merlin.compiler.discovery import discover
+from merlin.contracts import load_design
+from merlin.testgen import generate_matmul
+
+design = load_design(Path(sys.argv[1]))
+assert discover(design, generate_matmul(design, "partial_tiles")["program"])["regions"]
+"""
+    subprocess.run([sys.executable, "-c", program, ROOT / "examples/designs/gemmini/spec"], check=True)
 
 
 def load_time_imports(module):
@@ -106,13 +123,13 @@ def test_library_roster_is_closed_under_load_time_imports():
 
 def test_library_and_core_name_no_design_or_workload():
     pattern = forbidden_names()
-    found = [(p.relative_to(ROOT).as_posix(), m.group(0)) for p in python_files(LIB, *CORE[:4])
+    found = [(p.relative_to(ROOT).as_posix(), m.group(0)) for p in python_files(LIB, *CORE[:-1])
              for m in pattern.finditer(p.read_text())]
     assert not found, f"design or workload names in target-agnostic code: {found[:20]}"
 
 
 def test_library_assumes_no_hardware_constant():
-    found = [(p.relative_to(ROOT).as_posix(), m.group(0).strip()) for p in python_files(LIB, *CORE[:4])
+    found = [(p.relative_to(ROOT).as_posix(), m.group(0).strip()) for p in python_files(LIB, *CORE[:-1])
              for m in ASSUMED.finditer(p.read_text())]
     assert not found, f"hardware quantities assigned as literals: {found}"
 
