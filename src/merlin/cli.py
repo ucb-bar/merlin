@@ -21,6 +21,7 @@ GROUPS = {
     "oot": "merlin.oot.cli",
     "agent": "merlin.agent.cli",
     "cache": "merlin.common.cache_cli",
+    "out": "merlin.common.out_cli",
     "setup": "merlin.common.checkout",
 }
 
