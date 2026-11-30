@@ -100,7 +100,7 @@ def test_families_choose_what_is_drawn(tmp_path, capsys):
     verdict = json.loads(capsys.readouterr().out)
     assert verdict["seed"] == 4 and [p["family"] for p in verdict["programs"]] == ["matmul", "matmul_bias"]
     with pytest.raises(ValueError, match="unknown program classes"):
-        probe.probe(repo, count=1, seed=1, families=("conv",))
+        probe.probe(repo, count=1, seed=1, families=("attention",))
 
 
 def test_engine_output_is_read_strictly():
