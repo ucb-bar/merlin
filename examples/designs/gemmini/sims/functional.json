@@ -32,7 +32,7 @@
         {
           "name": "spike-timing",
           "repo": "git@github.com:copparihollmann/riscv-isa-sim-gemmini.git",
-          "commit": "8e20382a9599a79b7ac1fe4d93756ba0faa67a31",
+          "commit": "c31c26f8320f74bde0a3298a68b3126e2c3fb3f6",
           "path": "examples/gemmini/libgemmini"
         }
       ],

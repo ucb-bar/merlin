@@ -12,7 +12,7 @@
         {
           "name": "spike-timing",
           "repo": "git@github.com:copparihollmann/riscv-isa-sim-gemmini.git",
-          "commit": "8e20382a9599a79b7ac1fe4d93756ba0faa67a31"
+          "commit": "c31c26f8320f74bde0a3298a68b3126e2c3fb3f6"
         },
         {
           "name": "merlin-timing",
@@ -28,21 +28,21 @@
       ],
       "build": {
         "spike": "examples/gemmini/build.py (timing/build.py, then libgemmini.so and the provider against this fork's headers) after configure --with-boost=<Ubuntu 22.04 libboost 1.74 packages> CXXFLAGS='-O2 -g0'; g++ 11.4.0",
-        "feature_engine_sha256": "af1557d68bea221f64b422b8d2c6a2c3a7cabea69e43acdcaf696032cbceef91",
+        "feature_engine_sha256": "1824676b5fcfca92ab80193ce96e536c56502ec5fdd758b1a75c5be320a07cd8",
         "provider": "examples/gemmini/timing/export_source_service.py (merlin-timing provider_bundle) then build_provider.py: c++ -std=c++17 -O2",
-        "provider_manifest_sha256": "533a66a61b7d80736edd3a2ed7840a96fdc6c73e23af29a1adf112c5b43eaaf4",
+        "provider_manifest_sha256": "98548ecc28b7e954f5df16a71edb2b4a20efb6e15e65a122b02a25821dfc3656",
         "functional_extension": "the fork's vendored libgemmini (upstream ea8f7ed7 plus the RTL LocalAddr decode of local addresses), built by examples/gemmini/build.py; the provider decodes addresses with the same rules",
         "model": "phase1-public positive-pitch-v92-provisional (label engine gsim, GemminiGsimFireSimAlignedConfig, fire_aligned_30mhz device facts), calibrated by make_model.py request=10: caches start cold under +loadmem, DRAM served on separate 8-byte read and write channels with a 10-cycle request latency (the one fitted number), Rocket's MulDiv early-out multiplier and its slow byte and halfword load bypass; then rebound to this build (domain.feature_engine_sha256 and libraries)",
         "model_base_sha256": "e4e1f9fb11ad2b28e7b1a6fbc58d9a49732bb9e47ba867d188d2df4ad9a48a0f",
         "scope": "counter_pc_pair: the harness's two csrr mcycle around forward(), scope_sha256 82dae761bda30488a6760c9ae51764069a6ed9e60544661e90f883477d273525",
         "engine_qualification": "not_established",
-        "model_calibration": "make_model.py (in the install, beside model-info.json); R=10 has the lowest median error fitted on the prim, resident and cpu lineages with refbackend held out, over 5 gsim sets"
+        "model_calibration": "examples/gemmini/make_model.py (also copied into the install, beside model-info.json); R=10 has the lowest median error fitted on the prim, resident and cpu lineages with refbackend held out, over 5 gsim sets"
       },
       "binaries": {
         "spike": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "spike",
-          "sha256": "bf5ab3fd21f75b73baa4f3b0b1f802c9536e9f492f0d25f647601169df896122"
+          "sha256": "3a7d74ae4cf4946dae96d3c4ed4cc5a754d9f97f8d30825b8e819a5c68ab4ca9"
         },
         "extension": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
@@ -52,12 +52,12 @@
         "provider": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "libtiming_provider.so",
-          "sha256": "1d313b3727bd3dba3831808dae227c4aee54e855dfe4a5e63cee38b3da53c629"
+          "sha256": "c97a5c2e6695048e985a4bf5201267346c675fb45efd2d878e168cb2cf7034ff"
         },
         "model": {
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "model.json",
-          "sha256": "045f701212a5d8ff0c3e6ea60cc63e6d8a72752667eb886fdb640ccfe5798fe0"
+          "sha256": "8ee1d8d392f4a713022781c3494d33376da11205a03ae49d3c1574db9b198306"
         }
       },
       "run": {
