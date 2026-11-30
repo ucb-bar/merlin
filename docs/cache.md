@@ -16,7 +16,8 @@ November 2026:
 
 `merlin.common.cache` is the one place these results live. Each one is keyed by the inputs that
 produce it, so a later run looks it up instead of regenerating it. `merlin cache` is how you look at
-the store and shrink it.
+the store and shrink it. The rest of `out/` (models, tool outputs, experiments, archives) is described
+in [out-layout.md](out-layout.md) and managed with `merlin out`.
 
 ## Where it is
 
@@ -156,6 +157,9 @@ An agent run, a study and a workload capture first call `merlin.common.disk.guar
 - When the filesystem that will hold the run's output has less than `$MERLIN_MIN_FREE` free (default
   `200G`), the run is refused before it writes anything, with a message saying how much is free.
   `0` turns the check off.
+- When free space is below twice `$MERLIN_MIN_FREE`, it also logs the experiments unused for
+  `$MERLIN_IDLE_DAYS` (default 30) days as archive candidates. It never archives them; see
+  `merlin out archive` in [out-layout.md](out-layout.md).
 
 `merlin oot run` and `merlin oot qualify --whole-phase --out DIR` check free space only, against
 `$MERLIN_MIN_FREE` capped at 10G (one grading run writes kilobytes to megabytes, and its temporary

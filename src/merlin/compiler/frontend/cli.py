@@ -53,7 +53,7 @@ def _verify(args: argparse.Namespace) -> int:
 def register(subparsers: argparse._SubParsersAction) -> None:
     inspect = subparsers.add_parser("inspect", help="write received/validated/prepared artifacts and REPORT.md")
     inspect.add_argument("bundle", type=Path)
-    inspect.add_argument("--out", type=Path, help="default: out/frontend/<workload>/<format>")
+    inspect.add_argument("--out", type=Path, help="default: out/models/<workload>/<format>/inspect")
     inspect.add_argument("--baseline", action="append", default=[], metavar="PROGRAM=MLIR",
                          help="previous MLIR of a program to diff against")
     inspect.add_argument("--verify", action="store_true", help="run the independent numerical checks")

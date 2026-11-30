@@ -13,7 +13,8 @@ the only thing that varies; the architect records it as the grant id. An arm may
 also set ``"feedback"`` (treatments) and ``"feedback_level"`` (how much the brief
 tells the author, default ``checks`` whatever the run config says); both are part
 of the grant id (``EL3@performance~unused-tools``). Each run
-goes to ``<out>/<grant id>/rep-<k>``. Running a study again skips finished runs
+goes to ``<out>/<grant id>/rep-<k>``, where ``<out>`` is one run of the study's experiment,
+``out/experiments/<design>/<name>/runs/<id>`` (:func:`default_study_dir`). Running a study again skips finished runs
 and resumes interrupted ones, so a study can be stopped and restarted at will.
 
 ``"parallel": N`` (or ``--parallel N``) runs up to N runs at once, each in its own process
@@ -65,7 +66,8 @@ from merlin.agent.nodes.tools import unavailable
 from merlin.agent.prices import Price, cost
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.stats import quartiles, wilson
-from merlin.common import disk
+from merlin.common import disk, paths
+from merlin.common import experiment as experiment_record
 
 log = logging.getLogger("merlin.agent")
 # A parallel run's stdout, stderr and log, inside its own run directory; a .txt, so the run's own
@@ -110,7 +112,28 @@ class PlannedRun:
         return "resume"
 
 
-def load_study(path: Path, *, out: Path | None = None) -> Study:
+def default_study_dir(path: Path, name: str, *, design: str | None = None, latest: bool = False) -> Path:
+    """Where a study goes when neither ``--out`` nor the file's ``"out"`` says (docs/out-layout.md).
+
+    A study is one run of its experiment, ``<out>/experiments/<design>/<name>/runs/<UTC time>-<file stem>``
+    (the design and name from the study file's folder, else ``misc/<study name>``). Starting it again
+    resumes the newest such run that is not ``done``; once it is, the next start is a new run. With
+    ``latest`` (``--plan``, ``--report``) it is the newest run whatever its status. A study started before
+    ``experiments/`` (``<out>/agent/studies/<name>``) is used while the new layout holds none.
+    """
+    exp_design, exp_name = experiment_record.identify(path, name, design=design)
+    found = experiment_record.latest(exp_design, exp_name, path.stem, unfinished=not latest)
+    if found is not None:
+        return found
+    if experiment_record.latest(exp_design, exp_name, path.stem) is None:
+        for legacy in (paths.legacy_agent_dir() / "studies" / name, Path.cwd() / "out" / "agent" / "studies" / name):
+            if legacy.is_dir():
+                return legacy
+    return paths.run_dir(exp_design, exp_name, path.stem, create=False)
+
+
+def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> Study:
+    """Read a study file. ``out`` overrides the file's ``"out"``; without either, :func:`default_study_dir`."""
     path = path.resolve()
     try:
         raw = json.loads(path.read_text())
@@ -133,8 +156,9 @@ def load_study(path: Path, *, out: Path | None = None) -> Study:
     if repeats < 1:
         raise ConfigError(f"{path}: repeats must be at least 1")
     resolved_out = out or (
-        path.parent / raw["out"] if raw.get("out") else Path.cwd() / "out" / "agent" / "studies" / name
-    )
+        path.parent / raw["out"] if raw.get("out") else
+        default_study_dir(path, name, design=raw.get("design"), latest=latest)
+    )  # fmt: skip
     seed = raw.get("eval_seed")
     parallel = raw.get("parallel", 1)
     if isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1:
@@ -216,12 +240,19 @@ def run_study(
     todo = [(r, status) for r, status in todo if status != "done"]
     width = parallel or study.parallel
     run = _in_processes if width > 1 and len(todo) > 1 else _in_turn
-    failed = run(study, runs, todo, architect, width)
-    for planned, why in failed:
-        log.error("run %s rep %d failed: %s", planned.grant, planned.repeat, why)
-    if failed:
-        log.error("%d of %d runs failed; starting the study again resumes them", len(failed), len(todo))
-    return write_results(study, runs)
+    # A study in out/experiments/<design>/<name>/runs/ records itself there. Its arms compress their own
+    # logs; the study never does, since another process may be running other arms of it (--only).
+    with experiment_record.recording(study.out, study.path) as outcome:
+        failed = run(study, runs, todo, architect, width)
+        for planned, why in failed:
+            log.error("run %s rep %d failed: %s", planned.grant, planned.repeat, why)
+        if failed:
+            log.error("%d of %d runs failed; starting the study again resumes them", len(failed), len(todo))
+        rows = write_results(study, runs)
+        done = sum(r.status == "done" for r in runs)
+        outcome.update(status="done" if done == len(runs) else "partial", compress=False,
+                       detail=f"{done}/{len(runs)} runs done")  # fmt: skip
+    return rows
 
 
 def _others(runs: list[PlannedRun], planned: PlannedRun) -> list[Path]:
