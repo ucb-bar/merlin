@@ -53,6 +53,7 @@ from merlin.oot.grading.run import (
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
+from merlin.runtime.artifact import link_input
 from merlin.verification import reference
 
 MARKER = "merlin-oot-offload"
@@ -230,14 +231,16 @@ def _link(repo, command, plan, program: Program, index: int, seed: int, dest: Pa
     finally:
         shutil.rmtree(work, ignore_errors=True)
     record = json.loads((dest / "compile" / "compile.json").read_text())
-    if not record.get("artifact"):
-        return "compile.json names no artifact: nothing to run"
     params = signature(program.text)
+    try:
+        artifact = link_input(dest / "compile", record, parameter_count=len(params))
+    except ValueError as exc:
+        return f"link: {exc}"
     inputs = inputs_for(params, seed, index)
     expected = reference.evaluate(reference.parse(program.text), inputs)
     (dest / "offload.c").write_text(harness(program.name, params, inputs, expected))
     elf = dest / f"{program.name}.offload.elf"
-    error = tools.link([dest / "offload.c", dest / "compile" / record["artifact"]], elf)
+    error = tools.link([dest / "offload.c", artifact], elf)
     return f"link: {error}" if error else elf
 
 

@@ -7,8 +7,8 @@ runs each compiled program on a simulator the target's design declares (function
 cycle-approx, cycle-accurate or fpga-sim) and compares every output element with
 Merlin's reference.
 
-The C ABI ``merlin.c``. The compiler's ``compile.json`` names an ``artifact``
-(an object file or assembly for RV64GC, ``lp64d``, ``medany``) that defines::
+The C ABI ``merlin.c``. The final LLVM-dialect stage or declared RV64GC
+object or assembly (``lp64d``, ``medany``) defines::
 
     void forward(<one const pointer per argument>, <one pointer per result>);
 
@@ -56,7 +56,7 @@ named engine that is absent or differs from its pin (unless ``unpinned``), is a 
 error raised before any work.
 
 The ELFs are self-checking, so the same files run on FireSim with ``fpga-run-elf``. The
-toolchain they are linked with is :class:`~merlin.oot.grading.toolchain.Tools`.
+toolchain they are linked with is :class:`~merlin.runtime.toolchain.Tools`.
 """
 
 from __future__ import annotations
@@ -75,64 +75,38 @@ from pathlib import Path
 import numpy as np
 
 from merlin.common import cache, cpu_pool
-from merlin.oot.engines import MARKER, Choice, Engine, Job, ToolsMissing, choose, read_result
-from merlin.oot.grading.probe import ABIS, Program, _check_record, _jail, _run, draw, eval_seed
-from merlin.oot.grading.toolchain import Tools
+from merlin.oot.engines import (
+    DEFAULT_FIDELITY,
+    MARKER,
+    Choice,
+    Engine,
+    Job,
+    Outcome,
+    ToolsMissing,
+    read_result,
+    select,
+)
+from merlin.oot.grading.probe import (
+    ABIS,
+    Program,
+    _check_record,
+    _jail,
+    _run,
+    draw,
+    eval_seed,
+)
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
+from merlin.runtime.abi import Param, prototype, signature
+from merlin.runtime.artifact import link_input
+from merlin.runtime.toolchain import Tools
 from merlin.verification import reference
 
 ABI = ABIS[0]
-#: What a run uses when it names neither a fidelity nor an engine.
-DEFAULT_FIDELITY = "functional"
-CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "f32": "float", "f64": "double"}
 FLOATS = ("f32", "f64")
 
 
 # ---- the ABI and the harness ------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Param:
-    """One pointer parameter of ``forward``: an argument, or a result written through ``out``."""
-
-    name: str
-    element: str
-    shape: tuple[int, ...]
-    output: bool = False
-
-    @property
-    def ctype(self) -> str:
-        if self.element not in CTYPES:
-            raise ValueError(f"{self.name}: element type {self.element} has no merlin.c mapping")
-        return CTYPES[self.element]
-
-    @property
-    def size(self) -> int:
-        return math.prod(self.shape)
-
-    def declaration(self) -> str:
-        return f"{'' if self.output else 'const '}{self.ctype} *{self.name}"
-
-
-def signature(text: str) -> list[Param]:
-    """The parameters of ``forward`` under ``merlin.c``: the function's arguments, then its results."""
-    module = reference.parse(text)
-    func = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
-    kind = func.function_type
-    params = [
-        Param(arg.name_hint or f"arg{i}", str(t.element_type), tuple(int(d) for d in t.get_shape()))
-        for i, (arg, t) in enumerate(zip(func.body.blocks[0].args, kind.inputs.data, strict=True))
-    ]
-    outputs = kind.outputs.data
-    for i, t in enumerate(outputs):
-        name = "out" if len(outputs) == 1 else f"out{i}"
-        params.append(Param(name, str(t.element_type), tuple(int(d) for d in t.get_shape()), output=True))
-    return params
-
-
-def prototype(params: list[Param]) -> str:
-    return f"void forward({', '.join(p.declaration() for p in params)})"
 
 
 def inputs_for(params: list[Param], seed: int, index: int) -> list[np.ndarray]:
@@ -242,26 +216,6 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
 
 
 @dataclass
-class Outcome:
-    program: str
-    family: str
-    shape: dict[str, int]
-    passed: bool
-    detail: str = ""
-    cycles: int | None = None
-    elf: str | None = None
-    sha256: str | None = None
-    # Time spent compiling, linking and simulating it, not waiting for CPU slots (merlin.common.cpu_pool).
-    seconds: float = 0.0
-    # What the engine measured beyond the cycle count (see merlin.oot.engines).
-    profile: dict = field(default_factory=dict)
-    # The program's ELF, objects and harness were deleted after the verdict (see prune).
-    pruned: bool = False
-    # The outcome is an earlier run's: same compiler tree, program, engine build and harness (see _identity).
-    reused: bool = False
-
-
-@dataclass
 class RunReport:
     engine: str
     seed: int
@@ -288,14 +242,6 @@ class RunReport:
 
     def to_dict(self) -> dict:
         return {**asdict(self), "passed": self.passed}
-
-
-def select(target: str, *, fidelity: str | None = None, engine: str | None = None, tools: Tools | None = None,
-           unpinned: bool = False, sims: Path | None = None, design: Path | None = None) -> Choice:  # fmt: skip
-    """The engine a run of ``target`` uses: ``engine`` by name, else the first usable option of ``fidelity``."""
-    if engine is None and fidelity is None:
-        fidelity = DEFAULT_FIDELITY
-    return choose(target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims, design=design)
 
 
 def run(
@@ -499,7 +445,8 @@ def expected_costs(programs: list[Program]) -> list[float]:
 
 FRESH_ENV = "MERLIN_OOT_FRESH"
 #: Files whose code decides what a program's harness checks and how it is built.
-_HARNESS_CODE = ("run.py", "probe.py", "toolchain.py", "phase.py")
+_HARNESS_CODE = ("run.py", "probe.py", "phase.py", "../repository/driver.py",
+                 "../../runtime/abi.py", "../../runtime/artifact.py", "../../runtime/toolchain.py")
 
 
 def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | None, *, batch: int) -> dict | None:
@@ -681,10 +628,12 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     finally:
         shutil.rmtree(work, ignore_errors=True)
     record = json.loads((dest / "compile" / "compile.json").read_text())
-    if not record.get("artifact"):
-        outcome.detail = f"compile.json names no artifact: nothing to execute (see the {ABI} ABI)"
-        return outcome, None
     params = signature(program.text)
+    try:
+        artifact = link_input(dest / "compile", record, parameter_count=len(params))
+    except ValueError as exc:
+        outcome.detail = f"link: {exc}"
+        return outcome, None
     if inputs is None:
         inputs = inputs_for(params, seed, index)
     if goldens is None:
@@ -697,7 +646,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
 
         sources = phase_harness(dest, params, inputs, goldens)
     elf = dest / f"{program.name}.elf"
-    error = tools.link([*sources, dest / "compile" / record["artifact"]], elf)
+    error = tools.link([*sources, artifact], elf)
     if error:
         outcome.detail = f"link: {error}"
         return outcome, None

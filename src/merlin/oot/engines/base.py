@@ -13,7 +13,7 @@ import re
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -21,7 +21,7 @@ from merlin.common import cpu_pool
 
 if TYPE_CHECKING:
     from merlin.oot.engines.declarations import Option
-    from merlin.oot.grading.toolchain import Tools
+    from merlin.runtime.toolchain import Tools
 
 #: What an engine's cycle counts mean, cheapest first; a design's ``sims/<level>.json`` per level.
 FIDELITIES = ("functional", "cycle-approx", "cycle-accurate", "fpga-sim")
@@ -35,8 +35,28 @@ class ToolsMissing(RuntimeError):
 
 
 @dataclass
+class Outcome:
+    program: str
+    family: str
+    shape: dict[str, int]
+    passed: bool
+    detail: str = ""
+    cycles: int | None = None
+    elf: str | None = None
+    sha256: str | None = None
+    # Time spent compiling, linking and simulating it, not waiting for CPU slots (merlin.common.cpu_pool).
+    seconds: float = 0.0
+    # What the engine measured beyond the cycle count (see merlin.oot.engines).
+    profile: dict = field(default_factory=dict)
+    # The program's ELF, objects and harness were deleted after the verdict (see prune).
+    pruned: bool = False
+    # The outcome is an earlier run's: same compiler tree, program, engine build and harness (see _identity).
+    reused: bool = False
+
+
+@dataclass
 class Job:
-    """One linked ELF to execute; ``outcome`` (a ``merlin.oot.grading.run.Outcome``) is filled in place."""
+    """One linked ELF to execute. ``outcome`` (a ``merlin.oot.engines.Outcome``) is filled in place."""
 
     elf: Path
     dest: Path

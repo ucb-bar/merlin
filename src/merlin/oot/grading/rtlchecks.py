@@ -73,10 +73,26 @@ from merlin.common import cpu_pool
 from merlin.oot import designs
 from merlin.oot.engines import ToolsMissing
 from merlin.oot.grading import forbidden
-from merlin.oot.grading.probe import Program, _check_record, _jail, _run, draw, eval_seed
-from merlin.oot.grading.run import Param, Tools, _array, default_out, inputs_for, prototype, signature
+from merlin.oot.grading.probe import (
+    Program,
+    _check_record,
+    _jail,
+    _run,
+    draw,
+    eval_seed,
+)
+from merlin.oot.grading.run import (
+    Param,
+    Tools,
+    _array,
+    default_out,
+    inputs_for,
+    prototype,
+    signature,
+)
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
+from merlin.runtime.artifact import link_input
 
 SCHEMA = "merlin.oot.rocc_trace"
 FACTS_SCHEMA = "merlin.circt_facts"
@@ -872,12 +888,14 @@ def _trace(repo, command, plan, program: Program, index: int, seed: int, dest: P
     finally:
         shutil.rmtree(work, ignore_errors=True)
     record = json.loads((dest / "compile" / "compile.json").read_text())
-    if not record.get("artifact"):
-        return "compile.json names no artifact: nothing to trace"
     params = signature(program.text)
+    try:
+        artifact = link_input(dest / "compile", record, parameter_count=len(params))
+    except ValueError as exc:
+        return f"link: {exc}"
     (dest / "trace.c").write_text(trace_harness(program.name, params, inputs_for(params, seed, index)))
     elf = dest / f"{program.name}.trace.elf"
-    error = tools.link([dest / "trace.c", dest / "compile" / record["artifact"]], elf)
+    error = tools.link([dest / "trace.c", artifact], elf)
     if error:
         return f"link: {error}"
     try:

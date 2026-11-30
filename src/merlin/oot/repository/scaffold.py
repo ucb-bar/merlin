@@ -462,7 +462,8 @@ def main() -> int:
     emit = getattr(module, "emit", None)  # the last step is always this repository's conversion to LLVM
     artifact = emit(text, args.out) if emit is not None else None
     if artifact:
-        record["artifact"], record["abi"] = artifact, "merlin.c"
+        record["artifact"] = artifact
+    record["abi"] = "merlin.c"
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
@@ -471,33 +472,10 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
-# Code generation from the LLVM dialect, shared by both flavors: the final IR becomes forward.o.
-EMIT = '''
-def emit(text: str, out: Path) -> str:
-    """The final LLVM-dialect IR as a RISC-V object, ``forward.o`` in ``out``; returns its name.
-
-    ``merlin oot run`` links it into a harness that calls ``forward`` with the
-    ``merlin.c`` C signature: one pointer per argument, then one per result, each a
-    row-major array (MLIR's bare-pointer memref calling convention gives exactly that).
-    Uses ``mlir-translate`` and ``llc`` from ``$LLVM_BIN`` or ``PATH``.
-    """
-    import os
-    import shutil
-    import subprocess
-
-    tools = {}
-    for name in ("mlir-translate", "llc"):
-        tools[name] = shutil.which(name, path=os.environ.get("LLVM_BIN")) or shutil.which(name)
-        if tools[name] is None:
-            raise SystemExit(f"{name} not found: set LLVM_BIN or put the LLVM toolchain on PATH")
-    ll, obj = out / "forward.ll", out / "forward.o"
-    subprocess.run([tools["mlir-translate"], "--mlir-to-llvmir", "-o", str(ll)], input=text, text=True, check=True)
-    subprocess.run([tools["llc"], "-O2", "-mtriple=riscv64-unknown-elf", "-mattr=+m,+a,+f,+d,+c",
-                    "-target-abi=lp64d", "-code-model=medium", "-filetype=obj", str(ll), "-o", str(obj)], check=True)
-    return obj.name
-'''
-CODEGEN = """ ``emit`` then generates the code Merlin
-links and executes from the final IR; replace it if the target needs its own code generation."""
+# Final-stage instructions for backend authors.
+CODEGEN = """ Return final LLVM dialect defining the merlin.c bare-pointer forward entry.
+Merlin translates, links and executes it. For custom machine code implement emit(text, out)
+to return the path of an object or assembly file inside out."""
 
 
 def _xdsl(target: str, manifest) -> dict[str, str]:
@@ -525,18 +503,17 @@ from xdsl.ir import Dialect
 {cls} = Dialect("{d.name}", [], [])
 '''
     for c in manifest.conversions:
-        last = c.target == OUTPUT  # the step to LLVM also generates the code Merlin executes
+        last = c.target == OUTPUT
         files[f"{c.path}/__init__.py"] = f'''"""Conversion `{c.pass_name}`: {c.source} -> {c.target}.
 
 Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{CODEGEN if last else ""}
 """
-{chr(10) + "from pathlib import Path" + chr(10) if last else ""}
 PASS = "{c.pass_name}"
 
 
 def convert(text: str) -> str:
     raise NotImplementedError("{c.pass_name} is not implemented yet")
-''' + ("\n" + EMIT if last else "")
+'''
     return files
 
 
@@ -743,7 +720,7 @@ int main(int argc, char **argv) {{
 target_link_libraries({target}-opt PRIVATE MLIROptLib MLIRArithDialect MLIRFuncDialect MLIRLLVMDialect
   MLIRLinalgDialect MLIRMemRefDialect MLIRSCFDialect MLIRTensorDialect {" ".join(libs)})
 """
-    files["tools/compile.py"] = CPP_DRIVER.format(target=target, emit=EMIT)
+    files["tools/compile.py"] = CPP_DRIVER.format(target=target)
     return files
 
 
@@ -754,8 +731,8 @@ pipeline (pass names known to {target}-opt), its conversions down to its last
 dialect level, then, when it extends a base, the base's pipeline and whole chain
 (its passes are linked into {target}-opt), and finally this repository's last
 conversion to LLVM. The IR after every step goes to ``DIR/ir/`` and the record of
-what ran to ``DIR/compile.json``. Code generation (``emit``) turns the final IR into
-``DIR/forward.o``, recorded as the ``artifact`` that ``merlin oot run`` executes.
+what ran to ``DIR/compile.json``. Merlin assembles the final LLVM-dialect stage,
+links the executable and runs it through the declared engine.
 """
 
 import argparse
@@ -807,11 +784,10 @@ def main() -> int:
             if level != "llvm" or index == len(steps):
                 stages.append({{"level": level, "ir": ir}})
     record = {{"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
-              "knobs": context.get("knobs", {{}}), "artifact": emit(text, args.out), "abi": "merlin.c"}}
+              "knobs": context.get("knobs", {{}}), "abi": "merlin.c"}}
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
-{emit}
 
 if __name__ == "__main__":
     sys.exit(main())

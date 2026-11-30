@@ -61,20 +61,20 @@ def test_the_compile_record_may_name_an_artifact(tmp_path, record, message):
     for name in ("forward.o", "forward.s", "forward.c"):
         (out / name).write_text("x")
     (tmp_path / "outside.o").write_text("x")
-    detail = probe._check_artifact(record, out)
+    from merlin.runtime.artifact import check_artifact
+
+    detail = check_artifact(record, out)
     assert (message in detail) if message else detail == ""
 
 
-def test_the_scaffold_drivers_generate_the_artifact(tmp_path):
-    scaffold.create(tmp_path / "x", target="gemmini", flavor="xdsl", levels=["tile", "isa"])
-    scaffold.create(tmp_path / "c", target="gemmini", flavor="cpp", levels=["tile", "isa"])
-    assert "def emit(text: str, out: Path) -> str:" in (tmp_path / "x/conversion/isa_to_llvm/__init__.py").read_text()
-    assert "def emit" not in (tmp_path / "x/conversion/tile_to_isa/__init__.py").read_text()
-    assert (
-        'record["artifact"], record["abi"] = artifact, "merlin.c"' in (tmp_path / "x/tools/compile.py").read_text()
-    )
-    cpp = (tmp_path / "c/tools/compile.py").read_text()
-    assert '"artifact": emit(text, args.out), "abi": "merlin.c"' in cpp and "def emit(" in cpp
+def test_scaffolds_return_final_llvm_to_merlin(tmp_path):
+    for flavor in ("xdsl", "cpp"):
+        repo = tmp_path / flavor
+        scaffold.create(repo, target="gemmini", flavor=flavor, levels=["tile", "isa"])
+        driver = (repo / "tools/compile.py").read_text()
+        assert '"merlin.c"' in driver
+        assert "mlir-translate" not in driver and "llc" not in driver
+    assert 'getattr(module, "emit", None)' in (tmp_path / "xdsl/tools/compile.py").read_text()
 
 
 def test_the_probe_takes_its_seed_from_the_evaluation_and_lists_its_programs(tmp_path, monkeypatch):
@@ -298,7 +298,7 @@ def test_a_local_engine_runs_programs_at_once_and_keeps_their_order(tmp_path, mo
 
 
 def test_the_shared_harness_objects_are_compiled_once_and_linked_from_the_cache(tmp_path, monkeypatch):
-    from merlin.oot.grading import toolchain
+    from merlin.runtime import toolchain
 
     bin_dir, tests = tmp_path / "bin", tmp_path / "riscv-tests"
     common = tests / "benchmarks" / "common"

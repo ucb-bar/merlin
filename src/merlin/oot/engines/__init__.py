@@ -22,11 +22,15 @@ fills the job's outcome from the harness's output (:func:`read_result`) and may 
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import TYPE_CHECKING
+
 from merlin.oot.engines.base import (
            FIDELITIES,
            MARKER,
            Engine,
            Job,
+           Outcome,
            ToolsMissing,
            build,
            driver_names,
@@ -39,5 +43,19 @@ from merlin.oot.engines.declarations import Choice, PinMismatch, choose, engine
 from merlin.oot.engines import drivers as _drivers  # noqa: E402,F401  (registers every driver)
 # isort: on
 
-__all__ = ["FIDELITIES", "MARKER", "Choice", "Engine", "Job", "PinMismatch", "ToolsMissing", "build", "choose",
-           "driver_names", "engine", "read_result", "register"]  # fmt: skip
+if TYPE_CHECKING:
+    from merlin.runtime.toolchain import Tools
+
+DEFAULT_FIDELITY = "functional"
+
+
+def select(target: str, *, fidelity: str | None = None, engine: str | None = None, tools: Tools | None = None,
+           unpinned: bool = False, sims: Path | None = None, design: Path | None = None) -> Choice:  # fmt: skip
+    """The engine a run of ``target`` uses: ``engine`` by name, else the first usable option of ``fidelity``."""
+    if engine is None and fidelity is None:
+        fidelity = DEFAULT_FIDELITY
+    return choose(target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims, design=design)
+
+
+__all__ = ["DEFAULT_FIDELITY", "FIDELITIES", "MARKER", "Choice", "Engine", "Job", "Outcome", "PinMismatch", "ToolsMissing", "build", "choose",
+           "driver_names", "engine", "read_result", "register", "select"]  # fmt: skip

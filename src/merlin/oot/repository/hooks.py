@@ -450,12 +450,12 @@ def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None,
 
 @contextlib.contextmanager
 def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | None = None,
-                 candidates: str | None = None) -> Iterator[Path]:
+                 candidates: str | None = None, design: str | Path | None = None) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="merlin-oot-context-") as temporary:
         path = Path(temporary) / "context.json"
         from merlin.contracts import load_design
 
-        selected = os.environ.get("MERLIN_OOT_DESIGN")
+        selected = design or os.environ.get("MERLIN_OOT_DESIGN")
         paths = {load_design(selected).name: str(Path(selected).resolve())} if selected else {}
         path.write_text(json.dumps(context(load(repo, manifest), recipe=recipe, candidates=candidates, designs=paths), indent=1))
         yield path
