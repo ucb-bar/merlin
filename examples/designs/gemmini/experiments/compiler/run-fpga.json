@@ -114,11 +114,36 @@
           "--count",
           "3",
           "--families",
-          "matmul,matmul_chain",
+          "matmul,matmul_chain,residual",
           "--max-dim",
           "16",
           "--timeout",
           "240",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "rtl-checks",
+        "cwd": "grader",
+        "timeout_s": 600,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "rtl-checks",
+          "--verdict",
+          "--gate",
+          "fence_before_return,output_store_coverage",
+          "--min-level",
+          "4",
+          "--count",
+          "3",
+          "--families",
+          "matmul,matmul_chain,residual,conv",
+          "--max-dim",
+          "16",
+          "--timeout",
+          "120",
           "--sandbox"
         ]
       },
@@ -143,26 +168,199 @@
         ]
       },
       {
-        "name": "rtl-checks",
+        "name": "model-compile",
         "cwd": "grader",
-        "timeout_s": 600,
-        "advisory": true,
+        "timeout_s": 5400,
         "argv": [
           "{python}",
           "-m",
           "merlin.oot",
-          "rtl-checks",
+          "qualify",
           "--verdict",
-          "--min-level",
-          "4",
-          "--count",
-          "3",
-          "--families",
-          "matmul,matmul_chain",
-          "--max-dim",
-          "16",
+          "--whole-phase",
+          "--compile-only",
+          "--bundle-env",
+          "MERLIN_BUNDLE_RESNET50",
           "--timeout",
-          "120",
+          "3600",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "speed",
+        "cwd": "grader",
+        "timeout_s": 1200,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--fidelity",
+          "cycle-approx",
+          "--count",
+          "24",
+          "--families",
+          "matmul,matmul_bias,matmul_chain",
+          "--max-dim",
+          "48",
+          "--seed",
+          "20261130",
+          "--baseline-from-env",
+          "--escalate",
+          "cycle-accurate",
+          "--timeout",
+          "240",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "model-families",
+        "cwd": "grader",
+        "timeout_s": 1800,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--fidelity",
+          "cycle-approx",
+          "--count",
+          "10",
+          "--families",
+          "conv,residual,pool,fc,block",
+          "--max-dim",
+          "32",
+          "--seed",
+          "20261130",
+          "--baseline-from-env",
+          "--escalate",
+          "cycle-accurate",
+          "--timeout",
+          "240",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "public-phase-speed",
+        "cwd": "../../../../../tests/fixtures/frontend/int8",
+        "timeout_s": 1200,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--bundle",
+          ".",
+          "--whole-phase",
+          "--verdict",
+          "--fidelity",
+          "cycle-approx",
+          "--baseline-from-env",
+          "--timeout",
+          "900",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "model-sites",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--verdict",
+          "--bundle-env",
+          "MERLIN_BUNDLE_RESNET50",
+          "--sites",
+          "all",
+          "--max-macs",
+          "0",
+          "--fidelity",
+          "cycle-approx",
+          "--baseline-from-env",
+          "--timeout",
+          "3600",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "sections",
+        "cwd": "grader",
+        "timeout_s": 7200,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "sections",
+          "grade",
+          "--verdict",
+          "--bundle-env",
+          "MERLIN_BUNDLE_RESNET50",
+          "--granularity",
+          "block",
+          "--fidelity",
+          "cycle-approx",
+          "--timeout",
+          "3600",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "estimate",
+        "cwd": "grader",
+        "timeout_s": 10800,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "sections",
+          "grade",
+          "--stitched",
+          "--verdict",
+          "--bundle-env",
+          "MERLIN_BUNDLE_RESNET50",
+          "--granularity",
+          "block",
+          "--fidelity",
+          "cycle-approx",
+          "--timeout",
+          "7200",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "speed-rtl",
+        "cwd": "grader",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--fidelity",
+          "cycle-accurate",
+          "--count",
+          "4",
+          "--families",
+          "matmul,matmul_bias,matmul_chain",
+          "--max-dim",
+          "24",
+          "--baseline-from-env",
+          "--min-speedup",
+          "1.0",
+          "--timeout",
+          "480",
           "--sandbox"
         ]
       },
@@ -222,7 +420,7 @@
           "--count",
           "4",
           "--families",
-          "matmul,matmul_bias,matmul_chain",
+          "matmul,matmul_bias,matmul_chain,residual",
           "--max-dim",
           "24",
           "--timeout",
@@ -231,9 +429,58 @@
         ]
       },
       {
+        "name": "model-families-final",
+        "cwd": "grader",
+        "timeout_s": 3600,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--verdict",
+          "--fidelity",
+          "cycle-approx",
+          "--count",
+          "20",
+          "--families",
+          "conv,residual,pool,fc,block",
+          "--max-dim",
+          "48",
+          "--escalate",
+          "cycle-accurate",
+          "--timeout",
+          "240",
+          "--sandbox"
+        ]
+      },
+      {
+        "name": "model-blocks",
+        "cwd": "grader",
+        "timeout_s": 5400,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--verdict",
+          "--blocks",
+          "--bundle-env",
+          "MERLIN_BUNDLE_RESNET50",
+          "--fidelity",
+          "cycle-approx",
+          "--sites",
+          "3",
+          "--timeout",
+          "3600",
+          "--sandbox"
+        ]
+      },
+      {
         "name": "model",
         "cwd": "grader",
-        "timeout_s": 2400,
+        "timeout_s": 7200,
         "final": true,
         "argv": [
           "{python}",
@@ -242,13 +489,13 @@
           "qualify",
           "--verdict",
           "--fidelity",
-          "cycle-accurate",
+          "cycle-approx",
           "--sites",
-          "3",
+          "all",
           "--max-macs",
-          "2097152",
+          "0",
           "--timeout",
-          "900",
+          "3600",
           "--sandbox"
         ]
       },
@@ -265,33 +512,33 @@
           "--whole-phase",
           "--verdict",
           "--fidelity",
-          "cycle-accurate",
+          "cycle-approx",
           "--timeout",
           "18000",
           "--sandbox"
         ]
       },
       {
-        "name": "fpga",
+        "name": "whole-phase-fpga",
         "cwd": "grader",
-        "timeout_s": 2400,
+        "timeout_s": 14400,
         "final": true,
+        "exclusive": "fpga",
         "argv": [
           "{python}",
           "-m",
           "merlin.oot",
-          "run",
+          "qualify",
+          "--whole-phase",
           "--verdict",
+          "--bundle-env",
+          "MERLIN_BUNDLE_RESNET50",
           "--fidelity",
           "fpga-sim",
-          "--count",
-          "3",
-          "--families",
-          "matmul,matmul_bias",
-          "--max-dim",
-          "32",
+          "--max-cycles",
+          "none",
           "--timeout",
-          "1800",
+          "10800",
           "--sandbox"
         ]
       }
@@ -302,5 +549,102 @@
     "min_rounds": 2,
     "round_timeout_s": 1800,
     "plateau_rounds": 3
-  }
+  },
+  "stages": [
+    {
+      "name": "functional",
+      "tiers": [
+        "format",
+        "probe",
+        "offload",
+        "rtl",
+        "rtl-checks",
+        "public-phase"
+      ]
+    },
+    {
+      "name": "performance",
+      "tiers": [
+        "format",
+        "probe",
+        "offload",
+        "rtl",
+        "rtl-checks",
+        "public-phase",
+        "speed",
+        "model-families",
+        "public-phase-speed"
+      ],
+      "objective": {
+        "tier": "speed",
+        "metric": "speedup",
+        "min_gain": 0.02
+      },
+      "arms": 3,
+      "generations": 3,
+      "focus": [
+        "data movement and tiling: what is loaded into the scratchpad, how often, and in what tile sizes",
+        "scheduling and fences: the order of moves, preloads, computes and stores, and fencing only where results are read",
+        "fusion and residency: keeping operands and accumulators on the accelerator across products and epilogues"
+      ],
+      "experiment": {
+        "feedback_level": "performance"
+      },
+      "grader": {
+        "background": true,
+        "lanes": 2,
+        "ahead": 1
+      },
+      "budget": {
+        "max_rounds": 8,
+        "plateau_rounds": 3
+      },
+      "integration": true,
+      "repair": {
+        "max_rounds": 2
+      },
+      "confirm": [
+        "speed-rtl"
+      ]
+    },
+    {
+      "name": "full-model",
+      "tiers": [
+        "format",
+        "probe",
+        "offload",
+        "rtl",
+        "rtl-checks",
+        "public-phase",
+        "model-compile",
+        "speed",
+        "model-families",
+        "public-phase-speed",
+        "model-sites",
+        "sections",
+        "estimate"
+      ],
+      "objective": {
+        "tier": "model-sites",
+        "metric": "speedup",
+        "min_gain": 0.02
+      },
+      "goal": "Goal: compile every phase of the model whole, reason about where its time goes section by section, and make its contraction sites faster without losing anything the earlier stages achieved.",
+      "experiment": {
+        "feedback_level": "performance"
+      },
+      "grader": {
+        "background": true,
+        "lanes": 2,
+        "ahead": 1
+      },
+      "budget": {
+        "max_rounds": 8,
+        "plateau_rounds": 3
+      },
+      "confirm": [
+        "whole-phase-fpga"
+      ]
+    }
+  ]
 }
