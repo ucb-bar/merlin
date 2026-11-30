@@ -16,9 +16,11 @@ It is code, not a model, so every run is reproducible and comparable:
    rounds the author ran past a stopping decision are kept apart as ``overrun``.
 4. **Record.** Checkpoint after every round, so ``resume`` continues an
    interrupted run, and write ``summary.json`` when it stops.
-5. **Final grade.** When the run stops, grade the final tiers once on the last
-   graded state. Their result is recorded, never fed back and never part of a stop
-   decision, so the held-out checks stay held out.
+5. **Final grade.** When the run stops, grade the final tiers once on the best
+   round (``state.best_round``; the last graded round when there is none). Their
+   result is recorded, never fed back and never part of a stop decision, so the
+   held-out checks stay held out. A compiler run then tags that round's files as
+   ``version-<n>`` (and, with ``stage``, tags the round's commit with the stage name).
 
 Agents never grade, audit or stop themselves: grading runs outside their sandbox
 on a snapshot, and the stop rules are applied here, not by the agent.
@@ -85,7 +87,7 @@ class RunResult:
 
     @property
     def converged(self) -> bool:
-        return self.reason is StopReason.SOLVED
+        return self.reason.converged
 
     @property
     def exit_code(self) -> int:
@@ -209,8 +211,10 @@ class Architect:
         self.tool_inputs: dict | None = None
         # A compiler run keeps its graded rounds and versions in <run_dir>/oot.git.
         self.versioned = config.oot is not None or any(s.name == "version" for s in self.loop.steps)
+        if config.stage is not None and not self.versioned:
+            raise RunError(f"stage {config.stage!r} tags a commit in oot.git, which only a compiler run keeps")
         self._runners = runners
-        # Final tiers never grade a round; they grade the last graded state once, after the run stops.
+        # Final tiers never grade a round; they grade the best round once, after the run stops.
         self.final_tiers = tuple(t for t in config.tiers if t.final)
         self.oot_design = config.inputs[config.oot.design_input] if config.oot and config.oot.design_input else None
         self.grader = grader or ladder_from_tiers([t for t in config.tiers if not t.final])
@@ -222,8 +226,9 @@ class Architect:
         graded = (self.run_dir / "rounds", self.baseline_dir)
         grading_deny = os.pathsep.join(str(p) for p in self.deny if p not in graded)
         final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (*graded, self.final_dir))
-        # Advisory tiers grade the same round snapshot as the ladder, so they get the same environment.
-        in_loop = (*getattr(self.grader, "graders", ()), *getattr(self.grader, "advisory", ()))
+        # Measure and advisory tiers grade the same round snapshot as the ladder, so they get the same environment.
+        in_loop = (*getattr(self.grader, "graders", ()), *getattr(self.grader, "measure", ()),
+                   *getattr(self.grader, "advisory", ()))  # fmt: skip
         for tier in in_loop:
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
         for tier in getattr(self.final_grader, "graders", ()):
@@ -232,7 +237,8 @@ class Architect:
             if config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
         if self.oot_design:
-            for tier in (*getattr(self.grader, "graders", ()), *getattr(self.final_grader, "graders", ())):
+            for tier in (*getattr(self.grader, "graders", ()), *getattr(self.grader, "measure", ()),
+                         *getattr(self.final_grader, "graders", ())):  # fmt: skip
                 tier.env["MERLIN_OOT_DESIGN"] = str(self.oot_design)
         # A seeded run is compared with where it started: every tier may read the seed version
         # (merlin oot run --baseline-from-env). Without a seed there is no baseline.
@@ -430,7 +436,7 @@ class Architect:
         write_json(self.run_dir / "summary.json", self._summary(state, reason))
         # Transcripts and logs are evidence for people; nothing reads them back once the run has stopped.
         disk.finish_run(self.run_dir)
-        log.info("stopped: %s%s", reason.value, " (converged)" if reason is StopReason.SOLVED else "")
+        log.info("stopped: %s%s", reason.value, " (converged)" if reason.converged else "")
         return RunResult(reason, state, self.grant)
 
     def _rounds(self, state: RunState, sessions: dict[str, Session], grades: Grades) -> StopReason:
@@ -560,9 +566,8 @@ class Architect:
         state.overrun += extra
         last = state.last
         state.next_round = last.index + 1 if last else 0
-        snapshot = self._round_dir(last.index) / "snapshot" if last else None
-        if snapshot is not None and snapshot.is_dir():
-            snapshots.restore(snapshot, self.config.workspace)
+        if last is not None:
+            snapshots.restore_round(self.run_dir, last.index, last.commit, self.config.workspace)
         log.info("rounds %s ran past the stop; recorded as overrun, workspace back at round %s",
                  ", ".join(str(r.index) for r in extra), last.index if last else "-")  # fmt: skip
         state.save(self.run_dir)
@@ -578,18 +583,26 @@ class Architect:
 
     # ---- final grade ----------------------------------------------------------------------
 
-    def _final(self, state: RunState, grades: Grades | None = None, *, again: bool = False) -> None:
-        """Grade the final tiers once on the last graded round, into ``state.final``.
+    @staticmethod
+    def _best(state: RunState) -> RoundRecord | None:
+        """The run's result: the best round (``state.best_round``), else the last graded round, else None."""
+        if state.best_round is not None:
+            with contextlib.suppress(KeyError):
+                return state.round(state.best_round)
+        return state.last
 
-        A resumed run that stops again without a new graded round keeps its final grade;
+    def _final(self, state: RunState, grades: Grades | None = None, *, again: bool = False) -> None:
+        """Grade the final tiers once on the best round (:meth:`_best`), into ``state.final``.
+
+        A resumed run that stops again with the same best round keeps its final grade;
         ``again`` (the ``final`` command) grades anyway. The result never changes the stop reason.
         """
         if self.final_grader is None:
             return
-        last = state.last
+        best = self._best(state)
         done = state.final is not None and state.final.get("verdict") is not None
-        if done and not again and last is not None and state.final.get("round") == last.index:
-            log.info("final tiers already graded round %d; not grading again", last.index)
+        if done and not again and best is not None and state.final.get("round") == best.index:
+            log.info("final tiers already graded round %d; not grading again", best.index)
             return
         result = {
             "verdict": None,
@@ -601,40 +614,40 @@ class Architect:
             "round": None,
             "artifacts": [],
         }
-        if last is None:
+        if best is None:
             state.final = {**result, "skipped": "no round was graded"}
             log.info("final tiers skipped: no round was graded")
             return
-        target = self._final_target(last)
+        target = self._final_target(best)
         started = time.monotonic()
         if grades is not None:
-            verdict = grades.now(self.final_grader, target, last.index)
+            verdict = grades.now(self.final_grader, target, best.index)
         else:
-            verdict = self.final_grader.grade(target, last.index, self.run_dir)
+            verdict = self.final_grader.grade(target, best.index, self.run_dir)
         fraction = verdict.n_passed / len(verdict.checks) if verdict.checks else float(verdict.passed)
         state.final = {
             **result,
             "verdict": verdict.to_dict(),
             "passed": verdict.passed,
             "fraction": round(fraction, 4),
-            "commit": last.commit,
-            "round": last.index,
+            "commit": best.commit,
+            "round": best.index,
             "artifacts": self._final_artifacts(verdict),
             "grade_s": round(time.monotonic() - started, 3),
         }
         write_json(self.final_dir / "verdict.json", verdict.to_dict())
-        log.info("final tiers on round %d: %s, %d/%d checks", last.index,
+        log.info("final tiers on round %d: %s, %d/%d checks", best.index,
                  "error" if verdict.error else ("PASS" if verdict.passed else "fail"),
                  verdict.n_passed, len(verdict.checks))  # fmt: skip
 
-    def _final_target(self, last) -> Path:
-        """What the last round graded: its commit (compiler runs), else its snapshot, else the workspace."""
-        if last.commit and self.history.is_dir():
+    def _final_target(self, best) -> Path:
+        """What a round graded: its commit (compiler runs), else its snapshot, else the workspace."""
+        if best.commit and self.history.is_dir():
             tree = self.final_dir / "workspace"
             shutil.rmtree(tree, ignore_errors=True)
-            versions.extract(self.history, last.commit, tree)
+            versions.extract(self.history, best.commit, tree)
             return tree
-        snapshot = self.run_dir / "rounds" / f"{last.index:03d}" / "snapshot"
+        snapshot = self.run_dir / "rounds" / f"{best.index:03d}" / "snapshot"
         return snapshot if snapshot.is_dir() else self.config.workspace
 
     def _final_artifacts(self, verdict: Verdict) -> list[dict]:
@@ -692,9 +705,11 @@ class Architect:
     # ---- versions -------------------------------------------------------------------------
 
     def _release(self, state: RunState, reason: StopReason) -> None:
-        """Tag the workspace as the next version, with experiment/REPORT.md and experiment/reproduce.json in it."""
+        """Tag the best round (:meth:`_best`) as the next version, with experiment/REPORT.md and
+        experiment/reproduce.json in it; with ``stage``, also tag the best round's commit with the stage name."""
         version = versions.next_version(self.history)
-        tree = versions.snapshot_into(self.config.workspace, self.run_dir / "versions" / version)
+        best = self._best(state)
+        tree = self._released_tree(best, self.run_dir / "versions" / version)
         record = self._experiment_record(state, reason, version)
         checks = {"merlin.oot layout": "not a compiler run"}
         if self.config.oot is not None:
@@ -704,6 +719,8 @@ class Architect:
             checks["layout warnings"] = str(len(check.findings) - len(check.errors))
         if state.last is not None:
             checks["last grade"] = state.last.verdict_obj.summary.replace("\n", "; ") or "-"
+        if best is not None:
+            checks["released round"] = f"round {best.index} (the best round)"
         report = provenance.report_markdown(record, self._round_rows(state), checks)
         for root in (tree, self.config.workspace):
             (root / "experiment").mkdir(exist_ok=True)
@@ -712,10 +729,25 @@ class Architect:
         message = f"{version}: {reason.value} after {len(state.rounds)} rounds [{self.grant.id}]"
         commit = versions.commit(self.history, tree, message)
         versions.tag(self.history, version, f"{self.config.name} {self.grant.id}: {reason.value}")
-        state.versions.append(
-            {"version": version, "commit": commit, "stop_reason": reason.value, "grant": self.grant.id}
-        )
+        state.versions.append({"version": version, "commit": commit, "stop_reason": reason.value,
+                               "grant": self.grant.id, "round": best.index if best else None})  # fmt: skip
         log.info("%s tagged at %s in %s", version, commit[:12], self.history)
+        stage = self.config.stage
+        if stage is not None:
+            target = best.commit if best is not None and best.commit else commit
+            versions.tag(self.history, stage, f"{self.config.name} {self.grant.id}: {reason.value}, "
+                         f"round {best.index if best else '-'}", ref=target)  # fmt: skip
+            log.info("stage %s tagged at %s", stage, target[:12])
+
+    def _released_tree(self, best: RoundRecord | None, dest: Path) -> Path:
+        """The files of the round a version releases: its commit, else its snapshot, else the workspace."""
+        if best is not None and best.commit:
+            shutil.rmtree(dest, ignore_errors=True)
+            versions.extract(self.history, best.commit, dest)
+            return dest
+        snapshot = self._round_dir(best.index) / "snapshot" if best is not None else None
+        return versions.snapshot_into(snapshot if snapshot is not None and snapshot.is_dir() else self.config.workspace,
+                                      dest)  # fmt: skip
 
     def _round_rows(self, state: RunState) -> list[dict]:
         rows = []
@@ -768,6 +800,8 @@ class Architect:
             "experiment": {**self.grant.to_dict(), "grant": self.grant.id},
             "budget": dataclasses.asdict(cfg.budget),
             "grading": dataclasses.asdict(cfg.grading),
+            "objective": dataclasses.asdict(cfg.objective) if cfg.objective else None,
+            "stage": cfg.stage,
             "oot": dataclasses.asdict(cfg.oot) if cfg.oot else None,
             "task": {
                 "task_sha256": provenance.text_digest(cfg.task),
@@ -788,6 +822,8 @@ class Architect:
                 "rounds": len(state.rounds),
                 "overrun_rounds": len(state.overrun),
                 "best_round": state.best_round,
+                "best_objective": state.best_objective,
+                "restores": state.restores,
                 "total_tokens": state.total_tokens,
                 "usage": state.usage,
                 "usage_complete": state.usage_complete,
@@ -822,10 +858,11 @@ class Architect:
             "loop": self.loop.name,
             "grant": self.grant.id,
             "stop_reason": reason.value,
-            "converged": reason is StopReason.SOLVED,
+            "converged": reason.converged,
             "resumable": reason.resumable,
             "rounds": len(state.rounds),
             "best_round": state.best_round,
+            **({"best_objective": state.best_objective, "restores": state.restores} if self.config.objective else {}),
             "final_verdict": last.verdict if last else None,
             **self._final_summary(state),
             "never_passed": _never_passed(state),
