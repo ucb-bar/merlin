@@ -1,6 +1,7 @@
 """Selected FP8/BF16 matrix precision, without a floating-point reference engine."""
 
 from merlin.contracts import floating
+from .config import TILE
 
 FORMATS = {"operand": floating("fp8.e4m3.raw", 8), "partial_sum": floating("bf16.raw", 16),
            "accumulator": floating("bf16.raw", 16), "result": floating("bf16.raw", 16)}
@@ -36,7 +37,7 @@ ANCHORED = {
               "constant_over": "reduction", "restore": "after_last_readout",
               "restored_domain": "finite_normal_or_zero", "bias": "after_output_cast"},
     "reduction_order": "index_sequential", "reduction_cadence": "per_instruction",
-    "accumulation": {"instruction_k": 32, "alignment": "truncating", "overflow": "wrap_i32",
+    "accumulation": {"instruction_k": TILE, "alignment": "truncating", "overflow": "wrap_i32",
                      "normalization": "short_sum", "continuation": "seed_previous_bf16",
                      "readout": "bf16_rne", "tail": "positive_zero"},
 }
