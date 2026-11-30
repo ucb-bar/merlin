@@ -698,7 +698,9 @@ def check_output_store_coverage(trace: Trace, commands: list[Command], facts: Rt
     for e, event in enumerate(trace.events):
         c = by_event.get(e)
         if event["op"] == "store":
-            segments.append(("host", event["addr"], event["addr"] + event["size"]))
+            # One label per host store: a shared label would put a store into one output and a store into
+            # another in the same "touching" and "outside" sets, flagging every two-output host program.
+            segments.append((f"host @0x{event['pc']:x}", event["addr"], event["addr"] + event["size"]))
         elif c is not None and c.cls == "CONFIG_ST":
             stride, pooled = c.rs2 & 0xFFFFFFFF, bool(c.rs1 >> 4 & 3)
         elif c is not None and c.cls in protocol.stores:
