@@ -130,9 +130,9 @@
     "atlas-whole-model-compiler": {
       "repository": "https://github.com/ucb-bar/atlas-mlir.git",
       "branch": "refactor/incremental-migration",
-      "commit": "1fae81390ae71da63c6bff130c7dd6e51af1a78e",
-      "tree": "c508df072ba8a24c19be3555bb078a32d4bde86e",
-      "role": "Local OOT backend, physical functional runner, whole-model experiments and independent checks"
+      "commit": "3bd69c86937a92edda136752c48e8c671533c174",
+      "tree": "ef61a93af7c29109555e17ede7b2ab4b624b3fae",
+      "role": "Local mixed host/device compiler, contract-checked tile ABI, functional simulator runner and independent whole-model checks"
     },
     "atlas-upstream-quantizer": {
       "repository": "https://github.com/ucb-ee290c/atlas-torchao.git",
