@@ -119,7 +119,33 @@
       "commit": "75bc5774cc0d705d3cd15aa39d9da03a433494f7",
       "tree": "82cf6976ddd3ebaf368e25c5682767516df27adf",
       "role": "Local OOT compiler, reference_hw capture adapter and checkpoint section replay"
+    },
+    "model2mlir-native-phase-import": {
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "14d99dfdf5f24ea422ef780b9ee714517165348b",
+      "tree": "71824a55fcf45b8fcb45f83646faf2cd69b9bfdd",
+      "role": "Local frontend extension that imports typed out-of-tree calls and preserves tuple results and scalar arguments"
+    },
+    "atlas-whole-model-compiler": {
+      "repository": "https://github.com/ucb-bar/atlas-mlir.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "1fae81390ae71da63c6bff130c7dd6e51af1a78e",
+      "tree": "c508df072ba8a24c19be3555bb078a32d4bde86e",
+      "role": "Local OOT backend, physical functional runner, whole-model experiments and independent checks"
+    },
+    "atlas-upstream-quantizer": {
+      "repository": "https://github.com/ucb-ee290c/atlas-torchao.git",
+      "commit": "6400f1258dadc7c14ce623320062adda42cd826f",
+      "tree": "9181a0f89a62b9934de9428bbc5b90bd95833e32",
+      "role": "Original reference_hw quantizer, model47 integer arithmetic and native phase exporter for the Atlas experiments"
+    },
+    "atlas-functional-model": {
+      "repository": "https://github.com/ucb-ee194-tapeout/npu_model.git",
+      "commit": "b97b2f5a97e432141c4ef8504bec396651d77a8f",
+      "tree": "dbc20dff9df7a45bcfeb6cb7af1ced11c2e4c451",
+      "role": "Physical instruction definitions and functional model used by the qualified Atlas execution backend"
     }
   },
-  "integration_status": "The m2m.bundle frontend and typed Atlas OOT section path are integrated locally. Complete-K sections have independent instruction-model and reference_hw checks. Full-model numerical and performance qualification remain open."
+  "integration_status": "The model2MLIR frontend and Atlas OOT compiler are integrated locally. The complete TinyLlama prefill and decode, SmolVLA action trajectory and ResNet-50 classification runs reproduce independent quantized outputs on their recorded inputs. Dataset-level quality and board performance require separate evaluation."
 }
