@@ -41,8 +41,10 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from merlin.common import cpu_pool
@@ -193,6 +195,8 @@ class Grading:
     simulations: int = 0
     same_elf: dict[str, dict[str, str]] = field(default_factory=dict)
     seconds: float = 0.0
+    # (version index, its run verdict) -> its verdict as its own command prints it (qualify: the model's sites).
+    decorate: Callable | None = field(default=None, repr=False, compare=False)
 
     @property
     def labels(self) -> list[str]:
@@ -204,11 +208,20 @@ class Grading:
 
     @property
     def passed(self) -> bool:
+        if self.decorate is not None:
+            return bool(self.reports) and all(v["passed"] for v in self.verdicts().values())
         return bool(self.reports) and all(r.passed for r in self.reports)
 
+    def verdict_of(self, index: int, baseline: int | None = None) -> dict:
+        """Version ``index``'s verdict, alone or (``baseline``) with its speed against that version measured, the
+        baseline's failures reported and never counted against it (``merlin.oot.grading.run.verdict``, ``gate`` off)."""
+        base = None if baseline is None else self.reports[baseline]
+        one = execution.verdict(self.reports[index], base, gate=False)
+        return self.decorate(index, one) if self.decorate else one
+
     def verdicts(self) -> dict[str, dict]:
-        """One verdict per version: what ``merlin oot run --verdict`` prints for it alone."""
-        return {v.label: execution.verdict(r) for v, r in zip(self.versions, self.reports, strict=True)}
+        """One verdict per version: what ``merlin oot run --verdict`` (or ``qualify``) prints for it alone."""
+        return {v.label: self.verdict_of(n) for n, v in enumerate(self.versions)}
 
     def comparison(self) -> dict:
         return compare(self.labels, self.reports, self.baseline)
@@ -271,8 +284,8 @@ def compare(labels: list[str], reports: list[RunReport], baseline: int = 0) -> d
 
 
 @dataclass
-class _Lane:
-    """One version's share of the grading."""
+class Lane:
+    """One version's share of the grading: its programs, where each goes, and what it shares with other lanes."""
 
     version: Version
     manifest: object
@@ -284,10 +297,24 @@ class _Lane:
     found: list = field(default_factory=list)
     costs: list = field(default_factory=list)
     done: dict = field(default_factory=dict)
+    # Each program's directory (default <out>/<program name>) and key into the shared materials (execute).
+    dests: list = field(default_factory=list)
+    shares: list = field(default_factory=list)
+    # Grade nothing (qualify: the bundle's recipe is outside the repository's schemes).
+    skip: bool = False
+    # (index, outcome) once the outcome is final, before it is reported: whole-phase checks and tidying.
+    finish: Callable | None = None
+    prunes: bool = True
+
+    def __post_init__(self):
+        self.dests = self.dests or [self.out / p.name for p in self.programs]
+        self.keys = self.keys or [None] * len(self.programs)
+        self.found = self.found or [None] * len(self.programs)
+        self.costs = self.costs or [1.0] * len(self.programs)
 
     @property
     def todo(self) -> list[int]:
-        return [i for i in range(len(self.programs)) if not self.found[i]]
+        return [] if self.skip else [i for i in range(len(self.programs)) if not self.found[i]]
 
 
 class _Simulations:
@@ -302,6 +329,30 @@ class _Simulations:
                 return self.runs[digest], False
             self.runs[digest] = Future()
             return self.runs[digest], True
+
+
+class _Shared:
+    """Each key's materials (inputs, expected outputs, stored outputs), made once by the first lane that needs them.
+
+    With ``drop``, a key's value is let go once every lane that needs it has taken it, so whole-phase
+    captures (large) are in memory only while their phase is being built.
+    """
+
+    def __init__(self, make: Callable, users: Counter, *, drop: bool = False):
+        self.make, self.users, self.drop = make, Counter(users), drop
+        self.lock, self.locks, self.values = threading.Lock(), {}, {}
+
+    def take(self, key):
+        with self.lock:
+            lock = self.locks.setdefault(key, threading.Lock())
+        with lock:
+            if key not in self.values:
+                self.values[key] = self.make(key)
+            value = self.values[key]
+            self.users[key] -= 1
+            if self.drop and self.users[key] <= 0:
+                del self.values[key]
+        return value
 
 
 def _take(outcome: Outcome, first: Outcome) -> Outcome:
@@ -344,41 +395,62 @@ def grade(
     against. Each version's programs go to ``<out>/<label>``; revisions are written to
     ``<out>/revisions/<label>`` and deleted afterwards. Raises VersionError for a spec that names
     nothing, ToolsMissing or PinMismatch as ``run`` does, all before any program is compiled.
+    :func:`merlin.oot.grading.qualify.grade` (a model's sites) and :func:`merlin.oot.grading.phase.grade`
+    (its whole phases) grade versions the same way, through :func:`together` and :func:`execute`.
+    """
+    tools = tools or Tools.find()
+    seed = eval_seed(seed)
+    if out is None:
+        out = execution.default_out(engine or fidelity or execution.DEFAULT_FIDELITY, seed)
+
+    def grade_them(versions: list[Version], out: Path) -> Grading:
+        return _grade(versions, out, engine=engine, fidelity=fidelity, count=count, seed=seed, families=families,
+                      sandbox=sandbox, timeout_s=timeout_s, max_dim=max_dim, isa=isa, tools=tools, unpinned=unpinned,
+                      sims=sims, design=design, keep=keep, jobs=jobs, priority=priority)  # fmt: skip
+
+    return together(specs, out, grade_them, baseline=baseline)
+
+
+def together(specs: list[str], out: Path, grade_them: Callable, *, baseline: int = 0) -> Grading:
+    """Write ``specs``' revisions under ``<out>/revisions``, ``grade_them(versions, out)``, then delete the revisions.
+
+    The frame every multi-version grading shares: no versions or a baseline out of range is a
+    VersionError before anything is written; the grading records the baseline and its wall time.
     """
     if not specs:
         raise VersionError("no versions to grade")
     if not 0 <= baseline < len(specs):
         raise VersionError(f"baseline {baseline} is not one of the {len(specs)} versions")
     start = time.monotonic()
-    tools = tools or Tools.find()
-    seed = eval_seed(seed)
-    if out is None:
-        out = execution.default_out(engine or fidelity or execution.DEFAULT_FIDELITY, seed)
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     versions = materialize(list(specs), out / SCRATCH)
     try:
-        grading = _grade(versions, out, engine=engine, fidelity=fidelity, count=count, seed=seed, families=families,
-                         sandbox=sandbox, timeout_s=timeout_s, max_dim=max_dim, isa=isa, tools=tools,
-                         unpinned=unpinned, sims=sims, design=design, keep=keep, jobs=jobs, priority=priority)  # fmt: skip
+        grading = grade_them(versions, out)
     finally:
         cleanup(versions)
     grading.baseline, grading.seconds = baseline, round(time.monotonic() - start, 2)
     return grading
 
 
-def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed, families, sandbox, timeout_s, max_dim,
-           isa, tools, unpinned, sims, design, keep, jobs, priority) -> Grading:  # fmt: skip
+def engine_for(versions: list[Version], *, fidelity, engine, tools, unpinned, sims, design) -> tuple[list, object]:
+    """Every version's manifest, and the engine choice they all run on (one target: versions of one compiler)."""
     manifests = [load(v.repo) for v in versions]
     targets = sorted({m.target for m in manifests})
     if len(targets) != 1:
         raise VersionError(f"the versions compile for different targets ({', '.join(targets)}): grade them apart")
     choice = execution.select(targets[0], fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims,
                               design=design)  # fmt: skip
-    runner = choice.engine
+    return manifests, choice
+
+
+def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed, families, sandbox, timeout_s, max_dim,
+           isa, tools, unpinned, sims, design, keep, jobs, priority) -> Grading:  # fmt: skip
+    manifests, choice = engine_for(versions, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
+                                   sims=sims, design=design)  # fmt: skip
     drawn: dict[tuple[str, ...], list] = {}
     costs: dict[tuple[str, ...], list[float]] = {}
-    lanes: list[_Lane] = []
+    lanes: list[Lane] = []
     for version, manifest in zip(versions, manifests, strict=True):
         kinds = tuple(families or manifest.accepts)
         if kinds not in drawn:
@@ -387,31 +459,55 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
         programs = drawn[kinds]
         lane_out = out / version.label
         report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(lane_out))
-        lane = _Lane(version, manifest, resolve(version.repo), programs, report, lane_out)
         identity = None if keep else execution._identity(version.repo, manifest, report, tools, isa,
-                                                         batch=runner.batch)  # fmt: skip
-        lane.keys = [execution._key(identity, p, i, seed) if identity else None for i, p in enumerate(programs)]
-        lane.found = [execution._reused(key) if key else None for key in lane.keys]
-        lane.costs = costs[kinds]
-        lanes.append(lane)
-    jail = _jail(()) if sandbox else None
+                                                         batch=choice.engine.batch)  # fmt: skip
+        keys = [execution._key(identity, p, i, seed) if identity else None for i, p in enumerate(programs)]
+        lanes.append(Lane(version, manifest, resolve(version.repo), programs, report, lane_out, keys=keys,
+                           found=[execution._reused(key) if key else None for key in keys], costs=costs[kinds],
+                           shares=[(p.text, i) for i, p in enumerate(programs)]))  # fmt: skip
+
+    def materials(share: tuple[str, int]) -> tuple[list, list, None]:  # seeded inputs and the reference's outputs
+        text, index = share
+        inputs = execution.inputs_for(execution.signature(text), seed, index)
+        return inputs, reference.evaluate(reference.parse(text), inputs), None
+
+    grading = Grading(versions, [lane.report for lane in lanes], out=str(out))
+    execute(lanes, grading, choice.engine, materials, tools=tools, seed=seed, timeout_s=timeout_s,
+            jail=_jail(()) if sandbox else None, isa=isa, unpinned=unpinned, keep=keep, jobs=jobs, priority=priority)
+    return grading
+
+
+def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *, tools: Tools, seed: int,
+            timeout_s: float, jail, isa, unpinned: bool, keep: bool, jobs: int | None, priority: int | None,
+            cap: int | None = None, drop: bool = False) -> None:  # fmt: skip
+    """Build, run and report every lane's programs in one pool; fill each lane's report and ``grading``'s tallies.
+
+    Each version's own build step runs first, once per version that compiles anything. Then every
+    program of every version is one item of :func:`merlin.oot.grading.run.ordered`, costliest first:
+    its materials (``materials(share) -> (inputs, expected, goldens)``, made once per share under a
+    CPU slot and, with ``drop``, let go once the last lane took them), its compile and link under a
+    CPU slot, and its simulation under the engine's hold, once per distinct ELF. ``jobs`` bounds the
+    workers (:func:`~merlin.oot.grading.run.jobs_for`); when it is not given, so does ``cap``. Each
+    outcome is recorded in the runs cache (when its lane has a key), then handed to the lane's
+    ``finish``; results keep each lane's program order.
+    """
     env = tools.compile_env()
     level = cpu_pool.priority() if priority is None else priority
 
-    def build(lane: _Lane) -> None:  # the repository's own build step, once per version that compiles anything
+    def build(lane: Lane) -> None:  # the repository's own build step, once per version that compiles anything
         with cpu_pool.slot(priority=level, label=f"build {lane.version.label}"):
             lane.report.build_error = _run(lane.manifest.build, lane.version.repo, {}, timeout_s * 4, jail, env) or None
 
     building = [lane for lane in lanes if lane.todo and lane.manifest.build]
     execution.ordered(build, building, len(building))
-    items = [(n, i) for n, lane in enumerate(lanes) if not lane.report.build_error for i in lane.todo]
-    prepared: dict[tuple[str, int], tuple[list, list]] = {}  # (program text, index) -> (inputs, expected outputs)
-    for n, i in items:
-        program = lanes[n].programs[i]
-        if (program.text, i) not in prepared:
-            inputs = execution.inputs_for(execution.signature(program.text), seed, i)
-            prepared[program.text, i] = (inputs, reference.evaluate(reference.parse(program.text), inputs))
-    grading = Grading(versions, [lane.report for lane in lanes], out=str(out), jobs=execution.jobs_for(len(items), jobs))
+    todo = [set() if lane.report.build_error else set(lane.todo) for lane in lanes]
+    width = max((len(lane.programs) for lane in lanes), default=0)
+    # Index-major: the lanes' builds of one program (equal cost) start together and share its materials.
+    items = [(n, i) for i in range(width) for n in range(len(lanes)) if i in todo[n]]
+    shared = _Shared(materials, Counter(lanes[n].shares[i] for n, i in items), drop=drop)
+    grading.jobs = execution.jobs_for(len(items), jobs)
+    if jobs is None and cap:
+        grading.jobs = max(1, min(grading.jobs, cap))
     for lane in lanes:
         lane.report.jobs = grading.jobs
     tally = threading.Lock()
@@ -419,11 +515,21 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
     def compile_and_link(item: tuple[int, int]) -> tuple[Outcome, object]:
         lane, i = lanes[item[0]], item[1]
         program = lane.programs[i]
-        inputs, expected = prepared[program.text, i]
-        return execution._build(lane.version.repo, lane.manifest.compile, lane.plan, program, i, seed,
-                                lane.out / program.name, tools=tools, engine=runner, target=lane.manifest.target,
-                                timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, expected=expected,
+        with cpu_pool.slot(priority=level, label=f"prepare {program.name}"):
+            inputs, expected, goldens = shared.take(lane.shares[i])
+        return execution._build(lane.version.repo, lane.manifest.compile, lane.plan, program, i, seed, lane.dests[i],
+                                tools=tools, engine=runner, target=lane.manifest.target, timeout_s=timeout_s,
+                                jail=jail, env=env, isa=isa, inputs=inputs, expected=expected, goldens=goldens,
                                 priority=level)  # fmt: skip
+
+    def settle(item: tuple[int, int], outcome: Outcome) -> Outcome:
+        lane, i = lanes[item[0]], item[1]
+        with tally:
+            lane.done[i] = outcome
+        execution._remember(lane.keys[i], outcome)  # the engine's decision, before the lane adds its own
+        if lane.finish:
+            lane.finish(i, outcome)
+        return outcome
 
     def cost(item: tuple[int, int]) -> float:
         return lanes[item[0]].costs[item[1]]
@@ -434,13 +540,14 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
         def one(item: tuple[int, int]) -> Outcome:
             outcome, job = compile_and_link(item)
             if job is None:
-                return outcome
+                return settle(item, outcome)
             claimed, mine = simulations.claim(outcome.sha256)
             if not mine:
                 label, first = claimed.result()
-                with tally:
+                outcome = settle(item, _take(outcome, first))
+                with tally:  # by the name the lane reports (a whole phase's, not its compiler-facing "forward")
                     grading.same_elf.setdefault(lanes[item[0]].version.label, {})[outcome.program] = label
-                return _take(outcome, first)
+                return outcome
             try:
                 with runner.hold(priority=level, label=f"{runner.name} {outcome.program}"):
                     begun = time.monotonic()
@@ -449,19 +556,19 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
             except BaseException as exc:
                 claimed.set_exception(exc)
                 raise
-            claimed.set_result((lanes[item[0]].version.label, outcome))
+            # A copy: a lane's finish may change its own outcome (a forbidden instruction), never the engine's.
+            claimed.set_result((lanes[item[0]].version.label, replace(outcome, profile=dict(outcome.profile))))
             with tally:
                 grading.simulations += 1
-            return outcome
+            return settle(item, outcome)
 
-        for item, outcome in zip(items, execution.ordered(one, items, grading.jobs, cost=cost), strict=True):
-            lanes[item[0]].done[item[1]] = outcome
+        execution.ordered(one, items, grading.jobs, cost=cost)
     else:  # a batching engine (a remote one): every program built first, then each distinct ELF in groups
         firsts: dict[str, tuple[str, Outcome]] = {}
-        queued, copies = [], []
+        queued, copies, built = [], [], []
         for item, (outcome, job) in zip(items, execution.ordered(compile_and_link, items, grading.jobs, cost=cost),
                                         strict=True):  # fmt: skip
-            lanes[item[0]].done[item[1]] = outcome
+            built.append((item, outcome))
             if job is None:
                 continue
             if outcome.sha256 in firsts:
@@ -476,20 +583,102 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
             runner.execute(tools, group, timeout_s)
             for job in group:
                 job.outcome.seconds = round(time.monotonic() - begun, 2)
-        for label, outcome, whose, first in copies:
-            grading.same_elf.setdefault(label, {})[outcome.program] = whose
+        for _, outcome, _, first in copies:  # every copy decided before any lane's finish changes an outcome
             _take(outcome, first)
         grading.simulations = len(queued)
+        for item, outcome in built:
+            settle(item, outcome)
+        for label, outcome, whose, _ in copies:
+            grading.same_elf.setdefault(label, {})[outcome.program] = whose
     for lane in lanes:
-        if lane.report.build_error:
+        if lane.report.build_error or lane.skip:
             continue
         for i in range(len(lane.programs)):
+            if lane.found[i] is not None and lane.finish:
+                lane.finish(i, lane.found[i])
             lane.report.results.append(lane.found[i] or lane.done[i])
-            if i in lane.done:
-                execution._remember(lane.keys[i], lane.done[i])
-        if lane.done:
+        if lane.done and lane.prunes:
             execution.prune(lane.report, lane.out, keep=keep)
-    return grading
 
 
-__all__ = ["Grading", "Version", "VersionError", "checkout", "compare", "grade", "is_revision", "materialize", "split"]
+# ---- choosing a version -------------------------------------------------------------------------
+
+
+@dataclass
+class Selection:
+    """The version :func:`select` chose, and every version ranked with why each was excluded.
+
+    ``ranking`` rows are ``{label, value, eligible, reasons}``: the eligible versions first, highest
+    ``value`` (the metric) first and, on a tie, the one listed earlier; then the excluded ones in the
+    order listed, each with its reasons. ``fallback`` is true when no version passed every gate and
+    the winner is the baseline.
+    """
+
+    winner: str
+    metric: str
+    fallback: bool
+    ranking: list[dict]
+
+    def to_dict(self) -> dict:
+        return {"winner": self.winner, "metric": self.metric, "fallback": self.fallback, "ranking": self.ranking}
+
+
+_GATE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(>=|<=|==|!=|>|<)\s*(-?[0-9][0-9.eE+-]*)\s*$")
+_COMPARE = {">=": float.__ge__, "<=": float.__le__, "==": float.__eq__, "!=": float.__ne__, ">": float.__gt__,
+            "<": float.__lt__}  # fmt: skip
+
+
+def value(grading: Grading, label: str, metric: str, *, verdicts: dict | None = None,
+          comparison: dict | None = None):  # fmt: skip
+    """A version's ``metric``: its entry in the comparison (``speedup``, ``cycles_geomean``), else its verdict's
+    ``metrics[metric]`` (``cycles``, ``sites_chosen``, ...); None when it has neither."""
+    comparison = grading.comparison() if comparison is None else comparison
+    if isinstance(comparison.get(metric), dict) and label in comparison[metric]:
+        return comparison[metric][label]
+    verdicts = grading.verdicts() if verdicts is None else verdicts
+    return verdicts[label].get("metrics", {}).get(metric)
+
+
+def select(grading: Grading, gates=("passed",), metric: str = "speedup") -> Selection:
+    """The version with the highest ``metric`` among those that pass every gate; the baseline when none does.
+
+    A gate is ``"passed"`` (the version's verdict passes), the name of a check its verdict must pass
+    (``"forward.matmul_0"``, ``"quantization"``), ``"<metric> <op> <number>"`` over :func:`value` with
+    op one of ``>= <= > < == !=`` (``"speedup >= 1.05"``), or a callable ``(label, verdict)`` returning
+    why the version fails it, or None. A version with no numeric ``metric`` is excluded too. Ties go to
+    the version listed first, so the same grading always selects the same version.
+    """
+    verdicts, comparison = grading.verdicts(), grading.comparison()
+    eligible, excluded = [], []
+    for order, label in enumerate(grading.labels):
+        one, reasons = verdicts[label], []
+        for gate in gates:
+            if callable(gate):
+                reason = gate(label, one)
+            elif gate == "passed":
+                reason = None if one.get("passed") else f"failed: {one.get('summary', '')}"
+            elif match := _GATE.match(gate):
+                name, op, bound = match.groups()
+                got = value(grading, label, name, verdicts=verdicts, comparison=comparison)
+                passes = isinstance(got, (int, float)) and _COMPARE[op](float(got), float(bound))
+                reason = None if passes else f"{name} {got} is not {op} {bound}"
+            else:
+                check = next((c for c in one.get("checks", ()) if c.get("name") == gate), None)
+                reason = (f"no check {gate!r}" if check is None else None if check.get("passed")
+                          else f"{gate} failed: {check.get('detail', '')}")  # fmt: skip
+            if reason:
+                reasons.append(reason)
+        got = value(grading, label, metric, verdicts=verdicts, comparison=comparison)
+        if isinstance(got, bool) or not isinstance(got, (int, float)):
+            reasons.append(f"no {metric}")
+        (excluded if reasons else eligible).append((order, {"label": label, "value": got, "eligible": not reasons,
+                                                            "reasons": reasons}))  # fmt: skip
+    eligible.sort(key=lambda pair: (-pair[1]["value"], pair[0]))
+    ranking = [row for _, row in eligible] + [row for _, row in excluded]
+    if eligible:
+        return Selection(ranking[0]["label"], metric, False, ranking)
+    return Selection(grading.labels[grading.baseline], metric, True, ranking)
+
+
+__all__ = ["Grading", "Lane", "Selection", "Version", "VersionError", "checkout", "compare", "engine_for", "execute",
+           "grade", "is_revision", "materialize", "select", "split", "together", "value"]
