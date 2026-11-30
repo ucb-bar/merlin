@@ -190,10 +190,19 @@ FLOAT_CHECK = """  {{
 """
 
 
+def _float_literal(value: float, ctype: str) -> str:
+    suffix = "f" if ctype == "float" else ""
+    if math.isnan(value):
+        return f"__builtin_nan{suffix}(\"\")"
+    if math.isinf(value):
+        return f"{'-' if value < 0 else ''}__builtin_inf{suffix}()"
+    return value.hex() + suffix
+
+
 def _array(ctype: str, name: str, values: np.ndarray, *, const: bool = True) -> str:
     values = np.asarray(values)
     if values.dtype.kind == "f":  # hexadecimal literals: exact, whatever the value
-        numbers = [float(v).hex() + ("f" if ctype == "float" else "") for v in values.ravel()]
+        numbers = [_float_literal(float(v), ctype) for v in values.ravel()]
     else:
         numbers = [str(int(v)) for v in values.ravel()]
     rows = ",\n  ".join(", ".join(numbers[i : i + 24]) for i in range(0, len(numbers), 24))
