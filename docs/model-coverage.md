@@ -130,7 +130,7 @@ The other paths:
 | whole bottleneck block | no | no | — | — |
 | whole model | `whole-phase` (in practice never completes on RTL) | same | `whole-phase` / RTL | everything |
 
-No tier ran a program on a Spike model of Gemmini. `functional` and `cycle-approx` were used only by an author mid-turn. The grader README explains why: Gemmini's Spike model indexes the no-op address form `0xE0007FFF`, which the RTL ignores, so Spike crashes on code that the RTL runs correctly.
+No tier ran a program on a Spike model of Gemmini. `functional` and `cycle-approx` were used only by an author mid-turn. The grader README explains why: Gemmini's Spike model indexes the no-op address form `0xE0007FFF`, which the RTL ignores, so Spike crashes on code that the RTL runs correctly. (Fixed since: both Spike levels now load spike-timing's vendored `libgemmini.so`, which decodes local addresses as the RTL does; see `examples/designs/gemmini/sims/README.md`.)
 
 TinyLlama and SmolVLA: every pattern other than the int8 linear products was untested in the synthetic tiers and untested at model shapes. That covers RMSNorm, LayerNorm, softmax, SiLU, GELU, RoPE, float attention products, gathers, masks and residual adds. Only `whole-phase` covers them.
 
@@ -162,10 +162,10 @@ Notation:
 2. **Programs that passed Spike failed on the FPGA:**
    - **An unfenced residual add (overwrite, then accumulate).** It failed 4/4 on FireSim. "Spike ran the same ELF with zero wrong elements in every test" (`M@e7df771e8 docs/design/accumulator_load_order.md:48,56`). In the whole model, residual groups 19 and 27 were off by 53 and 46 LSB (L68).
    - **The rotating `LOOP_WS` accumulator base.** A 916,608,833-cycle build "PASSED Spike and FAILED on the FPGA (bad=1000, top1=107)" (`perf_reference_targets.yaml:831`).
-   - In the other direction, Gemmini's Spike model crashes on the no-op address `0xE0007FFF`, which the RTL accepts (`examples/designs/gemmini/experiments/compiler/grader/README.md`).
+   - In the other direction, chipyard's Gemmini Spike model crashed on the no-op address `0xE0007FFF`, which the RTL accepts (`examples/designs/gemmini/experiments/compiler/grader/README.md`). The vendored model that both Spike levels now load decodes it as the RTL does; the unfenced cases above still pass on Spike, because it executes each command at once.
 3. **The modeled Spike got direction right and magnitude wrong.** On one GU kernel it predicted −24.5% and FireSim measured −22.6%. FireSim's absolute cycles were about 1.55x the model's (`GM:compiler/REPORT.md:36` against `GM:experiment/later-validation/gu-hardware-ablation/hardware-validation-summary.json`).
    - Same-executable calibration error: median 11.9%, p90 29.3%, maximum 97.7% (`GM:compiler/REPORT.md:61`).
-   - The Annotated Spike profile declared here gives median 28% and p95 42% against the RTL (`examples/designs/gemmini/sims/cycle-approx.json`).
+   - The Annotated Spike profile declared here gave median 28% and p95 42% against the RTL. The calibrated model now pinned in `examples/designs/gemmini/sims/cycle-approx.json` gives median 2.7–7% and p95 8.6–16.8% on lineages held out of its fit (789 programs against gsim: median 3.5%, p95 13.0%).
 4. **The annotated model had no estimate for exactly the patterns no family covered.** The Annotated Spike investigation (`/work/merlin/tasks/merlin-release-clean-20261105/.tmp/annotated-spike-report/REPORT.md`, section 2, "Historical evidence") reports two things.
    - Where the model gave a number for ResNet-50, it was reasonable: median ratio 0.88 to FireSim and Spearman 0.93–0.97. It still mis-ordered Merlin against Jack on 8 of 53 ResNet layers and 2 of 15 TinyLlama shapes.
    - It had **no estimate for the stem, pooling or residual adds**. Its fallback formula, `commands × 20.7 + fences × 29.3`, priced residual adds at **0.32–0.40× FireSim**.
@@ -240,7 +240,7 @@ Integration tests (`tests/integration/oot/test_oot_families_live.py`) use a refe
 - A real ResNet-50 identity block (1x256x56x56, model operands) passes on functional Spike in 19 s. The host-only implementation retires 2.67x10^9 instructions.
 - At `cycle-approx`, the same host-only implementation timed out on both chosen blocks (identity 1x256x56x56 and projection 1x512x28x28) after 3,600 s each. That matches about 280K instructions/s. The cut, the operand capture and the self-check were not the problem.
 
-Spike rejected nothing in these families. The only known Spike-versus-RTL disagreement is still the Gemmini no-op address form, which belongs to a compiler's encoding, not to a family.
+Spike rejected nothing in these families. The only known Spike-versus-RTL disagreement at the time was the Gemmini no-op address form, which belongs to a compiler's encoding, not to a family; the vendored `libgemmini.so` has since closed it. What remains is Spike's synchronous execution: it cannot see a race such as a missing final fence.
 
 The Gemmini fixture compiler, `tests/unit/oot/gemmini_fixture.py`, passes `matmul` and refuses every new family at compile time. Its code generator reads one product's operand shapes from the signature of `forward`. It has no lowering for im2col layout, float epilogues, residual adds, pools or requantization, and it does not parse a program body. The oracle was not weakened to accommodate it.
 
@@ -270,7 +270,7 @@ The principle: correctness gates stay on the RTL (gsim), performance comes from 
 ### What remains
 
 - **Gating rtl-checks.** `fence_before_return` and `output_store_coverage` should gate (proposal 4). `rtl-checks` on the new families was not exercised here, because `MERLIN_RTL_FACTS` does not resolve on this host and the live rtl-checks tests skip.
-- **Fidelity of `cycle-approx` on epilogue-heavy code.** No timing profile has passed its accuracy gates (declared: median 28%, p95 42%; measured over 269 programs: median 18.9%, p95 35.6%). Those programs are products; the model families add host float code, pools and residual adds, which the annotated model historically could not price. Validating it on the new families is the next step: the same ELFs run on gsim and, with `fpga-run-elf`, on FireSim.
+- **Fidelity of `cycle-approx` on epilogue-heavy code.** At the time no timing profile had passed its accuracy gates (declared: median 28%, p95 42%; measured over 269 programs: median 18.9%, p95 35.6%). The calibrated model since pinned reaches median 3.5% and p95 13.0% over 789 programs against gsim (median 2.7–7%, p95 8.6–16.8% on held-out lineages). Those programs are products; the model families add host float code, pools and residual adds, which the annotated model historically could not price. Validating it on the new families is the next step: the same ELFs run on gsim and, with `fpga-run-elf`, on FireSim.
 - **TinyLlama / SmolVLA patterns.** RMSNorm, LayerNorm, softmax, SiLU, GELU, RoPE, float attention products, gathers and masks have no family yet. The same generator (`families.Writer`) and oracle apply. Transformer blocks need a block cutter keyed on the residual add without a ReLU.
 - **A full-schema ResNet-50 bundle.** The ResNet-50 int8 capture under `.tmp/m2m-frontend/final` is schema `m2m.bundle.v1`, which Merlin no longer opens. The block measurements above used a copy relabelled to `m2m.bundle`. A fresh capture is needed before `model-blocks` can run in a tier.
 - **Weight relayout per call.** The prepared program transposes every weight on every call, because weights are arguments. Constant-folding or hoisting that relayout is compiler work that the new `conv`, `fc` and `block` families now expose and measure.
