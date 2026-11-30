@@ -255,7 +255,7 @@ def test_a_stage_config_overrides_the_base(tmp_path):
     assert config.objective.tier == "perf" and config.experiment.feedback_level == "performance"
     assert config.budget.max_rounds == 5 and config.budget.plateau_rounds == 0
     assert config.grading.background and config.grading.lanes == 3 and config.stage_brief == "hello"
-    assert config.workspace == tmp_path / "x" / "workspace" and p.stages[1].integration == {}
+    assert config.workspace == tmp_path / "x" / "workspace" and p.stages[1].integration == {"max_rounds": 2}
     repair = stages.stage_config(p, p.stages[1], tmp_path / "x", seed=None, budget={"max_rounds": 1}, objective=False)
     assert repair.objective is None and repair.budget.max_rounds == 1
 

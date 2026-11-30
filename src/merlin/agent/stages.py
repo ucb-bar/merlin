@@ -20,7 +20,7 @@ names run once on the stage winner), ``arms`` and ``generations`` (default 1), `
 arm, added to its brief), ``grader`` (``background``, ``lanes``, ``ahead``, ``snapshot``),
 ``experiment`` (``level``, ``with``, ``without``, ``feedback``, ``feedback_level``), ``budget``
 (fields of :class:`merlin.agent.config.Budget`), ``repair`` (the repair run's budget overrides,
-default ``{"max_rounds": 2}``; ``false``: no repair), ``integration`` (default true when ``arms > 1``;
+default ``{"max_rounds": 2}``; ``false``: no repair), ``integration`` (default true when ``arms > 1``: a short run of at most 2 rounds;
 an object instead overrides the integration run's budget) and ``goal`` (a sentence for the brief).
 
 A stage's gating tiers must include every earlier stage's gating tiers: what an earlier stage
@@ -229,7 +229,7 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         focus=tuple(focus), grader=overrides["grader"], experiment=overrides["experiment"],
         budget=overrides["budget"],
         repair=None if repair is False else dict(DEFAULT_REPAIR if repair is True else repair),
-        integration=None if integration is False else ({} if integration is True else dict(integration)),
+        integration=None if integration is False else ({"max_rounds": 2} if integration is True else dict(integration)),
         goal=None if data.get("goal") is None else str(data["goal"]),
     )  # fmt: skip
 
