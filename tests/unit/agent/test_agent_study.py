@@ -10,7 +10,7 @@ from scripted import EXAMPLE
 from merlin.agent import ConfigError, RunError
 from merlin.agent.state import RoundRecord, RunState
 from merlin.agent.stats import quartiles, wilson
-from merlin.agent.study import arm_config, load_study, plan, progress_svg, run_study, write_results
+from merlin.agent.study import arm_config, blocking, load_study, plan, progress_svg, run_study, write_results
 
 
 def _study(tmp_path, arms, **extra):
@@ -150,6 +150,21 @@ def test_eval_seed_reaches_every_arm_and_the_results(tmp_path):
     assert all(r["settings"]["eval_seed"] == 7 for arm in results["arms"] for r in arm["runs"])
     md = (study.out / "results.md").read_text()
     assert "Evaluation seed: 7" in md and "| EL1 | 3/3 | 3/3 [0.44, 1.00] | 1.00 |" in md  # n=3: no flag
+
+
+def test_a_staged_run_config_is_studied_on_its_first_stage(tmp_path):
+    study = _study(tmp_path, [{"level": 1}, {"level": 2}])
+    raw = json.loads((tmp_path / "run.json").read_text())
+    public = next(t for t in raw["grader"]["tiers"] if t["name"] == "public")
+    raw["grader"]["tiers"].append({**public, "name": "perf", "measure": True})
+    raw["stages"] = [{"name": "functional", "tiers": ["public"], "budget": {"max_rounds": 3}},
+                     {"name": "performance", "tiers": ["public", "perf"], "objective": {"tier": "perf"}}]  # fmt: skip
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    config = arm_config(study, study.arms[1], tmp_path / "x")
+    assert [(t.name, t.final) for t in config.tiers] == [("public", False), ("final", True)]
+    assert config.objective is None and config.budget.max_rounds == 3 and config.experiment.level == 2
+    runs, problems = plan(study)
+    assert len(runs) == 2 and not blocking(problems)
 
 
 def test_plan_warns_about_weak_studies_without_blocking(tmp_path):

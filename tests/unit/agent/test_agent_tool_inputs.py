@@ -349,3 +349,20 @@ def test_doctor_probes_call_the_real_broker(tmp_path, facts):
     (tmp_path / "cca.json").write_text(json.dumps({"schema": "wrong"}))
     bad = doctor._probe_cca({"target": tmp_path / "cca.json", "facts": facts}, (tmp_path,))
     assert bad.status == "fail" and "merlin.cca_target" in bad.detail
+
+
+def test_doctor_checks_the_bundle_a_model_tier_names(tmp_path, monkeypatch):
+    from merlin.agent import doctor
+    from merlin.agent.config import GradeTier
+
+    def tier(*argv):
+        return GradeTier("t", ("{python}", "-m", "merlin.oot", *argv), tmp_path)
+
+    (tmp_path / "bundle.json").write_text("{}")
+    monkeypatch.setenv("MERLIN_BUNDLE_DOCTOR_TEST", str(tmp_path))
+    monkeypatch.delenv("MERLIN_BUNDLE_DOCTOR_NONE", raising=False)
+    assert doctor._qualify_bundle(tier("sections", "grade", "--bundle-env", "MERLIN_BUNDLE_DOCTOR_TEST")).status == "ok"
+    missing = doctor._qualify_bundle(tier("qualify", "--whole-phase", "--bundle-env", "MERLIN_BUNDLE_DOCTOR_NONE"))
+    assert missing.status == "fail" and "set MERLIN_BUNDLE_DOCTOR_NONE" in missing.detail
+    assert doctor._qualify_bundle(tier("qualify", "--bundle", ".")) is None
+    assert doctor._qualify_bundle(tier("run", "--count", "3")) is None

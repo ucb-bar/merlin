@@ -439,6 +439,42 @@ def test_an_exclusive_confirm_tier_runs_once_per_stage(tmp_path):
     assert st["outcome"] == "repair" and st["confirm"][st["commit"]]["skipped"] == ["fpga"]
 
 
+def _with_held_out(tmp_path, stage_list):
+    """The config with a held-out final tier ``held`` and a final ``fpga-final`` that confirms the last stage."""
+    path = write_config(tmp_path, stage_list)
+    raw = json.loads(path.read_text())
+    graders = str(tmp_path / "graders")
+    raw["grader"]["tiers"] += [{"name": name, "argv": ["{python}", "mark.py", name], "cwd": graders, "final": True}
+                               for name in ("held", "fpga-final")]  # fmt: skip
+    path.write_text(json.dumps(raw))
+    return stages.load(path, load_config(path, run_dir=tmp_path / "run"))
+
+
+def test_held_out_tiers_grade_the_result_once_after_the_last_stage_and_decide_nothing(tmp_path):
+    p = _with_held_out(tmp_path, [FUNCTIONAL, PERFORMANCE | {"confirm": ["fpga-final"]}])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT],
+                      "performance/gen-0/arm-0": [scored(1.2) + "# held-fail\n", None]})  # fmt: skip
+    assert driver(p).run() == "done"
+    rec = record(p)
+    assert rec["status"] == "done" and [s["outcome"] for s in rec["stages"]] == ["winner", "winner"]
+    final = rec["final"]
+    assert final["tiers"] == ["final", "held"] and final["passed"] is False and final["commit"] == rec["stages"][1]["commit"]
+    assert [f["name"] for f in final["failing"]] == ["held/ok"]  # the example's own final tier passes
+    held = [t for t in tier_log(tmp_path) if t["tier"] == "held"]
+    assert len(held) == 1 and held[0]["final"] == "1"  # once, as a final tier, never during the stages
+    assert [t["tier"] for t in tier_log(tmp_path)].count("fpga-final") == 1  # a confirm tier is not graded again
+    assert driver(p).run(resume=True) == "done"
+    assert [t["tier"] for t in tier_log(tmp_path)].count("held") == 1  # resuming a finished run grades nothing again
+    assert any("held-out tiers (final, held): FAIL" in line for line in stages.describe(record(p)))
+
+
+def test_held_out_tiers_wait_for_the_last_stage(tmp_path):
+    p = _with_held_out(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})
+    assert driver(p).run(only="functional") == "done"
+    assert "final" not in record(p) and not any(t["tier"] == "held" for t in tier_log(tmp_path))
+
+
 # ---- resuming -----------------------------------------------------------------------------------------
 
 
