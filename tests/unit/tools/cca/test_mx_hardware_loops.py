@@ -83,8 +83,9 @@ def live(fmt_a=0, fmt_w=0, alt=0, uselut=0, xor=0, out=3, stride=128, scale=(0x9
 
 # ---- the store path -----------------------------------------------------------------------------
 
-def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True):
-    """Bytes one STORE_CMD writes: StoreController.scala:107-125,163-164,236-237 then WriteReqExpander."""
+def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True, nibbles=False):
+    """Bytes one STORE_CMD writes: StoreController.scala:107-125,163-164,236-237 then WriteReqExpander, which puts
+    the second row of a 4-bit code beat at the first's address (Scratchpad.scala:86-87)."""
     if not from_acc:
         return [(vaddr + r * stride, vaddr + r * stride + cols) for r in range(n)]
     pair_rows = (qw and not qa) or shared
@@ -99,7 +100,8 @@ def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True):
         va = vaddr + r * row_stride
         out.append((va, va + beat))
         if multi_act and length >= 16 and not (odd_tail and r == requests - 1):
-            out.append((va + (row_stride >> 1), va + (row_stride >> 1) + beat))
+            second = va if nibbles and not bf16 else va + (row_stride >> 1)
+            out.append((second, second + beat))
     return out
 
 
@@ -152,6 +154,11 @@ def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
     data = rtl_store(0x4000, 16, 16, True, 128, False, False, True, bf16=False)
     walk = rtl_scale_walk(4, 4, False, False)
     assert walk == 128 and out["ranges"] == _union(data + [(0x9000, 0x9000 + walk)])
+    for mode in MODES:  # 4-bit codes put a split beat's second row on its first
+        fmt_a, fmt_w, alt, uselut, xor = mode
+        qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
+        nibbles = store.evaluate({**env, **live(*mode, out=2, scale=(0x9000, 0, 0, 0))}, MASK)["ranges"]
+        assert nibbles == _union(rtl_store(0x4000, 16, 16, True, 128, qa, qw, not qw and not qa, False, True))
     assert spad_store.evaluate({**env, "destination_row": 0, "stride": 0}, MASK)["ranges"] == [[0x9000, 0x9000 + walk]]
     for mode in MODES:
         fmt_a, fmt_w, alt, uselut, xor = mode
@@ -266,21 +273,21 @@ def test_loop_ws_writes_exactly_the_bf16_beats_its_store_unit_moves_out(mx, shap
 
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("mode", MODES[:4])
-def test_loop_ws_requantized_writes_cover_the_codes_and_the_loops_scale_walk(mx, shape, mode):
+@pytest.mark.parametrize("out", [0, 2])  # E4M3 (8-bit) or FP4 (4-bit) codes
+def test_loop_ws_requantized_writes_the_codes_and_the_loops_scale_walk(mx, shape, mode, out):
     I, J, pad_i, pad_j = shape
     fmt_a, fmt_w, alt, uselut, xor = mode
     qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
     C = 0x8000_0000
     config = _config(I, J, 2, pad_i, pad_j, **{"ADDRS_DC.c": C, "SCALES.a": 0x100})
-    written, _, _ = _launch(mx, "LOOP_WS", config, FLAGS, live(*mode, out=0, stride=96))
-    mvouts = rtl_stc(I, J, pad_i, pad_j, C, 1, 0, 0, qa, qw)
+    written, _, _ = _launch(mx, "LOOP_WS", config, FLAGS, live(*mode, out=out, stride=96))
+    mvouts = rtl_stc(I, J, pad_i, pad_j, C, 1, 0, out, qa, qw)
     if any(cols <= 0 for _, _, cols in mvouts):
         assert "unbounded" in written
         return
     codes = _union(s for a, rows, cols in mvouts for s in rtl_store(a, rows, cols, True, 96, qa, qw,
-                                                                    not qw and not qa, bf16=False))
-    covered = written["ranges"]
-    assert all(any(lo <= a and b <= hi for lo, hi in covered) for a, b in codes)
+                                                                    not qw and not qa, bf16=False, nibbles=out == 2))
+    assert [r for r in written["ranges"] if r[0] >= C] == codes
     # a loop that manages its scales points the walk at 0 with its own bounds (LoopMatmul.scala:537-547)
     scales = [r for r in written["regions"] if r["name"] == "requantizer scales"]
     walk = rtl_scale_walk(I, J, qa, qw)
