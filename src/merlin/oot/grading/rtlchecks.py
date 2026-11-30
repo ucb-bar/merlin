@@ -817,7 +817,8 @@ def rtl_checks(
     tools = tools or Tools.find()
     spike(tools)  # raises ToolsMissing before any work
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim)
+    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+                    manifest=manifest, design=design)
     out = (out or default_out("rtl-checks", seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = Report(manifest.target, seed, rtl, [p.describe() for p in programs], out=str(out))

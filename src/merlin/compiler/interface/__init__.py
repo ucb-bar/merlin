@@ -140,7 +140,7 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
     return {"unit": unit, "matmuls": matmuls}
 
 
-def verify(module: Any) -> dict[str, Any]:
+def verify(module: Any, designs=None) -> dict[str, Any]:
     """Check a parsed module against these rules; returns its census or raises ``InterfaceError``."""
     attributes = module.attributes
     if f"{DIALECT}.program" not in attributes or f"{DIALECT}.units" not in attributes:
@@ -154,6 +154,25 @@ def verify(module: Any) -> dict[str, Any]:
     host = 0
     for op in functions[0].body.blocks[0].ops:
         name = op_name(op)
+        if name == "merlin_iface.tile":
+            from merlin.common.digest import is_sha256
+            from .tiles import PINS, verify_tile
+
+            attrs = {k: getattr(op.attributes.get(k), "data", None) for k in PINS}
+            unit = attrs["unit"]
+            if (unit not in units or not attrs["mapping"] or not is_sha256(attrs["design_sha256"])
+                    or attrs["design_sha256"] != attributes[f"{DIALECT}.units"].data[unit].data
+                    or not is_sha256(attrs["contract_sha256"]) or len(op.operands) not in (2, 3)
+                    or len(op.results) != 1 or op.regions or op.successors):
+                raise InterfaceError("invalid typed tile or unit digest")
+            if designs is not None:
+                selected = next((d for d in designs if d.name == unit), None)
+                if selected is None:
+                    raise InterfaceError(f"missing design for {unit}")
+                verify_tile(op, selected)
+            dispatches[unit] = dispatches.get(unit, 0) + 1
+            contractions[unit] = contractions.get(unit, 0) + 1
+            continue
         if name == DISPATCH:
             row = _check_dispatch(op, units)
             dispatches[row["unit"]] = dispatches.get(row["unit"], 0) + 1

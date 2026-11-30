@@ -152,7 +152,8 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
     kinds = tuple(k for k in manifest.accepts if k in PROGRAMS or forms.is_form(k))
     if not kinds:
         return []
-    programs = draw(len(kinds), eval_seed(None), kinds=kinds, max_dim=max_dim, unit=manifest.target)
+    programs = draw(len(kinds), eval_seed(None), kinds=kinds, max_dim=max_dim, unit=manifest.target,
+                    manifest=manifest, design=design)
     try:
         plan = resolve(repo)
         jail = _jail(()) if os.environ.get("MERLIN_LOOP_DENY") else None
