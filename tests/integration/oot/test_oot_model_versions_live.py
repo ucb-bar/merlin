@@ -4,7 +4,8 @@ The versions of ``test_oot_versions_live``: the fixture at ``-O2`` and at ``-O0`
 repository) and a byte-identical copy of the first, now on every contraction site of the int8 frontend
 fixture bundle with the model's own operands (``qualify --sites all``). Every outcome is executed
 (``MERLIN_OOT_FRESH=1``). A baseline (``qualify --baseline``) gets the same per-site cycles as grading the
-two versions together. Spike always (when the toolchain is found); gsim when its emulator is installed.
+two versions together. Spike always (when the toolchain is found); spike-timing (cycle-approx) when its pinned
+build is found; gsim when its emulator is installed.
 """
 
 import sys
@@ -22,10 +23,20 @@ BUNDLE = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "int8"
 SITES = ["forward.matmul_0", "forward.matmul_1", "forward.matmul_2"]
 
 
+def _usable(engine: str) -> bool:
+    """The engine is on this host and matches its pin (spike-timing estimates cycles at cycle-approx)."""
+    try:
+        return TOOLS is not None and bool(execution.select("gemmini", engine=engine, tools=TOOLS))
+    except (execution.ToolsMissing, ValueError):
+        return False
+
+
 @pytest.mark.parametrize(
     "engine",
     [
         pytest.param("spike", marks=pytest.mark.skipif(not HAS_SPIKE, reason="no spike/toolchain")),
+        pytest.param("spike-timing", marks=pytest.mark.skipif(not _usable("spike-timing"),
+                                                               reason="no pinned spike-timing build")),
         pytest.param("gsim", marks=pytest.mark.skipif(not _has_gsim(), reason="no gsim emulator for gemmini")),
     ],
 )
