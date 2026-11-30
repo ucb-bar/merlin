@@ -6,7 +6,8 @@ round that leaves a 2 GB file unchanged adds nothing to the run's size.
 Each snapshot gets a :func:`digest` of its content, recorded with the round: two rounds with the
 same digest left the same files behind, so one grade serves both when grading runs in the
 background. :func:`prune` removes what grading built in a snapshot once nothing needs it, and
-:func:`restore` puts a snapshot back into the workspace (after rounds the run's decision discarded).
+:func:`restore` puts a snapshot back into the workspace (after rounds the run's decision discarded, or
+a run's best round after failing rounds, ``budget.restore_after``; :func:`restore_round`).
 """
 
 from __future__ import annotations
@@ -84,6 +85,30 @@ def prune(round_dir: Path, run_dir: Path, index: int) -> int:
             freed += sum(p.lstat().st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink())
             shutil.rmtree(path, ignore_errors=True)
     return freed
+
+
+def restore_round(run_dir: Path, index: int, commit: str | None, workspace: Path) -> bool:
+    """Put round ``index``'s graded files back into the workspace: its snapshot, else its commit in oot.git.
+
+    Returns False (and changes nothing) when the run kept neither.
+    """
+    snapshot = run_dir / "rounds" / f"{index:03d}" / "snapshot"
+    if snapshot.is_dir():
+        restore(snapshot, workspace)
+        return True
+    history = run_dir / "oot.git"
+    if commit is None or not history.is_dir():
+        return False
+    from merlin.oot.repository import versions
+
+    tree = run_dir / "rounds" / f"{index:03d}" / "restore"
+    shutil.rmtree(tree, ignore_errors=True)
+    try:
+        versions.extract(history, commit, tree)
+        restore(tree, workspace)
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
+    return True
 
 
 def restore(snapshot: Path, workspace: Path) -> None:

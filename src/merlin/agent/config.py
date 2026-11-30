@@ -16,6 +16,13 @@ so an example folder can be run from anywhere::
      "budget": {"max_rounds": 3},
      "audit": {"forbidden": ["grade.py"]}}
 
+An ``objective`` makes the run optimize past "passes": a tier marked ``"measure": true`` scores every
+round whose gating ladder passed, and the run keeps the best-scoring round (see :class:`Objective`)::
+
+    "grader": {"tiers": [{"name": "public", ...}, {"name": "perf", ..., "measure": true}]},
+    "objective": {"tier": "perf", "metric": "speedup", "min_gain": 0.02, "target": 1.5},
+    "stage": "performance"
+
 The agent's tools are never listed here directly: the experiment's level grants
 them, and ``with`` / ``without`` ablate (see :mod:`merlin.agent.experiments`).
 
@@ -27,6 +34,7 @@ machine path from the environment or ``.env`` (:func:`merlin.common.paths.env`).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from string import Template
@@ -46,6 +54,7 @@ __all__ = [
     "Experiment",
     "GradeSchedule",
     "GradeTier",
+    "Objective",
     "OotSpec",
     "RunConfig",
     "Seed",
@@ -67,6 +76,9 @@ class GradeTier:
     # An advisory tier runs every round after the ladder, even when the ladder stopped early. Its result
     # is recorded and shown in the brief, but never decides passed, score, plateau or the stop.
     advisory: bool = False
+    # A measure tier runs after the ladder, only when the ladder passed, and never changes passed. Its
+    # result is recorded like an advisory tier's (Verdict.measured); an objective reads its score from it.
+    measure: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,6 +111,25 @@ class Budget:
     plateau_rounds: int = 2
     max_rate_limit_waits: int = 3
     rate_limit_wait_s: float = 300.0
+    # With an objective: after this many rounds in a row that do not count, put the best round's files back.
+    restore_after: int | None = None
+
+
+@dataclass(frozen=True)
+class Objective:
+    """What a run optimizes once its rounds pass: ``metric`` of measure tier ``tier``, higher is better.
+
+    Only a round whose gating ladder passed counts; its score is the measure tier's ``metrics[metric]``
+    (``speedup``: the geomean over the baseline, from ``merlin oot run --baseline-from-env``). Passing no
+    longer stops the run: it stops on a plateau (no gain of at least ``min_gain``, relative to the best
+    score, for ``budget.plateau_rounds`` rounds), when the score reaches ``target``, or on a budget.
+    The best-scoring round is the run's result (see :mod:`merlin.agent.nodes.steps.decide`).
+    """
+
+    tier: str
+    metric: str = "speedup"
+    min_gain: float = 0.02
+    target: float | None = None
 
 
 # Optional feedback treatments: extra lines in the brief. One that is on is named in the grant id.
@@ -213,6 +244,10 @@ class RunConfig:
     eval_seed: int | None = None
     # USD per million tokens for the run's model (see merlin.agent.prices), for cost and max_cost_usd.
     price: Price | None = None
+    # Optimize past passing: a measure tier's metric (None: the run stops when every gating tier passes).
+    objective: Objective | None = None
+    # A stage name: the best round's commit in oot.git is also tagged with it (moved if it exists).
+    stage: str | None = None
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
@@ -226,8 +261,14 @@ class RunConfig:
         both = [t.name for t in self.tiers if t.final and t.advisory]
         if both:
             raise ConfigError(f"grader tiers {both} are both final and advisory; a tier is one or the other")
-        if all(t.final or t.advisory for t in self.tiers):
-            raise ConfigError("grader.tiers needs a tier that is not final and not advisory: only those grade rounds")
+        mixed = [t.name for t in self.tiers if t.measure and (t.final or t.advisory)]
+        if mixed:
+            raise ConfigError(f"grader tiers {mixed} are measure and also final or advisory; a tier is one of them")
+        if all(t.final or t.advisory or t.measure for t in self.tiers):
+            raise ConfigError(
+                "grader.tiers needs a tier that is not final and not advisory and not measure: only those grade rounds"
+            )
+        self._validate_objective()
         g = self.grading
         if g.lanes < 1 or g.ahead < 1:
             raise ConfigError("grader.lanes and grader.ahead must be at least 1")
@@ -272,6 +313,54 @@ class RunConfig:
         # The agent's oot tools draw from [2^30, 2^31), so they can never reproduce an evaluation draw.
         if self.eval_seed is not None and not 0 <= self.eval_seed < 2**30:
             raise ConfigError("eval.seed must be in [0, 2^30): larger seeds are the agent's own")
+
+    def _validate_objective(self) -> None:
+        o, restore_after = self.objective, self.budget.restore_after
+        if o is not None:
+            tier = next((t for t in self.tiers if t.name == o.tier), None)
+            if tier is None:
+                raise ConfigError(f"objective.tier {o.tier!r} names no grader tier")
+            if not tier.measure:
+                raise ConfigError(f"objective.tier {o.tier!r} must be a measure tier (\"measure\": true)")
+            if not o.metric:
+                raise ConfigError("objective.metric must name a metric of the measure tier")
+            if not o.min_gain >= 0:
+                raise ConfigError("objective.min_gain must be at least 0")
+        if restore_after is not None:
+            if o is None:
+                raise ConfigError("budget.restore_after needs an objective: only then is there a best round to restore")
+            if restore_after < 1:
+                raise ConfigError("budget.restore_after must be at least 1")
+        if self.stage is not None and (not _STAGE.fullmatch(self.stage) or self.stage.startswith("version-")):
+            raise ConfigError(
+                f"stage {self.stage!r} must be a plain tag name (letters, digits, '.', '_', '-') not starting "
+                "with version-"
+            )
+
+
+_STAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def _objective(data: dict | None) -> Objective | None:
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ConfigError("objective must be an object: {\"tier\": ..., \"metric\": ..., ...}")
+    unknown = set(data) - set(Objective.__dataclass_fields__)
+    if unknown:
+        raise ConfigError(f"unknown objective fields: {', '.join(sorted(unknown))}")
+    if "tier" not in data:
+        raise ConfigError("objective.tier must name the measure tier that scores rounds")
+    target = data.get("target")
+    try:
+        return Objective(
+            tier=str(data["tier"]),
+            metric=str(data.get("metric", Objective.metric)),
+            min_gain=float(data.get("min_gain", Objective.min_gain)),
+            target=None if target is None else float(target),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"objective: {exc}") from exc
 
 
 def _oot(data: dict | None, rel) -> OotSpec | None:
@@ -382,6 +471,7 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
                 timeout_s=float(t.get("timeout_s", 600)),
                 final=bool(t.get("final", False)),
                 advisory=bool(t.get("advisory", False)),
+                measure=bool(t.get("measure", False)),
             )
             for t in map(_tier, grader.get("tiers", ()))
         ),
@@ -395,6 +485,8 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
         forbidden=tuple(str(p) for p in raw.get("audit", {}).get("forbidden", ())),
         eval_seed=raw.get("eval", {}).get("seed"),
         price=Price.from_dict(raw.get("price")),
+        objective=_objective(raw.get("objective")),
+        stage=None if raw.get("stage") is None else str(raw["stage"]),
     )
     config.validate()
     return config

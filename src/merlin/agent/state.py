@@ -77,8 +77,15 @@ class RunState:
     stalled_rounds: int = 0
     # Rounds (from the first) whose stop decision has been applied.
     decided: int = 0
-    # The decided round with the best grade (merlin.agent.nodes.steps.decide.best_key), earliest on ties.
+    # The decided round with the best grade (merlin.agent.nodes.steps.decide.best_key; with an objective, the
+    # best score of a round that passed), earliest on ties. The release and the final tiers take this round.
     best_round: int | None = None
+    # With an objective: the best round's score ({"round", "score"}); best_round is that round.
+    best_objective: dict[str, Any] | None = None
+    # With an objective: decided rounds in a row that did not count (failed the ladder or had no score).
+    failing_rounds: int = 0
+    # With budget.restore_after: each time the workspace was put back to the best round ({"after", "to"}).
+    restores: list[dict[str, Any]] = field(default_factory=list)
     # Rounds the author ran, with background grading, after the decision that stopped the run:
     # graded and recorded, but they decide nothing and the run's result does not include them.
     overrun: list[RoundRecord] = field(default_factory=list)
