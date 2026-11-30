@@ -455,4 +455,5 @@ def test_a_banked_form_keeps_its_latest_values_per_selector_value():
                       "CFG.load.state1.stride": 64, "CFG.load.state2.state": 2, "CFG.load.state2.stride": 8}
     assert relative == {"CFG.load.stride", "CFG.load.state2.stride"}
     _remember(target, latest, relative, "CFG", {"load.state": None, "load.stride": 4}, set())  # any bank
-    assert latest == {"CFG.load.state": None, "CFG.load.stride": 4}
+    assert latest == {"CFG.load.state": None, "CFG.load.stride": 4, "CFG.load.state1.state": None,  # set, now unknown
+                      "CFG.load.state1.stride": None, "CFG.load.state2.state": None, "CFG.load.state2.stride": None}

@@ -883,7 +883,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     for prefix, condition in hl.overwrites:
                         if condition(env) != 0:  # holds, or unknown
                             for key in [k for k in latest if k.startswith(prefix + ".")]:
-                                del latest[key]
+                                latest[key] = None  # executed, value now unknown
                     launches[name] += 1
                 owner = configures.get(name)
                 if owner is not None:
@@ -1066,7 +1066,7 @@ def _remember(target: Target, latest: dict, relative_keys: set, name: str, field
         value, head = fields[f"{form}.{selector}"], f"{prefix}.{selector}"
         if value is None:  # any bank may have changed
             for key in [k for k in latest if k.startswith(head) and k[len(head):len(head) + 1].isdigit()]:
-                del latest[key]
+                latest[key] = None
             continue
         keys |= {f"{head}{value}.{k[len(form) + 1:]}": k for k in fields if k.startswith(form + ".")}
     for key, f in keys.items():
