@@ -10,13 +10,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from oot_fixtures import make_compiler
+from test_oot_qualify import BUNDLE
 
 from merlin.common import cpu_pool
 from merlin.oot import cli, engines
 from merlin.oot.engines import base
 from merlin.oot.grading import phase, qualify, versions
 from merlin.oot.grading import run as execution
-from test_oot_qualify import BUNDLE
 
 #: Cycles per MAC (per phase: per 1000) by the version's name; "picky" fails the site forward.matmul_1.
 SPEED = {"slow": 4, "fast": 1, "fast_copy": 1, "picky": 2, "broken": 1}
@@ -70,7 +70,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(execution, "_compile_and_link", compile_and_link)
     sims = tmp_path / "sims"
     sims.mkdir()
-    for level in ("functional", "cycle-accurate"):
+    for level in ("functional", "cycle-approx", "cycle-accurate"):
         option = {"name": f"local-{level}", "driver": Local.driver, "binaries": {}, "run": {"concurrency": 2}}
         (sims / f"{level}.json").write_text(json.dumps({"schema": "merlin.oot.sims", "target": "gemmini",
                                                         "fidelity": level, "options": [option]}))  # fmt: skip
@@ -89,7 +89,7 @@ def _sites(fake, tmp_path, *names, **options):
 
 
 def _tools():
-    return SimpleNamespace(compile_env=lambda: {}, bin="")
+    return SimpleNamespace(compile_env=dict, bin="")
 
 
 # ---- every site -----------------------------------------------------------------------------------------
@@ -260,6 +260,19 @@ def test_the_cli_grades_versions_and_a_baseline_on_sites_and_phases(tmp_path, fa
                      *common]) == 0  # fmt: skip
     verdict = json.loads(capsys.readouterr().out)
     assert verdict["metrics"]["speedup"] == {"fast": 1.0, "slow": 0.25} and verdict["metrics"]["programs"] == phases
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["sites", "phases"])
+def test_every_option_works_at_any_fidelity(tmp_path, fake, phases, capsys, whole):
+    repos = fake["repos"]
+    for n, level in enumerate(("functional", "cycle-approx", "cycle-accurate")):
+        argv = ["qualify", str(repos["fast"]), "--bundle", str(BUNDLE), "--fidelity", level, "--sims", str(fake["sims"]),
+                "--baseline", str(repos["slow"]), "--out", str(tmp_path / f"{n}"), "--verdict",
+                *(["--whole-phase"] if whole else ["--sites", "all", "--max-macs", "0"])]  # fmt: skip
+        assert cli.main(argv) == 0
+        verdict = json.loads(capsys.readouterr().out)
+        assert verdict["passed"] and verdict["metrics"]["speedup"] == 4.0
+        assert (verdict["metrics"]["fidelity"], verdict["metrics"]["engine"]) == (level, f"local-{level}")
 
 
 def test_unchanged_versions_reuse_site_outcomes_keyed_by_their_operands(tmp_path, fake, monkeypatch):
