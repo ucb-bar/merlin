@@ -43,6 +43,22 @@ def test_capacity_and_priority_come_from_the_host_and_the_environment(monkeypatc
         assert cpu_pool.status()["holders"][0]["priority"] == cpu_pool.CHECK
 
 
+def test_the_priority_file_lowers_a_class_and_never_raises_it(tmp_path, monkeypatch):
+    path = tmp_path / "class"
+    env = {cpu_pool.PRIORITY_ENV: "grade", cpu_pool.PRIORITY_FILE_ENV: str(path)}
+    assert cpu_pool.priority(environ=env) == cpu_pool.GRADE  # no file (yet): the variable alone
+    path.write_text("CHECK\n")
+    assert cpu_pool.priority(environ=env) == cpu_pool.CHECK
+    path.write_text("agent")  # the file can lower a class, never raise it
+    assert cpu_pool.priority(environ=env) == cpu_pool.GRADE
+    assert cpu_pool.priority(environ={**env, cpu_pool.PRIORITY_ENV: "check"}) == cpu_pool.CHECK
+    monkeypatch.setenv(cpu_pool.PRIORITY_ENV, "grade")
+    monkeypatch.setenv(cpu_pool.PRIORITY_FILE_ENV, str(path))
+    path.write_text("check")  # read at every request: a running process's next slot takes the new class
+    with cpu_pool.slot(label="demoted"):
+        assert cpu_pool.status()["holders"][0]["priority"] == cpu_pool.CHECK
+
+
 def test_processes_together_never_hold_more_than_the_capacity(tmp_path, monkeypatch):
     monkeypatch.setenv(cpu_pool.CPUS_ENV, "2")
     log = tmp_path / "log"

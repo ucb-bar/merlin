@@ -20,7 +20,11 @@ is recognised by its free lock and removed). A waiter takes free slots only when
 for every live waiter ahead of it as well, so lower priority numbers are served first host-wide:
 ``AGENT`` (work an agent waits on) before ``GRADE`` before ``PREPARE`` before ``CHECK``
 (self-checks); within a priority, first come first served. A request that names no priority gets
-:func:`priority`: ``$MERLIN_CPU_PRIORITY`` (a class name in any case, or a number), else ``GRADE``. Waiters poll (in-process releases wake them at once).
+:func:`priority`: ``$MERLIN_CPU_PRIORITY`` (a class name in any case, or a number), else ``GRADE``,
+lowered to the class ``$MERLIN_CPU_PRIORITY_FILE`` names when that file names a lower one. The file is
+read at every request, so whoever owns it can demote (or restore) a running process's future
+requests: an agent run lowers an older snapshot's background grade when a newer one arrives. Waiters
+poll (in-process releases wake them at once).
 
 Nested requests reuse the held slot. A thread that holds a slot and asks for another one runs the
 inner block inside the outer slot without waiting (waiting there could deadlock: every slot held by
@@ -53,6 +57,7 @@ from pathlib import Path
 AGENT, GRADE, PREPARE, CHECK = 0, 1, 2, 3
 NAMES = {"agent": AGENT, "grade": GRADE, "prepare": PREPARE, "check": CHECK}
 CPUS_ENV, POOL_ENV, PRIORITY_ENV, HELD_ENV = "MERLIN_CPUS", "MERLIN_CPU_POOL", "MERLIN_CPU_PRIORITY", "MERLIN_CPU_HELD"
+PRIORITY_FILE_ENV = "MERLIN_CPU_PRIORITY_FILE"
 #: How often a waiter re-checks for slots other processes freed: at the front of the queue, and deeper in it.
 POLL_S, DEEP_POLL_S = 0.05, 0.25
 
@@ -70,10 +75,25 @@ def capacity() -> int:
 def priority(default: int = GRADE, environ: Mapping[str, str] | None = None) -> int:
     """The class ``$MERLIN_CPU_PRIORITY`` names (a class name in any case, or a number); ``default`` when unset or unknown.
 
-    The same reading as :func:`merlin.agent.nodes.cpu.priority`, which sets the variable for the
-    processes an agent run starts (grader tiers ``GRADE``, the broker and its helpers ``CHECK``).
+    When ``$MERLIN_CPU_PRIORITY_FILE`` names a file holding a lower class (a larger number), that class
+    is returned instead: the file can lower a request, never raise it. It is read on every call.
+    :func:`merlin.agent.nodes.cpu.priority` reads the same way; the agent sets the variable for the
+    processes a run starts (grader tiers ``GRADE``, the broker and its helpers ``CHECK``) and the file
+    for background grades (:mod:`merlin.agent.nodes.steps.background`).
     """
-    raw = (os.environ if environ is None else environ).get(PRIORITY_ENV, "").strip()
+    environ = os.environ if environ is None else environ
+    level = _level(environ.get(PRIORITY_ENV, ""), default)
+    path = environ.get(PRIORITY_FILE_ENV, "").strip()
+    if path:
+        try:
+            level = max(level, _level(Path(path).read_text(), level))
+        except OSError:  # no file (yet, or any more): the variable alone decides
+            pass
+    return level
+
+
+def _level(raw: str, default: int) -> int:
+    raw = raw.strip()
     if raw.lower() in NAMES:
         return NAMES[raw.lower()]
     try:
