@@ -357,19 +357,22 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
 
 
 def _qualify_bundle(tier) -> Check | None:
-    """A ``merlin oot qualify`` tier without ``--bundle`` grades ``$MERLIN_QUALIFY_BUNDLE``: it must be a bundle."""
+    """A ``merlin oot qualify`` (or ``sections grade``) tier without ``--bundle`` grades the bundle that
+    ``--bundle-env NAME`` names, else ``$MERLIN_QUALIFY_BUNDLE``: it must be a bundle."""
     argv = list(tier.argv)
-    if "merlin.oot" not in argv or "qualify" not in argv or "--bundle" in argv:
+    graded = "qualify" in argv or ("sections" in argv and "grade" in argv)
+    if "merlin.oot" not in argv or not graded or "--bundle" in argv:
         return None
     from merlin.common import paths
     from merlin.oot.cli import QUALIFY_BUNDLE
 
-    name, value = f"grader tier {tier.name} bundle", paths.env(QUALIFY_BUNDLE)
+    variable = argv[argv.index("--bundle-env") + 1] if "--bundle-env" in argv[:-1] else QUALIFY_BUNDLE
+    name, value = f"grader tier {tier.name} bundle", paths.env(variable)
     if not value:
-        return Check(name, "fail", f"set {QUALIFY_BUNDLE} (environment or .env) to an m2m.bundle directory; "
+        return Check(name, "fail", f"set {variable} (environment or .env) to an m2m.bundle directory; "
                      "without it the tier is a grader error")  # fmt: skip
     if not (Path(value) / "bundle.json").is_file():
-        return Check(name, "fail", f"{QUALIFY_BUNDLE}={value} has no bundle.json")
+        return Check(name, "fail", f"{variable}={value} has no bundle.json")
     return Check(name, "ok", value)
 
 

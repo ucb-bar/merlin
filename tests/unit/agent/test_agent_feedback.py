@@ -19,7 +19,7 @@ r = int(os.environ["MERLIN_LOOP_ROUND"])
 cycles = {"mm_8x8": 2000 - 100 * r, "mm_16x16": 8000 - 400 * r}
 print(json.dumps({"passed": True, "checks": [{"name": p, "passed": True} for p in cycles],
                   "metrics": {"cycles": (cycles["mm_8x8"] * cycles["mm_16x16"]) ** 0.5, "cycles_by_program": cycles,
-                              "engine": "spike-timing", "fidelity": "approximate",
+                              "engine": "spike-timing", "fidelity": "approximate", "untimed": ["mm_loop"],
                               "profile_by_program": {"mm_8x8": {"busy_cycles": {"mesh": 900}}}}}))
 """
 # An advisory tier that always fails one check and measures on RTL.
@@ -75,6 +75,7 @@ def test_a_performance_run_briefs_labelled_cycles_and_advisory_results(tmp_path)
     assert "| round | passed | checks | score | top tier | perf cycles | rtl-checks cycles (advisory) |" in brief
     assert "- geomean: 4,000 cycles (approximate, spike-timing) over 2 correct programs" in brief
     assert "- geomean: 9,100 cycles (rtl, verilator) over 1 correct program" in brief
+    assert "- no cycle estimate for 1 correct program(s): `mm_loop`. The engine could not time them" in brief
     assert "## Advisory tiers (do not gate)" in brief and "`rtl-checks/fence_overlap`" in brief
     assert "final/" not in brief and "Engine profile" not in brief
     grant = json.loads((arch.run_dir / "grant.json").read_text())
