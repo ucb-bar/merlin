@@ -9,6 +9,7 @@ sections at those addresses must give the same bytes, and lifting ``forward`` fr
 the same commands.
 """
 
+import json
 import os
 import struct
 import subprocess
@@ -175,7 +176,7 @@ def test_relocations_that_need_a_linker_built_table_are_refused(toolchain, tmp_p
     with pytest.raises(LiftError, match="no allocated section named .nothing"):
         load_elf(_compile(gcc, tmp_path, KERNEL), {".nothing": 0})
     with pytest.raises(LiftError, match="out of reach of lui"):  # medlow code above 2 GiB
-        load_elf(_compile(gcc, tmp_path, KERNEL, "-mcmodel=medlow"))
+        load_elf(_compile(gcc, tmp_path, KERNEL, "-mcmodel=medlow"), object_base=0x8000_0000)
 
 
 def test_a_common_symbol_gets_zeroed_storage_of_its_own(toolchain, tmp_path):
@@ -186,3 +187,27 @@ def test_a_common_symbol_gets_zeroed_storage_of_its_own(toolchain, tmp_path):
     assert program.placement["COMMON counter"] == program.symbols["counter"] > program.placement[".text.forward"]
     lifted = lift(program, load_target(DESIGNS / "gemmini" / "cca.json", facts), entry="forward")
     assert [(e["name"], e["operands"]["rs1"]["value"]) for e in lifted["events"]] == [("FLUSH_CMD", 7)]
+
+
+@pytest.mark.parametrize("origin", [None, 0x20000, 0x80000000])
+def test_platform_origin_controls_lift_and_policy_pcs(toolchain, tmp_path, origin):
+    gcc, facts = toolchain
+    obj = _compile(gcc, tmp_path, ROCC + "void forward(void) { ROCC(8, 0, 0); }\n")
+    platform = json.loads((DESIGNS / "gemmini/cca.json").read_text())
+    platform["spec"]["path"] = str(DESIGNS / "gemmini/spec")
+    if origin is None:
+        del platform["machine"]["object_base"]
+    else:
+        platform["machine"]["object_base"] = origin
+    description = tmp_path / "platform.json"
+    description.write_text(json.dumps(platform))
+    options = dict(target=description, facts=facts, elf=obj, entry="forward")
+    lifted = api.lift(**options, out=tmp_path / "lift")
+    base = origin or 0
+    assert lifted["program"]["placement"][".text.forward"] == base
+    (event,) = lifted["events"]
+    (finding,) = api.check(**options)["findings"]
+    neutral = lift(load_elf(obj), load_target(description, facts), entry="forward")
+    assert event["pc"] == finding["pc"] == base + neutral["events"][0]["pc"]
+    override = api.lift(**options, place={".text.forward": 0x40000}, out=tmp_path / "placed")
+    assert override["events"][0]["pc"] == 0x40000 + event["pc"] - base

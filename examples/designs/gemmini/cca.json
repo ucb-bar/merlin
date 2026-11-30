@@ -6,6 +6,7 @@
   "host_registers": "host_gpr"
  },
  "machine": {
+  "object_base": 2147483648,
   "pc_unit": "byte",
   "delay_slots": 0,
   "extensions": "imafdc"

@@ -241,8 +241,8 @@ def check(*, elf: Path, target: Path, facts: Path, trace: Path, engine: str = "s
     ``registers`` are set on top of the ``ENTRY_STATE`` registers the trace shows at the entry. With
     ``follow``, CCA takes each decision on an unknown value from the trace's path (module docstring).
     """
-    program = load_elf(Path(elf))
     tgt = load_target(Path(target), Path(facts))
+    program = load_elf(Path(elf), object_base=tgt.object_base)
     skip = {program.symbols[s] for s in tgt.skip_calls if s in program.symbols}
     with open(trace, errors="replace") as lines:
         run = commands(lines, engine, entry=program.symbols[entry or "main"], skip=skip)

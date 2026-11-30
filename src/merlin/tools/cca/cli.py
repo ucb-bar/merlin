@@ -36,8 +36,8 @@ def _buffer(text: str) -> tuple[str, tuple[str, int, int | None]]:
 
 def _object_options(p) -> None:
     p.add_argument("--place", type=_placed, action="append", default=[], metavar="SECTION=ADDRESS",
-                   help="address of a relocatable object's section, e.g. .text=0x80000000 (repeatable; the rest "
-                        "follow one another)")
+                   help="override a relocatable section address (repeatable); other sections follow their "
+                        "alignment starting at the target's machine.object_base (default zero)")
     p.add_argument("--buffer", type=_buffer, action="append", default=[], metavar="REG=NAME:BYTES[@ADDRESS]",
                    help="point an argument register at a buffer of unknown contents, e.g. a0=input:4096 "
                         "(repeatable; the lift chooses the address unless one is given)")
