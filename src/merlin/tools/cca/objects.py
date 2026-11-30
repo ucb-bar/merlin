@@ -1,8 +1,8 @@
 """Place a relocatable RISC-V object (``ET_REL``, such as a compiler's ``forward.o``) in memory.
 
 Each allocated section goes to a chosen address (``place``), or after the previous one at its
-alignment from ``BASE``. Symbols take their section's address. The relocations of the placed
-sections are applied as a linker would without relaxing: ``R_RISCV_RELAX`` and ``R_RISCV_ALIGN``
+alignment starting at the platform's object base. Symbols take their section's address. Relocations
+are applied as a linker would without relaxing: ``R_RISCV_RELAX`` and ``R_RISCV_ALIGN``
 mark sequences a linker may shorten or padding it may delete, and the unshortened code they leave
 runs the same. A symbol the object does not define gets an address in an external region
 (``Program.externals``), so a call to it is seen as one rather than as a jump into the void.
@@ -16,7 +16,6 @@ import hashlib
 import struct
 from pathlib import Path
 
-BASE = 0x8000_0000  # where unplaced sections start: Gemmini's bare-metal DRAM base
 EXTERNAL_GAP = 0x1000  # between the last section and the external region, and between externals
 
 _REL = {  # psABI numbers of the relocations applied
@@ -98,7 +97,7 @@ class _Image:
         self.sections[index]["data"][offset:offset + size] = (value & ((1 << (8 * size)) - 1)).to_bytes(size, "little")
 
 
-def load_object(path: Path, data: bytes, place: dict[str, int] | None = None):
+def load_object(path: Path, data: bytes, place: dict[str, int] | None = None, *, object_base: int = 0):
     """A :class:`merlin.tools.cca.lifting.Program` from a relocatable ELF file's bytes."""
     from merlin.tools.cca.lifting import Program
 
@@ -106,6 +105,9 @@ def load_object(path: Path, data: bytes, place: dict[str, int] | None = None):
     hdr = struct.unpack_from("<16sHHIQQQIHHHHHH" if is64 else "<16sHHIIIIIHHHHHH", data)
     if hdr[2] != 243:
         raise ObjectError(f"{path}: machine {hdr[2]} is not RISC-V (243)")
+    address_limit = 1 << (64 if is64 else 32)
+    if type(object_base) is not int or not 0 <= object_base < address_limit:
+        raise ObjectError(f"{path}: object base {object_base!r} is outside the ELF address space")
     shoff, shentsize, shnum, shstrndx = hdr[6], hdr[11], hdr[12], hdr[13]
     headers = []
     for i in range(shnum):
@@ -122,7 +124,7 @@ def load_object(path: Path, data: bytes, place: dict[str, int] | None = None):
     unknown = set(place) - {h["name"] for h in headers if h["flags"] & 2}
     if unknown:
         raise ObjectError(f"{path}: no allocated section named {', '.join(sorted(unknown))}")
-    placed, cursor = {}, BASE
+    placed, cursor = {}, object_base
     for i, h in enumerate(headers):
         if not h["flags"] & 2 or not h["size"]:  # SHF_ALLOC
             continue
@@ -132,6 +134,8 @@ def load_object(path: Path, data: bytes, place: dict[str, int] | None = None):
                 raise ObjectError(f"{path}: {h['name']} at 0x{address:x} breaks its {h['align']}-byte alignment")
         else:
             address = -(-cursor // h["align"]) * h["align"]
+        if address < 0 or address + h["size"] > address_limit:
+            raise ObjectError(f"{path}: {h['name']} at {address:#x} exceeds the ELF address space")
         body = bytearray(h["size"]) if h["type"] == 8 else bytearray(data[h["offset"]:h["offset"] + h["size"]])
         placed[i] = {"name": h["name"], "address": address, "data": body, "exec": bool(h["flags"] & 4)}
         cursor = max(cursor, address + h["size"])
@@ -142,7 +146,7 @@ def load_object(path: Path, data: bytes, place: dict[str, int] | None = None):
 
     symtab = next((h for h in headers if h["type"] == 2), None)  # SHT_SYMTAB
     symbols, values, externals, commons = {}, [], {}, []
-    end = max((hi for _, hi, _ in spans), default=BASE)
+    end = max((hi for _, hi, _ in spans), default=object_base)
     external = -(-(end + EXTERNAL_GAP) // EXTERNAL_GAP) * EXTERNAL_GAP
     if symtab is not None:
         names = headers[symtab["link"]]["offset"]
@@ -158,6 +162,8 @@ def load_object(path: Path, data: bytes, place: dict[str, int] | None = None):
                 if text:
                     address = externals.get(text)
                     if address is None:
+                        if external >= address_limit:
+                            raise ObjectError(f"{path}: no address for external symbol {text} in the ELF address space")
                         address = externals[text] = external
                         external += EXTERNAL_GAP
             elif shndx == _SHN_ABS:
@@ -178,6 +184,8 @@ def load_object(path: Path, data: bytes, place: dict[str, int] | None = None):
         cursor = external
         for text, size, align in commons:
             cursor = -(-cursor // align) * align
+            if cursor >= address_limit or cursor + size > address_limit:
+                raise ObjectError(f"{path}: COMMON {text} exceeds the ELF address space")
             placed[f"COMMON {text}"] = {"name": f"COMMON {text}", "address": cursor, "data": bytearray(size),
                                         "exec": False}
             for row in values:

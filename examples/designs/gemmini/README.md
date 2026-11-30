@@ -59,6 +59,14 @@ That lift issues all 236 RoCC commands and ends at `exit(0)`, and the assumption
 
 `merlin cca oracle` checks a lift against a real execution. It reads a commit trace, either Spike's `--log-commits` stderr (`spike --extension=gemmini --log-commits prog 2> trace`) or a Rocket simulation's `+verbose` stderr (`--engine verilator`). It takes every custom-opcode word executed between main and its return, with its rs1 and rs2 values. CCA starts from the execution's stack, global and thread pointers. The verdict is `ok` only if every lifted command matches, in order, and CCA either reaches the trace's last command or stops at an unknown value or its budget. Returning or calling `exit` early is reported as a `silent stop`. `tests/integration/tools/cca/test_spike_oracle.py` runs this check against Spike for every bare-metal test. Seven tests (`matmul`, `matmul_os`, `matmul_ws`, `mvin_mvout_acc`, `mvin_mvout_acc_stride`, `mvin_mvout_stride`, `tiled_matmul_option`) stop silently at their failing result check, calling `exit(1)`, because the lift ignores accelerator writes to host memory. These are marked as expected failures. Spike cannot run `matmul_spad` or `mvin_mvout_spad` (it exits with 57), so those two have no oracle. A Verilator `+verbose` trace prints each instruction's read values, so it can also serve as an oracle, but it is slow. `mvin_mvout` takes 11 s, while `matmul_ws` reached only 30 of its 236 commands in 290 s.
 
+For a relocatable object, `machine.object_base` in this platform's `cca.json` starts section placement at the bare-metal DRAM address `0x80000000`. Each section keeps its ELF alignment. `--place SECTION=ADDRESS` sets a particular section's address. A platform that omits the origin gets section-relative placement starting at zero. Linked executables supply their own addresses.
+
+```sh
+printf '.text\n.global forward\nforward:\n.word 0x0e00307b\nret\n' | riscv64-unknown-elf-gcc -x assembler -c -o "$TMPDIR/forward.o" -
+merlin cca lift --elf "$TMPDIR/forward.o" --entry forward --target examples/designs/gemmini/cca.json \
+  --facts out/tools/circt/gemmini --out out/tools/cca/gemmini/forward
+```
+
 Two implementations of one convolution (a Merlin-compiled `kernel_entry`, as a loop-FSM version and as im2col plus a primitive weight-stationary matmul) can be lifted and compared once linked. The pointer arguments are given explicitly:
 
 ```sh

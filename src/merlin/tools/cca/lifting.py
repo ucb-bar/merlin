@@ -175,6 +175,7 @@ class Target:
     memory_reads: dict = field(default_factory=dict)  # command name -> effects.Footprint
     hardware_loops: dict = field(default_factory=dict)  # command name -> HardwareLoop
     banks: dict = field(default_factory=dict)  # "<command>.<form>" -> the field whose value keys its latest values
+    object_base: int = 0  # origin for relocatable ELF sections in the platform's address map
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -361,6 +362,9 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
         raise LiftError(f"{description}: scalar lifting supports zero or one branch delay slot")
     machine = Machine(xlen, m.get("pc_unit", "byte"), slots, m.get("extensions", ""),
                       m.get("reset_zero", False), csrs)
+    object_base = m.get("object_base", 0)
+    if type(object_base) is not int or not 0 <= object_base < (1 << xlen):
+        raise LiftError(f"{description}: machine.object_base must be an unsigned {xlen}-bit byte address")
     slices: dict[str, list[dict]] = {}
     for fact in facts.of_kind("operand"):
         port = fact.value["source"].rpartition(":")[2]
@@ -369,7 +373,7 @@ def load_target(description: Path, facts_dir: Path | FactSet) -> Target:
     return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
-                  writes, local, constants(design), reads, loops, banks)
+                  writes, local, constants(design), reads, loops, banks, object_base)
 
 
 # ---- programs ---------------------------------------------------------------------------------
@@ -396,10 +400,11 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def load_elf(path: Path, place: dict[str, int] | None = None) -> Program:
+def load_elf(path: Path, place: dict[str, int] | None = None, *, object_base: int = 0) -> Program:
     """A linked executable as its loadable segments, or a relocatable object placed (``objects.py``).
 
-    ``place`` gives an object's sections their addresses by name; an executable is already placed.
+    For objects, allocation starts at ``object_base`` (zero for a platform-independent lift).
+    ``place`` overrides individual section addresses. A linked executable supplies its own addresses.
     """
     data = Path(path).read_bytes()
     if data[:4] != b"\x7fELF" or data[5] != 1:
@@ -409,7 +414,7 @@ def load_elf(path: Path, place: dict[str, int] | None = None) -> Program:
         from merlin.tools.cca.objects import ObjectError, load_object
 
         try:
-            return load_object(path, data, place)
+            return load_object(path, data, place, object_base=object_base)
         except ObjectError as error:
             raise LiftError(str(error)) from None
     if place:

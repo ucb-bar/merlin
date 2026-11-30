@@ -88,6 +88,16 @@ def test_delay_slot_runs_the_next_instruction_before_the_redirect(setup):
     assert lifted["commands"]["STORE_CMD"] and sum(s["count"] for s in lifted["sites"] if s["name"] == "STORE_CMD") == 3
 
 
+@pytest.mark.parametrize("bad_address", [-1, 1 << 32, True, 1.5])
+def test_platform_object_base_must_be_a_byte_address_in_the_machine(setup, bad_address):
+    _, facts, _, target = setup
+    doc = json.loads(target.read_text())
+    doc["machine"]["object_base"] = bad_address
+    target.write_text(json.dumps(doc))
+    with pytest.raises(LiftError, match=r"machine\.object_base must be an unsigned 32-bit byte address"):
+        load_target(target, facts)
+
+
 def test_delay_slot_count_from_bound_isa(setup):
     from pathlib import Path
 

@@ -31,13 +31,13 @@ def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
     return rows, f"{tool.path} ({tool.version().split(';')[1].strip() if ';' in tool.version() else tool.version()})"
 
 
-def _program(elf: Path | None, words: Path | None, source: Path | None, place: dict | None):
+def _program(elf: Path | None, words: Path | None, source: Path | None, place: dict | None, object_base: int):
     """The program to lift, and llvm-objdump's text of it (a placed object's addresses are not the file's)."""
     if (elf is None) == (words is None):
         raise ValueError("pass exactly one of elf or words")
     if words is not None:
         return load_words(Path(words), Path(source) if source else None), {}, None
-    program = load_elf(Path(elf), place)
+    program = load_elf(Path(elf), place, object_base=object_base)
     objdump, tool = disassembly(Path(elf)) if program.kind == "elf" else ({}, None)
     return program, objdump, tool
 
@@ -59,8 +59,8 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
     indirect jump through an unknown register the same way, and ``path`` decides the rest as one
     recorded execution went (:class:`merlin.tools.cca.lifting.Decisions`).
     """
-    program, objdump, tool = _program(elf, words, source, place)
     tgt = load_target(Path(target), Path(facts))
+    program, objdump, tool = _program(elf, words, source, place, tgt.object_base)
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
                           max_events=max_events, assume_branches=assume_branches, assume_jumps=assume_jumps,
                           path=path, buffers=buffers)
@@ -133,8 +133,8 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
     from merlin.contracts.forbidden import forbidden
     from merlin.contracts.io import load_design
 
-    program, objdump, _ = _program(elf, words, source, place)
     tgt = load_target(Path(target), Path(facts))
+    program, objdump, _ = _program(elf, words, source, place, tgt.object_base)
     if design is None:
         if tgt.spec is None:
             raise ValueError(f"{target}: the target names no design description; pass the design")
