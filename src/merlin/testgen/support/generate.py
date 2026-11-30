@@ -11,10 +11,9 @@ from pathlib import Path
 import numpy as np
 from xdsl.utils.exceptions import VerifyException
 
-from merlin.compiler.discovery import discover
+from merlin.compiler.discovery.space import analyze_dispatch
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.contracts.numerics.readout import SCALED, equivalent_round_clamp_orders, evaluate
-from merlin.testgen.support.dispatch import placement_space
 from merlin.verification import reference
 from merlin.verification.design_reference import matmul
 
@@ -128,7 +127,8 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
             return dict(row, status="mlir_numerical_mismatch")
         row["mlir_exact"] = True
         stage = "discovery"
-        report = discover(design, converted.mlir_text)
+        space = analyze_dispatch(design, converted.mlir_text, converted.original_aten_sites)
+        report = space["candidates"]
     except (
         ValueError,
         RuntimeError,
@@ -144,7 +144,7 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
     torch.export.save(exported, folder / "program.pt2")
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
-    _write(folder / "placement.json", placement_space(converted.mlir_text, report, converted.original_aten_sites))
+    _write(folder / "placement.json", space)
     np.savez(
         folder / "tensors.npz",
         **{f"arg{i}": v for i, v in enumerate(arrays)},
