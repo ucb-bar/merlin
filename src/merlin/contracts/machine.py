@@ -2,6 +2,10 @@
 
 Machine attributes denote unsigned encoded field values, including the pieces
 of split immediates. Register payloads travel separately from instruction words.
+An instruction the design forbids its compilers (``compiler_use``,
+:mod:`merlin.contracts.forbidden`) is still generated; its operation descriptor
+in ``machine.json`` carries the policy and reason, and its TableGen summary and
+xDSL docstring say it must not be emitted.
 """
 
 import hashlib
@@ -11,6 +15,7 @@ import re
 from pathlib import Path
 
 from . import isa, stream, virtual
+from .forbidden import KEY
 from .isa import encode, encode_payload
 from .model import canonical
 
@@ -18,8 +23,10 @@ from .model import canonical
 def isa_digest(design) -> str:
     """sha256 of what the machine dialect is generated from: the target name and the ISA view.
 
-    The generated catalog records it as ``isa_sha256``; a change elsewhere in the design leaves it
-    unchanged, so a generated dialect is stale exactly when this differs."""
+    The view includes each instruction's ``compiler_use``, which the generated catalog carries and
+    the generated ops of forbidden instructions state. The catalog records the digest as
+    ``isa_sha256``; a change elsewhere in the design leaves it unchanged, so a generated dialect is
+    stale exactly when this differs."""
     return hashlib.sha256(canonical({"target": design.name, "isa": design.isa})).hexdigest()
 
 
@@ -75,6 +82,8 @@ def operations(design):
                 match=mode["match"],
                 shadow=[[m["mask"], m["match"]] for m in earlier],
             )
+            if KEY in mode:
+                result[name][KEY] = mode[KEY]
     return result
 
 
@@ -153,7 +162,13 @@ def machine_files(design) -> dict[str, str]:
     for name, op in ops.items():
         cls = "Inst_" + name
         attrs = op["attributes"]
+        # A forbidden instruction stays an op, so a compiler can name and recognize it; both
+        # interfaces say it must not be emitted, and machine.json carries the reason.
+        use = op.get(KEY, {})
+        forbidden = f"Forbidden to compilers by isa.{op['mode']}.{KEY}" if use.get("policy") == "forbidden" else None
         table.append(f'def Op_{cls} : Op<Machine, "{name}"> {{')
+        if forbidden:
+            table.append(f'  let summary = "{forbidden}";')
         table.append(
             "  let arguments = (ins "
             + ", ".join((["Optional<State>:$before"] if rules else []) + ["UI64Attr:$" + key for key in attrs])
@@ -205,6 +220,7 @@ def machine_files(design) -> dict[str, str]:
             [
                 "@irdl_op_definition",
                 f"class {cls}(IRDLOperation):",
+                *([f"    {forbidden + ': ' + use['reason']!r}"] if forbidden else []),
                 f'    name = "{target}.{name}"',
                 *(["    before = opt_operand_def(State)", "    after = opt_result_def(State)"] if rules else []),
                 *(f"    {key} = attr_def(IntegerAttr[U64])" for key in attrs),

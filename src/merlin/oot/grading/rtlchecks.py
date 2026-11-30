@@ -42,7 +42,7 @@ The checks, per program:
 ``output_store_coverage`` accelerator and host stores write every byte of every output, and no store
                           that touches an output runs past it
 ``forbidden_instructions`` no command is one the design forbids a compiler to emit
-                          (``software.forbidden_instructions``; :mod:`merlin.oot.grading.forbidden`)
+                          (``isa.<instruction>.compiler_use``; :mod:`merlin.oot.grading.forbidden`)
 
 A check that cannot be decided (facts lack a bound, a store uses native pooling, ...)
 is reported as not run with its reason, never as a pass. Not ported: the old FileCheck

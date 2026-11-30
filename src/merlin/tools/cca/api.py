@@ -106,7 +106,7 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
           assume_branches: dict[int, bool] | None = None) -> dict:
     """Every command of a program that a design forbids a compiler to emit.
 
-    The policy is ``software.forbidden_instructions`` of ``design`` (a ``spec`` directory), by
+    The policy is the ``compiler_use`` of the ISA rows of ``design`` (a ``spec`` directory), by
     default the design the target description names. Commands join design instructions through
     the target's layouts, as in :func:`lift`. Each finding has its pc, command class, instruction,
     rule and how often the lift executed it. A command in the code that the lift did not reach (it

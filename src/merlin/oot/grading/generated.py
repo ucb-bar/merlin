@@ -3,7 +3,8 @@
 ``merlin oot new --design`` (and ``merlin design machine``) write ``machine.json`` next to the
 generated ``<target>_isa`` dialect, recording ``isa_sha256``: the hash of the target name and the
 ISA view it was generated from (:func:`merlin.contracts.machine.isa_digest`). A design change that
-leaves the ISA alone (a mapping, a numerical policy, a forbidden-instruction rule) keeps it valid.
+leaves the ISA alone (a mapping, a numerical policy) keeps it valid. The ISA view includes each
+instruction's ``compiler_use``, which the catalog carries, so a changed policy makes it stale too.
 When the ISA changed, or the catalog records no ``isa_sha256``, the format check fails and says
 how to regenerate it.
 """
