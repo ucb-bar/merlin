@@ -222,6 +222,50 @@ def test_the_verdict_is_advisory_and_answer_free(facts):
     assert verdict["facts"]["sha256"] == facts.sha256
 
 
+def _gate_report(facts) -> R.Report:
+    """One clean program, one with its fence removed, one with an out-of-bounds row, one that did not compile."""
+    good, nofence, bounds = recorded("matmul_bias_0_2x5x5"), recorded("matmul_0_40x17x23"), recorded("matmul_0_40x17x23")
+    nofence.events = [e for e in nofence.events if e["op"] != "fence"]
+    mvin = commands(bounds, facts, "MVIN")[0]
+    mvin["rs2"] = (mvin["rs2"] & ~0xFFFFFFFF) | 16380  # 16 rows from row 16380: past the scratchpad's end
+    return R.Report("gemmini", 7, facts, programs=[{"name": n} for n in ("good", "nofence", "bounds", "broken")],
+                    results=[R.ProgramChecks("good", "matmul_bias", {}, R.screen(good, facts, GEMMINI)),
+                             R.ProgramChecks("nofence", "matmul", {}, R.screen(nofence, facts, GEMMINI)),
+                             R.ProgramChecks("bounds", "matmul", {}, R.screen(bounds, facts, GEMMINI)),
+                             R.ProgramChecks("broken", "matmul", {}, error="compile: boom")])  # fmt: skip
+
+
+def test_gated_rules_fail_the_tier_and_the_others_stay_advisory(facts):
+    gate = ("fence_before_return", "output_store_coverage")
+    report = _gate_report(facts)
+    verdict = R.gated(R.verdict(report), gate)
+    assert verdict["passed"] is False and verdict["advisory"] is False and verdict["gate"] == list(gate)
+    assert "1 gating finding(s)" in verdict["summary"] and "advisory finding(s)" in verdict["summary"]
+    names = {c["name"] for c in verdict["checks"]}
+    assert {"nofence/fence_before_return", "bounds/local_address_bounds", "broken/trace"} <= names
+    assert not next(c for c in verdict["checks"] if c["name"] == "bounds/local_address_bounds")["passed"]
+    # Without the fence fault only the advisory finding is left: it is listed, and the tier passes.
+    report.results = [r for r in report.results if r.program != "nofence"]
+    clean = R.gated(R.verdict(report), gate)
+    assert clean["passed"] is True and any(not c["passed"] for c in clean["checks"])
+    # Below the tier's level only the gated rules are reported (and why a program has none).
+    below = R.gated(R.verdict(_gate_report(facts)), gate, advisory=False)
+    assert {c["name"].rsplit("/", 1)[-1] for c in below["checks"]} == {*gate, "trace"}
+    assert below["passed"] is False and "advisory finding" not in below["summary"]
+
+
+def test_gate_names_known_rules_and_runs_below_the_level(tmp_path, capsys, monkeypatch):
+    repo = _repo(tmp_path)
+    assert cli.main(["rtl-checks", str(repo), "--verdict", "--gate", "fence", "--facts", str(tmp_path)]) == 2
+    assert "--gate names no rule: fence" in capsys.readouterr().err
+    (tmp_path / "grant.json").write_text(json.dumps({"level": "EL2"}))
+    monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path))
+    argv = ["rtl-checks", str(repo), "--verdict", "--min-level", "4", "--gate", "fence_before_return",
+            "--facts", str(tmp_path / "x")]  # fmt: skip
+    assert cli.main(argv) == 2  # the gated rules still run below the level, so they need the facts
+    assert "RTL facts" in capsys.readouterr().err
+
+
 def test_traces_round_trip(facts):
     trace = recorded("matmul_bias_0_2x5x5")
     assert R.Trace.from_json(copy.deepcopy(trace.to_json())) == trace

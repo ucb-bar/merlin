@@ -159,6 +159,12 @@ def _run(args) -> int:
         baseline = None
         if base:
             baseline = execution.run(base.resolve(), out=out / "baseline", tools=tools, **options)
+        if args.escalate:  # programs the engine read no result for are judged on another fidelity
+            again = {k: options[k] for k in ("count", "families", "max_dim", "sandbox", "timeout_s", "isa", "unpinned",
+                                             "sims", "design", "jobs")}  # fmt: skip
+            for repo, one in ((_repo(args), report), (base, baseline)):
+                if one is not None:
+                    execution.escalate(repo.resolve(), one, fidelity=args.escalate, tools=tools, **again)
     except (execution.ToolsMissing, disk.DiskFull) as exc:
         if args.verdict:  # a host without the engine (or without disk) is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
@@ -636,6 +642,8 @@ def register(commands) -> None:
         action="store_true",
         help="without --baseline, compare with $MERLIN_BASELINE (a seeded run's seed version), when it is set",
     )
+    ex.add_argument("--escalate", choices=FIDELITIES, metavar="LEVEL", help="run a program the engine gave no result "
+                    "for (a trap, crash or hang) again at LEVEL: it is judged there and left out of the speedup")  # fmt: skip
     ex.add_argument("--min-speedup", type=float, metavar="X", help="with a baseline: also fail unless the geomean "
                     "speedup over it is at least X (a confirm tier: is it faster on this engine?)")  # fmt: skip
     ex.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")

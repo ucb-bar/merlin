@@ -388,6 +388,51 @@ def run(
     return prune(report, out, keep=keep)
 
 
+#: How an engine run that read no result reads (merlin.oot.engines.base.read_result, Engine.run_one).
+NO_RESULT = ("with no result (a trap, hang or crash)", "timed out after")
+
+
+def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, families: tuple[str, ...] | None = None,
+             max_dim: int = 96, sandbox: bool = False, timeout_s: float = 300.0, isa: str | None = None,
+             tools: Tools | None = None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
+             jobs: int | None = None, priority: int | None = None) -> RunReport:  # fmt: skip
+    """Run again on ``fidelity`` each program ``report``'s engine read no result for (a trap, crash or hang).
+
+    For an engine that may reject code the hardware runs (Gemmini's Spike model and the RTL-legal
+    no-op address ``0xE0007FFF``): such a program is judged by ``fidelity`` instead of failing. Its
+    outcome keeps no cycles (they would come from another engine), so it counts as correct or wrong
+    but is left out of the geomean and the speedup (``metrics.untimed``); its profile says ``escalated``.
+    The programs are drawn again as ``report`` drew them (same count, seed, families and bound).
+    """
+    crashed = [i for i, r in enumerate(report.results)
+               if not r.passed and r.cycles is None and any(m in r.detail for m in NO_RESULT)]  # fmt: skip
+    if not crashed:
+        return report
+    manifest, plan = load(repo), resolve(repo)
+    tools = tools or Tools.find()
+    choice = select(manifest.target, fidelity=fidelity, tools=tools, unpinned=unpinned, sims=sims, design=design)
+    programs = draw(count, report.seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim,
+                    unit=manifest.target, manifest=manifest, design=design)  # fmt: skip
+    out = Path(report.out) / f"escalated-{choice.engine.name}"
+    jail = _jail(()) if sandbox else None
+    env = tools.compile_env()
+
+    def one(index: int) -> Outcome:
+        return _one(repo, manifest.compile, plan, programs[index], index, report.seed, out / programs[index].name,
+                    tools=tools, engine=choice.engine, target=manifest.target, timeout_s=timeout_s, jail=jail,
+                    env=env, isa=isa, priority=priority)  # fmt: skip
+
+    for index, outcome in zip(crashed, ordered(one, crashed, jobs_for(len(crashed), jobs)), strict=True):
+        first = report.results[index].detail
+        verdict = "correct" if outcome.passed else outcome.detail
+        outcome.detail = f"{verdict} on {choice.engine.name}; {report.engine} gave no result ({first[:200]})"
+        outcome.profile["escalated"] = {"engine": choice.engine.name, "fidelity": fidelity, "cycles": outcome.cycles,
+                                        "from": report.engine, "reason": first[:500]}  # fmt: skip
+        outcome.cycles = None
+        report.results[index] = outcome
+    return report
+
+
 JOBS_ENV = "MERLIN_OOT_JOBS"
 
 
@@ -744,6 +789,7 @@ __all__ = [
     "Tools",
     "ToolsMissing",
     "baseline_repo",
+    "escalate",
     "harness",
     "inputs_for",
     "prototype",
