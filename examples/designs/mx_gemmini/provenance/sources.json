@@ -8,6 +8,7 @@
       "src/main/scala/gemmini/ConfigsFP.scala",
       "src/main/scala/gemmini/LoopMatmul.scala",
       "src/main/scala/gemmini/ExecuteController.scala",
+      "src/main/scala/gemmini/LocalAddr.scala",
       "src/main/scala/gemmini/MxRequantizer.scala",
       "src/main/scala/gemmini/MxScaleFmt.scala"
     ],
@@ -65,7 +66,7 @@
     },
     {
       "path": "spec/isa.py",
-      "sha256": "5fff35d845bc8e8197190bcbf9c3fffafcf8c0dc8f0af6ada02fbbe3a068618a",
+      "sha256": "c8d593e7d73685a0cd77a7bd8a44747bf1650136867b8611e6441569a917381e",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a"
     },
