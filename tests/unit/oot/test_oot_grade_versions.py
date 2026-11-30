@@ -1,0 +1,231 @@
+"""Several versions of a compiler graded together: ``merlin oot run A B@REV ...`` (merlin.oot.grading.versions)."""
+
+import json
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from merlin.common import cpu_pool
+from merlin.oot import cli, engines
+from merlin.oot.engines import base
+from merlin.oot.grading import run as execution
+from merlin.oot.grading import versions
+
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+
+
+def _commit(repo: Path, message: str) -> str:
+    subprocess.run([*GIT, "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run([*GIT, "-C", str(repo), "commit", "-qm", message], check=True)
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_a_spec_is_a_directory_or_a_revision(tmp_path):
+    (tmp_path / "odd@name").mkdir()
+    assert versions.split(str(tmp_path / "odd@name")) == (None, str(tmp_path / "odd@name"), None)  # it exists
+    assert versions.split("repo@HEAD~1") == (None, "repo", "HEAD~1")
+    assert versions.split("fast=repo@abc123") == ("fast", "repo", "abc123")
+    assert versions.split("@HEAD") == (None, ".", "HEAD")
+    assert versions.is_revision("repo@v1") and not versions.is_revision(str(tmp_path))
+    with pytest.raises(versions.VersionError):
+        versions.split("repo@")
+
+
+def test_revisions_are_archived_into_scratch_trees_and_deleted(tmp_path):
+    whole = tmp_path / "whole"
+    (whole / "compiler").mkdir(parents=True)
+    (whole / "other.txt").write_text("not the compiler")
+    subprocess.run(["git", "init", "-q", str(whole)], check=True)
+    (whole / "compiler" / "a.txt").write_text("one")
+    first = _commit(whole, "one")
+    (whole / "compiler" / "a.txt").write_text("two")
+    _commit(whole, "two")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    found = versions.materialize([f"{whole / 'compiler'}@HEAD~1", f"{whole / 'compiler'}@HEAD", str(plain),
+                                  str(plain)], tmp_path / "out" / "revisions")  # fmt: skip
+    assert [v.label for v in found] == ["compiler@HEAD~1", "compiler@HEAD", "plain", "plain-2"]
+    old = found[0]
+    assert old.commit == first and old.scratch and old.repo.is_relative_to(tmp_path / "out" / "revisions")
+    assert (old.repo / "a.txt").read_text() == "one" and not (old.repo / "other.txt").exists()  # the subtree only
+    assert (found[1].repo / "a.txt").read_text() == "two" and not (old.repo / ".git").exists()
+    assert found[2].repo == plain.resolve() and not found[2].scratch
+    versions.cleanup(found)
+    assert not (tmp_path / "out" / "revisions").exists() and plain.is_dir()
+    with pytest.raises(versions.VersionError, match="no revision"):
+        versions.materialize([f"{whole}@nope"], tmp_path / "x")
+
+
+def test_an_agent_run_directory_is_read_through_its_history(tmp_path):
+    from merlin.oot.repository import versions as history
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "a.txt").write_text("graded")
+    history.init(tmp_path / "run" / "oot.git")
+    commit = history.commit(tmp_path / "run" / "oot.git", tree, "round 000")
+    history.tag(tmp_path / "run" / "oot.git", "version-1", "v1")
+    assert versions.checkout(tmp_path / "run", "version-1", tmp_path / "v1") == commit
+    assert (tmp_path / "v1" / "a.txt").read_text() == "graded"
+
+
+# ---- grading, with a fake compiler and engine ----------------------------------------------------
+
+SPEED = {"slow": 4, "fast": 1, "fast_copy": 1, "broken": 1}
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    """Versions are directories named for their speed; ``fast_copy`` links the same ELFs as ``fast``."""
+    state = {"compiled": [], "executed": [], "expected": set(), "running": 0, "peak": 0}
+    lock = threading.Lock()
+
+    class Local(engines.Engine):
+        driver = "versions-test"
+
+        def command(self, tools, elf, *, isa=None):
+            return ["local"]
+
+        def execute(self, tools, jobs, timeout_s):
+            with lock:
+                state["running"] += 1
+                state["peak"] = max(state["peak"], state["running"])
+            time.sleep(0.02)
+            with lock:
+                state["running"] -= 1
+            for job in jobs:
+                speed = job.outcome.sha256.split(":")[0]
+                state["executed"].append(job.outcome.sha256)
+                size = sum(job.outcome.shape.values())
+                job.outcome.passed = speed != "broken"
+                job.outcome.cycles = size * SPEED[speed]
+                job.outcome.detail = f"{job.outcome.cycles} cycles"
+
+    def compile_and_link(repo, command, plan, program, index, seed, dest, **kwargs):
+        with lock:
+            state["compiled"].append((repo.name, program.name))
+            state["expected"].add(id(kwargs["expected"]))
+        dest.mkdir(parents=True, exist_ok=True)
+        outcome = execution.Outcome(program.name, program.family, program.shape, False)
+        outcome.sha256 = f"{repo.name.replace('_copy', '')}:{program.name}"
+        return outcome, engines.Job(dest / "p.elf", dest, "t", outcome)
+
+    monkeypatch.setitem(base._DRIVERS, Local.driver, Local)
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "8")
+    option = {"name": "versions-test", "driver": Local.driver, "binaries": {}, "run": {"concurrency": 2}}
+    (tmp_path / "sims").mkdir()
+    (tmp_path / "sims" / "functional.json").write_text(json.dumps({"schema": "merlin.oot.sims", "target": "t",
+                                                                   "fidelity": "functional", "options": [option]}))
+    monkeypatch.setattr(execution, "_compile_and_link", compile_and_link)
+    manifest = type("M", (), {"target": "t", "accepts": ("matmul", "matmul_bias"), "build": None, "compile": []})()
+    for module in (versions, execution):
+        monkeypatch.setattr(module, "load", lambda repo: manifest)
+        monkeypatch.setattr(module, "resolve", lambda repo: None)
+    monkeypatch.setattr(execution.Tools, "find", staticmethod(lambda: type("T", (), {"compile_env": lambda s: {}})()))
+    monkeypatch.setenv(execution.FRESH_ENV, "1")
+    for name in SPEED:  # the runs cache keys outcomes by the tree: trees that differ in speed differ in content
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "speed").write_text(name.replace("_copy", ""))
+    return state
+
+
+def test_versions_share_programs_one_pool_and_identical_elfs(tmp_path, fake):
+    grading = versions.grade([str(tmp_path / n) for n in ("slow", "fast", "fast_copy")], fidelity="functional",
+                             count=4, seed=5, out=tmp_path / "o", sims=tmp_path / "sims")  # fmt: skip
+    assert grading.labels == ["slow", "fast", "fast_copy"] and grading.passed
+    assert grading.jobs == 8 and [r.jobs for r in grading.reports] == [8, 8, 8]  # one pool for all twelve programs
+    assert len(fake["compiled"]) == 12 and len(fake["expected"]) == 4  # inputs and goldens made once per program
+    assert sorted(fake["executed"]) == sorted(set(fake["executed"])) and len(fake["executed"]) == 8
+    assert (grading.simulations, grading.shared) == (8, 4) and fake["peak"] <= 2  # the engine's cap holds
+    names = [p["name"] for p in grading.reports[0].programs]
+    assert all([p["name"] for p in r.programs] == names for r in grading.reports)  # same programs, same order
+    assert all([o.program for o in r.results] == names for r in grading.reports)
+    taken = {**grading.same_elf.get("fast", {}), **grading.same_elf.get("fast_copy", {})}
+    assert sorted(taken) == sorted(names) and set(taken.values()) <= {"fast", "fast_copy"}
+    assert "slow" not in grading.same_elf and grading.verdict()["metrics"]["shared"] == 4
+    comparison = grading.comparison()
+    assert comparison["baseline"] == "slow" and comparison["speedup"] == {"slow": 1.0, "fast": 4.0, "fast_copy": 4.0}
+    assert all(row["slow"] == 4 * row["fast"] == 4 * row["fast_copy"] for row in comparison["cycles"].values())
+    assert comparison["differences"] == {}
+
+
+def test_the_costliest_programs_of_every_version_start_first(tmp_path, fake, monkeypatch):
+    order = []
+
+    def costs(programs):
+        return [float(sum(p.shape.values())) for p in programs]
+
+    real = execution._compile_and_link
+
+    def compile_and_link(repo, command, plan, program, index, seed, dest, **kwargs):
+        order.append(sum(program.shape.values()))
+        return real(repo, command, plan, program, index, seed, dest, **kwargs)
+
+    monkeypatch.setattr(execution, "expected_costs", costs)
+    monkeypatch.setattr(execution, "_compile_and_link", compile_and_link)
+    versions.grade([str(tmp_path / n) for n in ("slow", "fast")], fidelity="functional", count=5, seed=3,
+                   out=tmp_path / "o", sims=tmp_path / "sims", jobs=2)  # fmt: skip
+    # Two workers take items in submission order: none starts before an item two places behind it.
+    assert len(order) == 10 and all(order[i] >= order[j] for i in range(10) for j in range(i + 2, 10))
+    assert sorted(order[:2]) == sorted(order)[-2:]  # the largest program of each version first
+
+
+def test_pass_and_fail_differences_and_a_baseline_by_index(tmp_path, fake):
+    grading = versions.grade([str(tmp_path / n) for n in ("slow", "broken", "fast")], fidelity="functional", count=2,
+                             seed=5, out=tmp_path / "o", sims=tmp_path / "sims", baseline=2)  # fmt: skip
+    comparison = grading.comparison()
+    assert comparison["baseline"] == "fast" and comparison["speedup"]["slow"] == 0.25
+    assert comparison["speedup"]["broken"] is None and not grading.passed
+    assert set(comparison["differences"]) == set(comparison["programs"])
+    assert all(row == {"slow": True, "broken": False, "fast": True} for row in comparison["differences"].values())
+    assert all(row["broken"] is None for row in comparison["cycles"].values())
+    verdict = grading.verdict()
+    assert [c["passed"] for c in verdict["checks"]] == [True, False, True] and not verdict["passed"]
+    assert "0.25x the speed of fast" in verdict["checks"][0]["detail"]
+    assert verdict["versions"]["broken"]["summary"].startswith("0/2 programs correct")
+
+
+def test_each_version_alone_gets_the_same_verdict(tmp_path, fake):
+    grading = versions.grade([str(tmp_path / n) for n in ("slow", "fast", "fast_copy")], fidelity="functional",
+                             count=3, seed=9, out=tmp_path / "o", sims=tmp_path / "sims")  # fmt: skip
+    for version, report in zip(grading.versions, grading.reports, strict=True):
+        alone = execution.run(version.repo, fidelity="functional", count=3, seed=9, out=tmp_path / f"a-{version.label}",
+                              sims=tmp_path / "sims", tools=execution.Tools.find())  # fmt: skip
+        assert [(o.program, o.passed, o.cycles) for o in report.results] == \
+               [(o.program, o.passed, o.cycles) for o in alone.results]  # fmt: skip
+
+
+def test_unchanged_versions_reuse_their_outcomes(tmp_path, fake, monkeypatch):
+    from merlin.common import cache
+
+    monkeypatch.setenv(cache.ROOT_ENV, str(tmp_path / "cache"))
+    monkeypatch.delenv(execution.FRESH_ENV)
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    specs = [str(tmp_path / n) for n in ("slow", "fast")]
+    first = versions.grade(specs, fidelity="functional", count=2, seed=5, out=tmp_path / "1", sims=tmp_path / "sims")
+    fake["compiled"].clear()
+    second = versions.grade(specs, fidelity="functional", count=2, seed=5, out=tmp_path / "2", sims=tmp_path / "sims")
+    assert fake["compiled"] == [] and second.simulations == 0
+    assert all(o.reused for r in second.reports for o in r.results)
+    assert first.comparison()["cycles"] == second.comparison()["cycles"]
+
+
+def test_the_cli_grades_several_versions(tmp_path, fake, capsys):
+    argv = ["run", str(tmp_path / "slow"), f"quick={tmp_path / 'fast'}", "--count", "2", "--seed", "4",
+            "--fidelity", "functional", "--sims", str(tmp_path / "sims"), "--out", str(tmp_path / "o"), "--verdict"]
+    assert cli.main(argv) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["passed"] and [c["name"] for c in verdict["checks"]] == ["slow", "quick"]
+    assert verdict["metrics"]["speedup"]["quick"] == 4.0 and verdict["seed"] == 4
+    assert set(verdict["versions"]) == {"slow", "quick"} and (tmp_path / "o" / "quick").is_dir()
+    argv = ["run", str(tmp_path / "fast"), "--count", "2", "--seed", "4", "--fidelity", "functional",
+            "--sims", str(tmp_path / "sims"), "--out", str(tmp_path / "p"), "--baseline", str(tmp_path / "slow"),
+            "--verdict"]  # fmt: skip
+    assert cli.main(argv) == 0  # one repository and --baseline: the usual candidate verdict, not a versions one
+    assert json.loads(capsys.readouterr().out)["metrics"]["speedup"] == 4.0
+    argv = ["run", f"{tmp_path / 'slow'}@HEAD", str(tmp_path / "fast"), "--verdict", "--fidelity", "functional",
+            "--sims", str(tmp_path / "sims"), "--out", str(tmp_path / "q")]  # fmt: skip
+    assert cli.main(argv) == 2 and "no revision" in capsys.readouterr().err  # not a git repository
