@@ -67,8 +67,8 @@ def test_every_library_prompt_parses():
      {"communication/mmio-csr", "numerics/block-scaled", "compute/simt"}),
     ("atlas", {"compute/systolic", "communication/mmio-csr", "communication/dma", "numerics/mixed-precision-float"},
      {"communication/rocc", "memory/scratchpad-accumulator", "numerics/int8-int32-accumulation"}),
-    ("mx_gemmini", {"communication/rocc", "numerics/block-scaled", "numerics/mixed-precision-float"},
-     {"compute/systolic", "compute/vector", "communication/mmio-csr"}),
+    ("mx_gemmini", {"compute/systolic", "communication/rocc", "numerics/block-scaled", "numerics/mixed-precision-float"},
+     {"compute/vector", "communication/mmio-csr"}),
 ])
 def test_library_selection_follows_each_designs_traits(name, present, absent):
     chosen = {p.id for p in library.select(derive(load_design(DESIGNS / name / "spec")))}

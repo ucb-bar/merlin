@@ -444,6 +444,34 @@ def test_a_hardware_loop_takes_its_configuration_from_its_own_slot(setup, capsys
     assert "not configured for this slot: LOAD_CMD" in capsys.readouterr().out
 
 
+def test_values_a_retiring_loop_clears_return_to_their_reset_value_in_its_slot(setup):
+    tmp, facts, _, target = setup
+    doc = json.loads(target.read_text())
+    doc["formats"] += [{"names": ["STORE_CMD"], "fields": [{"name": "go", "from": "rs1"}]}]
+    doc["hardware_loops"] = {"STORE_CMD": {
+        "configured_by": ["LOAD_CMD"], "slots": 2, "resets": {"LOAD_CMD": 0, "LOAD_CMD.local": 0},
+        "values": {"n": "LOAD_CMD.rows", "at": "LOAD_CMD.local", "issued": "LOAD_CMD"},
+        "shape": ["n", "issued"], "addresses": ["at"]}}
+    target.write_text(json.dumps(doc))
+    words = [i_type(0x30, 0, 0, 5, 0x13),   # 0: addi x5, x0, 0x30    rows = 3
+             i_type(0x40, 0, 0, 6, 0x13),   # 1: addi x6, x0, 0x40
+             command(2, 5, 6),              # 2: LOAD_CMD, configures slot 0
+             command(3, 0, 0),              # 3: STORE_CMD, launch 0 in slot 0
+             command(3, 0, 0),              # 4: STORE_CMD, launch 1 in slot 1: only its reset values
+             command(3, 0, 0),              # 5: STORE_CMD, launch 2 in slot 0: rows kept, local cleared
+             0x00000073]
+    program = tmp / "resets.hex"
+    program.write_text("".join(f"{w:08x}\n" for w in words))
+    first, second, third = api.lift(target=target, facts=facts, out=tmp / "l", words=program)["hardware_loops"]
+    assert (first["shape"], first["addresses"], first["missing"]) == ({"n": 3, "issued": 1}, {"at": 0x40}, [])
+    assert (second["shape"], second["addresses"]) == ({"n": None, "issued": 0}, {"at": 0})
+    assert (third["shape"], third["addresses"], third["missing"]) == ({"n": 3, "issued": 0}, {"at": 0}, ["LOAD_CMD"])
+    doc["hardware_loops"]["STORE_CMD"]["resets"] = {"LOAD_CMD.rowz": 0}
+    target.write_text(json.dumps(doc))
+    with pytest.raises(LiftError, match="resets 'LOAD_CMD.rowz' is not an integer value of a configuring command"):
+        load_target(target, facts)
+
+
 def test_a_banked_form_keeps_its_latest_values_per_selector_value():
     from types import SimpleNamespace
 
