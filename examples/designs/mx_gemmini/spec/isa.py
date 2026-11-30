@@ -89,9 +89,71 @@ MVIN2_MVIN2_RS1_FIELDS = fields([
 ])
 
 MVIN2_MVIN2_RS2_FIELDS = fields([
-    ('local_address', 0, 32),
-    ('columns', 32, 16),
-    ('rows', 48, 16),
+    ('destination_row', 0, 14),
+    ('destination_garbage', 14, 1),
+    ('destination_norm_command', 26, 3),
+    ('destination_read_full', 29, 1),
+    ('destination_accumulate', 30, 1),
+    ('destination_is_accumulator', 31, 1),
+    ('destination_columns', 32, 7),
+    ('destination_rows', 48, 6),
+])
+
+MVOUT_MVOUT_RS2_FIELDS = fields([
+    ('source_row', 0, 14),
+    ('source_garbage', 14, 1),
+    ('source_norm_command', 26, 3),
+    ('source_read_full', 29, 1),
+    ('source_accumulate', 30, 1),
+    ('source_is_accumulator', 31, 1),
+    ('source_columns', 32, 7),
+    ('source_rows', 48, 6),
+    ('mx_chunk_id', 54, 3),
+    ('reuse_tiled', 57, 1),
+])
+
+COMPUTE_PRELOADED_COMPUTE_PRELOADED_RS1_FIELDS = fields([
+    ('a_row', 0, 14),
+    ('a_garbage', 14, 1),
+    ('a_norm_command', 26, 3),
+    ('a_read_full', 29, 1),
+    ('a_accumulate', 30, 1),
+    ('a_is_accumulator', 31, 1),
+    ('a_columns', 32, 5),
+    ('a_rows', 48, 5),
+])
+
+COMPUTE_PRELOADED_COMPUTE_PRELOADED_RS2_FIELDS = fields([
+    ('b_row', 0, 14),
+    ('b_garbage', 14, 1),
+    ('b_norm_command', 26, 3),
+    ('b_read_full', 29, 1),
+    ('b_accumulate', 30, 1),
+    ('b_is_accumulator', 31, 1),
+    ('b_columns', 32, 5),
+    ('b_rows', 48, 5),
+])
+
+PRELOAD_PRELOAD_RS1_FIELDS = fields([
+    ('preload_row', 0, 14),
+    ('preload_garbage', 14, 1),
+    ('preload_norm_command', 26, 3),
+    ('preload_read_full', 29, 1),
+    ('preload_accumulate', 30, 1),
+    ('preload_is_accumulator', 31, 1),
+    ('preload_columns', 32, 5),
+    ('preload_rows', 48, 5),
+])
+
+PRELOAD_PRELOAD_RS2_FIELDS = fields([
+    ('destination_row', 0, 14),
+    ('destination_garbage', 14, 1),
+    ('destination_norm_command', 26, 3),
+    ('destination_read_full', 29, 1),
+    ('destination_accumulate', 30, 1),
+    ('destination_is_accumulator', 31, 1),
+    ('destination_columns', 32, 5),
+    ('destination_rows', 48, 5),
 ])
 
 FLUSH_FLUSH_RS1_FIELDS = fields([
@@ -264,7 +326,12 @@ CLKGATE_EN_CLKGATE_EN_RS1_FIELDS = fields([
 ])
 
 STORE_SPAD_STORE_SPAD_RS1_FIELDS = fields([
-    ('destination', 0, 32),
+    ('destination_row', 0, 14),
+    ('destination_garbage', 14, 1),
+    ('destination_norm_command', 26, 3),
+    ('destination_read_full', 29, 1),
+    ('destination_accumulate', 30, 1),
+    ('destination_is_accumulator', 31, 1),
     ('stride', 32, 32),
 ])
 
@@ -486,7 +553,7 @@ ISA = {
           'requirement': None,
           "registers": [
               {"register": 'rs1', "width": 64, "fields": MVIN2_MVIN2_RS1_FIELDS},
-              {"register": 'rs2', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
+              {"register": 'rs2', "width": 64, "fields": MVOUT_MVOUT_RS2_FIELDS},
           ]},
      ],
     },
@@ -515,8 +582,8 @@ ISA = {
           'selector': None,
           'requirement': None,
           "registers": [
-              {"register": 'rs1', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
-              {"register": 'rs2', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
+              {"register": 'rs1', "width": 64, "fields": COMPUTE_PRELOADED_COMPUTE_PRELOADED_RS1_FIELDS},
+              {"register": 'rs2', "width": 64, "fields": COMPUTE_PRELOADED_COMPUTE_PRELOADED_RS2_FIELDS},
           ]},
      ],
     },
@@ -530,8 +597,8 @@ ISA = {
           'selector': None,
           'requirement': None,
           "registers": [
-              {"register": 'rs1', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
-              {"register": 'rs2', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
+              {"register": 'rs1', "width": 64, "fields": COMPUTE_PRELOADED_COMPUTE_PRELOADED_RS1_FIELDS},
+              {"register": 'rs2', "width": 64, "fields": COMPUTE_PRELOADED_COMPUTE_PRELOADED_RS2_FIELDS},
           ]},
      ],
     },
@@ -545,8 +612,8 @@ ISA = {
           'selector': None,
           'requirement': None,
           "registers": [
-              {"register": 'rs1', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
-              {"register": 'rs2', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
+              {"register": 'rs1', "width": 64, "fields": PRELOAD_PRELOAD_RS1_FIELDS},
+              {"register": 'rs2', "width": 64, "fields": PRELOAD_PRELOAD_RS2_FIELDS},
           ]},
      ],
     },
@@ -797,7 +864,7 @@ ISA = {
           'requirement': None,
           "registers": [
               {"register": 'rs1', "width": 64, "fields": STORE_SPAD_STORE_SPAD_RS1_FIELDS},
-              {"register": 'rs2', "width": 64, "fields": MVIN2_MVIN2_RS2_FIELDS},
+              {"register": 'rs2', "width": 64, "fields": MVOUT_MVOUT_RS2_FIELDS},
           ]},
      ],
     },

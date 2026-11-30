@@ -18,7 +18,8 @@ The constant ``None`` stands for a value the description cannot know, such as st
 
 ``local_addresses`` names the spec fields that carry local (scratchpad or accumulator) rows and
 joins each spec memory to the RTL storage fact that implements it; the two must agree on banks,
-rows per bank and row width.
+rows per bank and row width. An RTL word is one row, whatever number of memories side by side
+(``slices``) hold it, and a spec memory that leaves its bank partition undeclared takes the RTL's.
 """
 
 from __future__ import annotations
@@ -445,12 +446,14 @@ def local_addresses(doc: dict, design, facts) -> LocalAddresses:
         rows = spec["bytes"] // row_bytes
         bits = design.numerics["formats"][spec["format"]]["bits"]
         rtl = facts.get(fact_id).value
-        mine = {"banks": spec["banks"], "rows per bank": rows // spec["banks"], "row bits": row_bytes * 8,
+        arrays = rtl["instances"] * rtl["banks"]
+        banks = spec["banks"] or arrays  # an undeclared partition is the RTL's: its arrays, one word a row
+        mine = {"banks": banks, "rows per bank": rows // banks, "row bits": row_bytes * 8,
                 "element bits x row elements": bits * spec["row_elements"]}
-        theirs = {"banks": rtl["instances"] * rtl["banks"], "rows per bank": rtl["depth"], "row bits": rtl["width"],
+        theirs = {"banks": arrays, "rows per bank": rtl["depth"], "row bits": rtl["width"],
                   "element bits x row elements": rtl["width"]}
         differ = [f"{k} {mine[k]} (spec) vs {theirs[k]} (RTL)" for k in mine if mine[k] != theirs[k]]
         if differ:
             raise EffectError(f"memory {name} and {fact_id} differ: " + "; ".join(differ))
-        memories.append(LocalMemory(name, rows, spec["banks"], rows // spec["banks"], row_bytes, bits, fact_id))
+        memories.append(LocalMemory(name, rows, banks, rows // banks, row_bytes, bits, fact_id))
     return LocalAddresses(doc["row"], doc["select"], doc.get("garbage"), tuple(memories))

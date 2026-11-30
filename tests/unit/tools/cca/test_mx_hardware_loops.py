@@ -83,8 +83,9 @@ def live(fmt_a=0, fmt_w=0, alt=0, uselut=0, xor=0, out=3, stride=128, scale=(0x9
 
 # ---- the store path -----------------------------------------------------------------------------
 
-def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True):
-    """Bytes one STORE_CMD writes: StoreController.scala:107-125,163-164,236-237 then WriteReqExpander."""
+def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True, nibbles=False):
+    """Bytes one STORE_CMD writes: StoreController.scala:107-125,163-164,236-237 then WriteReqExpander, which puts
+    the second row of a 4-bit code beat at the first's address (Scratchpad.scala:86-87)."""
     if not from_acc:
         return [(vaddr + r * stride, vaddr + r * stride + cols) for r in range(n)]
     pair_rows = (qw and not qa) or shared
@@ -99,7 +100,8 @@ def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True):
         va = vaddr + r * row_stride
         out.append((va, va + beat))
         if multi_act and length >= 16 and not (odd_tail and r == requests - 1):
-            out.append((va + (row_stride >> 1), va + (row_stride >> 1) + beat))
+            second = va if nibbles and not bf16 else va + (row_stride >> 1)
+            out.append((second, second + beat))
     return out
 
 
@@ -134,30 +136,35 @@ def test_an_accumulator_store_writes_the_beats_its_mode_pairs(mx, mode, n, cols)
     qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
     store = mx[1]["STORE_CMD"]
     for stride in (128, 40, 7):
-        env = {**mx[3], **live(*mode, stride=stride), "host_address": 0x4000, "local_address": 1 << 31,
-               "rows": n, "columns": cols}
+        env = {**mx[3], **live(*mode, stride=stride), "host_address": 0x4000, "source_is_accumulator": 1,
+               "source_rows": n, "source_columns": cols}
         expected = _union(rtl_store(0x4000, n, cols, True, stride, qa, qw, not qw and not qa))
         assert store.evaluate(env, MASK)["ranges"] == expected
         # from the scratchpad: rows of columns bytes, whatever the mode
-        out = store.evaluate({**env, "local_address": 5, "columns": 48}, MASK)["ranges"]
+        out = store.evaluate({**env, "source_is_accumulator": 0, "source_columns": 48}, MASK)["ranges"]
         assert out == _union(rtl_store(0x4000, n, 48, False, stride, qa, qw, False))
-        assert "c <= 64" in store.evaluate({**env, "local_address": 5, "columns": 80}, MASK)["unbounded"]
+        assert "c <= 64" in store.evaluate({**env, "source_is_accumulator": 0, "source_columns": 80}, MASK)["unbounded"]
 
 
 def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
     store, spad_store, requant = mx[1]["STORE_CMD"], mx[1]["STORE_SPAD_CMD"], mx[1]["SPAD_REQUANT"]
-    env = {**mx[3], **live(out=0, scale=(0x9000, 4, 4, 0)), "host_address": 0x4000, "local_address": 1 << 31,
-           "rows": 16, "columns": 16}
+    env = {**mx[3], **live(out=0, scale=(0x9000, 4, 4, 0)), "host_address": 0x4000, "source_is_accumulator": 1,
+           "source_rows": 16, "source_columns": 16}
     out = store.evaluate(env, MASK)
     data = rtl_store(0x4000, 16, 16, True, 128, False, False, True, bf16=False)
     walk = rtl_scale_walk(4, 4, False, False)
     assert walk == 128 and out["ranges"] == _union(data + [(0x9000, 0x9000 + walk)])
-    assert spad_store.evaluate({**env, "destination": 0, "stride": 0}, MASK)["ranges"] == [[0x9000, 0x9000 + walk]]
+    for mode in MODES:  # 4-bit codes put a split beat's second row on its first
+        fmt_a, fmt_w, alt, uselut, xor = mode
+        qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
+        nibbles = store.evaluate({**env, **live(*mode, out=2, scale=(0x9000, 0, 0, 0))}, MASK)["ranges"]
+        assert nibbles == _union(rtl_store(0x4000, 16, 16, True, 128, qa, qw, not qw and not qa, False, True))
+    assert spad_store.evaluate({**env, "destination_row": 0, "stride": 0}, MASK)["ranges"] == [[0x9000, 0x9000 + walk]]
     for mode in MODES:
         fmt_a, fmt_w, alt, uselut, xor = mode
         qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
         for tiles in ((4, 4), (3, 5), (1, 1), (7, 2)):
-            state = {**env, **live(*mode, out=2, scale=(0x9000, *tiles, 0)), "destination": 0, "stride": 0}
+            state = {**env, **live(*mode, out=2, scale=(0x9000, *tiles, 0)), "destination_row": 0, "stride": 0}
             walk = rtl_scale_walk(*tiles, qa, qw)
             assert spad_store.evaluate(state, MASK)["ranges"] == ([[0x9000, 0x9000 + walk]] if walk else [])
     assert spad_store.evaluate({**env, **live(out=3)}, MASK)["ranges"] == []  # BF16 passes the requantizer unchanged
@@ -266,21 +273,21 @@ def test_loop_ws_writes_exactly_the_bf16_beats_its_store_unit_moves_out(mx, shap
 
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("mode", MODES[:4])
-def test_loop_ws_requantized_writes_cover_the_codes_and_the_loops_scale_walk(mx, shape, mode):
+@pytest.mark.parametrize("out", [0, 2])  # E4M3 (8-bit) or FP4 (4-bit) codes
+def test_loop_ws_requantized_writes_the_codes_and_the_loops_scale_walk(mx, shape, mode, out):
     I, J, pad_i, pad_j = shape
     fmt_a, fmt_w, alt, uselut, xor = mode
     qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
     C = 0x8000_0000
     config = _config(I, J, 2, pad_i, pad_j, **{"ADDRS_DC.c": C, "SCALES.a": 0x100})
-    written, _, _ = _launch(mx, "LOOP_WS", config, FLAGS, live(*mode, out=0, stride=96))
-    mvouts = rtl_stc(I, J, pad_i, pad_j, C, 1, 0, 0, qa, qw)
+    written, _, _ = _launch(mx, "LOOP_WS", config, FLAGS, live(*mode, out=out, stride=96))
+    mvouts = rtl_stc(I, J, pad_i, pad_j, C, 1, 0, out, qa, qw)
     if any(cols <= 0 for _, _, cols in mvouts):
         assert "unbounded" in written
         return
     codes = _union(s for a, rows, cols in mvouts for s in rtl_store(a, rows, cols, True, 96, qa, qw,
-                                                                    not qw and not qa, bf16=False))
-    covered = written["ranges"]
-    assert all(any(lo <= a and b <= hi for lo, hi in covered) for a, b in codes)
+                                                                    not qw and not qa, bf16=False, nibbles=out == 2))
+    assert [r for r in written["ranges"] if r[0] >= C] == codes
     # a loop that manages its scales points the walk at 0 with its own bounds (LoopMatmul.scala:537-547)
     scales = [r for r in written["regions"] if r["name"] == "requantizer scales"]
     walk = rtl_scale_walk(I, J, qa, qw)
@@ -529,3 +536,61 @@ def test_loop_conv_ws_unrolls_into_the_commands_its_units_issue(mx, c):
     assert (counts["COMPUTE_AND_FLIP_CMD"], counts["PRELOAD_CMD"], counts["COMPUTE_AND_STAY_CMD"]) == \
         (flips, matmuls, matmuls - flips)
     assert counts["CONFIG_CMD"] == 3
+
+
+# ---- local addresses ----------------------------------------------------------------------------
+
+def storage(instances, depth, width, slices=1):
+    return {"instances": instances, "banks": 1, "slices": slices, "depth": depth, "width": width}
+
+
+def test_local_rows_decode_the_way_localaddr_lays_them_out():
+    """Every local-address register is a LocalAddr (LocalAddr.scala:21-31): 14 row bits (4 x 4096 scratchpad rows,
+    2 x 256 accumulator rows: ConfigsFP.scala:406, GemminiConfigs.scala:141-147), the garbage bit, then norm_cmd,
+    read_full, accumulate and is_acc from bit 26 up. Rows and columns sit at 48 and 32 as the decoders slice them
+    (ExecuteController.scala:302-331, ReservationStation.scala:266-330, GemminiISA.scala:111-145)."""
+    from merlin.tools.cca.effects import EffectError, local_addresses
+    from merlin.tools.circt.facts import Fact, FactSet
+
+    design = load_design(MX / "spec")
+    doc = json.loads((MX / "cca.json").read_text())["local_addresses"]
+    facts = FactSet("gemmini-mx", "Gemmini", {}, [
+        Fact("storage.ScratchpadBank.mem", "storage", "", storage(4, 4096, 128)),
+        Fact("storage.AsymmetricTwoPortSyncMem.banks", "storage", "", storage(2, 256, 1024, slices=2))])
+    local = local_addresses(doc, design, facts)
+    # the spec leaves the accumulator's partition undeclared; the RTL's two 256-row arrays of 2 slices give it
+    assert [(m.name, m.rows, m.banks, m.bank_rows) for m in local.memories] == [
+        ("scratchpad", 16384, 4, 4096), ("accumulator", 512, 2, 256)]
+    layouts = {i["id"]: _spec_layout(i, "host_gpr") for i in design.isa["instructions"]}
+
+    def fields(name, **registers):
+        return {f["name"]: (registers[f["from"]] >> f["bits"][0]) & ((1 << f["bits"][1]) - 1)
+                for f in layouts[name].fields if f["from"] in registers}
+
+    def operand(address, cols=16, rows=16):  # gemmini.h: rows << 48 | cols << 32 | local address
+        return rows << 48 | cols << 32 | address
+
+    acc, accumulate, garbage = 1 << 31, 1 << 30, 0xFFFFFFFF
+    preload = fields("PRELOAD", rs1=operand(garbage), rs2=operand(acc | accumulate | 300, rows=12))
+    assert (preload["destination_accumulate"], preload["destination_rows"]) == (1, 12)
+    compute = fields("COMPUTE_PRELOADED", rs1=operand(4100), rs2=operand(garbage))
+    assert local.decode({**preload, **compute}) == ({
+        "preload_row": {"garbage": True}, "destination_row": {"memory": "accumulator", "bank": 1, "row": 44},
+        "a_row": {"memory": "scratchpad", "bank": 1, "row": 4}, "b_row": {"garbage": True}}, [])
+    assert local.decode(fields("COMPUTE_ACCUMULATE", rs1=operand(16383), rs2=operand(acc | 511)))[0] == {
+        "a_row": {"memory": "scratchpad", "bank": 3, "row": 4095},
+        "b_row": {"memory": "accumulator", "bank": 1, "row": 255}}
+    # moves: a destination row of MVIN and STORE_SPAD, a source row of MVOUT and STORE_SPAD; past a memory's end
+    mvin = fields("MVIN", rs1=0x8000_0000, rs2=operand(acc | 64, cols=64, rows=32))
+    assert (mvin["destination_columns"], mvin["destination_rows"]) == (64, 32)
+    mvout = fields("MVOUT", rs1=0x8000_0000, rs2=operand(acc | 600) | 5 << 54 | 1 << 57)
+    assert (mvout["mx_chunk_id"], mvout["reuse_tiled"], mvout["source_rows"]) == (5, 1, 16)
+    decoded, outside = local.decode(mvout)
+    assert decoded["source_row"]["outside"] and [(f, m.name) for f, m in outside] == [("source_row", "accumulator")]
+    spad = fields("STORE_SPAD", rs1=8 << 32 | 12300, rs2=operand(acc | 32))
+    assert local.decode(spad)[0] == {"destination_row": {"memory": "scratchpad", "bank": 3, "row": 12},
+                                     "source_row": {"memory": "accumulator", "bank": 0, "row": 32}}
+    # an RTL word narrower than the spec's row is not one row
+    facts.facts[1] = Fact("storage.AsymmetricTwoPortSyncMem.banks", "storage", "", storage(2, 512, 512))
+    with pytest.raises(EffectError, match=r"rows per bank 256 \(spec\) vs 512 \(RTL\); row bits 1024 \(spec\) vs 512"):
+        local_addresses(doc, design, facts)
