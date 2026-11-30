@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 from merlin.contracts import load_design
+from merlin.contracts.forbidden import KEY as COMPILER_USE
 
 
 def normalized(value):
@@ -112,6 +113,11 @@ def compare(design, source):
     public = normalized(design.isa["instructions"])
     native = source["instructions"]
     additions = []
+    # Whether a compiler may emit an instruction (``compiler_use``) is Merlin's decision about its
+    # compilers, not a hardware fact: the authored source has no such field, and the same hardware
+    # loops are forbidden on Gemmini and allowed on MX-Gemmini. Leave it out of the comparison and
+    # report it, so it neither reads as a disagreement nor passes as something the source confirmed.
+    annotations = [f"{row['id']}.{COMPILER_USE}" for row in public if row.pop(COMPILER_USE, None) is not None]
     # The historical Atlas emitter exposes this free field. It is not a new
     # execution effect: the instruction updates one shared base, irrespective
     # of channel. Preserve existing emitter compatibility without inventing a
@@ -137,6 +143,7 @@ def compare(design, source):
                     "parameter_domains": len(source["domains"]), "instructions": len(native),
                     "numerical_policy": source["policy"] is not None},
         "public_additions": additions,
+        "uncompared_merlin_annotations": annotations,
         "uncompared_private_payload_fields": source["omitted"],
         "source_hashes": source["source_hashes"],
         "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",

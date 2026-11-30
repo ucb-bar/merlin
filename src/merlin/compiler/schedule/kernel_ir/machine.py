@@ -376,7 +376,7 @@ class Machine:
     #: RTL decodes none. Empty when no command binding was checked, which says nothing about the hardware.
     decoded: Mapping[str, str | None] = field(default_factory=dict)
     #: Instructions the design forbids a compiler to emit -> the rule and its reason
-    #: (``software.forbidden_instructions``). A schedule, a sync or a delay naming one is refused.
+    #: (``isa.<instruction>.compiler_use``). A schedule, a sync or a delay naming one is refused.
     forbidden: Mapping[str, str] = field(default_factory=dict)
     unknowns: tuple[Unknown, ...] = ()
     provenance: Mapping[str, str] = field(default_factory=dict)

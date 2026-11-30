@@ -66,7 +66,7 @@ def register(commands) -> None:
     p.set_defaults(func=_oracle)
 
     p = commands.add_parser("check", help="report the commands of a program that a design forbids a compiler to "
-                                          "emit (software.forbidden_instructions); exit 1 when there are any")
+                                          "emit (compiler_use in its isa.py); exit 1 when there are any")
     given = p.add_mutually_exclusive_group(required=True)
     given.add_argument("--elf", type=Path, help="linked RISC-V executable")
     given.add_argument("--words", type=Path, help="one hexadecimal instruction word per line")

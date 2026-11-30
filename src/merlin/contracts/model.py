@@ -62,7 +62,7 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "forbidden_instructions"},
+            "sw": {"readout_bindings"},
             "isa": {"stream", "configuration_sha256"},
             "nums": {"readouts", "regression"},  # absent budgets select exact comparison
         }
@@ -153,7 +153,7 @@ class Design:
         if "stream" in self.isa:
             stream_rules(self.isa)
         instructions = {row["id"]: row for row in self.isa["instructions"]}
-        validate_forbidden(self.software, instructions)
+        validate_forbidden(self.isa["instructions"])
         for name, reduction in self.numerics["reductions"].items():
             if set(reduction) != {"operand", "partial_sum", "accumulator", "result", "mac", "add", "readout", "unsupported"}:
                 raise ValueError(f"{name}: invalid reduction fields")
