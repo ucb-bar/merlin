@@ -84,9 +84,9 @@ TOOLS = (
                 "it): functional (Spike; its cycles are not timing), cycle-approx (Spike plus a timing model; runs "
                 "in milliseconds; its cycles are ESTIMATES, not measurements, with busy cycles per unit and "
                 "instruction classes in metrics.profile_by_program) or cycle-accurate (the RTL: exact cycles, slow). "
-                "Or name one engine (spike, spike-timing, verilator, gsim). The Spike-based levels run Gemmini's "
-                "Spike model, which rejects some code the RTL runs correctly; the RTL decides correctness and "
-                "graded cycles. Slow levels (cycle-accurate) can take minutes: pass wait=false to submit the run as "
+                "Or name one engine (spike, spike-timing, verilator, gsim). The Spike-based levels execute each "
+                "accelerator command at once, so code that races the accelerator (such as returning before the "
+                "final fence) can pass there and fail on the RTL; the RTL decides correctness and graded cycles.Slow levels (cycle-accurate) can take minutes: pass wait=false to submit the run as "
                 "a background job on a snapshot of the repository as it is now, keep working, and collect it with "
                 "oot_result (oot_status shows whether it is queued, with its place in the queue, or running). A few "
                 "jobs run at once; more wait their turn. Jobs end with your turn.",

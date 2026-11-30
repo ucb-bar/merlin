@@ -2,12 +2,12 @@
   "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "functional",
-  "about": "The ISA's semantics only: every output checked, no timing. The cycle count is Spike's instruction-retirement count, not a measurement.",
+  "about": "The ISA's semantics only: every output checked, no timing. The cycle count is Spike's instruction-retirement count, not a measurement. Gemmini commands execute at once, so a race the RTL can lose (such as returning before the final fence) still passes here.",
   "options": [
     {
       "name": "spike",
       "driver": "spike",
-      "about": "Spike from the chipyard toolchain, with Gemmini's functional model (libgemmini.so) loaded as an extension when it is installed. Cycles are not a timing measurement.",
+      "about": "Spike from the chipyard toolchain, with Gemmini's functional model (libgemmini.so) from the Annotated Spike install loaded as an extension when it is installed. That libgemmini is upstream ea8f7ed7 with one change: it decodes local addresses as the RTL's LocalAddr does (rows from the data field only; an address is the no-op only when its accumulator, accumulate, read-full and garbage bits and every data bit are set), so it accepts the address forms the RTL accepts, such as 0xE0007FFF. Cycles are not a timing measurement.",
       "sources": [
         {
           "name": "chipyard",
@@ -28,10 +28,17 @@
           "commit": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
           "env": "MERLIN_EXT_CHIPYARD",
           "path": "generators/gemmini"
+        },
+        {
+          "name": "spike-timing",
+          "repo": "git@github.com:copparihollmann/riscv-isa-sim-gemmini.git",
+          "commit": "8e20382a9599a79b7ac1fe4d93756ba0faa67a31",
+          "path": "examples/gemmini/libgemmini"
         }
       ],
       "build": {
-        "installed_by": "chipyard build-setup (riscv-tools in .conda-env)"
+        "installed_by": "chipyard build-setup (riscv-tools in .conda-env)",
+        "extension": "libgemmini.so built by spike-timing's examples/gemmini/build.py from its vendored libgemmini (ucb-bar/libgemmini ea8f7ed7 plus the RTL local-address decode)"
       },
       "binaries": {
         "spike": {
@@ -40,10 +47,10 @@
           "sha256": "437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff"
         },
         "extension": {
-          "env": "MERLIN_EXT_CHIPYARD",
-          "path": ".conda-env/riscv-tools/lib/libgemmini.so",
+          "env": "MERLIN_EXT_SPIKE_TIMING",
+          "path": "libgemmini.so",
           "optional": true,
-          "sha256": "b7fd1f7dfb693b82fac34e122789295e640646f45d7aefbc05d03f4c9df7b14a"
+          "sha256": "b2e4fb5a3ebe42e6f2bddd4fed2e7c880be052c4c86f94d72fb8bb6a98c8316e"
         }
       },
       "run": {

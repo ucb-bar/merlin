@@ -4,8 +4,8 @@ One file per fidelity level. Each file lists every simulator that level has, in 
 
 | level | file | options, in order | status on this host |
 |---|---|---|---|
-| functional | `functional.json` | `spike` | runs, matches its pin |
-| cycle-approx | `cycle-approx.json` | `spike-timing` (Annotated Spike) | runs, matches its pin; estimates only, not qualified (median 28%, p95 42% error against the RTL) |
+| functional | `functional.json` | `spike` | runs, matches its pin; chipyard's Spike with the Annotated Spike install's `libgemmini.so`, which decodes local addresses as the RTL does |
+| cycle-approx | `cycle-approx.json` | `spike-timing` (Annotated Spike) | runs, matches its pin; estimates, calibrated against gsim: median 2.7-7%, p95 8.6-16.8% error on held-out lineages; no estimate for loop FSMs, output-stationary code, the cold-write epoch and typed masked writes |
 | cycle-accurate | `cycle-accurate.json` | `gsim`, then `verilator` | both run and match their pins; identical cycles for the same ELF (both use `mm_magic` memory); gsim first because it is about 12% faster |
 | fpga-sim | `fpga-sim.json` | `firesim` | final grader tiers only (`MERLIN_FINAL=1`, or `MERLIN_ALLOW_FPGA=1` by hand) |
 
@@ -19,9 +19,9 @@ These files say which builds are correct. The `.env` files, which are untracked 
 
 | variable | used by | points to |
 |---|---|---|
-| `MERLIN_EXT_CHIPYARD` | `spike`, `verilator`, and the toolchain | the chipyard 1.14.0 checkout (Spike and `libgemmini.so` in `.conda-env/riscv-tools`, the Verilator simulator in `sims/verilator`) |
+| `MERLIN_EXT_CHIPYARD` | `spike`, `verilator`, and the toolchain | the chipyard 1.14.0 checkout (Spike in `.conda-env/riscv-tools`, the Verilator simulator in `sims/verilator`) |
 | `MERLIN_GEMMINI_VERILATOR` | `verilator` (optional) | a Verilator simulator binary, used instead of chipyard's |
-| `MERLIN_EXT_SPIKE_TIMING` | `spike-timing` | a directory with `spike`, `libtiming_provider.so`, `model.json` and `libgemmini.so` |
+| `MERLIN_EXT_SPIKE_TIMING` | `spike-timing`, and `spike`'s `libgemmini.so` | the Annotated Spike install that spike-timing's `examples/gemmini/build.py` writes: `spike`, `libtiming_provider.so`, `model.json` (the calibrated model) and `libgemmini.so` |
 | `MERLIN_GEMMINI_GSIM` or `MERLIN_GSIM_EMU_GEMMINI` | `gsim` | the gsim emulator binary, with its `build_receipt.json` beside it |
 | `MERLIN_EXT_GSIM` | `gsim` | the gsim checkout (its commit is checked) |
 | `fpga-run-elf` on `PATH`, plus AWS credentials | `firesim` | the host's FireSim wrapper |
@@ -39,3 +39,13 @@ merlin oot sims --repin gsim              # maintainers, after a rebuild: rewrit
 ```
 
 `--repin` reads the binary digests, the source commits and any build settings the engine reports. It refuses a source checkout with uncommitted changes. Commit the changed file with the reason for the rebuild.
+
+## The Gemmini Spike model and the RTL
+
+Both Spike levels load the same `libgemmini.so`, which spike-timing vendors from ucb-bar/libgemmini `ea8f7ed7` with one change: it decodes Gemmini local addresses as the RTL's `LocalAddr` does. Rows come only from the address's data field, and an address is the no-op only when its accumulator, accumulate, read-full and garbage bits and every data bit are set, so forms such as `0xE0007FFF` that the RTL ignores are no longer indexed. Chipyard's own `libgemmini.so` decoded them differently and crashed on code the RTL runs; that is fixed. The timing provider decodes addresses with the same rules. On 255 distinct address-form ELFs (no-op forms, accumulator aliases, scratchpad garbage bits) every program passes on chipyard's Spike and on the install's Spike with this library, with output identical to the previous install's, and the EL2 compiler that the old library crashed on passes at both levels.
+
+What still holds: Spike executes each Gemmini command at once, so it cannot see a race between the accelerator and the host. A compiler that returns before its final fence passes on Spike and can fail on the RTL. That is why the compiler experiment gates `rtl-checks` on `fence_before_return`.
+
+## Calibration of the cycle-approx model
+
+The `model.json` pinned in `cycle-approx.json` is the phase1-public v92 profile with four mechanisms added by spike-timing's `make_model.py`: caches start cold (gsim loads the program with `+loadmem`), DRAM serves separate 8-byte read and write channels, Rocket's multiplier finishes early on small operands, and byte and halfword loads take Rocket's slow bypass. One number was fitted: the DRAM request latency, 10 cycles. Against gsim on 789 programs from 5 graded sets (CPU-only, primitive weight-stationary, resident and refbackend lineages), on lineages held out of the fit (7 train/held-out splits), the median error is 2.7-7%, the p95 8.6-16.8%, and at least 97% of program pairs are ordered as gsim orders them. Over all 789 programs the median is 3.5% and the p95 13.0% (it was 18.9% and 35.8% before calibration). The install keeps `make_model.py` and `model-info.json` beside the model.
