@@ -26,6 +26,10 @@ resumes, do not depend on N. The heavy work inside each run (grading) takes slot
 CPU allowance (:mod:`merlin.common.cpu_pool`), so N mainly bounds how many agent sessions run.
 The default, 1, runs one after another in this process, with the console on the terminal.
 
+A run config with ``"stages"`` (:mod:`merlin.agent.stages`) is studied on its first stage: each arm
+grades rounds with that stage's tiers and budget, and the config's final tiers grade it once at the
+end, so the levels are compared on the task every pipeline starts with.
+
 ``"eval_seed": N`` grades every arm's final tiers on the same programs, and
 ``"price"`` (see :mod:`merlin.agent.prices`) turns tokens into cost. The finished
 runs are reported per grant id in ``results.json`` and ``results.md`` (pass rates
@@ -178,6 +182,12 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
 
 def arm_config(study: Study, experiment: Experiment, run_dir: Path) -> RunConfig:
     config = load_config(study.run_config, run_dir=run_dir)
+    from merlin.agent import stages  # stages runs its arms with this module's processes
+
+    if stages.declared(study.run_config):  # the first stage, with the config's held-out final tiers
+        plan = stages.load(study.run_config, config)
+        first = stages.stage_config(plan, plan.stages[0], run_dir, seed=None)
+        config = dataclasses.replace(first, tiers=tuple(t for t in config.tiers if t in first.tiers or t.final))
     config = dataclasses.replace(config, experiment=experiment, workspace=run_dir / "workspace")
     if study.eval_seed is not None:
         config = dataclasses.replace(config, eval_seed=study.eval_seed)
