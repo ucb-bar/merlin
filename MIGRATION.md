@@ -127,3 +127,10 @@ interface. Merlin PR 65's complete-application cost comparison requires full hos
 and device timings and a link model. Merlin PR 66's prerequisite checks target
 the historical source-proposal provider. Their pinned revisions remain available
 for those consumers. See [sources.lock.json](sources.lock.json).
+
+
+### Complete Atlas workload execution
+
+The sibling Atlas OOT executes all 22 TinyLlama layers in prefill and decode, the SmolVLA visual-language prefix and ten-step action trajectory, and the ResNet-50 classifier. Model2MLIR retains native tuple results, scalar quantization parameters and source identities through the OOT importer. TinyLlama and SmolVLA use their exported host programs with native sites checked against the typed phase MLIR. ResNet reparses and executes an explicit mixed host/device MLIR module. Each device contraction reaches machine code through a model2MLIR tile bundle, Merlin placement and the OOT compiler. The functional simulator executes the image on live operands.
+
+The evidence checks complete outputs against independently executed source quantization, including the TinyLlama cache across phases and every SmolVLA denoising step. Results cover one input per workload. The compiled SmolVLA partition omits final-prefix computations beyond the KV boundary and verifies its 6,880 physical products against the eager run. Reproduction commands and artifact navigation live in the OOT. [Model examples](../atlas-mlir/examples/merlin_models/README.md) · [Local execution evidence](out/experiments/atlas/oot/out/merlin-full-model/README.md)
