@@ -69,6 +69,7 @@ from merlin.agent.prices import cost
 from merlin.agent.state import STATE_FILE, RoundRecord, RunState
 from merlin.agent.subagents import ROLES, Session
 from merlin.common import cache, disk
+from merlin.common import experiment as experiment_record
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -398,6 +399,16 @@ class Architect:
 
     def run(self, *, resume: bool = False) -> RunResult:
         state = self._start(resume)
+        # A run in out/experiments/<design>/<name>/runs/ records itself there (run.json, experiment.json).
+        cfg = self.config
+        inputs = {**cfg.inputs, **{f"{b.tool}.{b.param}": b.path for b in cfg.tool_inputs if b.path}}
+        with experiment_record.recording(self.run_dir, cfg.source, inputs) as outcome:
+            result = self._run(state)
+            outcome.update(status="interrupted" if result.reason.resumable else "done", detail=result.reason.value,
+                           compress=False)  # fmt: skip
+        return result
+
+    def _run(self, state: RunState) -> RunResult:
         schedule = self.config.grading
         with _sigterm_raises(), Grades(self.grader, self.run_dir, background=schedule.background,
                                        lanes=schedule.lanes) as grades:  # fmt: skip

@@ -49,6 +49,7 @@ __all__ = [
     "OotSpec",
     "RunConfig",
     "Seed",
+    "default_run_dir",
     "load_config",
 ]
 
@@ -315,8 +316,34 @@ def _tier(data: dict) -> dict:
     return data
 
 
-def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
-    """Read a run config from JSON. ``run_dir`` overrides the file's value."""
+def default_run_dir(path: Path, name: str, *, design: str | None = None, latest: bool = False) -> Path:
+    """Where a run of the config at ``path`` goes when neither the caller nor the file names a directory.
+
+    ``<out>/experiments/<design>/<experiment>/runs/<UTC time>-<config stem>`` (docs/out-layout.md): the
+    design and experiment come from the config's folder ``examples/designs/<design>/experiments/<name>/``,
+    else ``misc/<name>``. A new path is proposed, not created. With ``latest`` (``--resume``, ``final``)
+    it is the newest run of this config instead, or, for a run started before ``experiments/``,
+    ``<out>/agent/<name>``; a new path when neither exists.
+    """
+    from merlin.common import experiment, paths
+
+    exp_design, exp_name = experiment.identify(path, name, design=design)
+    if latest:
+        found = experiment.latest(exp_design, exp_name, path.stem)
+        if found is not None:
+            return found
+        for legacy in (paths.legacy_agent_dir() / name, Path.cwd() / "out" / "agent" / name):
+            if legacy.is_dir():
+                return legacy
+    return paths.run_dir(exp_design, exp_name, path.stem, create=False)
+
+
+def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False) -> RunConfig:
+    """Read a run config from JSON. ``run_dir`` overrides the file's value.
+
+    Without either, the run goes to :func:`default_run_dir` (``latest``: the newest existing run).
+    A config may name its ``"design"`` when its folder does not say it.
+    """
     path = path.resolve()
     base = path.parent
     try:
@@ -350,7 +377,8 @@ def load_config(path: Path, *, run_dir: Path | None = None) -> RunConfig:
     if unknown:
         raise ConfigError(f"unknown budget fields: {', '.join(sorted(unknown))}")
 
-    resolved_run_dir = run_dir or rel(raw.get("run_dir")) or (Path.cwd() / "out" / "agent" / name)
+    resolved_run_dir = (run_dir or rel(raw.get("run_dir"))
+                        or default_run_dir(path, name, design=raw.get("design"), latest=latest))  # fmt: skip
     config = RunConfig(
         name=name,
         task=text(task, "prompt"),
