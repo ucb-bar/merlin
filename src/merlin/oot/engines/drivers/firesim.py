@@ -140,10 +140,21 @@ def label(jobs: list[Job]) -> str:
     return clean[:48]
 
 
-def max_cycles(declared: int | None = None) -> int:
-    """``$MERLIN_FIRESIM_MAX_CYCLES``, else the declaration's ``run.max_cycles``, capped at what FireSim reads."""
-    value = int(os.environ.get(MAX_CYCLES_ENV) or declared or DEFAULT_MAX_CYCLES)
+def max_cycles(declared: int | None = None) -> int | None:
+    """``$MERLIN_FIRESIM_MAX_CYCLES``, else the declaration's ``run.max_cycles``, capped at what FireSim reads.
+
+    ``none`` (``merlin oot run|qualify --max-cycles none``) is no limit: None, and the wrapper gets no
+    ``--max-cycles`` (a whole model can run past 2^31 cycles; the stall watchdog still stops a hang).
+    """
+    given = os.environ.get(MAX_CYCLES_ENV, "").strip()
+    if given.lower() == "none":
+        return None
+    value = int(given or declared or DEFAULT_MAX_CYCLES)
     return max(1, min(value, MAX_CYCLES_LIMIT))
+
+
+def _limit_args(limit: int | None) -> list[str]:
+    return [] if limit is None else ["--max-cycles", str(limit)]
 
 
 # ---- reading what a run reports ---------------------------------------------------------------
@@ -180,7 +191,7 @@ def measurements(uartlog: str) -> dict[str, Any]:
     return found
 
 
-def interpret(uartlog: str, *, watchdog: bool, limit: int) -> tuple[bool, int | None, str]:
+def interpret(uartlog: str, *, watchdog: bool, limit: int | None) -> tuple[bool, int | None, str]:
     """(passed, cycles, detail) for one ELF's uartlog."""
     if m := re.search(r"\*\*\* FAILED \*\*\* \(code = (\d+)\)", uartlog):
         code = int(m.group(1))
@@ -188,7 +199,8 @@ def interpret(uartlog: str, *, watchdog: bool, limit: int) -> tuple[bool, int | 
         code = 0
     elif re.search(r"\*\*\* FAILED \*\*\* simulation timed out", uartlog):
         passed, cycles, detail = read_result(uartlog, 1, "firesim")
-        return False, cycles, f"firesim: reached --max-cycles {limit} before the program exited; {detail}"
+        reached = f"reached --max-cycles {limit}" if limit else "timed out"
+        return False, cycles, f"firesim: {reached} before the program exited; {detail}"
     else:
         passed, cycles, detail = read_result(uartlog, 1, "firesim")
         killed = watchdog or "Killed" in uartlog or 'COMMAND_EXIT_CODE="137"' in uartlog
@@ -256,7 +268,7 @@ class FireSim(Engine):
     def wrapper(self) -> str:
         return self.option.run.get("wrapper", WRAPPER)
 
-    def limit(self) -> int:
+    def limit(self) -> int | None:
         return max_cycles(self.option.run.get("max_cycles"))
 
     # The single F2 serves the whole machine: refuse anything that is not a final tier or an explicit opt-in.
@@ -278,7 +290,7 @@ class FireSim(Engine):
     def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
         wrapper = self.check()
         name = re.sub(r"[^A-Za-z0-9._-]", "", elf.stem)[:48] or "merlin"
-        return [wrapper, "-n", name, "--max-cycles", str(self.limit()), str(elf)]
+        return [wrapper, "-n", name, *_limit_args(self.limit()), str(elf)]
 
     def execute(self, tools, jobs: list[Job], timeout_s: float) -> None:
         for first in range(0, len(jobs), self.batch):
@@ -287,7 +299,7 @@ class FireSim(Engine):
     def _submit(self, jobs: list[Job], timeout_s: float) -> None:
         wrapper = self.check()
         name, limit = label(jobs), self.limit()
-        argv = [wrapper, "-n", name, "--max-cycles", str(limit), *(str(j.elf.resolve()) for j in jobs)]
+        argv = [wrapper, "-n", name, *_limit_args(limit), *(str(j.elf.resolve()) for j in jobs)]
         log = jobs[0].dest / f"{self.wrapper}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         run = self.submitter(argv, max(timeout_s, MIN_WAIT_S), log)

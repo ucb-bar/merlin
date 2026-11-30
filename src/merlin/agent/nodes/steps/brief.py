@@ -466,7 +466,20 @@ def _performance_lines(graded) -> list[str]:
             ]
             more = f"; ... and {len(by_program) - MAX_PROGRAMS} more" if len(by_program) > MAX_PROGRAMS else ""
             lines.append(f"- per program (cycles): {'; '.join(shown)}{more}")
+        lines += _untimed_lines(m.metrics)
     return lines
+
+
+def _untimed_lines(metrics: dict[str, Any]) -> list[str]:
+    """The correct programs the engine gave no cycle estimate: out of the geomean and speedup, not failed."""
+    untimed = metrics.get("untimed")
+    if not isinstance(untimed, list) or not untimed:
+        return []
+    shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
+    more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
+    return [f"- no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. The engine could not time "
+            "them (for example code it does not model), so they count as correct but are left out of the geomean "
+            "and the speedup, which covers only the programs both versions were timed on."]
 
 
 def _previous(graded, m: Measure) -> list[str]:

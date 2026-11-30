@@ -64,7 +64,7 @@ class Wrapper:
 
     def __call__(self, argv, timeout_s, log):
         self.calls.append((argv, timeout_s))
-        name, elfs = argv[argv.index("-n") + 1], argv[5:]
+        name, elfs = argv[argv.index("-n") + 1], argv[5:] if "--max-cycles" in argv else argv[3:]
         files = [f"{name}-20261129075000-{i}.elf" for i in range(len(elfs))]
         lines = [f">> upload {e} -> s3://bucket/firesim-elfs/{f}" for e, f in zip(elfs, files, strict=True)]
         lines += [">> starting manager i-0", "   SSM cmd: 1234-abcd   (re-attach: ...)", ">> run: Success"]
@@ -142,6 +142,23 @@ def test_the_max_cycles_backstop_fits_firesims_atoi(monkeypatch):
     assert firesim.max_cycles() == 5_000_000
     monkeypatch.delenv("MERLIN_FIRESIM_MAX_CYCLES")
     assert firesim.max_cycles(OPTION.run["max_cycles"]) == 2_000_000_000
+
+
+def test_no_cycle_limit_leaves_the_flag_out(tmp_path, monkeypatch):
+    from merlin.oot import cli
+
+    monkeypatch.setenv("MERLIN_FIRESIM_MAX_CYCLES", "5000")
+    parser = __import__("argparse").ArgumentParser()
+    cli._simulator_options(parser, "functional")
+    cli._simulator(parser.parse_args(["--max-cycles", "none"]))  # what qualify --max-cycles none does
+    assert firesim.max_cycles(OPTION.run["max_cycles"]) is None
+    engine, wrapper = engine_with(lambda slot, file: passing(slot, file, 600 + slot), monkeypatch)
+    engine.execute(None, jobs(tmp_path, 1), 300)
+    argv, _ = wrapper.calls[0]
+    assert "--max-cycles" not in argv and argv[:3] == ["/bin/fpga-run-elf", "-n", "merlin-final-firesim-seed1"]
+    assert "timed out" in firesim.interpret("*** FAILED *** simulation timed out", watchdog=False, limit=None)[2]
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--max-cycles", "0"])
 
 
 def test_up_to_three_elfs_go_in_one_submission_and_each_finds_its_uartlog(tmp_path, monkeypatch):
@@ -264,14 +281,20 @@ def test_the_cli_reports_a_refused_fpga_run_as_a_grader_error(tmp_path, monkeypa
     assert re.search(r"final grader tiers", capsys.readouterr().err)
 
 
-def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_config():
+def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_config(tmp_path):
+    from merlin.agent import stages
     from merlin.agent.config import load_config
 
     experiment = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/experiments/compiler"
     base, fpga = (json.loads((experiment / name).read_text()) for name in ("run.json", "run-fpga.json"))
     tier = fpga["grader"]["tiers"].pop()
-    assert fpga == base  # run-fpga.json is run.json plus one tier, nothing else
-    assert tier["name"] == "fpga" and tier["final"] is True and "fpga-sim" in tier["argv"]
+    assert fpga["stages"][-1].pop("confirm") == [tier["name"]]  # the last stage's winner, confirmed once
+    assert "confirm" not in base["stages"][-1]
+    assert fpga == base  # run-fpga.json is run.json plus one tier that confirms the last stage, nothing else
+    assert tier["final"] is True and tier["exclusive"] == "fpga" and "fpga-sim" in tier["argv"]
+    assert "--whole-phase" in tier["argv"] and tier["argv"][tier["argv"].index("--max-cycles") + 1] == "none"
     assert all("fpga-sim" not in t["argv"] for t in base["grader"]["tiers"])  # opt-in: run.json never reaches the F2
-    config = load_config(experiment / "run-fpga.json")
-    assert [t.name for t in config.tiers if t.final][-1] == "fpga"
+    config = load_config(experiment / "run-fpga.json", run_dir=tmp_path / "run")
+    plan = stages.load(experiment / "run-fpga.json", config)  # valid as stages: the F2 only confirms
+    assert plan.stages[-1].confirm == (tier["name"],)
+    assert all(tier["name"] not in s.tiers for s in plan.stages)

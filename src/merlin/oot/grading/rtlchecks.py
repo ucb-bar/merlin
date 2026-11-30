@@ -4,7 +4,8 @@
 accelerator command stream that computed them and report breaks of hardware rules,
 each bound taken from the RTL facts (CIRCT-extracted, ``MERLIN_RTL_FACTS`` or
 ``--facts``). They are advisory: a grade never passes or fails on them, and a clean
-result means the stream is hardware-legal, not that its numbers are right. This is the
+result means the stream is hardware-legal, not that its numbers are right; ``--gate RULE,...``
+(:func:`gated`) makes the named rules fail the tier and leaves the others advisory. This is the
 historical EL4 ``rtlchecks`` feedback treatment, moved from command buffers to what an
 out-of-tree compiler emits (an object file under ``merlin.c``).
 
@@ -928,6 +929,32 @@ def verdict(report: Report) -> dict:
     }  # fmt: skip
 
 
+#: The rules :func:`screen` checks, by id: what ``--gate`` may name.
+RULES = ("decode_clean", "funct_legal", "local_address_bounds", "preload_before_compute", "config_before_use",
+         "fence_before_return", "output_store_coverage", "forbidden_instructions")  # fmt: skip
+
+
+def gated(result: dict, gate: tuple[str, ...], *, advisory: bool = True) -> dict:
+    """``result`` (:func:`verdict`) as a gating verdict: it fails exactly when a rule in ``gate`` reports a finding.
+
+    The other rules stay advisory: listed (``advisory`` true) or left out (false: an agent run below the
+    tier's ``--min-level``, which gets the gated rules only). A gated rule that could not run (no trace,
+    an undecidable case) is listed as not run and fails nothing.
+    """
+
+    def rule(check: dict) -> str:
+        return check["name"].rsplit("/", 1)[-1]
+
+    keep = [c for c in result["checks"] if advisory or rule(c) in gate or "/" not in c["name"] or rule(c) == "trace"]
+    findings = [c for c in keep if rule(c) in gate and not c["passed"] and not c["detail"].startswith("not run:")]
+    others = sum(not c["passed"] and not c["detail"].startswith("not run:") and rule(c) not in gate for c in keep)
+    summary = (f"RTL checks: {len(findings)} gating finding(s) ({', '.join(gate)}) over {len(result['programs'])} "
+               f"program(s)" + (f", {others} advisory finding(s) in the other rules" if advisory else "")
+               + f" (seed {result['seed']})")  # fmt: skip
+    return {**result, "passed": not findings, "advisory": False, "gate": list(gate), "summary": summary,
+            "checks": keep}  # fmt: skip
+
+
 def granted_level() -> int | None:
     """The experiment level of the agent run grading this tier (``$MERLIN_LOOP_RUN_DIR/grant.json``), if any."""
     run_dir = os.environ.get("MERLIN_LOOP_RUN_DIR")
@@ -943,11 +970,13 @@ __all__ = [
     "Check",
     "FactsMissing",
     "Protocol",
+    "RULES",
     "Report",
     "RtlFacts",
     "Trace",
     "capture",
     "decode",
+    "gated",
     "granted_level",
     "load_facts",
     "parse_log",

@@ -368,7 +368,10 @@ assert len(list(GemminiIsa.operations)) == 30
     assert (public.cwd / public.argv[public.argv.index("--bundle") + 1] / "bundle.json").is_file()
     for tier in config.tiers:
         if "run" in tier.argv or "probe" in tier.argv:
-            assert "matmul_chain" in tier.argv[tier.argv.index("--families") + 1].split(",")
+            families = tier.argv[tier.argv.index("--families") + 1].split(",")
+            assert set(families) <= set(probe.PROGRAMS)
+            # A tier of product programs grades the connected case; the model's families are their own tiers.
+            assert "matmul_chain" in families or not any(f.startswith("matmul") for f in families)
 
 
 def test_manifest_driver_receives_candidates_for_the_actual_input(tmp_path, monkeypatch):
