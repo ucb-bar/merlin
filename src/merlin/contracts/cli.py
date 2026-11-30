@@ -41,6 +41,16 @@ def register(subparsers):
     search.add_argument("--limit", type=int, default=256)
     search.add_argument("--out", required=True, type=Path)
     search.set_defaults(func=_checked(_quant_search))
+    eqsat = subparsers.add_parser("eqsat", help="derive and check equivalent readout or tile programs")
+    eqsat.add_argument("spec", type=Path)
+    eqsat.add_argument("--mapping", help="select a mapping when the design declares more than one")
+    eqsat.add_argument("--rule", choices=("readout", "tile-rows", "padded-dot"), help="choose a rule explicitly")
+    eqsat.add_argument("--inputs", type=Path, help="row inputs: argN.bin for a supplied program, or a0.bin, a1.bin, weight.bin for the generated example")
+    eqsat.add_argument("--program", type=Path, help="analyze a concrete tensor program in the supported domain")
+    eqsat.add_argument("--out", required=True, type=Path)
+    eqsat.add_argument("--lean-project", type=Path, help="checkout of opencompl/lean-mlir for kernel replay")
+    eqsat.add_argument("--lake", default="lake", help="Lake executable for the project's pinned Lean toolchain")
+    eqsat.set_defaults(func=_checked(_eqsat))
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
@@ -163,6 +173,14 @@ def _quant_search(args):
         raise ValueError("quant-search requires the model2MLIR/TorchAO capture environment") from error
     print(args.out / "README.md")
     return 0 if all(v["host_verification_ok"] for v in result["variants"]) else 1
+
+
+def _eqsat(args):
+    from merlin.testgen.eqsat import generate
+
+    generate(load_design(args.spec), args.out, mapping=args.mapping, program=args.program,
+             lean_project=args.lean_project, lake=args.lake, rule=args.rule, inputs=args.inputs)
+    print(args.out / "README.md")
 
 
 def _support(args):

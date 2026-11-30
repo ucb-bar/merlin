@@ -49,6 +49,13 @@
       "commit": "c3eb306d87def202de7476610ac920f96237a581",
       "tree": "85f700ad722cef56065a2a432eec935688525152",
       "role": "capture producer for src/merlin/compiler/frontend (m2m.bundle); local branch, not published"
+    },
+    "lean-mlir": {
+      "repository": "https://github.com/opencompl/lean-mlir.git",
+      "branch": "main",
+      "commit": "b8c4a771319a044854a4bbb49b8821381ef86ff8",
+      "tree": "0430455881cf5c717c38cb2250ebe7566b785196",
+      "role": "Optional kernel replay of typed SSA equality rewrites using the LeanMLIR subproject"
     }
   },
   "integration_status": "Reference sources. The model2MLIR frontend boundary (m2m.bundle -> src/merlin/compiler/frontend) is migrated and checked against model2mlir-frontend; no backend or joint installation is qualified."
