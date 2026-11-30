@@ -85,7 +85,8 @@ from merlin.verification import reference
 ABI = ABIS[0]
 #: What a run uses when it names neither a fidelity nor an engine.
 DEFAULT_FIDELITY = "functional"
-CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t"}
+CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "f32": "float", "f64": "double"}
+FLOATS = ("f32", "f64")
 
 
 # ---- the ABI and the harness ------------------------------------------------------------------
@@ -135,11 +136,14 @@ def prototype(params: list[Param]) -> str:
 
 
 def inputs_for(params: list[Param], seed: int, index: int) -> list[np.ndarray]:
-    """Seeded inputs: full-range int8, and wider integers within +-2^20 (a bias stays a bias)."""
+    """Seeded inputs: full-range int8, wider integers within +-2^20 (a bias stays a bias), floats standard normal."""
     rng = np.random.default_rng([seed, index])
     arrays = []
     for p in params:
         if p.output:
+            continue
+        if p.element in FLOATS:
+            arrays.append(rng.standard_normal(size=p.shape).astype(reference.storage_dtype(p.element)))
             continue
         info = np.iinfo(reference.storage_dtype(p.element))
         low, high = max(info.min, -(2**20)), min(info.max, 2**20)
@@ -179,15 +183,43 @@ CHECK = """  for (long i = 0; i < {size}; i++)
 """
 
 
+FLOAT_CHECK = """  {{
+    long before = bad;
+{check}    if (bad > before) printf("{marker} first mismatch: {name} differs beyond the float policy\\n");
+  }}
+"""
+
+
+def _float_literal(value: float, ctype: str) -> str:
+    suffix = "f" if ctype == "float" else ""
+    if math.isnan(value):
+        return f"__builtin_nan{suffix}(\"\")"
+    if math.isinf(value):
+        return f"{'-' if value < 0 else ''}__builtin_inf{suffix}()"
+    return value.hex() + suffix
+
+
 def _array(ctype: str, name: str, values: np.ndarray, *, const: bool = True) -> str:
-    numbers = [str(int(v)) for v in np.asarray(values).ravel()]
+    values = np.asarray(values)
+    if values.dtype.kind == "f":  # hexadecimal literals: exact, whatever the value
+        numbers = [_float_literal(float(v), ctype) for v in values.ravel()]
+    else:
+        numbers = [str(int(v)) for v in values.ravel()]
     rows = ",\n  ".join(", ".join(numbers[i : i + 24]) for i in range(0, len(numbers), 24))
     qualifier = "static const " if const else ""
     return f"{qualifier}{ctype} {name}[{len(numbers)}] __attribute__((aligned(64))) = {{\n  {rows}\n}};\n"
 
 
 def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: list[np.ndarray]) -> str:
-    """The C source that calls ``forward`` on ``inputs`` and compares its outputs with ``expected``."""
+    """The C source that calls ``forward`` on ``inputs`` and compares its outputs with ``expected``.
+
+    Integer outputs must match element for element; floating outputs as whole-phase grading compares
+    them (:func:`merlin.oot.grading.phase.float_check`: exact, or within ``merlin.verification``'s float
+    policy), since a compiler that follows the IR may still sum or fuse in another order.
+    """
+    from merlin.oot.grading.phase import float_check
+    from merlin.verification.numerical import FloatPolicy
+
     arrays = [_array(p.ctype, p.name, x) for p, x in zip([p for p in params if not p.output], inputs, strict=True)]
     checks = []
     for p, want in zip([p for p in params if p.output], expected, strict=True):
@@ -195,7 +227,11 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
         # A sentinel, not zeros, so a forward() that writes nothing cannot pass on an all-zero result.
         fill = f"{{[0 ... {p.size - 1}] = ({p.ctype})0x5a5a5a5a}}"
         arrays.append(f"{p.ctype} {p.name}[{p.size}] __attribute__((aligned(64))) = {fill};\n")
-        checks.append(CHECK.format(size=p.size, name=p.name, marker=MARKER))
+        if p.element in FLOATS:
+            check = float_check(p.name, np.asarray(want, reference.storage_dtype(p.element)), FloatPolicy())
+            checks.append(FLOAT_CHECK.format(check=check, name=p.name, marker=MARKER))
+        else:
+            checks.append(CHECK.format(size=p.size, name=p.name, marker=MARKER))
     return HARNESS.format(
         name=name, prototype=prototype(params), arrays="\n".join(arrays), call=", ".join(p.name for p in params),
         checks="".join(checks), marker=MARKER,
@@ -412,7 +448,7 @@ def expected_costs(programs: list[Program]) -> list[float]:
             continue
     if programs and all(p.name in recorded for p in programs):
         return [recorded[p.name][1] for p in programs]
-    return [float(math.prod(p.shape.values()) if p.shape else 1) for p in programs]
+    return [float(math.prod(v for v in p.shape.values() if isinstance(v, int)) or 1) for p in programs]
 
 
 FRESH_ENV = "MERLIN_OOT_FRESH"
