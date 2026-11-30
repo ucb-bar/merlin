@@ -57,6 +57,18 @@ def test_staging_copies_the_selection_with_digests(tmp_path):
         library.stage(prompts, tmp_path / "out")
 
 
+def test_agent_templates_are_separate_from_the_optimization_library():
+    from merlin.agent import prompts
+
+    package = DESIGNS.parents[1] / "src" / "merlin"
+    assert not (package / "prompts").exists()
+    assert prompts.ROOT == package / "agent" / "prompts"
+    assert "You are working inside a harness" in prompts.text("developer/harness")
+    assert library.prompt_root() == DESIGNS.parents[1] / "lib" / "prompts"
+    assert (library.prompt_root() / "mechanisms/catalog.json").is_file()
+    assert not any(p.id.startswith(("developer/", "turns/", "roles/")) for p in library.load())
+
+
 def test_every_library_prompt_parses():
     for prompt in library.load():
         assert prompt.body.strip(), prompt.id

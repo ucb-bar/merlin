@@ -11,6 +11,8 @@ Optimization guidance for compiler-author agents, written per architecture class
 | `method/` | Finding the bottleneck, exploring schedules, what counts as evidence, generalization |
 | `mechanisms/` | Optimization mechanisms by facet, with `catalog.json` listing their trait requirements |
 
+The agent’s [run templates](../../src/merlin/agent/prompts/) define roles, turns, reviews and granted tools. The optimization guides here can be selected and staged independently for a compiler experiment.
+
 Each file starts with frontmatter whose values are JSON:
 
 ```
