@@ -28,7 +28,7 @@ merlin setup                                         # then use .venv/bin/merlin
 PYTHONPATH=src python3 -m merlin.common.checkout     # the same, before any Python has Merlin's dependencies
 ```
 
-- **`.env` files.** The root `.env` and each `examples/designs/<design>/.env` are copied from a checkout that is already configured. That is `$MERLIN_ENV_FROM` or `--from DIR` if set. Otherwise it is the nearest checkout around this one (the task checkout a worktree sits in, or the `main/` checkout), and then one under `$MERLIN_EXT_SEARCH`. Each copy starts with a comment naming where it came from. Paths into the source checkout point here when this checkout has the file. Files that only the source has built stay at the source. Runs (`MERLIN_OUT_ROOT`) stay local unless you pass `--share-runs`. If there is no source, the `.env.example` templates are copied and the empty variables are listed. An existing `.env` is kept unless you pass `--force`.
+- **`.env` files.** The root `.env` and each `examples/designs/<design>/.env` are copied from a checkout that is already configured. That is `$MERLIN_ENV_FROM` or `--from DIR` if set. Otherwise it is the nearest checkout around this one (the task checkout a worktree sits in, or the `main/` checkout), and then one under `$MERLIN_EXT_SEARCH`. `$MERLIN_ENV_CEILING` (`:`-separated directories, like `GIT_CEILING_DIRECTORIES`) stops the walk up at the first of them it reaches. Each copy starts with a comment naming where it came from. Paths into the source checkout point here when this checkout has the file. Files that only the source has built stay at the source. Runs (`MERLIN_OUT_ROOT`) stay local unless you pass `--share-runs`. If there is no source, the `.env.example` templates are copied and the empty variables are listed. An existing `.env` is kept unless you pass `--force`.
 - **Cache.** A block at the end of the root `.env` points `MERLIN_CACHE` at the source checkout's cache, and the uv, pip, model and ccache caches under it ([docs/cache.md](docs/cache.md)). The worktree has no cache of its own.
 - **Python.** The environment goes in `.venv`, which git ignores. If `MERLIN_VENV` names a shared venv, `.venv` is a small overlay on it and nothing is installed. Otherwise, `uv venv` and `uv pip install -e '.[test]'` run with the shared uv cache and hard links. `uv pip` does not write a `uv.lock`, and the repository keeps none.
 - **Simulators.** `merlin oot sims --check` runs for each design, and setup prints the engine each fidelity level would use on this host. A missing simulator is only a warning.
@@ -78,7 +78,7 @@ pip install -e '.[test]'
 pytest tests/unit
 ```
 
-`tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables.
+`tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables. Every `MERLIN_<DESIGN>_FACTS` (`MERLIN_GEMMINI_FACTS`, `MERLIN_ATLAS_FACTS`, `MERLIN_GEMMINI_MX_FACTS`) names a `merlin circt extract --out` directory, and `MERLIN_CIRCT_FACTS` names the directory holding them as `gemmini/`, `atlas/` and `gemmini-mx/`. The one file is `MERLIN_GEMMINI_DONOR_FACTS`, the donor introspection `facts.json` that `tests/unit/contracts/test_hardware_facts.py` compares the extracted values against.
 
 ## Frontend: model2MLIR bundles
 

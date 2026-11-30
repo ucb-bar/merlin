@@ -81,8 +81,15 @@ class Runner:
         return [c for c in self.commands if word in c]
 
 
+@pytest.fixture(autouse=True)
+def _ceiling(tmp_path, monkeypatch):
+    """The search for a source stops at the test's own directory, wherever pytest puts it (a task checkout
+    around the temporary directory would otherwise be found)."""
+    monkeypatch.setenv(checkout.CEILING_ENV, str(tmp_path))
+
+
 def _env(**extra):
-    return {"PATH": os.environ.get("PATH", ""), **extra}
+    return {"PATH": os.environ.get("PATH", ""), checkout.CEILING_ENV: os.environ[checkout.CEILING_ENV], **extra}
 
 
 def _setup(dest, runner, **options):
@@ -104,6 +111,7 @@ def test_the_source_is_the_nearest_configured_checkout_around_a_worktree(task, t
     main = _checkout(tmp_path / "main" / "merlin")
     (main / ".env").write_text("A=1\n")
     assert checkout.find_source(top, _env()) == main  # the main/ checkout beside the tasks
+    assert checkout.find_source(top, _env(MERLIN_ENV_CEILING=str(tmp_path / "tasks"))) is None  # main/ is above
 
 
 def test_rebase_moves_the_checkouts_own_paths_and_keeps_what_only_the_source_built(task):
