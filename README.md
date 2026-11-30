@@ -63,7 +63,7 @@ pip install -e '.[test]'
 pytest tests/unit
 ```
 
-`tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables.
+`tests/integration` runs both tools on the real Gemmini and Atlas inputs when their paths are set. The test files list the variables. Every `MERLIN_<DESIGN>_FACTS` (`MERLIN_GEMMINI_FACTS`, `MERLIN_ATLAS_FACTS`, `MERLIN_GEMMINI_MX_FACTS`) names a `merlin circt extract --out` directory, and `MERLIN_CIRCT_FACTS` names the directory holding them as `gemmini/`, `atlas/` and `gemmini-mx/`. The one file is `MERLIN_GEMMINI_DONOR_FACTS`, the donor introspection `facts.json` that `tests/unit/contracts/test_hardware_facts.py` compares the extracted values against.
 
 ## Frontend: model2MLIR bundles
 
