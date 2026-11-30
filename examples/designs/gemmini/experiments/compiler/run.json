@@ -110,6 +110,8 @@
           "run",
           "--verdict",
           "--fidelity",
+          "cycle-approx",
+          "--escalate",
           "cycle-accurate",
           "--count",
           "3",
