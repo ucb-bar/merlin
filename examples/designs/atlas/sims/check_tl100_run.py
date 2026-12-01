@@ -53,7 +53,7 @@ def check(platform: Path, kit: Path, uart: Path, summary: Path, tested_elf_sha25
     for item in manifest["deployment"]["hash_ranges"]:
         output = kit / "reference" / f"output_{item['index']:03}.bin"
         digest = file_sha256(output)
-        expected_hashes.append(f"HASH {item['name']} {item['role']} {digest}")
+        expected_hashes.append(f"HASH {item['id']} {item['role']} {digest}")
     if rows[1 + len(descriptors):-1] != expected_hashes:
         raise ValueError("guest output hashes differ from the checked reference")
     return {"status": "PASS", "elf_sha256": expected_elf, "hardware": identity,

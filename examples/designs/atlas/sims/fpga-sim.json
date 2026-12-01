@@ -48,6 +48,11 @@
           "sw/workloads/p26-chip-pmu-check.json": "9b819174e590075c71ace501f128602ceaf9e422247b115073038672b13fb8bc",
           "sw/workloads/p26-chip-hello_world/hello_world.elf": "f0209ed123eaaa5dc8b5b405c61cc6e663504404bea135caa8f63d55bf9b74dc",
           "sw/workloads/p26-chip-pop-nan.json": "b90ac5f3289ac56287b6d471e28d4bdbd9d6cd913bc4c3418bbb4a97d32f6e82"
+        },
+        "guest_dram": {
+          "base": 2147483648,
+          "capacity_bytes": 17179869184,
+          "evidence": "TL100 Golden Gate elaboration, build-rpmu-tethered-tl100.log: bring-up AXI memory [0x80000000, 0x480000000) and FASED MainMemory_1 16 GiB allocation."
         }
       },
       "binaries": {},
