@@ -4,6 +4,8 @@ The shared FireSim image emulates the tapeout configuration and the bring-up FPG
 
 ## From export to a checked ELF
 
+The active migration branches retain Nicolas Reed's original Merlin, Atlas and model2MLIR commits. The standalone `atlascc` checkout at `ca987ca` pins Merlin at `8d83ef009`, Atlas at `59b2a933`, and model2MLIR at `0a1cf419`. The TL100 integration used the active Merlin and Atlas worktrees with the standalone CLI and board-runner code from that checkout. The pinned model2MLIR commit is also the active model2MLIR branch tip.
+
 | Step | Code owner | Artifacts to inspect |
 | --- | --- | --- |
 | Export | Atlas TorchAO applies the admitted FP8 pack and exponent policy to a fixed-shape PyTorch program. It records operand roles, axis reductions, and state in the saved export. | Model archive, policy, PT2, source verification |
