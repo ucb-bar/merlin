@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 
+from merlin.infra.artifacts import file_sha256
 from merlin.oot.engines.drivers.firesim import measurements, reported, same
 
 
@@ -15,13 +16,12 @@ def check(platform: Path, kit: Path, uart: Path, summary: Path, tested_elf_sha25
     manifest = json.loads((kit / "manifest.json").read_text())
     pmu = manifest["runner"]["pmu"]
     pins = profile["remote"]
-    profile_digest = hashlib.sha256(profile_path.read_bytes()).hexdigest()
+    profile_digest = file_sha256(profile_path)
     if (pmu["agfi"], pmu["profile_sha256"]) != (pins["agfi"], profile_digest):
         raise ValueError("kit was built for a different FireSim profile")
     expected_elf = manifest["sizes"]["chip"]["sha256"]
-    with (kit / "chip.elf").open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != expected_elf or tested_elf_sha256 != expected_elf:
-            raise ValueError("run ELF digest differs from the checked kit")
+    if file_sha256(kit / "chip.elf") != expected_elf or tested_elf_sha256 != expected_elf:
+        raise ValueError("run ELF digest differs from the checked kit")
     console = uart.read_text(errors="replace")
     identity = reported(console, summary.read_text(errors="replace"))
     if any(not same(identity.get(key), value) for key, value in pins.items()):
@@ -52,8 +52,7 @@ def check(platform: Path, kit: Path, uart: Path, summary: Path, tested_elf_sha25
     expected_hashes = []
     for item in manifest["deployment"]["hash_ranges"]:
         output = kit / "reference" / f"output_{item['index']:03}.bin"
-        with output.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = file_sha256(output)
         expected_hashes.append(f"HASH {item['name']} {item['role']} {digest}")
     if rows[1 + len(descriptors):-1] != expected_hashes:
         raise ValueError("guest output hashes differ from the checked reference")

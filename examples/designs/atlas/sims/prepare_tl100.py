@@ -55,7 +55,10 @@ def prepare(source, out, *, manager_driver=None):
                     listed[name] = digest
             for name, digest in (listed | pinned).items():
                 with archive.extractfile(entries[name]) as stream:
-                    actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                    sha256 = hashlib.sha256()
+                    for chunk in iter(lambda: stream.read(CHUNK_BYTES), b""):
+                        sha256.update(chunk)
+                    actual = sha256.hexdigest()
                 if actual != digest or name in listed and actual != listed[name]:
                     raise ValueError(f"checksum mismatch for {name}")
                 if name in pinned:
