@@ -31,9 +31,9 @@ class Param:
         return f"{'' if self.output else 'const '}{self.ctype} *{self.name}"
 
 
-def signature(text: str) -> list[Param]:
+def signature(text: str, *, dialects=()) -> list[Param]:
     """The parameters of ``forward`` under ``merlin.c``: the function's arguments, then its results."""
-    module = ir.parse(text)
+    module = ir.parse(text, dialects=dialects)
     func = next(op for op in module.walk() if op.name == "func.func" and op.sym_name.data == "forward")
     kind = func.function_type
     params = [

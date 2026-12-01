@@ -219,6 +219,26 @@ def _cast_to(value, element: str):
     return np.asarray(value).astype(_compute_dtype(element))
 
 
+def _fma_f32(a, b, c):
+    """Evaluate an IEEE binary32 fused multiply-add with one rounding."""
+    product = np.asarray(a, dtype=np.float64) * np.asarray(b, dtype=np.float64)
+    c = np.asarray(c, dtype=np.float64)
+    total = product + c
+    # The product is exact in binary64. Recover the sign of the sum's lost bits
+    # with FastTwoSum, using the operand with the larger magnitude first.
+    product_first = np.abs(product) >= np.abs(c)
+    large = np.where(product_first, product, c)
+    small = np.where(product_first, c, product)
+    residual = small - (total - large)
+    # Every binary32 midpoint has an even binary64 significand. Round inexact
+    # binary64 intermediates to odd so the following binary32 cast resolves ties
+    # in the direction of the exact sum. Preserve exact sums and nonfinite results.
+    even = (total.view(np.uint64) & np.uint64(1)) == 0
+    adjust = even & np.isfinite(total) & (residual != 0)
+    direction = np.copysign(np.inf, residual)
+    return np.where(adjust, np.nextafter(total, direction), total).astype(np.float32)
+
+
 def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] | None = None):
     """One scalar op of a region, over numpy arrays (or scalars). Returns its result."""
     name = op.name
@@ -339,6 +359,8 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
                 y = 1.0 / np.sqrt(x)
             elif name == "math.sqrt":
                 y = np.sqrt(x)
+            elif name == "math.fma" and element == "f32":
+                return _fma_f32(*args)
             elif name == "math.roundeven":
                 y = np.rint(x)
             elif name == "math.round":
@@ -1049,7 +1071,7 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     raise ReferenceError("the function has no func.return")
 
 
-def parse(text: str):
+def parse(text: str, *, dialects=()):
     """Parse MLIR with this module's own upstream dialect context."""
     from xdsl.context import Context
     from xdsl.dialects.arith import Arith
@@ -1063,7 +1085,7 @@ def parse(text: str):
     from xdsl.parser import Parser
 
     context = Context(allow_unregistered=True)
-    for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf):
+    for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, *dialects):
         context.load_dialect(dialect)
     return Parser(context, text).parse_module()
 

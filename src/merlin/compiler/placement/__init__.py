@@ -112,7 +112,7 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
             "shared_operands": plan.get("shared_operands", False), "sites": plan.get("sites", {})}
 
 
-def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None, identity=None) -> Placement:
+def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None, identity=None, dialects=()) -> Placement:
     """Place every contraction site of a normalized (and transformed) program."""
     from merlin.compiler.discovery import discover
 
@@ -120,7 +120,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     if len(set(names)) != len(names) or HOST in names:
         raise PlacementError(f"units must have distinct names other than {HOST!r}: {names}")
     plan = _validate(plan or {}, names)
-    module = ir.parse(text)
+    module = ir.parse(text, dialects=dialects)
     ops = list(ir.entry_function(module).body.block.ops)
     indices = [i for i, op in enumerate(ops) if ir.integer_contraction(op) or ir.float_contraction(op)]
     site_name = _site_names(ops, indices)

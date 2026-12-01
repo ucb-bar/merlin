@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, StringAttr
 from xdsl.dialects.func import FuncOp
+from xdsl.ir import Dialect
 from xdsl.utils.exceptions import ParseError
 from xdsl.utils.hints import isa
 
@@ -85,6 +86,7 @@ class Bundle:
     path: Path
     manifest: dict[str, Any]
     programs: tuple[Program, ...]
+    dialects: tuple[Dialect, ...] = ()
 
     @property
     def format(self) -> str:
@@ -193,7 +195,8 @@ def _verify_file(directory: Path, file: str, record: Any, name: str) -> None:
         raise BundleError(f"{name}: {file} differs from its recorded sha256")
 
 
-def _program(bundle_dir: Path, record: dict[str, Any], problems: list[str]) -> Program | None:
+def _program(bundle_dir: Path, record: dict[str, Any], problems: list[str],
+             dialects: tuple[Dialect, ...]) -> Program | None:
     name = record.get("name")
     _fields(record, name if isinstance(name, str) else "program", name=str, dir=str, entry=str, arguments=list, results=list)
     files = record.get("files")
@@ -225,7 +228,7 @@ def _program(bundle_dir: Path, record: dict[str, Any], problems: list[str]) -> P
         return program
     _verify_file(directory, "model.mlir", files["model.mlir"], name)
     try:
-        module = ir.parse(program.mlir_path.read_text())
+        module = ir.parse(program.mlir_path.read_text(), dialects=dialects)
     except (OSError, ParseError, ValueError) as error:
         problems.append(f"{name}: cannot read the model.mlir signature: {error}")
         return program
@@ -256,16 +259,16 @@ def _program(bundle_dir: Path, record: dict[str, Any], problems: list[str]) -> P
     return program
 
 
-def open_bundle(path: str | Path) -> Bundle:
+def open_bundle(path: str | Path, *, dialects: tuple[Dialect, ...] = ()) -> Bundle:
     """Admit a bundle: schema, file hashes and argument/result storage; raises ``BundleError``."""
     try:
-        return _open_bundle(path)
+        return _open_bundle(path, dialects)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, EOFError, zipfile.BadZipFile) as error:
         prefix = "" if isinstance(error, BundleError) else "invalid bundle: "
         raise BundleError(prefix + " ".join(str(error).splitlines())) from error
 
 
-def _open_bundle(path: str | Path) -> Bundle:
+def _open_bundle(path: str | Path, dialects: tuple[Dialect, ...]) -> Bundle:
     path = Path(path)
     manifest_path = path / "bundle.json"
     if not manifest_path.is_file():
@@ -283,7 +286,7 @@ def _open_bundle(path: str | Path) -> Bundle:
     if not names or len(set(names)) != len(names):
         problems.append(f"programs must be non-empty and uniquely named, got {names}")
     for record in manifest["programs"]:
-        program = _program(path, record, problems)
+        program = _program(path, record, problems, dialects)
         if program is not None:
             programs.append(program)
     by_name = {program.name: program for program in programs}
@@ -308,7 +311,7 @@ def _open_bundle(path: str | Path) -> Bundle:
                             f"{argument.dtype}{list(argument.shape)}")
     if problems:
         raise BundleError("; ".join(problems))
-    return Bundle(path, manifest, tuple(programs))
+    return Bundle(path, manifest, tuple(programs), dialects)
 
 
 __all__ = ["Argument", "Bundle", "BundleError", "Program", "Result", "SCHEMA", "TensorRef",

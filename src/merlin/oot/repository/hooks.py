@@ -492,7 +492,8 @@ def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | Non
 # ---- lowering a model for a repository ----------------------------------------------------------------
 
 
-def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_level: str = "final") -> dict[str, Any]:
+def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_level: str = "final",
+          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None) -> dict[str, Any]:
     """Lower ``bundle`` the way this repository asked, and check that it can take the result.
 
     The recipe must be within ``schemes.json`` (else :class:`HookRefusal` before any work), the
@@ -517,7 +518,8 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     if problems:
         raise HookRefusal(problems)
     lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level,
-                             tile_recipe=recipe["recipe"] if recipe else None)
+                             tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
+                             tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type)
     write(lowered, out, hooks.plan)
     from merlin.contracts import load_design, write_design
 
@@ -533,7 +535,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     for result in lowered:
         from merlin.oot.repository.forms import forms_of
 
-        rows = forms_of(result.text)
+        rows = forms_of(result.text, dialects=dialects)
         census: dict[str, int] = {}
         for row in rows:
             census[row["form"]] = census.get(row["form"], 0) + 1

@@ -59,6 +59,7 @@ from typing import Any
 import numpy as np
 
 from merlin.api import load_bundle, prepare
+from merlin.common import cache
 from merlin.compiler.frontend import sections as cut
 from merlin.infra.artifacts import file_sha256
 from merlin.verification import reference
@@ -465,17 +466,16 @@ def grade(repo: Path, bundle: Path, *, granularity: str = "auto", program: str |
 
 
 def _view(bundle: Path, name: str, dest: Path) -> Path:
-    """A one-program bundle over ``bundle``'s files (links, no copies): admitting it hashes and prepares
-    that program only, so grading one section does not re-admit every other."""
+    """A one-program bundle with local hard links where possible, so grading hashes and prepares only that program."""
     manifest = json.loads((bundle / "bundle.json").read_text())
     (record,) = [p for p in manifest["programs"] if p["name"] == name]
     directory = dest / record["dir"]
     directory.mkdir(parents=True)
     for file in record["files"]:
-        (directory / file).symlink_to((bundle / record["dir"] / file).resolve())
+        cache.link((bundle / record["dir"] / file).resolve(), directory / file)
     recipe = (manifest.get("quantization") or {}).get("recipe") or {}
     if recipe.get("path") and (bundle / recipe["path"]).is_file():
-        (dest / recipe["path"]).symlink_to((bundle / recipe["path"]).resolve())
+        cache.link((bundle / recipe["path"]).resolve(), dest / recipe["path"])
     (dest / "bundle.json").write_text(json.dumps({**manifest, "programs": [record]}, indent=1) + "\n")
     return dest
 

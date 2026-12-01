@@ -73,6 +73,18 @@ def read_npz(path: Path) -> dict[str, np.ndarray]:
         return {key: data[key] for key in data.files}
 
 
+def load_arguments(program) -> list[np.ndarray]:
+    """Read argument values in the order of an admitted frontend program."""
+    files, values = {}, []
+    for argument in program.arguments:
+        ref = argument.tensor
+        if ref.file not in files:
+            read = read_safetensors if ref.file.endswith(".safetensors") else read_npz
+            files[ref.file] = read(program.directory / ref.file)
+        values.append(files[ref.file][ref.key])
+    return values
+
+
 @dataclass
 class ProgramData:
     arguments: list[np.ndarray]
