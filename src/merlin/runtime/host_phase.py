@@ -2,11 +2,17 @@
 
 import json
 from dataclasses import dataclass, fields
+from math import prod
 from pathlib import Path
 
-from xdsl.dialects.builtin import ArrayAttr, BoolAttr, DictionaryAttr, ModuleOp
+from xdsl.dialects.arith import ConstantOp
+from xdsl.dialects.builtin import (
+    ArrayAttr, BoolAttr, CompileTimeFixedBitwidthType, DictionaryAttr, IndexType, ModuleOp, NoneAttr, i8,
+)
 from xdsl.dialects.func import FuncOp, ReturnOp
+from xdsl.dialects.memref import AllocOp, MemRefType, ViewOp
 from xdsl.ir import Block, Region
+from xdsl.rewriter import Rewriter
 
 from merlin.common.paths import env as config_env
 from merlin.compiler.discovery import discover
@@ -15,6 +21,7 @@ from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.processes import run
 
 from .artifact import llvm_tool, link_input
+from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
 
@@ -147,3 +154,37 @@ def outline_host(inputs, outputs, operations):
     module = ModuleOp([function])
     module.verify()
     return print_generic(module)
+
+
+def place_host_temporaries(function: FuncOp) -> int:
+    """Replace fixed allocations in a bufferized phase with a caller-owned temporary arena."""
+    block = function.body.block
+    allocations = []
+    size = 0
+    alignment = HOST_TEMPORARY_ALIGNMENT
+    for op in function.walk():
+        if not isinstance(op, AllocOp):
+            continue
+        typ = op.memref.type
+        required = op.alignment.value.data if op.alignment is not None else 1
+        element = typ.element_type
+        if (op.parent is not block or op.operands or not isinstance(typ.layout, NoneAttr)
+                or not isinstance(typ.memory_space, NoneAttr) or any(n < 0 for n in typ.get_shape())
+                or not isinstance(element, CompileTimeFixedBitwidthType)
+                or required < 1 or alignment % required):
+            raise ValueError("host temporary requires a static dense entry-block allocation")
+        size = -(-size // alignment) * alignment
+        allocations.append((op, size))
+        size += max(1, prod(typ.get_shape()) * element.compile_time_size)
+    if not allocations:
+        return 0
+
+    scratch = block.insert_arg(MemRefType(i8, (size,)), len(block.args))
+    if function.arg_attrs is not None:
+        function.arg_attrs = ArrayAttr([*function.arg_attrs, DictionaryAttr({})])
+    function.update_function_type()
+    for op, offset in allocations:
+        displacement = ConstantOp.from_int_and_width(offset, IndexType())
+        view = ViewOp(scratch, displacement, [], op.memref.type)
+        Rewriter.replace_op(op, [displacement, view])
+    return size

@@ -5,7 +5,7 @@ import pytest
 
 from merlin.runtime.abi import Param, signature
 from merlin.runtime.graph import link_regions
-from merlin.runtime.static import static_driver
+from merlin.runtime.static import HOST_TEMPORARY_ALIGNMENT, static_driver
 
 
 @pytest.mark.parametrize("native", [
@@ -88,5 +88,44 @@ int main(void) {
 }
 """)
     binary = tmp_path / "mixed"
+    subprocess.run([cc, "-std=c11", "-pedantic-errors", "-O2", source, "-o", binary], check=True)
+    subprocess.run([binary], check=True)
+
+
+def test_static_driver_reuses_temporary_storage_between_host_regions(tmp_path):
+    cc = shutil.which("cc")
+    if cc is None:
+        pytest.skip("C compiler is required")
+    regions = [dict(target="host", inputs=[src], outputs=[dest]) for src, dest in (("x", "y"), ("y", "z"))]
+    graph = link_regions(regions, ["z"], lambda _: None, inputs=["x"])
+    types = {slot: Param(slot, "i32", (1,)) for slot in ("x", "y", "z")}
+    native = [Param("input", "i32", (1,)), Param("output", "i32", (1,), output=True)]
+    driver = static_driver(graph, inputs=["x"], returns=["z"], types=types,
+                           entries=[("store", native), ("load", native)],
+                           host_temporaries={"store": 32, "load": 64})
+    assert driver.workspace_bytes == HOST_TEMPORARY_ALIGNMENT + 64
+    source = tmp_path / "temporary.c"
+    source.write_text(driver.source + """
+static int8_t *first;
+void store(const int32_t *input, int32_t *out, int8_t *temporary) {
+    first = temporary;
+    temporary[31] = 9;
+    *out = *input + 1;
+}
+void load(const int32_t *input, int32_t *out, int8_t *temporary) {
+    temporary[63] = 3;
+    *out = first == temporary ? *input + temporary[63] : 0;
+}
+int main(void) {
+    _Alignas(64) unsigned char workspace[128];
+    int32_t x = 1, result = 0;
+    const void *inputs[] = {&x};
+    void *outputs[] = {&result};
+    if (merlin_forward(NULL, inputs, outputs, workspace + 1, sizeof(workspace)) != -1) return 1;
+    if (merlin_forward(NULL, inputs, outputs, workspace, sizeof(workspace))) return 2;
+    return result != 5;
+}
+""")
+    binary = tmp_path / "temporary"
     subprocess.run([cc, "-std=c11", "-pedantic-errors", "-O2", source, "-o", binary], check=True)
     subprocess.run([binary], check=True)

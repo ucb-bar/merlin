@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 
-from .abi import prototype
+from .abi import Param, prototype
 
 ALIGNMENT = 16
+HOST_TEMPORARY_ALIGNMENT = 64
 
 
 @dataclass(frozen=True)
@@ -11,9 +12,11 @@ class StaticDriver:
     workspace_bytes: int
 
 
-def static_driver(graph, *, inputs, returns, types, entries):
+def static_driver(graph, *, inputs, returns, types, entries, host_temporaries=None):
     """Emit calls and allocate scratch using the linked graph's release schedule."""
     slots = {slot: f"inputs[{i}]" for i, slot in enumerate(inputs)}
+    host_temporaries = host_temporaries or {}
+    temporary_bytes = max(host_temporaries.values(), default=0)
     frames, free = {}, []
     workspace_bytes = 0
     declarations, calls = [], []
@@ -39,9 +42,12 @@ def static_driver(graph, *, inputs, returns, types, entries):
             expected += [(types[slot].element, types[slot].shape, True) for slot in step.outputs]
             if [(param.element, param.shape, param.output) for param in native] != expected:
                 raise ValueError(f"{entry}: native signature differs from the ordered graph slots")
-            declarations.append(prototype(native, named=False).replace("forward(", f"{entry}(", 1) + ";")
             pointers = [f"(const void *)({slots[slot]})" for slot in step.inputs]
             pointers += [f"(void *)({slots[slot]})" for slot in step.outputs]
+            if size := host_temporaries.get(entry):
+                native = (*native, Param("temporary", "i8", (size,), output=True))
+                pointers.append("host_temporary")
+            declarations.append(prototype(native, named=False).replace("forward(", f"{entry}(", 1) + ";")
             calls.append(f"  {entry}({', '.join(pointers)});")
         else:
             has_callbacks = True
@@ -65,9 +71,16 @@ def static_driver(graph, *, inputs, returns, types, entries):
              "  (void)context; (void)inputs; (void)outputs; (void)workspace; (void)capacity;"]
     if checks:
         lines.append(f"  if ({' || '.join(checks)}) return -1;")
+    alignment = ALIGNMENT
+    if temporary_bytes:
+        alignment = HOST_TEMPORARY_ALIGNMENT
+        offset = -(-workspace_bytes // alignment) * alignment
+        workspace_bytes = offset + temporary_bytes
     if workspace_bytes:
-        lines.extend([f"  if (!workspace || capacity < {workspace_bytes}u || (uintptr_t)workspace % {ALIGNMENT}u) return -1;",
+        lines.extend([f"  if (!workspace || capacity < {workspace_bytes}u || (uintptr_t)workspace % {alignment}u) return -1;",
                       "  unsigned char *scratch = workspace;"])
+    if temporary_bytes:
+        lines.append(f"  void *host_temporary = scratch + {offset}u;")
     if has_empty_slot:
         lines.append(f"  _Alignas({ALIGNMENT}) unsigned char empty[{ALIGNMENT}];")
     if has_callbacks:
