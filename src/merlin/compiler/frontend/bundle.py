@@ -16,7 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, StringAttr
+from xdsl.dialects.func import FuncOp
+from xdsl.utils.exceptions import ParseError
+from xdsl.utils.hints import isa
 
+from merlin.compiler.frontend import ir
 from merlin.infra.artifacts import file_sha256
 
 SCHEMA = "m2m.bundle"
@@ -49,6 +54,7 @@ class Argument:
     name: str
     kind: str  # input | parameter | buffer | constant
     tensor: TensorRef
+    target: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,62 +145,152 @@ def _stored_tensors(directory: Path, file: str, cache: dict) -> dict[str, tuple[
     return cache[file]
 
 
+def _argument_identity_problem(function: FuncOp, program: Program) -> str | None:
+    attrs = function.arg_attrs
+    if attrs is None:
+        return None
+    if not isa(attrs, ArrayAttr[DictionaryAttr]):
+        return "malformed function argument identities"
+    fields = ("prov.arg_name", "prov.arg_kind", "prov.arg_target")
+    if not any(key in entry.data for entry in attrs.data for key in fields):
+        return None
+    if len(attrs.data) != len(function.function_type.inputs.data) or len(attrs.data) != len(program.arguments):
+        return "argument identity count differs from the function signature or manifest"
+
+    for argument, entry in zip(program.arguments, attrs.data):
+        label = f"argument {argument.index} ({argument.name})"
+        target = argument.target
+        valid_target = target is None if argument.kind == "input" else isinstance(target, str)
+        expected = (StringAttr(argument.name), StringAttr(argument.kind),
+                    StringAttr(target) if isinstance(target, str) else None)
+        if (not valid_target or argument.tensor.key != argument.name
+                or tuple(entry.data.get(key) for key in fields) != expected):
+            return f"{label} identity differs from the function signature"
+        archive = "inputs" if argument.kind == "input" else "weights"
+        file = argument.tensor.file
+        if (file not in (f"{archive}.npz", f"{archive}.safetensors")
+                or not (program.directory / file).resolve().is_relative_to(program.directory)):
+            return f"{label} source {file!r} is not a program-local {archive} archive"
+        if file not in program.record["files"]:
+            return f"{file} lacks a recorded sha256"
+    return None
+
+
+def _fields(value: Any, where: str, **expected: type) -> None:
+    for key, kind in expected.items():
+        if type(value.get(key)) is not kind:
+            raise BundleError(f"{where}: malformed or missing {key}")
+
+
+def _verify_file(directory: Path, file: str, record: Any, name: str) -> None:
+    digest = record.get("sha256") if isinstance(record, dict) else None
+    if not isinstance(digest, str) or not digest:
+        raise BundleError(f"{name}: {file} lacks a recorded sha256")
+    path = directory / file
+    if not path.is_file():
+        raise BundleError(f"{name}: missing {file}")
+    if file_sha256(path) != digest:
+        raise BundleError(f"{name}: {file} differs from its recorded sha256")
+
+
 def _program(bundle_dir: Path, record: dict[str, Any], problems: list[str]) -> Program | None:
-    name = record["name"]
+    name = record.get("name")
+    _fields(record, name if isinstance(name, str) else "program", name=str, dir=str, entry=str, arguments=list, results=list)
+    files = record.get("files")
+    if not isinstance(files, dict):
+        raise BundleError(f"{name}: malformed or missing files table")
     directory = (bundle_dir / record["dir"]).resolve()
     if bundle_dir.resolve() not in directory.parents:
         problems.append(f"{name}: directory {record['dir']!r} leaves the bundle")
         return None
-    for file, expected in record["files"].items():
-        path = directory / file
-        if not path.is_file():
-            problems.append(f"{name}: missing {file}")
-        elif file_sha256(path) != expected["sha256"]:
-            problems.append(f"{name}: {file} differs from its recorded sha256")
-    if problems:
-        return None
-    cache: dict = {}
+    if "model.mlir" not in files:
+        raise BundleError(f"{name}: model.mlir lacks a recorded sha256")
     arguments = []
     for index, row in enumerate(record["arguments"]):
+        label = f"{name}: argument {index}"
+        _fields(row, label, index=int, name=str, kind=str, dtype=str, shape=list, source=str, key=str)
+        if row.get("target") is not None:
+            _fields(row, label, target=str)
         if row["index"] != index:
             problems.append(f"{name}: arguments are not in function order at {index}")
         ref = TensorRef(row["dtype"], tuple(row["shape"]), row["source"], row["key"])
-        stored = _stored_tensors(directory, ref.file, cache).get(ref.key)
-        if stored != (ref.dtype, ref.shape):
-            problems.append(f"{name}: argument {index} ({row['name']}) declares {ref.dtype}{list(ref.shape)}, "
-                            f"stored {stored}")
-        arguments.append(Argument(index, row["name"], row["kind"], ref))
+        arguments.append(Argument(index, row["name"], row["kind"], ref, row.get("target")))
     results = []
     for index, row in enumerate(record["results"]):
+        _fields(row, f"{name}: result {index}", dtype=str, shape=list, golden=str, key=str)
         ref = TensorRef(row["dtype"], tuple(row["shape"]), row["golden"], row["key"])
+        results.append(Result(index, ref))
+    program = Program(name, directory, record["entry"], tuple(arguments), tuple(results), record)
+    if problems:
+        return program
+    _verify_file(directory, "model.mlir", files["model.mlir"], name)
+    try:
+        module = ir.parse(program.mlir_path.read_text())
+    except (OSError, ParseError, ValueError) as error:
+        problems.append(f"{name}: cannot read the model.mlir signature: {error}")
+        return program
+    entries = [op for op in module.ops if isinstance(op, FuncOp) and op.sym_name.data == program.entry and op.body.blocks]
+    if len(entries) != 1:
+        problems.append(f"{name}: expected one definition of @{program.entry}, found {len(entries)}")
+    elif problem := _argument_identity_problem(entries[0], program):
+        problems.append(f"{name}: {problem}")
+    if problems:
+        return program
+    tensors = [(f"argument {arg.index} ({arg.name})", arg.tensor, "stored") for arg in arguments]
+    tensors.extend((f"result {res.index}", res.tensor, "golden") for res in results)
+    for file, expected in files.items():
+        relative = Path(file)
+        if not relative.parts or relative.is_absolute() or ".." in relative.parts or "\0" in file:
+            raise BundleError(f"{name}: malformed program file path {file!r}")
+        if file != "model.mlir":
+            _verify_file(directory, file, expected, name)
+    cache: dict = {}
+    for label, ref, storage in tensors:
+        if ref.file not in files:
+            raise BundleError(f"{name}: {ref.file} lacks a recorded sha256")
+        if any(type(dim) is not int for dim in ref.shape):
+            raise BundleError(f"{name}: {label} has a malformed shape")
         stored = _stored_tensors(directory, ref.file, cache).get(ref.key)
         if stored != (ref.dtype, ref.shape):
-            problems.append(f"{name}: result {index} declares {ref.dtype}{list(ref.shape)}, golden {stored}")
-        results.append(Result(index, ref))
-    return Program(name, directory, record["entry"], tuple(arguments), tuple(results), record)
+            problems.append(f"{name}: {label} declares {ref.dtype}{list(ref.shape)}, {storage} {stored}")
+    return program
 
 
 def open_bundle(path: str | Path) -> Bundle:
     """Admit a bundle: schema, file hashes and argument/result storage; raises ``BundleError``."""
+    try:
+        return _open_bundle(path)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, EOFError, zipfile.BadZipFile) as error:
+        prefix = "" if isinstance(error, BundleError) else "invalid bundle: "
+        raise BundleError(prefix + " ".join(str(error).splitlines())) from error
+
+
+def _open_bundle(path: str | Path) -> Bundle:
     path = Path(path)
     manifest_path = path / "bundle.json"
     if not manifest_path.is_file():
         raise BundleError(f"{path} has no bundle.json")
     manifest = json.loads(manifest_path.read_text())
+    _fields(manifest, "bundle manifest", format=str, programs=list)
+    _fields(manifest["workload"], "workload", name=str)
     if manifest.get("schema") != SCHEMA:
         raise BundleError(f"bundle schema {manifest.get('schema')!r} is not {SCHEMA!r}")
     problems: list[str] = []
     programs = []
-    names = [record["name"] for record in manifest.get("programs", [])]
+    if "bindings" in manifest:
+        _fields(manifest, "bundle manifest", bindings=list)
+    names = [record["name"] for record in manifest["programs"]]
     if not names or len(set(names)) != len(names):
         problems.append(f"programs must be non-empty and uniquely named, got {names}")
-    for record in manifest.get("programs", []):
+    for record in manifest["programs"]:
         program = _program(path, record, problems)
         if program is not None:
             programs.append(program)
     by_name = {program.name: program for program in programs}
     for binding in manifest.get("bindings", []):
         source, target = binding["from"], binding["to"]
+        _fields(source, "binding source", program=str, result=int)
+        _fields(target, "binding target", program=str, input=int)
         producer, consumer = by_name.get(source["program"]), by_name.get(target["program"])
         if producer is None or consumer is None:
             problems.append(f"binding {binding} names an unknown program")

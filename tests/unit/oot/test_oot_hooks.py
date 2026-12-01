@@ -271,6 +271,28 @@ def test_recipes_are_admitted_only_within_the_declared_schemes():
         "weight.granularity = 'channel'; this compiler consumes ['tensor']"]
 
 
+def test_capture_policy_changes_are_refused_before_oot_admission(tmp_path):
+    recipe = tmp_path / "recipe.json"
+    fixture = FIXTURES / "int8"
+    (tmp_path / "bundle.json").write_bytes((fixture / "bundle.json").read_bytes())
+    recipe.write_bytes((fixture / "recipe.json").read_bytes())
+    _edit(recipe, lambda r: r.update(why="A formatting and documentation edit."))
+    assert hooks.recipe_of(tmp_path)["recipe"]["why"] == "A formatting and documentation edit."
+    _edit(recipe, lambda r: r["framework_capture_policy"].update(calibration_count=1))
+    with pytest.raises(hooks.HookRefusal, match="recorded hash"):
+        hooks.recipe_of(tmp_path)
+
+
+def test_capture_policy_numeric_overflow_is_refused(tmp_path):
+    fixture = FIXTURES / "int8"
+    (tmp_path / "bundle.json").write_bytes((fixture / "bundle.json").read_bytes())
+    recipe = (fixture / "recipe.json").read_text()
+    (tmp_path / "recipe.json").write_text(recipe.replace('"calibration_count": 8', '"calibration_count": 1e400'))
+    with pytest.raises(hooks.HookRefusal) as refusal:
+        hooks.recipe_of(tmp_path)
+    assert refusal.value.problems == ["cannot read quantization recipe"]
+
+
 # ---- lowering a model for a repository --------------------------------------------------------------
 
 
@@ -297,3 +319,19 @@ def test_lower_uses_the_repository_plan_and_admits_its_forms(tmp_path):
     _edit(repo / hooks.SCHEMES, lambda s: s["weight"].update(granularity=["tensor"]))
     with pytest.raises(hooks.HookRefusal, match="weight.granularity"):
         hooks.lower(repo, FIXTURES / "int8", [gemmini], tmp_path / "out3")
+
+
+@pytest.mark.parametrize("malformed", ["path", "schema", "sha256", "container", "nul-path"])
+def test_malformed_int8_recipe_reference(tmp_path, malformed):
+    manifest = json.loads((FIXTURES / "int8" / "bundle.json").read_text())
+    if malformed == "container":
+        manifest["quantization"] = [manifest["quantization"]]
+    elif malformed == "nul-path":
+        manifest["quantization"]["recipe"]["path"] = "recipe\0.json"
+    else:
+        del manifest["quantization"]["recipe"][malformed]
+    (tmp_path / "bundle.json").write_text(json.dumps(manifest))
+    with pytest.raises(hooks.HookRefusal) as refusal:
+        hooks.recipe_of(tmp_path)
+    assert refusal.value.problems == [
+        "bundle requires a complete quantization recipe reference (path, schema, sha256)"]
