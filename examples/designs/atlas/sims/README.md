@@ -66,6 +66,18 @@ The Merlin wrapper settings cap `max-cycles` at 2,000,000,000 until the
 manager's driver has been verified to accept higher values. The image's
 reference suite also used `+fesvr-step-size=128`.
 
+After the compiled workload exits, use the manager's observed ELF digest and
+hardware summary to check the UART record against the exact kit.
+
+```sh
+python3 examples/designs/atlas/sims/check_tl100_run.py PLATFORM_DIR KIT_DIR UARTLOG HW_CFG_SUMMARY \
+    --tested-elf-sha256 DIGEST
+```
+
+The check requires the image identity, successful guest completion, every
+ordered PMU event, and the exact output hash. It emits a JSON receipt with both
+guest cycles and FireSim timing.
+
 ## What a host sets
 
 | variable | used by | points to |
