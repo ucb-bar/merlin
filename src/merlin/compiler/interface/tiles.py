@@ -131,10 +131,9 @@ def reuse_candidates(function, designs):
     return candidates
 
 
-def materialize_tiles(module, designs, recipe):
+def _source_tiles(module, designs, recipe, mappings=None):
     units = {d.name: d for d in designs}
-    bound = []
-    for op in list(module.walk()):
+    for op in module.walk():
         if ir.op_name(op) != SOURCE:
             continue
         attrs = {k: getattr(op.attributes.get(k), "data", None) for k in PINS}
@@ -142,8 +141,22 @@ def materialize_tiles(module, designs, recipe):
         if design is None:
             raise InterfaceError("source tile requires a configured design")
         verify_tile(op, design)
+        if mappings is not None and attrs["mapping"] not in mappings:
+            raise InterfaceError("source tile mapping is unavailable from the selected compiler")
         if not recipe or any(recipe.get(k) != attrs[k] for k in ("design_sha256", "mapping", "contract_sha256")):
             raise InterfaceError("source tile requires its bound numerical recipe")
+        yield op, design, attrs
+
+
+def verified_tile_values(module, designs, recipe, mappings=None):
+    """Extend admission only to the SSA values covered by a selected tile contract."""
+    return frozenset(value for op, _, _ in _source_tiles(module, designs, recipe, mappings)
+                     for value in (*op.operands, *op.results))
+
+
+def materialize_tiles(module, designs, recipe):
+    bound = []
+    for op, design, attrs in list(_source_tiles(module, designs, recipe)):
         replacement = tile_op(design, attrs["mapping"], op.operands)
         Rewriter.replace_op(op, replacement)
         bound.append(attrs)

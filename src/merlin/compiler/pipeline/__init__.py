@@ -132,7 +132,7 @@ class Lowered:
     dispatch_search: dict[str, Any] | None = None
 
 
-def _run(text: str, arguments: list[np.ndarray]) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
+def _run(text: str, arguments: list[np.ndarray], *, dialects=()) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Outputs and every recorded int8 conversion, including those committed inside dispatches."""
     from merlin.verification import reference
     from merlin.verification.interface import evaluate_dispatch
@@ -150,7 +150,7 @@ def _run(text: str, arguments: list[np.ndarray]) -> tuple[list[np.ndarray], dict
         elif results:
             record(op, results[0])
 
-    return reference.evaluate(reference.parse(text), arguments, substitute=substitute), conversions
+    return reference.evaluate(reference.parse(text, dialects=dialects), arguments, substitute=substitute), conversions
 
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None) -> dict[str, Any]:
@@ -158,11 +158,11 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
     from merlin.compiler.normalize.check import _arguments, read_conversions
 
     arguments = _arguments(bundle_dir, prepared.name)
-    before = before or _run(prepared.prepared_text, arguments)
-    after = _run(text, normalized.bind(arguments))
+    before = before or _run(prepared.prepared_text, arguments, dialects=prepared.dialects)
+    after = _run(text, normalized.bind(arguments), dialects=prepared.dialects)
     outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
                for a, b in zip(before[0], after[0], strict=True)]
-    read = read_conversions(prepared.prepared_text)
+    read = read_conversions(prepared.prepared_text, dialects=prepared.dialects)
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
     return {"ok": all(outputs) and not differing, "outputs_bit_exact": outputs,
@@ -179,7 +179,7 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
 
     def measure(candidate):
         nonlocal reference
-        trial = ir.parse(text)
+        trial = ir.parse(text, dialects=prepared.dialects)
         outline(ir.entry_function(trial), candidate.regions, kinds)
         stamp(trial, prepared.name, candidate.units)
         trial.verify()
@@ -187,7 +187,8 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
         trial_text = ir.print_generic(trial)
         pin = hashlib.sha256(trial_text.encode()).hexdigest()
         if pin not in verified:
-            reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name))
+            reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
+                                          dialects=prepared.dialects)
             if not check(bundle.path, prepared, normalized, trial_text, before=reference)["ok"]:
                 raise ValueError("dispatch alternative failed the independent interface check")
             verified.add(pin)
@@ -209,12 +210,16 @@ def _refuse_forbidden(placement: Any, designs: list[Any]) -> None:
 
 
 def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | None = None, *,
-          check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None) -> list[Lowered]:
+          check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
+          elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None) -> list[Lowered]:
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
+    from functools import partial
+
     from merlin.api import _bundle
     from merlin.compiler.frontend import prepare
     from merlin.compiler.interface import verify as verify_interface
     from merlin.compiler.interface.materialize import outline, stamp
+    from merlin.compiler.interface.tiles import materialize_tiles, reuse_candidates, verified_tile_values
     from merlin.compiler.normalize import normalize
     from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
     from merlin.compiler.normalize.cse import eliminate_common
@@ -225,10 +230,15 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     plan = load_plan(plan)
     if dispatch_runner and plan["placement"].get("automatic") is None:
         raise PlanError("a dispatch runner requires automatic placement")
-    bundle = _bundle(bundle)
+    bundle = _bundle(bundle, dialects=dialects)
+    dialects = dialects or bundle.dialects
     results = []
     start = time.perf_counter()
-    programs = prepare(bundle)
+    allowed_units = plan["placement"].get("units")
+    tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
+    verify_tiles = partial(verified_tile_values, designs=tile_designs, recipe=tile_recipe, mappings=tile_mappings)
+    programs = prepare(bundle, elements=elements, verify_tiles=verify_tiles,
+                       dialects=dialects, storage_type=storage_type)
     intake_s = time.perf_counter() - start
     for prepared in programs:
         clock = _Clock({"intake_s": round(intake_s, 3)})
@@ -250,7 +260,8 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
             if check_level == "each":
                 from merlin.compiler.normalize.check import _arguments
 
-                reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name))
+                reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
+                                              dialects=dialects)
                 report = check(bundle.path, prepared, normalized, ir.print_generic(module), before=reference)
                 checks.append({"after": row["pass"], **report})
                 if not report["ok"]:
@@ -270,14 +281,10 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         if plan["placement"].get("automatic") is not None:
             from merlin.common.digest import sha256_file
             identity = [sha256_file(bundle.path / "bundle.json"), prepared.name, normalized.record()["weight_layouts"]]
-        placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity)
+        placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity, dialects=dialects)
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds)
-        from merlin.compiler.interface.tiles import materialize_tiles, reuse_candidates
-
-        allowed_units = plan["placement"].get("units")
-        tile_designs = [d for d in designs if allowed_units is None or d.name in allowed_units]
         tiles = materialize_tiles(module, tile_designs, tile_recipe)
         placed = placement.record()
         if tiles:

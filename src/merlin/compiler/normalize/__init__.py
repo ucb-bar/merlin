@@ -66,7 +66,7 @@ class Normalized:
 
 def normalize(prepared: Any) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified."""
-    module = ir.parse(prepared.prepared_text)
+    module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
     kinds = {a.index: a.kind for a in prepared.program.arguments}
     names = {a.index: a.name for a in prepared.program.arguments}

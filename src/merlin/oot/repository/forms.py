@@ -78,12 +78,12 @@ def form_of(dispatch: Any) -> str:
     return form_name(features)
 
 
-def forms_of(text: str) -> list[dict[str, Any]]:
+def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
     """``{form, sites, unit}`` for every dispatch of a ``merlin_iface`` module, in program order."""
     from merlin.compiler.frontend import ir
 
     rows = []
-    for op in ir.entry_function(ir.parse(text)).body.block.ops:
+    for op in ir.entry_function(ir.parse(text, dialects=dialects)).body.block.ops:
         if _name(op) == f"{DIALECT}.tile":
             rows.append({"form": "dispatch_tile", "sites": [], "unit": op.attributes["unit"].data,
                          "mapping": op.attributes["mapping"].data})

@@ -21,13 +21,13 @@ from merlin.compiler.frontend import prepare as _prepare
 from merlin.runtime.native import run_oot_session
 
 
-def load_bundle(path: str | Path) -> Bundle:
+def load_bundle(path: str | Path, *, dialects=()) -> Bundle:
     """Admit a bundle: manifest, file hashes, argument/result and session bindings."""
-    return open_bundle(path)
+    return open_bundle(path, dialects=dialects)
 
 
-def _bundle(bundle: Bundle | str | Path) -> Bundle:
-    return bundle if isinstance(bundle, Bundle) else open_bundle(bundle)
+def _bundle(bundle: Bundle | str | Path, *, dialects=()) -> Bundle:
+    return bundle if isinstance(bundle, Bundle) else open_bundle(bundle, dialects=dialects)
 
 
 def prepare(bundle: Bundle | str | Path) -> list[FrontendProgram]:
@@ -55,13 +55,15 @@ def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:
     return results
 
 
-def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, check: str = "final") -> list[Any]:
+def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, check: str = "final",
+          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None) -> list[Any]:
     """Lower every program to ``merlin_iface`` for the units ``designs`` describe, steered by a
     ``merlin.plan`` plan (``merlin.compiler.pipeline``); each result is checked bit for bit
     against its prepared program unless ``check`` is ``"none"``."""
     from merlin.compiler.pipeline import lower as _lower
 
-    return _lower(_bundle(bundle), designs, plan, check_level=check)
+    return _lower(bundle, designs, plan, check_level=check, elements=elements,
+                  dialects=dialects, storage_type=storage_type)
 
 
 def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3,

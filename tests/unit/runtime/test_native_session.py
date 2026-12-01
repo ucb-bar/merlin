@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from merlin.compiler.frontend import open_bundle, prepare
+from merlin.compiler.frontend.bundle import Argument, Bundle, Program, Result, TensorRef
 from merlin.runtime.abi import signature
 from merlin.runtime.native_session import read_outputs, write_harness
 
@@ -34,6 +35,25 @@ def test_only_external_inputs_can_be_overridden(tmp_path):
         write_harness(tmp_path, bundle, {}, {("step", 1): np.array([1.5])}, _phases(bundle))
     with pytest.raises(ValueError, match="positive int32"):
         write_harness(tmp_path, bundle, {"step": False}, {}, _phases(bundle))
+
+
+def test_harness_uses_authored_storage_mapping(tmp_path):
+    values = np.array([255, 128], dtype=np.uint8)
+    np.savez(tmp_path / "inputs.npz", x=values)
+    argument = Argument(0, "x", "input", TensorRef("ui8", (2,), "inputs.npz", "x"))
+    result = Result(0, TensorRef("ui8", (2,), "outputs.npz", "out0"))
+    program = Program("forward", tmp_path, "forward", (argument,), (result,), {"files": {"inputs.npz": {}}})
+    bundle = Bundle(tmp_path, {}, (program,))
+    phases = [(signature("""
+    func.func @forward(%x: tensor<2xi8>) -> tensor<2xi8> {
+      func.return %x : tensor<2xi8>
+    }"""), {})]
+    args = tmp_path, bundle, {}, {}, phases
+    with pytest.raises(ValueError, match="compiled signature differs from binding"):
+        write_harness(*args)
+    harness, _ = write_harness(*args, storage_type=lambda binding: "i8")
+    assert (tmp_path / "arguments.bin").read_bytes() == values.tobytes()
+    assert "emit(0, out_0_0, 2);" in harness.read_text()
 
 
 def test_readback_validates_complete_live_bytes(tmp_path):

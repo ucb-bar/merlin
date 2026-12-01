@@ -32,13 +32,13 @@ def _arguments(bundle_dir: Path, program: str) -> list[np.ndarray]:
     return [files[row["source"]][row["key"]] for row in record["arguments"]]
 
 
-def read_conversions(text: str) -> set[int]:
+def read_conversions(text: str, *, dialects=()) -> set[int]:
     """Indices of the recorded int8 conversions some result of the function depends on."""
     from xdsl.ir import Operation
 
     from merlin.compiler.frontend import ir
 
-    function = ir.entry_function(ir.parse(text))
+    function = ir.entry_function(ir.parse(text, dialects=dialects))
     block = function.body.block
     live, stack = set(), [block.last_op]
     while stack:
@@ -57,6 +57,7 @@ def check(bundle_dir: str | Path, prepared: Any, normalized: Normalized) -> dict
     from merlin.verification.numerical import conversion_index
 
     arguments = _arguments(Path(bundle_dir), prepared.name)
+    dialects = getattr(prepared, "dialects", ())
 
     def run(text: str, args: list[np.ndarray]) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
         conversions: dict[int, np.ndarray] = {}
@@ -65,13 +66,13 @@ def check(bundle_dir: str | Path, prepared: Any, normalized: Normalized) -> dict
             if (k := conversion_index(op)) is not None:
                 conversions[k] = np.array(results[0], copy=True)
 
-        return reference.evaluate(reference.parse(text), args, observe=observe), conversions
+        return reference.evaluate(reference.parse(text, dialects=dialects), args, observe=observe), conversions
 
     before, before_conv = run(prepared.prepared_text, arguments)
     after, after_conv = run(normalized.text, normalized.bind(arguments))
     outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
                for a, b in zip(before, after, strict=True)]
-    read = read_conversions(prepared.prepared_text)
+    read = read_conversions(prepared.prepared_text, dialects=dialects)
     differing = sorted(k for k in read | (set(after_conv) & set(before_conv))
                        if k not in after_conv or not np.array_equal(before_conv[k], after_conv[k]))
     removed = sorted(set(before_conv) - set(after_conv) - read)

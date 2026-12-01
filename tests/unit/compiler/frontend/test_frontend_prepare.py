@@ -19,6 +19,51 @@ def test_fp32_program_is_prepared_unchanged():
     assert program.census["prepared"]["integer_contractions"] == 0
 
 
+def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(tmp_path):
+    import json
+    import struct
+
+    import numpy as np
+
+    from merlin.compiler.frontend.prepare import prepare_program
+    from merlin.infra.artifacts import file_sha256
+    from merlin.verification.numerical import load_arguments
+    from merlin.verification.reference import evaluate
+
+    directory = tmp_path / "forward"
+    directory.mkdir()
+    (directory / "model.mlir").write_text("""
+    builtin.module {
+      func.func @forward(%x: tensor<2xbf16>) -> tensor<2xbf16> {
+        func.return %x : tensor<2xbf16>
+      }
+    }""")
+    words = np.array([0x8000, 0x3F81], dtype="<u2")
+    for file, key in (("inputs.safetensors", "x"), ("outputs.safetensors", "out0")):
+        header = json.dumps({key: {"dtype": "BF16", "shape": [2],
+                                   "data_offsets": [0, words.nbytes]}}).encode()
+        (directory / file).write_bytes(struct.pack("<Q", len(header)) + header + words.tobytes())
+    tensor = {"index": 0, "dtype": "bf16", "shape": [2]}
+    files = ("model.mlir", "inputs.safetensors", "outputs.safetensors")
+    manifest = {"schema": "m2m.bundle", "format": "as_authored", "workload": {"name": "bf16"}, "programs": [{
+        "name": "forward", "dir": "forward", "entry": "forward",
+        "census": {"integer_contractions": 0},
+        "arguments": [{**tensor, "key": "x", "name": "x", "kind": "input", "source": "inputs.safetensors"}],
+        "results": [{**tensor, "key": "out0", "golden": "outputs.safetensors"}],
+        "files": {name: {"sha256": file_sha256(directory / name)} for name in files},
+    }]}
+    (tmp_path / "bundle.json").write_text(json.dumps(manifest))
+    bundle = open_bundle(tmp_path)
+    with pytest.raises(FrontendRefusal) as error:
+        prepare(bundle)
+    assert ("C06", "received") in _errors(error.value)
+    with pytest.raises(ValueError, match="require an as-authored program"):
+        prepare_program(bundle.program("forward"), "fp32", elements=frozenset({"bf16"}))
+    (program,) = prepare(bundle, elements=frozenset({"bf16"}))
+    (actual,) = evaluate(program.module, load_arguments(program.program))
+    np.testing.assert_array_equal(actual.view(np.uint16), words)
+
+
 def test_int8_program_lowers_every_quantize_and_keeps_contractions():
     bundle = open_bundle(FIXTURES / "int8")
     (program,) = prepare(bundle)
@@ -122,3 +167,32 @@ def test_quantize_admission_reads_the_received_op():
     from merlin.compiler.frontend.quant import admission_problems
 
     assert quantizes and all(admission_problems(op) == [] for op in quantizes)
+
+
+@pytest.mark.parametrize("from_path", [False, True])
+def test_lower_preserves_authored_dialect_and_storage(bundle_copy, from_path):
+    import json
+
+    from xdsl.dialects.memref import MemRef
+
+    from merlin.api import lower
+
+    root, rewrite = bundle_copy("fp32")
+    manifest_path = root / "bundle.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest_path.write_text(json.dumps({**manifest, "format": "as_authored"}))
+    rewrite("model.mlir", lambda text: text.replace('    "func.return"', """    %scratch = memref.alloc() : memref<1xi32>
+    memref.dealloc %scratch : memref<1xi32>
+    "func.return" """.rstrip()))
+    admitted = open_bundle(root, dialects=(MemRef,))
+    seen = []
+
+    def storage_type(binding):
+        seen.append(binding)
+        return binding.tensor.dtype
+
+    (lowered,) = lower(root if from_path else admitted, [], check="none",
+                       dialects=(MemRef,) if from_path else (), storage_type=storage_type)
+    assert '"memref.dealloc"' in lowered.text
+    program = admitted.program("forward")
+    assert seen == [*program.arguments, *program.results] * 2

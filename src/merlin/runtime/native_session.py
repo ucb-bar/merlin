@@ -47,12 +47,18 @@ def _argument(program, arg, supplied, files):
     return value
 
 
-def write_harness(out, bundle, repeats, inputs, phases):
+def write_harness(out, bundle, repeats, inputs, phases, *, storage_type=None):
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
         type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
     ):
         raise ValueError("repeat counts require declared phase names and positive int32 values")
+    def matches_storage(param, binding):
+        stored = binding.tensor.dtype
+        authored = storage_type(binding) if storage_type is not None else stored
+        return (param.element == authored and (authored == stored
+                or np.dtype(storage_dtype(authored)).itemsize == np.dtype(storage_dtype(stored)).itemsize))
+
     sources = session_bindings(bundle)
     pending = dict(inputs)
     phase_indexes = {p.name: i for i, p in enumerate(bundle.programs)}
@@ -76,7 +82,7 @@ def write_harness(out, bundle, repeats, inputs, phases):
                 if arg.kind == "input":
                     source = sources.get(key)
                     input_index += 1
-                if param.element != arg.tensor.dtype or param.shape != tuple(layouts.get(j, {}).get("bound_shape", arg.tensor.shape)):
+                if not matches_storage(param, arg) or param.shape != tuple(layouts.get(j, {}).get("bound_shape", arg.tensor.shape)):
                     raise ValueError(f"{p.name} argument {j}: compiled signature differs from binding")
                 if source is not None and source[0] != p.name:
                     arguments.append(output(*source))
@@ -100,7 +106,7 @@ def write_harness(out, bundle, repeats, inputs, phases):
                 else:
                     arguments.append(symbol)
             for j, (res, param) in enumerate(zip(p.results, params[len(p.arguments):], strict=True)):
-                if (param.element, param.shape) != (res.tensor.dtype, res.tensor.shape):
+                if not matches_storage(param, res) or param.shape != res.tensor.shape:
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")
                 symbol = output(p.name, j)
                 declarations.append(

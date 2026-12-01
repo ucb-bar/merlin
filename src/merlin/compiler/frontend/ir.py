@@ -20,19 +20,20 @@ from xdsl.dialects.linalg import Linalg
 from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
+from xdsl.ir import Dialect
 from xdsl.parser import Parser
 from xdsl.printer import Printer
 
 
-def context() -> Context:
+def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
     ctx = Context(allow_unregistered=True)
-    for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf):
+    for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, *dialects):
         ctx.load_dialect(dialect)
     return ctx
 
 
-def parse(text: str) -> ModuleOp:
-    return Parser(context(), text).parse_module()
+def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
+    return Parser(context(dialects=dialects), text).parse_module()
 
 
 def print_generic(module: ModuleOp) -> str:

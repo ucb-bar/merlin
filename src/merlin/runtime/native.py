@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,7 @@ from xdsl.dialects.builtin import StringAttr
 
 from merlin.common import cpu_pool
 from merlin.compiler.frontend import Bundle, ir, open_bundle, prepare
+from merlin.compiler.interface.tiles import verified_tile_values
 from merlin.contracts import load_design
 from merlin.infra.artifacts import file_sha256
 from merlin.oot import designs
@@ -50,16 +52,20 @@ def _run_driver(command, repo, values, timeout, env):
 
 
 def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None, engine=None, fidelity=None,
-                    timeout_s=600.0):
+                    timeout_s=600.0, authored_elements=frozenset(), dialects=(), storage_type=None):
     """Compile, link and run one session on its declared engine; return the last phase's output arrays.
 
     `inputs[(phase_name, input_ordinal)]` supplies new external inputs, including initial recurrent
     state. The default for each unbound input is its capture. `repeats` gives invocation counts by
     phase. Every downstream bound input uses the last live producer output. The supplied output
     directory must be fresh and retains the IR, compile records, ELF, engine output and result NPZ.
+    `authored_elements`, `dialects` and `storage_type` carry the provider's authored IR contract.
     """
     repo, out = Path(repo).resolve(), Path(out).resolve()
-    admitted = open_bundle(bundle.path if isinstance(bundle, Bundle) else Path(bundle).resolve())
+    if isinstance(bundle, Bundle):
+        dialects = dialects or bundle.dialects
+        bundle = bundle.path
+    admitted = open_bundle(Path(bundle).resolve(), dialects=dialects)
     manifest = load(repo)
     if manifest.kind != "compiler":
         raise ValueError("session execution requires an OOT compiler")
@@ -92,15 +98,20 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     objects, phases, placements = [], [], []
     with cpu_pool.slot(label="assemble OOT graph"):
         report = None
+        verify_tiles = None
         if manifest.input == IFACE:
             if contract is None:
                 raise ValueError("interface-input compiler requires a design")
-            report = hooks.lower(repo, admitted.path, [contract], lowered, check_level="none")
+            report = hooks.lower(repo, admitted.path, [contract], lowered, check_level="none",
+                                 elements=authored_elements, dialects=dialects, storage_type=storage_type)
             if not report["ok"]:
                 raise ValueError("OOT compiler does not accept all selected dispatches")
+            verify_tiles = partial(verified_tile_values, designs=[contract],
+                                   recipe=recipe["recipe"] if recipe else None, mappings=manifest.tile_mappings)
         if manifest.build:
             _run_driver(manifest.build, repo, {}, timeout_s, env)
-        for i, program in enumerate(prepare(admitted)):
+        prepared = prepare(admitted, elements=authored_elements, verify_tiles=verify_tiles, storage_type=storage_type)
+        for i, program in enumerate(prepared):
             phase = out / f"phase-{i}"
             compiled = phase / "compile"
             compiled.mkdir(parents=True)
@@ -113,7 +124,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             host = placement["executor"] == "host"
             if manifest.input == IFACE and not host:
                 directory = lowered / program.name
-                module = ir.parse((directory / "interface.mlir").read_text())
+                module = ir.parse((directory / "interface.mlir").read_text(), dialects=dialects)
                 record = json.loads((directory / "lowering.json").read_text())
                 layouts = {row["argument"]: row for row in record["normalized"]["weight_layouts"]}
                 values["context"] = str(directory / "context.json")
@@ -121,7 +132,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 module = program.module.clone()
             ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
             source.write_text(ir.print_generic(module))
-            params = signature(source.read_text())
+            params = signature(source.read_text(), dialects=dialects)
             if host:
                 artifact = compile_host(source, compiled, len(params), timeout_s)
             else:
@@ -136,7 +147,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 artifact = link_input(compiled, record, parameter_count=len(params))
             objects.append(_phase_object(tools, artifact, phase, i))
             phases.append((params, layouts))
-        harness, arguments = write_harness(out, admitted, repeats or {}, inputs or {}, phases)
+        harness, arguments = write_harness(out, admitted, repeats or {}, inputs or {}, phases, storage_type=storage_type)
         elf = out / "session.elf"
         if any(p["executor"] == "host" for p in placements):
             objects.append(Path(__file__).with_name("memref_copy.c"))
