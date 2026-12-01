@@ -38,3 +38,55 @@ def test_static_driver_compiles_native_prototypes_and_empty_slots(tmp_path, size
     source = tmp_path / "driver.c"
     source.write_text(driver.source)
     subprocess.run([cc, "-std=c11", "-pedantic-errors", "-fsyntax-only", source], check=True)
+
+
+def test_static_driver_executes_native_and_callback_regions(tmp_path):
+    cc = shutil.which("cc")
+    if cc is None:
+        pytest.skip("C compiler is required")
+    regions = [
+        dict(target="host", inputs=["input"], outputs=["a"]),
+        dict(target="device", inputs=["a"], outputs=["b"]),
+        dict(target="host", inputs=["b"], outputs=["result"]),
+    ]
+    graph = link_regions(regions, ["result"], lambda _: None, inputs=["input"])
+    types = {slot: Param(slot, "i32", (4,)) for slot in ("input", "a", "b", "result")}
+    native = [Param("source", "i32", (4,)), Param("out", "i32", (4,), output=True)]
+    driver = static_driver(graph, inputs=["input"], returns=["result"], types=types,
+                           entries=[("add_two", native), ("device_call", None), ("add_two", native)])
+    # Only two 16-byte values are live at once. The last host result can reuse the first one's storage.
+    assert driver.workspace_bytes == 32
+    source = tmp_path / "mixed.c"
+    source.write_text(driver.source + """
+void add_two(const int32_t *input, int32_t *out) {
+    for (int i = 0; i < 4; ++i) out[i] = input[i] + 2;
+}
+
+int device_call(void *context, const void *const *inputs, void *const *outputs) {
+    int factor = *(const int *)context;
+    if (factor < 0) return 7;
+    const int32_t *input = inputs[0];
+    int32_t *out = outputs[0];
+    for (int i = 0; i < 4; ++i) out[i] = input[i] * factor;
+    return 0;
+}
+
+int main(void) {
+    int32_t input[] = {-5, 0, 2, 11}, out[4] = {0};
+    const void *inputs[] = {input};
+    void *outputs[] = {out};
+    _Alignas(16) unsigned char workspace[32];
+    int factor = 3;
+    if (merlin_forward(&factor, inputs, outputs, workspace, 31) != -1) return 1;
+    factor = -1;
+    if (merlin_forward(&factor, inputs, outputs, workspace, 32) != 7) return 2;
+    for (int i = 0; i < 4; ++i) if (out[i] != 0) return 3;
+    factor = 3;
+    if (merlin_forward(&factor, inputs, outputs, workspace, 32) != 0) return 4;
+    for (int i = 0; i < 4; ++i) if (out[i] != (input[i] + 2) * factor + 2) return 5;
+    return 0;
+}
+""")
+    binary = tmp_path / "mixed"
+    subprocess.run([cc, "-std=c11", "-pedantic-errors", "-O2", source, "-o", binary], check=True)
+    subprocess.run([binary], check=True)
