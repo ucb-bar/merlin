@@ -39,7 +39,7 @@ from xdsl.dialects.builtin import ModuleOp, TensorType
 from xdsl.ir import Block
 
 from merlin.compiler.frontend import ir, quant
-from merlin.compiler.frontend.bundle import Bundle, Program
+from merlin.compiler.frontend.bundle import Bundle, Program, _argument_identity_problem
 from merlin.infra.artifacts import text_sha256
 
 ALLOWED_DIALECTS = {"builtin", "func", "linalg", "tensor", "arith", "math", "scf", "cf"}
@@ -186,6 +186,8 @@ def _signature_rule(module: ModuleOp, program: Program, checker: _Checker) -> No
         if actual != (result.tensor.dtype, result.tensor.shape):
             mismatches.append(f"result {result.index} is {actual}, golden {(result.tensor.dtype, result.tensor.shape)}")
     checker.check("C08", "E", mismatches, "signature differs from the bundle's bound tensors")
+    if problem := _argument_identity_problem(function, program):
+        checker.check("C08", "E", [problem], problem)
 
 
 def _trace_to_source(value: Any) -> str:

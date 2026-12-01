@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from merlin.common.digest import canonical_sha256
 from merlin.oot.repository.manifest import IFACE, Manifest
 
 PLAN = "global-opt/plan.json"
@@ -352,21 +353,48 @@ def check_families(manifest: Manifest, design: Path | None) -> tuple[list[str], 
 
 def recipe_of(bundle: Path) -> dict[str, Any] | None:
     """``{path, sha256, recipe}`` for a bundle's quantization recipe, or None for a bundle without one."""
-    record = json.loads((Path(bundle) / "bundle.json").read_text())
-    reference = (record.get("quantization") or {}).get("recipe") or {}
-    if not reference.get("path"):
-        return None
-    path = (Path(bundle) / reference["path"]).resolve()
-    if not path.is_relative_to(Path(bundle).resolve()):
-        raise HookRefusal(["quantization recipe must be stored in the bundle"])
-    payload = path.read_bytes()
-    digest = hashlib.sha256(payload).hexdigest()
-    recipe = json.loads(payload)
-    # Historical quant_recipe bundles store a canonical policy hash distinct from
-    # the serialization. Tile bundles explicitly bind the stored recipe bytes.
-    if recipe.get("schema") == "merlin.oot.tile_recipe.v1" and reference.get("sha256") != digest:
-        raise HookRefusal(["quantization recipe differs from its recorded hash"])
-    return {"path": str(path), "sha256": digest, "recipe": recipe}
+    reason = "bundle requires a complete quantization recipe reference (path, schema, sha256)"
+    try:
+        record = json.loads((Path(bundle) / "bundle.json").read_text())
+        if not isinstance(record["format"], str):
+            raise HookRefusal([reason])
+        quantization = record.get("quantization")
+        required = record["format"] == "int8"
+        if not required and (quantization is None or quantization == {}):
+            return None
+        reference = quantization["recipe"]
+        filename, schema, recorded = (reference[key] for key in ("path", "schema", "sha256"))
+        if not all(isinstance(value, str) and value for value in (filename, schema, recorded)):
+            raise HookRefusal([reason])
+        if required and schema != "quant_recipe":
+            raise HookRefusal(["int8 bundle requires a quant_recipe capture policy"])
+        root = Path(bundle).resolve()
+        path = (root / filename).resolve()
+        if not path.is_relative_to(root):
+            raise HookRefusal(["quantization recipe must be stored in the bundle"])
+        reason = "cannot read quantization recipe"
+        payload = path.read_bytes()
+        recipe = json.loads(payload)
+        if not isinstance(recipe, dict):
+            raise HookRefusal(["quantization recipe must be an object"])
+        if recipe.get("schema") != schema:
+            raise HookRefusal(["quantization recipe differs from its recorded schema"])
+        # PT2E binds the canonical policy. Typed tiles bind the serialized bytes.
+        digest = actual = hashlib.sha256(payload).hexdigest()
+        if schema == "quant_recipe":
+            fields = {"status", "activation", "weight", "families", "accumulator_dtype", "bias_domain"}
+            if missing := fields - recipe.keys():
+                raise HookRefusal(["quantization recipe misses capture policy fields: " + ", ".join(sorted(missing))])
+            actual = canonical_sha256({k: v for k, v in recipe.items() if k not in {"why", "recipe_sha256"}})
+            if recipe.get("recipe_sha256", actual) != actual:
+                raise HookRefusal(["quantization recipe differs from its embedded policy hash"])
+        if recorded != actual:
+            raise HookRefusal(["quantization recipe differs from its recorded hash"])
+        return {"path": str(path), "sha256": digest, "recipe": recipe}
+    except HookRefusal:
+        raise
+    except (KeyError, TypeError, AttributeError, ValueError, OSError, RuntimeError) as error:
+        raise HookRefusal([reason]) from error
 
 
 def _admit(declared: Any, actual: Any, where: str, problems: list[str]) -> None:
