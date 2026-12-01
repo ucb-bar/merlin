@@ -62,9 +62,11 @@ that the guest reports the expected results. The 228-counter header at
 Atlas’s `tools/f2-pmu/build_payload.py` from the standalone CLI. See the
 [compiler pipeline and replay evidence](../../../../docs/atlas-tl100.md).
 
-The Merlin wrapper settings cap `max-cycles` at 2,000,000,000 until the
-manager's driver has been verified to accept higher values. The image's
-reference suite also used `+fesvr-step-size=128`.
+Use `+max-cycles=2000000000 +fesvr-step-size=128` for smoke runs. The
+pinned FireSim scheduler parses `max-cycles` through `atoi`. The bundled driver
+also narrows that value to a signed 32-bit integer. A run that needs more
+cycles requires the manager's bounded wall-clock watchdog without a cycle
+plusarg, or a separately verified driver.
 
 After the compiled workload exits, use the manager's observed ELF digest and
 hardware summary to check the UART record against the exact kit.
