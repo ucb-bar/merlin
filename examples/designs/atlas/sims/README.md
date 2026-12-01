@@ -59,7 +59,8 @@ UART output for each workload. Confirm the run used this profile's AGFI and
 that the guest reports the expected results. The 228-counter header at
 `sw/pmu_check-src/tile_pmu_platform.h` belongs to this image. Set
 `ATLAS_F2_PMU_PLATFORM` to the staged `platform.json` when packaging with
-Atlas’s `tools/f2-pmu/build_payload.py` from the standalone CLI. See the
+the Atlas deployment CLI. The standalone `atlascc` checkout wraps this CLI in
+`tools/f2-pmu/build_payload.py`. See the
 [compiler pipeline and replay evidence](../../../../docs/atlas-tl100.md).
 
 Use `+max-cycles=2000000000 +fesvr-step-size=128` for smoke runs. The
