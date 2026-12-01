@@ -224,7 +224,6 @@ def grade(specs: list[str], bundle: Path, *, program: str | None = None, count: 
     unchanged version reuses its earlier outcomes from the runs cache, keyed by the site's operands
     as well as its program (``keep`` and ``$MERLIN_OOT_FRESH=1`` turn that off).
     """
-    tools = tools or execution.Tools.find()
     seed = eval_seed(seed)
     out = out or execution.default_out(f"qualify-{engine or fidelity or execution.DEFAULT_FIDELITY}", seed)
     options = dict(program=program, count=count, seed=seed, engine=engine, fidelity=fidelity, max_macs=max_macs,
@@ -258,14 +257,15 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, count, see
                             dict(zip("mkn", s.shape))) for s in chosen]  # fmt: skip
         report = execution.RunReport.chosen(choice, seed, [{"name": s.name, **s.describe()} for s in chosen],
                                             str(lane_out))  # fmt: skip
-        identity = None if keep else execution._identity(version.repo, manifest, report, tools, isa,
+        selected = tools or execution.Tools.find(repo=version.repo)
+        identity = None if keep else execution._identity(version.repo, manifest, report, selected, isa,
                                                          batch=choice.engine.batch)  # fmt: skip
         keys = [execution._key({**identity, "operands": digest}, p, i, seed) if identity else None
                 for i, (p, digest) in enumerate(zip(programs, digests, strict=True))]  # fmt: skip
         lanes.append(versions.Lane(
             version, manifest, resolve(version.repo), programs, report, lane_out, keys=keys,
             found=[execution._reused(key) if key else None for key in keys], costs=[float(s.macs) for s in chosen],
-            shares=[(p.text, i) for i, p in enumerate(programs)], skip=bool(refused), finish=_describe(chosen),
+            shares=[(p.text, i) for i, p in enumerate(programs)], skip=bool(refused), finish=_describe(chosen), tools=selected,
         ))  # fmt: skip
         refusals.append(refused)
 

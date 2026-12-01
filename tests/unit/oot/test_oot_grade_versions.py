@@ -5,6 +5,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -106,6 +107,7 @@ def fake(tmp_path, monkeypatch):
 
     def compile_and_link(repo, command, plan, program, index, seed, dest, **kwargs):
         with lock:
+            assert kwargs["tools"].library == repo / "runtime/libprovider.a"
             state["compiled"].append((repo.name, program.name))
             state["expected"].add(id(kwargs["expected"]))
         dest.mkdir(parents=True, exist_ok=True)
@@ -124,7 +126,7 @@ def fake(tmp_path, monkeypatch):
     for module in (versions, execution):
         monkeypatch.setattr(module, "load", lambda repo: manifest)
         monkeypatch.setattr(module, "resolve", lambda repo: None)
-    monkeypatch.setattr(execution.Tools, "find", staticmethod(lambda: type("T", (), {"compile_env": lambda s: {}})()))
+    monkeypatch.setattr(execution.Tools, "find", staticmethod(lambda *, repo: SimpleNamespace(compile_env=dict, library=repo / "runtime/libprovider.a")))
     monkeypatch.setenv(execution.FRESH_ENV, "1")
     for name in SPEED:  # the runs cache keys outcomes by the tree: trees that differ in speed differ in content
         (tmp_path / name).mkdir()
@@ -193,7 +195,7 @@ def test_each_version_alone_gets_the_same_verdict(tmp_path, fake):
                              count=3, seed=9, out=tmp_path / "o", sims=tmp_path / "sims")  # fmt: skip
     for version, report in zip(grading.versions, grading.reports, strict=True):
         alone = execution.run(version.repo, fidelity="functional", count=3, seed=9, out=tmp_path / f"a-{version.label}",
-                              sims=tmp_path / "sims", tools=execution.Tools.find())  # fmt: skip
+                              sims=tmp_path / "sims", tools=execution.Tools.find(repo=version.repo))  # fmt: skip
         assert [(o.program, o.passed, o.cycles) for o in report.results] == \
                [(o.program, o.passed, o.cycles) for o in alone.results]  # fmt: skip
 
@@ -204,6 +206,18 @@ def test_unchanged_versions_reuse_their_outcomes(tmp_path, fake, monkeypatch):
     monkeypatch.setenv(cache.ROOT_ENV, str(tmp_path / "cache"))
     monkeypatch.delenv(execution.FRESH_ENV)
     monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    from merlin.runtime.host_phase import HostProfile
+
+    archive = tmp_path / "provider.a"
+    archive.write_bytes(b"original")
+    original_find = execution.Tools.find
+
+    def find(*, repo):
+        tools = original_find(repo=repo)
+        tools.profile = HostProfile(device_link_inputs=(archive,))
+        return tools
+
+    monkeypatch.setattr(execution.Tools, "find", staticmethod(find))
     specs = [str(tmp_path / n) for n in ("slow", "fast")]
     first = versions.grade(specs, fidelity="functional", count=2, seed=5, out=tmp_path / "1", sims=tmp_path / "sims")
     fake["compiled"].clear()
@@ -211,6 +225,36 @@ def test_unchanged_versions_reuse_their_outcomes(tmp_path, fake, monkeypatch):
     assert fake["compiled"] == [] and second.simulations == 0
     assert all(o.reused for r in second.reports for o in r.results)
     assert first.comparison()["cycles"] == second.comparison()["cycles"]
+
+    archive.write_bytes(b"changed")
+    third = versions.grade(specs, fidelity="functional", count=2, seed=5, out=tmp_path / "3", sims=tmp_path / "sims")
+    assert len(fake["compiled"]) == third.simulations == 4
+    assert not any(o.reused for r in third.reports for o in r.results)
+
+def test_grading_reruns_after_external_startup_header_changes(tmp_path, fake, monkeypatch):
+    from merlin.runtime.toolchain import NativeToolchain
+
+    monkeypatch.delenv(execution.FRESH_ENV)
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    checkout = tmp_path / "checkout"
+    include = checkout / "include"
+    include.mkdir(parents=True)
+    header = include / "value.h"
+    header.write_text("#define VALUE 1\n")
+    startup = checkout / "startup.c"
+    startup.write_text('#include "value.h"\nint startup(void) { return VALUE; }\n')
+    (checkout / "script.ld").touch()
+    native = NativeToolchain("cc", "objcopy", "bin", ".", (), ("include",), ("startup.c",), "script.ld", checkout)
+    repo = tmp_path / "fast"
+    tools = execution.Tools.find(repo=repo)
+    tools.native, tools.tests, tools.runtime = native, checkout, lambda: [startup]
+    options = dict(fidelity="functional", count=1, seed=5, tools=tools, sims=tmp_path / "sims")
+    first = execution.run(repo, out=tmp_path / "first", **options)
+    assert first.passed
+    header.write_text("#define VALUE 2\n")
+    second = execution.run(repo, out=tmp_path / "second", **options)
+    assert second.passed and not second.results[0].reused
+    assert len(fake["compiled"]) == 2
 
 
 def test_the_cli_grades_several_versions(tmp_path, fake, capsys):

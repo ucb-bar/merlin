@@ -56,8 +56,11 @@ as shell exports for your own shell.
   - its compile and build commands
   - the program and its seeded inputs
   - the engine build's pinned digests and settings
-  - the target and ISA
+  - the target, ISA, and declared provider link file digests
   - the code of Merlin's harness and reference
+
+  Provider toolchains and verbatim provider link tokens bypass outcome reuse because
+  the files they read can extend beyond the cache key.
 
   A key that is already known reuses the outcome; the check's detail says so, and how long it saved.
   When every program is known, even the repository's build step is skipped. Measured on the Gemmini

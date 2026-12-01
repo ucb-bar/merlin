@@ -217,7 +217,6 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
     verdict. Each version's phases go to ``<out>/<label>/phase-<i>`` (``places`` overrides the
     directories); with ``sandbox`` the bundle and every version's directory are hidden from compiles.
     """
-    tools = tools or execution.Tools.find()
     if engine is None and fidelity is None:
         fidelity = "cycle-accurate"
     out = Path(out or _default_out(Path(bundle), engine, fidelity)).resolve()

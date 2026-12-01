@@ -85,6 +85,7 @@ from merlin.oot.grading.run import (
     Param,
     Tools,
     _array,
+    _grading_artifact,
     default_out,
     inputs_for,
     prototype,
@@ -92,7 +93,6 @@ from merlin.oot.grading.run import (
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
-from merlin.runtime.artifact import link_input
 
 SCHEMA = "merlin.oot.rocc_trace"
 FACTS_SCHEMA = "merlin.circt_facts"
@@ -836,7 +836,7 @@ def rtl_checks(
     protocol = protocol_for(manifest.target, design)
     rtl = load_facts(facts_path(facts, manifest.target, design), protocol)
     policy = forbidden.load(manifest.target, design)
-    tools = tools or Tools.find()
+    tools = tools or Tools.find(repo=repo)
     spike(tools)  # raises ToolsMissing before any work
     seed = eval_seed(seed)
     programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
@@ -890,12 +890,12 @@ def _trace(repo, command, plan, program: Program, index: int, seed: int, dest: P
     record = json.loads((dest / "compile" / "compile.json").read_text())
     params = signature(program.text)
     try:
-        artifact = link_input(dest / "compile", record, parameter_count=len(params))
+        artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
     except ValueError as exc:
         return f"link: {exc}"
     (dest / "trace.c").write_text(trace_harness(program.name, params, inputs_for(params, seed, index)))
     elf = dest / f"{program.name}.trace.elf"
-    error = tools.link([dest / "trace.c", artifact], elf)
+    error = tools.link([dest / "trace.c", artifact], elf, link_inputs=libraries)
     if error:
         return f"link: {error}"
     try:

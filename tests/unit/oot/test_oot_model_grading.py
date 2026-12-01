@@ -88,7 +88,7 @@ def _sites(fake, tmp_path, *names, **options):
                          tools=_tools(), **options)  # fmt: skip
 
 
-def _tools():
+def _tools(*, repo=None):
     return SimpleNamespace(compile_env=dict, bin="")
 
 

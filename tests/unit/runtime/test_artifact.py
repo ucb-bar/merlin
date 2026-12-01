@@ -6,7 +6,7 @@ import pytest
 
 from merlin.infra.toolchains import ToolNotFound
 from merlin.oot.engines.base import ToolsMissing
-from merlin.runtime.artifact import _llvm_tool, link_input
+from merlin.runtime.artifact import llvm_tool, link_input
 from merlin.runtime.toolchain import Tools
 
 MODULE = """module {
@@ -30,7 +30,7 @@ def returned_stage(path, text=MODULE):
 def tools_present():
     try:
         for name in ("mlir-translate", "llc"):
-            _llvm_tool(name)
+            llvm_tool(name)
     except ToolNotFound as error:
         pytest.skip(str(error))
 

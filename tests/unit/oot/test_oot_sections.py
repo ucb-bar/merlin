@@ -164,7 +164,7 @@ def _fake_engine(monkeypatch, tmp_path, cycles):
         return execution.Outcome(program.name, program.family, {}, True, cycles=cycles(len(seen))), None
 
     monkeypatch.setattr(execution, "_build", build)
-    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls: Tools()))
+    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls, *, repo: Tools()))
     sims = fake_sims(tmp_path / "sims", monkeypatch, "cycle-approx")
     return make_compiler(tmp_path / "repo"), sims, seen
 

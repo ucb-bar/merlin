@@ -151,20 +151,19 @@ def _run(args) -> int:
         timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
     )  # fmt: skip
     try:
-        tools = execution.Tools.find()
         out = args.out or execution.default_out(args.engine or options["fidelity"], options["seed"])
         disk.check_free(out, what="merlin oot run", cap=disk.size(disk.GRADE_FLOOR))
         base = execution.baseline_repo(args.baseline, args.baseline_from_env)
-        report = execution.run(_repo(args), out=out / "candidate" if base else out, tools=tools, **options)
+        report = execution.run(_repo(args), out=out / "candidate" if base else out, **options)
         baseline = None
         if base:
-            baseline = execution.run(base.resolve(), out=out / "baseline", tools=tools, **options)
+            baseline = execution.run(base.resolve(), out=out / "baseline", **options)
         if args.escalate:  # programs the engine read no result for are judged on another fidelity
             again = {k: options[k] for k in ("count", "families", "max_dim", "sandbox", "timeout_s", "isa", "unpinned",
                                              "sims", "design", "jobs")}  # fmt: skip
             for repo, one in ((_repo(args), report), (base, baseline)):
                 if one is not None:
-                    execution.escalate(repo.resolve(), one, fidelity=args.escalate, tools=tools, **again)
+                    execution.escalate(repo.resolve(), one, fidelity=args.escalate, **again)
     except (execution.ToolsMissing, disk.DiskFull) as exc:
         if args.verdict:  # a host without the engine (or without disk) is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)

@@ -1,0 +1,216 @@
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from merlin.infra.toolchains import ToolNotFound
+from merlin.runtime.artifact import llvm_tool
+from merlin.runtime.host_phase import HostProfile, compile_host
+from merlin.runtime.toolchain import NativeToolchain, Tools
+
+_LINKER_SCRIPT = "SECTIONS { .startup : { *(.startup) } } INSERT AFTER .text;\n"
+
+
+@pytest.fixture
+def cc():
+    compiler = shutil.which("cc")
+    if compiler is None:
+        pytest.skip("a native C compiler is required")
+    return compiler
+
+
+def test_bf16_host_phase_uses_injected_allocator(tmp_path, cc):
+    try:
+        for name in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    source = tmp_path / "source.mlir"
+    source.write_text("""
+module {
+  func.func private @touch(memref<131072xf32>)
+  func.func @forward(%in: tensor<1xf32>) -> tensor<1xbf16> {
+    %tmp = memref.alloc() : memref<131072xf32>
+    %zero = arith.constant 0 : index
+    %x = tensor.extract %in[%zero] : tensor<1xf32>
+    memref.store %x, %tmp[%zero] : memref<131072xf32>
+    func.call @touch(%tmp) : (memref<131072xf32>) -> ()
+    %a = memref.load %tmp[%zero] : memref<131072xf32>
+    %b = arith.truncf %a : f32 to bf16
+    %empty = tensor.empty() : tensor<1xbf16>
+    %out = tensor.insert %b into %empty[%zero] : tensor<1xbf16>
+    return %out : tensor<1xbf16>
+  }
+}
+""")
+    compiled = tmp_path / "compile"
+    compiled.mkdir()
+    artifact = compile_host(source, compiled, 2, 30, profile=HostProfile(expand_bf16=True, target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text("""
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+extern void forward(const uint32_t *, uint16_t *);
+static _Alignas(64) unsigned char memory[131072 * sizeof(float) + 64];
+static unsigned allocs, frees;
+
+void *__wrap_malloc(size_t size) {
+  if (allocs != frees || size > sizeof(memory))
+    abort();
+  ++allocs;
+  return memory;
+}
+
+void __wrap_free(void *ptr) {
+  if (ptr != memory || allocs != frees + 1)
+    abort();
+  ++frees;
+}
+
+void touch(float *ptr) {
+  if ((void *)ptr != memory)
+    abort();
+}
+
+int main(void) {
+  const uint32_t inputs[] = {0x3f808000, 0x3f818000, 0x80000000, 0x7f800000};
+  const uint16_t wanted[] = {0x3f80, 0x3f82, 0x8000, 0x7f80};
+  for (unsigned i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i) {
+    uint16_t out = 0xffff;
+    forward(&inputs[i], &out);
+    if (out != wanted[i] || allocs != i + 1 || frees != i + 1)
+      return 1;
+  }
+  return 0;
+}
+""")
+    exe = tmp_path / "program"
+    subprocess.run([cc, runner, artifact, "-Wl,--wrap=malloc", "-Wl,--wrap=free", "-o", exe], check=True,
+                   capture_output=True)
+    subprocess.run([exe], check=True, capture_output=True, timeout=30)
+
+
+@pytest.mark.parametrize(("suffix", "option", "link_only"), [
+    (".c", "-include", False),
+    (".c", "-specs", False),
+    (".c", "--specs=", True),
+    (".c++", None, False),
+])
+def test_provider_link_preserves_flags_and_compiles_sources(tmp_path, monkeypatch, suffix, option, link_only):
+    gcc = shutil.which("gcc")
+    if gcc is None:
+        pytest.skip("GCC is required")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    for tool in ("cc", "objcopy"):
+        (runtime / tool).symlink_to(gcc)
+    (runtime / "script.ld").write_text(_LINKER_SCRIPT)
+    (runtime / "cycle.h").touch()
+    main = tmp_path / "main.c"
+    main.write_text("int fixture(void); int main(void) { return fixture(); }\n")
+    helper = runtime / f"helper{suffix}"
+    flags, startup = [], []
+    if option == "-include":
+        (runtime / "defs.h").write_text("#define STARTUP_VALUE FIXTURE_VALUE\n#define HELPER_VALUE 5\n")
+        (runtime / "startup.c").write_text("int startup = STARTUP_VALUE;\n")
+        helper.write_text("extern int startup; int fixture(void) { return startup + HELPER_VALUE; }\n")
+        flags, startup = ["-DFIXTURE_VALUE=18", option, "defs.h"], ["startup.c"]
+        expected = 23
+    elif option is not None:
+        spec_file = runtime / "wrap.c"
+        spec_file.write_text("*link:\n+ --wrap=fixture\n")
+        flags = [f"{option}{spec_file.name}"] if link_only else [option, spec_file.name]
+        helper.write_text("int fixture(void) { return 5; } int __wrap_fixture(void) { return 23; }\n")
+        expected = 23
+    else:
+        helper.write_text('extern "C" int fixture(void) { return 19; }\n')
+        expected = 19
+    cflags, lflags = ([], flags) if link_only else (flags, [])
+    (runtime / "host.json").write_text(json.dumps({
+        "target_triple": "fixture-target", "cycle_reader": "cycle.h", "device_link_inputs": [],
+        "link_inputs": [*lflags, "-Wl,--start-group", {"file": helper.name}, "-Wl,--end-group"],
+        "toolchain": {"cc": "cc", "objcopy": "objcopy", "bin_dir": "runtime", "runtime_root": "runtime",
+                      "cflags": cflags, "includes": [], "startup": startup, "linker_script": "script.ld"},
+    }))
+    profile = HostProfile.load(tmp_path)
+    tools = Tools.find(profile.toolchain)
+    assert "RISCV" not in tools.compile_env()
+    commands = []
+    run = subprocess.run
+
+    def record(command, **kwargs):
+        commands.append(command)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    monkeypatch.chdir(runtime)
+    elf = tmp_path / "program"
+    assert tools.link([main], elf, link_inputs=profile.link_inputs) == ""
+    assert run([elf], check=False).returncode == expected
+    *compile_commands, link_command = commands
+    objects = []
+    for command, source in zip(compile_commands, [*startup, helper.name], strict=True):
+        obj = command[-1]
+        assert command[1:] == [*cflags, "-c", str(runtime / source), "-o", obj]
+        objects.append(obj)
+    assert link_command[1:-2] == [*cflags, "-T", str(runtime / "script.ld"), str(main),
+                                 *objects[:-1], *lflags, "-Wl,--start-group", objects[-1], "-Wl,--end-group"]
+
+
+def test_provider_startup_rebuilds_after_source_and_header_edits(tmp_path, cc):
+    includes = tmp_path / "include"
+    includes.mkdir()
+    startup, header = tmp_path / "startup.c", includes / "value.h"
+    startup.write_text('#include "value.h"\nint startup(void) { return VALUE; }\n')
+    header.write_text("#define VALUE 1\n")
+    (tmp_path / "script.ld").write_text(_LINKER_SCRIPT)
+    main = tmp_path / "main.c"
+    main.write_text("extern int startup(void); int main(void) { return startup(); }\n")
+    compiler = Path(cc)
+    profile = NativeToolchain(compiler.name, "objcopy", str(compiler.parent), str(tmp_path), (), (includes.name,),
+                              (startup.name,), "script.ld")
+    tools = Tools(compiler.parent, tmp_path, native=profile)
+
+    def result(expected):
+        executable = tmp_path / f"program-{expected}"
+        assert tools.link([main], executable, link_inputs=()) == ""
+        return subprocess.run([executable], check=False).returncode
+
+    assert result(1) == 1
+    startup.write_text(startup.read_text().replace("return VALUE", "return VALUE + 1"))
+    assert result(2) == 2
+    header.write_text("#define VALUE 2\n")
+    assert result(3) == 3
+
+
+def test_llvm_object_uses_provider_triple_aliases_and_flags(tmp_path, monkeypatch):
+    from merlin.runtime import artifact
+
+    commands = []
+    triple = "fixture-alias"
+
+    def run(command):
+        commands.append(command)
+        output = command[-1]
+        if command[0] == "mlir-translate":
+            output.write_text(f'target triple = "{triple}"\ndefine void @forward(ptr %arg) {{\n}}\n')
+        else:
+            output.write_bytes(b"object")
+
+    monkeypatch.setattr(artifact, "llvm_tool", lambda name: name)
+    monkeypatch.setattr(artifact, "run", run)
+    compiled = tmp_path / "compile"
+    compiled.mkdir()
+    (compiled / "final.mlir").touch()
+    record = {"abi": "merlin.c", "stages": [{"level": "llvm", "ir": "final.mlir"}]}
+    options = {"parameter_count": 1, "target_triple": "fixture-target", "object_flags": ("-relocation-model=pic",)}
+    with pytest.raises(ValueError, match="incompatible"):
+        artifact.link_input(compiled, record, **options)
+    link_input = artifact.link_input(compiled, record, compatible_triples=(triple,), **options)
+    assert link_input.read_bytes() == b"object"
+    assert commands[-1][:5] == ["llc", "-O2", "-mtriple=fixture-target", "-relocation-model=pic", "-filetype=obj"]

@@ -1,7 +1,4 @@
-"""Resolve a checked OOT compile result for Merlin's RV64 bare-metal C linker.
-
-The code generation options match the Merlin OOT xDSL scaffold's LLVM emitter.
-"""
+"""Resolve a checked OOT compile result for the bare-pointer C ABI."""
 
 import re
 import tempfile
@@ -30,7 +27,7 @@ def check_artifact(record: dict, out: Path) -> str:
     return ""
 
 
-def _llvm_tool(name: str) -> Path:
+def llvm_tool(name: str) -> Path:
     configured = env("MERLIN_" + name.upper().replace("-", "_"))
     if not configured:
         root = env("MERLIN_MLIR_INSTALL")
@@ -42,11 +39,6 @@ def _llvm_tool(name: str) -> Path:
 
 def _check_signature(llvm_ir: str, count: int) -> None:
     """Read canonical mlir-translate output. The bare-pointer C ABI admits no hidden arguments."""
-    triple = re.search(r'^target triple = "([^"]+)"$', llvm_ir, re.MULTILINE)
-    if triple and triple[1] not in ("riscv64", "riscv64-unknown-elf", "riscv64-unknown-unknown",
-                                    "riscv64-unknown-none-elf"):
-        raise ValueError(f"target triple {triple[1]} is incompatible with the RV64 bare-metal linker")
-
     # Function names, argument types and attributes come from the verified LLVM module printer.
     # Require the ordinary C argument convention. Attributes like byval, inalloca or a
     # nonzero address space alter the ABI, even though the underlying LLVM type is a pointer.
@@ -63,15 +55,16 @@ def _check_signature(llvm_ir: str, count: int) -> None:
     raise ValueError(f"merlin.c requires an external C void forward with {count} ordinary pointer parameters")
 
 
-def link_input(out: Path, record: dict, *, parameter_count: int) -> Path:
-    """Return an OOT link input or compile its declared final LLVM-dialect MLIR to an RV64 object.
+def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: str | None = None,
+               object_flags: tuple[str, ...] = (), compatible_triples: tuple[str, ...] = ()) -> Path:
+    """Return an OOT link input or compile its declared final LLVM-dialect MLIR to an object.
 
     The compile record and stage chain must already have passed the OOT probe. Compilers
     emitting their own object or assembly retain responsibility for the declared ABI.
     """
     out = Path(out).resolve()
     if record.get("abi") != "merlin.c":
-        raise ValueError("compile.json must declare abi merlin.c for RV64 execution")
+        raise ValueError("compile.json must declare abi merlin.c for native execution")
     if "artifact" in record:
         error = check_artifact(record, out)
         if error:
@@ -88,10 +81,21 @@ def link_input(out: Path, record: dict, *, parameter_count: int) -> Path:
     with tempfile.TemporaryDirectory(prefix=".assemble-", dir=out.parent) as work:
         ir, obj = Path(work) / "forward.ll", Path(work) / "forward.o"
         try:
-            run([_llvm_tool("mlir-translate"), "--mlir-to-llvmir", source, "-o", ir])
-            _check_signature(ir.read_text(), parameter_count)
-            run([_llvm_tool("llc"), "-O2", "-mtriple=riscv64-unknown-elf", "-mattr=+m,+a,+f,+d,+c",
-                 "-target-abi=lp64d", "-code-model=medium", "-filetype=obj", ir, "-o", obj])
+            run([llvm_tool("mlir-translate"), "--mlir-to-llvmir", source, "-o", ir])
+            text = ir.read_text()
+            _check_signature(text, parameter_count)
+            triple = re.search(r'^target triple = "([^"]+)"$', text, re.MULTILINE)
+            if target_triple is None:
+                target_triple = "riscv64-unknown-elf"
+                compatible_triples = ("riscv64", "riscv64-unknown-unknown", "riscv64-unknown-none-elf")
+                object_flags = ("-mattr=+m,+a,+f,+d,+c", "-target-abi=lp64d", "-code-model=medium", *object_flags)
+                target_description = "the RV64 bare-metal linker"
+            else:
+                target_description = str((target_triple, *compatible_triples))
+            if triple and triple[1] not in (target_triple, *compatible_triples):
+                raise ValueError(f"target triple {triple[1]} is incompatible with {target_description}")
+            run([llvm_tool("llc"), "-O2", f"-mtriple={target_triple}", *object_flags,
+                 "-filetype=obj", ir, "-o", obj])
         except (ToolNotFound, ToolError) as error:
             raise ValueError(f"assembling OOT LLVM dialect: {error}") from error
         obj.replace(destination)

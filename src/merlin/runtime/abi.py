@@ -1,11 +1,12 @@
 """Merlin's bare-pointer calling convention for compiled forward functions."""
 
 import math
+import struct
 from dataclasses import dataclass
 
 from merlin.compiler.frontend import ir
 
-CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "f32": "float", "f64": "double"}
+CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "bf16": "uint16_t", "f32": "float", "f64": "double"}
 
 
 @dataclass(frozen=True)
@@ -27,8 +28,13 @@ class Param:
     def size(self) -> int:
         return math.prod(self.shape)
 
-    def declaration(self) -> str:
-        return f"{'' if self.output else 'const '}{self.ctype} *{self.name}"
+    @property
+    def nbytes(self) -> int:
+        return self.size * struct.calcsize({"int8_t": "b", "int16_t": "h", "int32_t": "i", "int64_t": "q",
+                                            "uint16_t": "H", "float": "f", "double": "d"}[self.ctype])
+
+    def declaration(self, *, named: bool = True) -> str:
+        return f"{'' if self.output else 'const '}{self.ctype} *{self.name if named else ''}"
 
 
 def signature(text: str, *, dialects=()) -> list[Param]:
@@ -47,5 +53,6 @@ def signature(text: str, *, dialects=()) -> list[Param]:
     return params
 
 
-def prototype(params: list[Param]) -> str:
-    return f"void forward({', '.join(p.declaration() for p in params)})"
+def prototype(params: list[Param], *, named: bool = True) -> str:
+    arguments = ", ".join(p.declaration(named=named) for p in params)
+    return f"void forward({arguments or 'void'})"
