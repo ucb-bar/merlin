@@ -5,22 +5,27 @@ GCC from ``$RISCV/bin`` or the checkout's ``.conda-env/riscv-tools/bin``, and ri
 ``crt.S``, ``syscalls.c`` and ``test.ld`` from ``toolchains/riscv-tools/riscv-tests``. The
 simulators that run the result are a design's declarations (:mod:`merlin.oot.engines`).
 
-``crt.S`` and ``syscalls.c`` are the same for every harness, so they are compiled once per
-toolchain, flags and riscv-tests sources into the cache (``builds/riscv-runtime-*``,
-:mod:`merlin.common.cache`) and every link uses those objects (:meth:`Tools.runtime`).
+The default startup uses the shared runtime cache. A provider's startup and helper sources
+are built for each link with the provider's tools in a fresh temporary directory.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 import threading
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from merlin.common import cache, cpu_pool
 from merlin.common.paths import env as config_env
 from merlin.oot.engines.base import ToolsMissing
+
+if TYPE_CHECKING:
+    from .host_phase import HostProfile
 
 GCC = "riscv64-unknown-elf-gcc"
 CFLAGS = (
@@ -31,15 +36,48 @@ CFLAGS = (
 
 
 @dataclass(frozen=True)
+class NativeToolchain:
+    """Compiler-repository choices for assembling and linking a native session."""
+
+    cc: str
+    objcopy: str
+    bin_dir: str
+    runtime_root: str
+    cflags: tuple[str, ...]
+    includes: tuple[str, ...]
+    startup: tuple[str, ...]
+    linker_script: str
+    checkout: Path | None = Path(".")
+
+
+@dataclass(frozen=True)
 class Tools:
-    """Where the toolchain and riscv-tests are on this host."""
+    """Where the toolchain and its runtime sources are on this host."""
 
     bin: Path
     tests: Path
     chipyard: Path | None = None
+    native: NativeToolchain | None = None
+    profile: HostProfile | None = None
 
     @classmethod
-    def find(cls) -> Tools:
+    def find(cls, native: NativeToolchain | None = None, *, repo: Path | None = None) -> Tools:
+        from .host_phase import HostProfile
+
+        profile = HostProfile.load(repo or Path(".")) if native is None else None
+        if native is None:
+            native = profile.toolchain
+        if native is not None:
+            if native.checkout is None:
+                raise ToolsMissing("the provider's toolchain checkout is unset")
+            bin_dir = native.checkout / native.bin_dir
+            runtime = native.checkout / native.runtime_root
+            tools = (bin_dir / native.cc, bin_dir / native.objcopy)
+            if (all(tool.is_file() and os.access(tool, os.X_OK) for tool in tools)
+                    and all((runtime / path).is_file() for path in (*native.startup, native.linker_script))):
+                return cls(bin_dir, runtime, native=native, profile=profile)
+            raise ToolsMissing(f"no executable {native.cc} and {native.objcopy} in {bin_dir} or runtime sources in {runtime}")
+
         root = config_env("MERLIN_EXT_CHIPYARD")
         chipyard = Path(root) if root else None
         bins = [Path(r) / "bin" for r in [config_env("RISCV")] if r]
@@ -53,28 +91,45 @@ class Tools:
             raise ToolsMissing(
                 f"no {GCC} or riscv-tests: set MERLIN_EXT_CHIPYARD (environment or .env) to a chipyard checkout"
             )
-        return cls(found, common, chipyard)
+        return cls(found, common, chipyard, profile=profile)
+
+    @property
+    def cc(self) -> Path:
+        return self.bin / (self.native.cc if self.native is not None else GCC)
+
+    @property
+    def objcopy(self) -> Path:
+        return self.bin / (self.native.objcopy if self.native is not None else "riscv64-unknown-elf-objcopy")
+
+    @property
+    def cflags(self) -> tuple[str, ...]:
+        return self.native.cflags if self.native is not None else CFLAGS
 
     def compile_env(self) -> dict[str, str]:
-        """What a compile command sees: ``RISCV`` and the toolchain first on ``PATH``.
-
-        The chipyard toolchain ships an older ``llc``, so ``LLVM_BIN`` names Merlin's LLVM
-        (``$MERLIN_MLIR_INSTALL/bin``) for compilers that generate code with it, unless set.
-        """
-        env = {"RISCV": str(self.bin.parent), "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+        """Put the selected tools first on ``PATH`` and expose Merlin's LLVM unless overridden."""
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
+        if self.native is None:
+            env["RISCV"] = str(self.bin.parent)
         mlir = config_env("MERLIN_MLIR_INSTALL")
         if not os.environ.get("LLVM_BIN") and mlir and (Path(mlir) / "bin" / "llc").exists():
             env["LLVM_BIN"] = str(Path(mlir) / "bin")
         return env
 
+    def child_env(self) -> dict[str, str]:
+        """Preserve the parent environment and prioritize the provider's sibling tools."""
+        return cpu_pool.child_env(os.environ | self.compile_env() if self.native is not None else None)
+
     def _includes(self) -> list[str]:
-        return [f"-I{self.tests / 'env'}", f"-I{self.tests / 'benchmarks' / 'common'}"]
+        includes = self.native.includes if self.native is not None else ("env", "benchmarks/common")
+        return [f"-I{self.tests / path}" for path in includes]
 
     def runtime(self) -> list[Path]:
-        """``crt.o`` and ``syscalls.o``: compiled once per toolchain, flags and sources, then reused from the cache.
+        """Return the declared provider inputs or the cached default startup objects.
 
         Falls back to the sources (compiled into every link) when they cannot be compiled alone.
         """
+        if self.native is not None:
+            return [self.tests / path for path in self.native.startup]
         common = self.tests / "benchmarks" / "common"
         sources = [common / "crt.S", common / "syscalls.c"]
         memo_key = (self, str(cache.root()))
@@ -98,16 +153,46 @@ class Tools:
                 _RUNTIME[memo_key] = sources
             return _RUNTIME[memo_key]
 
-    def link(self, sources: list[Path], elf: Path) -> str:
-        common = self.tests / "benchmarks" / "common"
-        command = [
-            str(self.bin / GCC), *CFLAGS, *self._includes(), "-T", str(common / "test.ld"), *map(str, sources),
-            *map(str, self.runtime()), "-lgcc", "-o", str(elf),
-        ]  # fmt: skip
-        proc = subprocess.run(command, check=False, capture_output=True, text=True, env=cpu_pool.child_env())
-        return "" if proc.returncode == 0 else " | ".join(proc.stderr.strip().splitlines()[-3:])
+    def link(self, sources: list[Path], elf: Path, *, host: bool = False,
+             link_inputs: tuple[str | Path, ...] | None = None) -> str:
+        """Link the harness with shared host support and any supplied runtime inputs in order."""
+        script = (self.tests / self.native.linker_script if self.native is not None
+                  else self.tests / "benchmarks" / "common" / "test.ld")
+        support = [Path(__file__).with_name("memref_copy.c")] if host else []
+        if link_inputs is None:
+            link_inputs = ("-lgcc",) if self.native is None else ()
+        inputs = [*support, *self.runtime(), *link_inputs]
+        driver = [str(self.cc), *self.cflags, *self._includes()]
+        env = self.child_env()
+        elf.unlink(missing_ok=True)
+        stage = "compile"
+        scratch = (tempfile.TemporaryDirectory(prefix="merlin-runtime-", dir=elf.absolute().parent)
+                   if self.native is not None else nullcontext())
+        try:
+            with scratch as work:
+                output = elf
+                if work is not None:
+                    output = Path(work) / "linked.elf"
+                    for i, source in enumerate(inputs):
+                        if isinstance(source, Path) and source.suffix in _SOURCE_SUFFIXES:
+                            obj = Path(work) / f"{i}.o"
+                            subprocess.run([*driver, "-c", str(source), "-o", str(obj)],
+                                           check=True, capture_output=True, text=True, env=env)
+                            inputs[i] = obj
+                stage = "link"
+                subprocess.run([*driver, "-T", str(script), *map(str, sources), *map(str, inputs), "-o", str(output)],
+                               check=True, capture_output=True, text=True, env=env)
+                if work is not None:
+                    output.replace(elf)
+        except subprocess.CalledProcessError as error:
+            if self.native is None:
+                elf.unlink(missing_ok=True)
+            detail = " | ".join((error.stderr or "").strip().splitlines()[-3:])
+            return f"{stage} failed (exit {error.returncode})" + (f": {detail}" if detail else "")
+        return ""
 
 
+_SOURCE_SUFFIXES = {".c", ".cc", ".cp", ".cpp", ".CPP", ".cxx", ".c++", ".C", ".i", ".ii", ".s", ".S", ".sx"}
 _RUNTIME_LOCK = threading.Lock()
 _RUNTIME: dict[tuple[Tools, str], list[Path]] = {}  # (tools, cache root) -> the objects every link uses
 

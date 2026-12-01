@@ -204,7 +204,7 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
     manifest, plan = load(repo), resolve(repo)
     if manifest.input == IFACE:
         raise ValueError("block qualification hands over prepared programs; this repository takes merlin_iface")
-    tools = tools or execution.Tools.find()
+    tools = tools or execution.Tools.find(repo=repo)
     if engine is None and fidelity is None:
         fidelity = "cycle-approx"
     choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,

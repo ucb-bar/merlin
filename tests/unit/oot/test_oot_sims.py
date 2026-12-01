@@ -316,7 +316,7 @@ def test_a_run_chooses_before_any_work_and_records_the_choice(tmp_path, monkeypa
     verdict = execution.verdict(report)
     assert verdict["passed"] and verdict["metrics"]["engine_build"]["pinned"] is False
     assert verdict["summary"].endswith("; engine build mismatch, not pinned")
-    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls: tools))
+    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls, *, repo: tools))
     common = [str(tmp_path), "--sims", str(sims), "--verdict", "--seed", "1"]
     assert cli.main(["run", *common, "--engine", "fake-a", "--out", str(tmp_path / "o1")]) == 2
     assert "not its pinned build" in capsys.readouterr().err

@@ -312,6 +312,8 @@ class Lane:
     finish: Callable | None = None
     prunes: bool = True
 
+    tools: Tools | None = None
+
     def __post_init__(self):
         self.dests = self.dests or [self.out / p.name for p in self.programs]
         self.keys = self.keys or [None] * len(self.programs)
@@ -404,7 +406,6 @@ def grade(
     :func:`merlin.oot.grading.qualify.grade` (a model's sites) and :func:`merlin.oot.grading.phase.grade`
     (its whole phases) grade versions the same way, through :func:`together` and :func:`execute`.
     """
-    tools = tools or Tools.find()
     seed = eval_seed(seed)
     if out is None:
         out = execution.default_out(engine or fidelity or execution.DEFAULT_FIDELITY, seed)
@@ -445,6 +446,7 @@ def engine_for(versions: list[Version], *, fidelity, engine, tools, unpinned, si
     targets = sorted({m.target for m in manifests})
     if len(targets) != 1:
         raise VersionError(f"the versions compile for different targets ({', '.join(targets)}): grade them apart")
+    tools = tools or Tools.find(repo=versions[0].repo)
     choice = execution.select(targets[0], fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims,
                               design=design)  # fmt: skip
     return manifests, choice
@@ -467,12 +469,13 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
         programs = drawn[key]
         lane_out = out / version.label
         report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(lane_out))
-        identity = None if keep else execution._identity(version.repo, manifest, report, tools, isa,
+        selected = tools or Tools.find(repo=version.repo)
+        identity = None if keep else execution._identity(version.repo, manifest, report, selected, isa,
                                                          batch=choice.engine.batch)  # fmt: skip
         keys = [execution._key(identity, p, i, seed) if identity else None for i, p in enumerate(programs)]
         lanes.append(Lane(version, manifest, resolve(version.repo), programs, report, lane_out, keys=keys,
                            found=[execution._reused(key) if key else None for key in keys], costs=costs[key],
-                           shares=[(p.text, i) for i, p in enumerate(programs)]))  # fmt: skip
+                           shares=[(p.text, i) for i, p in enumerate(programs)], tools=selected))  # fmt: skip
 
     def materials(share: tuple[str, int]) -> tuple[list, list, None]:  # seeded inputs and the reference's outputs
         text, index = share
@@ -485,7 +488,7 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
     return grading
 
 
-def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *, tools: Tools, seed: int,
+def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *, tools: Tools | None, seed: int,
             timeout_s: float, jail, isa, unpinned: bool, keep: bool, jobs: int | None, priority: int | None,
             cap: int | None = None, drop: bool = False) -> None:  # fmt: skip
     """Build, run and report every lane's programs in one pool; fill each lane's report and ``grading``'s tallies.
@@ -496,15 +499,18 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
     CPU slot and, with ``drop``, let go once the last lane took them), its compile and link under a
     CPU slot, and its simulation under the engine's hold, once per distinct ELF. ``jobs`` bounds the
     workers (:func:`~merlin.oot.grading.run.jobs_for`); when it is not given, so does ``cap``. Each
-    outcome is recorded in the runs cache (when its lane has a key), then handed to the lane's
-    ``finish``; results keep each lane's program order.
+    outcome is recorded in the runs cache when its lane has a key, then handed to the lane's
+    ``finish``. Results keep each lane's program order.
     """
-    env = tools.compile_env()
+    lane_tools = {lane.version.label: (lane.tools or tools or Tools.find(repo=lane.version.repo))
+                  for lane in lanes}
+    envs = {label: selected.compile_env() for label, selected in lane_tools.items()}
+    tools = lane_tools[lanes[0].version.label]
     level = cpu_pool.priority() if priority is None else priority
 
     def build(lane: Lane) -> None:  # the repository's own build step, once per version that compiles anything
         with cpu_pool.slot(priority=level, label=f"build {lane.version.label}"):
-            lane.report.build_error = _run(lane.manifest.build, lane.version.repo, {}, timeout_s * 4, jail, env) or None
+            lane.report.build_error = _run(lane.manifest.build, lane.version.repo, {}, timeout_s * 4, jail, envs[lane.version.label]) or None
 
     building = [lane for lane in lanes if lane.todo and lane.manifest.build]
     execution.ordered(build, building, len(building))
@@ -526,8 +532,8 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
         with cpu_pool.slot(priority=level, label=f"prepare {program.name}"):
             inputs, expected, goldens = shared.take(lane.shares[i])
         return execution._build(lane.version.repo, lane.manifest.compile, lane.plan, program, i, seed, lane.dests[i],
-                                tools=tools, engine=runner, target=lane.manifest.target, timeout_s=timeout_s,
-                                jail=jail, env=env, isa=isa, inputs=inputs, expected=expected, goldens=goldens,
+                                tools=lane_tools[lane.version.label], engine=runner, target=lane.manifest.target, timeout_s=timeout_s,
+                                jail=jail, env=envs[lane.version.label], isa=isa, inputs=inputs, expected=expected, goldens=goldens,
                                 priority=level)  # fmt: skip
 
     def settle(item: tuple[int, int], outcome: Outcome) -> Outcome:

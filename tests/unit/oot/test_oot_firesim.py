@@ -274,7 +274,7 @@ def test_the_cli_reports_a_refused_fpga_run_as_a_grader_error(tmp_path, monkeypa
 
     monkeypatch.delenv("MERLIN_FINAL", raising=False)
     monkeypatch.delenv("MERLIN_ALLOW_FPGA", raising=False)
-    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls: execution.Tools(tmp_path, tmp_path)))
+    monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls, *, repo: execution.Tools(tmp_path, tmp_path)))
     monkeypatch.setattr(execution, "load", lambda repo: type("M", (), {"target": "gemmini"})())
     monkeypatch.setattr(execution, "resolve", lambda repo: None)
     assert cli.main(["run", str(tmp_path), "--engine", "firesim", "--out", str(tmp_path / "o"), "--verdict"]) == 2

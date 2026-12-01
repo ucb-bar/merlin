@@ -99,6 +99,7 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
 from merlin.runtime.abi import Param, prototype, signature
 from merlin.runtime.artifact import link_input
+from merlin.runtime.host_phase import HostProfile
 from merlin.runtime.toolchain import Tools
 from merlin.verification import reference
 
@@ -275,7 +276,7 @@ def run(
     """
     manifest = load(repo)
     plan = resolve(repo)
-    tools = tools or Tools.find()
+    tools = tools or Tools.find(repo=repo)
     choice = select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims,
                     design=design)  # fmt: skip
     runner = choice.engine
@@ -356,7 +357,7 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     if not crashed:
         return report
     manifest, plan = load(repo), resolve(repo)
-    tools = tools or Tools.find()
+    tools = tools or Tools.find(repo=repo)
     choice = select(manifest.target, fidelity=fidelity, tools=tools, unpinned=unpinned, sims=sims, design=design)
     programs = draw(count, report.seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim,
                     unit=manifest.target, manifest=manifest, design=design)  # fmt: skip
@@ -463,7 +464,18 @@ def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | 
 
     here = Path(__file__).parent
     code = [cache.sha256(here / name) for name in _HARNESS_CODE if (here / name).exists()]
+    profile = getattr(tools, "profile", None) or HostProfile.load(repo)
+    inputs = profile.device_link_inputs
+    if getattr(tools, "native", None) is not None or any(not isinstance(item, Path) for item in inputs or ()):
+        # Startup headers, linker scripts and driver tokens can depend on files outside the repo.
+        return None
+    try:
+        link_inputs = None if inputs is None else [(str(path), cache.sha256(path)) for path in inputs]
+    except OSError:
+        return None  # Let the linker report a missing or unreadable input.
     return {
+        "provider_link": [profile.target_triple, profile.object_flags, profile.compatible_triples,
+                          link_inputs],
         "repository": cache.tree_digest(repo, ignore=SNAPSHOT_IGNORE),
         "compile": list(manifest.compile or ()), "build": list(manifest.build or ()), "target": manifest.target,
         "engine": report.engine, "engine_sha256": build.get("sha256"), "engine_sources": build.get("sources"),
@@ -606,6 +618,13 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
         return outcome, job
 
 
+def _grading_artifact(directory, record, count, tools, repo):
+    profile = getattr(tools, "profile", None) or HostProfile.load(repo)
+    artifact = link_input(directory, record, parameter_count=count, target_triple=profile.target_triple,
+                          object_flags=profile.object_flags, compatible_triples=profile.compatible_triples)
+    return artifact, profile.device_link_inputs
+
+
 def _compile_and_link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
                       target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None,
                       goldens: list[np.ndarray] | None,
@@ -630,7 +649,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     record = json.loads((dest / "compile" / "compile.json").read_text())
     params = signature(program.text)
     try:
-        artifact = link_input(dest / "compile", record, parameter_count=len(params))
+        artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
     except ValueError as exc:
         outcome.detail = f"link: {exc}"
         return outcome, None
@@ -646,7 +665,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
 
         sources = phase_harness(dest, params, inputs, goldens)
     elf = dest / f"{program.name}.elf"
-    error = tools.link([*sources, artifact], elf)
+    error = tools.link([*sources, artifact], elf, link_inputs=libraries)
     if error:
         outcome.detail = f"link: {error}"
         return outcome, None

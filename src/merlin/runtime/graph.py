@@ -67,6 +67,7 @@ def assemble_regions(commands, returns, *, inputs=None):
 @dataclass(frozen=True)
 class _Step:
     invoke: Callable[[list, object], Iterable]
+    target: str
     inputs: tuple
     outputs: tuple
     release: tuple
@@ -81,17 +82,18 @@ class LinkedGraph:
         self.region_counts = dict(Counter(r["target"] for r in regions))
         last = {slot: i for i, r in enumerate(regions) for slot in (*r["inputs"], *r["outputs"])}
         keep = set(returns)
-        self._steps = []
+        steps = []
         for i, row in enumerate(regions):
             args, results = tuple(row["inputs"]), tuple(row["outputs"])
             release = tuple(slot for slot in dict.fromkeys(args + results) if last[slot] == i and slot not in keep)
-            self._steps.append(_Step(bind(row), args, results, release))
+            steps.append(_Step(bind(row), row["target"], args, results, release))
+        self.steps = tuple(steps)
 
     def run(self, frame, runtime):
         """Invoke each bound region in order. Region results must be ready for their next reader."""
         if missing := self._required.difference(frame):
             raise ValueError(f"missing graph inputs {sorted(missing)}")
-        for step in self._steps:
+        for step in self.steps:
             values = step.invoke([frame[key] for key in step.inputs], runtime)
             # Check arity before installing any part of the result in the live frame.
             frame.update(dict(zip(step.outputs, values, strict=True)))

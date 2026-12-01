@@ -47,7 +47,7 @@ def _argument(program, arg, supplied, files):
     return value
 
 
-def write_harness(out, bundle, repeats, inputs, phases, *, storage_type=None):
+def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None):
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
         type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
@@ -130,9 +130,13 @@ def write_harness(out, bundle, repeats, inputs, phases, *, storage_type=None):
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+"""
+    code += cycle_reader.read_text() if cycle_reader is not None else r"""
 static unsigned long cycle(void) {
   unsigned long v; __asm__ volatile("rdcycle %0" : "=r"(v) :: "memory"); return v;
 }
+"""
+    code += r"""
 static void emit(unsigned index, unsigned char *data, size_t bytes) {
   static const char hex[] = "0123456789abcdef";
   for (size_t off = 0; off < bytes; off += 32) {

@@ -1,4 +1,4 @@
-"""Assemble OOT merlin.c phase artifacts into a single live RISC-V session."""
+"""Assemble OOT merlin.c phase artifacts into a single live native session."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from merlin.oot.grading import forbidden
 from merlin.oot.repository import driver, hooks
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import IFACE, load
-from merlin.runtime.toolchain import CFLAGS, GCC, Tools
+from merlin.runtime.toolchain import Tools
 
 from .abi import signature
 from .artifact import link_input
@@ -32,16 +32,19 @@ from .native_session import read_outputs, write_harness
 
 def _phase_object(tools, artifact, directory, index):
     """Give each OOT forward a private namespace; leave platform imports unresolved for the final link."""
+    env = tools.child_env()
     obj = artifact
     if artifact.suffix != ".o":
         obj = directory / "phase-input.o"
-        subprocess.run([tools.bin / GCC, *CFLAGS, "-c", artifact, "-o", obj], check=True)
-    # Renaming forward before localizing globals keeps local helper definitions isolated between phases.
-    entry = f"merlin_phase_{index}"
+        subprocess.run([tools.cc, *tools.cflags, "-c", artifact, "-o", obj], check=True, env=env)
+    return rename_phase(obj, directory, f"merlin_phase_{index}", tools.objcopy, env=env)
+
+
+def rename_phase(obj, directory, entry, objcopy, *, env=None):
+    """Rename forward and localize other definitions before linking a phase."""
     renamed, final = directory / "renamed.o", directory / "phase.o"
-    copy = tools.bin / "riscv64-unknown-elf-objcopy"
-    subprocess.run([copy, "--redefine-sym", f"forward={entry}", obj, renamed], check=True)
-    subprocess.run([copy, "--keep-global-symbol", entry, renamed, final], check=True)
+    subprocess.run([objcopy, "--redefine-sym", f"forward={entry}", obj, renamed], check=True, env=env)
+    subprocess.run([objcopy, "--keep-global-symbol", entry, renamed, final], check=True, env=env)
     return final
 
 
@@ -85,7 +88,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     problems = [f"{k}: {v}" for k, v in compiler_hooks.problems] + hooks.admit_recipe(compiler_hooks.schemes, recipe)
     if problems:
         raise hooks.HookRefusal(problems)
-    tools = Tools.find()
+    tools = Tools.find(repo=repo)
+    host_profile = tools.profile
     choice = select(manifest.target, engine=engine, fidelity=fidelity, tools=tools,
                     design=design.parent if design is not None else None)
     runner = choice.engine
@@ -134,7 +138,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
             source.write_text(ir.print_generic(module))
             params = signature(source.read_text(), dialects=dialects)
             if host:
-                artifact = compile_host(source, compiled, len(params), timeout_s)
+                artifact = compile_host(source, compiled, len(params), timeout_s, profile=host_profile)
             else:
                 _run_driver(manifest.compile, repo, values, timeout_s, env)
                 if error := driver.check_compile_record(plan, compiled):
@@ -144,14 +148,17 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 if not outcome.passed:
                     raise ValueError(outcome.detail)
                 record = json.loads((compiled / "compile.json").read_text())
-                artifact = link_input(compiled, record, parameter_count=len(params))
+                artifact = link_input(compiled, record, parameter_count=len(params), target_triple=host_profile.target_triple,
+                                      object_flags=host_profile.object_flags,
+                                      compatible_triples=host_profile.compatible_triples)
             objects.append(_phase_object(tools, artifact, phase, i))
             phases.append((params, layouts))
-        harness, arguments = write_harness(out, admitted, repeats or {}, inputs or {}, phases, storage_type=storage_type)
+        harness, arguments = write_harness(out, admitted, repeats or {}, inputs or {}, phases,
+                                           cycle_reader=host_profile.cycle_reader, storage_type=storage_type)
         elf = out / "session.elf"
-        if any(p["executor"] == "host" for p in placements):
-            objects.append(Path(__file__).with_name("memref_copy.c"))
-        if error := tools.link([harness, arguments, *objects], elf):
+        host = any(p["executor"] == "host" for p in placements)
+        link_inputs = host_profile.link_inputs if host else host_profile.device_link_inputs
+        if error := tools.link([harness, arguments, *objects], elf, host=host, link_inputs=link_inputs):
             raise RuntimeError(f"session link: {error}")
     outcome = Outcome("session", "session", {}, False)
     with runner.hold(label="execute OOT graph"):

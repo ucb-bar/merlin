@@ -6,7 +6,7 @@ Merlin owns assembly, execution order, live state, and result readback. An OOT c
 
 A compiler that implements the native `merlin.c` ABI writes a `compile.json` containing the conversion passes, intermediate stages, and final LLVM-dialect MLIR. The generated OOT driver sets `"abi": "merlin.c"`. The last stage names the file that defines `forward`. Arguments are pointers to dense input arrays followed by pointers to caller-owned results in signature order. The device must finish writing the results before returning. The [OOT format](oot-repository-format.md) describes the stage and ABI checks.
 
-Merlin validates the returned stages, translates LLVM-dialect MLIR, checks the entry signature, emits an RV64GC object and links the executable. An OOT that emits a relocatable object or assembly can return its path in the same record. In that case the compiler is responsible for the binary calling convention. A device with its own instruction format supplies an adapter that binds its compiled image and ABI to an executable graph region. [Artifact handling](../src/merlin/runtime/artifact.py) · [Native linker](../src/merlin/runtime/toolchain.py)
+Merlin validates the returned stages, translates LLVM-dialect MLIR, checks the entry signature, emits an object for the selected toolchain and links the executable. An OOT that emits a relocatable object or assembly can return its path in the same record. In that case the compiler is responsible for the binary calling convention. A device with its own instruction format supplies an adapter that binds its compiled image and ABI to an executable graph region. [Artifact handling](../src/merlin/runtime/artifact.py) · [Native linker](../src/merlin/runtime/toolchain.py)
 
 ## Running a captured session
 
@@ -21,6 +21,23 @@ merlin runtime run-oot "$OOT" tests/fixtures/frontend/session-int8 \
 The bundle defines three edges. The output of `encode` becomes the first input of `step`. The first `step` invocation reads its initial state and feeds its output back as the second invocation’s state. The final `step` output goes to `head`. The same interface accepts new inputs by phase name and runtime input ordinal. [Runnable example with a new seed](../examples/compilation/runtime_session.py) · [Independent numerical test](../tests/integration/runtime/test_native_session_live.py)
 
 For an interface-input compiler Merlin uses the selected dispatch forms. For a prepared-input compiler with a design, Merlin asks discovery whether it recognizes a direct, rewrite or conditional device candidate in the phase. It sends a candidate-bearing phase to the OOT and compiles a phase with no recognized candidates on the control CPU. The Gemmini example compiles two projections through the OOT and the final strided slice through upstream MLIR. A bare-metal host phase must be supported by the installed lowering passes and its linked runtime services. Merlin records placement and evidence per phase. [Placement](../src/merlin/runtime/host_phase.py) · [Assembly and execution](../src/merlin/runtime/native.py)
+
+A compiler repository may supply `runtime/host.json` for the native session.
+Its `target_triple`, `compatible_triples` and `object_flags` apply to LLVM
+emission for both host and OOT phases. `expand_bf16` enables the MLIR cast
+expansion for host phases. The optional `toolchain` selects the assembler and
+link driver (`cc`), the symbol tool (`objcopy`), and their bin directory
+(`bin_dir`). Both tools must be executable. The toolchain paths are relative
+to the compiler repository by default. `checkout_env` can name a configuration
+variable that points to a different checkout. `cflags` supplies ordered driver
+tokens for native compilation and linking. `includes`, `startup` and
+`linker_script` are relative to the declared `runtime_root`. `startup` lists sources or objects
+in link order. With a toolchain declaration, the repository also supplies a
+`cycle_reader` defining `static unsigned long cycle(void)`, and ordered
+`link_inputs` and `device_link_inputs` for sessions with host phases and
+device-only sessions, respectively. Strings are passed verbatim to the linker,
+one token per string. Use `{"file": "helper.c"}` for a profile-relative source or
+object.
 
 The generated `session.elf` contains the phase implementations, initial arguments, state buffers, and ordered calls. `phase-*/` holds the compiler inputs and returned code. `session.json` records placements, bindings, repeat counts, engine identity and ELF digest. `outputs.npz` contains the tensors read from the final invocation. Timing claims depend on the selected engine’s fidelity.
 
