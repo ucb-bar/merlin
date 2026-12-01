@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from xdsl.dialects.builtin import ModuleOp
+from xdsl.dialects.builtin import ArrayAttr, BoolAttr, DictionaryAttr, ModuleOp
 from xdsl.dialects.func import FuncOp, ReturnOp
 from xdsl.ir import Block, Region
 
@@ -139,7 +139,11 @@ def outline_host(inputs, outputs, operations):
     for op in operations:
         block.add_op(op.clone(value_mapper=values))
     block.add_op(ReturnOp(*(values[value] for value in outputs)))
-    function = FuncOp("forward", ([v.type for v in inputs], [v.type for v in outputs]), Region(block))
+    # Graph arguments are borrowed values. Bufferization must preserve them when a
+    # destination-style operation creates the next version of a tensor.
+    read_only = DictionaryAttr({"bufferization.writable": BoolAttr.from_bool(False)})
+    function = FuncOp("forward", ([v.type for v in inputs], [v.type for v in outputs]), Region(block),
+                      arg_attrs=ArrayAttr(read_only for _ in inputs))
     module = ModuleOp([function])
     module.verify()
     return print_generic(module)

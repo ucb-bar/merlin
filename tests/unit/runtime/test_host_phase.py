@@ -4,10 +4,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from xdsl.dialects.builtin import TensorType, i32
+from xdsl.dialects.tensor import InsertSliceOp
+from xdsl.ir import Block
 
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
-from merlin.runtime.host_phase import HostProfile, compile_host
+from merlin.runtime.host_phase import HostProfile, compile_host, outline_host
 from merlin.runtime.toolchain import NativeToolchain, Tools
 
 _LINKER_SCRIPT = "SECTIONS { .startup : { *(.startup) } } INSERT AFTER .text;\n"
@@ -19,6 +22,36 @@ def cc():
     if compiler is None:
         pytest.skip("a native C compiler is required")
     return compiler
+
+
+def test_outlined_host_phase_preserves_borrowed_destination(tmp_path, cc):
+    try:
+        for name in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    block = Block(arg_types=[TensorType(i32, (1,)), TensorType(i32, (3,))])
+    update, original = block.args
+    insert = InsertSliceOp.from_static_parameters(update, original, [1], [1])
+    block.add_op(insert)
+    source = tmp_path / "source.mlir"
+    source.write_text(outline_host(block.args, [insert.result], [insert]))
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    artifact = compile_host(source, tmp_path, 3, 30, profile=HostProfile(target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text("""
+#include <stdint.h>
+extern void forward(const int32_t *, const int32_t *, int32_t *);
+int main(void) {
+  int32_t update = 9, original[] = {1, 2, 3}, result[3] = {0};
+  forward(&update, original, result);
+  return !(update == 9 && original[0] == 1 && original[1] == 2 && original[2] == 3
+      && result[0] == 1 && result[1] == 9 && result[2] == 3);
+}
+""")
+    executable = tmp_path / "run"
+    subprocess.run([cc, runner, artifact, "-o", executable], check=True, capture_output=True)
+    subprocess.run([executable], check=True, capture_output=True, timeout=30)
 
 
 def test_bf16_host_phase_uses_injected_allocator(tmp_path, cc):
