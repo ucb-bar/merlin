@@ -46,3 +46,9 @@ The generated `session.elf` contains the phase implementations, initial argument
 For a backend with native image and host bindings, `assemble_regions` takes ordered operations with SSA reads and writes. It groups consecutive host operations and keeps device calls and explicit intrinsic boundaries in order. `link_regions` checks graph inputs, definitions and returns before binding any call. During execution, each result becomes the next consumer’s input and its slot is released after the final reader. `link_calls` applies the same execution contract across phases and application state updates. [Graph executor](../src/merlin/runtime/graph.py) · [Region and state tests](../tests/unit/runtime/test_graph.py)
 
 Atlas uses this interface for the mixed regions of each phase, and for the prefill/decode cache and denoising loop across phases. The Atlas OOT binds compiled host functions and synchronized NPU image invocations. The Atlas experiment uses its functional instruction model. This execution mode does not require a single RV64 ELF for the Atlas graph. [Atlas bindings](../../atlas-mlir/python/atlas_mlir_native/mixed.py) · [Runtime replay results](../REVIEW.md#executed-programs)
+
+
+The [static state example](../examples/compilation/static_state_session.py) emits
+a C11 session with typed prefill and decode entries and a checked C cache
+update. Merlin derives the workspace and reuses released values. The example
+executes two inputs and checks live cache propagation and error handling.
