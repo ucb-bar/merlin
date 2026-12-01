@@ -7,7 +7,7 @@ One file per fidelity level. Each file lists every simulator for that level in p
 | functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declared, no driver yet; the checkout matches its pin |
 | cycle-approx | `cycle-approx.json` | `npu-model`: npu_model's tick-based performance model (`scripts/run.py --hardware_config DefaultHardwareConfig`) | declared, no driver yet; the checkout matches its pin |
 | cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` runs and matches its pin (chosen); `atlas-arc` declared, no driver yet |
-| fpga-sim | `fpga-sim.json` | `firesim-atlas`: the same SoC on an AWS F2 through FireSim (`EE290SimConfigFast`, FASED LLC + DDR3) | unavailable: no Atlas AGFI exists yet |
+| fpga-sim | `fpga-sim.json` | `firesim-atlas-tl100`: Penguin26 and its bring-up host on a shared F2 image. `firesim-atlas`: historical untethered recipe | TL100 requires the image owner’s manager or a compatible manager with image load permissions |
 
 `verilator-atlas` declares `"concurrency": 4, "cpus": 1` in its `run`: at most four of its runs at once on the host, across every Merlin process, each holding one slot of the host's CPU pool. The SoC is larger than Gemmini's, so the cap is lower (`docs/cpu-pool.md`).
 
@@ -29,13 +29,39 @@ PATH=$CHIPYARD/.conda-env/bin:$CHIPYARD/.conda-env/riscv-tools/bin:$PATH RISCV=$
 
 atlas-npu's baremetal tests build with `make -C generators/atlas-npu/baremetal <test>` (the npu-model `uv` environment assembles them; the matmul golden generators also need numpy, numba and torch through `PYTHON=`). On this host `alu_basic` passes in 39 s of wall time, and `perf_mm_mxu0_64x64x64` passes all 1024 DRAM checks in 90 s (65,972 `mcycle`, MXU0 87 % utilised).
 
-## fpga-sim: FireSim on F2
+## FireSim Penguin26 TL100
 
-The FireSim target needs no new Scala: `WithDefaultFireSimBridges_WithFireSimConfigTweaks_chipyard.EE290SimConfigFast` composes FireSim's standard bridges and tweaks with bringup-chipyard's `EE290SimConfigFast`. That is `EE290SimConfig` without the Tacit trace encoder and its trace-sink DMA, which have no FireSim bridge. The platform configuration is the one the Gemmini image uses, `WithAutoILA_FRFCFS16GBQuadRankLLC4MB_BaseF2Config` (FR-FCFS DDR3 with a 4 MB LLC model). atlas-npu `main` already sizes VMEM at 1.5 MiB for FireSim ("1.5 MiB VMEM and Passing Firesim Tests").
+The F2 image `agfi-01801609946571cda` uses a 500 MHz guest chip with no DRAM port.
+Its 32-bit serial TileLink connects to a 100 MHz bring-up host and a 16 GiB FASED
+memory model. The F2 bitstream was built at 30 MHz. The guest-visible and
+DMA-addressable ranges must be qualified separately before linking large programs.
 
-Golden Gate elaboration, the F2 project sources (`replace-rtl`) and a Verilator metasimulation of the FireSim target all run locally. On this host the metasimulation passes `alu_basic` (54,053 `mcycle`) and `perf_mm_mxu0_64x64x64` (all 1024 DRAM checks, 91,793 `mcycle`, the same 291 Atlas compute cycles as the Verilator simulation). Its cycle counts are higher than the Verilator simulation's (32,123 and 65,972) because FireSim models DDR3 behind a 4 MB LLC and runs the buses at 1 GHz, where `EE290SimConfig` uses `mm_magic` at 500 MHz. Golden Gate needs firechip to compile, so the build also initialises the gemmini, nvdla, radiance and cva6 submodules; the metasimulation needs `EXTRA_VERILATOR_FLAGS="--assert -Wno-UNSIGNED"` because Saturn trips Verilator's `UNSIGNED` warning under `-Wall`. The F2 host driver (`FireSim-f2`) does not link here: it needs the AWS FPGA SDK's `libfpga_mgmt`, which FireSim's `infrasetup` builds on the run host. The bitstream does not: an F2 image is synthesised with Vivado 2024.1–2025.2 on a build instance (FireSim's default build farm is a `z1d.2xlarge`), uploaded to S3 and registered with `aws ec2 create-fpga-image`, which returns the AGFI. All of that goes through FireSim's manager and AWS. On this machine the manager and the F2 are started and stopped only by the `fpga-run-elf` and `fpga-run` wrappers, so a person has to authorise and run the build. `fpga-run-elf` also runs a fixed hardware configuration (the Gemmini image) through the `FsimRunElf` SSM document on the manager. Running Atlas ELFs needs the new hardware configuration added to the manager's hardware database (`config_hwdb.yaml`) and a way for the wrapper to choose it.
+Stage the shared archive locally from the Merlin checkout.
 
-Once an AGFI exists, record it in `fpga-sim.json`: set `remote` to `{"hw_config": ..., "agfi": ..., "host_mhz": ...}` as Gemmini's file does, and remove `unavailable`.
+```sh
+python3 examples/designs/atlas/sims/prepare_tl100.py ARCHIVE \
+    --out out/experiments/atlas/tl100/platform \
+    --manager-driver /absolute/manager/path/driver-bundle.tar.gz
+```
+
+The staging command verifies the archive manifest and pinned driver, PMU and
+smoke payload hashes. Add the generated hwdb entry to the image owner's
+us-east-1 FireSim manager at revision `da2a1cbc`. Put the driver and the smoke
+workloads at the paths visible to that manager. The profile reserves the
+`fpga-run-atlas-tl100` wrapper name for this route. The installed west-region
+`fpga-run-elf` wrapper targets a different SoC and hardware configuration.
+
+Launch one `f2.6xlarge` slot using the manager's approved wrapper. Keep the
+run-farm teardown paired with the launch. Begin with the supplied `hello_world`,
+fixed PMU check and pop-NaN diagnostic, followed by a compiled device workload.
+Use CHIP ELFs with `PENGUIN26_EXIT_TOHOST=ON`. Save the hardware summary and
+UART output for each workload. Confirm the run used this profile's AGFI and
+that the guest reports the expected results. The 228-counter header at
+`sw/pmu_check-src/tile_pmu_platform.h` belongs to this image.
+
+The Merlin wrapper settings cap `max-cycles` at 2,000,000,000 until the
+manager's driver has been verified to accept higher values. The image's
+reference suite also used `+fesvr-step-size=128`.
 
 ## What a host sets
 

@@ -375,12 +375,15 @@ def test_the_shipped_declarations_are_well_formed():
     atlas = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "atlas" / "sims")}
     assert {f: [o.name for o in lv.options] for f, lv in atlas.items()} == {
         "functional": ["npu-model-functional"], "cycle-approx": ["npu-model"],
-        "cycle-accurate": ["verilator-atlas", "atlas-arc"], "fpga-sim": ["firesim-atlas"]}  # fmt: skip
+        "cycle-accurate": ["verilator-atlas", "atlas-arc"], "fpga-sim": ["firesim-atlas-tl100", "firesim-atlas"]}  # fmt: skip
     assert all(o.target == "atlas" for lv in atlas.values() for o in lv.options)
     runnable = [o for lv in atlas.values() for o in lv.options if o.driver is not None and not o.unavailable]
-    assert [o.name for o in runnable] == ["verilator-atlas"]
+    assert [o.name for o in runnable] == ["verilator-atlas", "firesim-atlas-tl100"]
     assert engines.build(runnable[0]).fidelity == "cycle-accurate"
-    assert atlas["fpga-sim"].options[0].unavailable and atlas["fpga-sim"].options[0].remote is None
+    tl100, historical = atlas["fpga-sim"].options
+    assert tl100.run["region"] == "us-east-1" and tl100.run["batch"] == 1
+    assert tl100.remote["agfi"] == "agfi-01801609946571cda"
+    assert historical.unavailable and historical.remote is None
     mx = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "mx_gemmini" / "sims")}
     assert {f: [o.name for o in lv.options] for f, lv in mx.items()} == {
         "functional": ["spike-mx"], "cycle-approx": ["spike-mx-timed"], "cycle-accurate": ["verilator-mx"]}

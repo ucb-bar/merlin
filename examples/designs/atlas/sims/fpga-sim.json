@@ -2,8 +2,68 @@
   "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "fpga-sim",
-  "about": "The Atlas SoC (Shuttle core, Saturn vector unit, Atlas tile) on an AWS F2 FPGA through FireSim, with FASED's LLC and DDR3 model. Declared, not selectable: no Atlas FPGA image (AGFI) exists yet. Final grader tiers only once it does.",
+  "about": "Atlas FireSim experiments include an older untethered recipe and the shared Penguin26 TL100 image.",
   "options": [
+    {
+      "name": "firesim-atlas-tl100",
+      "driver": "firesim",
+      "about": "Penguin26 and its UART-TSI bringup host connected by 32-bit serial TileLink.",
+      "sources": [
+        {
+          "name": "bringup-chipyard",
+          "repo": "git@github.com:ucb-ee194-tapeout/bringup-chipyard.git",
+          "commit": "245f2a9d203be685176cc01e26e28029c5593202"
+        },
+        {
+          "name": "firesim",
+          "repo": "https://github.com/firesim/firesim.git",
+          "commit": "da2a1cbcebbb96e21c551ebef513fd95a9d73403"
+        }
+      ],
+      "build": {
+        "target_config": "FireSimTetheredPenguin26TL100Config",
+        "platform_config": "FRFCFS16GBQuadRank_BaseF2Config",
+        "deploy_quintuplet": "f2-firesim-FireSim-FireSimTetheredPenguin26TL100Config-FRFCFS16GBQuadRank_BaseF2Config",
+        "afi": "afi-03d2a4e63ba6b6357",
+        "instance_type": "f2.6xlarge",
+        "guest_chip_mhz": 500,
+        "serial_tl_mhz": 100,
+        "fpga_frequency_mhz": 30,
+        "modeled_bringup_dram_bytes": 17179869184,
+        "driver_tar": "run/driver-bundle.tar.gz",
+        "pmu": {
+          "base": 266240,
+          "count": 228,
+          "bits": 64
+        },
+        "bundle_sha256": {
+          "run/driver-bundle.tar.gz": "a24e33360a4c41bdce59103823decf2243b185ddac28033ccc30cf3f0a546676",
+          "afi/AGFI_INFO": "288fda1b1813d8f6e0fee89f648847f81cba7e514231e4242746fa628dbf9c1d",
+          "sw/pmu_check-src/tile_pmu_platform.h": "bf51cb39e7b67f38fd939335e82885ce225b3a9ff6f15383459f576e23f5c918",
+          "sw/pmu_check-src/tile_pmu.h": "ebac0922ff3cd18b3853c4f39835bf9f7a09fe9f463ee5a5d566ff9ae39a345c",
+          "sw/pmu_check-src/pmu_mmio.h": "915334b60198a7dc0a50a113c5b11971686971e4dea51e3e4e34841650ce2e6c",
+          "sw/workloads/p26-chip-pmu-check/pmu_check.elf": "5086a4429964fd10ca90dc8cd92c15d28207461c2830538c487fad12579decaf",
+          "sw/workloads/p26-chip-hello_world.json": "1574336218c16aacb45cc5f284a59fa732d4f1df68e55689976266c0d2985918",
+          "sw/workloads/p26-chip-pop-nan/pop-nan-chip.elf": "b1a6df82ad1626553a1936abe2a797effa845b425e79f525843e4cea37b51be2",
+          "sw/workloads/p26-chip-pmu-check.json": "9b819174e590075c71ace501f128602ceaf9e422247b115073038672b13fb8bc",
+          "sw/workloads/p26-chip-hello_world/hello_world.elf": "f0209ed123eaaa5dc8b5b405c61cc6e663504404bea135caa8f63d55bf9b74dc",
+          "sw/workloads/p26-chip-pop-nan.json": "b90ac5f3289ac56287b6d471e28d4bdbd9d6cd913bc4c3418bbb4a97d32f6e82"
+        }
+      },
+      "binaries": {},
+      "run": {
+        "wrapper": "fpga-run-atlas-tl100",
+        "region": "us-east-1",
+        "batch": 1,
+        "max_cycles": 2000000000,
+        "fesvr_step_size": 128
+      },
+      "remote": {
+        "hw_config": "penguin26_rpmu_tethered_tl100_frfcfs_f2",
+        "agfi": "agfi-01801609946571cda",
+        "host_mhz": 30.0
+      }
+    },
     {
       "name": "firesim-atlas",
       "driver": "firesim",
