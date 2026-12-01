@@ -56,6 +56,7 @@
         "region": "us-east-1",
         "batch": 1,
         "max_cycles": 2000000000,
+        "require_reported_identity": true,
         "fesvr_step_size": 128
       },
       "remote": {

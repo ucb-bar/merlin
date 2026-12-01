@@ -57,7 +57,10 @@ fixed PMU check and pop-NaN diagnostic, followed by a compiled device workload.
 Use CHIP ELFs with `PENGUIN26_EXIT_TOHOST=ON`. Save the hardware summary and
 UART output for each workload. Confirm the run used this profile's AGFI and
 that the guest reports the expected results. The 228-counter header at
-`sw/pmu_check-src/tile_pmu_platform.h` belongs to this image.
+`sw/pmu_check-src/tile_pmu_platform.h` belongs to this image. Set
+`ATLAS_F2_PMU_PLATFORM` to the staged `platform.json` when packaging with
+Atlas’s `tools/f2-pmu/build_payload.py` from the standalone CLI. See the
+[compiler pipeline and replay evidence](../../../../docs/atlas-tl100.md).
 
 The Merlin wrapper settings cap `max-cycles` at 2,000,000,000 until the
 manager's driver has been verified to accept higher values. The image's

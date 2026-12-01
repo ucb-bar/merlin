@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -298,3 +299,15 @@ def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_co
     plan = stages.load(experiment / "run-fpga.json", config)  # valid as stages: the F2 only confirms
     assert plan.stages[-1].confirm == (tier["name"],)
     assert all(tier["name"] not in s.tiers for s in plan.stages)
+
+
+def test_a_pinned_platform_can_require_reported_identity(tmp_path, monkeypatch):
+    engine, _ = engine_with(
+        lambda slot, file: passing(slot, file).replace("AFI ID for Slot  0: agfi-09268e63eac5f1c08", ""),
+        monkeypatch,
+        hw="",
+    )
+    engine.option = replace(engine.option, run={**engine.option.run, "require_reported_identity": True})
+    assert engine.engine_build()["pinned"] is False
+    with pytest.raises(firesim.PinMismatch, match="agfi"):
+        engine.execute(None, jobs(tmp_path, 1), 300)

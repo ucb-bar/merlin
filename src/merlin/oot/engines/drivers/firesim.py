@@ -335,7 +335,7 @@ class FireSim(Engine):
             self.last_reported = found
             remote = self.option.remote or {}
             mismatches += [
-                f"{k}: pinned {v!r}, reported {found[k]!r}" for k, v in remote.items() if not same(found.get(k, v), v)
+                f"{k}: pinned {v!r}, reported {found.get(k)!r}" for k, v in remote.items() if not same(found.get(k, self._missing_pin_default(v)), v)
             ]
             outcome.profile.update({
                 "job": name, "s3_prefix": prefix, "uartlog": f"{slot.url}uartlog", "ssm_command": command,
@@ -356,7 +356,7 @@ class FireSim(Engine):
         if not candidates:
             root = self.option.run.get("results", "")
             stamp = run.started.strftime("%Y%m%dT%H%M%SZ")
-            candidates = sorted(p for p in self.s3.prefixes(root) if p.rstrip("/").rsplit("/", 1)[-1] >= stamp)
+            candidates = sorted(p for p in self.s3.prefixes(root) if p.rstrip("/").rsplit("/", 1)[-1] >= stamp) if root else []
         for prefix in candidates:
             keys = self.s3.list(prefix)
             slots = locate(self.s3, prefix, files, keys)
@@ -369,9 +369,12 @@ class FireSim(Engine):
         which ``_submit`` compares with the pin."""
         return []
 
+    def _missing_pin_default(self, expected):
+        return None if self.option.run.get("require_reported_identity") else expected
+
     def engine_build(self) -> dict[str, Any]:
         """The identifiers a verdict's engine build carries for this engine: the pin and what the last run reported."""
         remote = self.option.remote or {}
-        pinned = all(same(self.last_reported.get(k, v), v) for k, v in remote.items())
+        pinned = all(same(self.last_reported.get(k, self._missing_pin_default(v)), v) for k, v in remote.items())
         return {"pinned": pinned, "sources": list(self.option.sources), "remote": remote,
                 "reported": dict(self.last_reported)}  # fmt: skip
