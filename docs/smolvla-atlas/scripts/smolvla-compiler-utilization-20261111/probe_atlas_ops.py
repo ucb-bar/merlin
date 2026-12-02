@@ -1,10 +1,11 @@
-import torch
 import m2m
+import torch
 
 
 @torch.library.custom_op("atlas::quantize_act", mutates_args=())
-def quantize_act(x: torch.Tensor, mode: str, reduce: str, rule: str,
-                 static_exp: int, code_dtype: str, tag: str, rows: int) -> tuple[torch.Tensor, torch.Tensor]:
+def quantize_act(
+    x: torch.Tensor, mode: str, reduce: str, rule: str, static_exp: int, code_dtype: str, tag: str, rows: int
+) -> tuple[torch.Tensor, torch.Tensor]:
     return x.to(torch.uint8), torch.tensor(static_exp, dtype=torch.int32)
 
 
@@ -14,9 +15,15 @@ def _(x, mode, reduce, rule, static_exp, code_dtype, tag, rows):
 
 
 @torch.library.custom_op("atlas::qlinear", mutates_args=())
-def qlinear(x_codes: torch.Tensor, x_exp: torch.Tensor, w_codes: torch.Tensor,
-            w_exp: torch.Tensor, bias: torch.Tensor | None, out_dtype: str,
-            weight_format: str) -> torch.Tensor:
+def qlinear(
+    x_codes: torch.Tensor,
+    x_exp: torch.Tensor,
+    w_codes: torch.Tensor,
+    w_exp: torch.Tensor,
+    bias: torch.Tensor | None,
+    out_dtype: str,
+    weight_format: str,
+) -> torch.Tensor:
     return torch.nn.functional.linear(x_codes.float(), w_codes.float(), bias)
 
 
@@ -33,15 +40,21 @@ class M(torch.nn.Module):
 
     def forward(self, x):
         codes, exp = torch.ops.atlas.quantize_act(x, "static", "tensor", "ref", -6, "uint8", "", 1)
-        return torch.ops.atlas.qlinear(codes, exp, self.weight_codes, self.weight_scale_exp,
-                                        None, "float32", "atlas_e4m3")
+        return torch.ops.atlas.qlinear(
+            codes, exp, self.weight_codes, self.weight_scale_exp, None, "float32", "atlas_e4m3"
+        )
 
 
 x = torch.ones(1, 32)
 ep = torch.export.export(M().eval(), (x,))
 print("graph", str(ep.graph)[:3000])
-r = m2m.convert(ep, (x,), backend="fx_importer", capture_trace=True,
-                normalize=lambda module, manifest: module,
-                weights_path="/scratch/agustin/merlin/tasks/smolvla-compiler-utilization-20261111/.tmp/probe-weights.safetensors")
+r = m2m.convert(
+    ep,
+    (x,),
+    backend="fx_importer",
+    capture_trace=True,
+    normalize=lambda module, manifest: module,
+    weights_path="/scratch/agustin/merlin/tasks/smolvla-compiler-utilization-20261111/.tmp/probe-weights.safetensors",
+)
 print("ok", r.ok, "path", r.path_taken, "call_count", r.mlir_text.count('"func.call"'))
 print(r.mlir_text[:5000])

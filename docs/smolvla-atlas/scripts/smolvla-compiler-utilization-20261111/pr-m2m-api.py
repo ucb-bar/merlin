@@ -14,11 +14,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from xdsl.dialects.builtin import ModuleOp
-
+from m2m.capture.external_quantization import ExternalQuantizationConfig, manifest_digest, validate_manifest
 from m2m.capture.torch_mlir_bridge import bridge_fx_graph, module_to_text
 from m2m.capture.torchao_pipeline import QuantizationConfig, apply_quantization
-from m2m.capture.external_quantization import ExternalQuantizationConfig, manifest_digest, validate_manifest
+from xdsl.dialects.builtin import ModuleOp
 
 
 @dataclass
@@ -107,8 +106,9 @@ def convert(
 
     # Frontend dispatch: a .gguf path -> GGUF frontend (graph reconstructed from GGUF metadata);
     # torch nn.Module / ExportedProgram -> torch path; any other callable -> jax path (StableHLO).
-    import torch
     from pathlib import Path as _Path
+
+    import torch
 
     if isinstance(model, (str, _Path)) and str(model).endswith(".gguf"):
         if normalize is not None:
@@ -123,7 +123,6 @@ def convert(
             raise ValueError("normalize requires the PyTorch frontend")
         try:
             import jax  # noqa: F401
-
             from m2m.frontends.jax import convert_jax
 
             return convert_jax(model, example_inputs)
@@ -136,10 +135,13 @@ def convert(
         if original_frontend_snapshot is not None:
             trace_graphs["original"] = original_frontend_snapshot
         elif quantization_preapplied:
-            trace_graphs["original"] = {"schema": "m2m.frontend_graph.v1",
-                                        "stage": "original", "status": "unavailable",
-                                        "reason": "quantization was preapplied without an original graph",
-                                        "call_count": None}
+            trace_graphs["original"] = {
+                "schema": "m2m.frontend_graph.v1",
+                "stage": "original",
+                "status": "unavailable",
+                "reason": "quantization was preapplied without an original graph",
+                "call_count": None,
+            }
         elif quantization is not None:
             trace_graphs["original"] = capture_frontend_snapshot(model, example_inputs)
     if quantization is not None and not quantization_preapplied:
@@ -168,13 +170,16 @@ def convert(
     if capture_trace:
         # A traced conversion lowers exactly this export. Failed capture is not
         # hidden by the bridge exporting a different program on a second attempt.
+        from m2m.capture.torch_export import _prepare_exported_program, capture_model
         from m2m.capture.trace import attach_original_identity, finalize_trace, snapshot_exported_program
-        from m2m.capture.torch_export import capture_model, _prepare_exported_program
         from m2m.ir.torchmlir_decomps import inline_set_grad_hops, torch_mlir_gap_decompositions
 
         try:
-            raw = model if hasattr(model, "graph_signature") and hasattr(model, "graph_module") \
+            raw = (
+                model
+                if hasattr(model, "graph_signature") and hasattr(model, "graph_module")
                 else capture_model(model, tuple(example_inputs))
+            )
             if "original" not in trace_graphs:
                 trace_graphs["original"] = snapshot_exported_program(raw, stage="original")
             actual = snapshot_exported_program(raw, stage="quantized")
@@ -188,9 +193,12 @@ def convert(
                     break
             if decompose:
                 exported_program, _ = _prepare_exported_program(
-                    raw, run_default_decompositions=True,
-                    export_decomposition_table=torch_mlir_gap_decompositions(), capture_trace=True,
-                    opaque_custom_ops=normalize is not None)
+                    raw,
+                    run_default_decompositions=True,
+                    export_decomposition_table=torch_mlir_gap_decompositions(),
+                    capture_trace=True,
+                    opaque_custom_ops=normalize is not None,
+                )
             else:
                 exported_program = raw
             for _ in range(8):
@@ -198,8 +206,10 @@ def convert(
                     break
             trace_graphs["prepared"] = snapshot_exported_program(exported_program, stage="prepared")
         except Exception as exc:  # Tracing remains diagnostic; no silent recapture.
-            return ConversionResult(diagnostics=[f"traced frontend capture failed: {exc}"],
-                                    capture_trace=finalize_trace(trace_graphs, "", path="failed"))
+            return ConversionResult(
+                diagnostics=[f"traced frontend capture failed: {exc}"],
+                capture_trace=finalize_trace(trace_graphs, "", path="failed"),
+            )
     elif decompose:
         try:
             from m2m.capture.torch_export import capture_frontend_artifact
@@ -285,14 +295,17 @@ def convert(
     # meaningful for the FXImporter path (we have a module) and when quantizing. Verify-
     # guarded inside fuse_qdq -> never regresses the portable output.
     import os as _os
+
     def _qcount(tag):
         if _os.environ.get("M2M_DEBUG_QINNER") and result.module is not None:
             from m2m.capture.torch_mlir_bridge import module_to_text as _mt
+
             try:
                 n = _mt(result.module).count("prov.quant_inner")
             except Exception:  # noqa: BLE001
                 n = -1
             print(f"[qinner-api] {tag}: prov.quant_inner={n}", flush=True)
+
     # Propagate quant-inner tags from the (elided, uninitialized) torchao subclass
     # inner-tensor empties onto their CONSUMER ops. xDSL's printer drops attributes on
     # tensor.empty, so the binding key can't survive the text handoff on the empty itself;
@@ -357,17 +370,18 @@ def convert(
     mlir_text = (
         module_to_text(result.module, generic=capture_trace)
         if (normalize is not None or isinstance(quantization, ExternalQuantizationConfig)) and result.module is not None
-        else result.mlir_text or (module_to_text(result.module, generic=capture_trace)
-                                  if result.module is not None else "")
+        else result.mlir_text
+        or (module_to_text(result.module, generic=capture_trace) if result.module is not None else "")
     )
     trace = None
     if capture_trace:
         from m2m.capture.trace import finalize_trace
 
-        trace = finalize_trace(trace_graphs, mlir_text, path=result.path_taken,
-                               dispositions=result.trace_dispositions)
+        trace = finalize_trace(trace_graphs, mlir_text, path=result.path_taken, dispositions=result.trace_dispositions)
         if trace["precision"]["projections"]:
-            result.diagnostics.append("FP8 storage was projected to f32: diagnostic capture only, not native FP8 lowering")
+            result.diagnostics.append(
+                "FP8 storage was projected to f32: diagnostic capture only, not native FP8 lowering"
+            )
     return ConversionResult(
         mlir_text=mlir_text,
         module=result.module,

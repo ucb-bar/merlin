@@ -15,6 +15,7 @@ linears = {name: module for name, module in capture.model.named_modules() if isi
 observed = {}
 handles = []
 for name, module in linears.items():
+
     def observe(_module, inputs, name=name):
         value = inputs[0].detach().float()
         finite = bool(torch.isfinite(value).all().item())
@@ -23,6 +24,7 @@ for name, module in linears.items():
         row["calls"] += 1
         row["max_abs"] = max(row["max_abs"], maximum)
         row["finite"] &= finite
+
     handles.append(module.register_forward_pre_hook(observe))
 
 with torch.inference_mode():

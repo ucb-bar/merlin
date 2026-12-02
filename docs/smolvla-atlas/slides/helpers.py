@@ -1,14 +1,16 @@
 """Model-mapping slides v2 for the 11/13 team deck (built on the team template's blank slide)."""
-import sys
+
 import copy
+import sys
+
 from pptx import Presentation
-from pptx.util import Inches, Pt, Emu
-from pptx.dml.color import RGBColor
-from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.chart.data import CategoryChartData
-from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION, XL_LABEL_POSITION
-from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
+from pptx.dml.color import RGBColor
+from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
+from pptx.util import Emu, Inches, Pt
 
 NAVY = RGBColor(0x00, 0x26, 0x76)
 GOLD = RGBColor(0xFD, 0xB5, 0x15)
@@ -28,7 +30,7 @@ FONT = "Inter"
 src, dst, nslides = sys.argv[1], sys.argv[2], int(sys.argv[3])
 prs = Presentation(src)
 slides = list(prs.slides)
-NEW = iter(slides[6:6 + nslides])
+NEW = iter(slides[6 : 6 + nslides])
 
 L = Inches(0.5)
 TOP = Inches(1.3)
@@ -90,8 +92,24 @@ def tx(s, x, y, w, h, paras, size=11, color=BLACK, anchor=MSO_ANCHOR.TOP, align=
     return tb
 
 
-def box(s, x, y, w, h, lines=(), fill=TINT, color=NAVY, size=10, line=None, shape=MSO_SHAPE.ROUNDED_RECTANGLE,
-        name=None, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE, bold_first=True, radius=0.08):
+def box(
+    s,
+    x,
+    y,
+    w,
+    h,
+    lines=(),
+    fill=TINT,
+    color=NAVY,
+    size=10,
+    line=None,
+    shape=MSO_SHAPE.ROUNDED_RECTANGLE,
+    name=None,
+    align=PP_ALIGN.CENTER,
+    anchor=MSO_ANCHOR.MIDDLE,
+    bold_first=True,
+    radius=0.08,
+):
     b = s.shapes.add_shape(shape, I(x), I(y), I(w), I(h))
     if name:
         b.name = name
@@ -170,9 +188,31 @@ def table(s, x, y, w, rows, colw, size=9.5, rowh=0.3, name=None, first_bold=True
     return gf
 
 
-def chart(s, kind, x, y, w, h, cats, series, colors, title=None, legend=True, numfmt='0.0', labels=True,
-          size=9, name=None, maxv=None, minv=None, gap=60, label_pos=XL_LABEL_POSITION.OUTSIDE_END, overlap=None,
-          reverse=False, axis_title=None, log=False):
+def chart(
+    s,
+    kind,
+    x,
+    y,
+    w,
+    h,
+    cats,
+    series,
+    colors,
+    title=None,
+    legend=True,
+    numfmt="0.0",
+    labels=True,
+    size=9,
+    name=None,
+    maxv=None,
+    minv=None,
+    gap=60,
+    label_pos=XL_LABEL_POSITION.OUTSIDE_END,
+    overlap=None,
+    reverse=False,
+    axis_title=None,
+    log=False,
+):
     cd = CategoryChartData()
     cd.categories = cats
     for n, v in series:
@@ -258,6 +298,6 @@ def chart(s, kind, x, y, w, h, cats, series, colors, title=None, legend=True, nu
 
 
 def note(s, y, lead, body, h=0.5, x=0.5, w=9.0, size=10):
-    return tx(s, x, y, w, h, [[(lead, {"bold": True, "color": NAVY, "size": size}), (body, {"size": size, "color": GRAY})]])
-
-
+    return tx(
+        s, x, y, w, h, [[(lead, {"bold": True, "color": NAVY, "size": size}), (body, {"size": size, "color": GRAY})]]
+    )

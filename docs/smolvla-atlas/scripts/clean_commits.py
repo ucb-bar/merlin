@@ -8,6 +8,7 @@ Paths are assigned to the first group whose include globs match. Files listed by
 bulk rule are left out of every commit and written to EXCLUDES_OUT (path, size, sha256).
 At the end the script checks: committed tree == merged tree minus excluded files.
 """
+
 import fnmatch
 import hashlib
 import json
@@ -49,7 +50,9 @@ for kind, path in status:
         continue
     size = int(git("cat-file", "-s", f"{merge}:{path}"))
     if is_bulk(path, size):
-        blob = subprocess.run(["git", "-C", repo, "cat-file", "blob", f"{merge}:{path}"], capture_output=True, check=True).stdout
+        blob = subprocess.run(
+            ["git", "-C", repo, "cat-file", "blob", f"{merge}:{path}"], capture_output=True, check=True
+        ).stdout
         excluded.append({"path": path, "bytes": size, "sha256": hashlib.sha256(blob).hexdigest()})
     else:
         changes.append((kind, path))
@@ -58,7 +61,9 @@ assigned = {i: [] for i in range(len(groups))}
 left = []
 for kind, path in changes:
     for i, g in enumerate(groups):
-        if any(fnmatch.fnmatch(path, p) for p in g["include"]) and not any(fnmatch.fnmatch(path, p) for p in g.get("exclude", [])):
+        if any(fnmatch.fnmatch(path, p) for p in g["include"]) and not any(
+            fnmatch.fnmatch(path, p) for p in g.get("exclude", [])
+        ):
             assigned[i].append((kind, path))
             break
     else:
@@ -73,19 +78,25 @@ for i, g in enumerate(groups):
     adds = [p for k, p in items if k != "D"]
     dels = [p for k, p in items if k == "D"]
     for chunk in range(0, len(adds), 500):
-        git("checkout", merge, "--", *adds[chunk:chunk + 500])
+        git("checkout", merge, "--", *adds[chunk : chunk + 500])
     for chunk in range(0, len(dels), 500):
-        git("rm", "-q", "--", *dels[chunk:chunk + 500])
+        git("rm", "-q", "--", *dels[chunk : chunk + 500])
     args = ["commit", "-q", "-m", g["message"]] + (["--no-verify"] if no_verify else [])
     r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"commit failed for group {i}:\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}")
-    print(f"{git('rev-parse', '--short', 'HEAD').strip()}  {len(adds):4d} added/modified {len(dels):3d} deleted  {g['message'].splitlines()[0]}")
+    print(
+        f"{git('rev-parse', '--short', 'HEAD').strip()}  {len(adds):4d} added/modified {len(dels):3d} deleted  {g['message'].splitlines()[0]}"
+    )
 
 json.dump(excluded, open(excl_out, "w"), indent=1)
 # verification: HEAD tree == merged tree minus excluded paths
 diff = git("diff", "--name-only", "--no-renames", "HEAD", merge).split()
-extra = sorted(p for p in set(diff) - {e["path"] for e in excluded} if "__pycache__" not in p and not p.endswith(".pyc"))
-print(f"excluded {len(excluded)} files ({sum(e['bytes'] for e in excluded) / 1e6:.1f} MB); tree differs from merge only in excluded files: {not extra}")
+extra = sorted(
+    p for p in set(diff) - {e["path"] for e in excluded} if "__pycache__" not in p and not p.endswith(".pyc")
+)
+print(
+    f"excluded {len(excluded)} files ({sum(e['bytes'] for e in excluded) / 1e6:.1f} MB); tree differs from merge only in excluded files: {not extra}"
+)
 if extra:
     sys.exit("unexpected differences:\n" + "\n".join(extra[:30]))

@@ -69,9 +69,19 @@ def main():
         archive = args.output / f"step{step}-inputs.npz"
         np.savez(archive, **values)
         run = args.output / f"step{step}"
-        command = [sys.executable, str(args.runner), "--application", str(args.application),
-                   "--inputs", str(archive), "--input-keys", ",".join(interface["inputs"]),
-                   "--output", str(run), *args.runner_args]
+        command = [
+            sys.executable,
+            str(args.runner),
+            "--application",
+            str(args.application),
+            "--inputs",
+            str(archive),
+            "--input-keys",
+            ",".join(interface["inputs"]),
+            "--output",
+            str(run),
+            *args.runner_args,
+        ]
         result = subprocess.run(command, capture_output=True, text=True)
         (args.output / f"step{step}.log").write_text(result.stdout + result.stderr)
         if result.returncode:
@@ -80,10 +90,19 @@ def main():
             state = np.ascontiguousarray(actual["output_0"])
         trace.append({"step": step, "state_sha256": sha256(state.tobytes()).hexdigest()})
     np.save(args.output / "actions.npy", state)
-    (args.output / "session.json").write_text(json.dumps(
-        {"schema": "smolvla.lifted_flow_session.v1", "steps": steps, "trace": trace,
-         "actions_sha256": sha256(state.tobytes()).hexdigest(),
-         "decode": "exact full-extent slice flow_state[:, :50, :32]; identity on [1,50,32]"}, indent=2) + "\n")
+    (args.output / "session.json").write_text(
+        json.dumps(
+            {
+                "schema": "smolvla.lifted_flow_session.v1",
+                "steps": steps,
+                "trace": trace,
+                "actions_sha256": sha256(state.tobytes()).hexdigest(),
+                "decode": "exact full-extent slice flow_state[:, :50, :32]; identity on [1,50,32]",
+            },
+            indent=2,
+        )
+        + "\n"
+    )
 
 
 if __name__ == "__main__":

@@ -204,9 +204,8 @@ def validate(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         a.target = "atlas"  # target-ok: the single requested mode selects this pinned bringup target
         return
     if a.bringup_profile_kernel_cycles:
-        ap.error(
-            "--bringup-profile-kernel-cycles requires --atlas-bringup-no-dram"
-        )  # target-ok: names the explicit bringup switch
+        # Names the explicit bringup switch.
+        ap.error("--bringup-profile-kernel-cycles requires --atlas-bringup-no-dram")  # target-ok: bringup switch
     if any(
         value is not None
         for value in (a.bringup_compiler_bin, a.bringup_compiler_source, a.bringup_virtual_ir, a.bringup_source_receipt)

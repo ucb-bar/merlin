@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-from dataclasses import asdict, replace
-from hashlib import sha256
 import json
-from pathlib import Path
 import subprocess
 import sys
 import time
+from dataclasses import asdict, replace
+from hashlib import sha256
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -35,10 +35,11 @@ sys.path.insert(0, str(ATLAS / "test"))
 
 from atlas_mlir_native.layout import pack_bf16_pair_halves  # noqa: E402
 from atlas_mlir_native.looped_tiling import prepare_plan  # noqa: E402
-from merlin.semantic_compiler.ordered_mnk_tiling import materialize_looped_mnk_inputs  # noqa: E402
 from test_looped_mnk import source_request  # noqa: E402
 from tools.check_program_decode import decode_binary  # noqa: E402
 from tools.model_instructions import model_instruction  # noqa: E402
+
+from merlin.semantic_compiler.ordered_mnk_tiling import materialize_looped_mnk_inputs  # noqa: E402
 
 
 def digest(raw: bytes) -> str:
@@ -68,9 +69,17 @@ def oracle_bytes(a_packed: bytes, w_packed: bytes) -> bytes:
     library_path = ROOT / ".tmp/libordered-fma-native-gate.so"
     if not library_path.is_file():
         subprocess.run(
-            ["g++", "-std=c++17", "-O3", "-shared", "-fPIC",
-             str(MERLIN / "examples/atlas/whole-model/ordered_fma_oracle.cpp"),
-             "-o", str(library_path)], check=True,
+            [
+                "g++",
+                "-std=c++17",
+                "-O3",
+                "-shared",
+                "-fPIC",
+                str(MERLIN / "examples/atlas/whole-model/ordered_fma_oracle.cpp"),
+                "-o",
+                str(library_path),
+            ],
+            check=True,
         )
     library = ctypes.CDLL(str(library_path))
     library.atlas_ordered_fma.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint16]
@@ -82,8 +91,12 @@ def oracle_bytes(a_packed: bytes, w_packed: bytes) -> bytes:
         z = int(rng.integers(0, 65536))
         if library.atlas_ordered_fma(x, y, z) != fma_bits(x, y, z):
             raise ValueError("independent C++ ordered FMA disagrees with model reference")
-    library.atlas_ordered_dot.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8),
-                                         ctypes.c_int, ctypes.POINTER(ctypes.c_uint16)]
+    library.atlas_ordered_dot.argtypes = [
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint16),
+    ]
     a = np.frombuffer(a_packed, dtype=np.uint8).reshape(2, 23, 32, 32)
     w = np.frombuffer(w_packed, dtype=np.uint8).reshape(64, 23, 32, 32)
     result = bytearray()
@@ -128,7 +141,7 @@ def main() -> None:
     end = output_address + len(expected) + 64
     initial = np.full(end - base, 0xA5, dtype=np.uint8)
     for address, raw in zip(addresses, (a_packed, w_packed), strict=True):
-        initial[address - base:address - base + len(raw)] = np.frombuffer(raw, dtype=np.uint8)
+        initial[address - base : address - base + len(raw)] = np.frombuffer(raw, dtype=np.uint8)
     binary = (compiled / "program.bin").read_bytes()
     inventory = json.loads((ATLAS / "docs/selected-variant-inventory.json").read_text())
     decoded = decode_binary(inventory, binary)
@@ -136,8 +149,9 @@ def main() -> None:
     program.dram_base = base
     program.memory_regions = [(0, torch.from_numpy(initial))]
     config = DefaultHardwareConfig()
-    config.arch_state_config = replace(config.arch_state_config, numerics="rtl", randomize_init=True,
-                                       init_seed=args.seed, vmem_size=1048576)
+    config.arch_state_config = replace(
+        config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=args.seed, vmem_size=1048576
+    )
     t0 = time.monotonic()
     simulation = Simulation(config, LoggerConfig(filename="/dev/null"), program, verbose=False)
     state = simulation.core.arch_state
@@ -146,8 +160,10 @@ def main() -> None:
         simulation.run(max_cycles=args.max_cycles)
         stats = simulation.get_stats()
         actual = bytes(state.read_dram(output_address, len(expected)).tolist())
-        preserved = all(bytes(state.read_dram(address, len(raw)).tolist()) == raw
-                        for address, raw in zip(addresses, (a_packed, w_packed), strict=True))
+        preserved = all(
+            bytes(state.read_dram(address, len(raw)).tolist()) == raw
+            for address, raw in zip(addresses, (a_packed, w_packed), strict=True)
+        )
         correct = actual == expected
         result = {
             "schema": "atlas.mxu0_full_gate_native_resident_model.v1",
@@ -159,7 +175,9 @@ def main() -> None:
             "weight_fp8_sha256": digest(w.tobytes()),
             "packed_activation_sha256": digest(a_packed),
             "packed_weight_sha256": digest(w_packed),
-            "independent_oracle_source_sha256": digest((MERLIN / "examples/atlas/whole-model/ordered_fma_oracle.cpp").read_bytes()),
+            "independent_oracle_source_sha256": digest(
+                (MERLIN / "examples/atlas/whole-model/ordered_fma_oracle.cpp").read_bytes()
+            ),
             "oracle_output_physical_sha256": digest(expected),
             "compiler_pipeline": "registered --atlas-compile",
             "compiler_operand_reuse": args.policy,
@@ -184,9 +202,26 @@ def main() -> None:
         }
         path = ROOT / ".tmp" / f"mxu0-gate-full-{args.policy}-model{args.seed}.json"
         path.write_text(json.dumps(result, indent=2) + "\n")
-        print(json.dumps({key: result[key] for key in (
-            "compiler_operand_reuse", "seed", "halted", "runtime_errors", "cycles", "retired_instructions",
-            "input_preserved", "full_physical_output_exact", "source_useful_nominal_mxu0_fraction", "wall_seconds")}), flush=True)
+        print(
+            json.dumps(
+                {
+                    key: result[key]
+                    for key in (
+                        "compiler_operand_reuse",
+                        "seed",
+                        "halted",
+                        "runtime_errors",
+                        "cycles",
+                        "retired_instructions",
+                        "input_preserved",
+                        "full_physical_output_exact",
+                        "source_useful_nominal_mxu0_fraction",
+                        "wall_seconds",
+                    )
+                }
+            ),
+            flush=True,
+        )
         if not (state.halted and stats.runtime_errors == 0 and preserved and correct):
             raise ValueError("full gate model did not satisfy exact output and memory gates")
     finally:

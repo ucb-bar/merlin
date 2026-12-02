@@ -1,9 +1,11 @@
 """Task-local diagnostic regeneration of compiler-owned full-vision virtual IR."""
+
 import runpy
 from pathlib import Path
 
 from atlas_mlir_native.already_quantized import prepare_source
 from atlas_mlir_native.quantized_loop import execution_layout, virtual_source
+
 from merlin.compile.semantic_regions import outline_semantic_regions
 from merlin.semantic_compiler.codegen import CodegenOptions, codegen_options
 

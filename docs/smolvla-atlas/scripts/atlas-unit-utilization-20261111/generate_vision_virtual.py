@@ -1,10 +1,16 @@
 """Regenerate compiler-owned full-vision virtual IR (route from atlas_mlir_native policy / ATLAS_QLOOP_REUSE)."""
-import json, os, runpy
+
+import json
+import os
+import runpy
 from pathlib import Path
+
 from atlas_mlir_native.already_quantized import prepare_source
 from atlas_mlir_native.quantized_loop import execution_layout, virtual_source
+
 from merlin.compile.semantic_regions import outline_semantic_regions
 from merlin.semantic_compiler.codegen import CodegenOptions, codegen_options
+
 root = Path(__file__).resolve().parents[1]
 ns = runpy.run_path(str(root / ".tmp/vision_full_native_probe.py"))
 outlined = outline_semantic_regions(ns["request"], entry="vision_qproj_full", plan=ns["plan"])

@@ -6,15 +6,19 @@ adapt_to_pi_aloha = False). The policy has no action unnormalization buffers
 (lerobot/smolvla_base c83c3163 has no stats), so this is the complete model output.
 The example input is the source F32 final flow state (step 9) of the like-for-like trajectory.
 """
-from pathlib import Path
+
 import json
+from pathlib import Path
+
 import numpy as np
 import torch
 from torch import nn
 
 _ROOT = Path(__file__).resolve().parent
-_CONFIG = Path("/scratch/agustin/merlin/tasks/smolvla-pretrained-capture/.tmp/hf-cache/hub/models--lerobot--smolvla_base/"
-               "snapshots/c83c3163b8ca9b7e67c509fffd9121e66cb96205/config.json")
+_CONFIG = Path(
+    "/scratch/agustin/merlin/tasks/smolvla-pretrained-capture/.tmp/hf-cache/hub/models--lerobot--smolvla_base/"
+    "snapshots/c83c3163b8ca9b7e67c509fffd9121e66cb96205/config.json"
+)
 
 
 class SmolVLAActionDecode(nn.Module):
@@ -23,7 +27,7 @@ class SmolVLAActionDecode(nn.Module):
         self.horizon, self.action_dim = int(horizon), int(action_dim)
 
     def forward(self, flow_state):
-        return flow_state[:, :self.horizon, :self.action_dim]
+        return flow_state[:, : self.horizon, : self.action_dim]
 
 
 def get_model_and_inputs():

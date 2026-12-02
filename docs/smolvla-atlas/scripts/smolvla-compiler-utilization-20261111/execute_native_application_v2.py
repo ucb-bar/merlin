@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import argparse
 import ctypes as ct
-from hashlib import sha256
 import json
 import mmap
-from pathlib import Path
 import subprocess
 import sys
+from hashlib import sha256
+from pathlib import Path
 
 import numpy as np
 
@@ -63,11 +63,28 @@ size_t completed_regions(void) {{ return context.state.completed; }}
 int kernel_status(void) {{ return context.state.kernel_status; }}
 ''')
     library = output / f"{name}.so"
-    command = ["cc", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
-               "-frounding-math", "-ffp-contract=off", "-shared", "-fPIC",
-               "-I", str(header.parent), str(source), str(shim), "-lm", "-o", str(library)]
-    subprocess.run(command, check=True, stdout=(output / "cc.stdout").open("wb"),
-                   stderr=(output / "cc.stderr").open("wb"))
+    command = [
+        "cc",
+        "-std=c11",
+        "-O1",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-frounding-math",
+        "-ffp-contract=off",
+        "-shared",
+        "-fPIC",
+        "-I",
+        str(header.parent),
+        str(source),
+        str(shim),
+        "-lm",
+        "-o",
+        str(library),
+    ]
+    subprocess.run(
+        command, check=True, stdout=(output / "cc.stdout").open("wb"), stderr=(output / "cc.stderr").open("wb")
+    )
     return library
 
 
@@ -98,8 +115,8 @@ def main() -> None:
 
     tools = Path(__file__).resolve().parents[1] / "merlin/examples/atlas/whole-model/unchanged_fx"
     sys.path.insert(0, str(tools))
-    from model_runtime import ModelRuntime
     from functional_runtime import FunctionalModelRuntime
+    from model_runtime import ModelRuntime
 
     images, plans, image_records = [], {}, []
     for segment in manifest["segments"]:
@@ -113,38 +130,63 @@ def main() -> None:
         plan = json.loads(plan_file.read_text())
         if image_sha in plans:
             prior, current = plans[image_sha], plan
-            footprint = ("schema", "input_addresses", "input_payload_bytes", "output_addresses",
-                         "output_bytes", "readonly_base", "readonly_stride_bytes", "groups", "output_base",
-                         "output_stride_bytes", "scratch_address", "scratch_stride_bytes", "scratch_bytes",
-                         "status_address", "status_bytes")
+            footprint = (
+                "schema",
+                "input_addresses",
+                "input_payload_bytes",
+                "output_addresses",
+                "output_bytes",
+                "readonly_base",
+                "readonly_stride_bytes",
+                "groups",
+                "output_base",
+                "output_stride_bytes",
+                "scratch_address",
+                "scratch_stride_bytes",
+                "scratch_bytes",
+                "status_address",
+                "status_bytes",
+            )
             if any(prior.get(key) != current.get(key) for key in footprint):
                 raise ValueError("identical program has different memory footprint")
         plans[image_sha] = plan
         images.append(raw)
-        image_records.append({"path": segment["path"], "sha256": image_sha,
-                              "execution_plan_sha256": digest(plan_file)})
+        image_records.append({"path": segment["path"], "sha256": image_sha, "execution_plan_sha256": digest(plan_file)})
 
     keys = args.input_keys.split(",")
     if len(keys) != len(interface["inputs"]) or len(set(keys)) != len(keys):
         raise ValueError("input key count or uniqueness differs from generated ABI")
     with np.load(args.inputs, allow_pickle=False) as archive:
         inputs = [np.ascontiguousarray(archive[key]) for key in keys]
-    output_dtypes = {"f32": np.float32, "bf16": np.uint16, "i8": np.uint8, "i32": np.int32, "i64": np.int64,
-                     "i1": np.bool_}
+    output_dtypes = {
+        "f32": np.float32,
+        "bf16": np.uint16,
+        "i8": np.uint8,
+        "i32": np.int32,
+        "i64": np.int64,
+        "i1": np.bool_,
+    }
     for value, expected in zip(inputs, interface["input_types"], strict=True):
         if list(value.shape) != expected["shape"] or value.dtype != np.dtype(output_dtypes[expected["dtype"]]):
             raise ValueError("dynamic input shape or dtype differs from generated ABI")
     before_inputs = [sha256(value.tobytes()).hexdigest() for value in inputs]
-    outputs = [np.full(spec["shape"], 0xA5, dtype=output_dtypes[spec["dtype"]])
-               for spec in interface["output_types"]]
+    outputs = [np.full(spec["shape"], 0xA5, dtype=output_dtypes[spec["dtype"]]) for spec in interface["output_types"]]
 
     model_class = FunctionalModelRuntime if args.backend == "functional" else ModelRuntime
-    options = ({"max_instructions": args.max_instructions, "trace_payloads": False,
-                "compact_dram_prefix": True} if args.backend == "functional"
-               else {"max_cycles": args.max_cycles})
-    runtime = model_class(args.atlas_root.resolve(), args.model_root.resolve(), images,
-                          output / "execution", image_plans=plans,
-                          memory_bytes=64 * 1024 * 1024, **options)
+    options = (
+        {"max_instructions": args.max_instructions, "trace_payloads": False, "compact_dram_prefix": True}
+        if args.backend == "functional"
+        else {"max_cycles": args.max_cycles}
+    )
+    runtime = model_class(
+        args.atlas_root.resolve(),
+        args.model_root.resolve(),
+        images,
+        output / "execution",
+        image_plans=plans,
+        memory_bytes=64 * 1024 * 1024,
+        **options,
+    )
     host = ct.CDLL(str(library))
     host.bind.argtypes = [type(callback) for callback in runtime.callbacks]
     if host.bind(*runtime.callbacks):
@@ -173,28 +215,40 @@ def main() -> None:
         finally:
             del backing
     if status:
-        failure = {"status": status, "completed_regions": completed,
-                   "kernel_status": kernel_status, "device_launches": len(execution["launches"]),
-                   "transfers": len(execution["transfers"]),
-                   "next_region": (manifest["regions"][completed]["id"]
-                                   if completed < len(manifest["regions"]) else None)}
+        failure = {
+            "status": status,
+            "completed_regions": completed,
+            "kernel_status": kernel_status,
+            "device_launches": len(execution["launches"]),
+            "transfers": len(execution["transfers"]),
+            "next_region": (manifest["regions"][completed]["id"] if completed < len(manifest["regions"]) else None),
+        }
         (output / "failure.json").write_text(json.dumps(failure, indent=2) + "\n")
         raise AssertionError(f"generated application failed: {failure}")
     if [sha256(value.tobytes()).hexdigest() for value in inputs] != before_inputs:
         raise AssertionError("generated application mutated source input")
     np.savez(output / "actual.npz", **{f"output_{i}": value for i, value in enumerate(outputs)})
-    result = {"schema": "merlin.native_application_model_gate.v1", "backend": args.backend,
-              "status": "EXECUTED_UNCOMPARED", "manifest_sha256": digest(manifest_file),
-              "library_sha256": digest(library), "input_archive_sha256": digest(args.inputs),
-              "dynamic_input_keys": keys, "dynamic_input_sha256": before_inputs,
-              "parameter_payload_sha256": parameters["payload_sha256"],
-              "segments": len(image_records), "distinct_programs": len(plans),
-              "device_launches": len(execution["launches"]),
-              "host_to_device_bytes": sum(row["bytes"] for row in execution["transfers"] if row["operation"] == "write"),
-              "device_to_host_bytes": sum(row["bytes"] for row in execution["transfers"] if row["operation"] == "read"),
-              "runtime": str(output / "execution/runtime.json"),
-              "outputs": [{"shape": list(value.shape), "dtype": str(value.dtype),
-                            "sha256": sha256(value.tobytes()).hexdigest()} for value in outputs]}
+    result = {
+        "schema": "merlin.native_application_model_gate.v1",
+        "backend": args.backend,
+        "status": "EXECUTED_UNCOMPARED",
+        "manifest_sha256": digest(manifest_file),
+        "library_sha256": digest(library),
+        "input_archive_sha256": digest(args.inputs),
+        "dynamic_input_keys": keys,
+        "dynamic_input_sha256": before_inputs,
+        "parameter_payload_sha256": parameters["payload_sha256"],
+        "segments": len(image_records),
+        "distinct_programs": len(plans),
+        "device_launches": len(execution["launches"]),
+        "host_to_device_bytes": sum(row["bytes"] for row in execution["transfers"] if row["operation"] == "write"),
+        "device_to_host_bytes": sum(row["bytes"] for row in execution["transfers"] if row["operation"] == "read"),
+        "runtime": str(output / "execution/runtime.json"),
+        "outputs": [
+            {"shape": list(value.shape), "dtype": str(value.dtype), "sha256": sha256(value.tobytes()).hexdigest()}
+            for value in outputs
+        ],
+    }
     if args.backend == "functional":
         result["functional_instructions"] = execution["total_instructions"]
     else:
@@ -205,12 +259,13 @@ def main() -> None:
         if reference.shape != actual.shape or reference.dtype != actual.dtype:
             raise ValueError("reference shape or dtype differs from generated output 0")
         error = actual.astype(np.float64) - reference.astype(np.float64)
-        result["source_quality"] = {"reference_sha256": digest(args.reference),
-                                    "mae": float(np.mean(np.abs(error))),
-                                    "rmse": float(np.sqrt(np.mean(error * error))),
-                                    "max_abs": float(np.max(np.abs(error))),
-                                    "relative_rms": float(np.sqrt(np.mean(error * error) /
-                                            np.mean(reference.astype(np.float64) ** 2)))}
+        result["source_quality"] = {
+            "reference_sha256": digest(args.reference),
+            "mae": float(np.mean(np.abs(error))),
+            "rmse": float(np.sqrt(np.mean(error * error))),
+            "max_abs": float(np.max(np.abs(error))),
+            "relative_rms": float(np.sqrt(np.mean(error * error) / np.mean(reference.astype(np.float64) ** 2))),
+        }
     (output / "receipt.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
 

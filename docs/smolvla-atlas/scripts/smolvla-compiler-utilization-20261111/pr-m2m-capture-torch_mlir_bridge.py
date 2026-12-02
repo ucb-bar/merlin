@@ -215,12 +215,18 @@ def bridge_fx_graph(
                 result.mlir_text = mlir_text
                 result.path_taken = "torch_mlir"
                 result.module = _parse_mlir_text_to_xdsl(mlir_text)  # may be None
-                note = "parsed into xDSL" if result.module is not None else "xDSL re-parse skipped/failed (text is authoritative)"
-                result.diagnostics.append(
-                    f"torch-mlir produced {len(mlir_text)} chars of {output_type} MLIR; {note}"
+                note = (
+                    "parsed into xDSL"
+                    if result.module is not None
+                    else "xDSL re-parse skipped/failed (text is authoritative)"
                 )
-                log.info("torch_mlir_bridge.ok", path="torch_mlir", mlir_bytes=len(mlir_text),
-                         xdsl_parsed=result.module is not None)
+                result.diagnostics.append(f"torch-mlir produced {len(mlir_text)} chars of {output_type} MLIR; {note}")
+                log.info(
+                    "torch_mlir_bridge.ok",
+                    path="torch_mlir",
+                    mlir_bytes=len(mlir_text),
+                    xdsl_parsed=result.module is not None,
+                )
                 return result
             result.diagnostics.append("torch-mlir produced no MLIR text")
         except Exception as exc:  # noqa: BLE001

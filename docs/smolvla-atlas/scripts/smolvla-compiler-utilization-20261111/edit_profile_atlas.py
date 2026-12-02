@@ -1,13 +1,19 @@
-p='binding.py'
-s=open(p).read()
-def rep(a,b):
+p = "binding.py"
+s = open(p).read()
+
+
+def rep(a, b):
     global s
-    assert s.count(a)==1,a
-    s=s.replace(a,b)
-rep('''NATIVE_PIPELINES = {
+    assert s.count(a) == 1, a
+    s = s.replace(a, b)
+
+
+rep(
+    """NATIVE_PIPELINES = {
     "mandatory": ("--atlas-compile-unscheduled",),
     "optimized": ("--atlas-compile",),
-}''','''_BASE_PIPELINES = {
+}""",
+    '''_BASE_PIPELINES = {
     "mandatory": ("--atlas-compile-unscheduled",),
     "optimized": ("--atlas-compile",),
 }
@@ -43,11 +49,18 @@ class _NativePipelines(Mapping):
         return len(_BASE_PIPELINES)
 
 
-NATIVE_PIPELINES = _NativePipelines()''')
-rep('''from collections import Counter
-''','''from collections import Counter
+NATIVE_PIPELINES = _NativePipelines()''',
+)
+rep(
+    """from collections import Counter
+""",
+    """from collections import Counter
 from collections.abc import Mapping
-''')
-rep('''    codegen_capabilities = ("reduction_unroll", "tuning_profile", "program_size_limit_bytes", "io_memory_bytes")''','''    codegen_capabilities = ("reduction_unroll", "tuning_profile", "program_size_limit_bytes", "io_memory_bytes",
-                            "profile_kernel_cycles")''')
-open(p,'w').write(s)
+""",
+)
+rep(
+    """    codegen_capabilities = ("reduction_unroll", "tuning_profile", "program_size_limit_bytes", "io_memory_bytes")""",
+    """    codegen_capabilities = ("reduction_unroll", "tuning_profile", "program_size_limit_bytes", "io_memory_bytes",
+                            "profile_kernel_cycles")""",
+)
+open(p, "w").write(s)

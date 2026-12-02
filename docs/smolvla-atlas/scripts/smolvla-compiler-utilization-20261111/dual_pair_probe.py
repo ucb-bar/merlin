@@ -49,39 +49,55 @@ def main():
     state = "%s0"
     seq = 0
     accs = {}
+
     def next_state():
         nonlocal seq
         seq += 1
         return f"%s{seq}"
+
     for panel in range(23):
         a = f"%a{panel}"
         next_s = next_state()
-        lines.append(f'    {next_s}, {a} = "atlas.virtual_restore"({state}, %a_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})')
+        lines.append(
+            f'    {next_s}, {a} = "atlas.virtual_restore"({state}, %a_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})'
+        )
         state = next_s
         for name, unit, _ in projections:
             w = f"%{name}_w{panel}"
             next_s = next_state()
-            lines.append(f'    {next_s}, {w} = "atlas.virtual_restore"({state}, %{name}_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})')
+            lines.append(
+                f'    {next_s}, {w} = "atlas.virtual_restore"({state}, %{name}_slot_{panel}) : ({STATE}, {SLOT}) -> ({STATE}, {FP8})'
+            )
             state = next_s
             weight = f"%{name}_weight{panel}"
             next_s = next_state()
-            lines.append(f'    {next_s}, {weight} = "atlas.virtual_mxu_load_weight"({state}, {w}) {{unit = {unit} : i32}} : ({STATE}, {FP8}) -> ({STATE}, !atlas.virtual_mxu_weight<{unit}>)')
+            lines.append(
+                f'    {next_s}, {weight} = "atlas.virtual_mxu_load_weight"({state}, {w}) {{unit = {unit} : i32}} : ({STATE}, {FP8}) -> ({STATE}, !atlas.virtual_mxu_weight<{unit}>)'
+            )
             state = next_s
             new_acc = f"%{name}_acc{panel}"
             next_s = next_state()
             if panel == 0:
-                lines.append(f'    {next_s}, {new_acc} = "atlas.virtual_mxu_reset"({state}, {a}, {weight}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<{unit}>) -> ({STATE}, !atlas.virtual_mxu_acc<{unit}>)')
+                lines.append(
+                    f'    {next_s}, {new_acc} = "atlas.virtual_mxu_reset"({state}, {a}, {weight}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<{unit}>) -> ({STATE}, !atlas.virtual_mxu_acc<{unit}>)'
+                )
             else:
-                lines.append(f'    {next_s}, {new_acc} = "atlas.virtual_mxu_accumulate"({state}, {a}, {weight}, {accs[name]}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<{unit}>, !atlas.virtual_mxu_acc<{unit}>) -> ({STATE}, !atlas.virtual_mxu_acc<{unit}>)')
+                lines.append(
+                    f'    {next_s}, {new_acc} = "atlas.virtual_mxu_accumulate"({state}, {a}, {weight}, {accs[name]}) : ({STATE}, {FP8}, !atlas.virtual_mxu_weight<{unit}>, !atlas.virtual_mxu_acc<{unit}>) -> ({STATE}, !atlas.virtual_mxu_acc<{unit}>)'
+                )
             state, accs[name] = next_s, new_acc
     values = {}
     for name, unit, _ in projections:
         next_s = next_state()
         dot = f"%{name}_dot"
-        lines.append(f'    {next_s}, {dot} = "atlas.virtual_mxu_readout_bf16"({state}, {accs[name]}) : ({STATE}, !atlas.virtual_mxu_acc<{unit}>) -> ({STATE}, {BF16})')
+        lines.append(
+            f'    {next_s}, {dot} = "atlas.virtual_mxu_readout_bf16"({state}, {accs[name]}) : ({STATE}, !atlas.virtual_mxu_acc<{unit}>) -> ({STATE}, {BF16})'
+        )
         state = next_s
         result = f"%{name}_result"
-        lines.append(f'    {result} = "atlas.virtual_vpu_binary"({dot}, %scale) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}')
+        lines.append(
+            f'    {result} = "atlas.virtual_vpu_binary"({dot}, %scale) {{kind = "mul"}} : ({BF16}, {BF16}) -> {BF16}'
+        )
         values[name] = result
     for tile in (0, 1):
         gate, up = values[f"g{tile}"], values[f"u{tile}"]
@@ -95,7 +111,9 @@ def main():
             ]
         )
         next_s = next_state()
-        lines.append(f'    {next_s} = "atlas.virtual_save"({state}, %product_slot_{tile}, %product_{tile}) : ({STATE}, {SLOT}, {BF16}) -> {STATE}')
+        lines.append(
+            f'    {next_s} = "atlas.virtual_save"({state}, %product_slot_{tile}, %product_{tile}) : ({STATE}, {SLOT}, {BF16}) -> {STATE}'
+        )
         state = next_s
     lines.extend((f"    return {state} : {STATE}", "  }", "}", ""))
     source = "\n".join(lines)
@@ -116,7 +134,10 @@ def main():
         "dma_instruction_count": 0,
     }
     (args.out_dir / "pair.source-receipt.json").write_text(json.dumps(source_receipt, indent=2) + "\n")
-    print(json.dumps({"virtual_sha256": source_receipt["virtual_sha256"], "extra_weight_end": (U1_WORD + 23 * 256) * 4}))
+    print(
+        json.dumps({"virtual_sha256": source_receipt["virtual_sha256"], "extra_weight_end": (U1_WORD + 23 * 256) * 4})
+    )
+
 
 if __name__ == "__main__":
     main()

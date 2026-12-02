@@ -1,4 +1,5 @@
 """Probe: SmolVLA-shaped runtime-token embedding (49280 x 960 F32 table, 48 i64 tokens)."""
+
 import torch
 from torch import nn
 

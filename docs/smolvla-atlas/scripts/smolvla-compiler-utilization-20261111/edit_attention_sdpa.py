@@ -1,15 +1,21 @@
-p='m2m/capture/atlas_native_e8m0.py'
-s=open(p).read()
-def rep(a,b):
+p = "m2m/capture/atlas_native_e8m0.py"
+s = open(p).read()
+
+
+def rep(a, b):
     global s
-    assert s.count(a)==1,a
-    s=s.replace(a,b)
-rep('''    """Replace exactly policy-listed source attention matmuls with native ops.
+    assert s.count(a) == 1, a
+    s = s.replace(a, b)
+
+
+rep(
+    '''    """Replace exactly policy-listed source attention matmuls with native ops.
 
     The selected policy supplies source node IDs, site names, operand shapes,
     and fixed E8M0 codes. The returned program has new target arithmetic; its
     eager F32 result is a quality diagnostic, not an Atlas accumulator oracle.
-    """''','''    """Replace exactly policy-listed source attention matmuls with native ops.
+    """''',
+    '''    """Replace exactly policy-listed source attention matmuls with native ops.
 
     The selected policy supplies source node IDs, site names, operand shapes,
     and fixed E8M0 codes. The returned program has new target arithmetic; its
@@ -20,8 +26,10 @@ rep('''    """Replace exactly policy-listed source attention matmuls with native
     ``codes`` for q/k/p/v; only F32, unmasked, non-causal, dropout-free,
     non-GQA SDPA is admitted, and it becomes the math reference
     ``softmax(QK^T * scale) V`` with native QK and PV contractions.
-    """''')
-rep('''    nodes = [node for node in program.graph.nodes
+    """''',
+)
+rep(
+    """    nodes = [node for node in program.graph.nodes
              if node.op == "call_function" and node.target == torch.ops.aten.matmul.default]
     actual = {node.meta.get("_m2m_node_id") for node in nodes}
     if actual != set(selected):
@@ -30,7 +38,8 @@ rep('''    nodes = [node for node in program.graph.nodes
     graph = program.graph
     for node in nodes:
         row = selected[node.meta["_m2m_node_id"]]
-        site, kind = row.get("site"), row.get("kind")''','''    nodes = [node for node in program.graph.nodes
+        site, kind = row.get("site"), row.get("kind")""",
+    """    nodes = [node for node in program.graph.nodes
              if node.op == "call_function" and node.target in (
                  torch.ops.aten.matmul.default, torch.ops.aten.scaled_dot_product_attention.default)]
     actual = {node.meta.get("_m2m_node_id") for node in nodes}
@@ -47,8 +56,11 @@ rep('''    nodes = [node for node in program.graph.nodes
             graph.erase_node(node)
             output.name = node.name
             continue
-        site, kind = row.get("site"), row.get("kind")''')
-rep('''def native_attention_view(''','''def _quantize_operand(graph, anchor, source, code, site, role):
+        site, kind = row.get("site"), row.get("kind")""",
+)
+rep(
+    """def native_attention_view(""",
+    '''def _quantize_operand(graph, anchor, source, code, site, role):
     """BF16 copy plus static E8M0 quantizer; returns the (codes, exponent) nodes."""
     stack = anchor.meta.get("nn_module_stack", {})
     bf16 = graph.call_function(torch.ops.aten._to_copy.default, (source,), {"dtype": torch.bfloat16})
@@ -118,5 +130,6 @@ def _native_sdpa(graph, node, row):
     return output
 
 
-def native_attention_view(''')
-open(p,'w').write(s)
+def native_attention_view(''',
+)
+open(p, "w").write(s)

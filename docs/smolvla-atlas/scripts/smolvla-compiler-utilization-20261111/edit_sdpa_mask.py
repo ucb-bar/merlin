@@ -1,11 +1,17 @@
-p='m2m/capture/atlas_native_e8m0.py'
-s=open(p).read()
-def rep(a,b):
+p = "m2m/capture/atlas_native_e8m0.py"
+s = open(p).read()
+
+
+def rep(a, b):
     global s
-    assert s.count(a)==1,a
-    s=s.replace(a,b)
-rep('''_SDPA_ARGUMENTS = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal")
-''','''_SDPA_ARGUMENTS = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal")
+    assert s.count(a) == 1, a
+    s = s.replace(a, b)
+
+
+rep(
+    """_SDPA_ARGUMENTS = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal")
+""",
+    '''_SDPA_ARGUMENTS = ("query", "key", "value", "attn_mask", "dropout_p", "is_causal")
 
 
 def _constant_all_true(mask, shape) -> bool:
@@ -52,12 +58,15 @@ def _constant_all_true(mask, shape) -> bool:
     except RuntimeError:
         return False
     return bool(result.all())
-''')
-rep('''    q, k, v = (bound.get(name) for name in ("query", "key", "value"))
+''',
+)
+rep(
+    """    q, k, v = (bound.get(name) for name in ("query", "key", "value"))
     site, codes = row.get("site"), row.get("codes")
     values = tuple(getattr(value, "meta", {}).get("val") for value in (q, k, v, node))
     if (row.get("kind") != "sdpa" or not isinstance(site, str) or not site
-            or bound.get("attn_mask") is not None or bound.get("dropout_p", 0.0) != 0.0''','''    q, k, v = (bound.get(name) for name in ("query", "key", "value"))
+            or bound.get("attn_mask") is not None or bound.get("dropout_p", 0.0) != 0.0""",
+    """    q, k, v = (bound.get(name) for name in ("query", "key", "value"))
     site, codes = row.get("site"), row.get("codes")
     values = tuple(getattr(value, "meta", {}).get("val") for value in (q, k, v, node))
     mask = bound.get("attn_mask")
@@ -69,11 +78,15 @@ rep('''    q, k, v = (bound.get(name) for name in ("query", "key", "value"))
             or not _constant_all_true(mask, (*values[0].shape[:-1], values[1].shape[-2])))):
         raise ValueError(f"attention SDPA mask is not a provably all-true constant: {node.name}")
     if (row.get("kind") != "sdpa" or not isinstance(site, str) or not site
-            or row.get("attn_mask", "none") != mask_policy or bound.get("dropout_p", 0.0) != 0.0''')
-rep('''        node.replace_all_uses_with(output)
+            or row.get("attn_mask", "none") != mask_policy or bound.get("dropout_p", 0.0) != 0.0""",
+)
+rep(
+    """        node.replace_all_uses_with(output)
         graph.erase_node(node)
-        output.name = node.name  # Keep ExportedProgram output signature targets stable.''','''        node.replace_all_uses_with(output)
+        output.name = node.name  # Keep ExportedProgram output signature targets stable.""",
+    """        node.replace_all_uses_with(output)
         graph.erase_node(node)
         output.name = node.name  # Keep ExportedProgram output signature targets stable.
-    graph.eliminate_dead_code()''')
-open(p,'w').write(s)
+    graph.eliminate_dead_code()""",
+)
+open(p, "w").write(s)
