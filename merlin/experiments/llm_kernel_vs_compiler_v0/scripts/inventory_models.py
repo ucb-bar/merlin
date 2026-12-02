@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections import Counter
@@ -85,7 +86,8 @@ def inventory(mlir_path: Path) -> dict:
     from merlin.common import mlir_query as mq
     from merlin.kernels import work as wk
 
-    text = mlir_path.read_text()
+    raw = mlir_path.read_bytes()
+    text = raw.decode("utf-8")
     module = mq.parse(text)
 
     rows: list[dict] = []
@@ -105,6 +107,15 @@ def inventory(mlir_path: Path) -> dict:
         if not complete:
             incomplete += 1
         shapes, dtypes = [], []
+        operand_shapes, operand_dtypes = [], []
+        for operand in getattr(op, "operands", []):
+            try:
+                shp, dt = mq.type_shape_dtype(operand.type)
+                operand_shapes.append(shp)
+                operand_dtypes.append(dt)
+            except Exception:
+                operand_shapes.append([])
+                operand_dtypes.append("unknown")
         for res in getattr(op, "results", []):
             try:
                 shp, dt = mq.type_shape_dtype(res.type)
@@ -118,12 +129,15 @@ def inventory(mlir_path: Path) -> dict:
                 "family": prov.get("family") or "",
                 "op": prov.get("op") or "",
                 "role": prov.get("role") or "",
+                "phase": prov.get("phase") or "",
                 "region_id": prov.get("region_id") or "",
                 "work": int(w),
                 "work_complete": bool(complete),
                 "bytes": int(wk.footprint_bytes(op)),
                 "result_shapes": shapes,
                 "result_dtypes": dtypes,
+                "operand_shapes": operand_shapes,
+                "operand_dtypes": operand_dtypes,
             }
         )
 
@@ -139,6 +153,7 @@ def inventory(mlir_path: Path) -> dict:
 
     return {
         "source_mlir": str(mlir_path),
+        "source_sha256": hashlib.sha256(raw).hexdigest(),
         "n_linalg_ops": len(rows),
         "n_opaque_ops": len(opaque),
         "n_unpriced_ops": len(unpriced_ops),
@@ -148,7 +163,88 @@ def inventory(mlir_path: Path) -> dict:
         "work_by_family": dict(by_family.most_common()),
         "opaque": opaque,
         "rows": rows,
+        "shape_groups": shape_groups(rows, opaque),
     }
+
+
+def shape_groups(rows: list[dict], opaque: list[dict]) -> list[dict]:
+    """Count distinct typed signatures; retain unknown work and incomplete estimates."""
+    groups: dict[str, dict] = {}
+    for row in rows:
+        family = row["op"] or row["family"] or row["mlir_op"]
+        signature = dict(
+            family=family,
+            mlir_op=row["mlir_op"],
+            phase=row.get("phase", ""),
+            role=row.get("role", ""),
+            operand_shapes=row.get("operand_shapes", []),
+            operand_dtypes=row.get("operand_dtypes", []),
+            result_shapes=row["result_shapes"],
+            result_dtypes=row["result_dtypes"],
+        )
+        key = json.dumps(signature, sort_keys=True, separators=(",", ":"))
+        group = groups.setdefault(key, dict(signature, count=0, work=0, bytes=0, work_complete=True))
+        group["count"] += 1
+        group["work"] += row["work"]
+        group["bytes"] += row["bytes"]
+        group["work_complete"] &= row["work_complete"]
+    for row in opaque:
+        signature = dict(
+            family="opaque:" + row["family"],
+            mlir_op="func.call",
+            phase="",
+            role="",
+            operand_shapes=row["arg_shapes"],
+            operand_dtypes=[],
+            result_shapes=[row["result_shape"]],
+            result_dtypes=[],
+        )
+        key = json.dumps(signature, sort_keys=True, separators=(",", ":"))
+        group = groups.setdefault(key, dict(signature, count=0, work=0, bytes=0, work_complete=True))
+        group["count"] += row["count"]
+        group["bytes"] = None  # An opaque call has no trustworthy memory footprint here.
+        if row["work"] is None:
+            group["work"] = None
+            group["work_complete"] = False
+        elif group["work"] is not None:
+            group["work"] += row["work"]
+    return [groups[key] for key in sorted(groups)]
+
+
+def render_shape_report(label: str, data: dict) -> str:
+    """Readable view of the same signatures and counts as the JSON inventory."""
+    lines = [
+        f"# {label} shape inventory",
+        "",
+        f"Source SHA-256: `{data['source_sha256']}`",
+        "",
+        "Work is in FLOPs; `unknown` means the captured operation has no sound cost formula.",
+        "",
+        "| Family | Phase | Role | Calls | Operands → results | FLOPs | Bytes |",
+        "| --- | --- | --- | ---: | --- | ---: | ---: |",
+    ]
+
+    def tensors(shapes, dtypes):
+        return (
+            ", ".join(
+                "×".join(map(str, shape)) + (f" {dtypes[i]}" if i < len(dtypes) else "")
+                for i, shape in enumerate(shapes)
+            )
+            or "—"
+        )
+
+    for group in data["shape_groups"]:
+        operands = tensors(group["operand_shapes"], group["operand_dtypes"])
+        results = tensors(group["result_shapes"], group["result_dtypes"])
+        work = "unknown" if group["work"] is None else str(group["work"])
+        memory = "unknown" if group["bytes"] is None else str(group["bytes"])
+        if not group["work_complete"] and group["work"] is not None:
+            work += " (lower bound)"
+        lines.append(
+            f"| {group['family']} | {group['phase'] or '—'} | {group['role'] or '—'} | "
+            f"{group['count']} | {operands} → {results} | {work} | {memory} |"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def _opaque_rows(text: str) -> list[dict]:
@@ -224,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         "--mlir", type=Path, default=None, help="inventory this MLIR directly, bypassing capture resolution"
     )
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--shape-report", action="store_true", help="also write grouped typed signatures as Markdown")
     a = ap.parse_args(argv)
 
     from merlin.baselines import bundle as B
@@ -249,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
         inv = inventory(mlir)
         dest = a.out / f"{label}.workload.json"
         dest.write_text(json.dumps(inv, indent=1))
+        if a.shape_report:
+            (a.out / f"{label}.shapes.md").write_text(render_shape_report(label, inv))
         warn = ""
         if inv["n_unpriced_ops"]:
             warn = f"  ⚠️ {inv['n_unpriced_ops']} UNPRICED opaque op(s)"
