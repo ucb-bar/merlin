@@ -10,6 +10,8 @@ Merlin executes complete TinyLlama, SmolVLA and ResNet-50 graphs with compiled r
 
 [Merlin’s runtime](docs/runtime.md) assembles returned OOT code, executes the complete host/device graph and connects live state between phases.
 
+See the [SmolVLA Atlas integration](docs/smolvla-atlas-integration.md) for the consolidated experiment sources and the capabilities available on this migration branch.
+
 Follow [fusion and dispatch discovery, numerical recipe selection, and OOT capture](docs/fusion-dispatch-quantization.md) from a PyTorch test through workload placement.
 
 Generate and replay mathematical certificates, PyTorch operator tests, and application sections with `merlin design capsules`. [Proofs, OOT artifacts and replay commands](docs/derivation-capsules.md)
