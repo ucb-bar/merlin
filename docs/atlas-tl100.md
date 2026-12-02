@@ -4,7 +4,7 @@ The shared FireSim image emulates the tapeout configuration and the bring-up FPG
 
 ## From export to a checked ELF
 
-The active migration branches retain Nicolas Reed's original Merlin, Atlas and model2MLIR commits. The standalone `atlascc` checkout at `ca987ca` pins Merlin at `8d83ef009`, Atlas at `59b2a933`, and model2MLIR at `0a1cf419`. The TL100 integration used the active Merlin and Atlas worktrees with the standalone CLI and board-runner code from that checkout. The pinned model2MLIR commit is also the active model2MLIR branch tip.
+The active migration branches retain Nicolas Reed's original Merlin, Atlas and model2MLIR commits. The standalone `atlascc` integration pins Merlin at `8d83ef009`, Atlas at `59b2a933`, and model2MLIR at `0a1cf419`. The atlascc follow-up `113e38a` resolves those pins from the upstream repositories. The full TL100 TinyLlama deployment used the active Merlin, Atlas and model2MLIR worktrees, including the CPU reduction fixes.
 
 | Step | Code owner | Artifacts to inspect |
 | --- | --- | --- |
@@ -38,7 +38,12 @@ The pinned Golden Gate build reports 16 GiB of backed guest DRAM at `0x80000000`
 
 The original host lowering summed the first RMSNorm left to right and differed from the source on 55 BF16 words before the first FP8 pack. model2MLIR now expresses the qualified PyTorch CPU's interleaved FP32 mean in the tensor program. After that fix, both full K/V caches matched. The remaining six logits words per phase came from the final BF16 projection. model2MLIR preserves the qualified oneDNN kernel's high-element-first pair order and 512-element FP32 partial sums. [RMSNorm comparison](../out/experiments/atlas/tl100/tinyllama-cpu-order/first-rmsnorm.json) · [Compiled head comparison](../out/experiments/atlas/tl100/tinyllama-cpu-order/logit-diagnostic/compiled-head.json)
 
-The resulting native application matched all 90 outputs after 35,904 tile launches in the functional NPU model. A one-byte input mutation caused an output mismatch with the same executable, instruction images, and frozen reference. The full FPGA run is pending. [Native exactness receipt](../out/experiments/atlas/tl100/tinyllama-cpu-order/paired/exactness/receipt.json)
+The native application matched all 90 outputs after 35,904 tile launches in the functional NPU model. A one-byte input mutation caused an output mismatch with the same application, instruction images, and frozen reference. The standard deployment command repeated both checks and produced a sealed TL100 kit with positive and negative ELFs. [Deployment status](../out/experiments/atlas/tl100/tinyllama-cpu-order/f2-deployment/deploy-status.json) · [Bound exactness receipt](../out/experiments/atlas/tl100/tinyllama-cpu-order/f2-deployment/check.json) · [ELF link record](../out/experiments/atlas/tl100/tinyllama-cpu-order/f2-deployment/link.json)
+
+The full-model FireSim run uses a separate run farm and a one-hour wall-clock
+watchdog. The manager checks the transferred ELF digest before launch. The
+UART output check and PMU receipt are published alongside the raw run logs.
+[Full-model FireSim artifacts](../out/experiments/atlas/tl100/tinyllama-cpu-order/f2-run/)
 
 ## Review evidence
 
