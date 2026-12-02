@@ -1,0 +1,98 @@
+{
+  "compiler": "Atlas-MLIR de9a495 registered --atlas-compile=profile-kernel-cycles=true program-size-limit-bytes=65536, --verify-atlas-timing",
+  "dram_windows": [
+    {
+      "address": 2415919104,
+      "bytes": 65536,
+      "name": "input.bin",
+      "preserve_after_launch": true,
+      "role": "input",
+      "sha256": "5d015db683aeb5b6a2777536633020b8902349daa8b3b359673ce64c0cf1b3a5",
+      "stage_before_launch": true
+    }
+  ],
+  "expected_output": {
+    "address": 2415984640,
+    "bytes": 65536,
+    "check_all_words": true,
+    "initial_sentinel_byte": 165,
+    "name": "expected-output.bin",
+    "sha256": "5d015db683aeb5b6a2777536633020b8902349daa8b3b359673ce64c0cf1b3a5"
+  },
+  "model_dram_calibrated_to_firesim": false,
+  "purpose": "measure whether Atlas DMA bytes/cycle on the tethered chip->serial-TL->FASED path is latency/outstanding-bound (pipelined >> serialized) or bandwidth-bound (similar)",
+  "qualification_status": "TWO_SEED_EXACT_NPU_MODEL",
+  "roi_contract": "C00 first marker through second C00 marker, same as vision packets",
+  "schema": "atlas.dma_concurrency_probe.v1",
+  "status_word": {
+    "address": 2416050176,
+    "bytes": 4,
+    "expected_u32": 0
+  },
+  "variants": {
+    "pipelined": {
+      "compiler_virtual_ir_sha256": "65f2babfe55aa680e2950ac03a40e9b7be34c509639a9ba8b19b61414272c6bb",
+      "generated_dma": {
+        "bytes": 133120,
+        "commands": 65,
+        "load_2k": 32,
+        "store_2k": 33
+      },
+      "model_two_seed": [
+        {
+          "cycles": 94048,
+          "exact": true,
+          "model_bytes_per_cycle": 1.4154474310990133
+        },
+        {
+          "cycles": 94048,
+          "exact": true,
+          "model_bytes_per_cycle": 1.4154474310990133
+        }
+      ],
+      "profile_marker_words": [
+        0,
+        1,
+        999,
+        1000,
+        1002
+      ],
+      "program": "pipelined-program.bin",
+      "program_bytes": 4016,
+      "program_sha256": "8360e6a06d5c5bd16802b08a69a86143f7a9c23b7b2415eacf0b06c53b8fd4ae",
+      "structure": "all 32 copy tiles in one CFG block (scheduler keeps up to 8 staging windows in flight)"
+    },
+    "serialized": {
+      "compiler_virtual_ir_sha256": "bfb8bfc38fa3919c74db55775a49c1d3578ab54ead855573858413bb1ef02fd6",
+      "generated_dma": {
+        "bytes": 133120,
+        "commands": 65,
+        "load_2k": 32,
+        "store_2k": 33
+      },
+      "model_two_seed": [
+        {
+          "cycles": 100058,
+          "exact": true,
+          "model_bytes_per_cycle": 1.3304283515560975
+        },
+        {
+          "cycles": 100058,
+          "exact": true,
+          "model_bytes_per_cycle": 1.3304283515560975
+        }
+      ],
+      "profile_marker_words": [
+        0,
+        1,
+        948,
+        949,
+        951
+      ],
+      "program": "serialized-program.bin",
+      "program_bytes": 3812,
+      "program_sha256": "9d62ba74c49cf214c386f5bc80da60270e049c489a6e0e254a558833f5dcde5c",
+      "structure": "one CFG block per tile: each load is waited at its block terminator and each store before the next branch"
+    }
+  }
+}

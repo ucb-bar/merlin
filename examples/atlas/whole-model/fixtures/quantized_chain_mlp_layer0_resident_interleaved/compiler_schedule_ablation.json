@@ -1,0 +1,117 @@
+{
+  "schema": "merlin.atlas_full_resident_compiler_schedule_ablation.v1",
+  "workload_scope": "diagnostic",
+  "diagnostic_kind": "source_derived_true_chain_connected_mlp_first_down_tile",
+  "source_virtual_sha256": "746ad690b148871892921d6e1d53dad925f8f0f8d824b1d7f94a282d9c7d13a7",
+  "source_fixture_sha256": "d567373e2c787915b556a39f13d045c465af795579c7f76a56c047bada956a3f",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "atlas_mlir_commit_with_prefetch": "2e99219a18a8c18b1220e6cdbde40f49ff6c7eb6",
+  "merlin_one_flag_commit": "6b020ed2df4bddcfd0c4bb1bcb1ce145b63c0328",
+  "pass_stage_evidence": [
+    {
+      "variant": "default",
+      "atlas_schedule_stage_options": "",
+      "stage_ir_sha256": "2498d48d655afb357e83db58a8cda9c29d9281c77f7667abdfe099ab82b2220d",
+      "first_16_non_declaration_virtual_ops": [
+        "restore",
+        "restore",
+        "mxu_load_weight",
+        "mxu_reset",
+        "restore",
+        "mxu_load_weight",
+        "mxu_reset",
+        "restore",
+        "restore",
+        "mxu_load_weight",
+        "mxu_accumulate",
+        "restore",
+        "mxu_load_weight",
+        "mxu_accumulate",
+        "restore",
+        "restore"
+      ]
+    },
+    {
+      "variant": "precise",
+      "atlas_schedule_stage_options": "precise-resident-slots=true",
+      "stage_ir_sha256": "4a83834a9fa7c4085b711c9cc2b6729504f5942b4bb39a928b34bff2b8483ca8",
+      "first_16_non_declaration_virtual_ops": [
+        "restore",
+        "mxu_load_weight",
+        "restore",
+        "mxu_reset",
+        "restore",
+        "restore",
+        "mxu_load_weight",
+        "restore",
+        "mxu_accumulate",
+        "restore",
+        "mxu_load_weight",
+        "restore",
+        "mxu_load_weight",
+        "mxu_reset",
+        "restore",
+        "mxu_accumulate"
+      ]
+    },
+    {
+      "variant": "prefetch",
+      "atlas_schedule_stage_options": "precise-resident-slots=true prefetch-resident-weights=true",
+      "stage_ir_sha256": "ef20607abfc52dd84641197cd72c782da84e48bbad15bfd827cd7fc6baf24bc6",
+      "first_16_non_declaration_virtual_ops": [
+        "restore",
+        "mxu_load_weight",
+        "restore",
+        "restore",
+        "mxu_load_weight",
+        "mxu_reset",
+        "restore",
+        "mxu_reset",
+        "restore",
+        "mxu_load_weight",
+        "restore",
+        "mxu_load_weight",
+        "mxu_accumulate",
+        "restore",
+        "mxu_accumulate",
+        "restore"
+      ]
+    }
+  ],
+  "source_useful_mac_count": 96468992,
+  "peak_basis": "structural_nominal",
+  "nominal_mxu0_mac_per_cycle": 1024,
+  "model_window_id": "sum_of_66_atlas.dbg1_c00_delta32.v1_intervals",
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "variants": [
+    {
+      "name": "precise",
+      "compiled_manifest_file": "compiler_precise_manifest.json",
+      "compiled_manifest_sha256": "38f172c5a9b7ff31466760f13bc0f2aff897223a00b748a2464a8214b485c002",
+      "model_receipt_file": "compiler_precise_model_receipt.json",
+      "model_receipt_sha256": "4eac3c3b1ed2a11c20c17150db226d45b18b4f68bd1e8abf47235780afdf0927",
+      "target_cycles_dbg1_sum": 245100,
+      "source_useful_mxu0_peak_fraction": 0.3843655650754794,
+      "program0_sha256": "0fb3592457dbed70410e7b15490f6ce80cf09147bbbe75f8ee7af182151d134a",
+      "program0_target_cycles_dbg1": 3636,
+      "output_tile_sha256": "9f1054517ff6874203ee6d34bb42fcf6984b9d32e77aa755457bb2653ce53fc1",
+      "all_66_phases_exact_full_vmem_two_seeds": true,
+      "max_program_bytes": 6196
+    },
+    {
+      "name": "prefetch",
+      "compiled_manifest_file": "compiler_prefetch_manifest.json",
+      "compiled_manifest_sha256": "0b7078132497b64dbc04edf9fe5b23ccbd7cc726564049d043984aefa58ceb6c",
+      "model_receipt_file": "compiler_prefetch_model_receipt.json",
+      "model_receipt_sha256": "bbbaaf85c749a15eda232607e19de70fc8704e0f25f611d4a16832e175bb44c3",
+      "target_cycles_dbg1_sum": 206572,
+      "source_useful_mxu0_peak_fraction": 0.4560540634742366,
+      "program0_sha256": "99a3da6a0dcde7050c977a80d43f3866c1cb1b8486465362427ce7e3523e9cb1",
+      "program0_target_cycles_dbg1": 3034,
+      "output_tile_sha256": "9f1054517ff6874203ee6d34bb42fcf6984b9d32e77aa755457bb2653ce53fc1",
+      "all_66_phases_exact_full_vmem_two_seeds": true,
+      "max_program_bytes": 6196
+    }
+  ]
+}

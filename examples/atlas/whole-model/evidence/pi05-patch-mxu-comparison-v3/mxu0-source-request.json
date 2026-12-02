@@ -1,0 +1,132 @@
+{
+  "constants": [],
+  "input_storages": {
+    "a": "external",
+    "w": "external"
+  },
+  "lowering_policy": "diagnostic",
+  "nodes": [
+    {
+      "attrs": {
+        "input_domain": "finite-normal-e4m3-or-positive-zero"
+      },
+      "effect": "input",
+      "id": "a",
+      "index_maps": [],
+      "inputs": [],
+      "op": "input",
+      "type": {
+        "dtype": "fp8_e4m3",
+        "numerical_policy": "raw-bit-pattern",
+        "shape": [
+          32,
+          588
+        ]
+      }
+    },
+    {
+      "attrs": {
+        "input_domain": "finite-normal-e4m3-or-positive-zero"
+      },
+      "effect": "input",
+      "id": "w",
+      "index_maps": [],
+      "inputs": [],
+      "op": "input",
+      "type": {
+        "dtype": "fp8_e4m3",
+        "numerical_policy": "raw-bit-pattern",
+        "shape": [
+          32,
+          588
+        ]
+      }
+    },
+    {
+      "attrs": {},
+      "effect": "pure",
+      "id": "y",
+      "index_maps": [
+        {
+          "coefficients": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              1
+            ]
+          ],
+          "loop_rank": 3,
+          "offsets": [
+            0,
+            0
+          ]
+        },
+        {
+          "coefficients": [
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              0,
+              0,
+              1
+            ]
+          ],
+          "loop_rank": 3,
+          "offsets": [
+            0,
+            0
+          ]
+        },
+        {
+          "coefficients": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0
+            ]
+          ],
+          "loop_rank": 3,
+          "offsets": [
+            0,
+            0
+          ]
+        }
+      ],
+      "inputs": [
+        "a",
+        "w"
+      ],
+      "op": "matmul",
+      "type": {
+        "dtype": "bf16",
+        "numerical_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+        "shape": [
+          32,
+          32
+        ]
+      }
+    }
+  ],
+  "output_storages": [
+    "external"
+  ],
+  "outputs": [
+    "y"
+  ],
+  "schema": "merlin.semantic_kernel.v2",
+  "source_identity": "",
+  "target_identity": "atlas-rtl-0079c0541111197741a231c002e3843fa6f545b2:movement-mxu01-vpu-pack-tile-v24"
+}

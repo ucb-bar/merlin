@@ -1,0 +1,56 @@
+{
+  "exponent_addresses": [
+    2417295360,
+    2417297408
+  ],
+  "exponent_buffer_bytes": [
+    2048,
+    2048
+  ],
+  "exponent_layouts": [
+    {
+      "batches": 1,
+      "bytes": 2048,
+      "mode": "scalar",
+      "pages": 1,
+      "rows": 1024,
+      "tiles": 1
+    },
+    {
+      "batches": 1,
+      "bytes": 2048,
+      "mode": "scalar",
+      "pages": 1,
+      "rows": 768,
+      "tiles": 1
+    }
+  ],
+  "input_addresses": [
+    2415919104,
+    2416705536
+  ],
+  "input_buffer_bytes": [
+    786432,
+    589824
+  ],
+  "operand_reuse": "blocked-a-vmem",
+  "operand_reuse_rows": 8,
+  "operation": "mxu1_cap448_looped_ordered",
+  "output_addresses": [
+    2417299456
+  ],
+  "output_bytes": 1572864,
+  "restoration_admission": {
+    "out_of_domain": "sticky_status_1_and_atomic_host_output_refusal",
+    "scalar_fallback_tile_budget": 0,
+    "successful_exponent_domain": "vector_domain_only",
+    "vector_per_operand_range": [
+      -50,
+      47
+    ]
+  },
+  "schema": "atlas.quantized_loop_execution.v1",
+  "status_address": 2418872320,
+  "status_bytes": 2048,
+  "status_encoding": "little-endian u32: 0=admitted; 1=exponent, readout, or fallback resource/domain refusal"
+}

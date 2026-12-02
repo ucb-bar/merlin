@@ -1,0 +1,35 @@
+{
+  "schema": "merlin.expert_full_phased_virtual_abi.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "output_scope": "M32/N32 partial down K128 of K2048",
+  "tiles": 4,
+  "source_fixtures": {
+    "gate_up": "6cea272cca0bea4ac94c38a6d91c641377afd6d5ce40972f6998d394bc867af8",
+    "down": "c801514021d1db8749f9e842f4e27486fa1ffdb20ff6632ad7edaac56abe7ceb"
+  },
+  "sources_sha256": {
+    "producer_00.mlir": "8b3a18cb1d0ab2a177a7b04c7cef3ecff71ab89a1936c0b3b72f26b7840ed174",
+    "producer_01.mlir": "a7ed7378cc22f83436aff2409957148b6d1c77c6f81ee738ccedcef38e5cac63",
+    "producer_02.mlir": "a4395af0cd21a736eb09ff8ac8ea042d4d736db9a49b7aba4841de9888320044",
+    "producer_03.mlir": "770ad50da1e77a94d45b785cdc86bcdaf216a9e26c2abf881fa1f40fe9dbf9c4",
+    "down_k128.mlir": "aeb62d90b12706419d42d104c570fc6b30b2b4dc3db2e9c44293cef8179872d5"
+  },
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536,
+  "spill_frame_end_exclusive": 786432,
+  "vmem_highest_touched_exclusive": 650240,
+  "shared_activation_byte": 540672,
+  "shared_activation_bytes": 47104,
+  "producer_gate_weight_byte": 587776,
+  "producer_up_weight_byte": 611328,
+  "producer_each_weight_bytes": 23552,
+  "product_base_byte": 642048,
+  "product_tile_bytes": 2048,
+  "down_weight_upload_byte": 540672,
+  "down_weight_bytes": 4096,
+  "down_output_byte": 635904,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "board_runs": 0,
+  "upload_policy": "host may write only immutable FP8 weights at halted drained phase boundaries; numerical products stay in VMEM"
+}

@@ -1,0 +1,57 @@
+{
+  "device_cycles": [
+    7421545,
+    7421518
+  ],
+  "dma_bytes_by_operand": {
+    "activation_load": 4194304,
+    "output_store": 262144,
+    "weight_load": 4194304
+  },
+  "dma_load_bytes": 8388608,
+  "dma_store_bytes": 262144,
+  "format_only_vs_source_f32": {
+    "max_abs": 0.11068534851074219,
+    "mean_abs": 0.014017970014299408,
+    "rms": 0.01774530778550453
+  },
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_latency_mode": "unloaded",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096,
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "numerics": "rtl",
+    "vmem_size": 1572864
+  },
+  "model_vs_format_only_f32": {
+    "max_abs": 1.6115055084228516,
+    "mean_abs": 0.04923876984252274,
+    "rms": 0.1007373288321259
+  },
+  "model_vs_source_f32": {
+    "max_abs": 1.6142034530639648,
+    "mean_abs": 0.053499600001821364,
+    "rms": 0.10378359003960773
+  },
+  "operand_manifest_sha256": "d60c6e76c8cbb3b76c25edcae6f54fee2c17ece85abfe6f9eb107182a96927bf",
+  "output_sha256": "9af8656f77f47e95f60030c22f2a3b841db04dddf8844e39620c75fe51b731de",
+  "program_sha256": "937f23a0074efb652d4b66ac704079f810d68f70fb97c68b809423883174e081",
+  "receipt_sha256": "d36fb3dde8afe0f57cdf3daf41a8f7b44fbecc591ed69c8c0ae1bf1f7582493c",
+  "rtl_fma_sampled_mac_checks": 5,
+  "rtl_timing_measured": false,
+  "schema": "merlin.atlas_pi05_real_expert_q_verification.v1",
+  "scope": "one_complete_expert_q_projection_with_real_checkpoint_weight_and_seeded_synthetic_activation",
+  "source_layer_equivalence_qualified": false,
+  "source_rms_f32": 2.6887947576569537,
+  "worst_unrounded_dot_coordinate": [
+    1,
+    613
+  ]
+}

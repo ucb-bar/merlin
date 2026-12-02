@@ -1,0 +1,197 @@
+{
+  "complete_receipts_independently_verified": 10,
+  "memory_curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "results": [
+    {
+      "compiled_program_sha256": "9bbda1b48edb66a4b1e8f1709275be6fdb9d9ddd895e4160faa9430eab3ec806",
+      "model_cycles": [
+        37046619,
+        37046592
+      ],
+      "name": "gemma-decode-complete-v4",
+      "receipt_sha256": "5a01929f2f90d15ce5d18cf8b2ca41d52b3254048722cf0284c09237ea81bf8c",
+      "relative_spread": 7.288119781706236e-07,
+      "rtl_status": "unverified",
+      "source_shape": [
+        1,
+        9216,
+        2304
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+      "model_cycles": [
+        15076907,
+        15076880
+      ],
+      "name": "pi05-expert-complete-v4",
+      "receipt_sha256": "b16bd6d41aa19fb108f599593cfd9a227dc74711194f886ba115029792098d9a",
+      "relative_spread": 1.790821443163307e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        50,
+        4096,
+        1024
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+      "model_cycles": [
+        15076907,
+        15076880
+      ],
+      "name": "pi05-expert-m63-complete-v1",
+      "receipt_sha256": "e764d0810b7a21a1cdba6d18f0c30d05ba0fb90a492f5196c5e9b1acb348c205",
+      "relative_spread": 1.790821443163307e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        63,
+        4096,
+        1024
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+      "model_cycles": [
+        15076907,
+        15076880
+      ],
+      "name": "pi05-expert-m64-complete-v1",
+      "receipt_sha256": "0209f7d0add837a8dc760f7afda1033e8c0d935c89f8d633ca0e731ca8c1f5fc",
+      "relative_spread": 1.790821443163307e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        64,
+        4096,
+        1024
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "5dbdbbf51e113a8030fa69cdc15bd8fad42fda6b7b1dec12a920ed42628ec2b2",
+      "model_cycles": [
+        22267771,
+        22267744
+      ],
+      "name": "pi05-expert-m65-complete-v1",
+      "receipt_sha256": "481932ac2dc5eb96700dd0dddda9965268f417f573509d3fd78e98d816c04aff",
+      "relative_spread": 1.2125161848456674e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        65,
+        4096,
+        1024
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+      "model_cycles": [
+        15076907,
+        15076880
+      ],
+      "name": "pi05-expert-n4095-complete-v1",
+      "receipt_sha256": "6e35783c2ff9a2a5b1780ef9cce99039335adbd7f8f2f3276b5c9177960c1d15",
+      "relative_spread": 1.790821443163307e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        50,
+        4095,
+        1024
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+      "model_cycles": [
+        15076907,
+        15076880
+      ],
+      "name": "pi05-expert-n4097-complete-v1",
+      "receipt_sha256": "ade2daf51fa4570ab196c98182d8ce78516e03ee6201c689a612592696c18eda",
+      "relative_spread": 1.790821443163307e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        50,
+        4097,
+        1024
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+      "model_cycles": [
+        15076907,
+        15076880
+      ],
+      "name": "pi05-expert-k1023-complete-v1",
+      "receipt_sha256": "7c3891824dee3505816d8a344006c6e7d08aafb086d92a82ae042945bc1e3b0e",
+      "relative_spread": 1.790821443163307e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        50,
+        4096,
+        1023
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "5632317a061942f9518060305fb3a3abf57845250f6a827ac6302fa19c3f5390",
+      "model_cycles": [
+        15536171,
+        15536144
+      ],
+      "name": "pi05-expert-k1025-complete-v2",
+      "receipt_sha256": "a9c5fe295809e5844f30802457e14643b7338ff589f09d32ed1b59caf6553dd8",
+      "relative_spread": 1.7378829650394589e-06,
+      "rtl_status": "unverified",
+      "source_shape": [
+        50,
+        4096,
+        1025
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "15740ce8df6b78d6a1dbb612362548428f957fbae71ddda76cc814d63627b679",
+      "model_cycles": [
+        998300,
+        998300
+      ],
+      "name": "pi05-expert-score-complete-v2",
+      "receipt_sha256": "3f2fbb918e4f88bd792ddd5a9d94a8fa47fd15071f47901f88824d17fac2413c",
+      "relative_spread": 0.0,
+      "rtl_status": "unverified",
+      "source_shape": [
+        50,
+        1018,
+        256
+      ],
+      "verification": "independent_complete_receipt_and_fixture"
+    },
+    {
+      "compiled_program_sha256": "0a14af26a936c7f9e5939e96c608dab40ad7cefe8cd1b81117c4842fbcaa0c0b",
+      "model_cycles": [
+        78035,
+        78035
+      ],
+      "name": "gemma-decode-score-body-v1",
+      "receipt_sha256": "470a5a7b271507cce0a35c5ab8f2e1e6addfa47b45a7931bef7470fbd0743995",
+      "relative_spread": 0.0,
+      "rtl_status": "unverified",
+      "source_shape": [
+        1,
+        160,
+        256
+      ],
+      "verification": "body_profiler_exact_output_and_guard_checks; program_and_contract_cross_check"
+    }
+  ],
+  "rtl_cycles_measured": false,
+  "schema": "merlin.atlas_meeting_profile_verification.v1",
+  "score_bodies_checked": 2
+}

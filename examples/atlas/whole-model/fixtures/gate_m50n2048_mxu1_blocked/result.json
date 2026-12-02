@@ -1,0 +1,69 @@
+{
+  "activation_fp8_sha256": "331cf549838732f7d723f3374a5a3a8a321b1d5dee683cba14d6879aa458b0e9",
+  "compiler": "Atlas-MLIR c68ac2e registered --atlas-compile=profile-kernel-cycles=true program-size-limit-bytes=65536, --verify-atlas-timing; ATLAS_QLOOP_REUSE=resident-a pins the baseline",
+  "exponents": [
+    -5,
+    -11
+  ],
+  "generated_atlas_dma": {
+    "blocked": {
+      "activation_1k_loads": 46,
+      "exponent_2k_loads": 2,
+      "output_2k_stores": 128,
+      "transfer_bytes": 1820672,
+      "transfer_commands": 1648,
+      "weight_1k_loads": 1472
+    },
+    "resident_a": {
+      "activation_1k_loads": 46,
+      "exponent_2k_loads": 2,
+      "output_2k_stores": 128,
+      "transfer_bytes": 3328000,
+      "transfer_commands": 3120,
+      "weight_1k_loads": 2944
+    }
+  },
+  "reference": "independent full per-lane mxu1_cap448_lane chain + restore_bf16 over all 102400 outputs; 0 mismatches for every run",
+  "runs": {
+    "blocked-model-seed317": {
+      "cycles": 1491881,
+      "dma_busy_cycles": 1328204,
+      "dma_instructions": 1650,
+      "mxu1_busy_cycles": 150912,
+      "output_dense_sha256": "2c5f6bd7c0e7c316a03918bf7ce8bad0f727325c6775815726eb8df8dcee23ea",
+      "program_sha256": "12e6628c5ee93bd38319a0aec9b64c9e940bce1429567cfffd8f32c7d33f52be",
+      "retired_instructions": 68599,
+      "seed": 317,
+      "sha256": "73951614fd3e3174e61bb6e22a06a291ac0b8843029dc7140bb0a184a864afd8",
+      "useful_mac_fraction_nominal": 0.048261221907109214
+    },
+    "blocked-model-seed719": {
+      "cycles": 1491881,
+      "dma_busy_cycles": 1328204,
+      "dma_instructions": 1650,
+      "mxu1_busy_cycles": 150912,
+      "output_dense_sha256": "2c5f6bd7c0e7c316a03918bf7ce8bad0f727325c6775815726eb8df8dcee23ea",
+      "program_sha256": "12e6628c5ee93bd38319a0aec9b64c9e940bce1429567cfffd8f32c7d33f52be",
+      "retired_instructions": 68599,
+      "seed": 719,
+      "sha256": "5b67dcf5357b7e0d40b0ba8f007542458265a8b803fa82aad647779d82719a95",
+      "useful_mac_fraction_nominal": 0.048261221907109214
+    },
+    "resident-a-model-seed317": {
+      "cycles": 2618854,
+      "dma_busy_cycles": 2453300,
+      "dma_instructions": 3122,
+      "mxu1_busy_cycles": 205568,
+      "output_dense_sha256": "2c5f6bd7c0e7c316a03918bf7ce8bad0f727325c6775815726eb8df8dcee23ea",
+      "program_sha256": "8d93a1e73737fe94469ae2e1e8ddb9fe7586681788f3fe323c6ed0de2a7c6cc6",
+      "retired_instructions": 75895,
+      "seed": 317,
+      "sha256": "929a54ab4771564d698e1952920a3cc89809e201cb970c6dc01ec9c57c29e054",
+      "useful_mac_fraction_nominal": 0.027492941569098546
+    }
+  },
+  "schema": "atlas.gate_mxu1_blocked_reuse_result.v1",
+  "scope": "source-derived expert layer0 gate_proj M50xN2048xK720 FP8 from gate_full_m50n2048/tile.npz (alternate [122,116] quantization, not pinned 302-site [121,115]); MXU1 cap448 counted qlinear, bias-free; npu_model RTL numerics, modeled DRAM uncalibrated to U250 FASED DDR3",
+  "speedup_resident_a_over_blocked": 1.755404083837786,
+  "weight_fp8_sha256": "5e83b91f519cebd72a0a50c42971147fe9e5d914a58dbe00f85c2349952b8793"
+}

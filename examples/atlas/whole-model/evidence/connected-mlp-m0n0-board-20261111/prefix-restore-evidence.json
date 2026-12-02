@@ -1,0 +1,56 @@
+{
+  "schema": "merlin.atlas_board_restore_evidence.v1",
+  "scope": "guarded true-chain connected expert MLP diagnostic prefixes",
+  "episodes": [
+    {
+      "case": "smolvla_quantized_chain_mlp_m0n0_prefix_1",
+      "phase_count": 1,
+      "raw_log_basename": "connected-mlp-prefix01-physical.log",
+      "raw_log_sha256": "14b803c803c208201482773163e92c662e3796e95509a3462b1e8a34566f4125",
+      "jtag_tap_seen": true,
+      "host_misa": "0x800000000034112d",
+      "backup": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "imem_bytes": 4612,
+        "imem_sha256": "e8106ff81adb98b2a4200c77fcc439a3c78dc4023c35c04921362fbf24498496",
+        "wall_seconds": 59.209
+      },
+      "restore": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "vmem_wall_seconds": 41.339,
+        "imem_bytes": 4612,
+        "imem_sha256": "e8106ff81adb98b2a4200c77fcc439a3c78dc4023c35c04921362fbf24498496",
+        "imem_wall_seconds": 0.638
+      },
+      "host_resumed": true,
+      "run_result": "PASS"
+    },
+    {
+      "case": "smolvla_quantized_chain_mlp_m0n0_prefix_2",
+      "phase_count": 2,
+      "raw_log_basename": "connected-mlp-prefix02-physical.log",
+      "raw_log_sha256": "f1b7dd350ac64bcd3d47bfdff6035b3c9d73d23a529b830458cc85b93848e621",
+      "jtag_tap_seen": true,
+      "host_misa": "0x800000000034112d",
+      "backup": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "imem_bytes": 4612,
+        "imem_sha256": "e8106ff81adb98b2a4200c77fcc439a3c78dc4023c35c04921362fbf24498496",
+        "wall_seconds": 55.227
+      },
+      "restore": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "vmem_wall_seconds": 39.693,
+        "imem_bytes": 4612,
+        "imem_sha256": "e8106ff81adb98b2a4200c77fcc439a3c78dc4023c35c04921362fbf24498496",
+        "imem_wall_seconds": 0.297
+      },
+      "host_resumed": true,
+      "run_result": "PASS"
+    }
+  ]
+}

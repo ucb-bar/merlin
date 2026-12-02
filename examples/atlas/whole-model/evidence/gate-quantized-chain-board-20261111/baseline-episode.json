@@ -1,0 +1,11 @@
+{
+  "schema": "merlin.atlas_physical_board_episode.v1",
+  "phase_count": 1,
+  "board_log_sha256": "7885b63bd0c9a8870af05c7d93351b0e161bcc945ae38d73745a44fbf4741845",
+  "manifest_sha256": "df501f1a9721067c29d9a1818effd69063936b6ac429e95844524c08bd7d3475",
+  "backup_bytes": 1060000,
+  "backup_wall_seconds": 47.978,
+  "restore_bytes": 1060000,
+  "host_resumed": true,
+  "inference_transfer_qualified": false
+}

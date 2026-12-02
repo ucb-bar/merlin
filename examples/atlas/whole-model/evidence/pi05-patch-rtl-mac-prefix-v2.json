@@ -1,0 +1,82 @@
+{
+  "exact_rtl_mac_matches_at_full_k": 65,
+  "measured_output_sha256": "0f7b0c30fd21ba64b12fa1fd6d870ef5ba7e1ff79f4b0d0dfba4e6c6326cdada",
+  "measured_panel_shape": [
+    128,
+    192,
+    588
+  ],
+  "mxu1_anchor_accumulate_arithmetic_only": {
+    "max_abs_error_scaled": 0.03823137283325195,
+    "mean_abs_error_scaled": 0.004981380242567796,
+    "rms_error_scaled": 0.008207696520721243,
+    "sample_count": 65,
+    "scope": "pinned npu_model IPT math over 19 ordered K tiles; no compiled program or device cycles"
+  },
+  "operand_manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7",
+  "rows": [
+    {
+      "k_prefix": 32,
+      "max_abs_error_scaled": 0.0044097900390625,
+      "mean_abs_error_scaled": 0.0008854205791766827,
+      "relative_rms_error_to_signal": 0.006291585758318679,
+      "rms_error_scaled": 0.0012315792874363278,
+      "rms_ideal_signal_scaled": 0.1957502185848686,
+      "sample_count": 65
+    },
+    {
+      "k_prefix": 64,
+      "max_abs_error_scaled": 0.01177978515625,
+      "mean_abs_error_scaled": 0.0019292978140024038,
+      "relative_rms_error_to_signal": 0.007902994954003605,
+      "rms_error_scaled": 0.002727199473319422,
+      "rms_ideal_signal_scaled": 0.3450842989514805,
+      "sample_count": 65
+    },
+    {
+      "k_prefix": 128,
+      "max_abs_error_scaled": 0.04327392578125,
+      "mean_abs_error_scaled": 0.005082900707538311,
+      "relative_rms_error_to_signal": 0.011949598041825781,
+      "rms_error_scaled": 0.009318272558272094,
+      "rms_ideal_signal_scaled": 0.7797979920041188,
+      "sample_count": 65
+    },
+    {
+      "k_prefix": 256,
+      "max_abs_error_scaled": 0.25775909423828125,
+      "mean_abs_error_scaled": 0.024831513258127064,
+      "relative_rms_error_to_signal": 0.040207918002062505,
+      "rms_error_scaled": 0.053621964687186496,
+      "rms_ideal_signal_scaled": 1.3336170424053269,
+      "sample_count": 65
+    },
+    {
+      "k_prefix": 384,
+      "max_abs_error_scaled": 0.6536693572998047,
+      "mean_abs_error_scaled": 0.060327027394221376,
+      "relative_rms_error_to_signal": 0.08243547586126741,
+      "rms_error_scaled": 0.15307319278187898,
+      "rms_ideal_signal_scaled": 1.856884929487026,
+      "sample_count": 65
+    },
+    {
+      "k_prefix": 588,
+      "max_abs_error_scaled": 1.4387874603271484,
+      "mean_abs_error_scaled": 0.15045444965362548,
+      "relative_rms_error_to_signal": 0.1806660986595748,
+      "rms_error_scaled": 0.39947311001232666,
+      "rms_ideal_signal_scaled": 2.211112726605367,
+      "sample_count": 65
+    }
+  ],
+  "rtl_math_sha256": "ba3e207c471e4e0f4ceb1aa5f1279ebfb174a07182f76c46dc47c301f9327797",
+  "sampled_coordinates": 65,
+  "schema": "atlas.pi05_patch_rtl_mac_prefix_probe.v1",
+  "scope": "65 selected lanes of one real first matrix panel; arithmetic only, no shorter-K program measured",
+  "source_shape": [
+    256,
+    1152,
+    588
+  ]
+}

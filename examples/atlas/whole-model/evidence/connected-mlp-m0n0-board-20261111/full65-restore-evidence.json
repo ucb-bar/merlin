@@ -1,0 +1,28 @@
+{
+  "schema": "merlin.atlas_board_restore_evidence.v1",
+  "scope": "guarded true-chain connected expert MLP full first down-output tile",
+  "case": "smolvla_quantized_chain_mlp_m0n0_prefix_65",
+  "phase_count": 65,
+  "raw_log_basename": "connected-mlp-full65-physical.log",
+  "raw_log_sha256": "00a5b3f3fc2d766beb031a1d788b0d2093798cc7c0cc8e1f19ada524ae8c92bd",
+  "manifest_sha256": "2d71503ecf39d9c1b337633d236899a1ccc1382504e6ea3410f7c2e942d4dd97",
+  "jtag_tap_seen": true,
+  "host_misa": "0x800000000034112d",
+  "backup": {
+    "vmem_bytes": 1048576,
+    "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+    "imem_bytes": 6196,
+    "imem_sha256": "d6e644193e7d8a7fdcd641a07a86c0ca2f8be4a59fc75f13ca3bb7e4e074fba2",
+    "wall_seconds": 70.441
+  },
+  "restore": {
+    "vmem_bytes": 1048576,
+    "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+    "vmem_wall_seconds": 62.938,
+    "imem_bytes": 6196,
+    "imem_sha256": "d6e644193e7d8a7fdcd641a07a86c0ca2f8be4a59fc75f13ca3bb7e4e074fba2",
+    "imem_wall_seconds": 0.74
+  },
+  "host_resumed": true,
+  "run_result": "PASS"
+}

@@ -1,0 +1,71 @@
+{
+  "schema": "smolvla.atlas_quantized_chain_expert_layer_glue_fixture.v1",
+  "evidence": "first_flow_expert_layer0_post_attention_norm_and_mlp_residual_not_atlas_execution",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_modules": {
+    "post_attention_layernorm": "vlm_with_expert.lm_expert.layers.0.post_attention_layernorm",
+    "mlp_residual_observed_at": "vlm_with_expert.lm_expert.layers.1.input_layernorm (forward pre-hook input)"
+  },
+  "flow_step": 0,
+  "rms_norm_eps": 1e-05,
+  "attention_fixture_sha256": "043c8490aa61b6d38c3c71d579ed3bfd02435a5091f65df214c47b61d893fc17",
+  "mlp_fixture_sha256": "d567373e2c787915b556a39f13d045c465af795579c7f76a56c047bada956a3f",
+  "cross_checks": {
+    "post_norm_input_equals_attention_half_output": true,
+    "post_norm_output_bf16_equals_mlp_activation": true,
+    "mlp_output_equals_mlp_fixture_down_output": true,
+    "layer_output_equals_fp32_post_norm_input_plus_mlp_output": true
+  },
+  "arrays": {
+    "post_attention_norm_input_fp32": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "float32",
+      "sha256": "4868567476d76dca01bfa85e7c12ef5c0ae0471cc8355907b6e798f408c5de1f"
+    },
+    "post_attention_norm_weight_fp32": {
+      "shape": [
+        720
+      ],
+      "dtype": "float32",
+      "sha256": "5cfdb08c4ec7e8cba9d458c2a2c0866e890425116eb78b95dc6abeabae7d0839"
+    },
+    "post_attention_norm_output_fp32": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "float32",
+      "sha256": "340262bde67cd38c52561f46ee3de4ca71f6fc86fcf5b0b5007703a91eeed68e"
+    },
+    "post_attention_norm_output_bf16_words": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "uint16",
+      "sha256": "059b3fa5f658e0c4a0394eb7734a89323d95b032901ea7eb35a46f22965eee64"
+    },
+    "mlp_output_fp32": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "float32",
+      "sha256": "e6e52918e51b6d63c3559d407313b4c16de9bc8ebb5d671e29bba2539e51bc7c"
+    },
+    "layer_output_fp32": {
+      "shape": [
+        50,
+        720
+      ],
+      "dtype": "float32",
+      "sha256": "8f838009e38f47a3d198108241118c869c7717e6622b71844bf5ce705999e3f4"
+    }
+  },
+  "fixture_sha256": "ada105118a1326b10bab63f43d249c48ad290117a108fef1d0a171ed69d2efc1",
+  "atlas_execution_verified": false
+}

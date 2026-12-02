@@ -1,0 +1,596 @@
+{
+  "schema": "merlin.smolvla_gate_full_three_phase_mixed_same_core_model.v1",
+  "output_units_per_group": [
+    0,
+    1,
+    0,
+    1
+  ],
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "one_core_per_complete_run": true,
+  "vmem_rehydrated_between_launches": false,
+  "host_writes_between_launches": "immutable_prequantized_weights_only",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "compile_manifest_sha256": "1f94d6d3d6b55caabc33fdea014f9d54b6c276b739b3bd7cb74f7f66fd213013",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "total_images": 32,
+  "logical_output_elements": 102400,
+  "padded_output_elements": 131072,
+  "target_oracle_output_tiles": 128,
+  "engine_busy_includes_weight_push_pop": true,
+  "physical_imem_reload_cycles_measured": false,
+  "compute_cycles_excluding_upload_and_imem_reload": 320960,
+  "phase_n_tiles": [
+    28,
+    28,
+    8
+  ],
+  "phase_weight_upload_bytes": [
+    659456,
+    659456,
+    188416
+  ],
+  "total_immutable_weight_upload_bytes": 1507328,
+  "upload_cycles_measured": false,
+  "compute_cycles_excluding_upload": 320960,
+  "instret_sum": 45492,
+  "unit_busy_cycles_sum": {
+    "ScalarExecutionUnit": 16276,
+    "MatrixExecutionUnitSystolic": 241472,
+    "MatrixExecutionUnitInner": 102208,
+    "VectorExecutionUnit": 204224,
+    "CrossLaneExecutionUnit": 0,
+    "DmaExecutionUnit": 0,
+    "LoadStoreUnit": 214016
+  },
+  "mxu0_engine_busy_fraction": 0.7523429710867398,
+  "mxu1_engine_busy_fraction": 0.318444666001994,
+  "vpu_engine_busy_fraction": 0.6362911266201395,
+  "valid_useful_macs": 73728000,
+  "valid_useful_mac_per_compute_cycle": 229.71086739780657,
+  "source_fp32_mean_absolute_error": 0.018959147855639458,
+  "source_fp32_max_absolute_error": 0.2370593547821045,
+  "exact_target_oracle": true,
+  "checked_vmem_bytes_each_launch": 1046528,
+  "private_pack_scratch": [
+    0,
+    2048
+  ],
+  "persistent_output_region": [
+    757760,
+    1019904
+  ],
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "samples": [
+    {
+      "compute_cycles": 320960,
+      "instret_sum": 45492,
+      "unit_busy_cycles_sum": {
+        "ScalarExecutionUnit": 16276,
+        "MatrixExecutionUnitSystolic": 241472,
+        "MatrixExecutionUnitInner": 102208,
+        "VectorExecutionUnit": 204224,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 214016
+      },
+      "full_vmem_sha256": "f0b069280f8934d6dd6218a3fb0b6e7b85393fa04e1701c0982dd4981dd3235f",
+      "output_region_sha256": "3b53877adc7b8a91bc0579939788eb1175b8ec7206d34ac22c0ab4de10354566",
+      "phase_samples": [
+        {
+          "phase": 0,
+          "immutable_weight_upload_bytes": 659456,
+          "immutable_weight_upload_sha256": "3437b04bdc880fd68df07694bf4dc7f92992a73322e92392e6514ee8ca084045",
+          "groups": [
+            {
+              "group": 0,
+              "program_sha256": "2aa18a129d2246fbc232e9a8354abd51500a12414f0881d49077d5aba37aca4b",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "3c3985add42e7fc33c5aaa748d7373d000445c1b2a2ff92fa3b6bdfef2b60bc2"
+            },
+            {
+              "group": 1,
+              "program_sha256": "904c5ac1a65f42421200693a15076fef5ed9ec13b8dd4b24680ab79d1218fd8b",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "fc0fc0ea73551b462382a2bc83063ffd32927254783c9d8b52e52ae2ee2508da"
+            },
+            {
+              "group": 2,
+              "program_sha256": "a7406205a4688c06eaded04e30cbe9b44cb5a8c093ee5498e96509c01938b1f4",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "854a5ff2ff3a03d15a97f179c489885da26cf9c9f06624e6c00878a4f5272277"
+            },
+            {
+              "group": 3,
+              "program_sha256": "5be2801b87e93bb9d6538a4ec0643541112341aa00f40c0ca42b6fa274a298b1",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "261132fd46a22082d2ddc24caacafe92a3dc3e059b240a66eda63762f432af81"
+            },
+            {
+              "group": 4,
+              "program_sha256": "cca605f423687a06b8f0e1dcd78c4fbb37e3991c9b45d7e288754dd745317773",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "eef8f0b9c41611e3ab5eaff02cbff3019e67a48cb036d1ee4915b6c1fbf5a33f"
+            },
+            {
+              "group": 5,
+              "program_sha256": "244f5bdc33520d5b9f6ac8c0fd6019d87f96e6b48768472f7011eb483d80eef4",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "0d17715db8609c6b1c1a07ab27ce3816ce540beb4113150f647412c54989fb3f"
+            },
+            {
+              "group": 6,
+              "program_sha256": "8bce751afcb1069385744b6c5c81d894c005633e0fee9297d69f278153d03b72",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "32f22de4ba42acba478eb1af7eec6a54d8262b428d54450460b4523c450dff6e"
+            },
+            {
+              "group": 7,
+              "program_sha256": "dc384f99b322360994376727abd2ec1667d07111ad039ead90285fd1e545aff6",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "bb06f44bbe91e9d81f17e4305ebb8fa5878908ce9e81cbe58e4ced3b34e2c67d"
+            },
+            {
+              "group": 8,
+              "program_sha256": "7e82eb6741350e1c5bcf148cafe482067f72a3f4fddbace2eca7bfeacb308072",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "bbf2c2e47c8e282ecaec20d437befd54f58dc99e37830c0de7341de61f7c5340"
+            },
+            {
+              "group": 9,
+              "program_sha256": "c92346d7ee9924c2ff1efe6ce909169698bf135355336c916b6b99b1c6de8e64",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "1161eb86ed42117af5afca96927470ed12b85b42ae97b6cc771f3ef93d01f7f1"
+            },
+            {
+              "group": 10,
+              "program_sha256": "c95a766501efb5231f1b490ffb1e09e28631c097db3b477d53340353d609349f",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "5de981d60ab5161190b9e13cfaceee61c968e315795fdb67cafb8c834787ac0b"
+            },
+            {
+              "group": 11,
+              "program_sha256": "d322d0368bd11b8bfab37df8647f3b4aace0d158b9432f2c618869fe3ee35f2b",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "dc7a3ce69a9efb84a42c895cb12efc84032452efd5b05bcf1958a0d8a807c45a"
+            },
+            {
+              "group": 12,
+              "program_sha256": "5a829fa806dfcf0de0956732cb7515133cd9606950c56511a63f90683301239b",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "b8fb8c5ca13e545811b4ae769c278fdd8b6464c54055182e2ae6df4fca6480a4"
+            },
+            {
+              "group": 13,
+              "program_sha256": "d71adf7be70963dff29fac9de63177eac18c769fe7a1f0a32febe5ec89a4cc55",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "97e79e882d62c0e79bc1d431c53454131d9d65dac0d740ca1604c42ce5b23ebd"
+            }
+          ]
+        },
+        {
+          "phase": 1,
+          "immutable_weight_upload_bytes": 659456,
+          "immutable_weight_upload_sha256": "2494caf449d593f61aa4a08b195344b20b56906cf401cffdfcb53d88d5140bc1",
+          "groups": [
+            {
+              "group": 0,
+              "program_sha256": "cf897380474bc7134d2ce8a8b816d46284a5c2b5704d058a1234e554407de065",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "df88c049bfe976e387efd70e77fce765526b46584a69b1fe86f4c92d8f49c72c"
+            },
+            {
+              "group": 1,
+              "program_sha256": "2669125889cd070c1e68a8a8632db2ca5f7d0592160fa5a3fd77d257720c6c3d",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "3efadf9676b76804e4d901ae0d067c29dea9d00be63c20d4cebf33907846b5b5"
+            },
+            {
+              "group": 2,
+              "program_sha256": "36b58c06b1922805d26e6829aef2c5c00729f8be69e7f3d9acecb88922826f62",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "27c3e88604a26a79117aad2ebfb9505d008eff084a4754c42f9b09b0b3c1b9e6"
+            },
+            {
+              "group": 3,
+              "program_sha256": "06b3564fa7919853ea0bff0f86579402a50c4e7dbc17b401a9c3e735cd3d05fa",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "558c00ab1531a2f93d8309b4b8482985fc5ca7588e38b208196a7e0e45053b7b"
+            },
+            {
+              "group": 4,
+              "program_sha256": "2413590a5fd3ae8a1089f47348e84b683222e914765cd7833ffb4d992971a527",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "dc38fd7565f50830b5005e4fa2a21848a437e3a6622b3eac990aeb2fae4917c0"
+            },
+            {
+              "group": 5,
+              "program_sha256": "f5bba6cd1ca4832d741b15f3da82899c20b802976491a5b6e0eee6d240b2f44d",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "6d9abf9ee9e6411f0dc153db6622d79229e968bc66dcfbd0190880a4d6916fc3"
+            },
+            {
+              "group": 6,
+              "program_sha256": "b0124b967b690eaf2e54ef4b2e5ebe5f6f296f7e2273026b27e0f15c8b6ba52d",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "ad764ef8537bba38c08419968c5b4e37bd41545cf0b3761ecafc53098ccc1871"
+            },
+            {
+              "group": 7,
+              "program_sha256": "a8bd593119b1534c8e3fb4bf631565527741c01a7f146a10c2439bbca33e60e9",
+              "cycles": 10030,
+              "instret": 1424,
+              "full_vmem_sha256": "ec1ff5160a4a206563aabad22389784677db6eeff712b149c22322d2da16b389"
+            },
+            {
+              "group": 8,
+              "program_sha256": "191042174d49a9525cdd2d03a98d1789dcd7b98f1dc27a82c0bfd04c8852799c",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "d26e91fb5bbbde460d51d68fd6d82eef851cf07e22a8c52e09a215de9782b033"
+            },
+            {
+              "group": 9,
+              "program_sha256": "c292fbab257f9be00e5b1dd04366e21f124454974a1c09cb10ea3fd569ce0ba8",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "591d13037b1c3da32c63818264921fb5d372b957ffd7a4258662d4da2b14680c"
+            },
+            {
+              "group": 10,
+              "program_sha256": "b271bdf7bd2ab8c1512cdb41abc1246e104db5533183f0212ee8e508021d1dbe",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "187fb2eb71250ac3c7a3155a469285aa7e9b30f217fee2bf7b7dd550f18be89f"
+            },
+            {
+              "group": 11,
+              "program_sha256": "bdb14be422dda6952ca0cb0e8714ec185e826c9bbdb4d7dc5173ebf0ef26e22a",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "bdcc54cd79463990fa7cfa4d82aa1fb0d263cae0c8148268a8fe459b1b1f6461"
+            },
+            {
+              "group": 12,
+              "program_sha256": "27b5a5d08ceeb9aa589fc99d083fb99804b793a96eba07728ace826b409227f7",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "55d858aa4a2ff162e9565fe1b13031df5c65ba1f79139fe275d55cebadaa0f37"
+            },
+            {
+              "group": 13,
+              "program_sha256": "8857685fef022cf223984a38d0abc11583e0ab5cb30f8fc10735603fae3e091c",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "ade15fae3b22f7e0c9615ec27cc4e5f6d47bcbcf8f5bf3df6d0387b0d1148ad3"
+            }
+          ]
+        },
+        {
+          "phase": 2,
+          "immutable_weight_upload_bytes": 188416,
+          "immutable_weight_upload_sha256": "8b58e073935d6b300a073c0c7a3b854b6d6f05e0764a0583aae4241751882dda",
+          "groups": [
+            {
+              "group": 0,
+              "program_sha256": "5888052253c973dfacf1ddb9bc4b3ad4b7262fc4d385a032472551b4b6f682ad",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "0b79a7fd766f3fdf33941d233033fa8b647be70f63e58e4d4814c212ec0b565f"
+            },
+            {
+              "group": 1,
+              "program_sha256": "818bcc0277608fd47850aed64d567af4e955987cef906c6c04602bcb53db9035",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "e9eb205142061fc8e200cf4b762369f819f0d78f6424d6865d4cdb26c394661a"
+            },
+            {
+              "group": 2,
+              "program_sha256": "d94fff531b52fefb9bb7cf36c56c25e9504ad33d7c02cacc7e535c1619fb73fc",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "a7e7065554cbd72d4b523b3c268ffcee4ea945bffb200f9d15bc8b2070835646"
+            },
+            {
+              "group": 3,
+              "program_sha256": "9dab04826aed01d19ef23bb1f1fbd0b5c45075516bc4ade52dba0986f96be19d",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "f0b069280f8934d6dd6218a3fb0b6e7b85393fa04e1701c0982dd4981dd3235f"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "compute_cycles": 320960,
+      "instret_sum": 45492,
+      "unit_busy_cycles_sum": {
+        "ScalarExecutionUnit": 16276,
+        "MatrixExecutionUnitSystolic": 241472,
+        "MatrixExecutionUnitInner": 102208,
+        "VectorExecutionUnit": 204224,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 214016
+      },
+      "full_vmem_sha256": "f0b069280f8934d6dd6218a3fb0b6e7b85393fa04e1701c0982dd4981dd3235f",
+      "output_region_sha256": "3b53877adc7b8a91bc0579939788eb1175b8ec7206d34ac22c0ab4de10354566",
+      "phase_samples": [
+        {
+          "phase": 0,
+          "immutable_weight_upload_bytes": 659456,
+          "immutable_weight_upload_sha256": "3437b04bdc880fd68df07694bf4dc7f92992a73322e92392e6514ee8ca084045",
+          "groups": [
+            {
+              "group": 0,
+              "program_sha256": "2aa18a129d2246fbc232e9a8354abd51500a12414f0881d49077d5aba37aca4b",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "3c3985add42e7fc33c5aaa748d7373d000445c1b2a2ff92fa3b6bdfef2b60bc2"
+            },
+            {
+              "group": 1,
+              "program_sha256": "904c5ac1a65f42421200693a15076fef5ed9ec13b8dd4b24680ab79d1218fd8b",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "fc0fc0ea73551b462382a2bc83063ffd32927254783c9d8b52e52ae2ee2508da"
+            },
+            {
+              "group": 2,
+              "program_sha256": "a7406205a4688c06eaded04e30cbe9b44cb5a8c093ee5498e96509c01938b1f4",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "854a5ff2ff3a03d15a97f179c489885da26cf9c9f06624e6c00878a4f5272277"
+            },
+            {
+              "group": 3,
+              "program_sha256": "5be2801b87e93bb9d6538a4ec0643541112341aa00f40c0ca42b6fa274a298b1",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "261132fd46a22082d2ddc24caacafe92a3dc3e059b240a66eda63762f432af81"
+            },
+            {
+              "group": 4,
+              "program_sha256": "cca605f423687a06b8f0e1dcd78c4fbb37e3991c9b45d7e288754dd745317773",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "eef8f0b9c41611e3ab5eaff02cbff3019e67a48cb036d1ee4915b6c1fbf5a33f"
+            },
+            {
+              "group": 5,
+              "program_sha256": "244f5bdc33520d5b9f6ac8c0fd6019d87f96e6b48768472f7011eb483d80eef4",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "0d17715db8609c6b1c1a07ab27ce3816ce540beb4113150f647412c54989fb3f"
+            },
+            {
+              "group": 6,
+              "program_sha256": "8bce751afcb1069385744b6c5c81d894c005633e0fee9297d69f278153d03b72",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "32f22de4ba42acba478eb1af7eec6a54d8262b428d54450460b4523c450dff6e"
+            },
+            {
+              "group": 7,
+              "program_sha256": "dc384f99b322360994376727abd2ec1667d07111ad039ead90285fd1e545aff6",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "bb06f44bbe91e9d81f17e4305ebb8fa5878908ce9e81cbe58e4ced3b34e2c67d"
+            },
+            {
+              "group": 8,
+              "program_sha256": "7e82eb6741350e1c5bcf148cafe482067f72a3f4fddbace2eca7bfeacb308072",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "bbf2c2e47c8e282ecaec20d437befd54f58dc99e37830c0de7341de61f7c5340"
+            },
+            {
+              "group": 9,
+              "program_sha256": "c92346d7ee9924c2ff1efe6ce909169698bf135355336c916b6b99b1c6de8e64",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "1161eb86ed42117af5afca96927470ed12b85b42ae97b6cc771f3ef93d01f7f1"
+            },
+            {
+              "group": 10,
+              "program_sha256": "c95a766501efb5231f1b490ffb1e09e28631c097db3b477d53340353d609349f",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "5de981d60ab5161190b9e13cfaceee61c968e315795fdb67cafb8c834787ac0b"
+            },
+            {
+              "group": 11,
+              "program_sha256": "d322d0368bd11b8bfab37df8647f3b4aace0d158b9432f2c618869fe3ee35f2b",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "dc7a3ce69a9efb84a42c895cb12efc84032452efd5b05bcf1958a0d8a807c45a"
+            },
+            {
+              "group": 12,
+              "program_sha256": "5a829fa806dfcf0de0956732cb7515133cd9606950c56511a63f90683301239b",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "b8fb8c5ca13e545811b4ae769c278fdd8b6464c54055182e2ae6df4fca6480a4"
+            },
+            {
+              "group": 13,
+              "program_sha256": "d71adf7be70963dff29fac9de63177eac18c769fe7a1f0a32febe5ec89a4cc55",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "97e79e882d62c0e79bc1d431c53454131d9d65dac0d740ca1604c42ce5b23ebd"
+            }
+          ]
+        },
+        {
+          "phase": 1,
+          "immutable_weight_upload_bytes": 659456,
+          "immutable_weight_upload_sha256": "2494caf449d593f61aa4a08b195344b20b56906cf401cffdfcb53d88d5140bc1",
+          "groups": [
+            {
+              "group": 0,
+              "program_sha256": "cf897380474bc7134d2ce8a8b816d46284a5c2b5704d058a1234e554407de065",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "df88c049bfe976e387efd70e77fce765526b46584a69b1fe86f4c92d8f49c72c"
+            },
+            {
+              "group": 1,
+              "program_sha256": "2669125889cd070c1e68a8a8632db2ca5f7d0592160fa5a3fd77d257720c6c3d",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "3efadf9676b76804e4d901ae0d067c29dea9d00be63c20d4cebf33907846b5b5"
+            },
+            {
+              "group": 2,
+              "program_sha256": "36b58c06b1922805d26e6829aef2c5c00729f8be69e7f3d9acecb88922826f62",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "27c3e88604a26a79117aad2ebfb9505d008eff084a4754c42f9b09b0b3c1b9e6"
+            },
+            {
+              "group": 3,
+              "program_sha256": "06b3564fa7919853ea0bff0f86579402a50c4e7dbc17b401a9c3e735cd3d05fa",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "558c00ab1531a2f93d8309b4b8482985fc5ca7588e38b208196a7e0e45053b7b"
+            },
+            {
+              "group": 4,
+              "program_sha256": "2413590a5fd3ae8a1089f47348e84b683222e914765cd7833ffb4d992971a527",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "dc38fd7565f50830b5005e4fa2a21848a437e3a6622b3eac990aeb2fae4917c0"
+            },
+            {
+              "group": 5,
+              "program_sha256": "f5bba6cd1ca4832d741b15f3da82899c20b802976491a5b6e0eee6d240b2f44d",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "6d9abf9ee9e6411f0dc153db6622d79229e968bc66dcfbd0190880a4d6916fc3"
+            },
+            {
+              "group": 6,
+              "program_sha256": "b0124b967b690eaf2e54ef4b2e5ebe5f6f296f7e2273026b27e0f15c8b6ba52d",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "ad764ef8537bba38c08419968c5b4e37bd41545cf0b3761ecafc53098ccc1871"
+            },
+            {
+              "group": 7,
+              "program_sha256": "a8bd593119b1534c8e3fb4bf631565527741c01a7f146a10c2439bbca33e60e9",
+              "cycles": 10030,
+              "instret": 1424,
+              "full_vmem_sha256": "ec1ff5160a4a206563aabad22389784677db6eeff712b149c22322d2da16b389"
+            },
+            {
+              "group": 8,
+              "program_sha256": "191042174d49a9525cdd2d03a98d1789dcd7b98f1dc27a82c0bfd04c8852799c",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "d26e91fb5bbbde460d51d68fd6d82eef851cf07e22a8c52e09a215de9782b033"
+            },
+            {
+              "group": 9,
+              "program_sha256": "c292fbab257f9be00e5b1dd04366e21f124454974a1c09cb10ea3fd569ce0ba8",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "591d13037b1c3da32c63818264921fb5d372b957ffd7a4258662d4da2b14680c"
+            },
+            {
+              "group": 10,
+              "program_sha256": "b271bdf7bd2ab8c1512cdb41abc1246e104db5533183f0212ee8e508021d1dbe",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "187fb2eb71250ac3c7a3155a469285aa7e9b30f217fee2bf7b7dd550f18be89f"
+            },
+            {
+              "group": 11,
+              "program_sha256": "bdb14be422dda6952ca0cb0e8714ec185e826c9bbdb4d7dc5173ebf0ef26e22a",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "bdcc54cd79463990fa7cfa4d82aa1fb0d263cae0c8148268a8fe459b1b1f6461"
+            },
+            {
+              "group": 12,
+              "program_sha256": "27b5a5d08ceeb9aa589fc99d083fb99804b793a96eba07728ace826b409227f7",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "55d858aa4a2ff162e9565fe1b13031df5c65ba1f79139fe275d55cebadaa0f37"
+            },
+            {
+              "group": 13,
+              "program_sha256": "8857685fef022cf223984a38d0abc11583e0ab5cb30f8fc10735603fae3e091c",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "ade15fae3b22f7e0c9615ec27cc4e5f6d47bcbcf8f5bf3df6d0387b0d1148ad3"
+            }
+          ]
+        },
+        {
+          "phase": 2,
+          "immutable_weight_upload_bytes": 188416,
+          "immutable_weight_upload_sha256": "8b58e073935d6b300a073c0c7a3b854b6d6f05e0764a0583aae4241751882dda",
+          "groups": [
+            {
+              "group": 0,
+              "program_sha256": "5888052253c973dfacf1ddb9bc4b3ad4b7262fc4d385a032472551b4b6f682ad",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "0b79a7fd766f3fdf33941d233033fa8b647be70f63e58e4d4814c212ec0b565f"
+            },
+            {
+              "group": 1,
+              "program_sha256": "818bcc0277608fd47850aed64d567af4e955987cef906c6c04602bcb53db9035",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "e9eb205142061fc8e200cf4b762369f819f0d78f6424d6865d4cdb26c394661a"
+            },
+            {
+              "group": 2,
+              "program_sha256": "d94fff531b52fefb9bb7cf36c56c25e9504ad33d7c02cacc7e535c1619fb73fc",
+              "cycles": 10030,
+              "instret": 1422,
+              "full_vmem_sha256": "a7e7065554cbd72d4b523b3c268ffcee4ea945bffb200f9d15bc8b2070835646"
+            },
+            {
+              "group": 3,
+              "program_sha256": "9dab04826aed01d19ef23bb1f1fbd0b5c45075516bc4ade52dba0986f96be19d",
+              "cycles": 10030,
+              "instret": 1420,
+              "full_vmem_sha256": "f0b069280f8934d6dd6218a3fb0b6e7b85393fa04e1701c0982dd4981dd3235f"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

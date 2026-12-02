@@ -1,0 +1,155 @@
+{
+  "schema": "smolvla.atlas_quantized_chain_lm_mlp_fixture.v1",
+  "evidence": "prefix_vlm_text_layer0_mlp_after_302_torchao_linear_transforms_not_atlas_execution",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "plan_sha256": "0f0dcb1c4454c92a7c2b07c700fda82f0f007a1f2bed178e0484a9971d734584",
+  "source_modules": {
+    "gate": "vlm_with_expert.vlm.model.text_model.layers.0.mlp.gate_proj",
+    "up": "vlm_with_expert.vlm.model.text_model.layers.0.mlp.up_proj",
+    "down": "vlm_with_expert.vlm.model.text_model.layers.0.mlp.down_proj"
+  },
+  "scale_codes": {
+    "gate": [
+      120,
+      121
+    ],
+    "up": [
+      120,
+      120
+    ],
+    "down": [
+      122,
+      120
+    ]
+  },
+  "scale_code_order": [
+    "activation",
+    "weight"
+  ],
+  "source_program": "prefix_encode",
+  "prefix_rows": 113,
+  "input_tensor_sha256": [
+    "ca7c3f1f33c4ebf3349f90c12cd447d08a343c733db6a3dc859b55280700aaba",
+    "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+    "fe86067f8fa617b954ec321e2b831c072ee591d261d6384978a2ca7ccbe12800",
+    "5bf90435cd45d0475cbb0ace7e7e3a672ed2a3a4984ad3e8624d8878725a9c2e",
+    "cd14a861b24c38d638c8d4283c4b31efeed97603a2816166c5a336904b68d7cb",
+    "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+  ],
+  "prefix_pad_masks_sha256": "dc5e8f8d54bc280b146c76c1cf53581bbd5e073ccaf212aca935d3aff63f6bce",
+  "prefix_cache_sha256": "7c72e5714aa05933793c03d2d1393906ac79fed172c9fec0d8017afe8c852fbf",
+  "captured_prefix_inputs_sha256": "705c8f29369916cb4c3c3e325d907978e7333506e87a1176ce5f61ee37ad271c",
+  "captured_flow_inputs_sha256": "196789ad20c293e9fb6d51aa22f17f84fffd49c3947a962f528fc8b7f5a05564",
+  "source_shapes": {
+    "activation": [
+      1,
+      113,
+      960
+    ],
+    "gate": [
+      1,
+      113,
+      2560
+    ],
+    "up": [
+      1,
+      113,
+      2560
+    ],
+    "product": [
+      1,
+      113,
+      2560
+    ],
+    "down": [
+      1,
+      113,
+      960
+    ]
+  },
+  "arrays": {
+    "activation_bf16_words": {
+      "shape": [
+        113,
+        960
+      ],
+      "dtype": "uint16",
+      "sha256": "ce58fb0316315c5ffb8c5ae9c0f72cf0f4274fc16066b4b2923ee26d1350b199"
+    },
+    "activation_fp8": {
+      "shape": [
+        113,
+        960
+      ],
+      "dtype": "uint8",
+      "sha256": "6a22aeea0f90d4b374a01572a55a40fcbb5ab9a7b5b08902246a1a72464654b8"
+    },
+    "gate_weight_fp8": {
+      "shape": [
+        2560,
+        960
+      ],
+      "dtype": "uint8",
+      "sha256": "0d466cc0fc1de350c357f074029eb2f1c1a138b141c640bb50557952218673d0"
+    },
+    "gate_output_fp32": {
+      "shape": [
+        113,
+        2560
+      ],
+      "dtype": "float32",
+      "sha256": "d66f67ef06f11d755651d1e8f3d16cb8a17f4d3b5f83edacaed9452906454dfb"
+    },
+    "up_weight_fp8": {
+      "shape": [
+        2560,
+        960
+      ],
+      "dtype": "uint8",
+      "sha256": "092b967611ec05732fe3f75a6b68c42401dcc4d3e889a7fdf1805e013349b4ab"
+    },
+    "up_output_fp32": {
+      "shape": [
+        113,
+        2560
+      ],
+      "dtype": "float32",
+      "sha256": "61c2a805fe7e52a5aa8f74303972d8a151c89f11ea71e14b41010e7996b7aad8"
+    },
+    "down_weight_fp8": {
+      "shape": [
+        960,
+        2560
+      ],
+      "dtype": "uint8",
+      "sha256": "359118220dcb411defb838505502d724904f32db70f4cf6a40e47209c90252ef"
+    },
+    "down_output_fp32": {
+      "shape": [
+        113,
+        960
+      ],
+      "dtype": "float32",
+      "sha256": "dc0e8dd041b3be229eaeb7957542bf720b4b07952b31f277991dc5642db0b6a5"
+    },
+    "product_fp32": {
+      "shape": [
+        113,
+        2560
+      ],
+      "dtype": "float32",
+      "sha256": "b9efea7e90d5e6a8f7f3a034ea5d1a396270a40a0a236795f28e09603e0c402a"
+    },
+    "down_input_fp8": {
+      "shape": [
+        113,
+        2560
+      ],
+      "dtype": "uint8",
+      "sha256": "5b40ed02a200d8d4ca8b96c3eb3d54c62f4072eedf3768b24a17b42788bbf54c"
+    }
+  },
+  "fixture_sha256": "2d16deb01bd73a25100486631c244ee394709daafdfc3a919bbcd30255cadd68",
+  "atlas_execution_verified": false
+}

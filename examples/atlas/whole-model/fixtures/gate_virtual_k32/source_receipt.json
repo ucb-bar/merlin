@@ -1,0 +1,20 @@
+{
+  "schema": "merlin.smolvla_gate_virtual_source.v1",
+  "fixture_sha256": "6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb",
+  "request_digest": "a929725276763f6f289fb2031f5cb5db91098889cf8173cba4cf93dda6237122",
+  "virtual_sha256": "db9781f574a040b0991072af84e3e12af801faa8793d9f8973fa59cdd69eab4c",
+  "k_panels": 1,
+  "slots_word": {
+    "activation_0": 135168,
+    "weight_0": 135680,
+    "gate_output": 135936
+  },
+  "bf16_input_staging_layout": "32x32 logical rows split into two consecutive 32x16 MREG halves",
+  "bf16_input_staging_sha256": "418ef57d27222f02e7e1f6621903e8bc0c781adf1b28b232a4e82c1b5201ec08",
+  "fp8_weight_staging_sha256": "575f7f8f2b9d8857cc5944384e5ef8942f8816a6312990f8629f90691eda3ccc",
+  "target_oracle": "mxu0_ordered_bf16_fma_then_vpu_mul_2^-16",
+  "target_oracle_words_sha256": "afca1cc6549bffc2c72f055dc0063d357d43af873a49a38dbf37fc7ad2ee2adb",
+  "target_oracle_vmem_bytes_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+  "compiler_validated": false,
+  "board_runs": 0
+}

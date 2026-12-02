@@ -1,0 +1,939 @@
+{
+  "aggregate_dma_bytes_by_operand": {
+    "activation_load": 4194304,
+    "store": 262144,
+    "weight_load": 4194304
+  },
+  "aggregate_model_cycles": 7410048,
+  "matrix_receipt_sha256": "91fed62f4f91c7238b9a1e0131a8bf7acc69194a5ef6c74a0a2b4921358a6a2f",
+  "mxu1_error_vs_format_only_f32": {
+    "max_abs": 0.25656890869140625,
+    "mean_abs": 0.008321145728586998,
+    "rms": 0.014779768126245246
+  },
+  "mxu1_error_vs_source_f32": {
+    "max_abs": 0.2866668701171875,
+    "mean_abs": 0.0170993855546817,
+    "rms": 0.02306946478037446
+  },
+  "mxu1_output_sha256": "47d136bd9b415e9e1dee4fa86a9779bc72fd3b46f25593de2d2cc434bf8c9f2f",
+  "mxu1_program_sha256": "f3456217ca62bab48976f6001c24cacb4558766175c76f706a83de69e5c60c72",
+  "mxu1_source_rms_reduction_fraction": 0.7777156796024276,
+  "native_activation_tiles_sha256": "5faa7298e716c8158f7d175bb1d286c895422ac1775209cb8bad3c973d1b3e39",
+  "native_mxu0_error_vs_source_f32": {
+    "max_abs": 1.6142034530639648,
+    "mean_abs": 0.053499600001821364,
+    "rms": 0.10378359003960773
+  },
+  "native_output_sha256": "9af8656f77f47e95f60030c22f2a3b841db04dddf8844e39620c75fe51b731de",
+  "native_profile_sha256": "d36fb3dde8afe0f57cdf3daf41a8f7b44fbecc591ed69c8c0ae1bf1f7582493c",
+  "native_weight_tiles_sha256": "8717ca3a016e41424c225a7171e7922c1f7ab68f3ea02157a9cbb6204622820b",
+  "operand_manifest_sha256": "d60c6e76c8cbb3b76c25edcae6f54fee2c17ece85abfe6f9eb107182a96927bf",
+  "rtl_arithmetic_cells_checked": 640,
+  "rtl_arithmetic_mirror_sha256": "d2c40f15dba5877e982724090e2000ffad0ca4ce61183b073d22f69a1b406ff2",
+  "rtl_simulated": false,
+  "same_physical_e4m3_input_bytes": true,
+  "schema": "merlin.atlas_pi05_real_expert_q_mxu1_verification.v1",
+  "semantic_mxu1_selected": false,
+  "source_layer_equivalence_qualified": false,
+  "tile_comparisons": [
+    {
+      "diagnostic_mxu1_source_error_rms": 0.0167662457135315,
+      "m_start": 0,
+      "n_start": 0,
+      "native_mxu0_source_error_rms": 0.023272817088531458,
+      "tile_index": 0
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021736490852538388,
+      "m_start": 0,
+      "n_start": 32,
+      "native_mxu0_source_error_rms": 0.07827260590688004,
+      "tile_index": 1
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.026193314557309066,
+      "m_start": 0,
+      "n_start": 64,
+      "native_mxu0_source_error_rms": 0.0994156224007508,
+      "tile_index": 2
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.03051899471671944,
+      "m_start": 0,
+      "n_start": 96,
+      "native_mxu0_source_error_rms": 0.19240082698911407,
+      "tile_index": 3
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.014951302005740049,
+      "m_start": 0,
+      "n_start": 128,
+      "native_mxu0_source_error_rms": 0.021005598436465118,
+      "tile_index": 4
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02304405741839574,
+      "m_start": 0,
+      "n_start": 160,
+      "native_mxu0_source_error_rms": 0.09741364635697437,
+      "tile_index": 5
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02787786532944681,
+      "m_start": 0,
+      "n_start": 192,
+      "native_mxu0_source_error_rms": 0.11608669174561789,
+      "tile_index": 6
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021793116132348418,
+      "m_start": 0,
+      "n_start": 224,
+      "native_mxu0_source_error_rms": 0.06969130398874343,
+      "tile_index": 7
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01608345337271054,
+      "m_start": 0,
+      "n_start": 256,
+      "native_mxu0_source_error_rms": 0.026196590308242496,
+      "tile_index": 8
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.017670073520904394,
+      "m_start": 0,
+      "n_start": 288,
+      "native_mxu0_source_error_rms": 0.04966405692591548,
+      "tile_index": 9
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.031077206163652393,
+      "m_start": 0,
+      "n_start": 320,
+      "native_mxu0_source_error_rms": 0.11909380151736368,
+      "tile_index": 10
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.030534644914182507,
+      "m_start": 0,
+      "n_start": 352,
+      "native_mxu0_source_error_rms": 0.19291795385517593,
+      "tile_index": 11
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.015957698314573866,
+      "m_start": 0,
+      "n_start": 384,
+      "native_mxu0_source_error_rms": 0.025618195151298432,
+      "tile_index": 12
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.020229350053750997,
+      "m_start": 0,
+      "n_start": 416,
+      "native_mxu0_source_error_rms": 0.06055104348574575,
+      "tile_index": 13
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024811576027493485,
+      "m_start": 0,
+      "n_start": 448,
+      "native_mxu0_source_error_rms": 0.1271098577697333,
+      "tile_index": 14
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.030495966688538993,
+      "m_start": 0,
+      "n_start": 480,
+      "native_mxu0_source_error_rms": 0.19444948223136344,
+      "tile_index": 15
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01475432697608405,
+      "m_start": 0,
+      "n_start": 512,
+      "native_mxu0_source_error_rms": 0.022228099531081888,
+      "tile_index": 16
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.025650401959144593,
+      "m_start": 0,
+      "n_start": 544,
+      "native_mxu0_source_error_rms": 0.10094736063096427,
+      "tile_index": 17
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024997249640409853,
+      "m_start": 0,
+      "n_start": 576,
+      "native_mxu0_source_error_rms": 0.09647635062758722,
+      "tile_index": 18
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.030258010548624547,
+      "m_start": 0,
+      "n_start": 608,
+      "native_mxu0_source_error_rms": 0.20990494585592304,
+      "tile_index": 19
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016094532192174847,
+      "m_start": 0,
+      "n_start": 640,
+      "native_mxu0_source_error_rms": 0.023827926283658273,
+      "tile_index": 20
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.025397226970997454,
+      "m_start": 0,
+      "n_start": 672,
+      "native_mxu0_source_error_rms": 0.12132879407551624,
+      "tile_index": 21
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021846592928788156,
+      "m_start": 0,
+      "n_start": 704,
+      "native_mxu0_source_error_rms": 0.07118914730906041,
+      "tile_index": 22
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.026073726119828604,
+      "m_start": 0,
+      "n_start": 736,
+      "native_mxu0_source_error_rms": 0.1378559894616828,
+      "tile_index": 23
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016970382458202406,
+      "m_start": 0,
+      "n_start": 768,
+      "native_mxu0_source_error_rms": 0.03236218603282719,
+      "tile_index": 24
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02433523754137333,
+      "m_start": 0,
+      "n_start": 800,
+      "native_mxu0_source_error_rms": 0.1240972902263512,
+      "tile_index": 25
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02095395866500928,
+      "m_start": 0,
+      "n_start": 832,
+      "native_mxu0_source_error_rms": 0.07081960461818632,
+      "tile_index": 26
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.025360388591192266,
+      "m_start": 0,
+      "n_start": 864,
+      "native_mxu0_source_error_rms": 0.13466796953907828,
+      "tile_index": 27
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01615177926781193,
+      "m_start": 0,
+      "n_start": 896,
+      "native_mxu0_source_error_rms": 0.0263483194428224,
+      "tile_index": 28
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.022494123058567697,
+      "m_start": 0,
+      "n_start": 928,
+      "native_mxu0_source_error_rms": 0.08269479532484676,
+      "tile_index": 29
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02335367657127777,
+      "m_start": 0,
+      "n_start": 960,
+      "native_mxu0_source_error_rms": 0.1078753256635326,
+      "tile_index": 30
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02213703900609757,
+      "m_start": 0,
+      "n_start": 992,
+      "native_mxu0_source_error_rms": 0.07374210103827158,
+      "tile_index": 31
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01741367667544441,
+      "m_start": 0,
+      "n_start": 1024,
+      "native_mxu0_source_error_rms": 0.03142715997249351,
+      "tile_index": 32
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021869068997692358,
+      "m_start": 0,
+      "n_start": 1056,
+      "native_mxu0_source_error_rms": 0.08355563051276285,
+      "tile_index": 33
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021925654321807188,
+      "m_start": 0,
+      "n_start": 1088,
+      "native_mxu0_source_error_rms": 0.09716340911725724,
+      "tile_index": 34
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024070659169145674,
+      "m_start": 0,
+      "n_start": 1120,
+      "native_mxu0_source_error_rms": 0.1470156762061054,
+      "tile_index": 35
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01702977029855049,
+      "m_start": 0,
+      "n_start": 1152,
+      "native_mxu0_source_error_rms": 0.03398499499857345,
+      "tile_index": 36
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.022386616177493563,
+      "m_start": 0,
+      "n_start": 1184,
+      "native_mxu0_source_error_rms": 0.06926905657890586,
+      "tile_index": 37
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021002326208569934,
+      "m_start": 0,
+      "n_start": 1216,
+      "native_mxu0_source_error_rms": 0.06317561459514555,
+      "tile_index": 38
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023361288021279188,
+      "m_start": 0,
+      "n_start": 1248,
+      "native_mxu0_source_error_rms": 0.08081265463406573,
+      "tile_index": 39
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016575971422766844,
+      "m_start": 0,
+      "n_start": 1280,
+      "native_mxu0_source_error_rms": 0.034590636734928994,
+      "tile_index": 40
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024316432123460543,
+      "m_start": 0,
+      "n_start": 1312,
+      "native_mxu0_source_error_rms": 0.09921961029555641,
+      "tile_index": 41
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023832702335464747,
+      "m_start": 0,
+      "n_start": 1344,
+      "native_mxu0_source_error_rms": 0.10898231357734184,
+      "tile_index": 42
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.04263942516275418,
+      "m_start": 0,
+      "n_start": 1376,
+      "native_mxu0_source_error_rms": 0.306989661638007,
+      "tile_index": 43
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.018262699848623734,
+      "m_start": 0,
+      "n_start": 1408,
+      "native_mxu0_source_error_rms": 0.03351151180124007,
+      "tile_index": 44
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.027163326752828253,
+      "m_start": 0,
+      "n_start": 1440,
+      "native_mxu0_source_error_rms": 0.13197095472246997,
+      "tile_index": 45
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02783376762725717,
+      "m_start": 0,
+      "n_start": 1472,
+      "native_mxu0_source_error_rms": 0.15057443739179655,
+      "tile_index": 46
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.027704436099738654,
+      "m_start": 0,
+      "n_start": 1504,
+      "native_mxu0_source_error_rms": 0.15204701177653634,
+      "tile_index": 47
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016557207229622478,
+      "m_start": 0,
+      "n_start": 1536,
+      "native_mxu0_source_error_rms": 0.027424588944752637,
+      "tile_index": 48
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.019813427882988704,
+      "m_start": 0,
+      "n_start": 1568,
+      "native_mxu0_source_error_rms": 0.056754000593443654,
+      "tile_index": 49
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.022432857777202494,
+      "m_start": 0,
+      "n_start": 1600,
+      "native_mxu0_source_error_rms": 0.07164610336813401,
+      "tile_index": 50
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02447727376384425,
+      "m_start": 0,
+      "n_start": 1632,
+      "native_mxu0_source_error_rms": 0.09744802842601052,
+      "tile_index": 51
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.015561394310130969,
+      "m_start": 0,
+      "n_start": 1664,
+      "native_mxu0_source_error_rms": 0.025498350701978513,
+      "tile_index": 52
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.020067645715996403,
+      "m_start": 0,
+      "n_start": 1696,
+      "native_mxu0_source_error_rms": 0.05280720040036687,
+      "tile_index": 53
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02085696634859645,
+      "m_start": 0,
+      "n_start": 1728,
+      "native_mxu0_source_error_rms": 0.07410608210418995,
+      "tile_index": 54
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02117066542199316,
+      "m_start": 0,
+      "n_start": 1760,
+      "native_mxu0_source_error_rms": 0.0713975264720463,
+      "tile_index": 55
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.017537578522818512,
+      "m_start": 0,
+      "n_start": 1792,
+      "native_mxu0_source_error_rms": 0.02998735746114517,
+      "tile_index": 56
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02452306463191597,
+      "m_start": 0,
+      "n_start": 1824,
+      "native_mxu0_source_error_rms": 0.08878204773425404,
+      "tile_index": 57
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.022991494709732684,
+      "m_start": 0,
+      "n_start": 1856,
+      "native_mxu0_source_error_rms": 0.08092818893038133,
+      "tile_index": 58
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02383260888949284,
+      "m_start": 0,
+      "n_start": 1888,
+      "native_mxu0_source_error_rms": 0.09597110265021389,
+      "tile_index": 59
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01722434306829612,
+      "m_start": 0,
+      "n_start": 1920,
+      "native_mxu0_source_error_rms": 0.029589154742591696,
+      "tile_index": 60
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02200354188807147,
+      "m_start": 0,
+      "n_start": 1952,
+      "native_mxu0_source_error_rms": 0.08196757789924529,
+      "tile_index": 61
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.025471806027229132,
+      "m_start": 0,
+      "n_start": 1984,
+      "native_mxu0_source_error_rms": 0.08389812302688192,
+      "tile_index": 62
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02216435735195346,
+      "m_start": 0,
+      "n_start": 2016,
+      "native_mxu0_source_error_rms": 0.07873258331303301,
+      "tile_index": 63
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.017672828730226138,
+      "m_start": 32,
+      "n_start": 0,
+      "native_mxu0_source_error_rms": 0.02459655058932217,
+      "tile_index": 64
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02254303601166876,
+      "m_start": 32,
+      "n_start": 32,
+      "native_mxu0_source_error_rms": 0.08121652223238544,
+      "tile_index": 65
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.026297870604081296,
+      "m_start": 32,
+      "n_start": 64,
+      "native_mxu0_source_error_rms": 0.10966476662036373,
+      "tile_index": 66
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.03034401942556994,
+      "m_start": 32,
+      "n_start": 96,
+      "native_mxu0_source_error_rms": 0.19396790485536552,
+      "tile_index": 67
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.015224533826961761,
+      "m_start": 32,
+      "n_start": 128,
+      "native_mxu0_source_error_rms": 0.021954951772893132,
+      "tile_index": 68
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023839400090487097,
+      "m_start": 32,
+      "n_start": 160,
+      "native_mxu0_source_error_rms": 0.10111286370174116,
+      "tile_index": 69
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.026429725169450212,
+      "m_start": 32,
+      "n_start": 192,
+      "native_mxu0_source_error_rms": 0.11902191399778875,
+      "tile_index": 70
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021555820729483612,
+      "m_start": 32,
+      "n_start": 224,
+      "native_mxu0_source_error_rms": 0.07007528551529496,
+      "tile_index": 71
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.015618441491877105,
+      "m_start": 32,
+      "n_start": 256,
+      "native_mxu0_source_error_rms": 0.02491081659088118,
+      "tile_index": 72
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.019035671517900705,
+      "m_start": 32,
+      "n_start": 288,
+      "native_mxu0_source_error_rms": 0.04671239069565218,
+      "tile_index": 73
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02945358248342726,
+      "m_start": 32,
+      "n_start": 320,
+      "native_mxu0_source_error_rms": 0.12129142843244503,
+      "tile_index": 74
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.032381300344645605,
+      "m_start": 32,
+      "n_start": 352,
+      "native_mxu0_source_error_rms": 0.18636291546452716,
+      "tile_index": 75
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016249964220618866,
+      "m_start": 32,
+      "n_start": 384,
+      "native_mxu0_source_error_rms": 0.02616426050843778,
+      "tile_index": 76
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02029799236604182,
+      "m_start": 32,
+      "n_start": 416,
+      "native_mxu0_source_error_rms": 0.05655169647364953,
+      "tile_index": 77
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023523574376960923,
+      "m_start": 32,
+      "n_start": 448,
+      "native_mxu0_source_error_rms": 0.12603582183487494,
+      "tile_index": 78
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.030843416513416145,
+      "m_start": 32,
+      "n_start": 480,
+      "native_mxu0_source_error_rms": 0.19175283058675122,
+      "tile_index": 79
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.015274557131610324,
+      "m_start": 32,
+      "n_start": 512,
+      "native_mxu0_source_error_rms": 0.021953274562119564,
+      "tile_index": 80
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023575901567142333,
+      "m_start": 32,
+      "n_start": 544,
+      "native_mxu0_source_error_rms": 0.10992733010868654,
+      "tile_index": 81
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023504403385905186,
+      "m_start": 32,
+      "n_start": 576,
+      "native_mxu0_source_error_rms": 0.10363445126171648,
+      "tile_index": 82
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.03296492553533365,
+      "m_start": 32,
+      "n_start": 608,
+      "native_mxu0_source_error_rms": 0.22776321106932695,
+      "tile_index": 83
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.015943332808638175,
+      "m_start": 32,
+      "n_start": 640,
+      "native_mxu0_source_error_rms": 0.023382834421328835,
+      "tile_index": 84
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.026332916911904952,
+      "m_start": 32,
+      "n_start": 672,
+      "native_mxu0_source_error_rms": 0.11017747688784181,
+      "tile_index": 85
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02232198555163928,
+      "m_start": 32,
+      "n_start": 704,
+      "native_mxu0_source_error_rms": 0.07157168754535931,
+      "tile_index": 86
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.025266548473360143,
+      "m_start": 32,
+      "n_start": 736,
+      "native_mxu0_source_error_rms": 0.13703187260434463,
+      "tile_index": 87
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01604016716884869,
+      "m_start": 32,
+      "n_start": 768,
+      "native_mxu0_source_error_rms": 0.03392334937875244,
+      "tile_index": 88
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023852891089813172,
+      "m_start": 32,
+      "n_start": 800,
+      "native_mxu0_source_error_rms": 0.13227681966682167,
+      "tile_index": 89
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02186478287460021,
+      "m_start": 32,
+      "n_start": 832,
+      "native_mxu0_source_error_rms": 0.07915532097989679,
+      "tile_index": 90
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.025554264184111164,
+      "m_start": 32,
+      "n_start": 864,
+      "native_mxu0_source_error_rms": 0.13985857585630193,
+      "tile_index": 91
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01771970882203266,
+      "m_start": 32,
+      "n_start": 896,
+      "native_mxu0_source_error_rms": 0.027467417860688417,
+      "tile_index": 92
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021882942669848342,
+      "m_start": 32,
+      "n_start": 928,
+      "native_mxu0_source_error_rms": 0.08217479252105271,
+      "tile_index": 93
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024734031416659266,
+      "m_start": 32,
+      "n_start": 960,
+      "native_mxu0_source_error_rms": 0.12184652608525674,
+      "tile_index": 94
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02106671360337248,
+      "m_start": 32,
+      "n_start": 992,
+      "native_mxu0_source_error_rms": 0.0779195444019321,
+      "tile_index": 95
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016779031793433947,
+      "m_start": 32,
+      "n_start": 1024,
+      "native_mxu0_source_error_rms": 0.03616335845310477,
+      "tile_index": 96
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.020283312285870606,
+      "m_start": 32,
+      "n_start": 1056,
+      "native_mxu0_source_error_rms": 0.08367849851743928,
+      "tile_index": 97
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.022382345820022697,
+      "m_start": 32,
+      "n_start": 1088,
+      "native_mxu0_source_error_rms": 0.10010665035135148,
+      "tile_index": 98
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.0226072282937043,
+      "m_start": 32,
+      "n_start": 1120,
+      "native_mxu0_source_error_rms": 0.14760793580080578,
+      "tile_index": 99
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.017874451191826207,
+      "m_start": 32,
+      "n_start": 1152,
+      "native_mxu0_source_error_rms": 0.02998163941238803,
+      "tile_index": 100
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.022862857595226518,
+      "m_start": 32,
+      "n_start": 1184,
+      "native_mxu0_source_error_rms": 0.075688132928569,
+      "tile_index": 101
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02094943664203787,
+      "m_start": 32,
+      "n_start": 1216,
+      "native_mxu0_source_error_rms": 0.061926447303097695,
+      "tile_index": 102
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021691329377359524,
+      "m_start": 32,
+      "n_start": 1248,
+      "native_mxu0_source_error_rms": 0.0839650750895003,
+      "tile_index": 103
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01723653911900364,
+      "m_start": 32,
+      "n_start": 1280,
+      "native_mxu0_source_error_rms": 0.03514333809846629,
+      "tile_index": 104
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024357061613589394,
+      "m_start": 32,
+      "n_start": 1312,
+      "native_mxu0_source_error_rms": 0.10112984605627981,
+      "tile_index": 105
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024001787268385127,
+      "m_start": 32,
+      "n_start": 1344,
+      "native_mxu0_source_error_rms": 0.11024551401372663,
+      "tile_index": 106
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.04075592126921353,
+      "m_start": 32,
+      "n_start": 1376,
+      "native_mxu0_source_error_rms": 0.3304049166801049,
+      "tile_index": 107
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01790734758109547,
+      "m_start": 32,
+      "n_start": 1408,
+      "native_mxu0_source_error_rms": 0.03717838317022152,
+      "tile_index": 108
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.028208524107294772,
+      "m_start": 32,
+      "n_start": 1440,
+      "native_mxu0_source_error_rms": 0.13780485009658655,
+      "tile_index": 109
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.029605984072890563,
+      "m_start": 32,
+      "n_start": 1472,
+      "native_mxu0_source_error_rms": 0.1482043466916699,
+      "tile_index": 110
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.029680363004000017,
+      "m_start": 32,
+      "n_start": 1504,
+      "native_mxu0_source_error_rms": 0.13886919170151701,
+      "tile_index": 111
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016048312636931614,
+      "m_start": 32,
+      "n_start": 1536,
+      "native_mxu0_source_error_rms": 0.02776622192879542,
+      "tile_index": 112
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.019161916656647966,
+      "m_start": 32,
+      "n_start": 1568,
+      "native_mxu0_source_error_rms": 0.05818924891085919,
+      "tile_index": 113
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02117809856477973,
+      "m_start": 32,
+      "n_start": 1600,
+      "native_mxu0_source_error_rms": 0.0729793780279441,
+      "tile_index": 114
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024305519614087067,
+      "m_start": 32,
+      "n_start": 1632,
+      "native_mxu0_source_error_rms": 0.08950809840231988,
+      "tile_index": 115
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.016924880377488082,
+      "m_start": 32,
+      "n_start": 1664,
+      "native_mxu0_source_error_rms": 0.0259998149595489,
+      "tile_index": 116
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021032875012029342,
+      "m_start": 32,
+      "n_start": 1696,
+      "native_mxu0_source_error_rms": 0.05523408937034119,
+      "tile_index": 117
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.021347942579403714,
+      "m_start": 32,
+      "n_start": 1728,
+      "native_mxu0_source_error_rms": 0.07227113409961773,
+      "tile_index": 118
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.022089136698755094,
+      "m_start": 32,
+      "n_start": 1760,
+      "native_mxu0_source_error_rms": 0.0706780587480299,
+      "tile_index": 119
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.017540325486606136,
+      "m_start": 32,
+      "n_start": 1792,
+      "native_mxu0_source_error_rms": 0.03158498860236172,
+      "tile_index": 120
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023446851889095684,
+      "m_start": 32,
+      "n_start": 1824,
+      "native_mxu0_source_error_rms": 0.0865791551239624,
+      "tile_index": 121
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024059895776993488,
+      "m_start": 32,
+      "n_start": 1856,
+      "native_mxu0_source_error_rms": 0.08765533362402346,
+      "tile_index": 122
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.025008689429869623,
+      "m_start": 32,
+      "n_start": 1888,
+      "native_mxu0_source_error_rms": 0.10219961663104095,
+      "tile_index": 123
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.01689590324549259,
+      "m_start": 32,
+      "n_start": 1920,
+      "native_mxu0_source_error_rms": 0.03134064128283354,
+      "tile_index": 124
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.023237759823728256,
+      "m_start": 32,
+      "n_start": 1952,
+      "native_mxu0_source_error_rms": 0.08534688328360096,
+      "tile_index": 125
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.024010647227510385,
+      "m_start": 32,
+      "n_start": 1984,
+      "native_mxu0_source_error_rms": 0.08208392561755501,
+      "tile_index": 126
+    },
+    {
+      "diagnostic_mxu1_source_error_rms": 0.02191389347718996,
+      "m_start": 32,
+      "n_start": 2016,
+      "native_mxu0_source_error_rms": 0.07479401527605456,
+      "tile_index": 127
+    }
+  ],
+  "tiles_checked": 128,
+  "tiles_with_mxu1_lower_source_rms": 128
+}

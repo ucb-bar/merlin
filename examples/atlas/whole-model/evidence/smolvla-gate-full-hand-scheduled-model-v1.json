@@ -1,0 +1,307 @@
+{
+  "schema": "merlin.smolvla_gate_full_phases_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "fixture_sha256": "cf5c9d8dc2a265ace5704213b70304761de7f3f13106aa86fef87bd057bb58f5",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "vmem_layout": {
+    "input": [
+      4096,
+      98304
+    ],
+    "weight_bank": [
+      98304,
+      757760
+    ],
+    "output_m64_tiled": [
+      757760,
+      1019904
+    ],
+    "window_bytes_including_guards": 1015816,
+    "reserved_prefix_bytes": 4096,
+    "high_water_byte": 1019904,
+    "trailing_free_bytes": 28672,
+    "trailing_free_after_guard_bytes": 28668,
+    "valid_m_rows": [
+      32,
+      18
+    ],
+    "padded_m_rows": 14
+  },
+  "phase_first_n_tiles": [
+    0,
+    28,
+    56
+  ],
+  "phase_n_tiles": [
+    28,
+    28,
+    8
+  ],
+  "programs": [
+    {
+      "source_sha256": "8de294c7a54ff102954f5bf1f4143b92d6c54310f0295a5585853c53eb06cc45",
+      "program_sha256": "20acfdff1a88a601302ed7a34ed941e2a40b01e17eda55955f8322490b6fab58",
+      "program_bytes": 39060,
+      "operation_counts": {
+        "atlas.alu_imm": 2124,
+        "atlas.alu_reg": 2,
+        "atlas.csr": 6,
+        "atlas.delay": 2492,
+        "atlas.mxu_matmul": 1288,
+        "atlas.mxu_pop": 56,
+        "atlas.mxu_push": 1288,
+        "atlas.scalar_load": 1,
+        "atlas.trap": 1,
+        "atlas.upper": 84,
+        "atlas.vli": 1,
+        "atlas.vload": 1932,
+        "atlas.vpu_binary": 56,
+        "atlas.vpu_pack": 322,
+        "atlas.vstore": 112
+      }
+    },
+    {
+      "source_sha256": "b97770e3a770f909de2d45ac37eb11a41ede8776741b7a15fa68baa9dd69d48d",
+      "program_sha256": "3bbb0e8eeb04dc7a67d610a61d584bc5e34bc688bd1674ed7f3d4ef69aa633ff",
+      "program_bytes": 39060,
+      "operation_counts": {
+        "atlas.alu_imm": 2124,
+        "atlas.alu_reg": 2,
+        "atlas.csr": 6,
+        "atlas.delay": 2492,
+        "atlas.mxu_matmul": 1288,
+        "atlas.mxu_pop": 56,
+        "atlas.mxu_push": 1288,
+        "atlas.scalar_load": 1,
+        "atlas.trap": 1,
+        "atlas.upper": 84,
+        "atlas.vli": 1,
+        "atlas.vload": 1932,
+        "atlas.vpu_binary": 56,
+        "atlas.vpu_pack": 322,
+        "atlas.vstore": 112
+      }
+    },
+    {
+      "source_sha256": "8b5912c2cc9f3b7ebcefa377ffdecd0e1241c9532e1a4b7e882e31e57105a039",
+      "program_sha256": "32a091ad79d6d08a8f201afa9fc79cb801454b078b350ed18b67164652711e07",
+      "program_bytes": 11188,
+      "operation_counts": {
+        "atlas.alu_imm": 606,
+        "atlas.alu_reg": 2,
+        "atlas.csr": 6,
+        "atlas.delay": 712,
+        "atlas.mxu_matmul": 368,
+        "atlas.mxu_pop": 16,
+        "atlas.mxu_push": 368,
+        "atlas.scalar_load": 1,
+        "atlas.trap": 1,
+        "atlas.upper": 24,
+        "atlas.vli": 1,
+        "atlas.vload": 552,
+        "atlas.vpu_binary": 16,
+        "atlas.vpu_pack": 92,
+        "atlas.vstore": 32
+      }
+    }
+  ],
+  "samples": [
+    [
+      {
+        "phase": 0,
+        "device_cycles": 98554,
+        "cycle_csr_delta": 98546,
+        "instruction_csr_delta": 9756,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 2217,
+          "MatrixExecutionUnitSystolic": 55342,
+          "MatrixExecutionUnitInner": 34090,
+          "VectorExecutionUnit": 25013,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 71540
+        },
+        "mxu0_mxu1_concurrent_busy_cycles": 28658,
+        "mxu0_engine_busy_fraction": 0.5615398664691438,
+        "mxu1_engine_busy_fraction": 0.34590173914808126,
+        "vpu_engine_busy_fraction": 0.2537999472370477,
+        "output_region_sha256": "bdb3a8b44b088f9a88a110181116888e0eb024fa895c548b7755a3187bae79fe",
+        "weight_phase_sha256": "3437b04bdc880fd68df07694bf4dc7f92992a73322e92392e6514ee8ca084045",
+        "dma_bytes": 0
+      },
+      {
+        "phase": 1,
+        "device_cycles": 98554,
+        "cycle_csr_delta": 98546,
+        "instruction_csr_delta": 9756,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 2217,
+          "MatrixExecutionUnitSystolic": 55342,
+          "MatrixExecutionUnitInner": 34090,
+          "VectorExecutionUnit": 25013,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 71540
+        },
+        "mxu0_mxu1_concurrent_busy_cycles": 28658,
+        "mxu0_engine_busy_fraction": 0.5615398664691438,
+        "mxu1_engine_busy_fraction": 0.34590173914808126,
+        "vpu_engine_busy_fraction": 0.2537999472370477,
+        "output_region_sha256": "654d9403fefdb4bd1fb9f08b6bdbe1f61a7c0adbd6c686961bc3a583a7585051",
+        "weight_phase_sha256": "2494caf449d593f61aa4a08b195344b20b56906cf401cffdfcb53d88d5140bc1",
+        "dma_bytes": 0
+      },
+      {
+        "phase": 2,
+        "device_cycles": 28166,
+        "cycle_csr_delta": 28158,
+        "instruction_csr_delta": 2788,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 639,
+          "MatrixExecutionUnitSystolic": 15812,
+          "MatrixExecutionUnitInner": 9740,
+          "VectorExecutionUnit": 7193,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 20440
+        },
+        "mxu0_mxu1_concurrent_busy_cycles": 8188,
+        "mxu0_engine_busy_fraction": 0.5613860683093091,
+        "mxu1_engine_busy_fraction": 0.3458070013491444,
+        "vpu_engine_busy_fraction": 0.25537882553433217,
+        "output_region_sha256": "4608a3bd78307e0d07bd8d9ffda8d5b2fea14984aba00bc01f0fcadc60bb0a29",
+        "weight_phase_sha256": "8b58e073935d6b300a073c0c7a3b854b6d6f05e0764a0583aae4241751882dda",
+        "dma_bytes": 0
+      }
+    ],
+    [
+      {
+        "phase": 0,
+        "device_cycles": 98554,
+        "cycle_csr_delta": 98546,
+        "instruction_csr_delta": 9756,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 2217,
+          "MatrixExecutionUnitSystolic": 55342,
+          "MatrixExecutionUnitInner": 34090,
+          "VectorExecutionUnit": 25013,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 71540
+        },
+        "mxu0_mxu1_concurrent_busy_cycles": 28658,
+        "mxu0_engine_busy_fraction": 0.5615398664691438,
+        "mxu1_engine_busy_fraction": 0.34590173914808126,
+        "vpu_engine_busy_fraction": 0.2537999472370477,
+        "output_region_sha256": "bdb3a8b44b088f9a88a110181116888e0eb024fa895c548b7755a3187bae79fe",
+        "weight_phase_sha256": "3437b04bdc880fd68df07694bf4dc7f92992a73322e92392e6514ee8ca084045",
+        "dma_bytes": 0
+      },
+      {
+        "phase": 1,
+        "device_cycles": 98554,
+        "cycle_csr_delta": 98546,
+        "instruction_csr_delta": 9756,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 2217,
+          "MatrixExecutionUnitSystolic": 55342,
+          "MatrixExecutionUnitInner": 34090,
+          "VectorExecutionUnit": 25013,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 71540
+        },
+        "mxu0_mxu1_concurrent_busy_cycles": 28658,
+        "mxu0_engine_busy_fraction": 0.5615398664691438,
+        "mxu1_engine_busy_fraction": 0.34590173914808126,
+        "vpu_engine_busy_fraction": 0.2537999472370477,
+        "output_region_sha256": "654d9403fefdb4bd1fb9f08b6bdbe1f61a7c0adbd6c686961bc3a583a7585051",
+        "weight_phase_sha256": "2494caf449d593f61aa4a08b195344b20b56906cf401cffdfcb53d88d5140bc1",
+        "dma_bytes": 0
+      },
+      {
+        "phase": 2,
+        "device_cycles": 28166,
+        "cycle_csr_delta": 28158,
+        "instruction_csr_delta": 2788,
+        "unit_busy_cycles": {
+          "ScalarExecutionUnit": 639,
+          "MatrixExecutionUnitSystolic": 15812,
+          "MatrixExecutionUnitInner": 9740,
+          "VectorExecutionUnit": 7193,
+          "CrossLaneExecutionUnit": 0,
+          "DmaExecutionUnit": 0,
+          "LoadStoreUnit": 20440
+        },
+        "mxu0_mxu1_concurrent_busy_cycles": 8188,
+        "mxu0_engine_busy_fraction": 0.5613860683093091,
+        "mxu1_engine_busy_fraction": 0.3458070013491444,
+        "vpu_engine_busy_fraction": 0.25537882553433217,
+        "output_region_sha256": "4608a3bd78307e0d07bd8d9ffda8d5b2fea14984aba00bc01f0fcadc60bb0a29",
+        "weight_phase_sha256": "8b58e073935d6b300a073c0c7a3b854b6d6f05e0764a0583aae4241751882dda",
+        "dma_bytes": 0
+      }
+    ]
+  ],
+  "valid_useful_mac_count": 73728000,
+  "total_device_cycles": 225274,
+  "total_cycle_csr_delta": 225250,
+  "total_instruction_csr_delta": 22300,
+  "total_unit_busy_cycles": {
+    "ScalarExecutionUnit": 5073,
+    "MatrixExecutionUnitSystolic": 126496,
+    "MatrixExecutionUnitInner": 77920,
+    "VectorExecutionUnit": 57219,
+    "CrossLaneExecutionUnit": 0,
+    "DmaExecutionUnit": 0,
+    "LoadStoreUnit": 163520
+  },
+  "total_unit_engine_busy_fractions": {
+    "ScalarExecutionUnit": 0.02251924323268553,
+    "MatrixExecutionUnitSystolic": 0.5615206370908317,
+    "MatrixExecutionUnitInner": 0.3458898940845371,
+    "VectorExecutionUnit": 0.2539973543329457,
+    "CrossLaneExecutionUnit": 0.0,
+    "DmaExecutionUnit": 0.0,
+    "LoadStoreUnit": 0.7258716052451681
+  },
+  "total_mxu0_mxu1_concurrent_busy_cycles": 65504,
+  "valid_useful_mac_per_cycle": 327.2814439305024,
+  "quantized_output_drift_from_source_float32": {
+    "mean_absolute": 0.01891194097697735,
+    "max_absolute": 0.2124178409576416
+  },
+  "quantized_output_drift_from_torchao_format_only_fp32": {
+    "mean_absolute": 0.007659308146685362,
+    "max_absolute": 0.17450475692749023
+  },
+  "torchao_format_only_fp32_drift_from_source_float32": {
+    "mean_absolute": 0.016209829598665237,
+    "max_absolute": 0.09709028899669647
+  },
+  "final_output_region_sha256": "4608a3bd78307e0d07bd8d9ffda8d5b2fea14984aba00bc01f0fcadc60bb0a29",
+  "requires_dram": false,
+  "host_intermediate_transfers": 0,
+  "immutable_weight_phase_uploads": 3,
+  "immutable_weight_phase_upload_bytes": [
+    659456,
+    659456,
+    188416
+  ],
+  "immutable_weight_total_upload_bytes": 1507328,
+  "modeled_latency": {
+    "device_only_cycles": 225274,
+    "device_only_seconds_formula": "225274 / core_hz",
+    "including_immutable_upload_seconds_formula": "225274 / core_hz + 1507328 / upload_bytes_per_second",
+    "illustrative_upload_rate_bytes_per_second": 1000000,
+    "illustrative_upload_seconds_at_1MB_per_second": 1.507328,
+    "physical_core_hz_measured": false,
+    "physical_upload_rate_measured": false
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "schema": "merlin.gate32_native_resident_model_diagnostic.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "compiled_manifest_sha256": "a5c75c2d6c9b4b57745ad0d2aae641721d5096993a16fdd1648e0acaec6a08ef",
+  "program_sha256": "6b7e4e04a256e9daf1e5b10e53741b4ca4f703594560857cb7a74d82429fa15f",
+  "program_bytes": 508,
+  "fixture_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "input_layout": "row-major",
+  "source_activation_logical_sha256": "1ddc3e256fa2d035aee5b9b9189470a60380a631ef45e6d715828056d19458ef",
+  "source_activation_physical_sha256": "418ef57d27222f02e7e1f6621903e8bc0c781adf1b28b232a4e82c1b5201ec08",
+  "staged_activation_sha256": "1ddc3e256fa2d035aee5b9b9189470a60380a631ef45e6d715828056d19458ef",
+  "expected_logical_pack_sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450",
+  "expected_permuted_pack_sha256": "8f2201d6d11fe368dbce2038ae4f18bec332ab3df67a052519c3e2a07ce902af",
+  "pretrained_mxu0_output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+  "independent_logical_mxu1_output_sha256": "cd798ea07fb836544c11d1be978a70bc8c736cff4271f07b6927f1f133a9d34a",
+  "stage_layout_mapping_if_row_major_input": "16-byte chunks 0,32,1,33,...,31,63",
+  "mxu1_policy": "mxu1-model47-e4m3-cap448-anchor-bf16-seeded-ordered-v1",
+  "numerical_scope": "MXU1 policy differs from the pretrained fixture's ordered MXU0 oracle",
+  "samples": [
+    {
+      "device_cycles": 10416,
+      "cycle_csr_delta": 10416,
+      "instruction_csr_delta": 126,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 68,
+        "MatrixExecutionUnitSystolic": 35,
+        "MatrixExecutionUnitInner": 70,
+        "VectorExecutionUnit": 199,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 9662,
+        "LoadStoreUnit": 455
+      },
+      "packed_stage_sha256": "8f2201d6d11fe368dbce2038ae4f18bec332ab3df67a052519c3e2a07ce902af",
+      "packed_stage_logical_exact": false,
+      "packed_stage_permutation_exact": true,
+      "dot_sha256": "f0c581f2c3b77ea518787bc538e87fe33c3343bee0eb499d77fbd523c09cc152",
+      "output_sha256": "efef0446d4a57ba7716213f2431730659ed0a91828eac193ea946b24025bf69a",
+      "mxu1_on_logical_fp8": false,
+      "output_matches_logical_mxu1_oracle": false,
+      "output_matches_pretrained_mxu0_oracle": false,
+      "pretrained_oracle_mismatch_bytes": 1808
+    },
+    {
+      "device_cycles": 10416,
+      "cycle_csr_delta": 10416,
+      "instruction_csr_delta": 126,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 68,
+        "MatrixExecutionUnitSystolic": 35,
+        "MatrixExecutionUnitInner": 70,
+        "VectorExecutionUnit": 199,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 9662,
+        "LoadStoreUnit": 455
+      },
+      "packed_stage_sha256": "8f2201d6d11fe368dbce2038ae4f18bec332ab3df67a052519c3e2a07ce902af",
+      "packed_stage_logical_exact": false,
+      "packed_stage_permutation_exact": true,
+      "dot_sha256": "f0c581f2c3b77ea518787bc538e87fe33c3343bee0eb499d77fbd523c09cc152",
+      "output_sha256": "efef0446d4a57ba7716213f2431730659ed0a91828eac193ea946b24025bf69a",
+      "mxu1_on_logical_fp8": false,
+      "output_matches_logical_mxu1_oracle": false,
+      "output_matches_pretrained_mxu0_oracle": false,
+      "pretrained_oracle_mismatch_bytes": 1808
+    }
+  ]
+}

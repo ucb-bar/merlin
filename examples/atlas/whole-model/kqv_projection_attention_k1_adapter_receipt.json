@@ -1,0 +1,17 @@
+{
+  "schema": "merlin.smolvla_k1_one_flag_adapter_compat.v1",
+  "execution_tier": "read_only_adapter_compile_compatibility_not_model_or_board",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "adapter_file_sha256": "01a20499d1e58e2b6ff4865bf099ddd29754cd0415d5727dceb534d88b839804",
+  "adapter_source_revision": "39474b469b9910bd97f8ab37af02db9220ca66d7",
+  "adapter_source_clean": false,
+  "compiler_source_revision": "f367521fbd453377510240633efd30fd20d3f2a9",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "virtual_sha256": "d2c8b7c6d63a185feafe05db9436e475cd64306aed8f1818c3ffdd400a534611",
+  "program_sha256": "afd11e842fe4e37b6a22bc43a9a500d242a95a710dec272ef950201e5b971159",
+  "program_bytes": 6148,
+  "model_program_sha256_match": true,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "note": "Explicit virtual IR through one-flag adapter; adapter source task contains unrelated dirty files. Parent will replay with clean primary adapter."
+}

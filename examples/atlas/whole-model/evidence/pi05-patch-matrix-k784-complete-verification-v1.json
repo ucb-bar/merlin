@@ -1,0 +1,15 @@
+{
+  "source_shape": [
+    256,
+    1152,
+    784
+  ],
+  "samples": [
+    13140504,
+    13140504
+  ],
+  "relative_spread": 0.0,
+  "program_sha256": "a855c0d08e0a9f72b7bcb6fa4acdf977fb5e06c70c59d7642cd965558ad4721e",
+  "fixture": "../.tmp/pi05-patch-matrix-k784-complete-v1-rtl-fixture",
+  "status": "verified"
+}

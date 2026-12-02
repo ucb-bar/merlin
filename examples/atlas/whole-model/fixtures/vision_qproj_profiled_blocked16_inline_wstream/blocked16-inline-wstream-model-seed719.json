@@ -1,0 +1,82 @@
+{
+ "schema": "atlas.qloop_model.v1",
+ "program_sha256": "ff1860a0cefa10f8f308a37e2e25e6206bf1dca1c46e25a88d1f80078d7833d3",
+ "program_bytes": 36504,
+ "shape_mnk": [
+  1024,
+  768,
+  768
+ ],
+ "seed": 719,
+ "data_seed": 1,
+ "a_sha256": "843824c163ed8a1de70e2819534f176baee8d03e0f4785934d77970e13b8f6bd",
+ "w_sha256": "1cf376c0d0cc3b7f0f827bc690d259db59d37efc3cb1d8d5cc67d6ed272892c0",
+ "exponents": [
+  -5,
+  -10
+ ],
+ "vmem_bytes": 1048576,
+ "numerics": "rtl",
+ "modeled_dram": true,
+ "halted": true,
+ "runtime_errors": "0",
+ "status_u32": 0,
+ "input_preserved": true,
+ "cycles": 2611409,
+ "total_instructions": 167241,
+ "model_exu_stats": {
+  "Scalar0": {
+   "instructions": 104148,
+   "busy_cycles": 67773,
+   "utilization": 0.025952656209731986
+  },
+  "Matrix0": {
+   "instructions": 0,
+   "busy_cycles": 0,
+   "utilization": 0.0
+  },
+  "Matrix1": {
+   "instructions": 29952,
+   "busy_cycles": 746256,
+   "utilization": 0.28576756838932543
+  },
+  "Vector0": {
+   "instructions": 1544,
+   "busy_cycles": 101591,
+   "utilization": 0.03890275326461692
+  },
+  "XLU": {
+   "instructions": 0,
+   "busy_cycles": 0,
+   "utilization": 0.0
+  },
+  "DMA0": {
+   "instructions": 2692,
+   "busy_cycles": 2531046,
+   "utilization": 0.9692261916842594
+  },
+  "LSU": {
+   "instructions": 26214,
+   "busy_cycles": 902210,
+   "utilization": 0.3454878190279654
+  }
+ },
+ "useful_source_macs": 603979776,
+ "productive_mxu1_fraction": 0.22586427480337243,
+ "output_tiled_sha256": "2e4ef668531c0faf6cb2fb5d34192121aa79954ae0d481ac50e88642f7fd7b32",
+ "output_dense_sha256": "e64b0662f3badcb36372e75f76b13e64a9e9a1d824e77cf54806e79aa35a10a2",
+ "expected_dense_sha256": "e64b0662f3badcb36372e75f76b13e64a9e9a1d824e77cf54806e79aa35a10a2",
+ "reference": null,
+ "exact": true,
+ "dma_mxu1_overlap_cycles": {
+  "dma_only": 1793190,
+  "mxu_only": 8400,
+  "both": 737856,
+  "neither": 71963
+ },
+ "mxu1_hidden_under_dma": 0.9887438090950023,
+ "dma_busy_share": 0.9692261916842594,
+ "wall_seconds": 546.7,
+ "layout_operand_reuse": "blocked-a-vmem",
+ "layout_rows": 16
+}

@@ -1,0 +1,30 @@
+{
+  "schema": "merlin.compiler_gate32_k32_board_preparation.v1",
+  "source_workload": "smolvla-gate32-k32",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "fixture_sha256": "6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb",
+  "virtual_sha256": "db9781f574a040b0991072af84e3e12af801faa8793d9f8973fa59cdd69eab4c",
+  "model_receipt_sha256": "82d1016727ae11024e3639fe3990be62a479e995af2ddddd5736385dbb5cce6d",
+  "fresh_compile_receipt_sha256": "8f2a18e1e0729265e7c3faf0256e3a8563fc8f27d0c1a17c6ab9278bc4410f2e",
+  "program_sha256": "ed63e3e00061fb15e27f9ccbf2c3fcdf61b9979dbd24db7f1b07538d466bfaf6",
+  "program_bytes": 188,
+  "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+  "vmem_guard_start_cpu_address": "0x20083ffc",
+  "vmem_guard_end_cpu_address": "0x20085404",
+  "vmem_save_words": 1282,
+  "imem_save_words": 47,
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "model_cycles": 479,
+  "model_instret": 46,
+  "vmem_capacity_bytes": 1048576,
+  "practical_imem_cap_bytes": 65536,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "board_ready": true,
+  "board_executed": false,
+  "kernel_cycle_profile": {
+    "schema": "atlas.dbg1_c00_delta32.v1",
+    "model_delta32": 474,
+    "board_counter_register": "DBG1/C11"
+  }
+}

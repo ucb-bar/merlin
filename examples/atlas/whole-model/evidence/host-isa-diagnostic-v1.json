@@ -1,0 +1,59 @@
+{
+  "entries": [
+    {
+      "dma_bytes": {
+        "load": 294912,
+        "store": 4096
+      },
+      "expected_sha256": "c55f4899b64a46b0b3818cc570d4830d641bac4eb5f95a886f978074e288e50c",
+      "host_elf_sha256": "51ca83bcca59cb00f82eb7aec2078561b1c35fbe0eae55c441cab9ee0c2a16a6",
+      "host_execution": "QEMU RV64 virt with TCG; IMEM/CSR MMIO delegated through RSP to one npu_model Core",
+      "host_result": 0,
+      "input_sha256": "8ee4e0db0a23a7734024f4c03c462c6247d7544154b1e5c094f387575c917b29",
+      "matching_direct_profile": "gemma-decode-complete-v4.json",
+      "matching_profile_launch": 0,
+      "matching_profile_sample": 0,
+      "memory_curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+      "mmio_accesses": 134,
+      "model": "gemma",
+      "model_cycles": 257295,
+      "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+      "numeric_mode": "rtl",
+      "program_sha256": "9bbda1b48edb66a4b1e8f1709275be6fdb9d9ddd895e4160faa9430eab3ec806",
+      "qemu_binary_sha256": "49b77f94862a9ae0e6e31d031a31cce9a668d647b5e827d706bf1e9951e96710",
+      "raw_task_receipt_sha256": "4ecb0c3ae32b0066c92344ad6787c68786b7162babc18551a792212a116abefb",
+      "scope": "first diagnostic GEMM panel only; no full projection, layer, or model",
+      "starts": 1,
+      "status": "PASS_QEMU_HOST_NPU_MODEL_DEVICE"
+    },
+    {
+      "dma_bytes": {
+        "load": 655360,
+        "store": 20480
+      },
+      "expected_sha256": "d0debcdb8bd8f97de8b76f65a0c1644b2ce1049ffd921ce589697e52938b08c7",
+      "host_elf_sha256": "ef359bcb496d103b9b9c261c7864a9d31d8b8b56e5d364af1402414baebc12e1",
+      "host_execution": "QEMU RV64 virt with TCG; IMEM/CSR MMIO delegated through RSP to one npu_model Core",
+      "host_result": 0,
+      "input_sha256": "ef14d4a98c4c311002368a9b31f3c8f07bcf06fd5fabcb4c3dc3174e05b101e8",
+      "matching_direct_profile": "pi05-expert-complete-v4.json",
+      "matching_profile_launch": 0,
+      "matching_profile_sample": 0,
+      "memory_curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+      "mmio_accesses": 152,
+      "model": "pi05",
+      "model_cycles": 579907,
+      "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+      "numeric_mode": "rtl",
+      "program_sha256": "be0b7de949bd727bc1d4eff7a7c8fe2f4f962784546ea22d1c29b82c22935c71",
+      "qemu_binary_sha256": "49b77f94862a9ae0e6e31d031a31cce9a668d647b5e827d706bf1e9951e96710",
+      "raw_task_receipt_sha256": "595c6190d9c6d768ad5c8ddb921812ecb19151c9fc0f3023628a989ddcd296a4",
+      "scope": "first diagnostic GEMM panel only; no full projection, layer, or model",
+      "starts": 1,
+      "status": "PASS_QEMU_HOST_NPU_MODEL_DEVICE"
+    }
+  ],
+  "host_cycles_measured": false,
+  "rtl_cycles_measured": false,
+  "schema": "merlin.atlas_host_isa_diagnostic.v1"
+}

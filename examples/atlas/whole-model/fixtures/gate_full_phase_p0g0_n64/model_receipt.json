@@ -1,0 +1,66 @@
+{
+  "schema": "merlin.smolvla_gate_full_phase_p0g0_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "compiler_receipt_sha256": "e5b04ca9501a85daaf2aa033223331589a353c9303066a48799d4bb9447cffdd",
+  "program_sha256": "2f78f98f70817bf064177540d625cb60b47fc02e126f5719e4d3bcd975231c29",
+  "virtual_sha256": "08da7b87f23d52797626f7838fda7afd1b836324619c0695870a74144661afe8",
+  "full_vmem_bytes": 1048576,
+  "private_pack_scratch": [
+    0,
+    2048
+  ],
+  "verified_external_vmem": [
+    2048,
+    1048576
+  ],
+  "phase_upload_weight_bytes": 659456,
+  "phase_upload_weight_sha256": "3437b04bdc880fd68df07694bf4dc7f92992a73322e92392e6514ee8ca084045",
+  "persistent_output_bytes": 262144,
+  "output_initial_fill_hex": "a5",
+  "exact_target_oracle": true,
+  "zero_dma": true,
+  "samples": [
+    {
+      "cycles": 11416,
+      "cycle_csr": 11416,
+      "instret_csr": 1440,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 509,
+        "MatrixExecutionUnitSystolic": 8970,
+        "MatrixExecutionUnitInner": 1540,
+        "VectorExecutionUnit": 6382,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 6688
+      },
+      "full_vmem_sha256": "4063ab2d5b8917fab03590f70bdc10eaca2ede9210b79ba3fdb8e0b43766e7e0",
+      "pack_scratch_sha256": "0ca3bfdeda1ef5036bfa5dad078a9f15724e79cf296bd4388cf786bfaf4195d0"
+    },
+    {
+      "cycles": 11416,
+      "cycle_csr": 11416,
+      "instret_csr": 1440,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 509,
+        "MatrixExecutionUnitSystolic": 8970,
+        "MatrixExecutionUnitInner": 1540,
+        "VectorExecutionUnit": 6382,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 6688
+      },
+      "full_vmem_sha256": "4063ab2d5b8917fab03590f70bdc10eaca2ede9210b79ba3fdb8e0b43766e7e0",
+      "pack_scratch_sha256": "0ca3bfdeda1ef5036bfa5dad078a9f15724e79cf296bd4388cf786bfaf4195d0"
+    }
+  ],
+  "valid_macs": 2304000,
+  "valid_mac_per_cycle": 201.82200420462507,
+  "source_fp32_mean_absolute_error": 0.021517151966691017,
+  "source_fp32_max_absolute_error": 0.2124178409576416
+}

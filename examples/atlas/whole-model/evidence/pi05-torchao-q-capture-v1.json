@@ -1,0 +1,14 @@
+{
+  "activation_e8m0_code": 121,
+  "activation_packed_sha256": "89d88fd8d82c068874d23bc019454c7148123f223e8591de00c9dbc090be53aa",
+  "atlas_compilation": false,
+  "evidence_sha256": "2aa43bdb7c588f2543358838b3b11ce1b7f090792fe14976fe044041f1d5fcd6",
+  "mlir_bytes": 38192,
+  "mlir_native_fp8": true,
+  "mlir_sha256": "7c3e3ec583cc1336ddc88b81dd5056b25ccfc150e138375c20ff5f94031444f5",
+  "model_quality_measured": false,
+  "opaque_ops": 0,
+  "schema": "merlin.pi05_torchao_q_capture.v1",
+  "weight_e8m0_code": 117,
+  "weight_packed_sha256": "18b5cf1f20df50e38653c3aa3a45d9e1a8117c1f51d02b1ef634cb677f1f0344"
+}

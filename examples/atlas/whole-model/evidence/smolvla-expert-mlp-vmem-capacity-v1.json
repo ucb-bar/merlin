@@ -1,0 +1,173 @@
+{
+  "schema": "merlin.smolvla_expert_mlp_vmem_capacity.v1",
+  "status": "capacity_only_no_executable",
+  "board_ready": false,
+  "requires_dram": false,
+  "dma_bytes": 0,
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "generator_sha256": "83025e4f77be79472f57ebde4f46dca37f28e76e0ef042cb1b53c168d76caacc",
+  "pretrained_shapes": {
+    "model.vlm_with_expert.lm_expert.layers.0.mlp.down_proj.weight": [
+      720,
+      2048
+    ],
+    "model.vlm_with_expert.lm_expert.layers.0.mlp.gate_proj.weight": [
+      2048,
+      720
+    ],
+    "model.vlm_with_expert.lm_expert.layers.0.mlp.up_proj.weight": [
+      2048,
+      720
+    ]
+  },
+  "source_m": 50,
+  "padded_m": 64,
+  "gate_and_up_bank_columns": 704,
+  "gate_and_up_phases": [
+    {
+      "first_column": 0,
+      "valid_columns": 704,
+      "padded_columns": 704
+    },
+    {
+      "first_column": 704,
+      "valid_columns": 704,
+      "padded_columns": 704
+    },
+    {
+      "first_column": 1408,
+      "valid_columns": 640,
+      "padded_columns": 640
+    }
+  ],
+  "gate_and_up_layout": {
+    "regions": [
+      {
+        "name": "padded_m64_k736_bf16_input",
+        "start": 4096,
+        "logical_bytes": 94208,
+        "allocated_bytes": 94208,
+        "end_exclusive": 98304
+      },
+      {
+        "name": "padded_m64_n2048_bf16_fused_intermediate",
+        "start": 98304,
+        "logical_bytes": 262144,
+        "allocated_bytes": 262144,
+        "end_exclusive": 360448
+      },
+      {
+        "name": "padded_m64_gate_phase_bf16",
+        "start": 360448,
+        "logical_bytes": 90112,
+        "allocated_bytes": 90112,
+        "end_exclusive": 450560
+      },
+      {
+        "name": "one_gate_or_up_fp8_weight_bank",
+        "start": 450560,
+        "logical_bytes": 518144,
+        "allocated_bytes": 518144,
+        "end_exclusive": 968704
+      },
+      {
+        "name": "reserved_vpu_constants",
+        "start": 968704,
+        "logical_bytes": 4096,
+        "allocated_bytes": 4096,
+        "end_exclusive": 972800
+      },
+      {
+        "name": "device_scratch",
+        "start": 972800,
+        "logical_bytes": 16384,
+        "allocated_bytes": 16384,
+        "end_exclusive": 989184
+      }
+    ],
+    "guard_before": 4092,
+    "guard_after": 989184,
+    "peak_end_exclusive_with_guard": 989188,
+    "headroom_bytes": 59388
+  },
+  "down_bank_columns": 256,
+  "down_phases": [
+    {
+      "first_column": 0,
+      "valid_columns": 256,
+      "padded_columns": 256
+    },
+    {
+      "first_column": 256,
+      "valid_columns": 256,
+      "padded_columns": 256
+    },
+    {
+      "first_column": 512,
+      "valid_columns": 208,
+      "padded_columns": 224
+    }
+  ],
+  "down_layout": {
+    "regions": [
+      {
+        "name": "padded_m64_k2048_bf16_fused_intermediate",
+        "start": 4096,
+        "logical_bytes": 262144,
+        "allocated_bytes": 262144,
+        "end_exclusive": 266240
+      },
+      {
+        "name": "padded_m64_n736_bf16_down_output",
+        "start": 266240,
+        "logical_bytes": 94208,
+        "allocated_bytes": 94208,
+        "end_exclusive": 360448
+      },
+      {
+        "name": "one_down_fp8_weight_bank",
+        "start": 360448,
+        "logical_bytes": 524288,
+        "allocated_bytes": 524288,
+        "end_exclusive": 884736
+      },
+      {
+        "name": "reserved_vpu_constants",
+        "start": 884736,
+        "logical_bytes": 4096,
+        "allocated_bytes": 4096,
+        "end_exclusive": 888832
+      },
+      {
+        "name": "device_scratch",
+        "start": 888832,
+        "logical_bytes": 16384,
+        "allocated_bytes": 16384,
+        "end_exclusive": 905216
+      }
+    ],
+    "guard_before": 4092,
+    "guard_after": 905216,
+    "peak_end_exclusive_with_guard": 905220,
+    "headroom_bytes": 143356
+  },
+  "weight_load_sequence": [
+    "gate:0",
+    "up:0",
+    "gate:704",
+    "up:704",
+    "gate:1408",
+    "up:1408",
+    "down:0",
+    "down:256",
+    "down:512"
+  ],
+  "runtime_numeric_host_roundtrip_bytes": 0,
+  "unproven": [
+    "source-derived M64 tail-safe executable schedule",
+    "on-device SiLU and gate-times-up numerical policy",
+    "immutable FP8 bank transport via UART/JTAG",
+    "padding handoff from previous and to next device layers",
+    "end-to-end target arithmetic and latency"
+  ]
+}

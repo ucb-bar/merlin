@@ -1,0 +1,55 @@
+"""Rank kernel-only timed costs for one flow step: per program and per region kind."""
+import json, collections, glob, sys
+from pathlib import Path
+U = Path(sys.argv[1]); R = Path(sys.argv[2]); OUT = Path(sys.argv[3])
+INDEX = json.loads(Path(sys.argv[4]).read_text())
+manifest = json.loads((U / 'manifest.json').read_text())
+regions = json.loads((U / 'compiled-regions.json').read_text())
+seg_region = {}
+for r in regions:
+    for prog in r.get('native_programs', []) or []:
+        seg_region[prog] = r
+kind_of = {}
+for s in manifest['segments']:
+    p = s['path']; r = None
+    for k in range(len(Path(p).parts), 0, -1):
+        cand = str(Path(*Path(p).parts[:k]))
+        if cand in seg_region: r = seg_region[cand]; break
+    kind_of.setdefault(s['binary_sha256'], set()).add(r['description']['kind'] if r else 'unknown')
+macs = {}
+for seg in manifest['segments']:
+    plan = U / seg['path'] / 'already-quantized-plan.json'
+    if seg['binary_sha256'] not in macs and plan.is_file():
+        q = json.loads(plan.read_text())
+        b = 1
+        for x in q.get('batch_shape', []) or []: b *= x
+        mm, nn, kk = q['shape']; macs[seg['binary_sha256']] = b * mm * nn * kk
+rows = []
+for f in sorted(R.glob('*.json')):
+    d = json.loads(f.read_text())
+    e = d['exu']; dg = d['unprofiled_sha256']; L = INDEX['counts'][dg]
+    d['exact_vs_functional'] = (d['halted'] and d['runtime_errors'] == '0' and
+                                d['after_sha256'] == INDEX['captured'][dg]['after']['active_memory_after_sha256'])
+    rows.append(dict(program=d['unprofiled_sha256'][:12], kinds=sorted(kind_of.get(d['unprofiled_sha256'], {'?'})), launches=L, cycles=d['cycles'],
+                     total=d['cycles'] * L, exact=d['exact_vs_functional'], mxu0=e['Matrix0']['busy_cycles'] * L, mxu1=e['Matrix1']['busy_cycles'] * L,
+                     vpu=e['Vector0']['busy_cycles'] * L, vpu_instr=e['Vector0']['instructions'] * L, dma=e['DMA0']['busy_cycles'] * L,
+                     lsu=e['LSU']['busy_cycles'] * L, scalar_instr=e['Scalar0']['instructions'] * L, xlu=e['XLU']['busy_cycles'] * L,
+                     dma_bytes=(d['dma_bytes']['load'] + d['dma_bytes']['store']) * L, retired=d['retired'] * L,
+                     macs=macs.get(d['unprofiled_sha256'], 0) * L))
+rows.sort(key=lambda r: -r['total'])
+tot = sum(r['total'] for r in rows)
+kinds = collections.defaultdict(collections.Counter)
+for r in rows:
+    k = '+'.join(r['kinds']); kk = kinds[k]
+    for key in ('launches', 'total', 'mxu0', 'mxu1', 'vpu', 'vpu_instr', 'dma', 'lsu', 'xlu', 'dma_bytes', 'retired', 'scalar_instr', 'macs'): kk[key] += r[key]
+    kk['programs'] += 1; kk['inexact'] += int(not r['exact'])
+table = sorted(kinds.items(), key=lambda kv: -kv[1]['total'])
+OUT.write_text(json.dumps(dict(total_cycles=tot, programs=rows, kinds={k: dict(v) for k, v in table}), indent=1))
+print(f'total kernel cycles (sum over launches): {tot:,}  programs={len(rows)} inexact={sum(not r["exact"] for r in rows)}')
+print(f'{"kind":34s} {"progs":>5s} {"launch":>6s} {"cycles":>13s} {"share":>6s} {"mxu1%":>6s} {"vpu%":>6s} {"dma%":>6s} {"lsu%":>6s} {"MB":>8s} {"scal%":>6s}')
+for k, v in table:
+    t = v['total'] or 1
+    print(f'{k[:34]:34s} {v["programs"]:5d} {v["launches"]:6d} {v["total"]:13,d} {100*v["total"]/tot:5.1f}% {100*v["mxu1"]/t:5.1f}% {100*v["vpu"]/t:5.1f}% {100*v["dma"]/t:5.1f}% {100*v["lsu"]/t:5.1f}% {v["dma_bytes"]/1e6:8.1f} {100*v["scalar_instr"]/max(v["retired"],1):5.1f}% mac%={100*v["macs"]/(1024*t):5.2f}')
+print('top programs:')
+for r in rows[:15]:
+    print(f'  {r["program"]} {"+".join(r["kinds"])[:28]:28s} L={r["launches"]:4d} cyc={r["cycles"]:10,d} total={r["total"]:13,d} exact={r["exact"]}')

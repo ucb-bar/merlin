@@ -1,0 +1,67 @@
+{
+  "schema": "merlin.compiler_gate32_k720_bulk_board_dryrun.v1",
+  "board_executed": false,
+  "program_sha256": "cb377d8e3d7a73ea560cad3040b9c7afdf61862449ebc49b3eb6d9b777faf0f3",
+  "runner_sha256": "8d5db1592417b2374dbb854c8c8ac69021798b90e8bc470375a51ef1f79790bb",
+  "asset_sha256": {
+    "vmem-input.bin": "46fe932895b955483751b0eb87949ba4eac2b3b1fafce2da43cbecae8cde38b9",
+    "vmem-expected.bin": "ad67b3d7c7c74adb2150292f1ec9a9e40398d48442e9078bcae10eb358f249c8",
+    "imem-program.bin": "cb377d8e3d7a73ea560cad3040b9c7afdf61862449ebc49b3eb6d9b777faf0f3"
+  },
+  "scenarios": {
+    "pass": {
+      "result": "PASS",
+      "log_sha256": "81d434e165c703a60246cfa9e03cc73ad6817e5c5f2e59d1ce8a22e731d7b324"
+    },
+    "wrong_misa": {
+      "result": "FAIL",
+      "log_sha256": "7086bed88073cc807ec074134eae1fce3c9981947bd3d27abf8adc95b19582ce"
+    },
+    "wrong_status": {
+      "result": "FAIL",
+      "log_sha256": "3efc5a633d292a323752f6469c908eadc793a583172cc9adc693fab8ac6af25d"
+    },
+    "counter_zero": {
+      "result": "FAIL",
+      "log_sha256": "ff8b3ac2cdb83be9fa73564927082d80c2f5507cf056778ce456236e214c07ae"
+    },
+    "output_corrupt": {
+      "result": "FAIL",
+      "log_sha256": "8066919b2cdd8e24cceedf357a2078e4ab86936dba4d281092625383813921f5"
+    },
+    "timeout": {
+      "result": "FAIL",
+      "log_sha256": "f872396d3e94e1ae7a8f3dc546980b474322a6be5f9838deb6252d68a73b4caf"
+    },
+    "stage_partial": {
+      "result": "FAIL",
+      "log_sha256": "2ac63999b7ddf51d3cca83cdf463ccfd7d7affbef0eb507e5ac50746cc78df92"
+    },
+    "backup_verify_failure": {
+      "result": "FAIL",
+      "log_sha256": "4ab026e2cdac87f1626649907ad33a2de56dbbdb8f08e5a3b2eb30b995bfcf30"
+    },
+    "stop_failure": {
+      "result": "FAIL",
+      "log_sha256": "c7d42fd35c7d1d9399eff9ce34b0897c187f393961c18d5eeb5a7f71c441299e"
+    },
+    "vm_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "d5ae04a5f1e6f2a59dca63f5bef0c34959b613b52cdd4c91174322f3f4fe6d89"
+    },
+    "im_restore_failure": {
+      "result": "FAIL",
+      "log_sha256": "2c9e1b5f1e024e345bc6325d80a77b2bdf017e04425383bbb34e6b9f335118b9"
+    }
+  },
+  "bulk_probe_sha256": "3864d9d30f53545ac1be5700b60c9287d673fb7c41f8470af0881092da3b821b",
+  "bulk_probe_scenarios": {
+    "pass": "62b7799d403274ecd8d353f9fe7f9ef2785176896a9dc98cb88d425cf983fe74",
+    "wrong_misa": "449ef5a3ed226dac9c1a6f862bb0667e5aad53bc0068318357a91188ea26e409",
+    "backup_failure": "6f4003b373a533e390173e8d89afa908cddbc8ce2af1ce58e6f4cea049528b4c",
+    "load_partial": "ab279bc0be2b5be71e2f38f23e5b4eb0704c982c687a595330d296abbb68449f",
+    "bulk_restore_failure": "71d3bba2a6c705c28690881aed5463845e2f25990c2b12a2d8d3e80c481dab59",
+    "fallback_failure": "8bb18f4c2545289c033d96d2ad32012cb10b6d1ad6e3108a798f8784b421a47e"
+  },
+  "real_openocd_tampered_preflight_log_sha256": "239277917522a2eb571020bb02546fa7eebc969740484acaf4b7f8267656033b"
+}

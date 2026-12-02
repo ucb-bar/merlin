@@ -1,0 +1,90 @@
+{
+  "schema": "merlin.smolvla_expert_attention_shape_compile.v1",
+  "first_cases_sha256": "48e79d41d71ce4744e73ecfc3795a0cb50a881c91e0832a955bf270468c0dddf",
+  "first_case": "expert_attention",
+  "scope": "per-head QK/PV and one unmasked bounded BF16 softmax row compiled separately; no quantized source equivalence, connected attention execution, or board admission",
+  "cases": [
+    {
+      "name": "qk",
+      "shape": [
+        50,
+        163,
+        64
+      ],
+      "origin": "pretrained_smolvla_expert_attention_per_head_body",
+      "calls": 120,
+      "weighted_flops": 125184000,
+      "source_roles": [
+        "expert_attention:qk"
+      ],
+      "status": "compiled_diagnostic",
+      "compile_ms": 729.581,
+      "request_digest": "6738570c14fe83b480b879dd40bd412d146e8b800d6afe4602b41470f643fc83",
+      "program_bytes": [
+        576
+      ],
+      "binary_sha256": [
+        "b390cce58bc5bb55f4c4c61ba9c542842aae228087d8bd6bdb0bde591bf97ebb"
+      ],
+      "device_window_bytes": 262144,
+      "per_launch_footprint_bytes": 40960,
+      "source_operand_and_output_bytes": 29932,
+      "launch_count": 1,
+      "weighted_device_launches": 120,
+      "machine_stream_checked": true,
+      "numeric_status": "not_run",
+      "model_cycles": null,
+      "artifact": "case-000"
+    },
+    {
+      "name": "pv",
+      "shape": [
+        50,
+        64,
+        163
+      ],
+      "origin": "pretrained_smolvla_expert_attention_per_head_body",
+      "calls": 120,
+      "weighted_flops": 125184000,
+      "source_roles": [
+        "expert_attention:pv"
+      ],
+      "status": "compiled_diagnostic",
+      "compile_ms": 651.716,
+      "request_digest": "7aa23b038c472045d16aa6df064a1bb8c38b32db84a6a41c2db5becf69eec79e",
+      "program_bytes": [
+        576
+      ],
+      "binary_sha256": [
+        "150149e1fc66145e20ecf625d05e5260a8462f7400740251ea096bbe3592e53f"
+      ],
+      "device_window_bytes": 262144,
+      "per_launch_footprint_bytes": 32768,
+      "source_operand_and_output_bytes": 24982,
+      "launch_count": 1,
+      "weighted_device_launches": 120,
+      "machine_stream_checked": true,
+      "numeric_status": "not_run",
+      "model_cycles": null,
+      "artifact": "case-001"
+    },
+    {
+      "name": "softmax",
+      "columns": 163,
+      "calls": 6000,
+      "source_roles": [
+        "expert_attention:softmax"
+      ],
+      "status": "compiled_unmasked_bounded_bf16_row_body",
+      "compile_ms": 8739.377,
+      "source_request_digest": "bf820fcda7e9dd674d3e3a796af87d52dfe3b645fadbe6bf325965565931800a",
+      "selected_request_digest": "26825ac4969a5a342e059a78197f047e82a299d9832af1ab468d4ddcae53ca2c",
+      "column_tiles": 6,
+      "program_bytes": 3948,
+      "binary_sha256": "f129d2ee066055d4eac26aa34419825f26b259bdde925a69297fd036fcddff65",
+      "device_window_bytes": 262144,
+      "numeric_status": "not_run",
+      "artifact": "softmax-000"
+    }
+  ]
+}

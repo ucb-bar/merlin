@@ -1,0 +1,56 @@
+{
+  "dataset": "physical-intelligence/aloha_pen_uncap_diverse",
+  "dataset_revision": "e82d8b40b8ac66c0b40273dd80a077dfc40b732e",
+  "images": [
+    {
+      "cache_path": "https://datasets-server.huggingface.co/cached-assets/physical-intelligence/aloha_pen_uncap_diverse/--/e82d8b40b8ac66c0b40273dd80a077dfc40b732e/--/default/train/0/observation.images.cam_high/image.jpg",
+      "camera": "cam_high",
+      "content_type": "binary/octet-stream",
+      "sha256": "c73d1cb80b707795839ffddae67fdf86eedda5fc3ff73616654c45fb84978526",
+      "size": 41341
+    },
+    {
+      "cache_path": "https://datasets-server.huggingface.co/cached-assets/physical-intelligence/aloha_pen_uncap_diverse/--/e82d8b40b8ac66c0b40273dd80a077dfc40b732e/--/default/train/0/observation.images.cam_left_wrist/image.jpg",
+      "camera": "cam_left_wrist",
+      "content_type": "binary/octet-stream",
+      "sha256": "da8cf8ed259325ee9de4926abaed7fe5388b3ab8d802cfbe5a8127504f32cb21",
+      "size": 43412
+    },
+    {
+      "cache_path": "https://datasets-server.huggingface.co/cached-assets/physical-intelligence/aloha_pen_uncap_diverse/--/e82d8b40b8ac66c0b40273dd80a077dfc40b732e/--/default/train/0/observation.images.cam_right_wrist/image.jpg",
+      "camera": "cam_right_wrist",
+      "content_type": "binary/octet-stream",
+      "sha256": "643fe39dfb2c781d153bb8680ec185c43f4a5644b2dae1b646f20a578e5f9f00",
+      "size": 42717
+    }
+  ],
+  "normalization_asset": {
+    "crc32c": "ej6a+A==",
+    "generation": "1757354310095901",
+    "name": "checkpoints/pi05_base/assets/trossen/norm_stats.json",
+    "sha256": "417c7dc8ee9598b28dc2f0b545e371338be9f4611b255975ba7ea07eb21e46c1",
+    "size": 3394
+  },
+  "prompt": "uncap the pen",
+  "row_index": 0,
+  "row_sha256": "6edee04461e83e2517747f106fed61e722f73b60241d6368d9baa882001441d2",
+  "schema": "merlin.atlas_pi05_public_observation.v1",
+  "split": "train",
+  "state": [
+    0.003067961661145091,
+    -0.9618059992790222,
+    1.1888351440429688,
+    0.0015339808305725455,
+    -0.2914563715457916,
+    -0.0015339808305725455,
+    0.13637855648994446,
+    0.0015339808305725455,
+    -0.9648739695549011,
+    1.1704273223876953,
+    -0.0015339808305725455,
+    -0.2914563715457916,
+    0.0015339808305725455,
+    0.3394544720649719
+  ],
+  "state_dtype": "float32"
+}

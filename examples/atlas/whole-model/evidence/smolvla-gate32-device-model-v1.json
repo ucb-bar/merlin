@@ -1,0 +1,104 @@
+{
+  "schema": "merlin.smolvla_gate32_device_model_evidence.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "source_checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "fixture_receipt_sha256": "f5429916ff747cc4f4d2214cef0e03a3d471671e8222e7f7a96ada516bd8cb24",
+  "fixture_arrays_sha256": {
+    "activation_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "35ebbdd45f91fd0370533caf7229701bbdf4799e3241206259c43254b7b97450"
+    },
+    "weight_fp8": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "575f7f8f2b9d8857cc5944384e5ef8942f8816a6312990f8629f90691eda3ccc"
+    },
+    "expected_bf16_words": {
+      "shape": [
+        32,
+        32
+      ],
+      "sha256": "afca1cc6549bffc2c72f055dc0063d357d43af873a49a38dbf37fc7ad2ee2adb"
+    }
+  },
+  "atlas_source_revision": "38bba452ff0c37a6da85d4ce1e3b143773262b6a",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "request_digest": "3660c7b818545eab622cb520f66a2febd7bd4bc70520dda865f83a04ac7bf43f",
+  "program_sha256": "ef84b9442379d27c63e22e9d606710fdd2ae46e32515ebb0d00d53c40f6bc661",
+  "program_bytes": 208,
+  "constant_sha256": "6ddf29d5c91712126d55992e2371cfd394f8f28f20edf510d8d676380ed80e4d",
+  "scale_bf16_word": "0x3780",
+  "scale_exponent": -16,
+  "expected_output_sha256": "afca1cc6549bffc2c72f055dc0063d357d43af873a49a38dbf37fc7ad2ee2adb",
+  "sample_runs": [
+    {
+      "device_cycles": 4929,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 98,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 4567,
+        "LoadStoreUnit": 210
+      },
+      "cycle_csr_delta": 4929,
+      "instruction_csr_delta": 51,
+      "unit_busy_fraction": {
+        "ScalarExecutionUnit": 0.004057618178129438,
+        "MatrixExecutionUnitSystolic": 0.019882329072834246,
+        "MatrixExecutionUnitInner": 0.0,
+        "VectorExecutionUnit": 0.013390139987827145,
+        "CrossLaneExecutionUnit": 0.0,
+        "DmaExecutionUnit": 0.9265571109758571,
+        "LoadStoreUnit": 0.0426049908703591
+      },
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "dma_load_bytes": 4096,
+      "dma_store_bytes": 2048,
+      "device_output_exact": true
+    },
+    {
+      "device_cycles": 4929,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 98,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 4567,
+        "LoadStoreUnit": 210
+      },
+      "cycle_csr_delta": 4929,
+      "instruction_csr_delta": 51,
+      "unit_busy_fraction": {
+        "ScalarExecutionUnit": 0.004057618178129438,
+        "MatrixExecutionUnitSystolic": 0.019882329072834246,
+        "MatrixExecutionUnitInner": 0.0,
+        "VectorExecutionUnit": 0.013390139987827145,
+        "CrossLaneExecutionUnit": 0.0,
+        "DmaExecutionUnit": 0.9265571109758571,
+        "LoadStoreUnit": 0.0426049908703591
+      },
+      "output_sha256": "2498c91e633773df9462b870a9cf5b53b6ae45586257816134450a6ace5db731",
+      "dma_load_bytes": 4096,
+      "dma_store_bytes": 2048,
+      "device_output_exact": true
+    }
+  ],
+  "correctness": "exact pretrained fixture output, inputs, constant, and guards",
+  "placement": "all tested arithmetic executes in compiled Atlas code; host only stages inputs and checks the independent oracle",
+  "transfer_scope": "explicit input DMA loads and output DMA store per launch; no host arithmetic between accelerator operations",
+  "board_status": "requires_vmem_resident_lowering",
+  "reason": "compiled request requires external storage; image uses DRAM DMA; current native binding admits only external input and output storage"
+}

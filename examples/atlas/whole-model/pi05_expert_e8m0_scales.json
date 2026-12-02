@@ -1,0 +1,21 @@
+{
+  "schema": "merlin.atlas_e8m0_application_selection.v1",
+  "scope": "pi05_one_expert_layer_diagnostic",
+  "source_sha256": "a39072c25eafb2fd01626bb7b2409bac4b1305c1874b1744d09376a51292240c",
+  "qualification": "format_only; model_quality_unmeasured",
+  "selection_basis": "Seven projection pairs use pinned one-layer FP8Pack scale sweeps plus one E8M0 exponent step for the finite-normal compiler domain. Other contractions are provisional format-only codes.",
+  "scale_codes_by_node": {
+    "op18r0": [127, 127],
+    "op58r0": [127, 127],
+    "op80r0": [121, 117],
+    "op93r0": [121, 117],
+    "op106r0": [121, 117],
+    "op176r0": [127, 127],
+    "op224r0": [120, 127],
+    "op237r0": [121, 117],
+    "op268r0": [127, 127],
+    "op290r0": [122, 118],
+    "op301r0": [122, 118],
+    "op312r0": [125, 117]
+  }
+}

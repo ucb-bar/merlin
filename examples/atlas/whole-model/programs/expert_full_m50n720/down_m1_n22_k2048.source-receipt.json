@@ -1,0 +1,7 @@
+{
+  "schema": "merlin.expert_full_layer_phase_source.v1",
+  "virtual_sha256": "d191ac01871379cd1bdd9e2b212338d59afbd3252f2d16ffb993175880469b09",
+  "source_activation_fixture_sha256": "824b4770d1bd70943560c95a50509090f728b5a088c3bbf4af38b07989894047",
+  "gate_up_fixture_sha256": "6cea272cca0bea4ac94c38a6d91c641377afd6d5ce40972f6998d394bc867af8",
+  "down_fixture_sha256": "dca6cd4e92d4765563c0752407c5a579329b42dcb5a79acd98f70b69b168ae2b"
+}

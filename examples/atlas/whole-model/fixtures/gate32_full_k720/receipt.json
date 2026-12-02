@@ -1,0 +1,70 @@
+{
+  "schema": "smolvla.atlas_gate32_full_k_tile.v1",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "checkpoint_safetensors_sha256": "7cd549ac2351fb069c0ddb3c34ad2d09cfc92b56a15dccdfc2e41467aaca01eb",
+  "checkpoint_config_sha256": "650584b56c104720f7a3c91d1ec6bec9e8de8ac11e60c92ba2fa82d93eda147d",
+  "module": "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj",
+  "full_mnk": [
+    50,
+    2048,
+    720
+  ],
+  "tile_mnk": [
+    32,
+    32,
+    720
+  ],
+  "padded_k": 736,
+  "k_panels": 23,
+  "activation_e8m0_code": 122,
+  "weight_e8m0_code": 116,
+  "bias_present": false,
+  "reference_panel_sha256": "e4f2e6c5900f3ebb8a4a050f58f924511da6068935eb251cc120345548c39b6f",
+  "fixture_sha256": "6db9e01bd81058b2413cc5040a727bb823ad35e4f072839084da3e38675cd1bb",
+  "arrays": {
+    "source_activation_bf16_words": {
+      "shape": [
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "840cb58a50c1a48c8507914fa73ee72a5578e5df89ded9e0dc99dbf98360702e"
+    },
+    "source_weight_bf16_words": {
+      "shape": [
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint16",
+      "sha256": "59123557efd7fdf9a46651d779b9d13fdff3a9de5864d39dc42b58a6f85a51d5"
+    },
+    "activation_fp8": {
+      "shape": [
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "b315c2f400e66902258bdc99129fe6304c1651d05f9f886fb6bd1c22455da56d"
+    },
+    "weight_fp8": {
+      "shape": [
+        23,
+        32,
+        32
+      ],
+      "dtype": "uint8",
+      "sha256": "9600f0fefb1d9813229e35b00ff97bb362bf11b4cebcd0ac22f3e6e3a96120dc"
+    },
+    "source_output_float32": {
+      "shape": [
+        32,
+        32
+      ],
+      "dtype": "float32",
+      "sha256": "d4a3b5408cecbd9174f7d4fef1eca50454be795079900fcada59fc10f2742f2f"
+    }
+  }
+}

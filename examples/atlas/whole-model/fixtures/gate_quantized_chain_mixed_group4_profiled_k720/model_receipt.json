@@ -1,0 +1,179 @@
+{
+  "schema": "merlin.smolvla_gate_m64n128_mixed_virtual_compiled_model.v1",
+  "output_units": [
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1
+  ],
+  "execution_tier": "npu_model_only",
+  "measurement_window_id": "atlas.dbg1_c00_delta32.v1",
+  "device_cycles_window_id": "npu_model.program_start_to_drained_ecall.v1",
+  "busy_histogram_window_id": "npu_model.program_start_to_drained_ecall.v1",
+  "board_runs": 0,
+  "compiler_receipt_sha256": "8710253f0688836ec3c5b21688f4852bbaa4bc2556754727e5e3f9d64f420f40",
+  "program_sha256": "54505b2e877515d65fc96503c10f1775ba5f7dd338c494699d345409cb05226f",
+  "request_digest": "9d47c0f5c8b24c7b2fe10bb45783e2a55d16cf19f1f33233aa2b471cc0cd871b",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "source_fixture_schema": "smolvla.atlas_quantized_chain_gate_fixture.v1",
+  "quantized_chain_activation": true,
+  "prefix_cache_sha256": "7c72e5714aa05933793c03d2d1393906ac79fed172c9fec0d8017afe8c852fbf",
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "random_init_seeds": [
+    317,
+    719
+  ],
+  "samples": [
+    {
+      "device_cycles": 56625,
+      "kernel_cycle_delta32_dbg1": 56618,
+      "cycle_csr": 56623,
+      "instruction_csr": 41885,
+      "prelaunch_full_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 8103,
+        "MatrixExecutionUnitSystolic": 10483,
+        "MatrixExecutionUnitInner": 6234,
+        "VectorExecutionUnit": 3828,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 51315
+      },
+      "mxu0_mxu1_vpu_busy_histogram": {
+        "000": 43115,
+        "001": 2876,
+        "010": 81,
+        "011": 70,
+        "100": 3528,
+        "101": 872,
+        "110": 6073,
+        "111": 10
+      },
+      "output_sha256": [
+        "df4b9a26cc09483c23ca62e7580a7faaa337418d2641f94a8561b9f7fde3e922",
+        "9bfd065fc3e01aedb698abda0873a560f8854a0cae3dfa291f6fea4634d1e2b2",
+        "5f32ab3f436b8830465162c43bea8950787b35f5ed19db542ef6ed5db64c84c1",
+        "fc1e3f65fbd7ba78d3b54a0e07b7764546644d238b99ea9d5842d08109293806",
+        "bdd56e3c295cd8204efc6af39ed5f64d3c2fae6a811fcc14b85c8035ec114eca",
+        "7149309d7550182be69efb392dc3301fbe7c88624f44ca71c437619504cd9705",
+        "2a08046da0a37ea1c8ffdf3ddaa180217fbf7a2b13223cb2af02d6fc47b6c76a",
+        "074c44a8d6f3314ee7e549e5ea9965c754b84fdbb0a08e4be44c19c62a25a3af"
+      ],
+      "full_vmem_sha256": "aae0c31fd31ee6d43d07b244af8c2e1070890127949781fb854c6e50fd1666d0",
+      "pack_scratch_sha256": "c328fff91f8f6c72aebd051f6698abcf4ef103beb03e113e5ebeb03b2e77743a",
+      "private_spill_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mxu0_mxu1_concurrent_busy_cycles": 6083,
+      "mxu0_vpu_concurrent_busy_cycles": 882,
+      "mxu1_vpu_concurrent_busy_cycles": 80
+    },
+    {
+      "device_cycles": 56625,
+      "kernel_cycle_delta32_dbg1": 56618,
+      "cycle_csr": 56623,
+      "instruction_csr": 41885,
+      "prelaunch_full_vmem_sha256": "a3fe219912a6f1f156f4b286a202beeff9493af3ebdf65fe58a9a782e2e233ef",
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 8103,
+        "MatrixExecutionUnitSystolic": 10483,
+        "MatrixExecutionUnitInner": 6234,
+        "VectorExecutionUnit": 3828,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 51315
+      },
+      "mxu0_mxu1_vpu_busy_histogram": {
+        "000": 43115,
+        "001": 2876,
+        "010": 81,
+        "011": 70,
+        "100": 3528,
+        "101": 872,
+        "110": 6073,
+        "111": 10
+      },
+      "output_sha256": [
+        "df4b9a26cc09483c23ca62e7580a7faaa337418d2641f94a8561b9f7fde3e922",
+        "9bfd065fc3e01aedb698abda0873a560f8854a0cae3dfa291f6fea4634d1e2b2",
+        "5f32ab3f436b8830465162c43bea8950787b35f5ed19db542ef6ed5db64c84c1",
+        "fc1e3f65fbd7ba78d3b54a0e07b7764546644d238b99ea9d5842d08109293806",
+        "bdd56e3c295cd8204efc6af39ed5f64d3c2fae6a811fcc14b85c8035ec114eca",
+        "7149309d7550182be69efb392dc3301fbe7c88624f44ca71c437619504cd9705",
+        "2a08046da0a37ea1c8ffdf3ddaa180217fbf7a2b13223cb2af02d6fc47b6c76a",
+        "074c44a8d6f3314ee7e549e5ea9965c754b84fdbb0a08e4be44c19c62a25a3af"
+      ],
+      "full_vmem_sha256": "aae0c31fd31ee6d43d07b244af8c2e1070890127949781fb854c6e50fd1666d0",
+      "pack_scratch_sha256": "c328fff91f8f6c72aebd051f6698abcf4ef103beb03e113e5ebeb03b2e77743a",
+      "private_spill_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mxu0_mxu1_concurrent_busy_cycles": 6083,
+      "mxu0_vpu_concurrent_busy_cycles": 882,
+      "mxu1_vpu_concurrent_busy_cycles": 80
+    }
+  ],
+  "target_cycles": 56618,
+  "exact_target_oracle": true,
+  "valid_m_rows": [
+    32,
+    18
+  ],
+  "padded_m_rows": 14,
+  "valid_useful_mac_count": 4608000,
+  "valid_useful_mac_per_cycle": 81.37748344370861,
+  "valid_useful_mac_per_target_cycle": 81.38754459712459,
+  "valid_useful_macs_by_unit": {
+    "0": 2304000,
+    "1": 2304000
+  },
+  "valid_mxu_peak_fraction_by_unit": {
+    "0": 0.039735099337748346,
+    "1": 0.039735099337748346
+  },
+  "valid_mxu_peak_fraction_by_unit_target_window": {
+    "0": 0.03974001201031474,
+    "1": 0.03974001201031474
+  },
+  "nominal_mxu_peak_macs_per_cycle_by_unit": {
+    "0": 1024,
+    "1": 1024
+  },
+  "nominal_peak_basis": "32x32x32 MACs per 32-cycle tile initiation; structural upper bound, not calibrated physical MXU1 peak",
+  "source_unique_vpu_pack_elements": 36000,
+  "issued_valid_vpu_pack_elements": 36000,
+  "prepacked_activation_diagnostic": false,
+  "valid_vpu_scale_elements": 6400,
+  "memory_model": "bringup_no_dram_vmem_only",
+  "memory_path_id": "npu_model.pinned_74982e7c_vmem_only.v1",
+  "mxu0_engine_busy_fraction": 0.18513024282560706,
+  "mxu1_engine_busy_fraction": 0.11009271523178808,
+  "vpu_engine_busy_fraction": 0.06760264900662252,
+  "reference_fp32_scope": "quantized_chain_gate_output",
+  "reference_fp32_mean_absolute_error": 0.008039828389883041,
+  "reference_fp32_max_absolute_error": 0.14664793014526367,
+  "source_fp32_mean_absolute_error": null,
+  "source_fp32_max_absolute_error": null,
+  "quantized_chain_fp32_mean_absolute_error": 0.008039828389883041,
+  "quantized_chain_fp32_max_absolute_error": 0.14664793014526367,
+  "torchao_fp32_mean_absolute_error": null,
+  "torchao_fp32_max_absolute_error": null,
+  "checked_vmem_start": 0,
+  "checked_vmem_end": 1048576,
+  "private_spill_range": [
+    745472,
+    745472
+  ],
+  "private_pack_scratch_range": [
+    131072,
+    133120
+  ],
+  "checked_vmem_bytes": 1046528,
+  "compiled_mxu_operation_counts": null,
+  "requires_dram": false,
+  "dma_bytes": 0
+}

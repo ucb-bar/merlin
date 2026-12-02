@@ -1,0 +1,95 @@
+{
+  "schema": "merlin.attention32_runtime_q_pack_vmem_model.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "source_sha256": "e90ccf1d6ea95670a41f898886203c11d6532b4da02f0263c27ab0105c095192",
+  "program_sha256": "fa704731594755e686e84b903ddeb06372106cef57d76f5b945d52ceb29675fe",
+  "program_bytes": 496,
+  "atlas_revision": "ce44dff2d96a4fc0959fc1987e0c1f5c8b441b48",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "atlas_opt_sha256": "afd8fec8f4e8acd69f8a0c9fd09b5e34dab7b7ec928831884ea6470332935255",
+  "atlas_emit_sha256": "ab8a89de616e55005fa2a17954b7df9fa091be0ca2b0b31cc050b1ef9c7bfc71",
+  "fixture_sha256": "7e33a9bb839937c7b4b61b8c6c1bfb8e492764ccfd988e632f89a454a1a9bca0",
+  "fixture_receipt_sha256": "4c8e2a236f5c5b11dcc3ea44d7f02e2ee656112d2954dbde9bc32c9df4766610",
+  "physical_qk_rhs_sha256": "3c991802e154d85c9d15fb1d666468937b4de0791cee7b3867d70053b9f2b5c0",
+  "physical_pv_rhs_sha256": "33d74e0083bc61925132dd60fd28acda82046ad905c94a40040fd36ef8e05ffe",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "model_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62",
+  "requires_dram": false,
+  "vmem_touched_bytes": 9216,
+  "vmem_guard_bytes": 8,
+  "vmem_snapshot_base": 4092,
+  "initial_vmem_sha256": "cc654cbe73ce36b2dbc36367f9112f114c1bc629bc7be32f5ce3c91eb7500523",
+  "model_snapshot_sha256": "ddb7171fc3def911b9b2c9f0cabcd4338dac661d98865b023ce1ccd16c51df31",
+  "model_snapshot_bytes": 9224,
+  "source_q_bf16_sha256": "3363803794cc9e9313189e4c6b0f986556b4746542349619b18d12c943232d5f",
+  "expected_runtime_q_fp8_sha256": "67fa51113f1cef7fca5c2b85dd80ad8b14a55ba075147cfc252a75f451561a58",
+  "independent_q_pack_oracle_sha256": "67fa51113f1cef7fca5c2b85dd80ad8b14a55ba075147cfc252a75f451561a58",
+  "baseline_snapshot_sha256": "756dd68f0d1dfa4ae084c950c826d40f1394bafe4522a7b13df7ce8504469b5a",
+  "target_baseline_output_and_probability_exact": true,
+  "qk_e8m0_output_exponent": -12,
+  "pv_e8m0_output_exponent": -16,
+  "selected_policy": "unmasked 32-key, sqrt(32), BF16 VPU, E8M0-117 FP8 P",
+  "source_equivalence": "none: 32/64 reduction, 32/163 keys, no mask, and different P values",
+  "samples": [
+    {
+      "device_cycles": 3843,
+      "cycle_csr_delta": 3835,
+      "instruction_csr_delta": 1045,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 224,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 862,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 1662
+      },
+      "comparison": {
+        "probability_max_abs_vs_fp32_32key": 0.004367657405337358,
+        "pv_max_abs_vs_fp32_from_observed_p": 0.00012099742889404297,
+        "pv_max_abs_vs_fp32_32key": 0.0005613545008902598,
+        "probability_row_sum_min": 0.9833984375,
+        "probability_row_sum_max": 1.00927734375,
+        "output_min": -0.0262451171875,
+        "output_max": 0.040283203125
+      },
+      "output_sha256": "7ee3637ba369ad8803c4032b76c984435b3c6895722b01302ab13dd8e1b7be5d",
+      "packed_probability_sha256": "bd26fb3e576391dbaebff427944770bbc5a6231b8e2c9e8ad64b9800e13ba88d",
+      "relayout_probability_sha256": "2325b97c774090c83442062b164e13eedb248e5880692961d4b2ce67a8ea22bf",
+      "runtime_q_fp8_sha256": "67fa51113f1cef7fca5c2b85dd80ad8b14a55ba075147cfc252a75f451561a58"
+    },
+    {
+      "device_cycles": 3843,
+      "cycle_csr_delta": 3835,
+      "instruction_csr_delta": 1045,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 224,
+        "MatrixExecutionUnitSystolic": 161,
+        "MatrixExecutionUnitInner": 101,
+        "VectorExecutionUnit": 862,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 1662
+      },
+      "comparison": {
+        "probability_max_abs_vs_fp32_32key": 0.004367657405337358,
+        "pv_max_abs_vs_fp32_from_observed_p": 0.00012099742889404297,
+        "pv_max_abs_vs_fp32_32key": 0.0005613545008902598,
+        "probability_row_sum_min": 0.9833984375,
+        "probability_row_sum_max": 1.00927734375,
+        "output_min": -0.0262451171875,
+        "output_max": 0.040283203125
+      },
+      "output_sha256": "7ee3637ba369ad8803c4032b76c984435b3c6895722b01302ab13dd8e1b7be5d",
+      "packed_probability_sha256": "bd26fb3e576391dbaebff427944770bbc5a6231b8e2c9e8ad64b9800e13ba88d",
+      "relayout_probability_sha256": "2325b97c774090c83442062b164e13eedb248e5880692961d4b2ce67a8ea22bf",
+      "runtime_q_fp8_sha256": "67fa51113f1cef7fca5c2b85dd80ad8b14a55ba075147cfc252a75f451561a58"
+    }
+  ],
+  "modeled_busy_fraction": {
+    "mxu0": 0.04189435336976321,
+    "mxu1": 0.026281550871714805,
+    "vpu": 0.22430392922196202
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "merlin.attention_q0_n64_profiled_board_dryrun.v1",
+  "board_executed": false,
+  "program_sha256": "fd4dd8452f5d846e16d842765eb41679ed804eeeba8e107227be58311be4f725",
+  "artifact_sha256": {
+    "vmem-input.bin": "adc929b0c585f17e796e5401d7319ebb5f31b02c6637786b18396d37fa8c35a9",
+    "vmem-expected.bin": "0c66b5fe5dea8e4e87be8960bcb3a00b7360d9291afdf83998e30f6ca319101f",
+    "imem-program.bin": "fd4dd8452f5d846e16d842765eb41679ed804eeeba8e107227be58311be4f725",
+    "run.openocd.tcl": "7713d525a9f62333a4f2aecd4f32a4ef09df188f2126b6f2b36be4b71cb22e1a",
+    "model_receipt.json": "f53ff5df23ff680e8cca39284366ac3890d082680f02c204873fb719defe3c78",
+    "preparation.json": "feb83669516c0691a062ee00f929ccda927dbcdcd1787934f936ad4a86231e40"
+  },
+  "scenarios": [
+    "pass",
+    "wrong_misa",
+    "wrong_status",
+    "counter_zero",
+    "cycle_zero",
+    "output_corrupt",
+    "timeout",
+    "stage_partial",
+    "backup_verify_failure",
+    "stop_failure",
+    "vm_restore_failure",
+    "im_restore_failure"
+  ]
+}

@@ -1,0 +1,59 @@
+{
+ "schema": "atlas.exact_f32_bf16_model.v1",
+ "route": "fused",
+ "count": 17568,
+ "seed": 719,
+ "data_seed": 5,
+ "nan_lane": null,
+ "program_sha256": "49010730a8ea493f82596a75416fd00b991326ecea7d668f38311230b5cebb6f",
+ "program_bytes": 8120,
+ "instruction_bound": 423496,
+ "cycles": 459745,
+ "retired_instructions": 365159,
+ "status_u32": 0,
+ "halted": true,
+ "runtime_errors": "0",
+ "input_preserved": true,
+ "input_sha256": "0bbc64819f9673403943d658858b36bf0c8cdb1c940b0a47a20ca7991c06aaa7",
+ "output_sha256": "83ff36a014b8cd1cd17491d1e92dc253cf2be8603af1da7902b2eab2389d1f6a",
+ "expected_sha256": "83ff36a014b8cd1cd17491d1e92dc253cf2be8603af1da7902b2eab2389d1f6a",
+ "exact": true,
+ "exu": {
+  "Scalar0": {
+   "instructions": 337634,
+   "busy_cycles": 328173,
+   "utilization": 0.7138152671589686
+  },
+  "Matrix0": {
+   "instructions": 0,
+   "busy_cycles": 0,
+   "utilization": 0.0
+  },
+  "Matrix1": {
+   "instructions": 0,
+   "busy_cycles": 0,
+   "utilization": 0.0
+  },
+  "Vector0": {
+   "instructions": 1,
+   "busy_cycles": 65,
+   "utilization": 0.0001413827230312456
+  },
+  "XLU": {
+   "instructions": 0,
+   "busy_cycles": 0,
+   "utilization": 0.0
+  },
+  "DMA0": {
+   "instructions": 72,
+   "busy_cycles": 79735,
+   "utilization": 0.17343309878302102
+  },
+  "LSU": {
+   "instructions": 27381,
+   "busy_cycles": 97927,
+   "utilization": 0.21300286028124285
+  }
+ },
+ "wall_s": 30.8
+}

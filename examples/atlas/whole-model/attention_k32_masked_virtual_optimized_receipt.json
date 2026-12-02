@@ -1,0 +1,85 @@
+{
+  "schema": "merlin.attention_k32_masked_virtual_model.v1",
+  "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
+  "scope": "first 32 queries, K32 partial reduction, keys96:128, first32 value columns",
+  "board_runs": 0,
+  "fixture_sha256": "29bd5b16e51b847f4d72278465628b49eb7a3a4ff7d48cab5128776a42c4ff33",
+  "source_sha256": "ea01c6fd3c212cac1900a0cd826e28ccddab34397c66690b74c5b252fae86a2c",
+  "atlas_opt_sha256": "fc7893326acbfc85c9ffe1623ca45c47f1f0ade830691309c60fc38399533986",
+  "atlas_emit_sha256": "0e7dee4e2b86dca68ada3596a0ced68f6b76770c1489e33f84e5c11850375b62",
+  "program_sha256": "f3134991d2fabc33e7da782306b55908e3bd2d3f0894324595c378fe0a9b8a25",
+  "program_bytes": 404,
+  "target_sha256": "9ad0d8ce852181518c010f7a743701e9eb6394acc8b0e90d2a653c4bc314624d",
+  "target_layout": "p_fp8[1024] || pv_bf16[2048] || p_bf16[2048]",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "model_revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+  "vmem_capacity_bytes": 1048576,
+  "imem_capacity_bytes": 65536,
+  "resident_slots_bytes": {
+    "q": 540672,
+    "k": 542720,
+    "mask": 543744,
+    "v": 545792,
+    "p": 546816,
+    "out": 547840,
+    "p_bf16": 549888
+  },
+  "requires_dram": false,
+  "registered_pass_pipeline": "Pass Manager with 19 passes:\nbuiltin.module(\n  spill-atlas-mxu-state{max-spills=256},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-boundary-to-dma,\n  schedule-atlas-virtual{random-seed=-1},\n  verify-atlas-virtual-stream,\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-pack-relayout,\n  schedule-atlas-virtual{random-seed=-1},\n  spill-atlas-virtual{max-spills=256 vmem-words=0},\n  verify-atlas-virtual-stream,\n  lower-atlas-virtual-to-machine{allocation-report= program-size-limit-bytes=0 resource-planning-report=},\n  insert-atlas-dma-waits,\n  verify-atlas-machine-stream,\n  verify-atlas-generated-schedule,\n  schedule-atlas-stream{insert-delays=true provider=},\n  verify-atlas-machine-stream,\n  verify-atlas-timing{provider=},\n  verify-atlas-generated-schedule\n)",
+  "samples": [
+    {
+      "cycles": 1241,
+      "cycle_csr_delta": 1241,
+      "instruction_csr_delta": 100,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 29,
+        "MatrixExecutionUnitSystolic": 200,
+        "MatrixExecutionUnitInner": 70,
+        "VectorExecutionUnit": 997,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 385
+      },
+      "diagnostics": {
+        "p_max_abs_vs_fp32_partial": 0.00833355902455557,
+        "out_max_abs_vs_fp32_partial": 0.00783967397263352,
+        "masked_p_nonzero": 0,
+        "p_row_sum_min": 0.986083984375,
+        "p_row_sum_max": 1.0068359375
+      },
+      "p_sha256": "221ef75af876db3abc10d694fa925f41935dec6d31ab0474da52079cd949f4cc",
+      "out_sha256": "11f7dab5d588a446f006ddd3464f48423f0bae87162a5c3ef2354d9e3ea96ee0",
+      "p_bf16_sha256": "317db456235584a2bcb2e74d6b10a088f8e9632729eb789194eba1b6d982b470",
+      "independent_p_pack_exact": true,
+      "independent_pv_bf16_scale_exact": true,
+      "full_vmem_sha256": "3ae21273c761b2b7c342f863f66f0a7038c9153f1ae5a9063a5d7e3af0bf0b5b"
+    },
+    {
+      "cycles": 1241,
+      "cycle_csr_delta": 1241,
+      "instruction_csr_delta": 100,
+      "busy_cycles": {
+        "ScalarExecutionUnit": 29,
+        "MatrixExecutionUnitSystolic": 200,
+        "MatrixExecutionUnitInner": 70,
+        "VectorExecutionUnit": 997,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 0,
+        "LoadStoreUnit": 385
+      },
+      "diagnostics": {
+        "p_max_abs_vs_fp32_partial": 0.00833355902455557,
+        "out_max_abs_vs_fp32_partial": 0.00783967397263352,
+        "masked_p_nonzero": 0,
+        "p_row_sum_min": 0.986083984375,
+        "p_row_sum_max": 1.0068359375
+      },
+      "p_sha256": "221ef75af876db3abc10d694fa925f41935dec6d31ab0474da52079cd949f4cc",
+      "out_sha256": "11f7dab5d588a446f006ddd3464f48423f0bae87162a5c3ef2354d9e3ea96ee0",
+      "p_bf16_sha256": "317db456235584a2bcb2e74d6b10a088f8e9632729eb789194eba1b6d982b470",
+      "independent_p_pack_exact": true,
+      "independent_pv_bf16_scale_exact": true,
+      "full_vmem_sha256": "3ae21273c761b2b7c342f863f66f0a7038c9153f1ae5a9063a5d7e3af0bf0b5b"
+    }
+  ]
+}

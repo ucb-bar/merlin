@@ -1,0 +1,33 @@
+{
+  "schema": "atlas.smolvla.workload.v1",
+  "workload_scope": "diagnostic",
+  "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "atlas-torchao-e4m3-e8m0-116-122",
+  "source_paper_ready": false,
+  "source_input_kind": "synthetic_diagnostic",
+  "stages": [
+    {
+      "id": "expert.0.attention.head0",
+      "invocations": 1,
+      "phases": [
+        "complete_k720_q_rope",
+        "complete_k960_k_rope",
+        "complete_k960_k_rope_next32",
+        "complete_k960_k2_rope",
+        "mixed_prefix_expert_k3_rope",
+        "complete_k720_k4_rope",
+        "tail_k720_k5_rope",
+        "all_v0_k960",
+        "all_v1_k960",
+        "all_v2_k960",
+        "all_v3_mixed_prefix_expert",
+        "all_v4_k720",
+        "all_v5_k720_tail",
+        "full163_key_attention_q0",
+        "retain_q0_attention_output",
+        "complete_k720_q_rope_tail18",
+        "full163_key_attention_qtail"
+      ]
+    }
+  ]
+}

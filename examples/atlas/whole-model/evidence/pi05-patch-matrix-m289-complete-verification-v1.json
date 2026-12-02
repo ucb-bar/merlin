@@ -1,0 +1,15 @@
+{
+  "source_shape": [
+    289,
+    1152,
+    588
+  ],
+  "samples": [
+    14011600,
+    14011600
+  ],
+  "relative_spread": 0.0,
+  "program_sha256": "d0e51a80d29b762053d0c1d5b0381fd5e4857f06ba8fea79e87c99eef50e45de",
+  "fixture": "../.tmp/pi05-patch-matrix-m289-complete-v1-rtl-fixture",
+  "status": "verified"
+}

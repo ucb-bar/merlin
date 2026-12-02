@@ -1,0 +1,263 @@
+{
+  "device_cycles": [
+    10088028,
+    10088028
+  ],
+  "error_ideal_vs_format_only_f32": {
+    "max_abs": 9.5367431640625e-07,
+    "mean_abs": 1.575503717611405e-08,
+    "rms": 3.897858736438059e-08
+  },
+  "error_vs_format_only_f32": {
+    "max_abs": 1.4387874603271484,
+    "mean_abs": 0.021595571354873125,
+    "rms": 0.04819143872360306
+  },
+  "error_vs_source_f32": {
+    "max_abs": 1.4559826850891113,
+    "mean_abs": 0.025549225592621825,
+    "rms": 0.05168734108883905
+  },
+  "error_vs_unrounded_fp8_dot_raw": {
+    "max_abs": 377169.5,
+    "mean_abs": 5661.149385558234,
+    "rms": 12633.096454250079
+  },
+  "format_only_vs_source_f32": {
+    "max_abs": 0.11780273914337158,
+    "mean_abs": 0.011111183276837886,
+    "rms": 0.01650422543175447
+  },
+  "measured_launch_counts": [
+    2,
+    6
+  ],
+  "measured_shape": [
+    256,
+    1152,
+    588
+  ],
+  "operand_manifest_sha256": "9cdf0309ee7c1b16c53de4f76d3b2e945bb83f9d17ab674d6cab77a4117bc9c7",
+  "output_sha256": "e7a5e1a37152f4c27a58df32f8198ecf54c65e2f366baafacbc5efb4e1db4517",
+  "panel_rows": [
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 1.4387874603271484,
+        "mean_abs": 0.02651230703361307,
+        "rms": 0.0844073763678957
+      },
+      "error_vs_source_f32": {
+        "max_abs": 1.4559826850891113,
+        "mean_abs": 0.031226336405661453,
+        "rms": 0.08732031853196737
+      },
+      "m_panel": 0,
+      "n_panel": 0
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.32683610916137695,
+        "mean_abs": 0.0229276398846802,
+        "rms": 0.03217514131706353
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.33512747287750244,
+        "mean_abs": 0.026523241440815564,
+        "rms": 0.03648375080534183
+      },
+      "m_panel": 0,
+      "n_panel": 1
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.6897792816162109,
+        "mean_abs": 0.02386324940380291,
+        "rms": 0.04341515350336578
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.6892831325531006,
+        "mean_abs": 0.028367547934436743,
+        "rms": 0.046993736219178135
+      },
+      "m_panel": 0,
+      "n_panel": 2
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.32110595703125,
+        "mean_abs": 0.02087649389204671,
+        "rms": 0.029710044481980412
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.3410407304763794,
+        "mean_abs": 0.02421079828928659,
+        "rms": 0.03372658334228027
+      },
+      "m_panel": 0,
+      "n_panel": 3
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.40252685546875,
+        "mean_abs": 0.02120635482833677,
+        "rms": 0.031156273355075065
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.4337124824523926,
+        "mean_abs": 0.026356950631092484,
+        "rms": 0.03654251617964378
+      },
+      "m_panel": 0,
+      "n_panel": 4
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 1.0114150047302246,
+        "mean_abs": 0.025181167699429352,
+        "rms": 0.059172726555409685
+      },
+      "error_vs_source_f32": {
+        "max_abs": 1.050071120262146,
+        "mean_abs": 0.02949615037163274,
+        "rms": 0.06438453313438214
+      },
+      "m_panel": 0,
+      "n_panel": 5
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 1.4377975463867188,
+        "mean_abs": 0.022277807109162495,
+        "rms": 0.07628083205611211
+      },
+      "error_vs_source_f32": {
+        "max_abs": 1.4539341926574707,
+        "mean_abs": 0.026257574449340144,
+        "rms": 0.07873085351716037
+      },
+      "m_panel": 1,
+      "n_panel": 0
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.28095537424087524,
+        "mean_abs": 0.019543204910936158,
+        "rms": 0.029326543687365585
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.30073803663253784,
+        "mean_abs": 0.022503695895416936,
+        "rms": 0.03291387481662681
+      },
+      "m_panel": 1,
+      "n_panel": 1
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.6897792816162109,
+        "mean_abs": 0.020243314049442535,
+        "rms": 0.04000553261062633
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.6892831325531006,
+        "mean_abs": 0.024092216094262413,
+        "rms": 0.0429845657117109
+      },
+      "m_panel": 1,
+      "n_panel": 2
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.39359188079833984,
+        "mean_abs": 0.01758858719424931,
+        "rms": 0.027666944910863907
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.40096139907836914,
+        "mean_abs": 0.020477824499166648,
+        "rms": 0.030912573404724187
+      },
+      "m_panel": 1,
+      "n_panel": 3
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.40533447265625,
+        "mean_abs": 0.01797580796952995,
+        "rms": 0.028803595425567628
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.4376484155654907,
+        "mean_abs": 0.02248606071266342,
+        "rms": 0.033425301823642846
+      },
+      "m_panel": 1,
+      "n_panel": 4
+    },
+    {
+      "device_cycles": 840669,
+      "dma_load_bytes": 933888,
+      "dma_store_bytes": 49152,
+      "error_vs_format_only_f32": {
+        "max_abs": 0.8693771362304688,
+        "mean_abs": 0.02095092228324802,
+        "rms": 0.05094196662168778
+      },
+      "error_vs_source_f32": {
+        "max_abs": 0.9226957559585571,
+        "mean_abs": 0.02459231038768676,
+        "rms": 0.055444332841962984
+      },
+      "m_panel": 1,
+      "n_panel": 5
+    }
+  ],
+  "program_sha256": "b0dcb6b93cc8e6b98adae594e4b1cd55dfa06f48b4cc8bf4b86567a1df1fca5f",
+  "receipt_sha256": "40aca6b943c2695e784d78b438e5cdc72b89eb0b9dc231fa78ca5790ee7d5b96",
+  "rtl_fma_sampled_mac_checks": 8,
+  "schema": "atlas.real_patch_matrix_verification.v1",
+  "scope": "real dense matrix body only; no full convolution or representative calibration",
+  "source_rms_f32": 0.9699711628945035,
+  "source_shape": [
+    256,
+    1152,
+    588
+  ],
+  "worst_unrounded_dot_coordinate": [
+    94,
+    191
+  ]
+}

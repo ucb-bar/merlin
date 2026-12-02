@@ -1,0 +1,120 @@
+{
+  "schema": "smolvla.atlas_vision_patch_embedding_fixture.v1",
+  "evidence": "prefix_vision_embeddings_after_302_torchao_linear_transforms_not_atlas_execution",
+  "source_module": "vlm_with_expert.vlm.model.vision_model.embeddings",
+  "checkpoint": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "plan_sha256": "0f0dcb1c4454c92a7c2b07c700fda82f0f007a1f2bed178e0484a9971d734584",
+  "source_program": "prefix_encode",
+  "input_tensor_sha256": [
+    "ca7c3f1f33c4ebf3349f90c12cd447d08a343c733db6a3dc859b55280700aaba",
+    "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+    "fe86067f8fa617b954ec321e2b831c072ee591d261d6384978a2ca7ccbe12800",
+    "5bf90435cd45d0475cbb0ace7e7e3a672ed2a3a4984ad3e8624d8878725a9c2e",
+    "cd14a861b24c38d638c8d4283c4b31efeed97603a2816166c5a336904b68d7cb",
+    "f9eb7bd7f52e0ba7ae88a05962418e9618aedeb4d105ffc3e732b8e14f951d2f"
+  ],
+  "captured_prefix_inputs_sha256": "705c8f29369916cb4c3c3e325d907978e7333506e87a1176ce5f61ee37ad271c",
+  "captured_flow_inputs_sha256": "196789ad20c293e9fb6d51aa22f17f84fffd49c3947a962f528fc8b7f5a05564",
+  "cross_checks": {
+    "image_shape": [
+      1,
+      3,
+      512,
+      512
+    ],
+    "position_ids_are_identity": true,
+    "layer_input_equals_embeddings_output": true,
+    "embeddings_equal_conv_plus_position": true,
+    "layer_output_equals_layer1_input": true,
+    "qkv_inputs_equal_layer_norm1_output": true,
+    "attention_input_equals_layer_norm1_output": true,
+    "fc1_input_equals_layer_norm2_output": true,
+    "fc2_input_equals_gelu_output": true,
+    "layer_norm2_input_equals_residual_plus_out_proj": true,
+    "layer_output_equals_residual_plus_fc2": true,
+    "eager_attention_max_abs_vs_out_proj_input": 2.384185791015625e-06,
+    "gelu_is_pytorch_tanh": true
+  },
+  "conv_quantization": {
+    "in_torchao_plan": false,
+    "policy": "atlas_k768_patch_compiler_tile_precision_diagnostic",
+    "description": "the plan quantizes nn.Linear only; the Conv2d uses the existing K768 patch tile rule: max-abs E8M0 code capped to the conservative MXU0 FP8 set, Atlas E8M0 linear weight pack",
+    "activation_e8m0_code": 120,
+    "weight_e8m0_code": 116,
+    "matches_k768_patch_tile_codes_120_116": true
+  },
+  "image_host_cast": "FP32 source image rounded to BF16 on the host (initial source input)",
+  "position_ids": "identity 0..1023 (512x512 image, full patch_attention_mask)",
+  "arrays": {
+    "image_bf16_words": {
+      "shape": [
+        3,
+        512,
+        512
+      ],
+      "dtype": "uint16",
+      "sha256": "8cca1a0dea8e4921f4a22b9ca68ec4cbbf522824fadee35b87dfe93e9bcd98e8"
+    },
+    "weight_fp8": {
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "uint8",
+      "sha256": "dbf3d2659b1cd389b71a7cc6cd9ce8c5162cd191e20c8f0b107356d4ffa45ded"
+    },
+    "bias_fp32": {
+      "shape": [
+        768
+      ],
+      "dtype": "float32",
+      "sha256": "7d23eb9be2dab30ab98384d06b90e8d62398657c268bd90af71b0f98e759b13d"
+    },
+    "position_embedding_fp32": {
+      "shape": [
+        1024,
+        768
+      ],
+      "dtype": "float32",
+      "sha256": "a7f0ca652a19b8dafe77992a6f3ca04ce00e586c76e1e60585fc0ff7e4433a1c"
+    }
+  },
+  "reference_arrays": {
+    "conv_output_fp32": {
+      "shape": [
+        1024,
+        768
+      ],
+      "dtype": "float32",
+      "sha256": "27d2a10613cd53b2429add4eedcb8bc83e8157eb56f188d2ad26ff896f5667df"
+    },
+    "embeddings_fp32": {
+      "shape": [
+        1024,
+        768
+      ],
+      "dtype": "float32",
+      "sha256": "3b6e0fbc3b4b1f42bcd5ca3f50eaeae6884d8e21abd86191d5b1873a9578261b"
+    },
+    "torchao_style_conv_fp32": {
+      "shape": [
+        1024,
+        768
+      ],
+      "dtype": "float32",
+      "sha256": "0c70dbcbaf8be5078c35312afdc39658068bc1217ea7c43297ae91b271a1baeb"
+    },
+    "torchao_style_embeddings_fp32": {
+      "shape": [
+        1024,
+        768
+      ],
+      "dtype": "float32",
+      "sha256": "a3b5d9523620f956b377b826b36229600186fef98fa77b9fceb19360f5f820cf"
+    }
+  },
+  "fixture_sha256": "f22da352c55b3cc3e9e5d5fa55ffa3e63f372bf5b20eef40ee2593de1008e10e",
+  "reference_sha256": "b6159680d03ed65516efb406c0f6b5cd4d546534983c94f0566400f642d6ddf1",
+  "atlas_execution_verified": false
+}

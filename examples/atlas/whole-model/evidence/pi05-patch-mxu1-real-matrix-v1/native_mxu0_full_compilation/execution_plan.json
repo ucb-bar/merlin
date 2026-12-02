@@ -1,0 +1,120 @@
+{
+  "codegen": {
+    "materialization_cache_hit": false,
+    "program_size_limit_bytes": null,
+    "reduction_unroll": 1,
+    "selection": "no_matching_profile"
+  },
+  "input_addresses": [
+    2415919104,
+    2415996928
+  ],
+  "input_buffer_bytes": [
+    77824,
+    116736
+  ],
+  "numerical_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+  "output_addresses": [
+    2416113664
+  ],
+  "output_bytes": 49152,
+  "output_physical_layouts": [
+    "mn_tiles_bf16_pair_halves"
+  ],
+  "reduction_extent": 588,
+  "schema": "atlas.looped_mnk_execution_plan.v1",
+  "scope": "diagnostic_selected_standalone_core",
+  "shape": [
+    128,
+    192
+  ],
+  "streaming": {
+    "alignment_bytes": 2048,
+    "block_tiles": [
+      4,
+      6
+    ],
+    "body": {
+      "buffer_bytes": [
+        77824,
+        116736,
+        49152
+      ],
+      "input_element_bytes": 1,
+      "input_tile_order": [
+        "m,k",
+        "n,k"
+      ],
+      "k_head_pad_element_hex": "00",
+      "loop_counts": [
+        4,
+        6,
+        19
+      ],
+      "loop_order": [
+        "m",
+        "n",
+        "k"
+      ],
+      "mn_tail_pad_element_hex": null,
+      "output_element_bytes": 2,
+      "output_tile_order": "m,n",
+      "qualified_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+      "schema": "merlin.looped_mnk_tiling.v1",
+      "source_request_digest": "73e34d772eb58e223df9711cc61ad44f347282c13306f969dfbb690b28c442ae",
+      "tile_shape": [
+        32,
+        32,
+        32
+      ]
+    },
+    "capacity_bytes": 262144,
+    "footprint_bytes": 243712,
+    "k_reduction": "complete_in_each_launch",
+    "launch_counts": [
+      2,
+      6
+    ],
+    "launch_order": [
+      "m",
+      "n"
+    ],
+    "pad_element_hex": "00",
+    "schema": "merlin.streamed_mnk_tiling.v1",
+    "source_request_digest": "c38e80a3088abc6e4301561768fd89b938a49288139d4f3d02e8b16c9892110f"
+  },
+  "tiling": {
+    "buffer_bytes": [
+      77824,
+      116736,
+      49152
+    ],
+    "input_element_bytes": 1,
+    "input_tile_order": [
+      "m,k",
+      "n,k"
+    ],
+    "k_head_pad_element_hex": "00",
+    "loop_counts": [
+      4,
+      6,
+      19
+    ],
+    "loop_order": [
+      "m",
+      "n",
+      "k"
+    ],
+    "mn_tail_pad_element_hex": null,
+    "output_element_bytes": 2,
+    "output_tile_order": "m,n",
+    "qualified_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+    "schema": "merlin.looped_mnk_tiling.v1",
+    "source_request_digest": "73e34d772eb58e223df9711cc61ad44f347282c13306f969dfbb690b28c442ae",
+    "tile_shape": [
+      32,
+      32,
+      32
+    ]
+  }
+}

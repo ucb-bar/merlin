@@ -1,0 +1,580 @@
+{
+  "allocation": {
+    "addresses": {
+      "0": 0,
+      "1": 0,
+      "2": 1,
+      "3": 1,
+      "4": 2,
+      "5": 2,
+      "6": 3,
+      "7": 3,
+      "8": 0,
+      "9": 0,
+      "10": 4
+    },
+    "issue_times": [
+      [
+        1,
+        1
+      ],
+      [
+        3,
+        2
+      ],
+      [
+        5,
+        3
+      ],
+      [
+        7,
+        4
+      ],
+      [
+        8,
+        5
+      ],
+      [
+        9,
+        102
+      ],
+      [
+        10,
+        199
+      ]
+    ],
+    "order": [
+      1,
+      3,
+      5,
+      7,
+      8,
+      9,
+      10
+    ],
+    "reason": "",
+    "status": "feasible"
+  },
+  "body_request": {
+    "boundary_layouts": {},
+    "constants": [],
+    "input_order": [
+      "a__k0",
+      "w__k0",
+      "a__k1",
+      "w__k1"
+    ],
+    "input_storages": {
+      "a__k0": "external",
+      "a__k1": "external",
+      "w__k0": "external",
+      "w__k1": "external"
+    },
+    "lowering_policy": "diagnostic",
+    "nodes": [
+      {
+        "attrs": {
+          "input_domain": "finite-normal-e4m3-or-positive-zero"
+        },
+        "effect": "input",
+        "id": "a__k0",
+        "index_maps": [],
+        "inputs": [],
+        "op": "input",
+        "type": {
+          "dtype": "fp8_e4m3",
+          "numerical_policy": "raw-bit-pattern",
+          "shape": [
+            32,
+            32
+          ]
+        }
+      },
+      {
+        "attrs": {
+          "input_domain": "finite-normal-e4m3-or-positive-zero"
+        },
+        "effect": "input",
+        "id": "w__k0",
+        "index_maps": [],
+        "inputs": [],
+        "op": "input",
+        "type": {
+          "dtype": "fp8_e4m3",
+          "numerical_policy": "raw-bit-pattern",
+          "shape": [
+            32,
+            32
+          ]
+        }
+      },
+      {
+        "attrs": {
+          "input_domain": "finite-normal-e4m3-or-positive-zero"
+        },
+        "effect": "input",
+        "id": "a__k1",
+        "index_maps": [],
+        "inputs": [],
+        "op": "input",
+        "type": {
+          "dtype": "fp8_e4m3",
+          "numerical_policy": "raw-bit-pattern",
+          "shape": [
+            32,
+            32
+          ]
+        }
+      },
+      {
+        "attrs": {
+          "input_domain": "finite-normal-e4m3-or-positive-zero"
+        },
+        "effect": "input",
+        "id": "w__k1",
+        "index_maps": [],
+        "inputs": [],
+        "op": "input",
+        "type": {
+          "dtype": "fp8_e4m3",
+          "numerical_policy": "raw-bit-pattern",
+          "shape": [
+            32,
+            32
+          ]
+        }
+      },
+      {
+        "attrs": {},
+        "effect": "pure",
+        "id": "y__k0",
+        "index_maps": [
+          {
+            "coefficients": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ],
+            "loop_rank": 3,
+            "offsets": [
+              0,
+              0
+            ]
+          },
+          {
+            "coefficients": [
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ],
+            "loop_rank": 3,
+            "offsets": [
+              0,
+              0
+            ]
+          },
+          {
+            "coefficients": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ]
+            ],
+            "loop_rank": 3,
+            "offsets": [
+              0,
+              0
+            ]
+          }
+        ],
+        "inputs": [
+          "a__k0",
+          "w__k0"
+        ],
+        "op": "matmul",
+        "type": {
+          "dtype": "bf16",
+          "numerical_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+          "shape": [
+            32,
+            32
+          ]
+        }
+      },
+      {
+        "attrs": {},
+        "effect": "pure",
+        "id": "y",
+        "index_maps": [
+          {
+            "coefficients": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ],
+            "loop_rank": 3,
+            "offsets": [
+              0,
+              0
+            ]
+          },
+          {
+            "coefficients": [
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ],
+            "loop_rank": 3,
+            "offsets": [
+              0,
+              0
+            ]
+          },
+          {
+            "coefficients": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ]
+            ],
+            "loop_rank": 3,
+            "offsets": [
+              0,
+              0
+            ]
+          },
+          {
+            "coefficients": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ]
+            ],
+            "loop_rank": 3,
+            "offsets": [
+              0,
+              0
+            ]
+          }
+        ],
+        "inputs": [
+          "a__k1",
+          "w__k1",
+          "y__k0"
+        ],
+        "op": "matmul_accumulate",
+        "type": {
+          "dtype": "bf16",
+          "numerical_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+          "shape": [
+            32,
+            32
+          ]
+        }
+      }
+    ],
+    "output_layouts": [],
+    "output_storages": [
+      "external"
+    ],
+    "outputs": [
+      "y"
+    ],
+    "physical_extents": {},
+    "schema": "merlin.semantic_kernel.v5",
+    "source_identity": "",
+    "target_identity": "atlas-rtl-0079c0541111197741a231c002e3843fa6f545b2:movement-mxu01-vpu-pack-tile-v24"
+  },
+  "candidate_attempts": 1,
+  "candidate_digest": "4295358675ca874d31fd0f84044f9a7a394aff89add18524f27636ccec97c80a",
+  "check_fingerprint": "d9e00df2ce84e11bc34424fbdcb72c84bdf169ce1b683832a9cb6e3ca02945bd",
+  "engine": "merlin_native",
+  "instructions": [
+    "atlas.load_fp8_tile",
+    "atlas.load_fp8_tile",
+    "atlas.load_fp8_tile",
+    "atlas.load_fp8_tile",
+    "atlas.mxu0_reset_acc_tile",
+    "atlas.mxu0_accumulate_tile",
+    "atlas.store_bf16_mxu0_acc_tile"
+  ],
+  "ordering_attempts": 1,
+  "request_digest": "478ae55b851f6d850639faf04a380a31f3372eab69827912603514c29ed41cbd",
+  "selected_graph": {
+    "outputs": [
+      10
+    ],
+    "values": [
+      {
+        "children": [],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 0,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "input",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "a__k1",
+        "storage": "external",
+        "symbol": "b_d87c6517444d17634609737f",
+        "validity": [],
+        "value_preserving_copy": false
+      },
+      {
+        "children": [
+          0
+        ],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 1,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "instruction",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "a__k1",
+        "storage": "tensor_fp8",
+        "symbol": "i_7e5ac48e20661a0aad9750ed",
+        "validity": [],
+        "value_preserving_copy": true
+      },
+      {
+        "children": [],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 2,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "input",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "w__k1",
+        "storage": "external",
+        "symbol": "b_38cd0a8479a25a1a98e33a7f",
+        "validity": [],
+        "value_preserving_copy": false
+      },
+      {
+        "children": [
+          2
+        ],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 3,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "instruction",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "w__k1",
+        "storage": "tensor_fp8",
+        "symbol": "i_fdf9f9bc15ff9a66cbd07e3c",
+        "validity": [],
+        "value_preserving_copy": true
+      },
+      {
+        "children": [],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 4,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "input",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "a__k0",
+        "storage": "external",
+        "symbol": "b_8af5279d711f972cbd65f1f7",
+        "validity": [],
+        "value_preserving_copy": false
+      },
+      {
+        "children": [
+          4
+        ],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 5,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "instruction",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "a__k0",
+        "storage": "tensor_fp8",
+        "symbol": "i_327f17ccd669ed3e5d9a40b1",
+        "validity": [],
+        "value_preserving_copy": true
+      },
+      {
+        "children": [],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 6,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "input",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "w__k0",
+        "storage": "external",
+        "symbol": "b_23bc93d7f86d9c3d3b08c544",
+        "validity": [],
+        "value_preserving_copy": false
+      },
+      {
+        "children": [
+          6
+        ],
+        "completion_offset": 0,
+        "extent": 1,
+        "id": 7,
+        "in_place_inputs": [],
+        "input_read_offsets": [],
+        "instruction_instance": null,
+        "kind": "instruction",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "w__k0",
+        "storage": "tensor_fp8",
+        "symbol": "i_98ae52d6d964c3a233326afd",
+        "validity": [],
+        "value_preserving_copy": true
+      },
+      {
+        "children": [
+          5,
+          7
+        ],
+        "completion_offset": 96,
+        "extent": 1,
+        "id": 8,
+        "in_place_inputs": [],
+        "input_read_offsets": [
+          32,
+          32
+        ],
+        "instruction_instance": null,
+        "kind": "instruction",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "y__k0",
+        "storage": "tensor_mxu0_acc",
+        "symbol": "i_23f3bd0a80394ad9f5c73ad9",
+        "validity": [],
+        "value_preserving_copy": false
+      },
+      {
+        "children": [
+          1,
+          3,
+          8
+        ],
+        "completion_offset": 96,
+        "extent": 1,
+        "id": 9,
+        "in_place_inputs": [
+          2
+        ],
+        "input_read_offsets": [
+          32,
+          32,
+          94
+        ],
+        "instruction_instance": null,
+        "kind": "instruction",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "y",
+        "storage": "tensor_mxu0_acc",
+        "symbol": "i_1c0cd388b7160a8561e461f1",
+        "validity": [
+          {
+            "kind": "eq_offset",
+            "lhs": "out",
+            "rhs": "in2",
+            "value": 0
+          }
+        ],
+        "value_preserving_copy": false
+      },
+      {
+        "children": [
+          9
+        ],
+        "completion_offset": 64,
+        "extent": 1,
+        "id": 10,
+        "in_place_inputs": [],
+        "input_read_offsets": [
+          32
+        ],
+        "instruction_instance": null,
+        "kind": "instruction",
+        "preserve_input": true,
+        "projection_of": null,
+        "source_node": "y",
+        "storage": "external",
+        "symbol": "i_8961489c06a8a296753a6946",
+        "validity": [],
+        "value_preserving_copy": true
+      }
+    ]
+  },
+  "selection_scope": "representative_reset_and_continuation_body",
+  "source_request_digest": "c38e80a3088abc6e4301561768fd89b938a49288139d4f3d02e8b16c9892110f"
+}

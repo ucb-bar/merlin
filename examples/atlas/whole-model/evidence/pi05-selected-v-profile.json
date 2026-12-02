@@ -1,0 +1,258 @@
+{
+  "schema": "atlas.real_checkpoint_projection_profile.v1",
+  "scope": "one_real_checkpoint_projection_complete_shape",
+  "operand_kind": "public_pi05_checkpoint_v_weight_and_seeded_source_activation_e4m3; not representative calibration",
+  "numerical_policy": "mxu0-e4m3-ordered-bf16-finite-v1",
+  "source_shape": [
+    50,
+    256,
+    1024
+  ],
+  "operand_shapes": [
+    [
+      50,
+      1024
+    ],
+    [
+      256,
+      1024
+    ]
+  ],
+  "operand_scales": [
+    0.015625,
+    0.0009765625
+  ],
+  "scale_contract": "E8M0 scales pinned in operand manifest; raw E4M3 input bits, offline output rescale, zero bias",
+  "real_operand_manifest_sha256": "981a573d74d5625c28243eb195486b7df5db631ce5549b503d465214873c7ebe",
+  "body_shape": [
+    50,
+    256,
+    1024
+  ],
+  "launch_counts": [
+    1,
+    1
+  ],
+  "measured_launch_counts": [
+    1,
+    1
+  ],
+  "launch_order": [
+    "m",
+    "n"
+  ],
+  "persistent_core": true,
+  "launch_restart": "IFU/S1/PC/dmaBaseReg only; preserve DMA backend, registers, VMEM, DRAM and CSR",
+  "program_sha256": "400a5a17bc77d49ef0f1522dccc5d995b71e670e56e8e303f3340cb2444d425b",
+  "execution_plan_sha256": "cedb59458c69b1885222303d7506c447e1863a38fcf7b1fa80c9827b04a806cf",
+  "model_revision": "47b8599d8ffbe5ddd96059ffe2b5be2427a410f5",
+  "model_source_tree": "865b46a9456f47b4360200e64f1d481eee8c1382",
+  "memory_contract": {
+    "backend": "CurveMemoryBackend",
+    "curve": "ee290sim_vcs_probe.json",
+    "curve_sha256": "282d21803ca85445f4fa54eb9c502bf70ead13ad3c8adbb1e89fbe19a7325469",
+    "curve_source": "measured on VCS EE290SimConfig, DRAMSim2 refresh off (default ini with REFRESH_PERIOD=100000000), scripts/gen_dma_probe_programs.py 2026-10-08",
+    "curve_latency_mode": "unloaded",
+    "numerics": "rtl",
+    "dram_base": 2147483648,
+    "dram_size": 68719476736,
+    "vmem_size": 1572864,
+    "dma_beat_bytes": 32,
+    "dma_channels": 8,
+    "dma_max_in_flight": 64,
+    "dma_max_transfer_bytes": 4096
+  },
+  "cold_setup_seconds": 0.0714330889750272,
+  "warmup_complete_shapes": 1,
+  "samples": [
+    {
+      "variant": 0,
+      "launches": [
+        {
+          "m_panel": 0,
+          "n_panel": 0,
+          "valid_shape": [
+            50,
+            256,
+            1024
+          ],
+          "device_cycles": 927758,
+          "dma_load_bytes": 1048576,
+          "dma_store_bytes": 32768,
+          "resource_bound_cycles": 732101,
+          "bottleneck": "DRAM",
+          "unit_busy_cycles": {
+            "ScalarExecutionUnit": 13771,
+            "MatrixExecutionUnitSystolic": 82432,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 0,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 803968,
+            "LoadStoreUnit": 36960
+          }
+        }
+      ],
+      "device_cycles": 927758,
+      "dma_load_bytes": 1048576,
+      "dma_store_bytes": 32768,
+      "resource_bound_cycles": 732101,
+      "resource_charges": {
+        "DRAM": 732101,
+        "MXU0": 32256,
+        "MXU1": 0,
+        "VPU": 0,
+        "XLU": 0,
+        "S1": 22028,
+        "VLOAD": 35840,
+        "VSTORE": 1120
+      },
+      "dma_bytes_by_operand": {
+        "activation_load": 524288,
+        "weight_load": 524288,
+        "output_store": 32768
+      },
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 13771,
+        "MatrixExecutionUnitSystolic": 82432,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 0,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 803968,
+        "LoadStoreUnit": 36960
+      },
+      "profile_wall_seconds_including_staging_and_checks": 35.47626442706678,
+      "output_sha256": "9d3e27cbcdd16e37fa5f054579aa4a46b58d1d8dccd4ce0efc91f9665830f5e7",
+      "numerical_comparison": {
+        "raw_matrix_sha256": "779076790b00d38e27f13f28e07907197132f7024b5ce9f44367b6cd020b2d83",
+        "scale_product": 1.52587890625e-05,
+        "error_vs_source_f32": {
+          "max_abs": 1.4691886901855469,
+          "mean_abs": 0.07509835809469223,
+          "rms": 0.13319511711597443
+        },
+        "error_vs_format_only_f32": {
+          "max_abs": 1.4073905944824219,
+          "mean_abs": 0.07119138538837433,
+          "rms": 0.12869639694690704
+        },
+        "scaled_output_sha256": "2d3903acefb4dac9bb7ab297fe28f8cfd44f4595e68aa1b294edc6b1b1b7b8b6",
+        "bias_applied": false
+      },
+      "output_file": "sample-00.bin",
+      "unit_busy_fraction": {
+        "ScalarExecutionUnit": 0.01484331043224634,
+        "MatrixExecutionUnitSystolic": 0.08885075633947646,
+        "MatrixExecutionUnitInner": 0.0,
+        "VectorExecutionUnit": 0.0,
+        "CrossLaneExecutionUnit": 0.0,
+        "DmaExecutionUnit": 0.8665708083357945,
+        "LoadStoreUnit": 0.039837974989167434
+      },
+      "useful_flops": 26214400,
+      "useful_flops_per_cycle": 28.25564425205711,
+      "mxu0_peak_flops_per_cycle": 2048,
+      "mxu0_peak_fraction": 0.01379670129494976,
+      "dma_bytes_per_cycle": 1.1655453253973558,
+      "resource_bound_utilization": 0.7891077199010949
+    },
+    {
+      "variant": 0,
+      "launches": [
+        {
+          "m_panel": 0,
+          "n_panel": 0,
+          "valid_shape": [
+            50,
+            256,
+            1024
+          ],
+          "device_cycles": 927758,
+          "dma_load_bytes": 1048576,
+          "dma_store_bytes": 32768,
+          "resource_bound_cycles": 732101,
+          "bottleneck": "DRAM",
+          "unit_busy_cycles": {
+            "ScalarExecutionUnit": 13771,
+            "MatrixExecutionUnitSystolic": 82432,
+            "MatrixExecutionUnitInner": 0,
+            "VectorExecutionUnit": 0,
+            "CrossLaneExecutionUnit": 0,
+            "DmaExecutionUnit": 803968,
+            "LoadStoreUnit": 36960
+          }
+        }
+      ],
+      "device_cycles": 927758,
+      "dma_load_bytes": 1048576,
+      "dma_store_bytes": 32768,
+      "resource_bound_cycles": 732101,
+      "resource_charges": {
+        "DRAM": 732101,
+        "MXU0": 32256,
+        "MXU1": 0,
+        "VPU": 0,
+        "XLU": 0,
+        "S1": 22028,
+        "VLOAD": 35840,
+        "VSTORE": 1120
+      },
+      "dma_bytes_by_operand": {
+        "activation_load": 524288,
+        "weight_load": 524288,
+        "output_store": 32768
+      },
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 13771,
+        "MatrixExecutionUnitSystolic": 82432,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 0,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 803968,
+        "LoadStoreUnit": 36960
+      },
+      "profile_wall_seconds_including_staging_and_checks": 36.045299206045456,
+      "output_sha256": "9d3e27cbcdd16e37fa5f054579aa4a46b58d1d8dccd4ce0efc91f9665830f5e7",
+      "numerical_comparison": {
+        "raw_matrix_sha256": "779076790b00d38e27f13f28e07907197132f7024b5ce9f44367b6cd020b2d83",
+        "scale_product": 1.52587890625e-05,
+        "error_vs_source_f32": {
+          "max_abs": 1.4691886901855469,
+          "mean_abs": 0.07509835809469223,
+          "rms": 0.13319511711597443
+        },
+        "error_vs_format_only_f32": {
+          "max_abs": 1.4073905944824219,
+          "mean_abs": 0.07119138538837433,
+          "rms": 0.12869639694690704
+        },
+        "scaled_output_sha256": "2d3903acefb4dac9bb7ab297fe28f8cfd44f4595e68aa1b294edc6b1b1b7b8b6",
+        "bias_applied": false
+      },
+      "output_file": "sample-01.bin",
+      "unit_busy_fraction": {
+        "ScalarExecutionUnit": 0.01484331043224634,
+        "MatrixExecutionUnitSystolic": 0.08885075633947646,
+        "MatrixExecutionUnitInner": 0.0,
+        "VectorExecutionUnit": 0.0,
+        "CrossLaneExecutionUnit": 0.0,
+        "DmaExecutionUnit": 0.8665708083357945,
+        "LoadStoreUnit": 0.039837974989167434
+      },
+      "useful_flops": 26214400,
+      "useful_flops_per_cycle": 28.25564425205711,
+      "mxu0_peak_flops_per_cycle": 2048,
+      "mxu0_peak_fraction": 0.01379670129494976,
+      "dma_bytes_per_cycle": 1.1655453253973558,
+      "resource_bound_utilization": 0.7891077199010949
+    }
+  ],
+  "rtl_fixture": null,
+  "rtl_status": "unverified",
+  "repeatability": {
+    "cycle_spread": 0,
+    "relative_spread": 0.0,
+    "criterion": "relative spread <= 1e-5 across complete-shape samples",
+    "passed": true
+  },
+  "correctness": "all panels and surrounding memory guarded; real output compared to source and format-only"
+}

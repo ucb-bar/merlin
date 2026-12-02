@@ -1,0 +1,113 @@
+{
+  "fixture_sha256": "2d16deb01bd73a25100486631c244ee394709daafdfc3a919bbcd30255cadd68",
+  "codes": {
+    "gate": [
+      120,
+      121
+    ],
+    "up": [
+      120,
+      120
+    ],
+    "down": [
+      122,
+      120
+    ]
+  },
+  "rows": 113,
+  "k_down": 2560,
+  "a_gate_device_vs_torchao": {
+    "mae": 0.014021141454577446,
+    "rel_l2": 0.038219697773456573,
+    "max_abs": 0.228240966796875,
+    "mean_abs_ref": 0.42517322301864624
+  },
+  "a_up_device_vs_torchao": {
+    "mae": 0.009560836479067802,
+    "rel_l2": 0.037963055074214935,
+    "max_abs": 0.9716291427612305,
+    "mean_abs_ref": 0.2862738370895386
+  },
+  "a_product_device_vs_torchao": {
+    "mae": 0.002801031805574894,
+    "rel_l2": 0.04937846213579178,
+    "max_abs": 0.6524486541748047,
+    "mean_abs_ref": 0.0585121214389801
+  },
+  "a_product_fp32_silu_of_device_gate_up_vs_torchao": {
+    "mae": 0.0027920519933104515,
+    "rel_l2": 0.04913439229130745,
+    "max_abs": 0.6376285552978516,
+    "mean_abs_ref": 0.0585121214389801
+  },
+  "torchao_gate_semantics_recompute": {
+    "mae": 2.375065699666834e-09,
+    "rel_l2": 2.456691206020878e-08,
+    "max_abs": 4.76837158203125e-07,
+    "mean_abs_ref": 0.42517322301864624
+  },
+  "b_pack_device_product": {
+    "max_abs_value": 11.75,
+    "max_abs_scaled": 376.0,
+    "saturated_gt_448": 0,
+    "at_448": 0,
+    "frac_scaled_gt_224": 5.185287610619469e-05,
+    "frac_scaled_gt_64": 0.00045976216814159294,
+    "flushed_nonzero_to_zero": 5969,
+    "frac_flushed": 0.020633987831858408,
+    "count": 289280
+  },
+  "b_pack_torchao_product": {
+    "max_abs_value": 11.354040145874023,
+    "max_abs_scaled": 363.32928466796875,
+    "saturated_gt_448": 0,
+    "at_448": 0,
+    "frac_scaled_gt_224": 5.5309734513274336e-05,
+    "frac_scaled_gt_64": 0.00047013274336283185,
+    "flushed_nonzero_to_zero": 5849,
+    "frac_flushed": 0.02021916482300885,
+    "count": 289280
+  },
+  "b_pack_quantization_error_torchao_vs_product_fp32": {
+    "mae": 0.0013296380639076233,
+    "rel_l2": 0.028897404670715332,
+    "max_abs": 0.5002479553222656,
+    "mean_abs_ref": 0.0585121214389801
+  },
+  "b_calibrated_code_for_this_input": 122,
+  "c_torchao_pack_of_device_product_equals_device_pack": true,
+  "c_torchao_pack_of_product_fp32_equals_fixture_down_input_fp8": true,
+  "c_device_vs_torchao_down_input_byte_mismatch_fraction": 0.5755703816371681,
+  "d0_torchao_semantics_fp32_recompute": {
+    "mae": 2.7033216554173123e-08,
+    "rel_l2": 8.052614219877796e-08,
+    "max_abs": 1.52587890625e-05,
+    "mean_abs_ref": 0.8116676807403564
+  },
+  "d1_fp32_dot_of_device_fp8_input (upstream only)": {
+    "mae": 0.04112834110856056,
+    "rel_l2": 0.036195214837789536,
+    "max_abs": 2.212482452392578,
+    "mean_abs_ref": 0.8116676807403564
+  },
+  "d2_bf16_ordered_accumulation_of_torchao_fp8_input (accumulation only)": {
+    "mae": 0.03392548859119415,
+    "rel_l2": 0.04822663217782974,
+    "max_abs": 4.566459655761719,
+    "mean_abs_ref": 0.8116676807403564
+  },
+  "d2b_bf16_accumulation_vs_fp32_same_input": {
+    "mae": 0.03392548859119415,
+    "rel_l2": 0.048226628452539444,
+    "max_abs": 4.566459655761719,
+    "mean_abs_ref": 0.8116676807403564
+  },
+  "d3_device_end_to_end": {
+    "mae": 0.05556086078286171,
+    "rel_l2": 0.06169905140995979,
+    "max_abs": 4.566459655761719,
+    "mean_abs_ref": 0.8116676807403564
+  },
+  "d4_output_scale_exact": true,
+  "d5_max_abs_unscaled_down_dot": 343185.8125
+}

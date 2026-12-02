@@ -1,0 +1,10 @@
+#!/bin/bash
+# Replay every captured image on the timed model, N at a time.
+set -u
+source /scratch/agustin/merlin/tasks/atlas-unit-utilization-20261111/.tmp/env.sh
+C=x
+R7=/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/.tmp/flow-v7/compiled
+D=/scratch/agustin/merlin/tasks/atlas-unit-utilization-20261111/.tmp/flowprof
+mkdir -p $D/replays $D/replay-logs
+ls $D/capture-run/captures/*.dram.z | xargs -n1 basename | sed 's/.dram.z//' | \
+  xargs -P ${N:-36} -I{} sh -c "[ -f $D/replays/{}.json ] || $PY $D/replay.py $D/capture-run/captures {} $R7 $R7 $D/replays/{}.json 317 > $D/replay-logs/{}.log 2>&1"

@@ -1,0 +1,84 @@
+{
+  "schema": "merlin.atlas_board_restore_evidence.v1",
+  "scope": "head0 connected diagnostic; not complete SmolVLA chunk",
+  "episodes": [
+    {
+      "case": "smolvla_head0_all50q_all163kv_prefix_1",
+      "phase_count": 1,
+      "raw_log_basename": "head0-prefix-01-physical.log",
+      "raw_log_sha256": "61e40338109492a70a48cb0a99f0db5d4193e14f7cae9e41c718cae14eeea380",
+      "manifest_sha256": "a49e61cfb7339a0cd01653b1a8db71b639a52097747d741d7bf2a15d03aa704a",
+      "jtag_tap_seen": true,
+      "host_misa": "0x800000000034112d",
+      "backup": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "imem_bytes": 4768,
+        "imem_sha256": "82959d63c718ddf22b600d54684b42379b216418d802e35113af14e5f047dbf0",
+        "wall_seconds": 44.797
+      },
+      "restore": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "vmem_wall_seconds": 32.168,
+        "imem_bytes": 4768,
+        "imem_sha256": "82959d63c718ddf22b600d54684b42379b216418d802e35113af14e5f047dbf0",
+        "imem_wall_seconds": 0.209
+      },
+      "host_resumed": true,
+      "run_result": "PASS"
+    },
+    {
+      "case": "smolvla_head0_all50q_all163kv_prefix_2",
+      "phase_count": 2,
+      "raw_log_basename": "head0-prefix-02-physical.log",
+      "raw_log_sha256": "ff3ac5edd5fdcc1c862ebd40c61d9287a69f0932d79eafbee5600f680abd50d2",
+      "manifest_sha256": "a49e61cfb7339a0cd01653b1a8db71b639a52097747d741d7bf2a15d03aa704a",
+      "jtag_tap_seen": true,
+      "host_misa": "0x800000000034112d",
+      "backup": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "imem_bytes": 6172,
+        "imem_sha256": "beab9cd65df363510f0f020f0983d8aaf878607491e6c69ef8ed434b1ebfb3fd",
+        "wall_seconds": 51.241
+      },
+      "restore": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "vmem_wall_seconds": 37.213,
+        "imem_bytes": 6172,
+        "imem_sha256": "beab9cd65df363510f0f020f0983d8aaf878607491e6c69ef8ed434b1ebfb3fd",
+        "imem_wall_seconds": 0.302
+      },
+      "host_resumed": true,
+      "run_result": "PASS"
+    },
+    {
+      "case": "smolvla_head0_all50q_all163kv_prefix_17",
+      "phase_count": 17,
+      "raw_log_basename": "head0-full-17-physical.log",
+      "raw_log_sha256": "02d549b6b7fd32ca2e95fb6e860d75c39351ecbe98bd7fcb22e5e139e0927f2d",
+      "manifest_sha256": "a49e61cfb7339a0cd01653b1a8db71b639a52097747d741d7bf2a15d03aa704a",
+      "jtag_tap_seen": true,
+      "host_misa": "0x800000000034112d",
+      "backup": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "imem_bytes": 11184,
+        "imem_sha256": "3c261a8b420edda9c4df060c0c62a429fb073b48e844a6844f57966b733c0035",
+        "wall_seconds": 44.16
+      },
+      "restore": {
+        "vmem_bytes": 1048576,
+        "vmem_sha256": "c1b35e5d95f8f490923a0f6eef2abde3da41ccf06991dfe5c028bf21a3827049",
+        "vmem_wall_seconds": 36.983,
+        "imem_bytes": 11184,
+        "imem_sha256": "3c261a8b420edda9c4df060c0c62a429fb073b48e844a6844f57966b733c0035",
+        "imem_wall_seconds": 0.437
+      },
+      "host_resumed": true,
+      "run_result": "PASS"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "schema": "merlin.atlas_resident_virtual_compile.v1",
+  "mode_flag": "--atlas-bringup-no-dram",
+  "workload": "smolvla-chain-mxu0-repeat-r32-s2",
+  "selected_target": "Sophia Lake Atlas",
+  "selected_rtl_revision": "0079c0541111197741a231c002e3843fa6f545b2",
+  "vmem_bytes": 1048576,
+  "imem_bytes": 65536,
+  "compiler_pass": "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true",
+  "compiler_source_revision": "e0fb6b648ef44dffd30b3c1c3879b4e6829c91a8",
+  "compiler_tool_sha256": "3933237678df942ee6ab1fbc0c1f5810e657be31abda17ff7a1628e91fd14144",
+  "virtual_sha256": "b4a4da7fecd54a623250cf67c55bd411503a96f6b5c114e72ae5392170a53b13",
+  "source_receipt_sha256": "f723c3ee12be7e48062cb8d40c35dc92545259b671d501f7f5e9a5d790cf98cb",
+  "source_receipt": {
+    "schema": "merlin.smolvla_chain_mxu0_repeat_source.v1",
+    "scope": "synthetic_repeated_source_panel_diagnostic_not_model_operator",
+    "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+    "fixture_sha256": "04c30189cd2c9cff668228d45d39e75e7313c2e93e9559c3f3d989e1dd69c679",
+    "source_capture_receipt_sha256": "2c0311c611a8c33d1779e14ebb2647faeee2ffcf4df60c4d2e7ebb12910d36a0",
+    "request_digest": "545d43ca1e9136a62e50fa173f16374594a573e9cb28473bc4f1f240546d2236",
+    "virtual_sha256": "b4a4da7fecd54a623250cf67c55bd411503a96f6b5c114e72ae5392170a53b13",
+    "repeats": 32,
+    "streams": 2,
+    "valid_m_rows": [
+      32,
+      18
+    ],
+    "source_k_panel": 0,
+    "slots_word": {
+      "activation_0": 135168,
+      "activation_1": 135424,
+      "weight_0": 135680,
+      "raw_result_0": 135936,
+      "raw_result_1": 136448
+    },
+    "window_start": 540668,
+    "window_end": 547844,
+    "input_window_sha256": "2b3cfb9bae7b44df1582841ae5b3d775077d4c741c1840793b3e6a01bb797418",
+    "expected_window_sha256": "f470fa8863702454ca5d889f49f7a11712a7771688d3e651e4c0e617a056199f",
+    "output_sha256": [
+      "3a5ab03ed5beb1ee6fac4cf24f61f3c98115a74aa28846590dcc339ca01a1af4",
+      "ef1deac2b09aeb50d6e74af7dd0270ea356dd8fcddf0b3b881f4b976bba1a3d8"
+    ],
+    "synthetic_operator_valid_macs": 1638400,
+    "source_model_useful_macs": null,
+    "requires_dram": false,
+    "dma_instruction_count": 0,
+    "board_runs": 0
+  },
+  "compiled_ir_sha256": "12b13b6cc8ae24f5af8f0f7c007ca72f208cc8a4feb64cabfe37e452000e4564",
+  "program_sha256": "11a59c18a17ea26c1ff6e941281ad2854bd7ed47d823b7ad0fc464cde1f8e051",
+  "program_bytes": 676,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "model_verified": false,
+  "board_runs": 0,
+  "kernel_cycle_profile": {
+    "schema": "atlas.dbg1_c00_delta32.v1",
+    "cycle_read_after": "ECALL status 5",
+    "cycle_register": "DBG1/C11",
+    "instret_register": "MMIO C01, clear before launch",
+    "cycle_width_bits": 32,
+    "model_verified": false
+  }
+}

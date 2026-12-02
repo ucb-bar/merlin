@@ -1,0 +1,182 @@
+{
+  "schema": "merlin.atlas_unit_ablations_model_evidence.v1",
+  "execution_tier": "npu_model_only",
+  "board_runs": 0,
+  "model_source": {
+    "revision": "74982e7c68bd28ba6505b4df37290f198102ccce",
+    "source_check": "complete_git_tree",
+    "source_tree": "7d3a30e7ea7c83982af9f4d550a74e17b4960a62"
+  },
+  "measurement_definition": "full device interval including explicit input DMA and output DMA; per-unit busy cycles are not exclusive",
+  "placement": "all arithmetic executes in compiled Atlas instructions; host stages inputs and checks output oracle only",
+  "cases": [
+    {
+      "case": "mxu1_32x32x32",
+      "program_sha256": "68096b8962c845b360eeefd229048e160894210fd99e4025344cc2c2bd3fae91",
+      "output_sha256": "c4d0bff2b59d7beb800397ed9dca78e3b73c3587962ab7e7414e04dc71b922bf",
+      "model_cycles": 3242,
+      "cycle_csr_delta": 3242,
+      "instruction_csr_delta": 37,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 14,
+        "MatrixExecutionUnitSystolic": 0,
+        "MatrixExecutionUnitInner": 69,
+        "VectorExecutionUnit": 0,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 3017,
+        "LoadStoreUnit": 140
+      },
+      "dma_load_bytes": 2048,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    },
+    {
+      "case": "vpu_add_1tile",
+      "program_sha256": "b236addf54446b7dfffd3608c0260e6353e964acea651107b4f2322968be8688",
+      "output_sha256": "d03b1a2081755f3a5429854cc3e700f8cbf125db2bd77098ae79a7d783256a7d",
+      "model_cycles": 4859,
+      "cycle_csr_delta": 4859,
+      "instruction_csr_delta": 47,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 0,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 4567,
+        "LoadStoreUnit": 210
+      },
+      "dma_load_bytes": 4096,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    },
+    {
+      "case": "vpu_mul_1tile",
+      "program_sha256": "a38ce7ab07e29babbd9ac51d212f4f5891f1da99f97fcefb1d62722920e7bf6f",
+      "output_sha256": "ccc9922ed938ecf8ebb076d0c52131b05bd86d96dcfe228d894d1b9d0cf3deba",
+      "model_cycles": 4859,
+      "cycle_csr_delta": 4859,
+      "instruction_csr_delta": 47,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 0,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 4567,
+        "LoadStoreUnit": 210
+      },
+      "dma_load_bytes": 4096,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    },
+    {
+      "case": "vpu_relu_1tile",
+      "program_sha256": "d3627fff9d7104444702955cb75e203c62ad7231442a0e016f077bd58370f11f",
+      "output_sha256": "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+      "model_cycles": 3239,
+      "cycle_csr_delta": 3239,
+      "instruction_csr_delta": 34,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 15,
+        "MatrixExecutionUnitSystolic": 0,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 3017,
+        "LoadStoreUnit": 140
+      },
+      "dma_load_bytes": 2048,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    },
+    {
+      "case": "mxu0_vpu_add",
+      "program_sha256": "c0b19bcef2c6c9ff8b862fd03072be46751fd68f9bcfc2c1784a81eed24d9239",
+      "output_sha256": "eae17ff096fbc14312bbd3c08499364f95999215b03a74dbf820c86e5ce40ed8",
+      "model_cycles": 4929,
+      "cycle_csr_delta": 4929,
+      "instruction_csr_delta": 51,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 98,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 4567,
+        "LoadStoreUnit": 210
+      },
+      "dma_load_bytes": 4096,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    },
+    {
+      "case": "mxu0_vpu_mul",
+      "program_sha256": "ef84b9442379d27c63e22e9d606710fdd2ae46e32515ebb0d00d53c40f6bc661",
+      "output_sha256": "80217e7ba007fb93c85ed9d86d65bd1da0a9d0b4488d4183ea446b8f8109e1b4",
+      "model_cycles": 4929,
+      "cycle_csr_delta": 4929,
+      "instruction_csr_delta": 51,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 20,
+        "MatrixExecutionUnitSystolic": 98,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 4567,
+        "LoadStoreUnit": 210
+      },
+      "dma_load_bytes": 4096,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    },
+    {
+      "case": "mxu0_vpu_relu",
+      "program_sha256": "9429ec4e060b24f795b72ebd4cfae2a2ef1c43dcab8624ba043929df9367800e",
+      "output_sha256": "c4d0bff2b59d7beb800397ed9dca78e3b73c3587962ab7e7414e04dc71b922bf",
+      "model_cycles": 3337,
+      "cycle_csr_delta": 3337,
+      "instruction_csr_delta": 38,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 14,
+        "MatrixExecutionUnitSystolic": 98,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 3017,
+        "LoadStoreUnit": 140
+      },
+      "dma_load_bytes": 2048,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    },
+    {
+      "case": "mxu0_mxu0_vpu_add",
+      "program_sha256": "ff4ed98f99cf9484a4294ef4df456feb141f80cd8d8412aa1d0db8a3c6d1e534",
+      "output_sha256": "80217e7ba007fb93c85ed9d86d65bd1da0a9d0b4488d4183ea446b8f8109e1b4",
+      "model_cycles": 5052,
+      "cycle_csr_delta": 5052,
+      "instruction_csr_delta": 56,
+      "unit_busy_cycles": {
+        "ScalarExecutionUnit": 19,
+        "MatrixExecutionUnitSystolic": 196,
+        "MatrixExecutionUnitInner": 0,
+        "VectorExecutionUnit": 66,
+        "CrossLaneExecutionUnit": 0,
+        "DmaExecutionUnit": 4567,
+        "LoadStoreUnit": 210
+      },
+      "dma_load_bytes": 4096,
+      "dma_store_bytes": 2048,
+      "exact_checks": "exact output, inputs, and guards",
+      "repeat_equal": true
+    }
+  ]
+}

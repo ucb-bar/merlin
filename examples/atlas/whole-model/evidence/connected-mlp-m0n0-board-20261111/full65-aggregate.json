@@ -1,0 +1,91 @@
+{
+  "comparisons": [],
+  "expected_phase_invocations": 65,
+  "model_revision": "lerobot/smolvla_base@c83c3163b8ca9b7e67c509fffd9121e66cb96205",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "scenarios": {
+    "board:board_no_dram:atlas-sophialake-bringup-mlp-m0n0-baseline:sophialake_soc_jtag_vmem:atlas.dbg1_c00_delta32.v1": {
+      "backend": "board",
+      "complete_workload_target_cycles": 476370,
+      "configuration_id": "atlas-sophialake-bringup-mlp-m0n0-baseline",
+      "engine_duty": null,
+      "full_chunk_inference_seconds": null,
+      "full_chunk_target_cycles": null,
+      "inference_transfer_qualified": false,
+      "measured_phase_invocations": 65,
+      "memory_path_id": "sophialake_soc_jtag_vmem",
+      "memory_scenario": "board_no_dram",
+      "missing": [],
+      "observed_subset_accounted_debug_seconds": null,
+      "observed_subset_debug_transfer_seconds": 1929.352,
+      "observed_subset_inference_seconds": null,
+      "observed_subset_instret": 75268,
+      "observed_subset_kernel_seconds": null,
+      "observed_subset_target_cycles": 476370,
+      "occupancy_bins": null,
+      "productive_utilization": {
+        "mxu0": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "mxu1": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_macs_per_cycle": null,
+          "useful_macs": null
+        },
+        "vpu": {
+          "fraction": null,
+          "peak_basis": null,
+          "peak_evidence_sha256": null,
+          "peak_lane_ops_per_cycle": null,
+          "valid_lane_ops": null
+        }
+      },
+      "transfers": {
+        "activation_in": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "control": {
+          "bytes": 0,
+          "seconds": 19.514
+        },
+        "imem_in": {
+          "bytes": 301332,
+          "seconds": 30.338
+        },
+        "initial_state": {
+          "bytes": 1048576,
+          "seconds": 49.307
+        },
+        "output_out": {
+          "bytes": 68157440,
+          "seconds": 1611.42
+        },
+        "restore": {
+          "bytes": 1054772,
+          "seconds": 63.678
+        },
+        "unclassified_input": {
+          "bytes": 0,
+          "seconds": 0.0
+        },
+        "weights_in": {
+          "bytes": 3033088,
+          "seconds": 155.095
+        }
+      },
+      "window_id": "atlas.dbg1_c00_delta32.v1"
+    }
+  },
+  "schema": "atlas.smolvla.coverage.v1",
+  "source_contract_sha256": null,
+  "source_input_kind": "true_torchao_quantized_chain_first_flow_expert_layer0",
+  "source_paper_ready": false,
+  "workload_scope": "diagnostic"
+}

@@ -1,0 +1,40 @@
+{
+  "artifact_sha256": {
+    "application-c.json": "d3db666e1645187f1e32172d9e9a90b2485b3a971203d061f1d8dffa7aa6316c",
+    "dispatch-c.json": "d676a39be11b81cc1e6f8386bfd9e135ffcee8beeb4d869017775e962b55897a",
+    "manifest.json": "3346c6ea0222424f3c2e8bd0735145c8957bbdb6e3431b508504daee97814c23",
+    "program.json": "552a901acd6f3174f320b30cfb31fd7fb128cdf86405d5c0f17489cf1f56c5a9",
+    "selected-plan.json": "ccc77a6c012b28b3150a76c19be72631594db98aa90c6384efbede55a0831456"
+  },
+  "assumption": "Hypothetical host tanhf route for unqualified f32 soft-cap; source/framework equivalence unproved and selected math archive unbound",
+  "compiled_device_regions": 70,
+  "declared_duplicate_vocab_table_shapes": [
+    [
+      256000,
+      2304
+    ],
+    [
+      256000,
+      2304
+    ]
+  ],
+  "declared_source_input_bytes": 5031376404,
+  "device_io_window_bytes": 67108864,
+  "device_io_window_platform_mapping_qualified": false,
+  "host_application_arena_bytes": 8589934592,
+  "model": "Gemma 2 2B one-layer decode, Meta/random-init architecture only",
+  "model_execution": false,
+  "numerical_qualification": false,
+  "precision_evidence": "synthetic_zero_scale_exponents_and_unbound_math_archive_no_calibration",
+  "qemu_execution": false,
+  "rtl_execution": false,
+  "schema": "atlas.gemma_one_layer_counterfactual_emit.v1",
+  "selected_host_regions": 162,
+  "selected_regions": 232,
+  "semantic_request_digest": "ed24881b554a8b383153a2a953b0d9d33494fb590d4ef03b42854eafe942ff5a",
+  "snapshot_profile_sha256": "746af143bc29b9a78eca9f8c171b0fdb3a14c627b028e6de0c866c2d5dd37e50",
+  "source_layer_equivalence": false,
+  "source_linalg_sha256": "120a4cbe432588d97110cd56b97ecdd854137b9f587cfc026985cf6405121a05",
+  "status": "emitted_diagnostic",
+  "vocab_table_aliasing_qualified": false
+}

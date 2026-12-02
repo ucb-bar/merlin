@@ -1,0 +1,74 @@
+{
+ "schema": "atlas.qloop_model.v1",
+ "program_sha256": "85c6da1f22197474547f5dfdaec3b2c1c3a6fa6241450e00caa78baf03457710",
+ "program_bytes": 19460,
+ "shape_mnk": [
+  1024,
+  768,
+  768
+ ],
+ "seed": 317,
+ "data_seed": 1,
+ "a_sha256": "843824c163ed8a1de70e2819534f176baee8d03e0f4785934d77970e13b8f6bd",
+ "w_sha256": "1cf376c0d0cc3b7f0f827bc690d259db59d37efc3cb1d8d5cc67d6ed272892c0",
+ "exponents": [
+  -5,
+  -10
+ ],
+ "vmem_bytes": 1048576,
+ "numerics": "rtl",
+ "modeled_dram": true,
+ "halted": true,
+ "runtime_errors": "0",
+ "status_u32": 0,
+ "input_preserved": true,
+ "cycles": 3497111,
+ "total_instructions": 180401,
+ "model_exu_stats": {
+  "Scalar0": {
+   "instructions": 113660,
+   "busy_cycles": 76561,
+   "utilization": 0.021892642240981197
+  },
+  "Matrix0": {
+   "instructions": 0,
+   "busy_cycles": 0,
+   "utilization": 0.0
+  },
+  "Matrix1": {
+   "instructions": 29952,
+   "busy_cycles": 778560,
+   "utilization": 0.22262947901853844
+  },
+  "Vector0": {
+   "instructions": 1544,
+   "busy_cycles": 101591,
+   "utilization": 0.029049978682403846
+  },
+  "XLU": {
+   "instructions": 0,
+   "busy_cycles": 0,
+   "utilization": 0.0
+  },
+  "DMA0": {
+   "instructions": 3844,
+   "busy_cycles": 3397830,
+   "utilization": 0.9716105665505042
+  },
+  "LSU": {
+   "instructions": 27558,
+   "busy_cycles": 955476,
+   "utilization": 0.27321866534977013
+  }
+ },
+ "useful_source_macs": 603979776,
+ "productive_mxu1_fraction": 0.16866035993710238,
+ "output_tiled_sha256": "2e4ef668531c0faf6cb2fb5d34192121aa79954ae0d481ac50e88642f7fd7b32",
+ "output_dense_sha256": "e64b0662f3badcb36372e75f76b13e64a9e9a1d824e77cf54806e79aa35a10a2",
+ "expected_dense_sha256": "e64b0662f3badcb36372e75f76b13e64a9e9a1d824e77cf54806e79aa35a10a2",
+ "reference": null,
+ "exact": true,
+ "wall_seconds": 704.9,
+ "layout_operand_reuse": "blocked-a-vmem",
+ "layout_rows": 8
+}

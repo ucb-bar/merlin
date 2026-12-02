@@ -1,0 +1,36 @@
+{
+  "schema": "merlin.smolvla_chain_mxu0_repeat_source.v1",
+  "scope": "synthetic_repeated_source_panel_diagnostic_not_model_operator",
+  "quantization_id": "d7d39a3e531496b9fcc3c94bf52dad952854ec839e6a152756e1e2335b597ce6",
+  "fixture_sha256": "04c30189cd2c9cff668228d45d39e75e7313c2e93e9559c3f3d989e1dd69c679",
+  "source_capture_receipt_sha256": "2c0311c611a8c33d1779e14ebb2647faeee2ffcf4df60c4d2e7ebb12910d36a0",
+  "request_digest": "5968fdd0b94243d7e80df4a793f83afba797669fd8b091beeecf64374edbfca2",
+  "virtual_sha256": "17e0e08f42bbd50bbef9a2b4ca7c16208f7e64fd2d26b54071a43f972301d126",
+  "repeats": 8,
+  "streams": 2,
+  "valid_m_rows": [
+    32,
+    18
+  ],
+  "source_k_panel": 0,
+  "slots_word": {
+    "activation_0": 135168,
+    "activation_1": 135424,
+    "weight_0": 135680,
+    "raw_result_0": 135936,
+    "raw_result_1": 136448
+  },
+  "window_start": 540668,
+  "window_end": 547844,
+  "input_window_sha256": "2b3cfb9bae7b44df1582841ae5b3d775077d4c741c1840793b3e6a01bb797418",
+  "expected_window_sha256": "3ace093c4d7dced0a67442a7af8bb4134283f453fdd78c0f3a2eeea071483683",
+  "output_sha256": [
+    "c5a7ac1e3029562f34c4a0d83826b8eb29b78b4ca10a3dc26109c606c5f3d6ed",
+    "cdeb531bd2b119d81c9fd653ff722860dce80baa87372d44de52273adb1d935b"
+  ],
+  "synthetic_operator_valid_macs": 409600,
+  "source_model_useful_macs": null,
+  "requires_dram": false,
+  "dma_instruction_count": 0,
+  "board_runs": 0
+}
