@@ -6,7 +6,10 @@ from dataclasses import dataclass
 
 from merlin.compiler.frontend import ir
 
-CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "bf16": "uint16_t", "f32": "float", "f64": "double"}
+# ``i1`` is one byte per element holding 0 or 1: the storage LLVM gives ``memref<...xi1>`` (byte-addressed
+# GEP, ``sb``/``lbu``) and numpy gives ``bool``.
+CTYPES = {"i1": "uint8_t", "i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "bf16": "uint16_t",
+          "f32": "float", "f64": "double"}
 
 
 @dataclass(frozen=True)
@@ -30,8 +33,8 @@ class Param:
 
     @property
     def nbytes(self) -> int:
-        return self.size * struct.calcsize({"int8_t": "b", "int16_t": "h", "int32_t": "i", "int64_t": "q",
-                                            "uint16_t": "H", "float": "f", "double": "d"}[self.ctype])
+        return self.size * struct.calcsize({"uint8_t": "B", "int8_t": "b", "int16_t": "h", "int32_t": "i",
+                                            "int64_t": "q", "uint16_t": "H", "float": "f", "double": "d"}[self.ctype])
 
     def declaration(self, *, named: bool = True) -> str:
         return f"{'' if self.output else 'const '}{self.ctype} *{self.name if named else ''}"

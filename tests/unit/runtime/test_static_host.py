@@ -129,3 +129,105 @@ int main(void) {
     binary = tmp_path / "temporary"
     subprocess.run([cc, "-std=c11", "-pedantic-errors", "-O2", source, "-o", binary], check=True)
     subprocess.run([binary], check=True)
+
+
+_MASK = """
+#map = affine_map<(d0) -> (d0)>
+module {
+  func.func @forward(%x: tensor<5xf32>) -> tensor<5xi1> {
+    %empty = tensor.empty() : tensor<5xi1>
+    %mask = linalg.generic {indexing_maps = [#map, #map], iterator_types = ["parallel"]}
+        ins(%x : tensor<5xf32>) outs(%empty : tensor<5xi1>) {
+    ^bb0(%v: f32, %o: i1):
+      %zero = arith.constant 0.0 : f32
+      %r = arith.cmpf ogt, %v, %zero : f32
+      linalg.yield %r : i1
+    } -> tensor<5xi1>
+    return %mask : tensor<5xi1>
+  }
+}
+"""
+_SELECT = """
+#map = affine_map<(d0) -> (d0)>
+module {
+  func.func @forward(%mask: tensor<5xi1>, %x: tensor<5xf32>) -> tensor<5xf32> {
+    %empty = tensor.empty() : tensor<5xf32>
+    %y = linalg.generic {indexing_maps = [#map, #map, #map], iterator_types = ["parallel"]}
+        ins(%mask, %x : tensor<5xi1>, tensor<5xf32>) outs(%empty : tensor<5xf32>) {
+    ^bb0(%m: i1, %v: f32, %o: f32):
+      %minus = arith.constant -1.0 : f32
+      %r = arith.select %m, %v, %minus : f32
+      linalg.yield %r : f32
+    } -> tensor<5xf32>
+    return %y : tensor<5xf32>
+  }
+}
+"""
+
+
+def test_i1_parameters_are_one_byte_per_element():
+    mask = Param("mask", "i1", (1, 32, 32))
+    assert (mask.ctype, mask.nbytes, mask.declaration()) == ("uint8_t", 1024, "const uint8_t *mask")
+    assert [(p.element, p.ctype, p.nbytes, p.output) for p in signature(_SELECT)] == [
+        ("i1", "uint8_t", 5, False), ("f32", "float", 20, False), ("f32", "float", 20, True)]
+
+
+def test_i1_slot_crosses_lowered_host_regions_as_bytes(tmp_path):
+    """A boolean produced by one lowered host region and read by the next one (SmolVLA's patch mask)."""
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.runtime.artifact import llvm_tool
+    from merlin.runtime.host_phase import HostProfile, compile_host
+    from merlin.runtime.native import rename_phase
+
+    cc = shutil.which("cc")
+    if cc is None:
+        pytest.skip("C compiler is required")
+    try:
+        objcopy = llvm_tool("llvm-objcopy")
+        for name in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    objects, entries = [], []
+    for entry, text in (("make_mask", _MASK), ("apply_mask", _SELECT)):
+        directory = tmp_path / entry
+        directory.mkdir()
+        (directory / "source.mlir").write_text(text)
+        params = signature(text)
+        compiled = compile_host(directory / "source.mlir", directory, len(params), 60,
+                                profile=HostProfile(target_triple=triple))
+        objects.append(rename_phase(compiled, directory, entry, objcopy))
+        entries.append((entry, params))
+        # The lowered LLVM stores and loads the mask through byte-strided i1 GEPs.
+        assert "-> !llvm.ptr, i1" in (directory / "host.llvm.mlir").read_text()
+    regions = [dict(target="host", inputs=["x"], outputs=["mask"]),
+               dict(target="host", inputs=["mask", "x"], outputs=["y"])]
+    graph = link_regions(regions, ["mask", "y"], lambda _: None, inputs=["x"])
+    types = {"x": Param("x", "f32", (5,)), "mask": Param("mask", "i1", (5,)), "y": Param("y", "f32", (5,))}
+    driver = static_driver(graph, inputs=["x"], returns=["mask", "y"], types=types, entries=entries)
+    assert driver.workspace_bytes == 16 + 32  # five mask bytes and twenty result bytes, each 16-byte aligned
+    assert "void apply_mask(const uint8_t *, const float *, float *);" in driver.source
+    assert "memmove(outputs[0], scratch + 0u, 5u);" in driver.source
+    source = tmp_path / "driver.c"
+    source.write_text(driver.source + """
+#include <math.h>
+int main(void) {
+    const float x[5] = {-2.0f, 0.0f, 3.5f, NAN, 1e-30f};
+    uint8_t mask[8] = {0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
+    float y[5] = {0};
+    const void *inputs[] = {x};
+    void *outputs[] = {mask, y};
+    _Alignas(16) unsigned char workspace[48];
+    memset(workspace, 0xaa, sizeof workspace);
+    if (merlin_forward(NULL, inputs, outputs, workspace, sizeof workspace)) return 1;
+    const uint8_t want[8] = {0, 0, 1, 0, 1, 0xaa, 0xaa, 0xaa};
+    if (memcmp(mask, want, sizeof want)) return 2;
+    if (memcmp(workspace, want, 5)) return 3;
+    const float expected[5] = {-1.0f, -1.0f, 3.5f, -1.0f, 1e-30f};
+    return memcmp(y, expected, sizeof expected) ? 4 : 0;
+}
+""")
+    binary = tmp_path / "driver"
+    subprocess.run([cc, "-std=c11", "-pedantic-errors", "-O2", source, *objects, "-o", binary], check=True)
+    subprocess.run([binary], check=True, timeout=30)
