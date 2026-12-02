@@ -1,7 +1,10 @@
 """Atlas contraction boundaries, with scales applied only after accumulation."""
+
 from dataclasses import dataclass
+
 import numpy as np
-from .arithmetic import matmul_codes, readout_bf16, bf16_values, bf16_bits
+
+from .arithmetic import bf16_bits, bf16_values, matmul_codes, readout_bf16
 
 
 @dataclass
@@ -38,24 +41,24 @@ def _add_bf16(a, b):
     with np.errstate(invalid="ignore", over="ignore"):
         value = np.add(bf16_values(a), bf16_values(b), dtype=np.float32)
     bits = (value.view(np.uint32) >> 16).astype(np.uint16)
-    return np.where(np.isnan(value), np.uint16(0x7fc0), bits).astype(np.uint16)
+    return np.where(np.isnan(value), np.uint16(0x7FC0), bits).astype(np.uint16)
 
 
-def contraction_nt(a_codes, a_exp, b_codes, b_exp, *, unit="mxu0", bias_bf16=None,
-                   engine="numpy", threads=1):
+def contraction_nt(a_codes, a_exp, b_codes, b_exp, *, unit="mxu0", bias_bf16=None, engine="numpy", threads=1):
     """[... M,K] x [... N,K], in logical ascending K order, BF16 device output."""
     a, b = _codes(a_codes), _codes(b_codes)
     if a.ndim < 2 or b.ndim < 2 or a.shape[-1] != b.shape[-1]:
         raise ValueError("contraction requires [... M,K] and [... N,K] with matching K")
     ax, bx = _row_exponents(a_exp, a.shape), _row_exponents(b_exp, b.shape)
     exponent = ax + np.swapaxes(bx, -1, -2)
-    if engine == 'numpy':
+    if engine == "numpy":
         method, options = matmul_codes, {}
-    elif engine == 'native':
+    elif engine == "native":
         from .native import matmul_codes as method
-        options = {'threads': threads}
+
+        options = {"threads": threads}
     else:
-        raise ValueError('unknown independent arithmetic engine')
+        raise ValueError("unknown independent arithmetic engine")
     accumulator = method(a, np.swapaxes(b, -1, -2), unit=unit, **options)
     readout = readout_bf16(accumulator, exponent)
     output = readout
@@ -67,8 +70,7 @@ def contraction_nt(a_codes, a_exp, b_codes, b_exp, *, unit="mxu0", bias_bf16=Non
     return Result(accumulator, readout, output)
 
 
-def qlinear(x_codes, x_exp, w_codes, w_exp, *, unit="mxu0", bias_bf16=None,
-            engine="numpy", threads=1):
+def qlinear(x_codes, x_exp, w_codes, w_exp, *, unit="mxu0", bias_bf16=None, engine="numpy", threads=1):
     x = _codes(x_codes)
     w = _codes(w_codes)
     if x.ndim < 1 or w.ndim != 2:
@@ -76,7 +78,7 @@ def qlinear(x_codes, x_exp, w_codes, w_exp, *, unit="mxu0", bias_bf16=None,
     shape = x.shape[:-1]
     x2 = x.reshape(-1, x.shape[-1])
     ex = _row_exponents(x_exp, x.shape).reshape(-1, 1)
-    result = contraction_nt(x2, ex, w, w_exp, unit=unit, bias_bf16=bias_bf16,
-                            engine=engine, threads=threads)
-    return Result(*(v.reshape(shape + (w.shape[0],)) for v in
-                    (result.accumulator_bf16, result.readout_bf16, result.output_bf16)))
+    result = contraction_nt(x2, ex, w, w_exp, unit=unit, bias_bf16=bias_bf16, engine=engine, threads=threads)
+    return Result(
+        *(v.reshape(shape + (w.shape[0],)) for v in (result.accumulator_bf16, result.readout_bf16, result.output_bf16))
+    )

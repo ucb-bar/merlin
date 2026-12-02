@@ -75,32 +75,26 @@ def _check_call_symbols(bridge: dict, symbols: dict[str, str]) -> tuple[list[str
         or selected != bridge.get("c_interface_symbols")
     ):
         raise ValueError("host bridge has an invalid selected call roster")
-    expected = [
-        row["symbol"] for row in bindings
-        if row.get("selected_route") in {"direct_native", "tiled_native"}
-    ]
+    expected = [row["symbol"] for row in bindings if row.get("selected_route") in {"direct_native", "tiled_native"}]
     if expected != selected or len({row["symbol"] for row in bindings}) != len(bindings):
         raise ValueError("host bridge calls differ from materializable native regions")
     entry = "_mlir_ciface_" + bridge["entry_c_interface_symbol"]
     if symbols.get(entry) not in {"T", "W"}:
         raise ValueError("compiled host object lacks a defined C-interface entry")
     expected_undefined = {"_mlir_ciface_" + symbol for symbol in selected}
-    actual_undefined = {
-        name for name, kind in symbols.items() if kind == "U" and name.startswith("_mlir_ciface_")
-    }
+    actual_undefined = {name for name, kind in symbols.items() if kind == "U" and name.startswith("_mlir_ciface_")}
     if actual_undefined != expected_undefined:
         raise ValueError("compiled host object has missing or unexpected device calls")
-    if any(symbols.get(symbol) in {"T", "W"} or symbols.get("_mlir_ciface_" + symbol) in {"T", "W"}
-           for symbol in selected):
+    if any(
+        symbols.get(symbol) in {"T", "W"} or symbols.get("_mlir_ciface_" + symbol) in {"T", "W"} for symbol in selected
+    ):
         raise ValueError("selected native region was defined in the host object")
     unmet = [row for row in bindings if row["symbol"] not in selected]
     if [row["region_id"] for row in unmet] != bridge.get("required_native_unmet"):
         raise ValueError("host bridge lost a required-native failure")
     if any(symbols.get(row["symbol"]) not in {"T", "W"} for row in unmet):
         raise ValueError("compiled diagnostic host object lacks a retained region body")
-    other_undefined = sorted(
-        name for name, kind in symbols.items() if kind == "U" and name not in expected_undefined
-    )
+    other_undefined = sorted(name for name, kind in symbols.items() if kind == "U" and name not in expected_undefined)
     return [row["region_id"] for row in unmet], other_undefined
 
 
@@ -117,12 +111,15 @@ def _check_object_receipt(lowered_dir: Path, ll_path: Path, object_path: Path) -
     if len(matching) != 1:
         raise ValueError("host object needs one recorded codegen invocation")
     path, record = matching[0]
-    if (record.get("schema") != "merlin.invocation_record.v1"
-            or record.get("status") != "completed" or record.get("returncode") != 0
-            or record.get("inputs_unchanged") is not True
-            or record.get("executable_unchanged") is not True
-            or record.get("inputs") != [{"path": str(ll_path), "sha256": _digest(ll_path.read_bytes())}]
-            or record.get("outputs") != [{"path": str(object_path), "sha256": _digest(object_path.read_bytes())}]):
+    if (
+        record.get("schema") != "merlin.invocation_record.v1"
+        or record.get("status") != "completed"
+        or record.get("returncode") != 0
+        or record.get("inputs_unchanged") is not True
+        or record.get("executable_unchanged") is not True
+        or record.get("inputs") != [{"path": str(ll_path), "sha256": _digest(ll_path.read_bytes())}]
+        or record.get("outputs") != [{"path": str(object_path), "sha256": _digest(object_path.read_bytes())}]
+    ):
         raise ValueError("host object codegen receipt differs from LLVM IR or object bytes")
     argv = record.get("argv")
     if not isinstance(argv, list) or argv[-4:] != ["-c", str(ll_path), "-o", str(object_path)]:
@@ -131,14 +128,16 @@ def _check_object_receipt(lowered_dir: Path, ll_path: Path, object_path: Path) -
 
 
 def _descriptor_positions(
-    source_inputs: tuple[str, ...], source_outputs: tuple[str, ...],
+    source_inputs: tuple[str, ...],
+    source_outputs: tuple[str, ...],
     lowered_inputs: tuple[str, ...],
 ) -> dict:
     """Check the selected buffer-results pass's appended out-parameter ABI."""
+
     def memref(value: str) -> str:
         if not value.startswith("tensor<") or not value.endswith(">"):
             raise ValueError("model entry has an unsupported non-tensor ABI type")
-        return "memref<" + value[len("tensor<"):]
+        return "memref<" + value[len("tensor<") :]
 
     expected = tuple(memref(value) for value in (*source_inputs, *source_outputs))
     if not source_outputs or lowered_inputs != expected:
@@ -160,10 +159,7 @@ def _positive_zero_fill(value) -> bool:
     constant = fill.operands[0].owner
     literal = getattr(constant, "properties", {}).get("value")
     if kind == "tensor.splat":
-        storage_valid = (
-            isinstance(value.type, TensorType)
-            and all(dim >= 0 for dim in value.type.get_shape())
-        )
+        storage_valid = isinstance(value.type, TensorType) and all(dim >= 0 for dim in value.type.get_shape())
     else:
         storage_valid = (
             getattr(fill.operands[1].owner, "name", None) == "tensor.empty"
@@ -198,8 +194,7 @@ def _overwrites_empty_output(operation, value) -> bool:
         iterators = operation.properties["iterator_types"].data
         mapping = operation.properties["indexing_maps"].data[-1].data
         positions = tuple(
-            expression.position for expression in mapping.results
-            if isinstance(expression, AffineDimExpr)
+            expression.position for expression in mapping.results if isinstance(expression, AffineDimExpr)
         )
         return (
             len(operation.regions) == 1
@@ -226,9 +221,11 @@ def _check_omitted_initializer(original, definition, selected: bool) -> str:
         if not _positive_zero_fill(source_init):
             raise ValueError("outlined matmul drops a nonzero or unknown initializer")
         kind = "positive_zero_matmul"
-    elif (original.name == "linalg.generic"
-          and isinstance(original.results[0].type, TensorType)
-          and len(original.results[0].type.get_shape()) >= 3):
+    elif (
+        original.name == "linalg.generic"
+        and isinstance(original.results[0].type, TensorType)
+        and len(original.results[0].type.get_shape()) >= 3
+    ):
         from merlin.semantic_compiler.linalg_bridge import _source_f32_batched_matmul
         from merlin.semantic_compiler.precision_intake import _check_positive_zero_init
 
@@ -245,8 +242,7 @@ def _check_omitted_initializer(original, definition, selected: bool) -> str:
         raise ValueError("outlined call drops an unproved output initializer")
     if selected:
         return kind
-    matching = [operation for operation in definition.body.block.ops
-                if operation.name == original.name]
+    matching = [operation for operation in definition.body.block.ops if operation.name == original.name]
     if len(matching) != 1 or len(matching[0].outputs) != 1:
         raise ValueError("outlined host body has no matching initialized operation")
     host_init = matching[0].outputs[0]
@@ -316,45 +312,61 @@ def _region_matches_source(source_region, host_region, outer_values: dict[int, o
         return False
     for source_block, host_block in zip(source_region.blocks, host_region.blocks, strict=True):
         source_ops, host_ops = tuple(source_block.ops), tuple(host_block.ops)
-        if (len(source_block.args) != len(host_block.args)
-                or len(source_ops) != len(host_ops)
-                or tuple(value.type for value in source_block.args)
-                != tuple(value.type for value in host_block.args)):
+        if (
+            len(source_block.args) != len(host_block.args)
+            or len(source_ops) != len(host_ops)
+            or tuple(value.type for value in source_block.args) != tuple(value.type for value in host_block.args)
+        ):
             return False
         values = dict(outer_values)
-        values.update((id(source), host) for source, host in zip(
-            source_block.args, host_block.args, strict=True,
-        ))
+        values.update(
+            (id(source), host)
+            for source, host in zip(
+                source_block.args,
+                host_block.args,
+                strict=True,
+            )
+        )
         for source_op, host_op in zip(source_ops, host_ops, strict=True):
-            if (source_op.name != host_op.name
-                    or source_op.properties != host_op.properties
-                    or source_op.attributes != host_op.attributes
-                    or tuple(value.type for value in source_op.results)
-                    != tuple(value.type for value in host_op.results)
-                    or len(source_op.operands) != len(host_op.operands)
-                    or any(values.get(id(source)) is not host for source, host in zip(
-                        source_op.operands, host_op.operands, strict=True,
-                    ))
-                    or len(source_op.regions) != len(host_op.regions)):
+            if (
+                source_op.name != host_op.name
+                or source_op.properties != host_op.properties
+                or source_op.attributes != host_op.attributes
+                or tuple(value.type for value in source_op.results) != tuple(value.type for value in host_op.results)
+                or len(source_op.operands) != len(host_op.operands)
+                or any(
+                    values.get(id(source)) is not host
+                    for source, host in zip(
+                        source_op.operands,
+                        host_op.operands,
+                        strict=True,
+                    )
+                )
+                or len(source_op.regions) != len(host_op.regions)
+            ):
                 return False
-            values.update((id(source), host) for source, host in zip(
-                source_op.results, host_op.results, strict=True,
-            ))
-            if any(not _region_matches_source(source, host, values)
-                   for source, host in zip(source_op.regions, host_op.regions, strict=True)):
+            values.update(
+                (id(source), host)
+                for source, host in zip(
+                    source_op.results,
+                    host_op.results,
+                    strict=True,
+                )
+            )
+            if any(
+                not _region_matches_source(source, host, values)
+                for source, host in zip(source_op.regions, host_op.regions, strict=True)
+            ):
                 return False
     return True
 
 
-def _check_host_linalg_body(original, definition, expected_operands: tuple,
-                            initializer_kind: str | None) -> None:
+def _check_host_linalg_body(original, definition, expected_operands: tuple, initializer_kind: str | None) -> None:
     """Match a retained outlined computation to its parsed source operation."""
     if len(definition.body.blocks) != 1:
         raise ValueError("outlined host body has unsupported control flow")
     block = definition.body.block
-    if tuple(value.type for value in block.args) != tuple(
-        value.type for value in expected_operands
-    ):
+    if tuple(value.type for value in block.args) != tuple(value.type for value in expected_operands):
         raise ValueError("outlined host body arguments differ from source operands")
 
     source_prefix = ()
@@ -375,18 +387,18 @@ def _check_host_linalg_body(original, definition, expected_operands: tuple,
     operations = tuple(block.ops)
     if len(operations) != len(source_prefix) + 2:
         raise ValueError("outlined host body changed its operation sequence")
-    for source_op, host_op in zip(source_prefix, operations[:len(source_prefix)], strict=True):
-        if (source_op.name != host_op.name
-                or source_op.properties != host_op.properties
-                or source_op.attributes != host_op.attributes
-                or tuple(value.type for value in source_op.results)
-                != tuple(value.type for value in host_op.results)):
+    for source_op, host_op in zip(source_prefix, operations[: len(source_prefix)], strict=True):
+        if (
+            source_op.name != host_op.name
+            or source_op.properties != host_op.properties
+            or source_op.attributes != host_op.attributes
+            or tuple(value.type for value in source_op.results) != tuple(value.type for value in host_op.results)
+        ):
             raise ValueError("outlined host body changed its initializer")
     if initializer_kind in {"positive_zero_matmul", "retained_splat_initializer"}:
         if len(source_prefix) == 3:
             constant, empty, fill = operations[:3]
-            if (constant.operands or empty.operands
-                    or tuple(fill.operands) != (constant.results[0], empty.results[0])):
+            if constant.operands or empty.operands or tuple(fill.operands) != (constant.results[0], empty.results[0]):
                 raise ValueError("outlined host body changed its initializer wiring")
         elif len(source_prefix) == 2:
             constant, splat = operations[:2]
@@ -398,19 +410,18 @@ def _check_host_linalg_body(original, definition, expected_operands: tuple,
             if tuple(splat.operands) != (block.args[expected_operands.index(seed)],):
                 raise ValueError("outlined host body changed its initializer wiring")
     host_op, returned = operations[-2:]
-    host_args = {id(source): argument for source, argument in zip(
-        expected_operands, block.args, strict=True
-    )}
-    if (host_op.name != original.name
-            or host_op.properties != original.properties
-            or host_op.attributes != original.attributes
-            or tuple(value.type for value in host_op.results)
-            != tuple(value.type for value in original.results)
-            or len(host_op.regions) != len(original.regions)
-            or any(not _region_matches_source(source_region, host_region, host_args)
-                   for source_region, host_region in zip(
-                       original.regions, host_op.regions, strict=True
-                   ))):
+    host_args = {id(source): argument for source, argument in zip(expected_operands, block.args, strict=True)}
+    if (
+        host_op.name != original.name
+        or host_op.properties != original.properties
+        or host_op.attributes != original.attributes
+        or tuple(value.type for value in host_op.results) != tuple(value.type for value in original.results)
+        or len(host_op.regions) != len(original.regions)
+        or any(
+            not _region_matches_source(source_region, host_region, host_args)
+            for source_region, host_region in zip(original.regions, host_op.regions, strict=True)
+        )
+    ):
         raise ValueError("outlined host body changed its Linalg computation")
     source_operands = _outlined_source_operands(original)
     if source_operands != expected_operands:
@@ -440,18 +451,14 @@ def _reduction_initializer_storage(original) -> list[str]:
     if original.name != "linalg.reduce" or len(original.operands) != 2 * len(original.results):
         raise ValueError("host reduction has an unsupported initializer signature")
     effects = []
-    for initializer in original.operands[len(original.results):]:
+    for initializer in original.operands[len(original.results) :]:
         owner = initializer.owner
-        fresh_splat = (
-            getattr(owner, "name", None) == "tensor.splat"
-            and sum(1 for _ in initializer.uses) == 1
-        )
+        fresh_splat = getattr(owner, "name", None) == "tensor.splat" and sum(1 for _ in initializer.uses) == 1
         effects.append("fresh_single_use_splat" if fresh_splat else "requires_storage_check")
     return effects
 
 
-def _check_entry_dataflow(source_text: str, bridge_text: str, entry: str,
-                          selected_symbols: list[str]) -> dict:
+def _check_entry_dataflow(source_text: str, bridge_text: str, entry: str, selected_symbols: list[str]) -> dict:
     """Check source-to-host SSA wiring and retained parsed Linalg bodies."""
     source = parse_mlir_text(source_text)
     bridge = parse_mlir_text(bridge_text)
@@ -470,14 +477,12 @@ def _check_entry_dataflow(source_text: str, bridge_text: str, entry: str,
     if entry not in source_functions or entry not in bridge_functions:
         raise ValueError("outlined host entry is missing")
     before, after = source_functions[entry], bridge_functions[entry]
-    if (before.function_type != after.function_type
-            or len(before.body.blocks) != 1 or len(after.body.blocks) != 1):
+    if before.function_type != after.function_type or len(before.body.blocks) != 1 or len(after.body.blocks) != 1:
         raise ValueError("outlined host entry type or control flow differs")
     source_block, bridge_block = before.body.block, after.body.block
-    if (tuple(value.type for value in source_block.args)
-            != tuple(value.type for value in bridge_block.args)
-            or tuple(value.type for value in source_block.args)
-            != tuple(before.function_type.inputs.data)):
+    if tuple(value.type for value in source_block.args) != tuple(value.type for value in bridge_block.args) or tuple(
+        value.type for value in source_block.args
+    ) != tuple(before.function_type.inputs.data):
         raise ValueError("outlined host entry block arguments differ")
     source_ops, bridge_ops = tuple(source_block.ops), tuple(bridge_block.ops)
     if len(source_ops) != len(bridge_ops):
@@ -502,9 +507,7 @@ def _check_entry_dataflow(source_text: str, bridge_text: str, entry: str,
     host_reduction_initializers = []
     for ordinal, (original, lowered) in enumerate(zip(source_ops, bridge_ops, strict=True)):
         initializer_storage = None
-        if tuple(str(value.type) for value in original.results) != tuple(
-            str(value.type) for value in lowered.results
-        ):
+        if tuple(str(value.type) for value in original.results) != tuple(str(value.type) for value in lowered.results):
             raise ValueError(f"outlined host changed result types at operation {ordinal}")
         if original.name.startswith("linalg.") and isinstance(lowered, func.CallOp):
             callee = lowered.callee
@@ -512,12 +515,10 @@ def _check_entry_dataflow(source_text: str, bridge_text: str, entry: str,
                 raise ValueError("outlined host call has a nested symbol reference")
             symbol = callee.root_reference.data
             definition = bridge_functions.get(symbol)
-            if definition is None or (
-                tuple(definition.function_type.inputs.data)
-                != tuple(value.type for value in lowered.operands)
-            ) or (
-                tuple(definition.function_type.outputs.data)
-                != tuple(value.type for value in lowered.results)
+            if (
+                definition is None
+                or (tuple(definition.function_type.inputs.data) != tuple(value.type for value in lowered.operands))
+                or (tuple(definition.function_type.outputs.data) != tuple(value.type for value in lowered.results))
             ):
                 raise ValueError("outlined host call has no matching typed function")
             if symbol in selected:
@@ -542,17 +543,14 @@ def _check_entry_dataflow(source_text: str, bridge_text: str, entry: str,
             omitted = len(original.operands) - len(explicit_operands)
             initializer_kind = None
             if omitted:
-                initializer_kind = _check_omitted_initializer(
-                    original, definition, symbol in selected
-                )
+                initializer_kind = _check_omitted_initializer(original, definition, symbol in selected)
                 omitted_initializers += omitted
                 if symbol in selected:
                     native_zero_initializers += 1
                 else:
                     host_initializers += 1
             if symbol not in selected:
-                _check_host_linalg_body(original, definition, expected_operands,
-                                        initializer_kind)
+                _check_host_linalg_body(original, definition, expected_operands, initializer_kind)
                 checked_host_bodies += 1
                 if original.name == "linalg.reduce":
                     initializer_storage = _reduction_initializer_storage(original)
@@ -611,9 +609,13 @@ def _source_route_accounting(probe: dict, bridge: dict, entry_dataflow: dict) ->
     source_ops = probe.get("source_operations")
     routes = entry_dataflow.get("operation_routes")
     bindings = bridge.get("bindings")
-    if (not isinstance(source_ops, list) or not isinstance(routes, list)
-            or not isinstance(bindings, list)
-            or len(source_ops) != len(routes) or len(source_ops) != probe.get("source_operation_count")):
+    if (
+        not isinstance(source_ops, list)
+        or not isinstance(routes, list)
+        or not isinstance(bindings, list)
+        or len(source_ops) != len(routes)
+        or len(source_ops) != probe.get("source_operation_count")
+    ):
         raise ValueError("source route inventory differs from the checked host entry")
     by_operation = {row["operation_id"]: row for row in bindings}
     if len(by_operation) != len(bindings):
@@ -623,17 +625,22 @@ def _source_route_accounting(probe: dict, bridge: dict, entry_dataflow: dict) ->
     seen_bindings: set[str] = set()
     states = []
     for ordinal, (source, route) in enumerate(zip(source_ops, routes, strict=True)):
-        if (source.get("operation_ordinal") != ordinal
-                or route.get("operation_ordinal") != ordinal
-                or source.get("mlir_operation") != route.get("mlir_operation")):
+        if (
+            source.get("operation_ordinal") != ordinal
+            or route.get("operation_ordinal") != ordinal
+            or source.get("mlir_operation") != route.get("mlir_operation")
+        ):
             raise ValueError("source route inventory changed operation order or names")
         kind = route.get("bridge_route")
         region_id = source.get("region_id")
         if region_id is not None:
             binding = by_operation.get(source.get("operation_id"))
-            if (binding is None or binding.get("region_id") != region_id
-                    or binding.get("symbol") != route.get("callee")
-                    or source.get("route") != "native_region_candidate"):
+            if (
+                binding is None
+                or binding.get("region_id") != region_id
+                or binding.get("symbol") != route.get("callee")
+                or source.get("route") != "native_region_candidate"
+            ):
                 raise ValueError("source route inventory changed a native region binding")
             seen_bindings.add(source["operation_id"])
             if binding["symbol"] in selected and kind == "native_external_call":
@@ -642,8 +649,7 @@ def _source_route_accounting(probe: dict, bridge: dict, entry_dataflow: dict) ->
                 state = "required_native_retained_host"
             else:
                 raise ValueError("source route inventory silently changed native placement")
-        elif (kind == "retained_host_call" and source.get("route") == "unrouted"
-              and route.get("callee") is not None):
+        elif kind == "retained_host_call" and source.get("route") == "unrouted" and route.get("callee") is not None:
             state = "host_body_numerics_unqualified"
         elif kind == "retained_entry_operation" and route.get("callee") is None:
             if source.get("route") == "model_output" and source["mlir_operation"] == "func.return":
@@ -654,12 +660,10 @@ def _source_route_accounting(probe: dict, bridge: dict, entry_dataflow: dict) ->
                 raise ValueError("source route inventory has an unsupported entry operation")
         else:
             raise ValueError("source route inventory has an unsupported host route")
-        states.append({"operation_ordinal": ordinal, "operation_id": source["operation_id"],
-                       "state": state})
+        states.append({"operation_ordinal": ordinal, "operation_id": source["operation_id"], "state": state})
     if seen_bindings != set(by_operation):
         raise ValueError("source route inventory omitted a native region binding")
-    counts = {state: sum(row["state"] == state for row in states)
-              for state in sorted({row["state"] for row in states})}
+    counts = {state: sum(row["state"] == state for row in states) for state in sorted({row["state"] for row in states})}
     return {
         "schema": "merlin.model_source_route_accounting.v1",
         "scope": "parsed source-to-outlined boundary; no numerical or execution qualification",
@@ -670,26 +674,39 @@ def _source_route_accounting(probe: dict, bridge: dict, entry_dataflow: dict) ->
 
 
 def _check_entry_abi(
-    source_text: str, entry: str, audit_dir: Path, audit_index: Path,
-    llvm_ir: bytes, mlir_opt: Path,
+    source_text: str,
+    entry: str,
+    audit_dir: Path,
+    audit_index: Path,
+    llvm_ir: bytes,
+    mlir_opt: Path,
 ) -> dict:
     source = parse_mlir_text(source_text)
-    source_entries = [operation for operation in source.body.block.ops
-                      if isinstance(operation, func.FuncOp) and operation.sym_name.data == entry]
+    source_entries = [
+        operation
+        for operation in source.body.block.ops
+        if isinstance(operation, func.FuncOp) and operation.sym_name.data == entry
+    ]
     if len(source_entries) != 1:
         raise ValueError("model entry has no unique parsed source signature")
     source_type = source_entries[0].function_type
     index = json.loads(audit_index.read_text())
     files = index.get("pass_inspection", {}).get("files", [])
-    candidates = [row for row in files if isinstance(row, dict)
-                  and row.get("file", "").endswith("_buffer-results-to-out-params.mlir")]
+    candidates = [
+        row
+        for row in files
+        if isinstance(row, dict) and row.get("file", "").endswith("_buffer-results-to-out-params.mlir")
+    ]
     after = []
     for row in candidates:
         relative = row["file"]
         path = audit_dir / relative
-        if (path.is_symlink() or not path.is_file()
-                or not path.resolve().is_relative_to(audit_dir.resolve())
-                or _digest(path.read_bytes()) != row.get("sha256")):
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or not path.resolve().is_relative_to(audit_dir.resolve())
+            or _digest(path.read_bytes()) != row.get("sha256")
+        ):
             raise ValueError("buffer-results ABI pass audit changed")
         if path.read_bytes().startswith(b"// -----// IR Dump After BufferResultsToOutParamsPass:"):
             after.append((path, row["sha256"]))
@@ -700,13 +717,19 @@ def _check_entry_abi(
         raise ValueError("selected mlir-opt is unavailable")
     process = subprocess.run(
         [str(mlir_opt), "--allow-unregistered-dialect", "--mlir-print-op-generic", str(after[0][0])],
-        capture_output=True, text=True, check=False, timeout=30,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
     if process.returncode:
         raise ValueError("selected mlir-opt could not parse audited buffer-results IR")
     lowered = parse_mlir_text(process.stdout)
-    lowered_entries = [operation for operation in lowered.body.block.ops
-                       if isinstance(operation, func.FuncOp) and operation.sym_name.data == entry]
+    lowered_entries = [
+        operation
+        for operation in lowered.body.block.ops
+        if isinstance(operation, func.FuncOp) and operation.sym_name.data == entry
+    ]
     if len(lowered_entries) != 1 or lowered_entries[0].function_type.outputs.data:
         raise ValueError("buffered model entry has no unique void signature")
     positions = _descriptor_positions(
@@ -738,13 +761,18 @@ def check_compiled_host_object(
 ) -> dict:
     """Reopen exact source and lowering bytes, then inspect the object roster."""
     probe = json.loads((probe_dir / "manifest.json").read_text())
-    if (probe.get("schema") != "merlin.native_model_region_probe.v1"
-            or probe.get("engine") != "merlin_native" or probe.get("status") != "incomplete"):
+    if (
+        probe.get("schema") != "merlin.native_model_region_probe.v1"
+        or probe.get("engine") != "merlin_native"
+        or probe.get("status") != "incomplete"
+    ):
         raise ValueError("host object needs an incomplete native model probe")
     staged = load_compile_inputs(compile_inputs)
-    if (staged.original_source_sha256 != probe.get("original_source_sha256")
-            or staged.program_sha256 != probe.get("staged_program_sha256")
-            or staged.precision_policy_sha256 != probe.get("precision_policy_sha256")):
+    if (
+        staged.original_source_sha256 != probe.get("original_source_sha256")
+        or staged.program_sha256 != probe.get("staged_program_sha256")
+        or staged.precision_policy_sha256 != probe.get("precision_policy_sha256")
+    ):
         raise ValueError("host object probe differs from staged model source or precision policy")
     bridge = probe.get("host_bridge")
     if not isinstance(bridge, dict) or bridge.get("path") != "host-bridge.mlir":
@@ -753,15 +781,23 @@ def check_compiled_host_object(
     if _digest(bridge_bytes) != bridge.get("sha256"):
         raise ValueError("host bridge bytes differ from native model probe")
     expected_bridge, expected_text = diagnostic_host_bridge(
-        staged.program, staged.entry, probe["regions"], probe.get("named_tiles", []),
+        staged.program,
+        staged.entry,
+        probe["regions"],
+        probe.get("named_tiles", []),
         batched_regions=probe.get("batched_contractions", []),
         batched_tiles=probe.get("batched_tiles", []),
     )
-    if (bridge_bytes != expected_text.encode()
-            or {key: value for key, value in bridge.items() if key not in {"path", "sha256"}} != expected_bridge):
+    if (
+        bridge_bytes != expected_text.encode()
+        or {key: value for key, value in bridge.items() if key not in {"path", "sha256"}} != expected_bridge
+    ):
         raise ValueError("host bridge no longer matches the exact native region decisions")
     entry_dataflow = _check_entry_dataflow(
-        staged.program, bridge_bytes.decode(), staged.entry, bridge["external_symbols"],
+        staged.program,
+        bridge_bytes.decode(),
+        staged.entry,
+        bridge["external_symbols"],
     )
     route_accounting = _source_route_accounting(probe, bridge, entry_dataflow)
 
@@ -770,10 +806,14 @@ def check_compiled_host_object(
     if not object_path.is_relative_to(lowered_dir) or not object_path.is_file():
         raise ValueError("compiled host object must belong to the selected lowering")
     object_bytes = object_path.read_bytes()
-    if (len(object_bytes) < 20 or object_bytes[:4] != b"\x7fELF"
-            or object_bytes[4] != 2 or object_bytes[5] != 1
-            or int.from_bytes(object_bytes[16:18], "little") != 1
-            or int.from_bytes(object_bytes[18:20], "little") != 243):
+    if (
+        len(object_bytes) < 20
+        or object_bytes[:4] != b"\x7fELF"
+        or object_bytes[4] != 2
+        or object_bytes[5] != 1
+        or int.from_bytes(object_bytes[16:18], "little") != 1
+        or int.from_bytes(object_bytes[18:20], "little") != 243
+    ):
         raise ValueError("compiled host object is not a RISC-V ELF64 relocatable object")
     source_mlir = (lowered_dir / "model.upstream.mlir").read_bytes()
     audit_indices = list(lowered_dir.glob("ir-audit-*/index.json"))
@@ -785,8 +825,12 @@ def check_compiled_host_object(
     if not ll_bytes:
         raise ValueError("host lowering has no LLVM IR")
     entry_abi = _check_entry_abi(
-        staged.program, bridge["entry"], audit_indices[0].parent, audit_indices[0],
-        ll_bytes, mlir_opt,
+        staged.program,
+        bridge["entry"],
+        audit_indices[0].parent,
+        audit_indices[0],
+        ll_bytes,
+        mlir_opt,
     )
     object_receipt_sha256 = _check_object_receipt(lowered_dir, ll_path, object_path)
     nm = nm.resolve(strict=True)

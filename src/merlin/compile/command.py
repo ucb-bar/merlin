@@ -16,8 +16,12 @@ from pathlib import Path
 
 
 def parser(
-    rvv_dtypes: Sequence[str], runs: Sequence[str], rvv_run: str, sustained: Sequence[str],
-    *, discover_oot_targets: bool = True,
+    rvv_dtypes: Sequence[str],
+    runs: Sequence[str],
+    rvv_run: str,
+    sustained: Sequence[str],
+    *,
+    discover_oot_targets: bool = True,
 ) -> argparse.ArgumentParser:
     """Every ``merlin-compile`` argument. The vocabularies are the dispatcher's (``compile_cli``): the whole-model
     lane's datatypes, where a result can run, the whole-model lane's default, and the sustained-mode runs."""
@@ -101,7 +105,7 @@ def parser(
     ap.add_argument(
         "--bringup-profile-kernel-cycles",
         action="store_true",
-        help="instrument an Atlas no-DRAM image to publish its in-program cycle delta in DBG1",
+        help="instrument an Atlas no-DRAM image to publish its in-program cycle delta in DBG1",  # target-ok: help text of the bringup-only profiling switch
     )
     ap.add_argument(
         "--bringup-compiler-bin",
@@ -200,7 +204,9 @@ def validate(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
         a.target = "atlas"  # target-ok: the single requested mode selects this pinned bringup target
         return
     if a.bringup_profile_kernel_cycles:
-        ap.error("--bringup-profile-kernel-cycles requires --atlas-bringup-no-dram")
+        ap.error(
+            "--bringup-profile-kernel-cycles requires --atlas-bringup-no-dram"
+        )  # target-ok: names the explicit bringup switch
     if any(
         value is not None
         for value in (a.bringup_compiler_bin, a.bringup_compiler_source, a.bringup_virtual_ir, a.bringup_source_receipt)

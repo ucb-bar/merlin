@@ -42,8 +42,10 @@ def _identity(program: Program) -> tuple[int, ...]:
     module.verify()
     functions = [op for op in module.body.block.ops if isinstance(op, func.FuncOp)]
     if (
-        len(tuple(module.body.block.ops)) != 1 or len(functions) != 1
-        or functions[0].sym_name.data != "forward" or len(functions[0].body.blocks) != 1
+        len(tuple(module.body.block.ops)) != 1
+        or len(functions) != 1
+        or functions[0].sym_name.data != "forward"
+        or len(functions[0].body.blocks) != 1
     ):
         raise ValueError("an uncompiled stage must be a proved tensor identity")
     function = functions[0]
@@ -63,8 +65,10 @@ def _updates(program: Program) -> tuple[tuple[str, int, int], ...]:
     for state in child.get("states", ()):
         incoming, outgoing = state.get("input_arg"), state.get("output_index")
         if (
-            type(incoming) is not int or not 0 <= incoming < len(program.inputs)
-            or type(outgoing) is not int or not 0 <= outgoing < len(program.outputs)
+            type(incoming) is not int
+            or not 0 <= incoming < len(program.inputs)
+            or type(outgoing) is not int
+            or not 0 <= outgoing < len(program.outputs)
             or program.inputs[incoming] != program.outputs[outgoing]
         ):
             raise ValueError("recurrent state needs matching input and output tensor types")
@@ -91,7 +95,8 @@ def emit_session_dispatch(
     reference implementation is supplied by this orchestration transform.
     """
     if (
-        type(max_invocations) is not int or max_invocations < 1
+        type(max_invocations) is not int
+        or max_invocations < 1
         or sum(p.steps for p in session.programs) > max_invocations
         or not set(implementations) <= set(session.program_names)
     ):
@@ -111,10 +116,7 @@ def emit_session_dispatch(
         implementation = implementations.get(stage.name)
         forwarded = None if implementation else _identity(stage)
         ports = implementation.input_arguments if implementation else tuple(dict.fromkeys(forwarded))
-        if (
-            len(set(ports)) != len(ports)
-            or any(type(i) is not int or not 0 <= i < len(stage.inputs) for i in ports)
-        ):
+        if len(set(ports)) != len(ports) or any(type(i) is not int or not 0 <= i < len(stage.inputs) for i in ports):
             raise ValueError("compiled stage input ports differ from its captured signature")
         updates = _updates(stage)
         if not {row[1] for row in updates} <= set(ports):
@@ -141,7 +143,9 @@ def emit_session_dispatch(
                     for i, signature in enumerate(stage.outputs)
                 )
                 calls[len(nodes)] = DispatchCall(
-                    implementation.symbol, implementation.placement, context_index=context_index,
+                    implementation.symbol,
+                    implementation.placement,
+                    context_index=context_index,
                 )
                 nodes.append(Node("dispatch", implementation.symbol, [arguments[i] for i in ports], list(outputs)))
             for state_name, port, output in updates:
@@ -154,7 +158,9 @@ def emit_session_dispatch(
         graph,
         capability="compiled_session",
         memory_requirements=ArenaRequirements(
-            capacity, tuple(2 * i for i in range(len(nodes))), tuple(2 * i + 1 for i in range(len(nodes))),
+            capacity,
+            tuple(2 * i for i in range(len(nodes))),
+            tuple(2 * i + 1 for i in range(len(nodes))),
             dispatch_digest=dispatch_digest(graph),
         ),
     )
@@ -167,8 +173,7 @@ def emit_session_dispatch(
         "states": states,
         "contexts": contexts,
         "stage_source_sha256": {
-            stage.name: sha256((stage.bundle / "model.mlir").read_bytes()).hexdigest()
-            for stage in session.programs
+            stage.name: sha256((stage.bundle / "model.mlir").read_bytes()).hexdigest() for stage in session.programs
         },
         "execution": "not_run",
         "device_residency": "determined by compiled stage implementations",

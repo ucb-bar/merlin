@@ -27,9 +27,12 @@ def test_precision_layouts_bind_the_exact_transformed_request(tmp_path: Path) ->
     tensor = TensorType((2, 2), "i8", "selected-policy")
     request = KernelRequest(
         nodes=(SemanticNode("x", "input", (), tensor, effect="input"),),
-        outputs=("x",), output_storages=("external",),
-        input_storages=(("x", "external"),), target_identity="synthetic-layout-target",
-        lowering_policy="diagnostic", source_identity="captured-source",
+        outputs=("x",),
+        output_storages=("external",),
+        input_storages=(("x", "external"),),
+        target_identity="synthetic-layout-target",
+        lowering_policy="diagnostic",
+        source_identity="captured-source",
     )
     row = {
         "schema": "merlin.physical_boundary_layouts.v2",
@@ -43,8 +46,12 @@ def test_precision_layouts_bind_the_exact_transformed_request(tmp_path: Path) ->
     path = tmp_path / "layouts.json"
     path.write_text(json.dumps(row))
     args = SimpleNamespace(
-        physical_layouts=str(path), request=None, ordered_k_tile=None,
-        ordered_m_tile=None, ordered_n_tile=None, outer_tile_index=None,
+        physical_layouts=str(path),
+        request=None,
+        ordered_k_tile=None,
+        ordered_m_tile=None,
+        ordered_n_tile=None,
+        outer_tile_index=None,
     )
     bound, stage = _bind_native_physical_layouts(args, request, precision_plan=object())
     assert bound.boundary_layout("x") == "row-major"
@@ -52,17 +59,23 @@ def test_precision_layouts_bind_the_exact_transformed_request(tmp_path: Path) ->
     assert json.loads(stage)["request_digest"] == request.digest()
 
     changed_policy = KernelRequest(
-        nodes=(SemanticNode("x", "input", (), TensorType((2, 2), "i8", "changed-policy"),
-                            effect="input"),),
-        outputs=request.outputs, output_storages=request.output_storages,
-        input_storages=request.input_storages, target_identity=request.target_identity,
-        lowering_policy=request.lowering_policy, source_identity=request.source_identity,
+        nodes=(SemanticNode("x", "input", (), TensorType((2, 2), "i8", "changed-policy"), effect="input"),),
+        outputs=request.outputs,
+        output_storages=request.output_storages,
+        input_storages=request.input_storages,
+        target_identity=request.target_identity,
+        lowering_policy=request.lowering_policy,
+        source_identity=request.source_identity,
     )
     with pytest.raises(ValueError, match="precision-transformed request"):
         _bind_native_physical_layouts(args, changed_policy, precision_plan=object())
 
-    path.write_text(json.dumps({key: value for key, value in row.items() if key != "request_digest"}
-                               | {"schema": "merlin.physical_boundary_layouts.v1"}))
+    path.write_text(
+        json.dumps(
+            {key: value for key, value in row.items() if key != "request_digest"}
+            | {"schema": "merlin.physical_boundary_layouts.v1"}
+        )
+    )
     with pytest.raises(ValueError, match="exact-request v2"):
         _bind_native_physical_layouts(args, request, precision_plan=object())
 
@@ -108,14 +121,23 @@ def test_native_generation_and_new_kernel_work_with_act_access_blocked(tmp_path:
             SemanticNode("c", "constant", (), tensor, effect="constant"),
             SemanticNode("y", "add", ("x", "c"), tensor),
         ),
-        outputs=("y",), output_storages=("external",),
-        input_storages=(("x", "external"),), target_identity="synthetic-act-absent-v3",
+        outputs=("y",),
+        output_storages=("external",),
+        input_storages=(("x", "external"),),
+        target_identity="synthetic-act-absent-v3",
         constants=(ConstantBinding("c", "i8", "01020304"),),
         physical_extents=(("x", 2), ("c", 2)),
     )
     descriptor = InstructionDescriptor(
-        "add", "add", ("external", "external"), "external", "i8", "exact", (2,),
-        input_dtypes=("i8", "i8"), input_numerical_policies=("exact", "exact"),
+        "add",
+        "add",
+        ("external", "external"),
+        "external",
+        "i8",
+        "exact",
+        (2,),
+        input_dtypes=("i8", "i8"),
+        input_numerical_policies=("exact", "exact"),
     )
     profile = NativeTargetProfile(
         request.target_identity, (descriptor,), (StorageBank("external", "memory", 5, "word"),)
@@ -126,28 +148,51 @@ def test_native_generation_and_new_kernel_work_with_act_access_blocked(tmp_path:
 
     def invoke(*arguments: object) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(script), *(str(item) for item in arguments)], env=env,
-            text=True, capture_output=True, timeout=180, check=False,
+            [str(script), *(str(item) for item in arguments)],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=180,
+            check=False,
         )
 
     snapshot = tmp_path / "snapshot"
     built = invoke(
-        "native-build", "--engine", "merlin_native", "--profile", tmp_path / "profile.json",
-        "--cargo-target-dir", tmp_path / "cargo", "--source-revision", "public-act-absent-v3",
-        "--out", snapshot,
+        "native-build",
+        "--engine",
+        "merlin_native",
+        "--profile",
+        tmp_path / "profile.json",
+        "--cargo-target-dir",
+        tmp_path / "cargo",
+        "--source-revision",
+        "public-act-absent-v3",
+        "--out",
+        snapshot,
     )
     assert built.returncode == 0, built.stderr + built.stdout
     assert json.loads(built.stdout)["status"] == "selection_only"
     result_path = tmp_path / "selection.json"
     selected = invoke(
-        "native-select", "--engine", "merlin_native", "--snapshot", snapshot,
-        "--request", tmp_path / "request.json", "--abi", tmp_path / "abi.json", "--out", result_path,
+        "native-select",
+        "--engine",
+        "merlin_native",
+        "--snapshot",
+        snapshot,
+        "--request",
+        tmp_path / "request.json",
+        "--abi",
+        tmp_path / "abi.json",
+        "--out",
+        result_path,
     )
     assert selected.returncode == 0, selected.stderr + selected.stdout
     result = json.loads(result_path.read_text())
     assert result["status"] == "selected" and result["engine"] == "merlin_native"
     assert [(value["source_node"], value["extent"]) for value in result["selected_graph"]["values"]] == [
-        ("x", 2), ("c", 2), ("y", 1)
+        ("x", 2),
+        ("c", 2),
+        ("y", 1),
     ]
 
 
@@ -217,8 +262,10 @@ def test_native_verify_reopens_source_snapshot_and_selected_stages(
     dtype = TensorType((1,), "i32", "exact-i32")
     request = KernelRequest(
         nodes=(SemanticNode("x", "input", (), dtype, effect="input"),),
-        outputs=("x",), output_storages=("external",),
-        input_storages=(("x", "external"),), target_identity="synthetic-verify-1",
+        outputs=("x",),
+        output_storages=("external",),
+        input_storages=(("x", "external"),),
+        target_identity="synthetic-verify-1",
         lowering_policy="diagnostic",
     )
     request_path = tmp_path / "request.json"
@@ -239,15 +286,19 @@ def test_native_verify_reopens_source_snapshot_and_selected_stages(
     artifact.mkdir()
     binary = b"\x13\x00\x00\x00"
     selected = {
-        "engine": "merlin_native", "request_digest": request.digest(),
-        "target_identity": request.target_identity, "check_fingerprint": "checked-1",
+        "engine": "merlin_native",
+        "request_digest": request.digest(),
+        "target_identity": request.target_identity,
+        "check_fingerprint": "checked-1",
     }
     selected_bytes = (json.dumps(selected, sort_keys=True) + "\n").encode()
     (artifact / "program.bin").write_bytes(binary)
     (artifact / "native-selection.json").write_bytes(selected_bytes)
     manifest = {
-        "engine": "merlin_native", "compile_mode": "diagnostic",
-        "request_digest": request.digest(), "target_identity": request.target_identity,
+        "engine": "merlin_native",
+        "compile_mode": "diagnostic",
+        "request_digest": request.digest(),
+        "target_identity": request.target_identity,
         "native_snapshot_sha256": hashlib.sha256((snapshot_root / "manifest.json").read_bytes()).hexdigest(),
         "native_check_fingerprint": "checked-1",
         "binary_sha256": hashlib.sha256(binary).hexdigest(),
@@ -256,9 +307,19 @@ def test_native_verify_reopens_source_snapshot_and_selected_stages(
     (artifact / "manifest.json").write_text(json.dumps(manifest))
     status_path = tmp_path / "verify-status.json"
     command = [
-        "native-verify", "--engine", "merlin_native", "--snapshot", str(snapshot_root),
-        "--request", str(request_path), "--mode", "diagnostic", "--artifact", str(artifact),
-        "--out", str(status_path),
+        "native-verify",
+        "--engine",
+        "merlin_native",
+        "--snapshot",
+        str(snapshot_root),
+        "--request",
+        str(request_path),
+        "--mode",
+        "diagnostic",
+        "--artifact",
+        str(artifact),
+        "--out",
+        str(status_path),
     ]
     assert cli.main(command) == 0
     assert json.loads(status_path.read_text())["status"] == "verified_artifacts"
@@ -274,9 +335,13 @@ def test_native_verify_reopens_source_snapshot_and_selected_stages(
     (snapshot_root / "manifest.json").write_text('{"identity":"snapshot-1"}\n')
 
     changed = KernelRequest(
-        nodes=request.nodes, outputs=request.outputs, output_storages=request.output_storages,
-        input_storages=request.input_storages, target_identity=request.target_identity,
-        lowering_policy="diagnostic", source_identity="different-source",
+        nodes=request.nodes,
+        outputs=request.outputs,
+        output_storages=request.output_storages,
+        input_storages=request.input_storages,
+        target_identity=request.target_identity,
+        lowering_policy="diagnostic",
+        source_identity="different-source",
     )
     request_path.write_text(json.dumps(changed.record()))
     assert cli.main(command) == 2
@@ -832,49 +897,102 @@ def test_installed_native_select_parses_linalg_with_exact_source_identity(tmp_pa
     }
     layouts_path.write_text(json.dumps(layouts))
     qualified = _invoke(
-        "native-select", "--engine", "merlin_native", "--snapshot", snapshot,
-        "--linalg", input_path, "--linalg-entry", "work",
-        "--physical-layouts", layouts_path, "--out", output,
+        "native-select",
+        "--engine",
+        "merlin_native",
+        "--snapshot",
+        snapshot,
+        "--linalg",
+        input_path,
+        "--linalg-entry",
+        "work",
+        "--physical-layouts",
+        layouts_path,
+        "--out",
+        output,
     )
     assert qualified.returncode == 0, qualified.stderr + qualified.stdout
     qualified_report = json.loads(output.read_text())
     assert qualified_report["status"] == "selected"
     assert qualified_report["request_digest"] != report["request_digest"]
 
-    exact_layouts = {**layouts, "schema": "merlin.physical_boundary_layouts.v2",
-                     "request_digest": report["request_digest"]}
+    exact_layouts = {
+        **layouts,
+        "schema": "merlin.physical_boundary_layouts.v2",
+        "request_digest": report["request_digest"],
+    }
     layouts_path.write_text(json.dumps(exact_layouts))
     exact = _invoke(
-        "native-select", "--engine", "merlin_native", "--snapshot", snapshot,
-        "--linalg", input_path, "--linalg-entry", "work",
-        "--physical-layouts", layouts_path, "--out", output,
+        "native-select",
+        "--engine",
+        "merlin_native",
+        "--snapshot",
+        snapshot,
+        "--linalg",
+        input_path,
+        "--linalg-entry",
+        "work",
+        "--physical-layouts",
+        layouts_path,
+        "--out",
+        output,
     )
     assert exact.returncode == 0, exact.stderr + exact.stdout
     assert json.loads(output.read_text())["request_digest"] == qualified_report["request_digest"]
 
     layouts_path.write_text(json.dumps({**exact_layouts, "request_digest": "stale-request"}))
     stale_request = _invoke(
-        "native-select", "--engine", "merlin_native", "--snapshot", snapshot,
-        "--linalg", input_path, "--linalg-entry", "work",
-        "--physical-layouts", layouts_path, "--out", output,
+        "native-select",
+        "--engine",
+        "merlin_native",
+        "--snapshot",
+        snapshot,
+        "--linalg",
+        input_path,
+        "--linalg-entry",
+        "work",
+        "--physical-layouts",
+        layouts_path,
+        "--out",
+        output,
     )
     assert stale_request.returncode == 2
     assert "precision-transformed request" in json.loads(output.read_text())["reason"]
 
     layouts_path.write_text(json.dumps({**layouts, "source_identity": "stale-source"}))
     stale = _invoke(
-        "native-select", "--engine", "merlin_native", "--snapshot", snapshot,
-        "--linalg", input_path, "--linalg-entry", "work",
-        "--physical-layouts", layouts_path, "--out", output,
+        "native-select",
+        "--engine",
+        "merlin_native",
+        "--snapshot",
+        snapshot,
+        "--linalg",
+        input_path,
+        "--linalg-entry",
+        "work",
+        "--physical-layouts",
+        layouts_path,
+        "--out",
+        output,
     )
     assert stale.returncode == 2
     assert json.loads(output.read_text())["status"] == "compile_error"
 
     layouts_path.write_text(json.dumps({**layouts, "boundary_layouts": {}}))
     empty = _invoke(
-        "native-select", "--engine", "merlin_native", "--snapshot", snapshot,
-        "--linalg", input_path, "--linalg-entry", "work",
-        "--physical-layouts", layouts_path, "--out", output,
+        "native-select",
+        "--engine",
+        "merlin_native",
+        "--snapshot",
+        snapshot,
+        "--linalg",
+        input_path,
+        "--linalg-entry",
+        "work",
+        "--physical-layouts",
+        layouts_path,
+        "--out",
+        output,
     )
     assert empty.returncode == 2
     assert json.loads(output.read_text())["status"] == "compile_error"

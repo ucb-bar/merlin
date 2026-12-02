@@ -15,14 +15,15 @@ from merlin.semantic_compiler.precision_values import FloatBoundarySpec
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("finite_sentinel_bits", [None, 0xff7f0000])
+@pytest.mark.parametrize("finite_sentinel_bits", [None, 0xFF7F0000])
 def test_mask_packing_checks_all_values_before_writing(tmp_path, reverse, finite_sentinel_bits):
     shape = (2, 3, 5)
     mapping = IndexMap(3, ((0, 1, 0), (0, 0, -1 if reverse else 1)), (0, 4 if reverse else 0))
     region = SimpleNamespace(shape=shape, mask_map=mapping)
     spec = FloatBoundarySpec("test", "bf16", "encode", admitted_code_ranges=((0, 0), (0x3E80, 0x4200)))
-    helper = render_masked_softmax_inputs(region, (3, 5), spec, b"\x00\xc2", "mask",
-                                          finite_sentinel_bits=finite_sentinel_bits)
+    helper = render_masked_softmax_inputs(
+        region, (3, 5), spec, b"\x00\xc2", "mask", finite_sentinel_bits=finite_sentinel_bits
+    )
     (tmp_path / "mask.c").write_text(
         helper
         + "\nint prepare(const float *a,const float *m,unsigned char *o,unsigned char *k) {\n"
@@ -76,8 +77,9 @@ def test_mask_packing_checks_all_values_before_writing(tmp_path, reverse, finite
         elif fault == "domain_score":
             a.reshape(-1)[-1] = 64.0
         else:
-            m.reshape(-1)[-1] = (-np.inf if finite_sentinel_bits is not None else
-                                 np.array(0xff7f0000, dtype="<u4").view("<f4").item())
+            m.reshape(-1)[-1] = (
+                -np.inf if finite_sentinel_bits is not None else np.array(0xFF7F0000, dtype="<u4").view("<f4").item()
+            )
         encoded.raw = b"\xa5" * len(encoded)
         keep.raw = b"\xcd" * len(keep)
         assert call(a, m) != 0
@@ -89,13 +91,12 @@ def test_mask_packing_checks_all_values_before_writing(tmp_path, reverse, finite
         )
 
 
-@pytest.mark.parametrize("sentinel", [True, -1, 0, 0xff800000, 0xbf800000, 0x7f7f0000, 0xffc00000])
+@pytest.mark.parametrize("sentinel", [True, -1, 0, 0xFF800000, 0xBF800000, 0x7F7F0000, 0xFFC00000])
 def test_finite_sentinel_requires_exact_addition_and_exp_underflow_proof(sentinel):
     region = SimpleNamespace(shape=(1, 3), mask_map=IndexMap(2, ((1, 0), (0, 1)), (0, 0)))
-    spec = FloatBoundarySpec("test", "bf16", "encode", admitted_code_ranges=((0, 0), (0x3e80, 0x4200)))
+    spec = FloatBoundarySpec("test", "bf16", "encode", admitted_code_ranges=((0, 0), (0x3E80, 0x4200)))
     with pytest.raises(ValueError, match="sentinel"):
-        render_masked_softmax_inputs(region, (1, 3), spec, b"\x00\xc2", "invalid",
-                                      finite_sentinel_bits=sentinel)
+        render_masked_softmax_inputs(region, (1, 3), spec, b"\x00\xc2", "invalid", finite_sentinel_bits=sentinel)
 
 
 def test_guarded_boolean_mask_accepts_empty_rows_and_checks_canonical_bytes(tmp_path):

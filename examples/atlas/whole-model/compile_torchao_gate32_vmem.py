@@ -45,16 +45,8 @@ def sha(raw: bytes) -> str:
 
 def source_panel(arrays: dict[str, np.ndarray], activation_code: int, weight_code: int):
     """Capture the exact one-Linear source and return its F32 reference output."""
-    source = (
-        torch.from_numpy(arrays["source_activation_bf16_words"].copy())
-        .view(torch.bfloat16)
-        .float()
-    )
-    weight = (
-        torch.from_numpy(arrays["source_weight_bf16_words"].copy())
-        .view(torch.bfloat16)
-        .float()
-    )
+    source = torch.from_numpy(arrays["source_activation_bf16_words"].copy()).view(torch.bfloat16).float()
+    weight = torch.from_numpy(arrays["source_weight_bf16_words"].copy()).view(torch.bfloat16).float()
     model = nn.Linear(32, 32, bias=False).eval()
     with torch.no_grad():
         model.weight.copy_(weight)
@@ -69,32 +61,20 @@ def source_panel(arrays: dict[str, np.ndarray], activation_code: int, weight_cod
         capture_trace=True,
     )
     if sha(converted.mlir_text.encode()) != CAPTURE_SHA256:
-        raise ValueError(
-            "TorchAO one-Linear Linalg topology differs from the reviewed source capture"
-        )
+        raise ValueError("TorchAO one-Linear Linalg topology differs from the reviewed source capture")
     selected = AtlasE8M0Linear(model, activation_code, weight_code)
-    activation_codes = (
-        atlas_fp8pack_tensor(source, activation_code).view(torch.uint8).numpy()
-    )
+    activation_codes = atlas_fp8pack_tensor(source, activation_code).view(torch.uint8).numpy()
     weight_codes = selected.weight_fp8.view(torch.uint8).numpy()
     if not np.array_equal(activation_codes, arrays["activation_fp8"]):
-        raise ValueError(
-            "source TorchAO activation codes differ from the pinned gate32 fixture"
-        )
+        raise ValueError("source TorchAO activation codes differ from the pinned gate32 fixture")
     if not np.array_equal(weight_codes, arrays["weight_fp8"]):
-        raise ValueError(
-            "source TorchAO weight codes differ from the pinned gate32 fixture"
-        )
+        raise ValueError("source TorchAO weight codes differ from the pinned gate32 fixture")
     for original, code, expected in (
         (source.numpy(), activation_code, activation_codes),
         (weight.numpy(), weight_code, weight_codes),
     ):
-        if not np.array_equal(
-            rtl_fp8pack_codes(np.asarray(original, dtype=np.float32), code), expected
-        ):
-            raise ValueError(
-                "TorchAO codes differ from Merlin's pinned RTL FP8Pack oracle"
-            )
+        if not np.array_equal(rtl_fp8pack_codes(np.asarray(original, dtype=np.float32), code), expected):
+            raise ValueError("TorchAO codes differ from Merlin's pinned RTL FP8Pack oracle")
     with torch.no_grad():
         f32_output = selected(source).detach().numpy().copy()
     return converted.mlir_text, f32_output
@@ -105,9 +85,7 @@ def target_reference(arrays: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndar
     activation, weight = arrays["activation_fp8"], arrays["weight_fp8"]
     dot_words = np.array(
         [
-            mxu1_cap448_lane(
-                tuple(map(int, activation[row])), tuple(map(int, weight[col]))
-            )
+            mxu1_cap448_lane(tuple(map(int, activation[row])), tuple(map(int, weight[col])))
             for row in range(32)
             for col in range(32)
         ],
@@ -117,24 +95,14 @@ def target_reference(arrays: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndar
     if not np.all((exponent >= 17) & (exponent <= 254)):
         raise ValueError("MXU1 output falls outside exact BF16 2^-16 scale domain")
     scaled_words = (dot_words.astype(np.int32) - 0x800).astype("<u2")
-    scaled_f32 = (
-        torch.from_numpy(scaled_words.copy())
-        .view(torch.bfloat16)
-        .float()
-        .numpy()
-        .copy()
-    )
+    scaled_f32 = torch.from_numpy(scaled_words.copy()).view(torch.bfloat16).float().numpy().copy()
     return scaled_words, scaled_f32
 
 
-def emit_checked_machine(
-    source: Path, atlas_bin: Path, out: Path
-) -> tuple[bytes, dict]:
+def emit_checked_machine(source: Path, atlas_bin: Path, out: Path) -> tuple[bytes, dict]:
     raw = source.read_bytes()
     if sha(raw) != MACHINE_SHA256:
-        raise ValueError(
-            "VMEM machine template differs from the reviewed one-site route"
-        )
+        raise ValueError("VMEM machine template differs from the reviewed one-site route")
     (out / "machine.mlir").write_bytes(raw)
     subprocess.run(
         [
@@ -146,14 +114,10 @@ def emit_checked_machine(
         ],
         check=True,
     )
-    words = subprocess.check_output(
-        [str(atlas_bin / "atlas-emit"), str(out / "machine.mlir")], text=True
-    ).splitlines()
+    words = subprocess.check_output([str(atlas_bin / "atlas-emit"), str(out / "machine.mlir")], text=True).splitlines()
     image = b"".join(struct.pack("<I", int(word, 16)) for word in words)
     if sha(image) != PROGRAM_SHA256 or not 0 < len(image) <= 65536:
-        raise ValueError(
-            "emitted VMEM program differs from the reviewed selected-variant image"
-        )
+        raise ValueError("emitted VMEM program differs from the reviewed selected-variant image")
     program = json.loads(
         subprocess.check_output(
             [
@@ -177,21 +141,15 @@ def emit_checked_machine(
             if row["operation"].startswith("atlas.mxu_")
         )
     ):
-        raise ValueError(
-            "VMEM program does not implement one pack, MXU1 dot, and VPU scale"
-        )
+        raise ValueError("VMEM program does not implement one pack, MXU1 dot, and VPU scale")
     (out / "program.bin").write_bytes(image)
-    (out / "program.json").write_text(
-        json.dumps(program, indent=2, sort_keys=True) + "\n"
-    )
+    (out / "program.json").write_text(json.dumps(program, indent=2, sort_keys=True) + "\n")
     return image, program
 
 
 def compile_selected(args: argparse.Namespace) -> dict:
     if args.selected_precision != SELECTION:
-        raise ValueError(
-            "the one-site bridge requires explicit MXU1 ordered-BF16 precision selection"
-        )
+        raise ValueError("the one-site bridge requires explicit MXU1 ordered-BF16 precision selection")
     if args.out.exists():
         raise ValueError("output directory must be fresh")
     receipt, arrays = checked_panel(args.fixture, args.fixture_receipt)
@@ -200,9 +158,7 @@ def compile_selected(args: argparse.Namespace) -> dict:
         or (receipt["activation_e8m0_code"], receipt["weight_e8m0_code"]) != (122, 116)
         or receipt["target_domain"] != "mxu0_capped"
     ):
-        raise ValueError(
-            "one-site bridge requires the pinned source-derived gate32 fixture"
-        )
+        raise ValueError("one-site bridge requires the pinned source-derived gate32 fixture")
     capture, f32_output = source_panel(arrays, 122, 116)
     request = resident_request(arrays["weight_fp8"].tobytes(), 122, 116)
     if [node.op for node in request.nodes] != [
@@ -214,40 +170,26 @@ def compile_selected(args: argparse.Namespace) -> dict:
         "mul_bf16_zero",
     ]:
         raise ValueError("Merlin selected-precision request changed")
-    if (
-        request.node("dot").type.numerical_policy
-        != "mxu1-model47-e4m3-cap448-anchor-bf16-seeded-ordered-v1"
-    ):
+    if request.node("dot").type.numerical_policy != "mxu1-model47-e4m3-cap448-anchor-bf16-seeded-ordered-v1":
         raise ValueError("Merlin request lost the selected MXU1 ordered-BF16 policy")
     if not is_staged_mixed(request):
-        raise ValueError(
-            "Atlas target no longer admits the selected Merlin pack-MXU1-scale graph"
-        )
-    constants = {
-        binding.node_id: bytes.fromhex(binding.data_hex)
-        for binding in request.constants
-    }
+        raise ValueError("Atlas target no longer admits the selected Merlin pack-MXU1-scale graph")
+    constants = {binding.node_id: bytes.fromhex(binding.data_hex) for binding in request.constants}
     if constants != {
         "weight": arrays["weight_fp8"].tobytes(),
         "scale": bytes.fromhex("8037") * 1024,
     }:
-        raise ValueError(
-            "Merlin request constants differ from source FP8 weight or exact BF16 2^-16 scale"
-        )
+        raise ValueError("Merlin request constants differ from source FP8 weight or exact BF16 2^-16 scale")
     output_words, output_f32 = target_reference(arrays)
     if not np.isfinite(f32_output).all() or not np.isfinite(output_f32).all():
         raise ValueError("source or selected target output is nonfinite")
     drift = np.abs(f32_output.astype(np.float64) - output_f32.astype(np.float64))
     args.out.mkdir(parents=True)
     (args.out / "captured-source.mlir").write_text(capture)
-    (args.out / "merlin-request.json").write_text(
-        json.dumps(request.record(), indent=2, sort_keys=True) + "\n"
-    )
+    (args.out / "merlin-request.json").write_text(json.dumps(request.record(), indent=2, sort_keys=True) + "\n")
     source = Path(__file__).with_name("gate32_runtime_pack_mxu1_vmem.mlir")
     image, program = emit_checked_machine(source, args.atlas_bin, args.out)
-    activation_raw = (
-        arrays["source_activation_bf16_words"].astype("<u2", copy=False).tobytes()
-    )
+    activation_raw = arrays["source_activation_bf16_words"].astype("<u2", copy=False).tobytes()
     weight_raw = arrays["weight_fp8"].tobytes()
     if len(activation_raw) != 2048 or len(weight_raw) != 1024:
         raise ValueError("one-site VMEM input byte counts changed")
@@ -268,14 +210,10 @@ def compile_selected(args: argparse.Namespace) -> dict:
         "packed_activation": {"address": 0x2400, "bytes": 1024},
         "vmem_end_exclusive": 0x2800,
     }
-    (args.out / "staging.json").write_text(
-        json.dumps(stage, indent=2, sort_keys=True) + "\n"
-    )
+    (args.out / "staging.json").write_text(json.dumps(stage, indent=2, sort_keys=True) + "\n")
     model_receipt = args.out / "model-receipt.json"
     model_env = os.environ.copy()
-    model_env["PYTHONPATH"] = os.pathsep.join(
-        (str(args.model_root.resolve()), model_env.get("PYTHONPATH", ""))
-    )
+    model_env["PYTHONPATH"] = os.pathsep.join((str(args.model_root.resolve()), model_env.get("PYTHONPATH", "")))
     subprocess.run(
         [
             str(args.model_python),
@@ -305,9 +243,7 @@ def compile_selected(args: argparse.Namespace) -> dict:
         env=model_env,
     )
     model = json.loads(model_receipt.read_text())
-    physical_output = (
-        output_words.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
-    )
+    physical_output = output_words.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
     samples = model["samples"]
     if (
         model["model_source"]["revision"] != MODEL_REVISION
@@ -320,8 +256,7 @@ def compile_selected(args: argparse.Namespace) -> dict:
         or samples[0] != samples[1]
         or any(
             sample["output_sha256"] != sha(physical_output)
-            or sample["packed_activation_sha256"]
-            != sha(arrays["activation_fp8"].tobytes())
+            or sample["packed_activation_sha256"] != sha(arrays["activation_fp8"].tobytes())
             or sample["dma_bytes"] != 0
             or sample["instruction_csr_delta"] <= 0
             or sample["cycle_csr_delta"] <= 0
@@ -330,9 +265,7 @@ def compile_selected(args: argparse.Namespace) -> dict:
             for sample in samples
         )
     ):
-        raise ValueError(
-            "pinned model run, memory guards, counters, or independent MXU1 output differs"
-        )
+        raise ValueError("pinned model run, memory guards, counters, or independent MXU1 output differs")
     result = {
         "schema": "merlin.torchao_selected_gate32_vmem.v1",
         "status": "verified_selected_precision_on_pinned_model",
@@ -376,9 +309,7 @@ def compile_selected(args: argparse.Namespace) -> dict:
         "board_runs": 0,
         "samples": samples,
     }
-    (args.out / "bridge-receipt.json").write_text(
-        json.dumps(result, indent=2, sort_keys=True) + "\n"
-    )
+    (args.out / "bridge-receipt.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
     return result
 
 

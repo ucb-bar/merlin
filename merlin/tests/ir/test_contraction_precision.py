@@ -48,8 +48,10 @@ def test_preoriented_rhs_requires_no_second_weight_transpose():
     rhs_id = result.inputs[1]
     oriented = IndexMap(3, ((0, 1, 0), (0, 0, 1)), (0, 0))
     nodes = tuple(
-        replace(node, type=replace(node.type, shape=node.type.shape[::-1])) if node.id == rhs_id
-        else replace(node, index_maps=(node.index_maps[0], oriented, *node.index_maps[2:])) if node.id == result.id
+        replace(node, type=replace(node.type, shape=node.type.shape[::-1]))
+        if node.id == rhs_id
+        else replace(node, index_maps=(node.index_maps[0], oriented, *node.index_maps[2:]))
+        if node.id == result.id
         else node
         for node in source.nodes
     )

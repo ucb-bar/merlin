@@ -80,8 +80,10 @@ def checked_payload(safetensors_path, *, archive_sha256, out_blob=None):
     and chunk storage, and never replace an existing output. This validates
     byte identity, not tensor numerical domains or target packing.
     """
-    if not isinstance(archive_sha256, str) or len(archive_sha256) != 64 or any(
-        char not in "0123456789abcdef" for char in archive_sha256
+    if (
+        not isinstance(archive_sha256, str)
+        or len(archive_sha256) != 64
+        or any(char not in "0123456789abcdef" for char in archive_sha256)
     ):
         raise ValueError("weight archive needs a canonical SHA256 identity")
     target = Path(out_blob) if out_blob is not None else None
@@ -104,8 +106,12 @@ def checked_payload(safetensors_path, *, archive_sha256, out_blob=None):
                         destination.write(chunk)
                 if complete.hexdigest() != archive_sha256:
                     raise ValueError("weight archive changed after compiler input validation")
-        return {"archive_sha256": archive_sha256, "payload_sha256": payload.hexdigest(),
-                "payload_offset": offset, "payload_bytes": count}
+        return {
+            "archive_sha256": archive_sha256,
+            "payload_sha256": payload.hexdigest(),
+            "payload_offset": offset,
+            "payload_bytes": count,
+        }
     except BaseException:
         if created:
             target.unlink(missing_ok=True)

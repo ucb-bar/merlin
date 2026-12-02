@@ -1,4 +1,5 @@
 """Small array identity and path helpers shared by replay and comparison."""
+
 import hashlib
 from pathlib import Path
 

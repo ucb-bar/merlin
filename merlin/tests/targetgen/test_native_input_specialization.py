@@ -14,8 +14,7 @@ def test_schedule_binding_and_rejected_source_or_abi_mutations(tmp_path):
     staged = SimpleNamespace(
         program_sha256="a" * 64,
         original_source_sha256="b" * 64,
-        argument_bindings=({"kind": "input", "name": "timestep", "input_index": 0,
-                            "dtype": "f32", "shape": [1]},),
+        argument_bindings=({"kind": "input", "name": "timestep", "input_index": 0, "dtype": "f32", "shape": [1]},),
     )
     values = [struct.pack("<f", value).hex() for value in (1.0, 0.9)]
     policy = {

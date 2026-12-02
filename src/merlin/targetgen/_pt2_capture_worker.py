@@ -57,8 +57,11 @@ def _example_inputs(exported):
 def _read_only_buffer_arguments(exported):
     """Use the export's mutation signature, never dtype or tensor contents."""
     mutated = set(exported.graph_signature.buffers_to_mutate.values())
-    return [index for index, spec in enumerate(exported.graph_signature.input_specs)
-            if spec.kind.name == "BUFFER" and spec.target not in mutated]
+    return [
+        index
+        for index, spec in enumerate(exported.graph_signature.input_specs)
+        if spec.kind.name == "BUFFER" and spec.target not in mutated
+    ]
 
 
 def main(argv=None) -> int:
@@ -67,8 +70,17 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True, help="bundle directory to write")
     ap.add_argument("--m2m-dir", default=os.environ.get("MERLIN_M2M_DIR"))
     ap.add_argument("--quant", default="", help="torchAO scheme name; empty means no quantization")
-    ap.add_argument("--already-quantized", action="store_true", help="preserve the exported numeric graph without casts or quantization")
-    ap.add_argument("--register-module", action="append", default=[], help="import an installed custom-op registration module before loading; repeatable")
+    ap.add_argument(
+        "--already-quantized",
+        action="store_true",
+        help="preserve the exported numeric graph without casts or quantization",
+    )
+    ap.add_argument(
+        "--register-module",
+        action="append",
+        default=[],
+        help="import an installed custom-op registration module before loading; repeatable",
+    )
     a = ap.parse_args(argv)
     if a.already_quantized and a.quant:
         ap.error("--already-quantized forbids --quant")
@@ -123,14 +135,26 @@ def main(argv=None) -> int:
         # The saved export is the source of truth, including lifted argument
         # identities. Re-exporting its callable module can change that ABI.
         conversion = m2m.convert(
-            exported, inputs, backend="fx_importer", level="linalg-on-tensors",
-            weights_path=str(out / "weights.safetensors"), capture_trace=True, decompose=False,
+            exported,
+            inputs,
+            backend="fx_importer",
+            level="linalg-on-tensors",
+            weights_path=str(out / "weights.safetensors"),
+            capture_trace=True,
+            decompose=False,
         )
         readonly = _read_only_buffer_arguments(exported)
         metadata = {"capture_quantization": "already_materialized", "read_only_buffer_arguments": readonly}
     written = write_bundle(
-        model, inputs, str(out), quant=quant, source_path=src, exported_program=exported,
-        capture_trace=a.already_quantized, conversion_result=conversion, metadata=metadata,
+        model,
+        inputs,
+        str(out),
+        quant=quant,
+        source_path=src,
+        exported_program=exported,
+        capture_trace=a.already_quantized,
+        conversion_result=conversion,
+        metadata=metadata,
     )
 
     meta = {

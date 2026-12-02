@@ -29,7 +29,13 @@ def _digest(path: Path) -> str:
 
 
 def export(
-    model2mlir: Path, spec: dict, *, layers: int, sequence: int, phase: str, capacity: int,
+    model2mlir: Path,
+    spec: dict,
+    *,
+    layers: int,
+    sequence: int,
+    phase: str,
+    capacity: int,
     return_program: bool = False,
 ) -> dict | tuple[dict, object]:
     import torch

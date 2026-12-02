@@ -14,9 +14,11 @@ SOURCE_POLICY selects separate, ascending-K binary32 operations for either
 accepted source representation. Placement on the host does not select a target
 product-rounding, reduction-tree, or tile-accumulation model.
 """
+
 from math import prod
 
 from merlin.semantic_compiler.model import IndexMap, TensorType, pointwise_identity_maps
+
 from .c_sources import c_source_pair
 
 SOURCE_POLICY = "bf16-exact-product-f32-ltr-rne-bf16-rne-v1"
@@ -49,14 +51,18 @@ def emit_c(source, name, *, policy=SOURCE_POLICY):
             raise ValueError("host BF16 matmul widened contraction differs")
         casts = tuple(source.node(key) for key in node.inputs[:2])
         for cast in casts:
-            if (cast.op != "bf16_to_f32" or len(cast.inputs) != 1
-                    or attrs_of(cast) != {"numeric_semantics": "bf16-to-f32-exact-v1"}
-                    or cast.index_maps != pointwise_identity_maps(2, 1)):
+            if (
+                cast.op != "bf16_to_f32"
+                or len(cast.inputs) != 1
+                or attrs_of(cast) != {"numeric_semantics": "bf16-to-f32-exact-v1"}
+                or cast.index_maps != pointwise_identity_maps(2, 1)
+            ):
                 raise ValueError("host BF16 matmul widened operand conversion differs")
         lhs, rhs = (source.node(cast.inputs[0]) for cast in casts)
         seed = source.node(node.inputs[2])
-        if (attrs_of(output) != {"numeric_semantics": "f32-to-bf16-rne-v1"}
-                or output.index_maps != pointwise_identity_maps(2, 1)):
+        if attrs_of(output) != {
+            "numeric_semantics": "f32-to-bf16-rne-v1"
+        } or output.index_maps != pointwise_identity_maps(2, 1):
             raise ValueError("host BF16 matmul final conversion differs")
         allowed_ids = {lhs.id, rhs.id, seed.id, *(cast.id for cast in casts), node.id, output.id}
         arithmetic_dtype = "f32"
@@ -73,17 +79,26 @@ def emit_c(source, name, *, policy=SOURCE_POLICY):
         raise ValueError("host BF16 matmul requires [M,K] and [K,N]")
     m, k = lhs.type.shape
     n = rhs.type.shape[1]
-    if (output.type != TensorType((m, n), "bf16", "raw-bit-pattern")
-            or node.type != TensorType((m, n), arithmetic_dtype, "raw-bit-pattern")
-            or seed.type != node.type or any(value.type.dtype != "bf16" or value.type.numerical_policy != "raw-bit-pattern"
-                                           for value in (lhs, rhs))
-            or any(value.effect not in {"input", "constant"} or value.inputs or value.index_maps for value in (lhs, rhs, seed))
-            or any(key != "input_retention" or value not in {"preserve", "reusable"}
-                   for operand in (lhs, rhs, seed) for key, value in operand.attrs if not key.startswith("prov."))
-            or {item.id for item in source.nodes} != allowed_ids):
+    if (
+        output.type != TensorType((m, n), "bf16", "raw-bit-pattern")
+        or node.type != TensorType((m, n), arithmetic_dtype, "raw-bit-pattern")
+        or seed.type != node.type
+        or any(value.type.dtype != "bf16" or value.type.numerical_policy != "raw-bit-pattern" for value in (lhs, rhs))
+        or any(
+            value.effect not in {"input", "constant"} or value.inputs or value.index_maps for value in (lhs, rhs, seed)
+        )
+        or any(
+            key != "input_retention" or value not in {"preserve", "reusable"}
+            for operand in (lhs, rhs, seed)
+            for key, value in operand.attrs
+            if not key.startswith("prov.")
+        )
+        or {item.id for item in source.nodes} != allowed_ids
+    ):
         raise ValueError("host BF16 matmul source types or effects differ")
-    if widened and any(cast.type != TensorType(value.type.shape, "f32", "raw-bit-pattern")
-                       for cast, value in zip(casts, (lhs, rhs))):
+    if widened and any(
+        cast.type != TensorType(value.type.shape, "f32", "raw-bit-pattern") for cast, value in zip(casts, (lhs, rhs))
+    ):
         raise ValueError("host BF16 matmul widened operand types differ")
     expected_maps = (
         IndexMap(3, ((1, 0, 0), (0, 0, 1)), (0, 0)),
@@ -95,7 +110,9 @@ def emit_c(source, name, *, policy=SOURCE_POLICY):
     if arithmetic_attrs.get("scalar_add_order") in {"accumulator-product", "product-accumulator"}:
         arithmetic_attrs.pop("scalar_add_order")
     if node.index_maps != expected_maps or arithmetic_attrs != {
-            "numeric_semantics": f"source-{arithmetic_dtype}-mul-add-unqualified-v1", "reduction_order": "unresolved"}:
+        "numeric_semantics": f"source-{arithmetic_dtype}-mul-add-unqualified-v1",
+        "reduction_order": "unresolved",
+    }:
         raise ValueError("host BF16 matmul indexing or source arithmetic differs")
     seed_width = 4 if widened else 2
     sizes = (2 * m * k, 2 * k * n, seed_width * m * n)
@@ -169,15 +186,35 @@ int PREFIX(void *context,const void *const *inputs,void *const *outputs) {
   memcpy(outputs[0],temporary,CSIZEu);free(temporary);return 0;
 }
 """
-    replacements = {"PREFIX": name, "MAXSIZE": str(max(sizes)), "ASIZE": str(sizes[0]), "BSIZE": str(sizes[1]),
-                    "SEEDSIZE": str(sizes[2]), "CSIZE": str(output_size), "MDIM": str(m), "KDIM": str(k), "NDIM": str(n)}
+    replacements = {
+        "PREFIX": name,
+        "MAXSIZE": str(max(sizes)),
+        "ASIZE": str(sizes[0]),
+        "BSIZE": str(sizes[1]),
+        "SEEDSIZE": str(sizes[2]),
+        "CSIZE": str(output_size),
+        "MDIM": str(m),
+        "KDIM": str(k),
+        "NDIM": str(n),
+    }
     for token, value in replacements.items():
         implementation = implementation.replace(token, value)
-    return {"source_request_digest": source.digest(), "implementation": name,
-            "inputs": [lhs.id, rhs.id, seed.id], "outputs": [output.id], "arithmetic": "selected-host-bf16-matmul",
-            "numeric_semantics": policy, "placement": "host",
-            "required_c_flags": ["-frounding-math", "-ffp-contract=off"], "required_link_flags": ["-lm"],
-            "domain": "finite BF16 operands, intermediates and result; positive-zero seed; IEEE binary32 RNE with gradual underflow",
-            "weight_codes_or_exponents_changed": False}, c_source_pair(
-                name, public_headers={}, private_headers={}, sources={"bf16_linear.c": implementation},
-                declarations=f"int {name}(void *,const void *const *,void *const *);\n")
+    return {
+        "source_request_digest": source.digest(),
+        "implementation": name,
+        "inputs": [lhs.id, rhs.id, seed.id],
+        "outputs": [output.id],
+        "arithmetic": "selected-host-bf16-matmul",
+        "numeric_semantics": policy,
+        "placement": "host",
+        "required_c_flags": ["-frounding-math", "-ffp-contract=off"],
+        "required_link_flags": ["-lm"],
+        "domain": "finite BF16 operands, intermediates and result; positive-zero seed; IEEE binary32 RNE with gradual underflow",
+        "weight_codes_or_exponents_changed": False,
+    }, c_source_pair(
+        name,
+        public_headers={},
+        private_headers={},
+        sources={"bf16_linear.c": implementation},
+        declarations=f"int {name}(void *,const void *const *,void *const *);\n",
+    )

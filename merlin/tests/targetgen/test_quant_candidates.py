@@ -96,7 +96,8 @@ def test_one_unit_uses_its_unique_format_specific_readout_per_candidate() -> Non
     forward = QR.derive_candidates(contract, [integer, floating])
     backward = QR.derive_candidates(contract, [floating, integer])
     assert [(c.format, c.status, c.recipe.weight.dtype) for c in forward] == [
-        ("int8", QR.DERIVED, "int8"), ("fp32", QR.DERIVED, "fp32")
+        ("int8", QR.DERIVED, "int8"),
+        ("fp32", QR.DERIVED, "fp32"),
     ]
     assert [candidate.to_dict() for candidate in forward] == [candidate.to_dict() for candidate in backward]
     assert all("readout" not in candidate.underivable for candidate in forward)

@@ -77,7 +77,7 @@ def target_oracle(operands: dict[str, np.ndarray], block: int, torch) -> dict[st
             exponent = -SOURCE_CODES[tag][3]
             words = ordered_mxu0(
                 operands[f"{tag}_a_fp8"],
-                operands[f"{tag}_w_fp8"][:, half * 32:(half + 1) * 32],
+                operands[f"{tag}_w_fp8"][:, half * 32 : (half + 1) * 32],
                 exponent,
                 torch,
             )
@@ -153,21 +153,34 @@ def main() -> None:
             raise ValueError(f"K{block} virtual source differs from builder")
         virtual_shas.append(sha(virtual.read_bytes()))
         machine = Path(temporary.name) / f"k{block}.compiled.mlir"
-        subprocess.run([str(args.atlas_bin / "atlas-opt"), "--atlas-compile=program-size-limit-bytes=65536", str(virtual), "-o", str(machine)], check=True)
+        subprocess.run(
+            [
+                str(args.atlas_bin / "atlas-opt"),
+                "--atlas-compile=program-size-limit-bytes=65536",
+                str(virtual),
+                "-o",
+                str(machine),
+            ],
+            check=True,
+        )
         machine_shas.append(sha(machine.read_bytes()))
         words = subprocess.check_output([str(args.atlas_bin / "atlas-emit"), str(machine)], text=True).splitlines()
         image = b"".join(struct.pack("<I", int(word, 16)) for word in words)
         if image != (args.virtual_dir / f"k{block}.bin").read_bytes() or len(image) > 65536:
             raise ValueError(f"K{block} emitted image differs or exceeds IMEM")
-        metadata = json.loads(subprocess.check_output([str(args.atlas_bin / "atlas-emit"), "--program-json", str(machine)], text=True))
+        metadata = json.loads(
+            subprocess.check_output([str(args.atlas_bin / "atlas-emit"), "--program-json", str(machine)], text=True)
+        )
         if (
             any(item["operation"].startswith("atlas.dma") for item in metadata["instructions"])
             or metadata["selected_rtl_revision"] != inventory["selected_sources"]["rtl_revision"]
         ):
             raise ValueError(f"K{block} contains DMA or uses wrong RTL")
-        programs.append(InstantiableProgram(
-            [model_instruction(item, inventory, isa) for item in decode_binary(inventory, image)["instructions"]]
-        ))
+        programs.append(
+            InstantiableProgram(
+                [model_instruction(item, inventory, isa) for item in decode_binary(inventory, image)["instructions"]]
+            )
+        )
         images.append(image)
         slots.append(slots_from_virtual(virtual.read_text()))
     temporary.cleanup()
@@ -178,11 +191,21 @@ def main() -> None:
     for block, oracle in zip((2, 3, 4, 5), oracles):
         valid = min(32, 163 - block * 32)
         packed = np.concatenate((oracle["k0_target"], oracle["k1_target"]), axis=1)[:valid]
-        error = float(np.max(np.abs(
-            np.stack([torch.from_numpy(half).view(torch.float8_e4m3fn).float().numpy() for half in
-                      (oracle["k0_target"], oracle["k1_target"])], axis=1).reshape(32, 64)[:valid] * (2.0**-6)
-            - source["source_k_fp32"][block * 32:block * 32 + valid]
-        )))
+        error = float(
+            np.max(
+                np.abs(
+                    np.stack(
+                        [
+                            torch.from_numpy(half).view(torch.float8_e4m3fn).float().numpy()
+                            for half in (oracle["k0_target"], oracle["k1_target"])
+                        ],
+                        axis=1,
+                    ).reshape(32, 64)[:valid]
+                    * (2.0**-6)
+                    - source["source_k_fp32"][block * 32 : block * 32 + valid]
+                )
+            )
+        )
         if not np.isfinite(error) or error > 2.0:
             raise ValueError(f"K{block} target error exceeds bound: {error}")
         if packed.shape != (valid, 64):
@@ -191,24 +214,30 @@ def main() -> None:
     runs = []
     for seed in (317, 719):
         config = DefaultHardwareConfig()
-        config.arch_state_config = dataclasses.replace(config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed)
+        config.arch_state_config = dataclasses.replace(
+            config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed
+        )
         core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
         expected = bytearray(b"\xcd" * 1048576)
         core.arch_state.write_vmem(0, 0, torch.frombuffer(expected, dtype=torch.uint8))
         phases = []
         for block, program, slot_map, operands, oracle in zip((2, 3, 4, 5), programs, slots, operand_sets, oracles):
+
             def stage(name: str, data: bytes) -> None:
                 address, size = slot_map[name]
                 if len(data) != size:
                     raise ValueError(f"K{block} slot {name} has wrong size")
-                expected[address:address + size] = data
+                expected[address : address + size] = data
                 core.arch_state.write_vmem(0, address, torch.frombuffer(data, dtype=torch.uint8))
 
             for tag in source_kinds(block):
                 for panel in range(SOURCE_CODES[tag][0]):
                     stage(f"{tag}_a{panel}", physical_bf16(operands[f"{tag}_a_words"][panel]))
                     for half in range(2):
-                        stage(f"{tag}_w{half}_{panel}", operands[f"{tag}_w_fp8"][panel, half * 32:(half + 1) * 32].tobytes())
+                        stage(
+                            f"{tag}_w{half}_{panel}",
+                            operands[f"{tag}_w_fp8"][panel, half * 32 : (half + 1) * 32].tobytes(),
+                        )
             stage("cos", physical_bf16(operands["cos_words"]))
             stage("sin", physical_bf16(operands["sin_words"]))
             if bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes()) != expected:
@@ -232,26 +261,30 @@ def main() -> None:
                 data = value.tobytes() if kind == "fp8" else physical_bf16(value)
                 if len(data) != size:
                     raise ValueError(f"K{block} expected {name} size differs")
-                expected[address:address + size] = data
+                expected[address : address + size] = data
             actual = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
             if actual[2048:] != expected[2048:]:
                 first = next(index for index in range(2048, 1048576) if actual[index] != expected[index])
                 raise ValueError(f"K{block} full-resident non-PACK VMEM differs at byte {first}")
-            phases.append({
-                "block": block,
-                "cycles": core.cycle_count - before_cycle,
-                "instret": core.arch_state.read_csrf(0xC01) - before_instret,
-                "busy": {type(unit).__name__: unit.busy_cycles - busy_before.get(type(unit).__name__, 0)
-                         for unit in core.exus if hasattr(unit, "busy_cycles")},
-                "checked_vmem_bytes": 1048576 - 2048,
-                "vmem_sha256": sha(actual),
-                "target_sha256": [sha(oracle[f"k{half}_target"].tobytes()) for half in range(2)],
-            })
+            phases.append(
+                {
+                    "block": block,
+                    "cycles": core.cycle_count - before_cycle,
+                    "instret": core.arch_state.read_csrf(0xC01) - before_instret,
+                    "busy": {
+                        type(unit).__name__: unit.busy_cycles - busy_before.get(type(unit).__name__, 0)
+                        for unit in core.exus
+                        if hasattr(unit, "busy_cycles")
+                    },
+                    "checked_vmem_bytes": 1048576 - 2048,
+                    "vmem_sha256": sha(actual),
+                    "target_sha256": [sha(oracle[f"k{half}_target"].tobytes()) for half in range(2)],
+                }
+            )
             expected[:2048] = actual[:2048]
         runs.append({"seed": seed, "phases": phases})
     if any(
-        first["vmem_sha256"] != second["vmem_sha256"]
-        for first, second in zip(runs[0]["phases"], runs[1]["phases"])
+        first["vmem_sha256"] != second["vmem_sha256"] for first, second in zip(runs[0]["phases"], runs[1]["phases"])
     ):
         raise ValueError("full 1 MiB VMEM hashes differ between independent seeds")
     result = {

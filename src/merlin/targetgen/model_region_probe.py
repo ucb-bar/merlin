@@ -34,9 +34,11 @@ def _tile_count(region, first, *, batched: bool) -> int:
     ):
         raise ValueError("first source tile differs from the selected region")
     tile_m, tile_n = (target_shape[axes.index(axis)] for axis in (0, 1))
-    return (math.prod(batch_shape)
-            * ((region.result_shape[-2] + tile_m - 1) // tile_m)
-            * ((region.result_shape[-1] + tile_n - 1) // tile_n))
+    return (
+        math.prod(batch_shape)
+        * ((region.result_shape[-2] + tile_m - 1) // tile_m)
+        * ((region.result_shape[-1] + tile_n - 1) // tile_n)
+    )
 
 
 def _static_inputs_status(result: dict) -> str:
@@ -59,26 +61,28 @@ def _load_abi_pool(path: str | None) -> tuple[dict | None, str | None]:
     raw = Path(path).read_bytes()
     pool = json.loads(raw)
     if (
-        not isinstance(pool, dict) or set(pool) != {"input_slots", "output_slots"}
+        not isinstance(pool, dict)
+        or set(pool) != {"input_slots", "output_slots"}
         or any(not isinstance(pool[key], list) or not pool[key] for key in pool)
         or any(type(slot) is not int or slot < 0 for key in pool for slot in pool[key])
-        or len(set(pool["input_slots"] + pool["output_slots"]))
-        != len(pool["input_slots"]) + len(pool["output_slots"])
+        or len(set(pool["input_slots"] + pool["output_slots"])) != len(pool["input_slots"]) + len(pool["output_slots"])
     ):
         raise ValueError("diagnostic ABI pool needs distinct nonnegative input and output slots")
     return pool, hashlib.sha256(raw).hexdigest()
 
 
 def _expected_tile_windows(
-    region, first, *, batched: bool,
+    region,
+    first,
+    *,
+    batched: bool,
 ) -> dict[tuple[tuple[int, ...], tuple[int, int]], tuple[int, int]]:
     axes = first.output.target_axes_from_source
     shape = first.output.target_type.shape
     tile_m, tile_n = (shape[axes.index(axis)] for axis in (0, 1))
     batches = product(*(range(extent) for extent in region.batch_shape)) if batched else ((),)
     return {
-        (batch, (m, n)): (min(tile_m, region.result_shape[-2] - m),
-                           min(tile_n, region.result_shape[-1] - n))
+        (batch, (m, n)): (min(tile_m, region.result_shape[-2] - m), min(tile_n, region.result_shape[-1] - n))
         for batch in batches
         for m in range(0, region.result_shape[-2], tile_m)
         for n in range(0, region.result_shape[-1], tile_n)
@@ -86,7 +90,10 @@ def _expected_tile_windows(
 
 
 def _checked_emitted_tile_window(
-    artifact: Path, region, first, result: dict,
+    artifact: Path,
+    region,
+    first,
+    result: dict,
     expected: dict[tuple[tuple[int, ...], tuple[int, int]], tuple[int, int]],
 ) -> tuple[tuple[int, ...], tuple[int, int]]:
     plan = json.loads((artifact / "precision-plan.json").read_text())
@@ -151,31 +158,38 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
         abi_pool, abi_pool_sha256 = _load_abi_pool(getattr(args, "abi_pool", None))
         prepare_tile = getattr(binding, "prepare_precision_tile", None)
 
-        def compile_tile(member: str, region_id: str, tile_index: int | None,
-                         request_args: argparse.Namespace) -> tuple[dict, str | None]:
+        def compile_tile(
+            member: str, region_id: str, tile_index: int | None, request_args: argparse.Namespace
+        ) -> tuple[dict, str | None]:
             if abi_pool is None:
                 return compile_report(request_args), None
             try:
                 if not callable(prepare_tile):
                     raise NativeCompilationError(
-                        "unqualified_target", "selected support has no source-bound tile preparation",
+                        "unqualified_target",
+                        "selected support has no source-bound tile preparation",
                     )
-                plan = (prepare_tile(staged, region_id) if tile_index is None
-                        else prepare_tile(staged, region_id, tile_index=tile_index))
+                plan = (
+                    prepare_tile(staged, region_id)
+                    if tile_index is None
+                    else prepare_tile(staged, region_id, tile_index=tile_index)
+                )
                 roles = tuple(item.source_role for item in plan.inputs)
                 outputs = len(plan.request.outputs)
                 if (
-                    not roles or any(type(role) is not str or not role for role in roles)
+                    not roles
+                    or any(type(role) is not str or not role for role in roles)
                     or len(set(roles)) != len(roles)
                     or outputs <= 0
                     or len(roles) > len(abi_pool["input_slots"])
                     or outputs > len(abi_pool["output_slots"])
                 ):
                     raise NativeCompilationError(
-                        "resource_limit", "source tile does not fit the diagnostic ABI pool",
+                        "resource_limit",
+                        "source tile does not fit the diagnostic ABI pool",
                     )
                 abi = {
-                    "fixed_inputs": dict(zip(roles, abi_pool["input_slots"][:len(roles)], strict=True)),
+                    "fixed_inputs": dict(zip(roles, abi_pool["input_slots"][: len(roles)], strict=True)),
                     "fixed_outputs": abi_pool["output_slots"][:outputs],
                 }
                 relative = f"abis/{member}.json"
@@ -185,9 +199,13 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
                 request_args.abi = str(path)
             except (NativeCompilationError, OSError, ValueError, TypeError, AttributeError) as error:
                 return {
-                    "status": ("unsupported_semantics" if isinstance(error, LinalgBridgeError)
-                               else error.status if isinstance(error, NativeCompilationError)
-                               else "compile_error"),
+                    "status": (
+                        "unsupported_semantics"
+                        if isinstance(error, LinalgBridgeError)
+                        else error.status
+                        if isinstance(error, NativeCompilationError)
+                        else "compile_error"
+                    ),
                     "reason": str(error),
                 }, None
             return compile_report(request_args), relative
@@ -212,7 +230,8 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
             refused_batched: tuple[tuple[int, str], ...] = ()
         else:
             batched_regions, refused_batched = survey_source_f32_batched_matmuls(
-                staged.program, entry=staged.entry,
+                staged.program,
+                entry=staged.entry,
             )
         refused_reason = dict(refused_batched)
         graph = application_graph_inventory(Path(args.compile_inputs) / "program.mlir")
@@ -232,9 +251,7 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
             raise ValueError("model region probe needs one parsed entry block")
         top_level = tuple(functions[0].body.block.ops)
         row_by_id = {row["operation_id"]: row for row in rows}
-        region_by_ordinal = {
-            region.operation_ordinal: region for region in (*regions, *batched_regions)
-        }
+        region_by_ordinal = {region.operation_ordinal: region for region in (*regions, *batched_regions)}
         if len(region_by_ordinal) != len(regions) + len(batched_regions):
             raise ValueError("named and batched source contractions overlap")
         source_rows = []
@@ -257,9 +274,7 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
                     **({"unrouted_reason": refused_reason[ordinal]} if ordinal in refused_reason else {}),
                 }
             )
-        if sum(row["region_id"] is not None for row in source_rows) != (
-            len(regions) + len(batched_regions)
-        ):
+        if sum(row["region_id"] is not None for row in source_rows) != (len(regions) + len(batched_regions)):
             raise ValueError("source contraction roster differs from the SSA graph")
         batched_contractions = [
             {
@@ -276,8 +291,9 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
             }
             for region in batched_regions
         ]
-        if any(source_rows[row["operation_ordinal"]]["route"] != "native_region_candidate"
-               for row in batched_contractions):
+        if any(
+            source_rows[row["operation_ordinal"]]["route"] != "native_region_candidate" for row in batched_contractions
+        ):
             raise ValueError("batched contraction has no source candidate route")
         graph_bytes = (json.dumps(graph, sort_keys=True, indent=2) + "\n").encode()
         (output / "source-graph.json").write_bytes(graph_bytes)
@@ -309,9 +325,7 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
                 "request_digest": request.digest(),
                 "node_count": len(request.nodes),
                 "output_ids": list(request.outputs),
-                "unqualified_node_count": sum(
-                    node.op.startswith("source_") for node in request.nodes
-                ),
+                "unqualified_node_count": sum(node.op.startswith("source_") for node in request.nodes),
             }
         compiled = []
         for index, region in enumerate(regions):
@@ -356,13 +370,15 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
             try:
                 if not callable(prepare_tile):
                     raise NativeCompilationError(
-                        "unqualified_target", "selected support has no source-bound tile preparation",
+                        "unqualified_target",
+                        "selected support has no source-bound tile preparation",
                     )
                 first = prepare_tile(staged, region.region_id, tile_index=0)
                 tile_count = _tile_count(region, first, batched=False)
                 if len(named_tiles) + tile_count > getattr(args, "max_named_tiles", 256):
                     raise NativeCompilationError(
-                        "resource_limit", "named tile count exceeds the diagnostic work limit",
+                        "resource_limit",
+                        "named tile count exceeds the diagnostic work limit",
                     )
             except (NativeCompilationError, OSError, ValueError, TypeError, AttributeError) as error:
                 row["tiling_status"] = error.status if isinstance(error, NativeCompilationError) else "compile_error"
@@ -398,45 +414,59 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
                 if result["status"] == "emitted":
                     try:
                         window = _checked_emitted_tile_window(
-                            output / "regions" / member, region, first, result, expected_windows,
+                            output / "regions" / member,
+                            region,
+                            first,
+                            result,
+                            expected_windows,
                         )
                         if window in seen_windows:
                             raise ValueError("source output window was emitted twice")
                         seen_windows.add(window)
                     except (OSError, ValueError, KeyError, TypeError) as error:
                         result = {**result, "status": "compile_error", "reason": str(error)}
-                named_tiles.append({
-                    "region_id": region.region_id,
-                    "operation_id": row["operation_id"],
-                    "tile_index": tile_index,
-                    "status": result["status"],
-                    "static_inputs_status": _static_inputs_status(result),
-                    "reason": result.get("reason"),
-                    "artifact": f"regions/{member}" if result["status"] == "emitted" else None,
-                    "request_digest": result.get("request_digest"),
-                    "binary_sha256": result.get("binary_sha256"),
-                    "abi_path": abi_path,
-                })
+                named_tiles.append(
+                    {
+                        "region_id": region.region_id,
+                        "operation_id": row["operation_id"],
+                        "tile_index": tile_index,
+                        "status": result["status"],
+                        "static_inputs_status": _static_inputs_status(result),
+                        "reason": result.get("reason"),
+                        "artifact": f"regions/{member}" if result["status"] == "emitted" else None,
+                        "request_digest": result.get("request_digest"),
+                        "binary_sha256": result.get("binary_sha256"),
+                        "abi_path": abi_path,
+                    }
+                )
             statuses = [tile["status"] for tile in named_tiles if tile["region_id"] == region.region_id]
-            row["tiling_status"] = ("isolated_tiles_emitted" if all(status == "emitted" for status in statuses)
-                                    and seen_windows == expected_windows.keys()
-                                    else "isolated_tile_failure")
+            row["tiling_status"] = (
+                "isolated_tiles_emitted"
+                if all(status == "emitted" for status in statuses) and seen_windows == expected_windows.keys()
+                else "isolated_tile_failure"
+            )
         batched_tiles = []
         if batched_policy_selected:
-            for region_index, (region, row) in enumerate(zip(
-                batched_regions, batched_contractions, strict=True,
-            )):
+            for region_index, (region, row) in enumerate(
+                zip(
+                    batched_regions,
+                    batched_contractions,
+                    strict=True,
+                )
+            ):
                 tile_count = 0
                 try:
                     if not callable(prepare_tile):
                         raise NativeCompilationError(
-                            "unqualified_target", "selected support has no source-bound tile preparation",
+                            "unqualified_target",
+                            "selected support has no source-bound tile preparation",
                         )
                     first = prepare_tile(staged, region.region_id, tile_index=0)
                     tile_count = _tile_count(region, first, batched=True)
                     if len(batched_tiles) + tile_count > getattr(args, "max_batched_tiles", 256):
                         raise NativeCompilationError(
-                            "resource_limit", "batched tile count exceeds the diagnostic work limit",
+                            "resource_limit",
+                            "batched tile count exceeds the diagnostic work limit",
                         )
                 except (NativeCompilationError, OSError, ValueError, TypeError, AttributeError) as error:
                     row["status"] = error.status if isinstance(error, NativeCompilationError) else "compile_error"
@@ -469,37 +499,47 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
                     if result["status"] == "emitted":
                         try:
                             window = _checked_emitted_tile_window(
-                                output / "regions" / member, region, first, result, expected_windows,
+                                output / "regions" / member,
+                                region,
+                                first,
+                                result,
+                                expected_windows,
                             )
                             if window in seen_windows:
                                 raise ValueError("source output window was emitted twice")
                             seen_windows.add(window)
                         except (OSError, ValueError, KeyError, TypeError) as error:
                             result = {**result, "status": "compile_error", "reason": str(error)}
-                    batched_tiles.append({
-                        "region_id": region.region_id,
-                        "operation_id": row["operation_id"],
-                        "tile_index": tile_index,
-                        "status": result["status"],
-                        "static_inputs_status": _static_inputs_status(result),
-                        "reason": result.get("reason"),
-                        "artifact": f"regions/{member}" if result["status"] == "emitted" else None,
-                        "request_digest": result.get("request_digest"),
-                        "binary_sha256": result.get("binary_sha256"),
-                        "abi_path": abi_path,
-                    })
+                    batched_tiles.append(
+                        {
+                            "region_id": region.region_id,
+                            "operation_id": row["operation_id"],
+                            "tile_index": tile_index,
+                            "status": result["status"],
+                            "static_inputs_status": _static_inputs_status(result),
+                            "reason": result.get("reason"),
+                            "artifact": f"regions/{member}" if result["status"] == "emitted" else None,
+                            "request_digest": result.get("request_digest"),
+                            "binary_sha256": result.get("binary_sha256"),
+                            "abi_path": abi_path,
+                        }
+                    )
                 statuses = [tile["status"] for tile in batched_tiles if tile["region_id"] == region.region_id]
-                row["status"] = ("isolated_tiles_emitted" if all(status == "emitted" for status in statuses)
-                                 and seen_windows == expected_windows.keys()
-                                 else "isolated_tile_failure")
+                row["status"] = (
+                    "isolated_tiles_emitted"
+                    if all(status == "emitted" for status in statuses) and seen_windows == expected_windows.keys()
+                    else "isolated_tile_failure"
+                )
                 if row["status"] == "isolated_tiles_emitted":
                     static_states = {
-                        tile["static_inputs_status"] for tile in batched_tiles
-                        if tile["region_id"] == region.region_id
+                        tile["static_inputs_status"] for tile in batched_tiles if tile["region_id"] == region.region_id
                     }
                     row["static_inputs_status"] = (
-                        "packed_or_runtime" if static_states == {"packed_or_runtime"}
-                        else "blocked" if "blocked" in static_states else "unknown"
+                        "packed_or_runtime"
+                        if static_states == {"packed_or_runtime"}
+                        else "blocked"
+                        if "blocked" in static_states
+                        else "unknown"
                     )
         counts = {
             status: sum(row["status"] == status for row in compiled)
@@ -530,8 +570,12 @@ def probe_model_regions(args: argparse.Namespace, *, compile_report, load_limits
         (output / "stitching.json").write_bytes(stitching_bytes)
         try:
             bridge, bridge_text = diagnostic_host_bridge(
-                staged.program, staged.entry, compiled, named_tiles,
-                batched_regions=batched_contractions, batched_tiles=batched_tiles,
+                staged.program,
+                staged.entry,
+                compiled,
+                named_tiles,
+                batched_regions=batched_contractions,
+                batched_tiles=batched_tiles,
             )
         except (ValueError, RuntimeError) as error:
             bridge = {"status": "unavailable", "reason": str(error)}

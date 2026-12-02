@@ -71,9 +71,7 @@ def main() -> None:
     linear = {kind: modules[f"{PREFIX}.{kind}_proj"] for kind in ("gate", "up", "down")}
     if any(not isinstance(module, AtlasE8M0Linear) for module in linear.values()):
         raise TypeError("the fully transformed model omitted an expert MLP projection")
-    observed: dict[str, list[torch.Tensor]] = {name: [] for name in (
-        "activation", "gate", "up", "product", "down"
-    )}
+    observed: dict[str, list[torch.Tensor]] = {name: [] for name in ("activation", "gate", "up", "product", "down")}
     handles = [
         linear["gate"].register_forward_pre_hook(
             lambda _module, inputs: observed["activation"].append(inputs[0].detach().cpu().clone())
@@ -98,37 +96,48 @@ def main() -> None:
     finally:
         for handle in handles:
             handle.remove()
-    shapes = {"activation": (1, 50, 720), "gate": (1, 50, 2048), "up": (1, 50, 2048),
-              "product": (1, 50, 2048), "down": (1, 50, 720)}
+    shapes = {
+        "activation": (1, 50, 720),
+        "gate": (1, 50, 2048),
+        "up": (1, 50, 2048),
+        "product": (1, 50, 2048),
+        "down": (1, 50, 720),
+    }
     if any(len(observed[name]) != 1 or tuple(observed[name][0].shape) != shape for name, shape in shapes.items()):
         raise ValueError("quantized-chain first-flow MLP shape or call count changed")
     arrays = {
         "activation_bf16_words": bf16_words(observed["activation"][0].reshape(50, 720).float().numpy()),
         "activation_fp8": atlas_fp8pack_tensor(observed["activation"][0].reshape(50, 720).float(), 121)
-        .contiguous().view(torch.uint8).numpy().copy(),
+        .contiguous()
+        .view(torch.uint8)
+        .numpy()
+        .copy(),
     }
     for kind in ("gate", "up", "down"):
-        arrays[f"{kind}_weight_fp8"] = (
-            linear[kind].weight_fp8.contiguous().view(torch.uint8).cpu().numpy().copy()
-        )
+        arrays[f"{kind}_weight_fp8"] = linear[kind].weight_fp8.contiguous().view(torch.uint8).cpu().numpy().copy()
         arrays[f"{kind}_output_fp32"] = observed[kind][0].reshape(shapes[kind][1:]).float().numpy().copy()
     arrays["product_fp32"] = observed["product"][0].reshape(50, 2048).float().numpy().copy()
     arrays["down_input_fp8"] = (
         atlas_fp8pack_tensor(observed["product"][0].reshape(50, 2048).float(), 121)
-        .contiguous().view(torch.uint8).numpy().copy()
+        .contiguous()
+        .view(torch.uint8)
+        .numpy()
+        .copy()
     )
     with np.load(args.gate_fixture, allow_pickle=False) as gate:
-        for name, full in (("activation_bf16_words", arrays["activation_bf16_words"]),
-                           ("activation_fp8", arrays["activation_fp8"])):
+        for name, full in (
+            ("activation_bf16_words", arrays["activation_bf16_words"]),
+            ("activation_fp8", arrays["activation_fp8"]),
+        ):
             if not np.array_equal(full, gate[name]):
                 raise ValueError(f"MLP {name} differs from pinned true-chain gate fixture")
         if not np.array_equal(arrays["gate_weight_fp8"][:128], gate["weight_fp8"]):
             raise ValueError("MLP gate packed weights differ from pinned first N128")
         if not np.array_equal(arrays["gate_output_fp32"][:, :128], gate["quantized_gate_output_fp32"]):
             raise ValueError("MLP gate TorchAO output differs from pinned first N128")
-    if not np.array_equal(arrays["activation_fp8"], independent_pack(
-        observed["activation"][0].reshape(50, 720).float().numpy(), 121
-    )):
+    if not np.array_equal(
+        arrays["activation_fp8"], independent_pack(observed["activation"][0].reshape(50, 720).float().numpy(), 121)
+    ):
         raise ValueError("MLP activation TorchAO pack differs from independent code")
     prefix_cache = flow.inputs[1].detach().contiguous().cpu().numpy()
     captured_inputs = args.captured_session / "stages/flow_denoise/inputs.npz"
@@ -153,8 +162,14 @@ def main() -> None:
         "prefix_cache_sha256": sha(prefix_cache.tobytes()),
         "captured_flow_inputs_sha256": sha(captured_inputs.read_bytes()),
         "source_shapes": {name: list(shape) for name, shape in shapes.items()},
-        "arrays": {name: {"shape": list(value.shape), "dtype": str(value.dtype),
-                           "sha256": sha(np.ascontiguousarray(value).tobytes())} for name, value in arrays.items()},
+        "arrays": {
+            name: {
+                "shape": list(value.shape),
+                "dtype": str(value.dtype),
+                "sha256": sha(np.ascontiguousarray(value).tobytes()),
+            }
+            for name, value in arrays.items()
+        },
         "fixture_sha256": sha(fixture.read_bytes()),
         "atlas_execution_verified": False,
     }

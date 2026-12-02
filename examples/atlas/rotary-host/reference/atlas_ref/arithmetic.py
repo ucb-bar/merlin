@@ -5,6 +5,7 @@ E4M3 multiplier, whose exponent-zero inputs flush and whose 0x7f/0xff bytes
 participate as numeric significands. This differs from E4M3FN storage decoding.
 All public BF16 arithmetic inputs/outputs are raw uint16 encodings.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -27,8 +28,8 @@ def bf16_bits(values):
     with np.errstate(over="ignore", invalid="ignore"):
         values = np.asarray(values, dtype=np.float32)
     raw = values.view(np.uint32)
-    rounded = (raw + np.uint32(0x7fff) + ((raw >> 16) & 1)) >> 16
-    return np.where(np.isnan(values), 0x7fc0, rounded).astype(np.uint16)
+    rounded = (raw + np.uint32(0x7FFF) + ((raw >> 16) & 1)) >> 16
+    return np.where(np.isnan(values), 0x7FC0, rounded).astype(np.uint16)
 
 
 def decode_e4m3(codes):
@@ -36,8 +37,7 @@ def decode_e4m3(codes):
     raw = _raw(codes, 8)
     exponent = ((raw >> 3) & 15).astype(np.int32)
     mantissa = (raw & 7).astype(np.float32)
-    value = np.ldexp(np.where(exponent == 0, mantissa, 8 + mantissa),
-                     np.where(exponent == 0, -9, exponent - 10))
+    value = np.ldexp(np.where(exponent == 0, mantissa, 8 + mantissa), np.where(exponent == 0, -9, exponent - 10))
     value = np.where(raw & 128, -value, value).astype(np.float32)
     return np.where((raw & 127) == 127, np.float32(np.nan), value).astype(np.float32)
 
@@ -76,7 +76,7 @@ def unpack_fp8(codes, scale_code=127):
     sign, exp, mant = raw >> 7, (raw >> 3) & 15, raw & 7
     adjusted = exp + shift + 120
     output = (sign << 15) | (adjusted << 7) | (mant << 4)
-    output = np.where(adjusted >= 255, (sign << 15) | 0x7f7f, output)
+    output = np.where(adjusted >= 255, (sign << 15) | 0x7F7F, output)
     flush = (exp == 0) | ((exp == 15) & (mant == 7)) | (adjusted <= 0)
     return np.where(flush, sign << 15, output).astype(np.uint16)
 
@@ -97,8 +97,9 @@ def readout_bf16(acc_bits, exponent):
     if exponent.dtype.kind not in "iu":
         raise ValueError("readout exponent must be integral")
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        scale = bf16_bits(np.ldexp(np.ones(exponent.shape, dtype=np.float32),
-                                  np.clip(exponent, -1000, 1000).astype(np.int32)))
+        scale = bf16_bits(
+            np.ldexp(np.ones(exponent.shape, dtype=np.float32), np.clip(exponent, -1000, 1000).astype(np.int32))
+        )
     return multiply_bf16(acc_bits, scale)
 
 
@@ -108,7 +109,11 @@ def _product(a, b):
     sig = (8 | (a & 7)) * (8 | (b & 7))
     carry = sig >> 7
     valid = (ae != 0) & (be != 0)
-    return (a ^ b) >> 7, np.where(valid, ae + be - 1 + carry, 0), np.where(valid, np.where(carry != 0, sig, sig << 1) & 127, 0)
+    return (
+        (a ^ b) >> 7,
+        np.where(valid, ae + be - 1 + carry, 0),
+        np.where(valid, np.where(carry != 0, sig, sig << 1) & 127, 0),
+    )
 
 
 # Small exact lookup avoids floating logarithms in cancellation normalization.
@@ -167,11 +172,10 @@ def _inner_chunk(a, b, accumulator):
         total += np.where(sign != 0, -magnitude, magnitude)
     shift = anchor - (pe - 127) - 24
     sig = np.where(pe != 0, 128, 0) | pm
-    magnitude = np.where(shift >= 0, sig >> np.clip(shift, 0, 63),
-                         (sig << np.clip(-shift, 0, 31)) & 0xffffffff)
+    magnitude = np.where(shift >= 0, sig >> np.clip(shift, 0, 63), (sig << np.clip(-shift, 0, 31)) & 0xFFFFFFFF)
     magnitude = np.where((shift >= 32) | (shift < -31), 0, magnitude)
     total += np.where((acc & 32768) != 0, -magnitude, magnitude)
-    total = ((total + (1 << 31)) & 0xffffffff) - (1 << 31)
+    total = ((total + (1 << 31)) & 0xFFFFFFFF) - (1 << 31)
     mag = np.abs(total)
     # Every positive 32-bit magnitude has an exact double representation.
     lead = np.frexp(mag.astype(np.float64))[1].astype(np.int64) - 1
@@ -184,7 +188,7 @@ def _inner_chunk(a, b, accumulator):
     sig, lead = np.where(carry, sig >> 1, sig), lead + carry
     exponent = lead + anchor - 31 + 127
     result = ((total < 0).astype(np.int64) << 15) | (exponent << 7) | (sig & 127)
-    result = np.where(exponent >= 255, ((total < 0).astype(np.int64) << 15) | 0x7f7f, result)
+    result = np.where(exponent >= 255, ((total < 0).astype(np.int64) << 15) | 0x7F7F, result)
     return np.where((total == 0) | (exponent <= 0), 0, result).astype(np.uint16)
 
 

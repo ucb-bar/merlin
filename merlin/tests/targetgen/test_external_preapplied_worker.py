@@ -370,9 +370,7 @@ def test_preapplied_native_normalization_requires_selected_manifest_and_source_i
 
     from merlin.targetgen import _external_quantization_capture as capture
 
-    identity = {"source_export_sha256": "1" * 64,
-                "quantization_id": "2" * 64,
-                "quantization_plan_sha256": "3" * 64}
+    identity = {"source_export_sha256": "1" * 64, "quantization_id": "2" * 64, "quantization_plan_sha256": "3" * 64}
     manifest = {**identity, "schema": "m2m.quantization_manifest.v2"}
     digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     seen = []
@@ -381,7 +379,10 @@ def test_preapplied_native_normalization_requires_selected_manifest_and_source_i
         normalize_capture=lambda module, selected: seen.append(selected) or module,
     )
     selected = capture.normalization_options(
-        loader, ("", "", ""), preapplied_identity=identity, manifest_sha256=digest,
+        loader,
+        ("", "", ""),
+        preapplied_identity=identity,
+        manifest_sha256=digest,
     )
     sentinel = object()
     assert selected["normalization_manifest"] == manifest
@@ -389,10 +390,15 @@ def test_preapplied_native_normalization_requires_selected_manifest_and_source_i
     assert seen == [manifest]
     with pytest.raises(ValueError, match="manifest differs"):
         capture.normalization_options(
-            loader, ("", "", ""), preapplied_identity=identity, manifest_sha256="0" * 64,
+            loader,
+            ("", "", ""),
+            preapplied_identity=identity,
+            manifest_sha256="0" * 64,
         )
     with pytest.raises(ValueError, match="quantization_id differs"):
         capture.normalization_options(
-            loader, ("", "", ""),
-            preapplied_identity={**identity, "quantization_id": "0" * 64}, manifest_sha256=digest,
+            loader,
+            ("", "", ""),
+            preapplied_identity={**identity, "quantization_id": "0" * 64},
+            manifest_sha256=digest,
         )

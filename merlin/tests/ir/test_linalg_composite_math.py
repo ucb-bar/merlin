@@ -52,13 +52,15 @@ def _body(kind: str) -> str:
             "<{fastmath = #arith.fastmath<none>}> : (f32, f32) -> f32"
         )
     if kind == "sigmoid_f32":
-        return "\n        ".join((
-            '%one = "arith.constant"() <{value = 1.000000e+00 : f32}> : () -> f32',
-            '%negative = "arith.negf"(%input) : (f32) -> f32',
-            '%exponential = "math.exp"(%negative) : (f32) -> f32',
-            '%denominator = "arith.addf"(%one, %exponential) : (f32, f32) -> f32',
-            '%value = "arith.divf"(%one, %denominator) : (f32, f32) -> f32',
-        ))
+        return "\n        ".join(
+            (
+                '%one = "arith.constant"() <{value = 1.000000e+00 : f32}> : () -> f32',
+                '%negative = "arith.negf"(%input) : (f32) -> f32',
+                '%exponential = "math.exp"(%negative) : (f32) -> f32',
+                '%denominator = "arith.addf"(%one, %exponential) : (f32, f32) -> f32',
+                '%value = "arith.divf"(%one, %denominator) : (f32, f32) -> f32',
+            )
+        )
     if kind == "tanh_gelu_f32":
         # Public tanh approximation coefficients; no captured model source.
         return "\n        ".join(

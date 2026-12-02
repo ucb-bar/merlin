@@ -114,8 +114,14 @@ def test_pruning_many_interleaved_inputs_round_trips():
     type_ = TensorType((2,), "f32", "raw-bit-pattern")
     inputs = tuple(SemanticNode(f"arg{i}", "input", (), type_, effect="input") for i in range(9))
     out = SemanticNode("out", "concat", ("arg1", "arg4", "arg8"), replace(type_, shape=(6,)), (("axis", 0),))
-    source = KernelRequest((*inputs, out), ("out",), ("external",),
-                           tuple((node.id, "external") for node in inputs), "synthetic", lowering_policy="diagnostic")
+    source = KernelRequest(
+        (*inputs, out),
+        ("out",),
+        ("external",),
+        tuple((node.id, "external") for node in inputs),
+        "synthetic",
+        lowering_policy="diagnostic",
+    )
     pruned, receipt = prune_unused_inputs(source, [f"arg{i}" for i in range(9)])
     assert [key for key, _ in pruned.input_storages] == ["arg1", "arg4", "arg8"]
     assert verify_unused_input_pruning(pruned, receipt).digest() == source.digest()

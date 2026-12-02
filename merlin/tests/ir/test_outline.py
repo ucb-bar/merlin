@@ -113,10 +113,14 @@ def test_positive_zero_splat_stays_inside_outlined_matmul():
     assert len(outlined.dispatches) == 1
     dispatch = outlined.dispatches[0]
     assert dispatch.n_operands == 2
-    kernel = next(op for op in outlined.module.body.block.ops
-                  if op.name == "func.func" and op.sym_name.data == dispatch.symbol)
+    kernel = next(
+        op for op in outlined.module.body.block.ops if op.name == "func.func" and op.sym_name.data == dispatch.symbol
+    )
     assert [op.name for op in kernel.body.block.ops] == [
-        "arith.constant", "tensor.splat", "linalg.matmul", "func.return",
+        "arith.constant",
+        "tensor.splat",
+        "linalg.matmul",
+        "func.return",
     ]
 
     def printed(module):
@@ -128,7 +132,10 @@ def test_positive_zero_splat_stays_inside_outlined_matmul():
     assert retained["host_initializer_check_count"] == 1
     external = externalize_dispatches(outlined, [dispatch.symbol])
     selected = _check_entry_dataflow(
-        SPLAT_MATMUL, printed(external.module), "forward", [dispatch.symbol],
+        SPLAT_MATMUL,
+        printed(external.module),
+        "forward",
+        [dispatch.symbol],
     )
     assert selected["native_external_call_count"] == 1
     assert selected["native_zero_initialization_obligation_count"] == 1
@@ -138,8 +145,10 @@ def test_positive_zero_splat_stays_inside_outlined_matmul():
     external_negative = externalize_dispatches(negative, [negative.dispatches[0].symbol])
     with pytest.raises(ValueError, match="nonzero or unknown initializer"):
         _check_entry_dataflow(
-            negative_zero, printed(external_negative.module),
-            "forward", [negative.dispatches[0].symbol],
+            negative_zero,
+            printed(external_negative.module),
+            "forward",
+            [negative.dispatches[0].symbol],
         )
 
 
@@ -163,8 +172,9 @@ def test_retained_generic_keeps_splat_and_captured_scalar_wiring():
     assert checked["host_defined_call_count"] == 1
     assert checked["host_initializer_check_count"] == 1
 
-    kernel = next(op for op in outlined.module.body.block.ops
-                  if op.name == "func.func" and "$kernel_" in op.sym_name.data)
+    kernel = next(
+        op for op in outlined.module.body.block.ops if op.name == "func.func" and "$kernel_" in op.sym_name.data
+    )
     generic = next(op for op in kernel.body.block.ops if op.name == "linalg.generic")
     additions = [op for op in generic.regions[0].block.ops if op.name == "arith.addf"]
     additions[1].operands[1] = kernel.body.block.args[1]
@@ -182,9 +192,7 @@ def test_externalize_exact_dispatch_keeps_driver_and_other_kernel():
     first, second = (dispatch.symbol for dispatch in outlined.dispatches)
     selected = externalize_dispatches(outlined, [first])
 
-    functions = {
-        op.sym_name.data: op for op in selected.module.body.block.ops if isinstance(op, func.FuncOp)
-    }
+    functions = {op.sym_name.data: op for op in selected.module.body.block.ops if isinstance(op, func.FuncOp)}
     assert selected.symbols == (first,)
     assert not functions[first].body.blocks
     assert functions[second].body.blocks

@@ -83,7 +83,10 @@ def test_one_bounded_scale_register_per_command_is_a_per_tensor_readout() -> Non
     assert facet.scale_granularities == ("tensor",)
     assert facet.rungs_for("scale_granularities") == ("register_layout",)
     assert (facet.element_dtype, facet.output_dtype, facet.accumulator_dtype, facet.accumulator_kind) == (
-        "i8", "i8", "i32", "addressable"
+        "i8",
+        "i8",
+        "i32",
+        "addressable",
     )
     assert set(facet.register_stages) == {"activation", "pool"}
     assert facet.zero_point_carried is False and not facet.unknown

@@ -17,8 +17,13 @@ SOURCE = HERE / "gate32_runtime_pack_32_overlapped.mlir"
 MODEL = HERE / "evidence/smolvla-gate32-runtime-pack-stream-model-v1.json"
 COMMITTED = HERE / "board_runners" / CASE
 SCENARIOS = (
-    "pass", "corrupt", "timeout", "stop_failure", "vm_restore_failure",
-    "im_restore_failure", "identity_mismatch",
+    "pass",
+    "corrupt",
+    "timeout",
+    "stop_failure",
+    "vm_restore_failure",
+    "im_restore_failure",
+    "identity_mismatch",
 )
 
 
@@ -39,11 +44,18 @@ def main() -> None:
         parser.error("output must be fresh and within the managed task .tmp")
     args.out_dir.mkdir(parents=True)
     generated = args.out_dir / CASE
-    prep = prepare(SimpleNamespace(
-        panels=32, fixture=args.fixture, fixture_receipt=args.fixture_receipt,
-        source=SOURCE, model_receipt=MODEL, atlas_source=args.atlas_source,
-        atlas_bin=args.atlas_bin, out=generated,
-    ))
+    prep = prepare(
+        SimpleNamespace(
+            panels=32,
+            fixture=args.fixture,
+            fixture_receipt=args.fixture_receipt,
+            source=SOURCE,
+            model_receipt=MODEL,
+            atlas_source=args.atlas_source,
+            atlas_bin=args.atlas_bin,
+            out=generated,
+        )
+    )
     if not prep["board_ready"] or prep["board_executed"] or prep["requires_dram"]:
         raise ValueError("runner admission contract differs")
     hashes = {}
@@ -55,9 +67,15 @@ def main() -> None:
     scenarios = {}
     for scenario in SCENARIOS:
         run = subprocess.run(
-            ["tclsh", str(HERE / "dry_run_gate32_runtime_pack_stream_runner.tcl"),
-             scenario, str(COMMITTED / "run.openocd.tcl")],
-            check=True, capture_output=True, text=True,
+            [
+                "tclsh",
+                str(HERE / "dry_run_gate32_runtime_pack_stream_runner.tcl"),
+                scenario,
+                str(COMMITTED / "run.openocd.tcl"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
         )
         log = run.stdout
         expected = "RUN_RESULT=PASS" if scenario == "pass" else "RUN_RESULT=FAIL"

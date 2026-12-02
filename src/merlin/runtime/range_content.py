@@ -1,4 +1,5 @@
 """Caller-owned exact-byte retention policy for synchronous target write hooks."""
+
 from __future__ import annotations
 
 
@@ -10,6 +11,7 @@ class RangeContentSession:
     invalidate first, including failed/partial writes. Unknown mutations and
     reset must invalidate the session; target launch errors clear every entry.
     """
+
     def __init__(self, *, max_bytes, max_entries=4096):
         if type(max_bytes) is not int or max_bytes <= 0 or type(max_entries) is not int or max_entries <= 0:
             raise ValueError("content retention requires positive bounds")
@@ -69,7 +71,10 @@ class RangeContentSession:
         self.writes += 1
         self.written_bytes += len(snapshot)
         if len(snapshot) <= self.max_bytes:
-            if len(self.entries) == self.max_entries or sum(len(value) for value in self.entries.values()) + len(snapshot) > self.max_bytes:
+            if (
+                len(self.entries) == self.max_entries
+                or sum(len(value) for value in self.entries.values()) + len(snapshot) > self.max_bytes
+            ):
                 self.entries.clear()
                 self.evictions += 1
             self.entries[key] = snapshot
@@ -96,9 +101,15 @@ class RangeContentSession:
 
     def close(self):
         self._idle()
-        record = dict(hits=self.hits, skipped_bytes=self.skipped_bytes, writes=self.writes,
-                      written_bytes=self.written_bytes, evictions=self.evictions,
-                      failures=self.failures, invalidations=self.invalidations)
+        record = dict(
+            hits=self.hits,
+            skipped_bytes=self.skipped_bytes,
+            writes=self.writes,
+            written_bytes=self.written_bytes,
+            evictions=self.evictions,
+            failures=self.failures,
+            invalidations=self.invalidations,
+        )
         self.entries.clear()
         self.closed = True
         return record

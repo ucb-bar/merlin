@@ -90,7 +90,13 @@ def main() -> None:
     operand_manifest = json.loads(operand_manifest_bytes)
     if operand_manifest["matrix_shape"] != [256, 1152, 588]:
         raise ValueError("source patch shape changed")
-    for name in ("patches-e4m3.bin", "weights-e4m3.bin", "source-output-f32.bin", "format-output-f32.bin", "bias-f32.bin"):
+    for name in (
+        "patches-e4m3.bin",
+        "weights-e4m3.bin",
+        "source-output-f32.bin",
+        "format-output-f32.bin",
+        "bias-f32.bin",
+    ):
         payload = (args.operands / name).read_bytes()
         if digest(payload) != operand_manifest["files"][name]["sha256"]:
             raise ValueError(f"source or format reference changed: {name}")
@@ -136,9 +142,13 @@ def main() -> None:
                 first = raw
             elif raw != first:
                 raise ValueError("matrix tile outputs differ across repetitions")
-        if tile_index == 0 and args.observation_report is None and (
-            first != (bundle / "mxu1-sample-00.bin").read_bytes()
-            or measured["samples"][0]["device_cycles"] != tile_receipt["samples"][0]["device_cycles"]
+        if (
+            tile_index == 0
+            and args.observation_report is None
+            and (
+                first != (bundle / "mxu1-sample-00.bin").read_bytes()
+                or measured["samples"][0]["device_cycles"] != tile_receipt["samples"][0]["device_cycles"]
+            )
         ):
             raise ValueError("first matrix tile differs from sealed comparison")
         rows.append(

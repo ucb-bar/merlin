@@ -39,13 +39,14 @@ def request_for(operation, shape=(2, 3, 5), axis=1, boolean=False):
         }
     elif operation in {"i64_min_value", "i64_first_min_index", "i64_cumsum"}:
         if operation != "i64_cumsum":
-            output = replace(integer, shape=shape[:axis] + shape[axis + 1:])
+            output = replace(integer, shape=shape[:axis] + shape[axis + 1 :])
         maps = ()
         attrs = {
             "axis": axis,
             "minimum_index_bits": max(2, max(shape).bit_length() + 1),
-            "numeric_semantics": ("signed-i64-prefix-sum-wrap-v1" if operation == "i64_cumsum"
-                                  else "signed-i64-min-first-index-v1"),
+            "numeric_semantics": (
+                "signed-i64-prefix-sum-wrap-v1" if operation == "i64_cumsum" else "signed-i64-min-first-index-v1"
+            ),
         }
     else:
         if operation.startswith("signed_"):
@@ -216,9 +217,11 @@ def test_minimum_scalar_result_and_changed_attributes(tmp_path, operation):
     function = compile_c(tmp_path, files)
     values = {"x": TensorValue(source.nodes[0].type, (-(1 << 63), -(1 << 63), (1 << 63) - 1))}
     check_call(function, source, values, (-(1 << 63) if operation == "i64_min_value" else 0,))
-    for wrong in (replace(source.nodes[-1], attrs=()),
-                  replace(source.nodes[-1], index_maps=pointwise_identity_maps(1, 1)),
-                  replace(source.nodes[-1], type=TensorType((1,), "i64", "signed-i64"))):
+    for wrong in (
+        replace(source.nodes[-1], attrs=()),
+        replace(source.nodes[-1], index_maps=pointwise_identity_maps(1, 1)),
+        replace(source.nodes[-1], type=TensorType((1,), "i64", "signed-i64")),
+    ):
         with pytest.raises(ValueError):
             emit_integer_c(replace(source, nodes=(*source.nodes[:-1], wrong)), "invalid")
 

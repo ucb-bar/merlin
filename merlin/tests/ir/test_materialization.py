@@ -1,14 +1,20 @@
 """Canonical materialization identities do not weaken artifact authentication."""
 
-from dataclasses import replace
 import unittest
+from dataclasses import replace
 
 from merlin.semantic_compiler.codegen import CodegenOptions, codegen_options, materialization_cache
 from merlin.semantic_compiler.materialization import (
-    MaterializationCache, canonical_request_record, materialization_key,
+    MaterializationCache,
+    canonical_request_record,
+    materialization_key,
 )
 from merlin.semantic_compiler.model import (
-    ConstantBinding, KernelRequest, SemanticNode, TensorType, pointwise_identity_maps,
+    ConstantBinding,
+    KernelRequest,
+    SemanticNode,
+    TensorType,
+    pointwise_identity_maps,
 )
 
 
@@ -16,15 +22,24 @@ def request(prefix="a", *, source_identity="source"):
     tensor = TensorType((1,), "bf16", "raw-bit-pattern")
     left, right, constant, output = (prefix + name for name in ("left", "right", "constant", "output"))
     return KernelRequest(
-        nodes=(SemanticNode(left, "input", (), tensor, effect="input"),
-               SemanticNode(right, "input", (), tensor, effect="input"),
-               SemanticNode(constant, "constant", (), tensor, effect="constant"),
-               SemanticNode(output, "add", (left, right, constant), tensor,
-                            attrs=(("numeric_semantics", "exact"), ("prov.location", prefix)),
-                            index_maps=pointwise_identity_maps(1, 3))),
-        outputs=(output,), output_storages=("external",),
+        nodes=(
+            SemanticNode(left, "input", (), tensor, effect="input"),
+            SemanticNode(right, "input", (), tensor, effect="input"),
+            SemanticNode(constant, "constant", (), tensor, effect="constant"),
+            SemanticNode(
+                output,
+                "add",
+                (left, right, constant),
+                tensor,
+                attrs=(("numeric_semantics", "exact"), ("prov.location", prefix)),
+                index_maps=pointwise_identity_maps(1, 3),
+            ),
+        ),
+        outputs=(output,),
+        output_storages=("external",),
         input_storages=((left, "external"), (right, "external")),
-        target_identity="test-target", source_identity=source_identity,
+        target_identity="test-target",
+        source_identity=source_identity,
         constants=(ConstantBinding(constant, "bf16-le-raw", "803f"),),
         physical_extents=((left, 1), (right, 1), (constant, 1)),
         boundary_layouts=((left, "contiguous"), (right, "contiguous"), (constant, "contiguous")),
@@ -33,8 +48,11 @@ def request(prefix="a", *, source_identity="source"):
 
 
 def key(source, **kwargs):
-    choices = dict(target_choice={"provider": "test", "engine": "native"},
-                   options=CodegenOptions(), compilation_identity={"snapshot": "snapshot-1", "toolchain": "tools-1"})
+    choices = dict(
+        target_choice={"provider": "test", "engine": "native"},
+        options=CodegenOptions(),
+        compilation_identity={"snapshot": "snapshot-1", "toolchain": "tools-1"},
+    )
     choices.update(kwargs)
     return materialization_key(source, **choices)
 
@@ -50,7 +68,9 @@ class MaterializationIdentityTest(unittest.TestCase):
     def test_source_identity_requires_explicit_provenance_policy(self):
         left, right = request(source_identity="a" * 64), request(source_identity="b" * 64)
         self.assertNotEqual(key(left), key(right))
-        self.assertEqual(key(left, source_identity_policy="provenance"), key(right, source_identity_policy="provenance"))
+        self.assertEqual(
+            key(left, source_identity_policy="provenance"), key(right, source_identity_policy="provenance")
+        )
         with self.assertRaises(ValueError):
             canonical_request_record(left, source_identity_policy="automatic")
 
@@ -71,15 +91,20 @@ class MaterializationIdentityTest(unittest.TestCase):
             replace(source, physical_extents=tuple((name, 2) for name, _ in source.physical_extents)),
             replace(source, boundary_layouts=tuple((name, "transposed") for name, _ in source.boundary_layouts)),
             replace(source, output_layouts=("transposed",)),
-            replace(source, nodes=(*source.nodes[:-1], replace(node, type=replace(node.type, numerical_policy="different")))),
+            replace(
+                source, nodes=(*source.nodes[:-1], replace(node, type=replace(node.type, numerical_policy="different")))
+            ),
         ]
         for variant in variants:
             with self.subTest(variant=variant):
                 self.assertNotEqual(key(source), key(variant))
         self.assertNotEqual(key(source), key(source, target_choice={"provider": "other"}))
         self.assertNotEqual(key(source), key(source, compilation_identity={"snapshot": "snapshot-2"}))
-        for options in (CodegenOptions(reduction_unroll="2"), CodegenOptions(program_size_limit_bytes=1024),
-                        CodegenOptions(io_memory_bytes=2048)):
+        for options in (
+            CodegenOptions(reduction_unroll="2"),
+            CodegenOptions(program_size_limit_bytes=1024),
+            CodegenOptions(io_memory_bytes=2048),
+        ):
             self.assertNotEqual(key(source), key(source, options=options))
 
     def test_attribute_string_values_are_not_renamed(self):

@@ -633,6 +633,7 @@ def _named_matmul_maps_are_default(op) -> bool:
 def _verify_source_floating_matmul(op) -> None:
     """Check a closed ordinary floating contraction without choosing its order."""
     from .precision_intake import _check_matmul_body
+
     if set(op.properties) != {"indexing_maps", "operandSegmentSizes"} or any(
         not key.startswith("prov.") for key in op.attributes
     ):
@@ -648,10 +649,13 @@ def _verify_bf16_zero_fill(op) -> None:
     """Preserve the authored scalar in a closed positive-zero fill body."""
     if any(not key.startswith("prov.") for key in op.attributes):
         raise LinalgBridgeError("BF16 zero fill has unknown attributes")
-    if (len(op.regions) != 1 or len(op.regions[0].blocks) != 1
-            or len(op.regions[0].block.args) != 2
-            or tuple(item.name for item in op.regions[0].block.ops) != ("linalg.yield",)
-            or tuple(op.regions[0].block.last_op.operands) != (op.regions[0].block.args[0],)):
+    if (
+        len(op.regions) != 1
+        or len(op.regions[0].blocks) != 1
+        or len(op.regions[0].block.args) != 2
+        or tuple(item.name for item in op.regions[0].block.ops) != ("linalg.yield",)
+        or tuple(op.regions[0].block.last_op.operands) != (op.regions[0].block.args[0],)
+    ):
         raise LinalgBridgeError("BF16 zero fill scalar body differs from its source value")
     try:
         op.verify()

@@ -1,7 +1,6 @@
 """Validate the UART result transcript emitted by an admitted full host."""
 
 
-
 def _is_decimal(text):
     """True for a non-empty run of ASCII digits."""
     return text.isascii() and text.isdigit()
@@ -29,8 +28,11 @@ def verify(raw, name, launches, *, progress_launches=None):
             if key in values:
                 raise ValueError("duplicate full-host UART result field")
             values[key] = value
-        if (values.get("name") != name or values.get("launches_expected") != str(launches)
-                or not _is_decimal(values.get("launches_completed", ""))):
+        if (
+            values.get("name") != name
+            or values.get("launches_expected") != str(launches)
+            or not _is_decimal(values.get("launches_completed", ""))
+        ):
             raise ValueError("UART workload or launch identity differs")
         count = int(values["launches_completed"])
         if finished or kind == "FAIL":

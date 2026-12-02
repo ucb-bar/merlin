@@ -126,8 +126,11 @@ def test_deterministic_resource_budget_is_fail_closed_and_has_no_wall_deadline(m
 
     monkeypatch.setattr(allocation, "monotonic", no_clock)
     bank = StorageBank("a", "ram", 256, "byte")
-    buffers = (Buffer("inputs", "a", 4, 0, 1), Buffer("outputs", "a", 1, 0, 1),
-               Buffer("view", "a", 1, 0, 1, view_of="inputs", view_offset=2))
+    buffers = (
+        Buffer("inputs", "a", 4, 0, 1),
+        Buffer("outputs", "a", 1, 0, 1),
+        Buffer("view", "a", 1, 0, 1, view_of="inputs", view_offset=2),
+    )
     result = allocate_buffers(buffers, (bank,), timeout_ms=None, rlimit=1_000_000)
     assert result.status == "sat"
     assert dict(result.addresses) == {"inputs": 0, "outputs": 4, "view": 2}
@@ -141,14 +144,17 @@ def test_deterministic_resource_budget_is_fail_closed_and_has_no_wall_deadline(m
 
 
 def test_same_lifetime_frames_and_views_have_lexicographic_addresses():
-    bank = StorageBank('external', 'test', 129, 'tile', 2)
-    buffers = (Buffer('inputs', bank.name, 5, 0, 1), Buffer('outputs', bank.name, 3, 0, 1),
-               Buffer('input0', bank.name, 1, 0, 1, view_of='inputs'),
-               Buffer('input4', bank.name, 1, 0, 1, view_of='inputs', view_offset=4),
-               Buffer('output2', bank.name, 1, 0, 1, view_of='outputs', view_offset=2))
+    bank = StorageBank("external", "test", 129, "tile", 2)
+    buffers = (
+        Buffer("inputs", bank.name, 5, 0, 1),
+        Buffer("outputs", bank.name, 3, 0, 1),
+        Buffer("input0", bank.name, 1, 0, 1, view_of="inputs"),
+        Buffer("input4", bank.name, 1, 0, 1, view_of="inputs", view_offset=4),
+        Buffer("output2", bank.name, 1, 0, 1, view_of="outputs", view_offset=2),
+    )
     result = allocate_buffers(buffers, (bank,))
-    assert result.status == 'sat'
-    assert dict(result.addresses) == {'inputs': 0, 'outputs': 6, 'input0': 0, 'input4': 4, 'output2': 8}
+    assert result.status == "sat"
+    assert dict(result.addresses) == {"inputs": 0, "outputs": 6, "input0": 0, "input4": 4, "output2": 8}
     assert all(item.fixed_start is None for item in buffers)
     check_buffer_allocation(buffers, (bank,), dict(result.addresses))
 
@@ -156,44 +162,59 @@ def test_same_lifetime_frames_and_views_have_lexicographic_addresses():
 def test_same_lifetime_proposal_preserves_exact_enumerated_lexicographic_optimum():
     rng = random.Random(107)
     for _ in range(32):
-        bank = StorageBank('a', 'test', rng.randrange(3, 8), 'tile')
-        buffers = tuple(Buffer(str(i), 'a', rng.randrange(1, 4), 0, 1, alignment=rng.choice((1, 2)))
-                        for i in range(3))
-        expected = next((positions for positions in product(range(bank.capacity), repeat=3)
-            if all(position % item.alignment == 0 and position + item.extent <= bank.capacity
-                   for position, item in zip(positions, buffers))
-            and all(positions[i] + buffers[i].extent <= positions[j]
-                    or positions[j] + buffers[j].extent <= positions[i]
-                    for i in range(3) for j in range(i))), None)
+        bank = StorageBank("a", "test", rng.randrange(3, 8), "tile")
+        buffers = tuple(Buffer(str(i), "a", rng.randrange(1, 4), 0, 1, alignment=rng.choice((1, 2))) for i in range(3))
+        expected = next(
+            (
+                positions
+                for positions in product(range(bank.capacity), repeat=3)
+                if all(
+                    position % item.alignment == 0 and position + item.extent <= bank.capacity
+                    for position, item in zip(positions, buffers)
+                )
+                and all(
+                    positions[i] + buffers[i].extent <= positions[j] or positions[j] + buffers[j].extent <= positions[i]
+                    for i in range(3)
+                    for j in range(i)
+                )
+            ),
+            None,
+        )
         result = allocate_buffers(buffers, (bank,))
-        assert result.status == ('unsat' if expected is None else 'sat')
+        assert result.status == ("unsat" if expected is None else "sat")
         if expected is not None:
             assert tuple(dict(result.addresses)[item.name] for item in buffers) == expected
 
 
 def test_valid_proposal_still_requires_satisfiable_solver_query():
     from unittest.mock import MagicMock, patch
+
     import z3
 
-    bank = StorageBank('a', 'test', 19, 'tile')
-    buffers = (Buffer('input', 'a', 3, 0, 1), Buffer('output', 'a', 2, 0, 1))
+    bank = StorageBank("a", "test", 19, "tile")
+    buffers = (Buffer("input", "a", 3, 0, 1), Buffer("output", "a", 2, 0, 1))
     solver = MagicMock()
     solver.check.return_value = z3.unknown
-    solver.reason_unknown.return_value = 'forced solver exhaustion'
-    with patch('z3.Solver', return_value=solver):
+    solver.reason_unknown.return_value = "forced solver exhaustion"
+    with patch("z3.Solver", return_value=solver):
         result = allocate_buffers(buffers, (bank,))
-    assert result.status == 'unknown' and result.reason == 'forced solver exhaustion'
+    assert result.status == "unknown" and result.reason == "forced solver exhaustion"
     solver.check.assert_called_once()
 
 
 def test_invalid_proposal_fails_independent_checker_before_solver():
     from unittest.mock import patch
 
-    bank = StorageBank('a', 'test', 19, 'tile')
-    buffers = (Buffer('input', 'a', 3, 0, 1), Buffer('output', 'a', 2, 0, 1))
-    with patch('merlin.semantic_compiler.buffer_allocation.first_fit_buffer_assignment',
-               return_value={'input': 0, 'output': 0}), patch('z3.Solver') as solver:
-        with pytest.raises(ValueError, match='overlap'):
+    bank = StorageBank("a", "test", 19, "tile")
+    buffers = (Buffer("input", "a", 3, 0, 1), Buffer("output", "a", 2, 0, 1))
+    with (
+        patch(
+            "merlin.semantic_compiler.buffer_allocation.first_fit_buffer_assignment",
+            return_value={"input": 0, "output": 0},
+        ),
+        patch("z3.Solver") as solver,
+    ):
+        with pytest.raises(ValueError, match="overlap"):
             allocate_buffers(buffers, (bank,))
     solver.assert_not_called()
 
@@ -201,36 +222,43 @@ def test_invalid_proposal_fails_independent_checker_before_solver():
 def test_ineligible_lifetimes_fixed_persistence_and_interleaved_views_keep_solver_path():
     from unittest.mock import patch
 
-    bank = StorageBank('a', 'test', 9, 'tile')
+    bank = StorageBank("a", "test", 9, "tile")
     variants = (
-        (Buffer('a', 'a', 2, 0, 1), Buffer('b', 'a', 2, 2, 3)),
-        (Buffer('a', 'a', 2, 0, 1, fixed_start=2), Buffer('b', 'a', 2, 0, 1)),
-        (Buffer('a', 'a', 2, 0, 1, persistent=True), Buffer('b', 'a', 2, 0, 1)),
-        (Buffer('a', 'a', 2, 0, 1), Buffer('view', 'a', 1, 0, 1, view_of='a'), Buffer('b', 'a', 2, 0, 1)),
+        (Buffer("a", "a", 2, 0, 1), Buffer("b", "a", 2, 2, 3)),
+        (Buffer("a", "a", 2, 0, 1, fixed_start=2), Buffer("b", "a", 2, 0, 1)),
+        (Buffer("a", "a", 2, 0, 1, persistent=True), Buffer("b", "a", 2, 0, 1)),
+        (Buffer("a", "a", 2, 0, 1), Buffer("view", "a", 1, 0, 1, view_of="a"), Buffer("b", "a", 2, 0, 1)),
     )
-    with patch('merlin.semantic_compiler.buffer_allocation.first_fit_buffer_assignment') as propose:
+    with patch("merlin.semantic_compiler.buffer_allocation.first_fit_buffer_assignment") as propose:
         for buffers in variants:
             result = allocate_buffers(buffers, (bank,))
-            assert result.status == 'sat'
+            assert result.status == "sat"
             check_buffer_allocation(buffers, (bank,), dict(result.addresses))
     propose.assert_not_called()
 
 
 def test_allocation_wall_budget_defaults_context_and_explicit_precedence():
     from unittest.mock import MagicMock, patch
+
     import z3
+
     from merlin.semantic_compiler.buffer_allocation import allocation_wall_budget, current_allocation_wall_budget_ms
 
-    bank = StorageBank('a', 'test', 19, 'tile')
-    buffers = (Buffer('fixed', 'a', 3, 0, 1, fixed_start=0),)
+    bank = StorageBank("a", "test", 19, "tile")
+    buffers = (Buffer("fixed", "a", 3, 0, 1, fixed_start=0),)
+
     def observed_timeout(**kwargs):
         solver = MagicMock()
         solver.check.return_value = z3.unknown
-        solver.reason_unknown.return_value = 'forced unknown'
-        with patch('z3.Solver', return_value=solver), patch('merlin.semantic_compiler.buffer_allocation.monotonic', return_value=0):
+        solver.reason_unknown.return_value = "forced unknown"
+        with (
+            patch("z3.Solver", return_value=solver),
+            patch("merlin.semantic_compiler.buffer_allocation.monotonic", return_value=0),
+        ):
             result = allocate_buffers(buffers, (bank,), **kwargs)
-        assert result.status == 'unknown' and result.reason == 'forced unknown'
-        return next(call.kwargs['timeout'] for call in solver.set.call_args_list if 'timeout' in call.kwargs)
+        assert result.status == "unknown" and result.reason == "forced unknown"
+        return next(call.kwargs["timeout"] for call in solver.set.call_args_list if "timeout" in call.kwargs)
+
     assert current_allocation_wall_budget_ms() == 1000
     assert observed_timeout() == 1000
     with allocation_wall_budget(30000):
@@ -249,27 +277,32 @@ def test_allocation_wall_budget_restores_on_error_and_rejects_invalid_values():
 
     with pytest.raises(RuntimeError):
         with allocation_wall_budget(71):
-            raise RuntimeError('test')
+            raise RuntimeError("test")
     assert current_allocation_wall_budget_ms() == 1000
     for value in (0, -1, True, 1.5, None):
         with pytest.raises(ValueError):
             with allocation_wall_budget(value):
-                raise AssertionError('invalid budget entered')
+                raise AssertionError("invalid budget entered")
 
 
 def test_context_budget_does_not_admit_an_exhausted_wall_deadline():
     from unittest.mock import patch
+
     from merlin.semantic_compiler.buffer_allocation import allocation_wall_budget
 
-    bank = StorageBank('a', 'test', 19, 'tile')
-    buffers = (Buffer('input', 'a', 3, 0, 1), Buffer('output', 'a', 2, 0, 1))
-    with allocation_wall_budget(30000), patch('merlin.semantic_compiler.buffer_allocation.monotonic', side_effect=(0, 31)):
+    bank = StorageBank("a", "test", 19, "tile")
+    buffers = (Buffer("input", "a", 3, 0, 1), Buffer("output", "a", 2, 0, 1))
+    with (
+        allocation_wall_budget(30000),
+        patch("merlin.semantic_compiler.buffer_allocation.monotonic", side_effect=(0, 31)),
+    ):
         result = allocate_buffers(buffers, (bank,))
-    assert result.status == 'unknown' and result.reason == 'buffer allocation time budget exhausted'
+    assert result.status == "unknown" and result.reason == "buffer allocation time budget exhausted"
 
 
 def test_allocation_wall_budget_is_context_local_across_threads():
     import threading
+
     from merlin.semantic_compiler.buffer_allocation import allocation_wall_budget, current_allocation_wall_budget_ms
 
     observed = []

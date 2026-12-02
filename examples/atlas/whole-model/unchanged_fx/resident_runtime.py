@@ -1,12 +1,13 @@
 """Qualification-only persistent-IMEM bridge; see the example README recipe."""
+
+import json
 from dataclasses import replace
 from hashlib import sha256
-import json
 
-from npu_model.functional import FunctionalResult
-from npu_model.functional.program import FunctionalInstruction, FunctionalProgram
 from functional_runtime import FunctionalModelRuntime, PhysicalFunctionalInterpreter, PhysicalFunctionalState
 from model_runtime import authenticate_model, check_immutable_memory
+from npu_model.functional import FunctionalResult
+from npu_model.functional.program import FunctionalInstruction, FunctionalProgram
 from program_residency import NativeProgramResidency
 
 
@@ -16,6 +17,7 @@ class SelectedDelayInterpreter(PhysicalFunctionalInterpreter):
     This separately recorded control adapter agrees with the existing selected
     JAL reference sentinel. It does not establish a new hardware qualification.
     """
+
     def run(self, program, *, max_instructions=1_000_000, dram=None, vmem=None):
         if type(max_instructions) is not int or max_instructions <= 0:
             raise ValueError("max_instructions must be a positive integer")
@@ -56,19 +58,21 @@ class ResidentFunctionalModelRuntime(FunctionalModelRuntime):
     the entire persistent IMEM is decoded/re-encoded and executed from PC zero.
     Original plans remain authoritative for memory and immutable-footprint guards.
     """
+
     def __init__(self, atlas_root, model_root, images, output, **options):
         self._executing = False
         super().__init__(atlas_root, model_root, images, output, **options)
-        self.residency = NativeProgramResidency(atlas_root, images, self.output / "residency-native",
-                                               busy=lambda: self._executing)
+        self.residency = NativeProgramResidency(
+            atlas_root, images, self.output / "residency-native", busy=lambda: self._executing
+        )
         self.mapped_programs = {}
         # Existing selected-core sentinel: observable JAL link and delay slot.
-        words = (0x00000613, 0x0080056f, 0x00100613, 0x00200613,
-                 0x00400613, 0x00c505b3, 0xc1059073, 0x00000073)
+        words = (0x00000613, 0x0080056F, 0x00100613, 0x00200613, 0x00400613, 0x00C505B3, 0xC1059073, 0x00000073)
         sentinel = self._decode(b"".join(word.to_bytes(4, "little") for word in words), allow_csr=True)
         result = SelectedDelayInterpreter(replace(self.functional_config, dram_size=32)).run(sentinel)
-        self.delay_sentinel = {key: result.state.read_xrf(index)
-                               for key, index in (("x10", 10), ("x12", 12), ("x11", 11))}
+        self.delay_sentinel = {
+            key: result.state.read_xrf(index) for key, index in (("x10", 10), ("x12", 12), ("x11", 11))
+        }
         if self.delay_sentinel != dict(x10=2, x12=1, x11=3):
             self.residency.finish()
             raise AssertionError("selected-core JAL delay-slot sentinel differs")
@@ -76,6 +80,7 @@ class ResidentFunctionalModelRuntime(FunctionalModelRuntime):
 
     def _decode(self, raw, *, allow_csr=False):
         from tools.check_program_decode import decode_binary
+
         decoded = decode_binary(self.inventory, raw)
         entries = []
         for index, row in enumerate(decoded["instructions"]):
@@ -117,11 +122,16 @@ class ResidentFunctionalModelRuntime(FunctionalModelRuntime):
             initial = bytes(memoryview(self.memory)[:active_bytes])
             self._executing = True
             try:
-                result = SelectedDelayInterpreter(replace(self.functional_config, dram_size=active_bytes),
-                    math_proxy=self.math_proxy, memory_factory=self.memory_factory).run(
-                    self.mapped_programs[mapped_digest], max_instructions=self.max_instructions,
+                result = SelectedDelayInterpreter(
+                    replace(self.functional_config, dram_size=active_bytes),
+                    math_proxy=self.math_proxy,
+                    memory_factory=self.memory_factory,
+                ).run(
+                    self.mapped_programs[mapped_digest],
+                    max_instructions=self.max_instructions,
                     dram={self.base: initial},
-                    vmem=None if self.memory_factory is not None else {0: b'\xcd' * self.functional_config.vmem_size})
+                    vmem=None if self.memory_factory is not None else {0: b"\xcd" * self.functional_config.vmem_size},
+                )
             finally:
                 self._executing = False
             if not result.state.halted or result.halt_reason not in ("ebreak", "ecall"):
@@ -129,14 +139,29 @@ class ResidentFunctionalModelRuntime(FunctionalModelRuntime):
             actual = result.state.read_dram(self.base, active_bytes).numpy().tobytes()
             check_immutable_memory(initial, actual, self.ranges[digest])
             self.memory[:active_bytes] = actual
-            hashes = (dict(active_window_base=self.base, active_window_bytes=active_bytes,
-                           active_memory_before_sha256=sha256(initial).hexdigest(),
-                           active_memory_after_sha256=sha256(actual).hexdigest())
-                      if self.compact_dram_prefix else dict(memory_before_sha256=sha256(initial).hexdigest(),
-                                                           memory_after_sha256=sha256(actual).hexdigest()))
-            self.launches.append(dict(index=self.starts, image_sha256=digest,
-                instructions=result.instructions_executed, final_pc=result.final_pc,
-                halt_reason=result.halt_reason, residency=placement, **hashes))
+            hashes = (
+                dict(
+                    active_window_base=self.base,
+                    active_window_bytes=active_bytes,
+                    active_memory_before_sha256=sha256(initial).hexdigest(),
+                    active_memory_after_sha256=sha256(actual).hexdigest(),
+                )
+                if self.compact_dram_prefix
+                else dict(
+                    memory_before_sha256=sha256(initial).hexdigest(), memory_after_sha256=sha256(actual).hexdigest()
+                )
+            )
+            self.launches.append(
+                dict(
+                    index=self.starts,
+                    image_sha256=digest,
+                    instructions=result.instructions_executed,
+                    final_pc=result.final_pc,
+                    halt_reason=result.halt_reason,
+                    residency=placement,
+                    **hashes,
+                )
+            )
             self._instructions += result.instructions_executed
             if self.starts % 128 == 0:
                 self._refresh_progress("running")
@@ -147,9 +172,12 @@ class ResidentFunctionalModelRuntime(FunctionalModelRuntime):
     def finish(self):
         residency = self.residency.finish()
         record = super().finish()
-        record.update(program_residency=residency, control_flow_adapter="selected-core one delay slot",
-                      delay_slot_sentinel=self.delay_sentinel,
-                      mapped_execution="full persistent physical IMEM decoded and executed from PC zero",
-                      residency_bridge_source_sha256=sha256(__import__('pathlib').Path(__file__).read_bytes()).hexdigest())
+        record.update(
+            program_residency=residency,
+            control_flow_adapter="selected-core one delay slot",
+            delay_slot_sentinel=self.delay_sentinel,
+            mapped_execution="full persistent physical IMEM decoded and executed from PC zero",
+            residency_bridge_source_sha256=sha256(__import__("pathlib").Path(__file__).read_bytes()).hexdigest(),
+        )
         (self.output / "runtime.json").write_text(json.dumps(record, indent=2) + "\n")
         return record

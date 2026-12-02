@@ -4,6 +4,7 @@ These helpers inspect an existing ExportedProgram; they do not run its graph or
 alter source operators. Value-dependent position/mask admission remains the
 responsibility of cache_source.validate_phase before capture and execution.
 """
+
 from __future__ import annotations
 
 import torch
@@ -20,15 +21,15 @@ def _tensor_entry(node, index, role, layer=None):
     if not isinstance(value, torch.Tensor):
         raise ValueError(f"source ABI node lacks tensor metadata: {node.name}")
     shape = [_integer(dim, f"{node.name} dimension", 0) for dim in value.shape]
-    entry = dict(index=index, role=role, source_node=node.name,
-                 shape=shape, dtype=str(value.dtype))
+    entry = dict(index=index, role=role, source_node=node.name, shape=shape, dtype=str(value.dtype))
     if layer is not None:
         entry["layer"] = layer
     return entry
 
 
-def derive_cache_phase_abi(program, *, layer_count, past_length, query_length,
-                           kv_heads=None, head_dim=None, batch_size=None):
+def derive_cache_phase_abi(
+    program, *, layer_count, past_length, query_length, kv_heads=None, head_dim=None, batch_size=None
+):
     """Validate fixed phase geometry and bind roles to actual export names.
 
     TensorCacheLogits has ids, positions, mask, and ordered past K/V inputs.
@@ -45,8 +46,7 @@ def derive_cache_phase_abi(program, *, layer_count, past_length, query_length,
     if any(spec.kind.name != "USER_OUTPUT" for spec in output_specs):
         raise ValueError("cache phase must have tensor user outputs only, with no mutations")
     implicit_empty = len(input_specs) == 3 and past_length == 0
-    if ((len(input_specs) != 3 + 2 * layer_count and not implicit_empty)
-            or len(output_specs) != 1 + 2 * layer_count):
+    if (len(input_specs) != 3 + 2 * layer_count and not implicit_empty) or len(output_specs) != 1 + 2 * layer_count:
         raise ValueError("cache phase input/output roster differs from expected layer count")
 
     def resolve(spec, input_node=False):
@@ -62,8 +62,12 @@ def derive_cache_phase_abi(program, *, layer_count, past_length, query_length,
         raise ValueError("source graph output identities differ from graph_signature")
     if len(set(inputs)) != len(inputs) or len(set(outputs)) != len(outputs):
         raise ValueError("cache phase tensor roles must have distinct source identities")
-    in_entries = [_tensor_entry(node, index, role) for index, (node, role) in enumerate(zip(
-        inputs[:3], ("input_ids", "position_ids", "attention_mask"), strict=True))]
+    in_entries = [
+        _tensor_entry(node, index, role)
+        for index, (node, role) in enumerate(
+            zip(inputs[:3], ("input_ids", "position_ids", "attention_mask"), strict=True)
+        )
+    ]
     out_entries = [_tensor_entry(outputs[0], 0, "logits")]
     for layer in range(layer_count):
         for offset, operand in enumerate(("key", "value")):
@@ -95,18 +99,31 @@ def derive_cache_phase_abi(program, *, layer_count, past_length, query_length,
     require(in_entries[1], (batch, query_length), "torch.int64")
     require(in_entries[2], (batch, 1, query_length, past_length + query_length), "torch.bfloat16")
     logits = out_entries[0]
-    if (len(logits["shape"]) != 3 or logits["shape"][:2] != [batch, query_length]
-            or logits["shape"][2] < 1 or logits["dtype"] != "torch.bfloat16"):
+    if (
+        len(logits["shape"]) != 3
+        or logits["shape"][:2] != [batch, query_length]
+        or logits["shape"][2] < 1
+        or logits["dtype"] != "torch.bfloat16"
+    ):
         raise ValueError("source logits require BF16 [B,Q,V]")
     for entry in in_entries[3:]:
         require(entry, (batch, heads, past_length, dimension), "torch.bfloat16")
     for entry in out_entries[1:]:
         require(entry, (batch, heads, past_length + query_length, dimension), "torch.bfloat16")
-    result = dict(schema="atlas.tensor_cache_phase_abi.v1", layer_count=layer_count,
-                batch_size=batch, past_length=past_length, query_length=query_length,
-                total_length=past_length + query_length, kv_heads=heads, head_dim=dimension,
-                cache_representation="bf16_post_rope_pre_gqa", inputs=in_entries, outputs=out_entries,
-                value_admission="cache_source.validate_phase_required")
+    result = dict(
+        schema="atlas.tensor_cache_phase_abi.v1",
+        layer_count=layer_count,
+        batch_size=batch,
+        past_length=past_length,
+        query_length=query_length,
+        total_length=past_length + query_length,
+        kv_heads=heads,
+        head_dim=dimension,
+        cache_representation="bf16_post_rope_pre_gqa",
+        inputs=in_entries,
+        outputs=out_entries,
+        value_admission="cache_source.validate_phase_required",
+    )
     if implicit_empty:
         result["initial_cache_empty"] = True
         result["value_admission"] = "cache_source.validate_prefill_phase_required"

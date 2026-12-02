@@ -26,8 +26,7 @@ def _images(values):
     if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= MAX_IMAGES:
         raise ValueError("device launch schedule requires a bounded nonempty image list")
     for value in values:
-        if (type(value) is not str or len(value) != 64
-                or any(c not in "0123456789abcdef" for c in value)):
+        if type(value) is not str or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
             raise ValueError("device launch schedule image must be a canonical SHA-256")
     return list(values)
 
@@ -100,6 +99,7 @@ def iter_launch_schedule(schedule, *, image_sha256s, placement="accelerator"):
                 for run in group["runs"]:
                     for _ in range(run["count"]):
                         yield checked["images"][run["image"]]
+
     return launches()
 
 

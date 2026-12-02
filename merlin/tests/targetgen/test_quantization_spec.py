@@ -308,21 +308,29 @@ def test_multi_format_unit_joins_each_candidate_to_its_own_readout():
         ]
     }
     integer = readout_facet.ReadoutFacet(
-        target="test_device", unit="unit", element_dtype="i8", accumulator_dtype="i32",
-        scale_granularities=("tensor",), scale_dtype="fp32", zero_point_carried=False,
+        target="test_device",
+        unit="unit",
+        element_dtype="i8",
+        accumulator_dtype="i32",
+        scale_granularities=("tensor",),
+        scale_dtype="fp32",
+        zero_point_carried=False,
         clamp=(-128, 127),
     )
     floating = readout_facet.ReadoutFacet(
-        target="test_device", unit="unit", element_dtype="f32", accumulator_dtype="i32",
-        scale_granularities=("column", "tensor"), scale_dtype="fp32", zero_point_carried=False,
+        target="test_device",
+        unit="unit",
+        element_dtype="f32",
+        accumulator_dtype="i32",
+        scale_granularities=("column", "tensor"),
+        scale_dtype="fp32",
+        zero_point_carried=False,
         clamp=(-128, 127),
     )
 
     def snapshot(facets):
         return {
-            "quantization_candidates": [
-                row.to_dict() for row in quant_recipe.derive_candidates(contract, facets)
-            ],
+            "quantization_candidates": [row.to_dict() for row in quant_recipe.derive_candidates(contract, facets)],
             "readout_facets": [facet.to_dict() for facet in facets],
         }
 

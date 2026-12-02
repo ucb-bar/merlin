@@ -30,26 +30,54 @@ def main() -> None:
         parser.error("output must be a fresh directory in the task .tmp")
     prepared = prepare(args)
     committed = HERE / "board_runners/attention_q0_n64_profiled"
-    assets = ("vmem-input.bin", "vmem-expected.bin", "imem-program.bin", "run.openocd.tcl", "model_receipt.json", "preparation.json")
+    assets = (
+        "vmem-input.bin",
+        "vmem-expected.bin",
+        "imem-program.bin",
+        "run.openocd.tcl",
+        "model_receipt.json",
+        "preparation.json",
+    )
     hashes = {}
     for name in assets:
         generated = (out / name).read_bytes()
         if generated != (committed / name).read_bytes():
             raise ValueError(f"committed {name} differs from fresh source/compile/model output")
         hashes[name] = sha(generated)
-    if (not prepared["board_ready"] or prepared["board_executed"] or prepared["requires_dram"]
-            or prepared["dma_instruction_count"] or prepared["imem_backup_bytes"] > 65536
-            or prepared["vmem_backup_bytes"] > 1048576):
+    if (
+        not prepared["board_ready"]
+        or prepared["board_executed"]
+        or prepared["requires_dram"]
+        or prepared["dma_instruction_count"]
+        or prepared["imem_backup_bytes"] > 65536
+        or prepared["vmem_backup_bytes"] > 1048576
+    ):
         raise ValueError("attention runner admission differs")
     scenarios = (
-        "pass", "wrong_misa", "wrong_status", "counter_zero", "cycle_zero", "output_corrupt",
-        "timeout", "stage_partial", "backup_verify_failure", "stop_failure",
-        "vm_restore_failure", "im_restore_failure",
+        "pass",
+        "wrong_misa",
+        "wrong_status",
+        "counter_zero",
+        "cycle_zero",
+        "output_corrupt",
+        "timeout",
+        "stage_partial",
+        "backup_verify_failure",
+        "stop_failure",
+        "vm_restore_failure",
+        "im_restore_failure",
     )
     for scenario in scenarios:
         process = subprocess.run(
-            ["tclsh", str(HERE / "dry_run_attention_q0_n64_profiled_bulk_runner.tcl"), scenario, str(out / "run.openocd.tcl")],
-            check=True, capture_output=True, text=True,
+            [
+                "tclsh",
+                str(HERE / "dry_run_attention_q0_n64_profiled_bulk_runner.tcl"),
+                scenario,
+                str(out / "run.openocd.tcl"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
         )
         marker = f"DRY_RUN_PASS case=compiler_attention_q0_n64_profiled_bulk scenario={scenario}"
         if marker not in process.stdout:

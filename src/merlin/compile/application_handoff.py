@@ -47,7 +47,8 @@ def application_handoff(source, interface, regions, files, native_root):
             if "launches_per_call" in description:
                 raise ValueError("device launch schedule cannot coexist with legacy launches_per_call")
             call["device_launch_schedule"] = validate_launch_schedule(
-                description["device_launch_schedule"], image_sha256s=bindings, placement=region["placement"])
+                description["device_launch_schedule"], image_sha256s=bindings, placement=region["placement"]
+            )
         if "launches_per_call" in description:
             count = description["launches_per_call"]
             if type(count) is not int or count <= 0:

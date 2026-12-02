@@ -47,19 +47,23 @@ def plan(first_cases: Path, bank_n: int) -> dict:
     if (
         (m, n, k) != (50, 2048, 720)
         or case["source"]["module"] != "vlm_with_expert.lm_expert.layers.0.mlp.gate_proj"
-        or bank_n <= 0 or bank_n % TILE or bank_n > n
+        or bank_n <= 0
+        or bank_n % TILE
+        or bank_n > n
     ):
         raise ValueError("source geometry or N bank alignment differs")
     padded_k = (k + TILE - 1) // TILE * TILE  # K32 panel geometry
     phases = []
     for first_n in range(0, n, bank_n):
         columns = min(bank_n, n - first_n)
-        phases.append({
-            "first_output_column": first_n,
-            "columns": columns,
-            "fp8_weight_bytes": columns * padded_k,
-            "immutable_weight_only": True,
-        })
+        phases.append(
+            {
+                "first_output_column": first_n,
+                "columns": columns,
+                "fp8_weight_bytes": columns * padded_k,
+                "immutable_weight_only": True,
+            }
+        )
     largest_weight = max(row["fp8_weight_bytes"] for row in phases)
     regions = []
     cursor = VMEM_START
@@ -112,9 +116,14 @@ def main() -> None:
         parser.error("output must be fresh")
     result = plan(args.first_cases, args.bank_n)
     args.out.write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps({key: result[key] for key in (
-        "status", "n_bank_columns", "vmem_peak_end_exclusive_with_guard", "vmem_headroom_bytes"
-    )}))
+    print(
+        json.dumps(
+            {
+                key: result[key]
+                for key in ("status", "n_bank_columns", "vmem_peak_end_exclusive_with_guard", "vmem_headroom_bytes")
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

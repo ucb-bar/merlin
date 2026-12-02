@@ -25,25 +25,36 @@ def session_source(root):
         value = "%y" if body else "%x"
         (stage / "model.mlir").write_text(
             "module { func.func @forward(%x: tensor<2xf32>) -> tensor<2xf32> {\n"
-            + body + f"\nreturn {value} : tensor<2xf32>\n}} }}\n"
+            + body
+            + f"\nreturn {value} : tensor<2xf32>\n}} }}\n"
         )
         (stage / "weights.safetensors.manifest.json").write_text(json.dumps({"entries": []}))
         if steps > 1:
-            (stage / "session_contract.yaml").write_text(yaml.safe_dump({
-                "version": 1, "stages": [name], "steps": steps,
-                "states": [{"name": "state", "input_arg": 0, "output_index": 0}],
-                "quality": {"output_index": 0},
-            }))
+            (stage / "session_contract.yaml").write_text(
+                yaml.safe_dump(
+                    {
+                        "version": 1,
+                        "stages": [name],
+                        "steps": steps,
+                        "states": [{"name": "state", "input_arg": 0, "output_index": 0}],
+                        "quality": {"output_index": 0},
+                    }
+                )
+            )
         programs.append({"name": name, "bundle": name, "steps": steps})
     raw = {
-        "version": 2, "stages": [p["name"] for p in programs], "programs": programs,
-        "stage_schedule": [{"name": p["name"], "steps": p["steps"], "execution": "compiled", "timed": True}
-                           for p in programs],
+        "version": 2,
+        "stages": [p["name"] for p in programs],
+        "programs": programs,
+        "stage_schedule": [
+            {"name": p["name"], "steps": p["steps"], "execution": "compiled", "timed": True} for p in programs
+        ],
         "bindings": [
             {"from": {"program": a, "output_index": 0}, "to": {"program": b, "input_arg": 0}}
             for a, b in (("encode", "advance"), ("advance", "decode"))
         ],
-        "states": [{"name": "state"}], "quality": {"program": "advance"},
+        "states": [{"name": "state"}],
+        "quality": {"program": "advance"},
     }
     (root / "session_contract.yaml").write_text(yaml.safe_dump(raw))
     return root
@@ -51,10 +62,15 @@ def session_source(root):
 
 def emit(root):
     session = load(root, runtime_inputs=False)
-    return emit_session_dispatch(session, {
-        "encode": SessionImplementation("encode_call", (0,), "compiled_cpu"),
-        "advance": SessionImplementation("advance_call", (0,), "compiled_cpu"),
-    }, name="pipeline", capacity=1024)
+    return emit_session_dispatch(
+        session,
+        {
+            "encode": SessionImplementation("encode_call", (0,), "compiled_cpu"),
+            "advance": SessionImplementation("advance_call", (0,), "compiled_cpu"),
+        },
+        name="pipeline",
+        capacity=1024,
+    )
 
 
 def test_compiler_only_intake_and_recurrent_c_execution(tmp_path):
@@ -70,7 +86,7 @@ def test_compiler_only_intake_and_recurrent_c_execution(tmp_path):
     fixture = tmp_path / "fixture.c"
     rows = description["driver"]["buffers"]
     assert len(rows) == 2
-    fixture.write_text(r'''
+    fixture.write_text(r"""
 #include "pipeline.h"
 #include <assert.h>
 static int calls;
@@ -102,9 +118,21 @@ int main(void) {
   assert(calls==10);
   return 0;
 }
-''')
-    subprocess.run([shutil.which("cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    str(tmp_path / "pipeline.c"), str(fixture), "-o", str(tmp_path / "run")], check=True)
+""")
+    subprocess.run(
+        [
+            shutil.which("cc"),
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            str(tmp_path / "pipeline.c"),
+            str(fixture),
+            "-o",
+            str(tmp_path / "run"),
+        ],
+        check=True,
+    )
     subprocess.run([str(tmp_path / "run")], check=True)
 
 
@@ -145,8 +173,7 @@ def test_multiple_outputs_and_nonzero_state_port_keep_their_order(tmp_path):
         values = "%y, %a" if body else "%b, %a"
         (root / name / "model.mlir").write_text(
             "module { func.func @forward(%a: tensor<2xf32>, %b: tensor<2xf32>) "
-            "-> (tensor<2xf32>, tensor<2xf32>) {\n" + body
-            + f"return {values} : tensor<2xf32>, tensor<2xf32>\n}} }}"
+            "-> (tensor<2xf32>, tensor<2xf32>) {\n" + body + f"return {values} : tensor<2xf32>, tensor<2xf32>\n}} }}"
         )
     path = root / "advance/session_contract.yaml"
     child = yaml.safe_load(path.read_text())
@@ -154,13 +181,19 @@ def test_multiple_outputs_and_nonzero_state_port_keep_their_order(tmp_path):
     path.write_text(yaml.safe_dump(child))
     path = root / "session_contract.yaml"
     raw = yaml.safe_load(path.read_text())
-    raw["bindings"].append({"from": {"program": "advance", "output_index": 1},
-                            "to": {"program": "decode", "input_arg": 1}})
+    raw["bindings"].append(
+        {"from": {"program": "advance", "output_index": 1}, "to": {"program": "decode", "input_arg": 1}}
+    )
     path.write_text(yaml.safe_dump(raw))
-    description, _ = emit_session_dispatch(load(root, runtime_inputs=False), {
-        "encode": SessionImplementation("encode_call", (0,), "compiled_cpu"),
-        "advance": SessionImplementation("advance_call", (1, 0), "compiled_cpu"),
-    }, name="pipeline", capacity=1024)
+    description, _ = emit_session_dispatch(
+        load(root, runtime_inputs=False),
+        {
+            "encode": SessionImplementation("encode_call", (0,), "compiled_cpu"),
+            "advance": SessionImplementation("advance_call", (1, 0), "compiled_cpu"),
+        },
+        name="pipeline",
+        capacity=1024,
+    )
     nodes = description["program"]["dispatch"]["nodes"]
     assert nodes[1]["inputs"] == ["stage_1_arg_1", "stage_0_step_0_out_0"]
     assert nodes[2]["inputs"] == ["stage_1_step_0_out_1", "stage_0_step_0_out_0"]
@@ -173,8 +206,13 @@ def test_forwarded_stage_does_not_reserve_a_compiled_context(tmp_path):
     (root / "encode/model.mlir").write_text(
         "module { func.func @forward(%x: tensor<2xf32>) -> tensor<2xf32> { return %x : tensor<2xf32> } }"
     )
-    description, _ = emit_session_dispatch(load(root, runtime_inputs=False), {
-        "advance": SessionImplementation("advance_call", (0,), "compiled_cpu"),
-    }, name="pipeline", capacity=1024)
+    description, _ = emit_session_dispatch(
+        load(root, runtime_inputs=False),
+        {
+            "advance": SessionImplementation("advance_call", (0,), "compiled_cpu"),
+        },
+        name="pipeline",
+        capacity=1024,
+    )
     assert description["contexts"] == [{"index": 0, "program": "advance", "symbol": "advance_call"}]
     assert len(description["program"]["dispatch"]["nodes"]) == 4

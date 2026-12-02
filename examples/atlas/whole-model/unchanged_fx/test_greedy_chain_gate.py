@@ -1,11 +1,10 @@
 """Focused protocol checks for all-output, independent greedy chain comparison."""
+
 import json
 
+import greedy_chain_gate as gate
 import numpy as np
 import pytest
-
-import greedy_chain_gate as gate
-
 
 CACHE_COUNT = 44
 
@@ -33,7 +32,7 @@ def publish_chain(tmp_path, cache_count=CACHE_COUNT, weight_count=356):
         ids = np.arange(64, dtype=np.int64)[None] if index == 0 else np.array([[index]], dtype=np.int64)
         positions = np.arange(past, seq, dtype=np.int64)[None]
         keep = np.arange(seq)[None, :] <= np.arange(past, seq)[:, None]
-        mask = np.where(keep, 0, 0xff7f).astype(np.uint16)[None, None]
+        mask = np.where(keep, 0, 0xFF7F).astype(np.uint16)[None, None]
         inputs = [ids, positions, mask]
         if previous:
             inputs += [previous["outputs"][f"output_{i + 1}"] for i in range(cache_count)]
@@ -43,20 +42,38 @@ def publish_chain(tmp_path, cache_count=CACHE_COUNT, weight_count=356):
         outputs = {"output_0": logits}
         for cache in range(cache_count):
             outputs[f"output_{cache + 1}"] = (np.arange(seq * 2, dtype=np.uint16) + cache * 13).reshape(1, 1, seq, 2)
-        compiled = dict(status="COMPILED", capture=str(capture),
-            capture_mlir_sha256=gate.digest(capture / "model.mlir"), source_request_digest=f"request-{index}", source_model_sha256="model",
-            interface=dict(inputs=[f"input_{i}" for i in range(len(inputs))],
+        compiled = dict(
+            status="COMPILED",
+            capture=str(capture),
+            capture_mlir_sha256=gate.digest(capture / "model.mlir"),
+            source_request_digest=f"request-{index}",
+            source_model_sha256="model",
+            interface=dict(
+                inputs=[f"input_{i}" for i in range(len(inputs))],
                 input_types=[dict(dtype="i64" if i < 2 else "bf16", shape=list(a.shape)) for i, a in enumerate(inputs)],
-                outputs=list(outputs), output_types=[dict(dtype="bf16", shape=list(a.shape)) for a in outputs.values()]))
+                outputs=list(outputs),
+                output_types=[dict(dtype="bf16", shape=list(a.shape)) for a in outputs.values()],
+            ),
+        )
         save(application / "compiled.json", compiled)
         np.savez(execution / "actual.npz", **outputs)
         np.savez(reference / "expected.npz", **outputs)
-        generated = dict(status="EXECUTED_UNCOMPARED", immutable_inputs=True,
-            source_request_digest=compiled["source_request_digest"], source_model_sha256="model",
+        generated = dict(
+            status="EXECUTED_UNCOMPARED",
+            immutable_inputs=True,
+            source_request_digest=compiled["source_request_digest"],
+            source_model_sha256="model",
             compiled_sha256=gate.digest(application / "compiled.json"),
-            inputs=[gate.info(a) for a in inputs], outputs=[gate.info(a) for a in outputs.values()], generated_bindings=[])
-        independent = dict(status="EXPECTED", reference_version=3, oracle_mode="independent_whole_cache_source",
-            compiler_or_emitted_program_inputs=False, ordinary_framework_kernels_called=False,
+            inputs=[gate.info(a) for a in inputs],
+            outputs=[gate.info(a) for a in outputs.values()],
+            generated_bindings=[],
+        )
+        independent = dict(
+            status="EXPECTED",
+            reference_version=3,
+            oracle_mode="independent_whole_cache_source",
+            compiler_or_emitted_program_inputs=False,
+            ordinary_framework_kernels_called=False,
             expected_sha256=gate.digest(reference / "expected.npz"),
             source_trace_sha256=gate.digest(capture / "frontend-trace.json"),
             source_weights_sha256=gate.digest(capture / "weights.safetensors"),
@@ -65,29 +82,61 @@ def publish_chain(tmp_path, cache_count=CACHE_COUNT, weight_count=356):
             adapter_sha256=gate.digest(gate.REFERENCE_ROOT / "whole_reference.py"),
             source_constants={f"weight_{i}": "authenticated" for i in range(weight_count)},
             original_export={"manifest": "authenticated", "authenticated_tensor_count": weight_count},
-            selected_policies={"policy": "qualified"}, qualification={"engine": "qualified"},
+            selected_policies={"policy": "qualified"},
+            qualification={"engine": "qualified"},
             inputs={f"input_{i}": gate.info(a) for i, a in enumerate(inputs)},
             outputs={key: {**gate.info(a), "logical_dtype": "bf16"} for key, a in outputs.items()},
-            parent_reference_sha256=None, explicit_tokens_sha256=None)
+            parent_reference_sha256=None,
+            explicit_tokens_sha256=None,
+        )
         if previous:
             old_app, old_execution, old_ref = steps[-1]
             old = previous["independent"]
-            identities = dict(producer_compiled_sha256=gate.digest(old_app / "compiled.json"),
+            identities = dict(
+                producer_compiled_sha256=gate.digest(old_app / "compiled.json"),
                 producer_execution_sha256=gate.digest(old_execution / "execution.json"),
                 producer_actual_sha256=gate.digest(old_execution / "actual.npz"),
-                source_request_digest=previous["compiled"]["source_request_digest"], source_model_sha256="model")
-            generated["generated_bindings"] = [dict(**identities, input_index=i + 3, output_index=i + 1,
-                dtype="bf16", shape=list(previous["outputs"][f"output_{i + 1}"].shape),
-                sha256=gate.info(previous["outputs"][f"output_{i + 1}"])["sha256"]) for i in range(cache_count)]
-            generated["generated_bindings"].append(dict(**identities, operation="greedy_last_token", input_index=0,
-                output_index=0, dtype="i64", shape=[1, 1], sha256=gate.info(ids)["sha256"],
-                producer_output_sha256=old["outputs"]["output_0"]["sha256"], source_dtype="bf16",
-                source_shape=old["outputs"]["output_0"]["shape"], sequence_index=old["outputs"]["output_0"]["shape"][1] - 1,
-                token_id=index, tie_break="lowest_index"))
+                source_request_digest=previous["compiled"]["source_request_digest"],
+                source_model_sha256="model",
+            )
+            generated["generated_bindings"] = [
+                dict(
+                    **identities,
+                    input_index=i + 3,
+                    output_index=i + 1,
+                    dtype="bf16",
+                    shape=list(previous["outputs"][f"output_{i + 1}"].shape),
+                    sha256=gate.info(previous["outputs"][f"output_{i + 1}"])["sha256"],
+                )
+                for i in range(cache_count)
+            ]
+            generated["generated_bindings"].append(
+                dict(
+                    **identities,
+                    operation="greedy_last_token",
+                    input_index=0,
+                    output_index=0,
+                    dtype="i64",
+                    shape=[1, 1],
+                    sha256=gate.info(ids)["sha256"],
+                    producer_output_sha256=old["outputs"]["output_0"]["sha256"],
+                    source_dtype="bf16",
+                    source_shape=old["outputs"]["output_0"]["shape"],
+                    sequence_index=old["outputs"]["output_0"]["shape"][1] - 1,
+                    token_id=index,
+                    tie_break="lowest_index",
+                )
+            )
             independent["parent_reference_sha256"] = gate.digest(old_ref / "reference.json")
-            independent["greedy_selection"] = dict(policy=gate.GREEDY_POLICY, source="independent_parent_expected_logits",
-                parent_reference_sha256=gate.digest(old_ref / "reference.json"), parent_expected_sha256=old["expected_sha256"],
-                parent_logits=old["outputs"]["output_0"], tokens=gate.info(ids), token_ids=ids.tolist())
+            independent["greedy_selection"] = dict(
+                policy=gate.GREEDY_POLICY,
+                source="independent_parent_expected_logits",
+                parent_reference_sha256=gate.digest(old_ref / "reference.json"),
+                parent_expected_sha256=old["expected_sha256"],
+                parent_logits=old["outputs"]["output_0"],
+                tokens=gate.info(ids),
+                token_ids=ids.tolist(),
+            )
         save(execution / "execution.json", generated)
         save(reference / "reference.json", independent)
         steps.append((application, execution, reference))
@@ -106,7 +155,8 @@ def test_complete_three_step_chain_compares_every_output(chain):
     assert [row["outputs_compared"] for row in result["steps"]] == [45, 45, 45]
     assert result["transitions"] == [
         dict(generated_token_ids=[[1]], independent_token_ids=[[1]], cache_bindings=44),
-        dict(generated_token_ids=[[2]], independent_token_ids=[[2]], cache_bindings=44)]
+        dict(generated_token_ids=[[2]], independent_token_ids=[[2]], cache_bindings=44),
+    ]
 
 
 def test_explicit_whole_model_scope_requires_22_layers_and_356_weights(chain):
@@ -183,8 +233,18 @@ def test_self_consistent_wrong_greedy_token_fails(chain):
         gate.compare_chain(chain)
 
 
-@pytest.mark.parametrize("field", ("producer_compiled_sha256", "producer_execution_sha256", "producer_actual_sha256",
-                                   "source_request_digest", "source_model_sha256", "sha256", "output_index"))
+@pytest.mark.parametrize(
+    "field",
+    (
+        "producer_compiled_sha256",
+        "producer_execution_sha256",
+        "producer_actual_sha256",
+        "source_request_digest",
+        "source_model_sha256",
+        "sha256",
+        "output_index",
+    ),
+)
 def test_cache_binding_provenance_is_authenticated(chain, field):
     execution = chain[1][1]
     receipt = gate.read(execution / "execution.json")
@@ -219,7 +279,7 @@ def test_gate_greedy_rule_uses_last_row_lowest_index_and_rejects_nan():
     words = bf16([[[100, 0, 0], [-2, 3, 3]]])
     np.testing.assert_array_equal(gate.greedy_tokens(words), [[1]])
     np.testing.assert_array_equal(gate.greedy_tokens(np.array([[[0x8000, 0]]], dtype=np.uint16)), [[0]])
-    words[0, 0, 0] = 0x7fc1
+    words[0, 0, 0] = 0x7FC1
     with pytest.raises(ValueError, match="NaN"):
         gate.greedy_tokens(words)
 

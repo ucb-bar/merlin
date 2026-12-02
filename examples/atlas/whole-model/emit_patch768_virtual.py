@@ -75,23 +75,30 @@ def semantic_request(capture: dict, fixture_sha: str) -> KernelRequest:
         w = f"weight_{panel}"
         packed = f"packed_{panel}"
         product = f"acc_{panel}"
-        nodes.extend((
-            SemanticNode(a, "input", (), bf16, effect="input"),
-            SemanticNode(w, "input", (), fp8, effect="input"),
-            SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (a,), fp8, attrs=(("scale_code", 120),)),
-            SemanticNode(product, "atlas_mxu0_reset" if previous is None else "atlas_mxu0_accumulate",
-                         (packed, w) if previous is None else (packed, w, previous), acc),
-        ))
+        nodes.extend(
+            (
+                SemanticNode(a, "input", (), bf16, effect="input"),
+                SemanticNode(w, "input", (), fp8, effect="input"),
+                SemanticNode(packed, "atlas_bf16_to_fp8_e8m0", (a,), fp8, attrs=(("scale_code", 120),)),
+                SemanticNode(
+                    product,
+                    "atlas_mxu0_reset" if previous is None else "atlas_mxu0_accumulate",
+                    (packed, w) if previous is None else (packed, w, previous),
+                    acc,
+                ),
+            )
+        )
         boundaries.extend(((a, "vmem_bf16_tile"), (w, "vmem_fp8_tile")))
         previous = product
     assert previous is not None
-    nodes.extend((
-        SemanticNode("bias", "input", (), bf16, effect="input"),
-        SemanticNode("raw_result", "atlas_mxu0_readout_bf16", (previous,), bf16),
-        SemanticNode("restored", "atlas_vpu_scale_bf16", ("raw_result",), bf16,
-                     attrs=(("bits", 13952),)),
-        SemanticNode("output", "atlas_vpu_add_bf16", ("restored", "bias"), bf16),
-    ))
+    nodes.extend(
+        (
+            SemanticNode("bias", "input", (), bf16, effect="input"),
+            SemanticNode("raw_result", "atlas_mxu0_readout_bf16", (previous,), bf16),
+            SemanticNode("restored", "atlas_vpu_scale_bf16", ("raw_result",), bf16, attrs=(("bits", 13952),)),
+            SemanticNode("output", "atlas_vpu_add_bf16", ("restored", "bias"), bf16),
+        )
+    )
     boundaries.append(("bias", "vmem_bf16_tile"))
     return KernelRequest(
         nodes=tuple(nodes),
@@ -108,30 +115,31 @@ def emit_virtual(request: KernelRequest, *, raw_strip_alias: bool = False) -> tu
     lines = [
         "// Pretrained Conv2d weights and source-captured im2col panels; registered virtual compiler input.",
         "module {",
-        '  func.func @smolvla_patch_k768() -> !atlas.virtual_state attributes {atlas.resident_vmem} {',
+        "  func.func @smolvla_patch_k768() -> !atlas.virtual_state attributes {atlas.resident_vmem} {",
         '    %s0 = "atlas.virtual_start"() : () -> !atlas.virtual_state',
     ]
     slots: dict[str, int] = {}
     word = 135168
     if raw_strip_alias:
-        slot_order = (
-            [(f"activation_{panel}", "bf16", 512) for panel in range(24)]
-            + [(f"weight_{panel}", "fp8", 256) for panel in range(24)]
-        )
+        slot_order = [(f"activation_{panel}", "bf16", 512) for panel in range(24)] + [
+            (f"weight_{panel}", "fp8", 256) for panel in range(24)
+        ]
     else:
         slot_order = [
             (name, kind, words)
             for panel in range(24)
-            for name, kind, words in
-            ((f"activation_{panel}", "bf16", 512), (f"weight_{panel}", "fp8", 256))
+            for name, kind, words in ((f"activation_{panel}", "bf16", 512), (f"weight_{panel}", "fp8", 256))
         ]
     for name, kind, words in slot_order:
         node = request.node(name)
         if raw_strip_alias and name.startswith("activation_"):
             panel = int(name.removeprefix("activation_"))
-            if node.op != "atlas_patch_raw_strip_panel_alias" or node.inputs != ("raw_strip",) or dict(node.attrs) != {
-                "channel": panel // 8, "row_pair": panel % 8, "source_byte_offset": panel * 2048
-            }:
+            if (
+                node.op != "atlas_patch_raw_strip_panel_alias"
+                or node.inputs != ("raw_strip",)
+                or dict(node.attrs)
+                != {"channel": panel // 8, "row_pair": panel % 8, "source_byte_offset": panel * 2048}
+            ):
                 raise ValueError("semantic raw-strip alias changed")
         elif node.op != "input":
             raise ValueError("semantic panel boundary changed")
@@ -158,27 +166,29 @@ def emit_virtual(request: KernelRequest, *, raw_strip_alias: bool = False) -> tu
     previous = ""
     for panel in range(24):
         a, w, packed, product = (f"activation_{panel}", f"weight_{panel}", f"packed_{panel}", f"acc_{panel}")
-        if request.node(packed).op != "atlas_bf16_to_fp8_e8m0" or dict(request.node(packed).attrs) != {"scale_code": 120}:
+        if request.node(packed).op != "atlas_bf16_to_fp8_e8m0" or dict(request.node(packed).attrs) != {
+            "scale_code": 120
+        }:
             raise ValueError("semantic quantization policy changed")
         state += 1
         lines.append(
             f'    %s{state}, %{a} = "atlas.virtual_restore"(%s{state - 1}, %{a}_slot) '
-            ': (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)'
+            ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
         )
         state += 1
         lines.append(
             f'    %s{state}, %{w} = "atlas.virtual_restore"(%s{state - 1}, %{w}_slot) '
-            ': (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_fp8)'
+            ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_fp8)"
         )
         lines.append(
             f'    %{packed} = "atlas.virtual_pack_fp8"(%{a}) {{scale_code = 120 : i32}} '
-            ': (!atlas.virtual_bf16) -> !atlas.virtual_fp8'
+            ": (!atlas.virtual_bf16) -> !atlas.virtual_fp8"
         )
         state += 1
         lines.append(
             f'    %s{state}, %weight_handle_{panel} = "atlas.virtual_mxu_load_weight"(%s{state - 1}, %{w}) '
-            '{unit = 0 : i32} : (!atlas.virtual_state, !atlas.virtual_fp8) '
-            '-> (!atlas.virtual_state, !atlas.virtual_mxu_weight<0>)'
+            "{unit = 0 : i32} : (!atlas.virtual_state, !atlas.virtual_fp8) "
+            "-> (!atlas.virtual_state, !atlas.virtual_mxu_weight<0>)"
         )
         node = request.node(product)
         if panel == 0:
@@ -196,30 +206,32 @@ def emit_virtual(request: KernelRequest, *, raw_strip_alias: bool = False) -> tu
         state += 1
         lines.append(
             f'    %s{state}, %{product} = "{opname}"({operands}) : ({types}) '
-            '-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>)'
+            "-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>)"
         )
         previous = product
     state += 1
     lines.append(
         f'    %s{state}, %raw_result = "atlas.virtual_mxu_readout_bf16"(%s{state - 1}, %{previous}) '
-        ': (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) -> (!atlas.virtual_state, !atlas.virtual_bf16)'
+        ": (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
     )
     state += 1
     lines.append(
         f'    %s{state}, %bias = "atlas.virtual_restore"(%s{state - 1}, %bias_slot) '
-        ': (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)'
+        ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
     )
-    lines.extend((
-        '    %scale = "atlas.virtual_vpu_splat"() {bits = 13952 : i32} : () -> !atlas.virtual_bf16',
-        '    %restored = "atlas.virtual_vpu_binary"(%raw_result, %scale) {kind = "mul"} '
-        ': (!atlas.virtual_bf16, !atlas.virtual_bf16) -> !atlas.virtual_bf16',
-        '    %output = "atlas.virtual_vpu_binary"(%restored, %bias) {kind = "add"} '
-        ': (!atlas.virtual_bf16, !atlas.virtual_bf16) -> !atlas.virtual_bf16',
-    ))
+    lines.extend(
+        (
+            '    %scale = "atlas.virtual_vpu_splat"() {bits = 13952 : i32} : () -> !atlas.virtual_bf16',
+            '    %restored = "atlas.virtual_vpu_binary"(%raw_result, %scale) {kind = "mul"} '
+            ": (!atlas.virtual_bf16, !atlas.virtual_bf16) -> !atlas.virtual_bf16",
+            '    %output = "atlas.virtual_vpu_binary"(%restored, %bias) {kind = "add"} '
+            ": (!atlas.virtual_bf16, !atlas.virtual_bf16) -> !atlas.virtual_bf16",
+        )
+    )
     state += 1
     lines.append(
         f'    %s{state} = "atlas.virtual_save"(%s{state - 1}, %output_slot, %output) '
-        ': (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_bf16) -> !atlas.virtual_state'
+        ": (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_bf16) -> !atlas.virtual_state"
     )
     lines.extend((f"    return %s{state} : !atlas.virtual_state", "  }", "}"))
     return "\n".join(lines) + "\n", slots
@@ -235,12 +247,14 @@ def main() -> None:
         parser.error("output directory must be fresh")
     capture = json.loads(args.fixture_receipt.read_text())
     fixture_sha = digest(args.fixture_npz.read_bytes())
-    if (capture.get("schema") != "smolvla.atlas_patch_panel.v1"
-            or capture.get("full_mnk") != [1024, 768, 768]
-            or capture.get("activation_e8m0_code") != 120
-            or capture.get("weight_e8m0_code") != 116
-            or capture.get("restoration_exponent") != -18
-            or capture.get("fixture_sha256") != fixture_sha):
+    if (
+        capture.get("schema") != "smolvla.atlas_patch_panel.v1"
+        or capture.get("full_mnk") != [1024, 768, 768]
+        or capture.get("activation_e8m0_code") != 120
+        or capture.get("weight_e8m0_code") != 116
+        or capture.get("restoration_exponent") != -18
+        or capture.get("fixture_sha256") != fixture_sha
+    ):
         raise ValueError("wrong pretrained source patch fixture or quantization policy")
     with np.load(args.fixture_npz, allow_pickle=False) as fixture:
         arrays = {}
@@ -249,10 +263,13 @@ def main() -> None:
             if list(value.shape) != record["shape"] or digest(value.tobytes()) != record["sha256"]:
                 raise ValueError(f"source capture array differs: {name}")
             arrays[name] = value.copy()
-    raw, biased = format_only_oracle(arrays["full_activation_fp8"], arrays["full_weight_fp8"],
-                                     arrays["bias_broadcast_bf16_words"])
-    if not (np.array_equal(raw, arrays["expected_k768_bf16_words"])
-            and np.array_equal(biased, arrays["expected_biased_bf16_words"])):
+    raw, biased = format_only_oracle(
+        arrays["full_activation_fp8"], arrays["full_weight_fp8"], arrays["bias_broadcast_bf16_words"]
+    )
+    if not (
+        np.array_equal(raw, arrays["expected_k768_bf16_words"])
+        and np.array_equal(biased, arrays["expected_biased_bf16_words"])
+    ):
         raise ValueError("independent format-only BF16 arithmetic disagrees with source fixture")
     request = semantic_request(capture, fixture_sha)
     request = KernelRequest.from_record(request.record())
@@ -266,8 +283,9 @@ def main() -> None:
         "request_digest": request.digest(),
         "virtual_sha256": digest(virtual.encode()),
         "slots_word": slots,
-        "activation_staging_sha256": digest(arrays["full_activation_bf16_words"].reshape(24, 32, 2, 16)
-                                            .transpose(0, 2, 1, 3).astype("<u2").tobytes()),
+        "activation_staging_sha256": digest(
+            arrays["full_activation_bf16_words"].reshape(24, 32, 2, 16).transpose(0, 2, 1, 3).astype("<u2").tobytes()
+        ),
         "weight_staging_sha256": digest(arrays["full_weight_fp8"].tobytes()),
         "bias_staging_sha256": digest(physical_bf16(arrays["bias_broadcast_bf16_words"])),
         "format_only_raw_sha256": digest(physical_bf16(raw)),

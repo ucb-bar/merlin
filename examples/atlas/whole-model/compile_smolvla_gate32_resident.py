@@ -24,8 +24,8 @@ from atlas_mlir_native.binding import (
     AtlasNativeBinding,
     _mxu0_maps,
 )
-from atlas_mlir_native.pack_lane import pack_bf16_lane
 from atlas_mlir_native.layout import pack_bf16_pair_halves, unpack_bf16_pair_halves
+from atlas_mlir_native.pack_lane import pack_bf16_lane
 from atlas_mlir_native.resident_graph import is_staged_mixed
 from compile_smolvla_gate32_torchao import checked_panel, digest
 

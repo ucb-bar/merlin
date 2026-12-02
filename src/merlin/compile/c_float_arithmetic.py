@@ -16,20 +16,31 @@ def _emit_float_negation_c(source, name):
     node = pure[0]
     dtype = node.op.removesuffix("_neg")
     policy = f"{dtype}-sign-bit-flip-v1"
-    if (dtype not in {"bf16", "f32", "f64"} or len(node.inputs) != 1 or source.outputs != (node.id,)
-            or node.type.dtype != dtype or node.type.numerical_policy != "raw-bit-pattern"
-            or dict(node.attrs) != {"numeric_semantics": policy}
-            or node.index_maps != pointwise_identity_maps(len(node.type.shape), 1)
-            or len(source.nodes) != 2 or source.node(node.inputs[0]).type != node.type
-            or source.node(node.inputs[0]).effect not in {"input", "constant"}
-            or source.node(node.inputs[0]).attrs or source.node(node.inputs[0]).index_maps):
+    if (
+        dtype not in {"bf16", "f32", "f64"}
+        or len(node.inputs) != 1
+        or source.outputs != (node.id,)
+        or node.type.dtype != dtype
+        or node.type.numerical_policy != "raw-bit-pattern"
+        or dict(node.attrs) != {"numeric_semantics": policy}
+        or node.index_maps != pointwise_identity_maps(len(node.type.shape), 1)
+        or len(source.nodes) != 2
+        or source.node(node.inputs[0]).type != node.type
+        or source.node(node.inputs[0]).effect not in {"input", "constant"}
+        or source.node(node.inputs[0]).attrs
+        or source.node(node.inputs[0]).index_maps
+    ):
         raise ValueError("float sign flip source types, indexing, or policy differ")
     width = {"bf16": 2, "f32": 4, "f64": 8}[dtype]
     size = prod(node.type.shape) * width
     if not node.type.shape or size > 2**63 - 1:
         raise ValueError("float sign flip exceeds its byte-size domain")
     for binding in source.constants:
-        if binding.node_id != node.inputs[0] or binding.encoding != dtype + "-le-raw" or len(bytes.fromhex(binding.data_hex)) != size:
+        if (
+            binding.node_id != node.inputs[0]
+            or binding.encoding != dtype + "-le-raw"
+            or len(bytes.fromhex(binding.data_hex)) != size
+        ):
             raise ValueError("float sign flip constant encoding differs")
     implementation = f"""#include <stddef.h>
 #include <stdint.h>
@@ -42,16 +53,26 @@ int {name}(void *context,const void *const *inputs,void *const *outputs) {{
   if (a>UINTPTR_MAX-{size}u || b>UINTPTR_MAX-{size}u || (a<b+{size}u && b<a+{size}u)) return -1;
   const unsigned char *input=(const unsigned char *)inputs[0];
   unsigned char *output=(unsigned char *)outputs[0];
-  for (size_t i=0;i<{size}u;++i) output[i]=input[i]^((i%{width}u=={width-1}u)?128u:0u);
+  for (size_t i=0;i<{size}u;++i) output[i]=input[i]^((i%{width}u=={width - 1}u)?128u:0u);
   return 0;
 }}
 """
     return {
-        "source_request_digest": source.digest(), "implementation": name,
-        "inputs": list(node.inputs), "outputs": [node.id], "arithmetic": "exact-source-" + node.op.replace("_", "-"),
-        "numeric_semantics": policy, "domain": "all bit patterns, including signed zero and NaN payloads",
-    }, c_source_pair(name, public_headers={}, private_headers={}, sources={"float_negation.c": implementation},
-                     declarations=f"int {name}(void *, const void *const *, void *const *);\n")
+        "source_request_digest": source.digest(),
+        "implementation": name,
+        "inputs": list(node.inputs),
+        "outputs": [node.id],
+        "arithmetic": "exact-source-" + node.op.replace("_", "-"),
+        "numeric_semantics": policy,
+        "domain": "all bit patterns, including signed zero and NaN payloads",
+    }, c_source_pair(
+        name,
+        public_headers={},
+        private_headers={},
+        sources={"float_negation.c": implementation},
+        declarations=f"int {name}(void *, const void *const *, void *const *);\n",
+    )
+
 
 # BF16 finite values are integer multiples of 2^-133. Five 64-bit limbs
 # preserve the entire exact sum, including cancellation across all exponents.
@@ -274,7 +295,7 @@ def emit_float_arithmetic_c(source, name):
     bf16 = node.op.startswith("bf16_")
     dtype = node.op.split("_", 1)[0]
     width = {"bf16": 2, "f32": 4, "f64": 8}[dtype]
-    policy = f"ieee754-{dtype}-{node.op[len(dtype) + 1:]}-rne-v1"
+    policy = f"ieee754-{dtype}-{node.op[len(dtype) + 1 :]}-rne-v1"
     type_ = TensorType(node.type.shape, dtype, "raw-bit-pattern")
     if (
         not type_.shape
@@ -300,7 +321,7 @@ def emit_float_arithmetic_c(source, name):
             raise ValueError("float arithmetic constant needs its exact source encoding")
         data = bytes.fromhex(binding.data_hex)
         constants[binding.node_id] = tuple(
-            int.from_bytes(data[i:i + width], "little") for i in range(0, len(data), width)
+            int.from_bytes(data[i : i + width], "little") for i in range(0, len(data), width)
         )
         magnitude, infinity = {
             "bf16": (32767, 32640),
@@ -324,8 +345,13 @@ def emit_float_arithmetic_c(source, name):
         for i in range(len(keys))
     ]
     a, b = (keys.index(key) for key in node.inputs)
-    helpers = (_BF16_HELPERS.replace("SUBTRACT_SIGN", "32768u" if node.op == "bf16_sub" else "0u")
-               if bf16 else _F32_HELPERS if dtype == "f32" else _HELPERS)
+    helpers = (
+        _BF16_HELPERS.replace("SUBTRACT_SIGN", "32768u" if node.op == "bf16_sub" else "0u")
+        if bf16
+        else _F32_HELPERS
+        if dtype == "f32"
+        else _HELPERS
+    )
     for symbol in ("load", "valid", "compute", "expand", "bit"):
         helpers = helpers.replace(symbol + "(", name + "_" + symbol + "(")
     implementation = f"""#include <stddef.h>
@@ -356,8 +382,11 @@ int {name}(void *context,const void *const *inputs,void *const *outputs) {{
         "outputs": [node.id],
         "arithmetic": f"exact-source-{node.op.replace('_', '-')}" if bf16 else f"exact-source-{dtype}-multiply",
         "numeric_semantics": policy,
-        "domain": ("non-NaN operands, excluding infinity cancellation; reject before output writes" if bf16
-                   else "non-NaN operands, excluding zero times infinity; reject before output writes"),
+        "domain": (
+            "non-NaN operands, excluding infinity cancellation; reject before output writes"
+            if bf16
+            else "non-NaN operands, excluding zero times infinity; reject before output writes"
+        ),
     }, c_source_pair(
         name,
         public_headers={},

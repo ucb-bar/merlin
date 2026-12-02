@@ -23,9 +23,7 @@ def _encode(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
-def canonical_request_record(
-    request: KernelRequest, *, source_identity_policy: str = "preserve"
-) -> dict[str, Any]:
+def canonical_request_record(request: KernelRequest, *, source_identity_policy: str = "preserve") -> dict[str, Any]:
     """Normalize explicit node references and discard only ``prov.*`` attrs.
 
     Node order and ordered boundary ports remain significant. Attribute values,
@@ -74,9 +72,15 @@ def canonical_request(request: KernelRequest, *, source_identity_policy: str = "
     names = {node.id: f"node_{index}" for index, node in enumerate(request.nodes)}
     return replace(
         request,
-        nodes=tuple(replace(node, id=names[node.id], inputs=tuple(names[name] for name in node.inputs),
-                            attrs=tuple((key, value) for key, value in node.attrs if not key.startswith("prov.")))
-                    for node in request.nodes),
+        nodes=tuple(
+            replace(
+                node,
+                id=names[node.id],
+                inputs=tuple(names[name] for name in node.inputs),
+                attrs=tuple((key, value) for key, value in node.attrs if not key.startswith("prov.")),
+            )
+            for node in request.nodes
+        ),
         outputs=tuple(names[name] for name in request.outputs),
         input_storages=tuple((names[name], storage) for name, storage in request.input_storages),
         source_identity=request.source_identity if source_identity_policy == "preserve" else "",
@@ -109,14 +113,16 @@ def materialization_key(
     and provider revision identities; this utility cannot infer those facts.
     No persistent cache compatibility or artifact reuse is implied by this key.
     """
-    identity = _encode({
-        "schema": "merlin.materialization_key.v1",
-        "request": canonical_request_record(request, source_identity_policy=source_identity_policy),
-        "source_identity_policy": source_identity_policy,
-        "target_choice": target_choice,
-        "codegen_options": asdict(options),
-        "compilation_identity": compilation_identity,
-    })
+    identity = _encode(
+        {
+            "schema": "merlin.materialization_key.v1",
+            "request": canonical_request_record(request, source_identity_policy=source_identity_policy),
+            "source_identity_policy": source_identity_policy,
+            "target_choice": target_choice,
+            "codegen_options": asdict(options),
+            "compilation_identity": compilation_identity,
+        }
+    )
     return MaterializationKey(sha256(identity).hexdigest(), identity)
 
 
@@ -171,7 +177,6 @@ def materialization_region(key: MaterializationKey):
         _REGION_IDENTITY.reset(token)
 
 
-
 @contextmanager
 def materialization_session(*, enabled: bool, reuse_current: bool = False):
     """Scope deterministic compiler tool reuse to one application compilation.
@@ -190,9 +195,17 @@ def materialization_session(*, enabled: bool, reuse_current: bool = False):
     if reuse_current and session is not None and (session[0] is not None) == enabled:
         yield session[1]
         return
-    stats = {"region_replays": 0, "region_calls": 0, "region_compiles": 0,
-             "region_materializations": 0, "region_hits": 0,
-             "calls": 0, "hits": 0, "misses": 0, "elapsed_seconds": 0.0}
+    stats = {
+        "region_replays": 0,
+        "region_calls": 0,
+        "region_compiles": 0,
+        "region_materializations": 0,
+        "region_hits": 0,
+        "calls": 0,
+        "hits": 0,
+        "misses": 0,
+        "elapsed_seconds": 0.0,
+    }
     token = _TOOL_OUTPUTS.set(({} if enabled else None, stats))
     start = perf_counter()
     try:
@@ -203,7 +216,11 @@ def materialization_session(*, enabled: bool, reuse_current: bool = False):
 
 
 def cached_tool_output(
-    *, namespace: str, input_bytes: bytes, compilation_identity: object, invoke: Callable[[], bytes],
+    *,
+    namespace: str,
+    input_bytes: bytes,
+    compilation_identity: object,
+    invoke: Callable[[], bytes],
 ) -> bytes:
     """Reuse exact deterministic tool output while preserving original exports.
 
@@ -222,11 +239,17 @@ def cached_tool_output(
         raise TypeError("compiler tool input must be immutable bytes")
     if not isinstance(compilation_identity, dict) or not compilation_identity:
         raise ValueError("compiler tool reuse needs an explicit compilation identity")
-    identity = _encode({
-        "schema": "merlin.compiler_tool_output.v1",
-        "compilation_identity": compilation_identity,
-        "region_identity": (_REGION_IDENTITY.get().hex() if _REGION_IDENTITY.get() is not None else None),
-    }) + b"\0" + input_bytes
+    identity = (
+        _encode(
+            {
+                "schema": "merlin.compiler_tool_output.v1",
+                "compilation_identity": compilation_identity,
+                "region_identity": (_REGION_IDENTITY.get().hex() if _REGION_IDENTITY.get() is not None else None),
+            }
+        )
+        + b"\0"
+        + input_bytes
+    )
     key = MaterializationKey(sha256(identity).hexdigest(), identity)
     session = _TOOL_OUTPUTS.get()
     storage, stats = session if session is not None else (None, None)

@@ -100,7 +100,13 @@ def render_bf16_decode_c(spec: FloatBoundarySpec, prefix: str) -> str:
             panel_name = f"{prefix}_panel_{index}"
             pieces.append(render_bf16_decode_c(spec.scalar_panel(exponent), panel_name))
             choices.append(f"  if (column < {stop}u) return {panel_name}(code);")
-        return "#include <stddef.h>\n" + "\n".join(pieces) + f"\nstatic uint32_t {prefix}(uint16_t code, size_t column) {{\n" + "\n".join(choices) + "\n  return 0x7fc00000u;\n}\n"
+        return (
+            "#include <stddef.h>\n"
+            + "\n".join(pieces)
+            + f"\nstatic uint32_t {prefix}(uint16_t code, size_t column) {{\n"
+            + "\n".join(choices)
+            + "\n  return 0x7fc00000u;\n}\n"
+        )
     return f"""#include <stdint.h>
 static uint32_t {prefix}(uint16_t code) {{
   uint32_t bits=(uint32_t)code<<16, sign=bits&0x80000000u;
@@ -169,7 +175,10 @@ def render_f32_operand_c(conversion: BoundaryConversion, prefix: str) -> str:
         choices = []
         for index, (_start, stop, exponent) in enumerate(spec.column_scale_exponents):
             panel_name = f"{codebook}_{index}"
-            table += "\n".join(render_finite_f32_codebook_c(panel_name, finite_f32_codebook(spec.scalar_panel(exponent)))) + "\n"
+            table += (
+                "\n".join(render_finite_f32_codebook_c(panel_name, finite_f32_codebook(spec.scalar_panel(exponent))))
+                + "\n"
+            )
             axis = "row" if spec.scale_axis == 0 else "col"
             choices.append(f"{axis} < {stop}u ? &{panel_name} : ")
         selected_codebook = "(" + "".join(choices) + "0)"

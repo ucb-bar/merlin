@@ -23,35 +23,64 @@ def publication(root):
         folder = root / relative
         folder.mkdir(parents=True)
         binary, execution = bytes((19, index, 0, 0)), b"{}"
-        detail = dict(artifact_kind="program", engine="merlin_native", request_digest="source-" + name,
-                      target_identity="test-target", binary_sha256=sha(binary), execution_plan_sha256=sha(execution))
-        files = {"program.bin": binary, "execution_plan.json": execution,
-                 "manifest.json": json.dumps(detail).encode()}
+        detail = dict(
+            artifact_kind="program",
+            engine="merlin_native",
+            request_digest="source-" + name,
+            target_identity="test-target",
+            binary_sha256=sha(binary),
+            execution_plan_sha256=sha(execution),
+        )
+        files = {"program.bin": binary, "execution_plan.json": execution, "manifest.json": json.dumps(detail).encode()}
         for member, data in files.items():
             (folder / member).write_bytes(data)
             artifacts[relative + "/" + member] = sha(data)
-        rows.append(dict(index=index, path=relative, request_digest=detail["request_digest"],
-                         manifest_sha256=sha(files["manifest.json"]), binary_sha256=sha(binary)))
+        rows.append(
+            dict(
+                index=index,
+                path=relative,
+                request_digest=detail["request_digest"],
+                manifest_sha256=sha(files["manifest.json"]),
+                binary_sha256=sha(binary),
+            )
+        )
     data = b'{"source":"bound-region"}\n'
     (root / "segments/region/source-plan.json").write_bytes(data)
     artifacts["segments/region/source-plan.json"] = sha(data)
-    return dict(artifact_kind="program_set", engine="merlin_native", request_digest="whole-source",
-                target_identity="test-target", segments=rows, stage_artifacts=artifacts)
+    return dict(
+        artifact_kind="program_set",
+        engine="merlin_native",
+        request_digest="whole-source",
+        target_identity="test-target",
+        segments=rows,
+        stage_artifacts=artifacts,
+    )
 
 
 def verify(root, manifest):
     (root / "manifest.json").write_text(json.dumps(manifest))
-    verify_native_publication(root, manifest, engine="merlin_native", request_digest="whole-source",
-                              target_identity="test-target")
+    verify_native_publication(
+        root, manifest, engine="merlin_native", request_digest="whole-source", target_identity="test-target"
+    )
 
 
 def test_two_nested_images_and_authenticated_region_metadata_pass(tmp_path):
     verify(tmp_path, publication(tmp_path))
 
 
-@pytest.mark.parametrize("path", ["segments", "segments//region/square", "segments/./region/square",
-                                  "segments/region/square/", "segments/../region/square",
-                                  "/segments/region/square", "segments/region\\square", "other/region/square"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "segments",
+        "segments//region/square",
+        "segments/./region/square",
+        "segments/region/square/",
+        "segments/../region/square",
+        "/segments/region/square",
+        "segments/region\\square",
+        "other/region/square",
+    ],
+)
 def test_noncanonical_or_escaping_segment_path_refuses(tmp_path, path):
     manifest = publication(tmp_path)
     manifest["segments"][0]["path"] = path
@@ -99,11 +128,14 @@ def test_region_metadata_and_individual_image_identity_remain_authenticated(tmp_
 
 def test_linked_intermediate_is_rejected_before_hashing_any_member(tmp_path, monkeypatch):
     from merlin.semantic_compiler import target_binding
+
     manifest = publication(tmp_path)
     (tmp_path / "segments/region").rename(tmp_path / "kept")
     (tmp_path / "segments/region").symlink_to(tmp_path / "kept", target_is_directory=True)
+
     def forbidden(_path):
         raise AssertionError("linked member must not be hashed")
+
     monkeypatch.setattr(target_binding, "digest_file", forbidden)
     with pytest.raises(ValueError, match="stage artifact changed"):
         verify(tmp_path, manifest)

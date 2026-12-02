@@ -79,7 +79,8 @@ def add_arguments(parser):
         "--quantization-plan-sha256", default="", help="independently selected quantization plan byte SHA-256"
     )
     parser.add_argument(
-        "--normalization-manifest-sha256", default="",
+        "--normalization-manifest-sha256",
+        default="",
         help="selected source-bound manifest SHA-256 for an opt-in preapplied native normalization",
     )
 

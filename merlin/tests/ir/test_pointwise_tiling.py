@@ -90,8 +90,9 @@ def test_python_and_C_packers_follow_source_maps_and_initialize_tails(tmp_path, 
     }[kind]()
     matrix = expanded.reshape(plan.shape)
     stored_rows = min(2, plan.shape[0]) if compact and kind in {"broadcast", "scalar"} else plan.shape[0]
-    stored_cols = (min(3, plan.shape[1]) if compact and kind in {"column_broadcast", "scalar", "channel_bias"}
-                   else plan.shape[1])
+    stored_cols = (
+        min(3, plan.shape[1]) if compact and kind in {"column_broadcast", "scalar", "channel_bias"} else plan.shape[1]
+    )
     tiles = []
     for row in range(0, stored_rows, 2):
         for col in range(0, stored_cols, 3):
@@ -104,10 +105,14 @@ def test_python_and_C_packers_follow_source_maps_and_initialize_tails(tmp_path, 
     assert plan.input_packed_bytes[1] == len(expected)
     # Rebuild only for this test's output assembler: real consumers use tile
     # strides and never store the repeated copies. NumPy supplies the values.
-    repeated = b"".join(tiles[
-        (row // 2 if stored_rows == plan.shape[0] else 0) * ((stored_cols + 2) // 3)
-        + (col // 3 if stored_cols == plan.shape[1] else 0)
-    ] for row in range(0, plan.shape[0], 2) for col in range(0, plan.shape[1], 3))
+    repeated = b"".join(
+        tiles[
+            (row // 2 if stored_rows == plan.shape[0] else 0) * ((stored_cols + 2) // 3)
+            + (col // 3 if stored_cols == plan.shape[1] else 0)
+        ]
+        for row in range(0, plan.shape[0], 2)
+        for col in range(0, plan.shape[1], 3)
+    )
     assert assemble_pointwise_output(plan, repeated) == expanded.astype("<u2").tobytes()
     compiler = shutil.which("cc")
     assert compiler
@@ -146,9 +151,13 @@ def test_python_and_C_packers_follow_source_maps_and_initialize_tails(tmp_path, 
     assert logical.raw == expanded.astype("<u2").tobytes()
     assert all(node.type.shape == (2, 3) for node in plan.body_request().nodes)
     assert plan.source.nodes[-1].type.shape == expanded.shape
-    assert plan.record()["schema"] == ("merlin.pointwise_tiling.v3" if compact else
-                                       "merlin.pointwise_tiling.v1" if expanded.ndim == 2 else
-                                       "merlin.pointwise_tiling.v2")
+    assert plan.record()["schema"] == (
+        "merlin.pointwise_tiling.v3"
+        if compact
+        else "merlin.pointwise_tiling.v1"
+        if expanded.ndim == 2
+        else "merlin.pointwise_tiling.v2"
+    )
 
 
 @pytest.mark.parametrize(
@@ -168,7 +177,11 @@ def test_invalid_pointwise_maps_and_boundaries_are_rejected(fault):
         if fault != "padding":
             source = replace(source, nodes=(*source.nodes[:-1], output))
         PointwiseTiling(
-            source, (2, 3), 2, b"\0" if fault == "padding" else b"\0\0", (b"\0\0",) if fault == "operand_pads" else (),
+            source,
+            (2, 3),
+            2,
+            b"\0" if fault == "padding" else b"\0\0",
+            (b"\0\0",) if fault == "operand_pads" else (),
             compact_broadcasts="yes" if fault == "compaction" else False,
         )
 
@@ -185,5 +198,20 @@ def test_shared_operand_keeps_one_input_and_rejects_distinct_views():
     values = bytes(range(30))
     assert materialize_pointwise_input(shared, 0, values) == materialize_pointwise_input(original, 0, values)
     with pytest.raises(ValueError, match="identical physical view"):
-        replace(shared, source=replace(source, nodes=(a, replace(output, index_maps=(
-            output.index_maps[0], IndexMap(2, ((1, 0), (0, -1)), (0, 4)), output.index_maps[-1])))))
+        replace(
+            shared,
+            source=replace(
+                source,
+                nodes=(
+                    a,
+                    replace(
+                        output,
+                        index_maps=(
+                            output.index_maps[0],
+                            IndexMap(2, ((1, 0), (0, -1)), (0, 4)),
+                            output.index_maps[-1],
+                        ),
+                    ),
+                ),
+            ),
+        )

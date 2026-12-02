@@ -73,12 +73,27 @@ def test_rsqrtf_policy_links_with_selected_baremetal_toolchain(tmp_path):
     flags = ["-march=rv64gcv", "-mabi=lp64d", "-mcmodel=medany", "-O2", "-ffreestanding"]
     objects, link_flags = build_host_math("rsqrtf_via_sqrtf", tmp_path / "policy", gcc, flags, run)
     source = tmp_path / "caller.c"
-    source.write_text("extern float rsqrtf(float); int main(void) { volatile float x=4.0f; "
-                      "return rsqrtf(x)==0.5f ? 0:1; }\n")
+    source.write_text(
+        "extern float rsqrtf(float); int main(void) { volatile float x=4.0f; return rsqrtf(x)==0.5f ? 0:1; }\n"
+    )
     run([gcc, *flags, "-fno-builtin", "-c", source, "-o", tmp_path / "caller.o"])
     elf = tmp_path / "rsqrt.elf"
-    run([gcc, *flags, "-nostartfiles", "-Wl,-e,main", tmp_path / "caller.o", *objects,
-         *link_flags, "-lm", "-lc", "-lgcc", "-o", elf])
+    run(
+        [
+            gcc,
+            *flags,
+            "-nostartfiles",
+            "-Wl,-e,main",
+            tmp_path / "caller.o",
+            *objects,
+            *link_flags,
+            "-lm",
+            "-lc",
+            "-lgcc",
+            "-o",
+            elf,
+        ]
+    )
     assert elf.is_file()
     assert not run([nm, "-u", elf]).stdout.strip()
 

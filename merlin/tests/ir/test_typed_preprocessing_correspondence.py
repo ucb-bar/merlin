@@ -91,7 +91,8 @@ def test_checked_result_types_reparse_and_reject_a_hash_consistent_wrong_mapping
     receipt = json.loads(map_path.read_text())
     first, second = receipt["operations"]
     first["preprocessed_op_indices"], second["preprocessed_op_indices"] = (
-        second["preprocessed_op_indices"], first["preprocessed_op_indices"]
+        second["preprocessed_op_indices"],
+        first["preprocessed_op_indices"],
     )
     first["result_map"][0]["preprocessed_op_index"] = first["preprocessed_op_indices"][0]
     second["result_map"][0]["preprocessed_op_index"] = second["preprocessed_op_indices"][0]

@@ -1,5 +1,7 @@
 """Exact bytes, padding, mutation, session ownership and failed-write guards."""
+
 import pytest
+
 from merlin.runtime.range_content import RangeContentSession
 
 
@@ -8,14 +10,16 @@ def test_exact_bytes_padding_overlap_and_distinct_sessions():
     writes = []
     session = RangeContentSession(max_bytes=64)
     other = RangeContentSession(max_bytes=64)
+
     def write(address, data):
         writes.append((address, data))
-        device[address:address + len(data)] = data
+        device[address : address + len(data)] = data
         return 0
+
     payload = bytearray(b"AB\0\0")
     session.observe_generation(1)
     assert not session.write(0, payload, lambda data: write(0, data))
-    payload[0] = ord('Z')
+    payload[0] = ord("Z")
     assert session.entries[(0, 4)] == b"AB\0\0"
     assert not session.write(0, b"AB\0\0", lambda data: write(0, data))
     assert session.hits == 1 and len(writes) == 1

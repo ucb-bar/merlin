@@ -173,7 +173,9 @@ def indexed_case(kind, dtype="f32", policy="raw-bit-pattern"):
     ), expected
 
 
-@pytest.mark.parametrize("kind", ["reverse", "broadcast", "scalar_broadcast", "im2col", "transpose3d", "insert", "padding", "concat"])
+@pytest.mark.parametrize(
+    "kind", ["reverse", "broadcast", "scalar_broadcast", "im2col", "transpose3d", "insert", "padding", "concat"]
+)
 def test_indexed_layout_preserves_bits_maps_guards_and_source_storage(tmp_path, kind, element):
     dtype, policy, codebook = element
     request, reference = indexed_case(kind, dtype, policy)

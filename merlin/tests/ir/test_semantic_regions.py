@@ -28,16 +28,33 @@ def test_silu_fusion_match_retains_source_and_rejects_escaping_values():
     type_ = TensorType((3, 5), "f32", "raw-bit-pattern")
     x = SemanticNode("x", "input", (), type_, effect="input")
     y = replace(x, id="y")
-    sigmoid = SemanticNode("sigmoid", "source_f32_composite_unqualified", (x.id,), type_,
-                           tuple(sorted({"literal_bits": "0x3f800000",
-                                         "numeric_semantics": "source-f32-composite-unqualified-v1",
-                                         "operation": "sigmoid_f32"}.items())),
-                           index_maps=pointwise_identity_maps(2, 1))
-    product = SemanticNode("out", "f32_mul", (x.id, sigmoid.id), type_,
-                           (("numeric_semantics", "ieee754-f32-mul-rne-v1"),),
-                           index_maps=pointwise_identity_maps(2, 2))
-    source = KernelRequest((x, y, sigmoid, product), (product.id,), ("external",),
-                           ((x.id, "external"), (y.id, "external")), "synthetic")
+    sigmoid = SemanticNode(
+        "sigmoid",
+        "source_f32_composite_unqualified",
+        (x.id,),
+        type_,
+        tuple(
+            sorted(
+                {
+                    "literal_bits": "0x3f800000",
+                    "numeric_semantics": "source-f32-composite-unqualified-v1",
+                    "operation": "sigmoid_f32",
+                }.items()
+            )
+        ),
+        index_maps=pointwise_identity_maps(2, 1),
+    )
+    product = SemanticNode(
+        "out",
+        "f32_mul",
+        (x.id, sigmoid.id),
+        type_,
+        (("numeric_semantics", "ieee754-f32-mul-rne-v1"),),
+        index_maps=pointwise_identity_maps(2, 2),
+    )
+    source = KernelRequest(
+        (x, y, sigmoid, product), (product.id,), ("external",), ((x.id, "external"), (y.id, "external")), "synthetic"
+    )
     digest = source.digest()
     assert recognize_silu(source, product.id) == (sigmoid.id, product.id)
     assert source.digest() == digest

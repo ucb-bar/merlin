@@ -1,4 +1,5 @@
 """Explicit provider source translators preserve ordered SSA boundary types."""
+
 from .linalg_recognition import LinalgBridgeError, _type
 
 
@@ -17,8 +18,7 @@ def translate_registered_source(op, *, translator, ordinal, env, nodes):
     if tuple(node.id for node in translated) != result_ids:
         raise LinalgBridgeError("registered source translator must preserve every ordered result")
     if any(
-        node.inputs != operand_ids or node.type != _type(value.type)
-        or node.effect != "pure" or node.index_maps
+        node.inputs != operand_ids or node.type != _type(value.type) or node.effect != "pure" or node.index_maps
         for node, value in zip(translated, op.results, strict=True)
     ):
         raise LinalgBridgeError("registered source translator changed operands, result types, or effects")

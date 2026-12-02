@@ -148,7 +148,8 @@ def fuse_affine_views(source):
             and (node.op != "identity" or seen[node.inputs[0]].effect != "constant")
             and (
                 node.index_maps == pointwise_identity_maps(len(node.type.shape), 1)
-                if node.op == "gather" else not node.index_maps
+                if node.op == "gather"
+                else not node.index_maps
             )
         ):
             aliases[node.id] = node.inputs[0]

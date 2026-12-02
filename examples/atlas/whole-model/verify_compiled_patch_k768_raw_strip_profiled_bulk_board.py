@@ -44,14 +44,30 @@ def main() -> None:
         raise ValueError("candidate is not offline-ready, resident, no-DRAM")
     scenarios = {}
     for scenario in (
-        "pass", "wrong_misa", "wrong_status", "counter_zero", "cycle_zero",
-        "completion_zero", "output_corrupt", "timeout", "stage_partial",
-        "backup_verify_failure", "stop_failure", "vm_restore_failure", "im_restore_failure",
+        "pass",
+        "wrong_misa",
+        "wrong_status",
+        "counter_zero",
+        "cycle_zero",
+        "completion_zero",
+        "output_corrupt",
+        "timeout",
+        "stage_partial",
+        "backup_verify_failure",
+        "stop_failure",
+        "vm_restore_failure",
+        "im_restore_failure",
     ):
         process = subprocess.run(
-            ["tclsh", str(HERE / "dry_run_compiled_patch_k768_raw_strip_profiled_bulk_runner.tcl"),
-             scenario, str(out / "run.openocd.tcl")],
-            check=True, capture_output=True, text=True,
+            [
+                "tclsh",
+                str(HERE / "dry_run_compiled_patch_k768_raw_strip_profiled_bulk_runner.tcl"),
+                scenario,
+                str(out / "run.openocd.tcl"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
         )
         log = process.stdout
         result = "PASS" if scenario == "pass" else "FAIL"
@@ -73,12 +89,17 @@ def main() -> None:
     (tampered / "imem-program.bin").write_bytes(image)
     process = subprocess.run(
         ["openocd", "-f", str(tampered / "run.openocd.tcl")],
-        capture_output=True, text=True, timeout=15, check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
     )
     tamper_log = process.stdout + process.stderr
     if (
-        "asset SHA-256 mismatch" not in tamper_log or "RUN_RESULT=FAIL" not in tamper_log
-        or "BACKUP_DIR=" in tamper_log or "HOST_MISA=" in tamper_log
+        "asset SHA-256 mismatch" not in tamper_log
+        or "RUN_RESULT=FAIL" not in tamper_log
+        or "BACKUP_DIR=" in tamper_log
+        or "HOST_MISA=" in tamper_log
     ):
         raise ValueError("real OpenOCD did not reject tampered Conv program before JTAG init")
     (out / "real-openocd-tampered-preflight.log").write_text(tamper_log)

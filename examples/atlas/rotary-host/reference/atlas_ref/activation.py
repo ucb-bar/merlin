@@ -33,9 +33,7 @@ def _row_group_exp(values: np.ndarray, rows: int, rule: str) -> np.ndarray:
     result = np.empty((*lead, m, 1), dtype=np.int32)
     for start in range(0, m, rows):
         stop = min(start + rows, m)
-        result[..., start:stop, :] = _scale_exp(
-            values[..., start:stop, :], (-2, -1), rule
-        )
+        result[..., start:stop, :] = _scale_exp(values[..., start:stop, :], (-2, -1), rule)
     return result
 
 

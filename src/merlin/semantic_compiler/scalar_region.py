@@ -231,7 +231,7 @@ def translate_scalar_region(op, sources, *, prefix, max_elements=1 << 20):
                 if isnan(literal.value.data):
                     raise LinalgBridgeError("scalar literal NaN payload cannot be recovered from its parsed float")
                 word = int.from_bytes(pack("<f", literal.value.data), "little")
-                if word & 0xffff:
+                if word & 0xFFFF:
                     raise LinalgBridgeError("BF16 scalar literal is not exactly represented by its parsed float")
                 bits, encoding = word >> 16, "bf16-le-raw"
                 payload = bits.to_bytes(2, "little")
@@ -251,7 +251,10 @@ def translate_scalar_region(op, sources, *, prefix, max_elements=1 << 20):
             bindings.append(ConstantBinding(literal_id, encoding, payload.hex()))
             values[literal_id] = TensorValue(literal_type, (bits,))
             node = SemanticNode(
-                node_id, "gather", (literal_id,), result,
+                node_id,
+                "gather",
+                (literal_id,),
+                result,
                 index_maps=(IndexMap(len(shell.shape), (), ()), identity),
             )
         else:

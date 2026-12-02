@@ -18,7 +18,8 @@ from merlin.common.proc import run_checked
 
 def _symbols(tool, path, kind):
     result = run_checked(
-        [tool, "--extern-only", kind, "--no-demangle", "--format=posix", path], timeout=60,
+        [tool, "--extern-only", kind, "--no-demangle", "--format=posix", path],
+        timeout=60,
     )
     symbols = {}
     for line in result.stdout.splitlines():
@@ -33,7 +34,12 @@ def _symbols(tool, path, kind):
 
 
 def localize_object_symbols(
-    source: Path, destination: Path, public_symbols: tuple[str, ...], *, nm: Path, objcopy: Path,
+    source: Path,
+    destination: Path,
+    public_symbols: tuple[str, ...],
+    *,
+    nm: Path,
+    objcopy: Path,
 ) -> dict:
     """Publish a fresh object with only explicitly selected definitions global.
 
@@ -44,7 +50,10 @@ def localize_object_symbols(
     """
     source, destination = Path(source), Path(destination)
     if (
-        source.is_symlink() or not source.is_file() or destination.exists() or destination.is_symlink()
+        source.is_symlink()
+        or not source.is_file()
+        or destination.exists()
+        or destination.is_symlink()
         or type(public_symbols) is not tuple
         or any(not isinstance(name, str) or not name for name in public_symbols)
         or len(set(public_symbols)) != len(public_symbols)

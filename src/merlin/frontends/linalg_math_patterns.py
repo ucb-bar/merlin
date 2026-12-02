@@ -56,7 +56,11 @@ class StaticF32MathSource:
 
 
 def _recognize_static_f32_unary_math_body(
-    op, *, admitted: frozenset[str], operation_classes: tuple[type, ...], description: str,
+    op,
+    *,
+    admitted: frozenset[str],
+    operation_classes: tuple[type, ...],
+    description: str,
 ) -> StaticF32MathPattern:
     """Require one unflagged pure unary f32 math op and its direct yield.
 
@@ -110,7 +114,9 @@ def recognize_static_f32_math_body(op) -> StaticF32MathPattern:
     from xdsl.dialects import math
 
     return _recognize_static_f32_unary_math_body(
-        op, admitted=_UNARY_MATH, operation_classes=(math.SinOp, math.CosOp),
+        op,
+        admitted=_UNARY_MATH,
+        operation_classes=(math.SinOp, math.CosOp),
         description="registered unary sine or cosine",
     )
 
@@ -120,7 +126,8 @@ def recognize_static_f32_exp_rsqrt_body(op) -> StaticF32MathPattern:
     from xdsl.dialects import math
 
     return _recognize_static_f32_unary_math_body(
-        op, admitted=frozenset({"math.exp", "math.rsqrt"}),
+        op,
+        admitted=frozenset({"math.exp", "math.rsqrt"}),
         operation_classes=(math.ExpOp, math.RsqrtOp),
         description="registered unary exp or rsqrt",
     )
@@ -131,7 +138,9 @@ def recognize_static_f32_neg_body(op) -> StaticF32MathPattern:
     from xdsl.dialects import arith
 
     return _recognize_static_f32_unary_math_body(
-        op, admitted=frozenset({"arith.negf"}), operation_classes=(arith.NegfOp,),
+        op,
+        admitted=frozenset({"arith.negf"}),
+        operation_classes=(arith.NegfOp,),
         description="unflagged f32 sign inversion",
     )
 

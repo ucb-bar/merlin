@@ -13,11 +13,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from npu_model.configs.numerics import RtlNumerics
-from npu_model.configs.rtl_math import fma_bits
-
 from emit_patch768_raw_strip_virtual import checked_arrays
 from emit_patch768_virtual import format_only_oracle, physical_bf16
+from npu_model.configs.numerics import RtlNumerics
+from npu_model.configs.rtl_math import fma_bits
 
 HERE = Path(__file__).resolve().parent
 TASK_TMP = HERE.parents[3] / ".tmp"
@@ -59,8 +58,7 @@ def source_payload(fixture: Path, receipt: Path) -> tuple[dict, bytes, bytes, by
     if len(slots) != 50 or slots["bias"] != 153600 or slots["output"] != 154112:
         raise ValueError("patch bias/output slots differ")
     for panel in range(24):
-        if (slots[f"activation_{panel}"] != 135168 + 512 * panel
-                or slots[f"weight_{panel}"] != 147456 + 256 * panel):
+        if slots[f"activation_{panel}"] != 135168 + 512 * panel or slots[f"weight_{panel}"] != 147456 + 256 * panel:
             raise ValueError(f"patch panel {panel} is not a contiguous raw-strip alias")
 
     raw = arrays["full_image_strip_bf16_words"].astype("<u2").tobytes()
@@ -71,7 +69,7 @@ def source_payload(fixture: Path, receipt: Path) -> tuple[dict, bytes, bytes, by
     if (
         raw != physical_panels
         or sha(raw) != source["raw_strip_staging_sha256"]
-        or [sha(raw[i * 2048:(i + 1) * 2048]) for i in range(24)] != source["panel_alias_bytes_sha256"]
+        or [sha(raw[i * 2048 : (i + 1) * 2048]) for i in range(24)] != source["panel_alias_bytes_sha256"]
         or sha(weights) != source["weight_staging_sha256"]
         or sha(bias) != source["bias_staging_sha256"]
     ):
@@ -106,8 +104,11 @@ def source_payload(fixture: Path, receipt: Path) -> tuple[dict, bytes, bytes, by
     payload = raw + weights + bias + b"\xa5" * 2048
     expected = payload[:-2048] + output
     if (
-        len(raw) != 49152 or len(weights) != 24576 or len(bias) != 2048
-        or len(output) != 2048 or len(payload) != VMEM_INPUT_BYTES
+        len(raw) != 49152
+        or len(weights) != 24576
+        or len(bias) != 2048
+        or len(output) != 2048
+        or len(payload) != VMEM_INPUT_BYTES
         or len(expected) != VMEM_INPUT_BYTES
     ):
         raise ValueError("patch physical payload dimensions differ")
@@ -134,9 +135,12 @@ def build(args: argparse.Namespace) -> dict:
         or model["program_sha256"] != IMAGE_SHA
         or model["compiler_receipt_sha256"] != sha((PROFILED / "compile_receipt.json").read_bytes())
         or model["model_source"]["revision"] != MODEL_REVISION
-        or model["requires_dram"] or model["dma_bytes"] != 0
-        or model["vmem_capacity_bytes"] != 1048576 or model["imem_capacity_bytes"] != 65536
-        or len(model["samples"]) != 2 or model["samples"][0] != model["samples"][1]
+        or model["requires_dram"]
+        or model["dma_bytes"] != 0
+        or model["vmem_capacity_bytes"] != 1048576
+        or model["imem_capacity_bytes"] != 65536
+        or len(model["samples"]) != 2
+        or model["samples"][0] != model["samples"][1]
         or sample["output_sha256"] != sha(output)
         or sample["completion_dbg0"] != 1
         or sample["kernel_cycle_delta32_dbg1"] < 1
@@ -150,28 +154,48 @@ def build(args: argparse.Namespace) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(HERE.parents[2] / "src")
     subprocess.run(
-        [sys.executable, "-m", "merlin.compile_cli", "--atlas-bringup-no-dram",
-         "--bringup-profile-kernel-cycles", "--workload", "smolvla-patch-conv-k768-raw-strip",
-         "--bringup-compiler-bin", str(args.atlas_bin),
-         "--bringup-compiler-source", str(args.atlas_source),
-         "--output", str(compile_out), "--json"],
-        cwd=HERE.parents[2], env=env, check=True, capture_output=True, text=True,
+        [
+            sys.executable,
+            "-m",
+            "merlin.compile_cli",
+            "--atlas-bringup-no-dram",
+            "--bringup-profile-kernel-cycles",
+            "--workload",
+            "smolvla-patch-conv-k768-raw-strip",
+            "--bringup-compiler-bin",
+            str(args.atlas_bin),
+            "--bringup-compiler-source",
+            str(args.atlas_source),
+            "--output",
+            str(compile_out),
+            "--json",
+        ],
+        cwd=HERE.parents[2],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     fresh = json.loads((compile_out / "receipt.json").read_text())
     program = (compile_out / "program.bin").read_bytes()
     machine = (compile_out / "compiled.mlir").read_text()
-    metadata = json.loads(subprocess.check_output(
-        [str(args.atlas_bin / "atlas-emit"), "--program-json", str(compile_out / "compiled.mlir")], text=True
-    ))
+    metadata = json.loads(
+        subprocess.check_output(
+            [str(args.atlas_bin / "atlas-emit"), "--program-json", str(compile_out / "compiled.mlir")], text=True
+        )
+    )
     if (
         program != (PROFILED / "program.bin").read_bytes()
-        or len(program) != IMEM_BYTES or sha(program) != IMAGE_SHA
+        or len(program) != IMEM_BYTES
+        or sha(program) != IMAGE_SHA
         or fresh["compiler_pass"] != "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
         or fresh["program_sha256"] != IMAGE_SHA
         or fresh["virtual_sha256"] != VIRTUAL_SHA
         or fresh["selected_rtl_revision"] != RTL_REVISION
-        or fresh["vmem_bytes"] != 1048576 or fresh["imem_bytes"] != 65536
-        or fresh["dma_instruction_count"] != 0 or fresh["requires_dram"]
+        or fresh["vmem_bytes"] != 1048576
+        or fresh["imem_bytes"] != 65536
+        or fresh["dma_instruction_count"] != 0
+        or fresh["requires_dram"]
         or fresh["kernel_cycle_profile"]["schema"] != "atlas.dbg1_c00_delta32.v1"
         or metadata["selected_rtl_revision"] != RTL_REVISION
         or any(row["operation"].startswith("atlas.dma") for row in metadata["instructions"])

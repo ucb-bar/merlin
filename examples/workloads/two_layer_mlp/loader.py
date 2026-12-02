@@ -17,9 +17,15 @@ class TwoLayerMLP(torch.nn.Module):
 
 
 def get_model_and_inputs():
-    dimensions = tuple(int(os.environ.get("MLP_" + key, value)) for key, value in (
-        ("ROWS", "64"), ("WIDTH", "128"), ("HIDDEN", "512"), ("OUTPUTS", "128"),
-    ))
+    dimensions = tuple(
+        int(os.environ.get("MLP_" + key, value))
+        for key, value in (
+            ("ROWS", "64"),
+            ("WIDTH", "128"),
+            ("HIDDEN", "512"),
+            ("OUTPUTS", "128"),
+        )
+    )
     if any(value <= 0 for value in dimensions):
         raise ValueError("MLP dimensions must be positive")
     rows, width, hidden, outputs = dimensions

@@ -97,9 +97,9 @@ def main() -> None:
                 if m == 1 and np.any(result[18:]):
                     raise ValueError("padded output rows are nonzero")
                 oracle_bytes[m, n] = result.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
-                oracle_float[m * 32 : (m + 1) * 32, n * 32 : (n + 1) * 32] = (
-                    result.astype(np.uint32) << 16
-                ).view(np.float32)
+                oracle_float[m * 32 : (m + 1) * 32, n * 32 : (n + 1) * 32] = (result.astype(np.uint32) << 16).view(
+                    np.float32
+                )
         delta = np.abs(oracle_float[:50] - source_fp32)
         source_errors[variant] = {"mean_absolute": float(delta.mean()), "max_absolute": float(delta.max())}
         oracles[variant] = oracle_bytes
@@ -133,8 +133,7 @@ def main() -> None:
                 or source["slot_words"] != layout(0, group)[1]
                 or source.get("output_units") != ([0, 1, 0, 1] if mixed else None)
                 or source["activation_staging_sha256"] != digest(staged_a)
-                or source["weight_staging_sha256"]
-                != [digest(w_fp8[n].tobytes()) for n in (group * 2, group * 2 + 1)]
+                or source["weight_staging_sha256"] != [digest(w_fp8[n].tobytes()) for n in (group * 2, group * 2 + 1)]
                 or source["target_oracle_vmem_bytes_sha256"]
                 != [digest(oracle_bytes[m, n]) for m in range(2) for n in (group * 2, group * 2 + 1)]
             ):
@@ -146,8 +145,7 @@ def main() -> None:
             decoded_rows = decode_binary(inventory, image)["instructions"]
             matmuls = {
                 unit: sum(
-                    row["operation"] == "atlas.mxu_matmul" and row["fields"]["unit"] == unit
-                    for row in decoded_rows
+                    row["operation"] == "atlas.mxu_matmul" and row["fields"]["unit"] == unit for row in decoded_rows
                 )
                 for unit in (0, 1)
             }
@@ -240,9 +238,7 @@ def main() -> None:
                         "instret": instret,
                         "output_sha256": [
                             digest(
-                                observed[
-                                    OUTPUT_START + (m * 64 + n) * 2048 : OUTPUT_START + (m * 64 + n + 1) * 2048
-                                ]
+                                observed[OUTPUT_START + (m * 64 + n) * 2048 : OUTPUT_START + (m * 64 + n + 1) * 2048]
                             )
                             for m in range(2)
                             for n in (group * 2, group * 2 + 1)

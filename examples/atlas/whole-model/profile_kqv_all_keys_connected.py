@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from build_attention_fullkeys_n64_virtual import build as build_attention
+from build_k_projection_remaining_virtual import build as build_k_remaining
 from build_k_projection_rope_prefix32_virtual import (
     A_BASE as KA_BASE,
 )
@@ -55,8 +56,6 @@ from build_k_projection_rope_prefix_next32_virtual import (
 from build_k_projection_rope_prefix_next32_virtual import (
     build as build_k_next,
 )
-from build_k_projection_remaining_virtual import build as build_k_remaining
-from profile_k_projection_remaining import block_operands, source_kinds, slots_from_virtual, target_oracle
 from build_q_projection_rope_prefix32_virtual import (
     A_BASE as QA_BASE,
 )
@@ -105,6 +104,7 @@ from profile_attention32_pretrained_vmem import (
 from profile_attention32_vmem import digest, model_instruction
 from profile_attention_fullkeys_q0_n64_virtual import slots_from_source
 from profile_attention_k32_masked_virtual import logical_bf16, physical_bf16
+from profile_k_projection_remaining import block_operands, slots_from_virtual, source_kinds, target_oracle
 
 
 def bf16_round(values: np.ndarray, torch) -> np.ndarray:
@@ -223,14 +223,16 @@ def main() -> None:
         (0, ka_words, ka_fp8, kw_fp8, kcos_words, ksin_words, source_k),
         (32, kna_words, kna_fp8, knw_fp8, kncos_words, knsin_words, source_kn),
     ):
-        if not all((
-            np.array_equal(all_k["prefix_activation_bf16_words"][:, start:start + 32], words),
-            np.array_equal(all_k["prefix_activation_fp8"][:, start:start + 32], packed),
-            np.array_equal(all_k["prefix_weight_fp8"], weights),
-            np.array_equal(all_k["prefix_cos_bf16_words"][start:start + 32], cosine),
-            np.array_equal(all_k["prefix_sin_bf16_words"][start:start + 32], sine),
-            np.array_equal(all_k["source_k_fp32"][start:start + 32], reference),
-        )):
+        if not all(
+            (
+                np.array_equal(all_k["prefix_activation_bf16_words"][:, start : start + 32], words),
+                np.array_equal(all_k["prefix_activation_fp8"][:, start : start + 32], packed),
+                np.array_equal(all_k["prefix_weight_fp8"], weights),
+                np.array_equal(all_k["prefix_cos_bf16_words"][start : start + 32], cosine),
+                np.array_equal(all_k["prefix_sin_bf16_words"][start : start + 32], sine),
+                np.array_equal(all_k["source_k_fp32"][start : start + 32], reference),
+            )
+        ):
             raise ValueError("all-K capture does not reproduce earlier K0/K1 fixture bytes")
     if (
         va_words.shape != (30, 32, 32)
@@ -321,7 +323,14 @@ def main() -> None:
         ):
             machine = Path(temporary) / f"{label}.mlir"
             subprocess.run(
-                [str(args.atlas_bin / "atlas-opt"), "--atlas-compile=program-size-limit-bytes=65536", str(source), "-o", str(machine)], check=True
+                [
+                    str(args.atlas_bin / "atlas-opt"),
+                    "--atlas-compile=program-size-limit-bytes=65536",
+                    str(source),
+                    "-o",
+                    str(machine),
+                ],
+                check=True,
             )
             subprocess.run(
                 [
@@ -395,15 +404,12 @@ def main() -> None:
     kt[32:64, 32:64] = kn_packed[1].T
     remaining_operands = [block_operands(all_k, block) for block in (2, 3, 4, 5)]
     remaining_oracles = [
-        target_oracle(operands, block, torch)
-        for block, operands in zip((2, 3, 4, 5), remaining_operands)
+        target_oracle(operands, block, torch) for block, operands in zip((2, 3, 4, 5), remaining_operands)
     ]
     for block, oracle in zip((2, 3, 4, 5), remaining_oracles):
         valid = min(32, 163 - block * 32)
         for half in range(2):
-            kt[half * 32:(half + 1) * 32, block * 32:block * 32 + valid] = (
-                oracle[f"k{half}_target"][:valid].T
-            )
+            kt[half * 32 : (half + 1) * 32, block * 32 : block * 32 + valid] = oracle[f"k{half}_target"][:valid].T
     kt_pad = np.pad(kt, ((0, 0), (0, 29)))
     v_pad = np.pad(v, ((0, 29), (0, 0)))
     mask_pad = np.pad(mask, ((0, 0), (0, 29)))
@@ -506,16 +512,14 @@ def main() -> None:
 
     remaining_states = []
     retained = kn_expected
-    for block, slot_map, operands, oracle in zip(
-        (2, 3, 4, 5), remaining_slots, remaining_operands, remaining_oracles
-    ):
+    for block, slot_map, operands, oracle in zip((2, 3, 4, 5), remaining_slots, remaining_operands, remaining_oracles):
         staged = retained.copy()
 
         def put(state: bytearray, name: str, data: bytes) -> None:
             address, size = slot_map[name]
             if len(data) != size:
                 raise ValueError(f"K{block} {name} staged size differs")
-            state[address:address + size] = data
+            state[address : address + size] = data
 
         for tag in source_kinds(block):
             for panel in range(30 if tag == "prefix" else 23):
@@ -524,7 +528,7 @@ def main() -> None:
                     put(
                         staged,
                         f"{tag}_w{half}_{panel}",
-                        operands[f"{tag}_w_fp8"][panel, half * 32:(half + 1) * 32].tobytes(),
+                        operands[f"{tag}_w_fp8"][panel, half * 32 : (half + 1) * 32].tobytes(),
                     )
         put(staged, "cos", physical_bf16(operands["cos_words"]))
         put(staged, "sin", physical_bf16(operands["sin_words"]))
@@ -603,14 +607,16 @@ def main() -> None:
                         for name in (f"{tag}_a{panel}", f"{tag}_w0_{panel}", f"{tag}_w1_{panel}"):
                             address, size = slot_map[name]
                             core.arch_state.write_vmem(
-                                0, address,
-                                torch.frombuffer(staged[address:address + size], dtype=torch.uint8),
+                                0,
+                                address,
+                                torch.frombuffer(staged[address : address + size], dtype=torch.uint8),
                             )
                 for name in ("cos", "sin"):
                     address, size = slot_map[name]
                     core.arch_state.write_vmem(
-                        0, address,
-                        torch.frombuffer(staged[address:address + size], dtype=torch.uint8),
+                        0,
+                        address,
+                        torch.frombuffer(staged[address : address + size], dtype=torch.uint8),
                     )
                 after_upload = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
                 if after_upload[2048:] != staged[2048:]:
@@ -631,7 +637,10 @@ def main() -> None:
                 raise RuntimeError(f"phase {phase} did not halt and drain")
             observed = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
             expected = (
-                v_expected, q_expected, k_expected, kn_expected,
+                v_expected,
+                q_expected,
+                k_expected,
+                kn_expected,
                 *(state[1] for state in remaining_states),
                 remaining_states[-1][1].copy(),
             )[phase]
@@ -732,11 +741,7 @@ def main() -> None:
                     + physical_bf16(kn_pre[1])
                     + kn_packed[0].tobytes()
                     + kn_packed[1].tobytes()
-                    + b"".join(
-                        oracle[f"k{half}_target"].tobytes()
-                        for oracle in remaining_oracles
-                        for half in range(2)
-                    )
+                    + b"".join(oracle[f"k{half}_target"].tobytes() for oracle in remaining_oracles for half in range(2))
                     + phase_target
                 )
                 if frozen_target is None:

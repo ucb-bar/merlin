@@ -866,8 +866,7 @@ class _MultiSourceTransformMap:
         functions = cls._functions(module)
         defined = [op for op in functions if op.body.blocks]
         names = [op.sym_name.data for op in functions]
-        return (len(defined) > 1 and len(names) == len(set(names))
-                and all(len(op.body.blocks) == 1 for op in defined))
+        return len(defined) > 1 and len(names) == len(set(names)) and all(len(op.body.blocks) == 1 for op in defined)
 
     def __init__(self, mlir_text: str, module):
         if not self.supports(module):
@@ -875,13 +874,9 @@ class _MultiSourceTransformMap:
         self.module = module
         self.signatures = self._signatures(self._functions(module))
         self.trackers = [
-            _SourceTransformMap(mlir_text, module, function=op)
-            for op in self._functions(module) if op.body.blocks
+            _SourceTransformMap(mlir_text, module, function=op) for op in self._functions(module) if op.body.blocks
         ]
-        self.by_source = {
-            operation_id: tracker
-            for tracker in self.trackers for operation_id in tracker.source_by_id
-        }
+        self.by_source = {operation_id: tracker for tracker in self.trackers for operation_id in tracker.source_by_id}
 
     def record(self, source, generated: tuple[Any, ...], result_owner) -> None:
         tracker = self.by_source.get(id(source))
@@ -895,8 +890,9 @@ class _MultiSourceTransformMap:
         functions = []
         for tracker in self.trackers:
             part = tracker.finish(upstream)
-            functions.append({key: part[key] for key in
-                              ("entry", "source_op_count", "preprocessed_op_count", "operations")})
+            functions.append(
+                {key: part[key] for key in ("entry", "source_op_count", "preprocessed_op_count", "operations")}
+            )
         return {
             "schema": "source_transform_map_v2",
             "source_sha256": self.trackers[0].source_sha256,

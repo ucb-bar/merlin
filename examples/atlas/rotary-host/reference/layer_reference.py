@@ -3,20 +3,20 @@
 The inputs are unchanged source tensors, byte-bound constants, and a source
 semantic graph. No emitted program or compiler numerical evaluator participates.
 """
+
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
 import json
 import os
-from math import prod
-from pathlib import Path
 import subprocess
 import sys
-
-import numpy as np
+from hashlib import sha256
+from math import prod
+from pathlib import Path
 
 import attention_reference as attention_ref
+import numpy as np
 
 REDUCTION_POLICY = "bf16-adjacent-fp32-tree-rne-seeded-tile-sum-ltr-chop-v1"
 NONNEGATIVE_NORMAL_REDUCTION_POLICY = "bf16-nonnegative-normal-adjacent-fp32-tree-rne-seeded-tile-sum-ltr-chop-v1"
@@ -42,15 +42,15 @@ def narrow(raw):
     bits = np.asarray(raw)
     if bits.dtype != np.uint32:
         raise ValueError("f32 boundary must contain raw uint32 words")
-    if np.any((bits & 0x7fffffff) > 0x7f800000):
+    if np.any((bits & 0x7FFFFFFF) > 0x7F800000):
         raise ValueError("unqualified source NaN payload in f32 cast")
-    return ((bits + np.uint32(0x7fff) + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
+    return ((bits + np.uint32(0x7FFF) + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
 
 
 def bounded(bits, *, positive=False, exp=False):
     bits = np.asarray(bits, dtype=np.uint16)
-    magnitude = bits & 0x7fff
-    good = ((magnitude == 0) | ((magnitude >= (0x80 if exp else 0x2000)) & (magnitude <= (0x4200 if exp else 0x5f00))))
+    magnitude = bits & 0x7FFF
+    good = (magnitude == 0) | ((magnitude >= (0x80 if exp else 0x2000)) & (magnitude <= (0x4200 if exp else 0x5F00)))
     if positive:
         good &= (bits < 0x8000) & (magnitude != 0)
     if not np.all(good):
@@ -64,20 +64,22 @@ def host_bf16_add(a, b, *, subtract=False):
     result = np.empty(a.shape, np.uint16)
     for index in np.ndindex(a.shape):
         left, right = int(a[index]), int(b[index]) ^ (0x8000 if subtract else 0)
-        if (left & 0x7fff) > 0x7f80 or (right & 0x7fff) > 0x7f80:
+        if (left & 0x7FFF) > 0x7F80 or (right & 0x7FFF) > 0x7F80:
             raise ValueError("source BF16 add/subtract NaN is unqualified")
-        if (left & 0x7fff) == 0x7f80 or (right & 0x7fff) == 0x7f80:
-            if (left & 0x7fff) == (right & 0x7fff) == 0x7f80 and (left ^ right) & 0x8000:
+        if (left & 0x7FFF) == 0x7F80 or (right & 0x7FFF) == 0x7F80:
+            if (left & 0x7FFF) == (right & 0x7FFF) == 0x7F80 and (left ^ right) & 0x8000:
                 raise ValueError("source BF16 infinity cancellation is unqualified")
-            result[index] = left if (left & 0x7fff) == 0x7f80 else right
+            result[index] = left if (left & 0x7FFF) == 0x7F80 else right
             continue
+
         def integer(code):
             exponent, mantissa = (code >> 7) & 255, code & 127
             value = mantissa if exponent == 0 else (128 + mantissa) << (exponent - 1)
             return -value if code & 0x8000 else value
+
         total = integer(left) + integer(right)
         if total == 0:
-            result[index] = (left & right) & 0x8000 if not (left & 0x7fff or right & 0x7fff) else 0
+            result[index] = (left & right) & 0x8000 if not (left & 0x7FFF or right & 0x7FFF) else 0
             continue
         sign, magnitude = (0x8000 if total < 0 else 0), abs(total)
         shift = max(0, magnitude.bit_length() - 8)
@@ -87,15 +89,19 @@ def host_bf16_add(a, b, *, subtract=False):
         if rounded == 256:
             rounded, shift = 128, shift + 1
         exponent = shift + 1
-        result[index] = sign | (rounded if rounded < 128 else 0x7f80 if exponent >= 255 else exponent << 7 | (rounded - 128))
+        result[index] = sign | (
+            rounded if rounded < 128 else 0x7F80 if exponent >= 255 else exponent << 7 | (rounded - 128)
+        )
     return result
 
 
 def selected_pointwise(operation, operands, *, source_bf16=False):
     from npu_model.configs.numerics import RtlNumerics as rtl
 
-    values = [bounded(value if source_bf16 else narrow(value), positive=(operation == "f32_div" and index == 1))
-              for index, value in enumerate(operands)]
+    values = [
+        bounded(value if source_bf16 else narrow(value), positive=(operation == "f32_div" and index == 1))
+        for index, value in enumerate(operands)
+    ]
     tensors = [attention_ref._torch_bf16(value) for value in values]
     if operation in {"f32_add", "f32_sub", "f32_mul", "bf16_mul"}:
         result = {"f32_add": rtl.add, "f32_sub": rtl.sub, "f32_mul": rtl.mul, "bf16_mul": rtl.mul}[operation](*tensors)
@@ -107,7 +113,7 @@ def selected_pointwise(operation, operands, *, source_bf16=False):
     else:
         raise ValueError("unknown selected pointwise operation")
     bits = attention_ref._bits(result)
-    magnitude, exponent = bits & 0x7fff, (bits >> 7) & 255
+    magnitude, exponent = bits & 0x7FFF, (bits >> 7) & 255
     if np.any((magnitude != 0) & ((exponent == 0) | (exponent == 255))):
         raise ValueError("selected pointwise result leaves its finite normal/signed-zero domain")
     return bits if source_bf16 else widen(bits)
@@ -133,7 +139,7 @@ def reduction_operands(bits, reduction_policy):
     if reduction_policy != NONNEGATIVE_NORMAL_REDUCTION_POLICY:
         raise ValueError("unknown explicit selected reduction policy")
     bits = np.asarray(bits, dtype=np.uint16)
-    if np.any((bits != 0) & ((bits < 0x0080) | (bits > 0x7f7f))):
+    if np.any((bits != 0) & ((bits < 0x0080) | (bits > 0x7F7F))):
         raise ValueError("selected nonnegative reduction requires positive normal BF16 or positive zero")
     return bits
 
@@ -149,7 +155,7 @@ def selected_sum(raw, seed, *, axis, reduction_policy=REDUCTION_POLICY):
     for start in range(0, bits.shape[-1], 32):
         width = min(32, bits.shape[-1] - start)
         tile = np.zeros((*bits.shape[:-1], 32), np.uint16)
-        tile[..., :width] = bits[..., start:start + width]
+        tile[..., :width] = bits[..., start : start + width]
         partial = rtl.row_sum(attention_ref._torch_bf16(tile))
         if reduction_policy == NONNEGATIVE_NORMAL_REDUCTION_POLICY:
             # Nonnegative trees cannot cancel or underflow; a finite normal
@@ -180,7 +186,11 @@ def project(value, mapping, shape):
 
 def identity_map(mapping, shape):
     rank = len(shape)
-    return mapping == {"loop_rank": rank, "coefficients": [[int(i == j) for j in range(rank)] for i in range(rank)], "offsets": [0] * rank}
+    return mapping == {
+        "loop_rank": rank,
+        "coefficients": [[int(i == j) for j in range(rank)] for i in range(rank)],
+        "offsets": [0] * rank,
+    }
 
 
 def source_inputs(archive_path, provenance):
@@ -225,20 +235,43 @@ def check_attributes(node):
     elif op.startswith("source_f32_reduce_"):
         maximum = op == "source_f32_reduce_max_unqualified"
         order_key = "scalar_operand_order" if maximum else "scalar_add_order"
-        expected = {"axis": attrs.get("axis"), "reduction_order": "unresolved", order_key: attrs.get(order_key),
-                    "numeric_semantics": "source-f32-maximum-unqualified-v1" if maximum else "source-f32-add-unqualified-v1"}
+        expected = {
+            "axis": attrs.get("axis"),
+            "reduction_order": "unresolved",
+            order_key: attrs.get(order_key),
+            "numeric_semantics": "source-f32-maximum-unqualified-v1" if maximum else "source-f32-add-unqualified-v1",
+        }
         if type(attrs.get("axis")) is not int or attrs.get(order_key) not in {"input-accumulator", "accumulator-input"}:
             raise ValueError("source reduction axis or scalar order differs")
     elif op.startswith("atlas.quantize_act."):
-        allowed = {"code_dtype", "dequantization", "exponent_dtype", "mode", "reduce", "rows", "rule", "static_exp", "tag", "weight_format", "semantic_kind"}
+        allowed = {
+            "code_dtype",
+            "dequantization",
+            "exponent_dtype",
+            "mode",
+            "reduce",
+            "rows",
+            "rule",
+            "static_exp",
+            "tag",
+            "weight_format",
+            "semantic_kind",
+        }
         if set(attrs) - allowed or attrs.get("dequantization") != "e4m3(code)*2^exponent":
             raise ValueError("source quantizer has unknown numeric metadata")
         return
     elif op in {"atlas.qlinear", "atlas.qk_matmul", "atlas.pv_matmul"}:
-        expected = {"bias_order": "after_output_cast", "code_dtype": "uint8", "dequantization": "e4m3(code)*2^exponent",
-                    "exponent_dtype": "int32", "output_dtype": "bfloat16" if node["type"]["dtype"] == "bf16" else "float32",
-                    "output_rescale": "2^(lhs_exp+rhs_exp)", "rhs_transposed": "true", "weight_format": "atlas_e4m3",
-                    "semantic_kind": "prequantized_contraction"}
+        expected = {
+            "bias_order": "after_output_cast",
+            "code_dtype": "uint8",
+            "dequantization": "e4m3(code)*2^exponent",
+            "exponent_dtype": "int32",
+            "output_dtype": "bfloat16" if node["type"]["dtype"] == "bf16" else "float32",
+            "output_rescale": "2^(lhs_exp+rhs_exp)",
+            "rhs_transposed": "true",
+            "weight_format": "atlas_e4m3",
+            "semantic_kind": "prequantized_contraction",
+        }
         if "pop_shift" in attrs:
             expected["pop_shift"] = 0
     else:
@@ -254,7 +287,9 @@ class SourceInterpreter:
                 raise ValueError(f"selected source policy missing or changed: {field}")
         if not {"bf16_add", "bf16_sub", "bf16_neg", "f32_neg"} <= set(policy.get("host_float_arithmetic", ())):
             raise ValueError("selected exact host arithmetic is incomplete")
-        if policy.get("source_sha256") != source.get("source_identity") or policy.get("target_identity") != source.get("target_identity"):
+        if policy.get("source_sha256") != source.get("source_identity") or policy.get("target_identity") != source.get(
+            "target_identity"
+        ):
             raise ValueError("selected policy source or target identity differs")
         self.source, self.policy = source, policy
         self.engine, self.threads = engine, threads
@@ -293,25 +328,48 @@ class SourceInterpreter:
             if added["op"] != "f32_add":
                 raise ValueError("selected source softmax lacks an explicit mask addition")
             rank = len(node["type"]["shape"])
-            identity = {"loop_rank": rank, "coefficients": [[int(i == j) for j in range(rank)] for i in range(rank)], "offsets": [0] * rank}
+            identity = {
+                "loop_rank": rank,
+                "coefficients": [[int(i == j) for j in range(rank)] for i in range(rank)],
+                "offsets": [0] * rank,
+            }
             projected = {"loop_rank": rank, "coefficients": identity["coefficients"][:-1], "offsets": [0] * (rank - 1)}
-            broadcast = {"loop_rank": rank, "coefficients": [*identity["coefficients"][:-1], [0] * rank], "offsets": [0] * rank}
-            if (maximum["attrs"].get("axis") != rank - 1 or summed["attrs"].get("axis") != rank - 1
-                    or maximum["index_maps"] != [identity, projected, projected]
-                    or summed["index_maps"] != [identity, projected, projected]
-                    or added["index_maps"] != [identity, identity, identity]
-                    or shift["index_maps"] != [identity, broadcast, identity]
-                    or exp["index_maps"] != [identity, identity]
-                    or node["index_maps"] != [identity, broadcast, identity]):
+            broadcast = {
+                "loop_rank": rank,
+                "coefficients": [*identity["coefficients"][:-1], [0] * rank],
+                "offsets": [0] * rank,
+            }
+            if (
+                maximum["attrs"].get("axis") != rank - 1
+                or summed["attrs"].get("axis") != rank - 1
+                or maximum["index_maps"] != [identity, projected, projected]
+                or summed["index_maps"] != [identity, projected, projected]
+                or added["index_maps"] != [identity, identity, identity]
+                or shift["index_maps"] != [identity, broadcast, identity]
+                or exp["index_maps"] != [identity, identity]
+                or node["index_maps"] != [identity, broadcast, identity]
+            ):
                 raise ValueError("source normalized-softmax axes or maps differ")
-            for reduction, seed_bits in ((maximum, 0xff800000), (summed, 0)):
+            for reduction, seed_bits in ((maximum, 0xFF800000), (summed, 0)):
                 binding = self.bindings.get(reduction["inputs"][1])
-                if (binding is None or binding["encoding"] != "f32-le-raw"
-                        or any(int(word) != seed_bits for word in np.frombuffer(bytes.fromhex(binding["data_hex"]), dtype="<u4"))):
+                if (
+                    binding is None
+                    or binding["encoding"] != "f32-le-raw"
+                    or any(
+                        int(word) != seed_bits
+                        for word in np.frombuffer(bytes.fromhex(binding["data_hex"]), dtype="<u4")
+                    )
+                ):
                     raise ValueError("source normalized-softmax initializer differs")
             internal = {added["id"], maximum["id"], shift["id"], exp["id"], summed["id"], *sum_views, *max_views}
-            if any(key in self.source["outputs"] or any(key in consumer["inputs"] and consumer["id"] not in internal | {node["id"]}
-                       for consumer in self.source["nodes"]) for key in internal):
+            if any(
+                key in self.source["outputs"]
+                or any(
+                    key in consumer["inputs"] and consumer["id"] not in internal | {node["id"]}
+                    for consumer in self.source["nodes"]
+                )
+                for key in internal
+            ):
                 raise ValueError("source normalized-softmax intermediate escapes its private arithmetic region")
             groups[added["id"]] = {"add": added, "max": maximum, "sub": shift, "exp": exp, "sum": summed, "div": node}
         return groups
@@ -319,16 +377,21 @@ class SourceInterpreter:
     def _softmax(self, group):
         added = group["add"]
         scores, mask = (self.env[key] for key in added["inputs"])
-        if np.any((mask != 0) & (mask != 0xff7f0000)):
+        if np.any((mask != 0) & (mask != 0xFF7F0000)):
             raise ValueError("source softmax mask is not the declared BF16 minfinite/zero mapping")
         numbers = scores.view(np.float32)
         if np.any(~np.isfinite(numbers)) or np.any(np.abs(numbers) > 32):
             raise ValueError("source pre-mask scores leave the selected bounded mask mapping")
         softmax = attention_ref.normalized_softmax(narrow(scores), mask == 0)
         source_add = np.add(numbers, mask.view(np.float32), dtype=np.float32).view(np.uint32)
-        values = {"add": source_add, "max": widen(softmax["row_max_bf16"]),
-                  "sub": widen(softmax["shifted_bf16"]), "exp": widen(softmax["exp_bf16"]),
-                  "sum": widen(softmax["denominator_bf16"]), "div": widen(softmax["probabilities_bf16"])}
+        values = {
+            "add": source_add,
+            "max": widen(softmax["row_max_bf16"]),
+            "sub": widen(softmax["shifted_bf16"]),
+            "exp": widen(softmax["exp_bf16"]),
+            "sum": widen(softmax["denominator_bf16"]),
+            "div": widen(softmax["probabilities_bf16"]),
+        }
         for role, value in values.items():
             node = group[role]
             self.overrides[node["id"]] = value.reshape(node["type"]["shape"])
@@ -337,7 +400,7 @@ class SourceInterpreter:
 
     def run(self, runtime_inputs):
         from atlas_ref.activation import quantize_act
-        from atlas_ref.contractions import qlinear, contraction_nt
+        from atlas_ref.contractions import contraction_nt, qlinear
 
         ports = [node for node in self.source["nodes"] if node["effect"] == "input"]
         if len(ports) != len(runtime_inputs):
@@ -366,13 +429,21 @@ class SourceInterpreter:
                     inputs = [self.env[item] for item in node["inputs"]]
                     maps = node["index_maps"]
                     if op in {"reshape", "concat"}:
-                        value = inputs[0].reshape(shape).copy() if op == "reshape" else np.concatenate(inputs, axis=attrs["axis"])
+                        value = (
+                            inputs[0].reshape(shape).copy()
+                            if op == "reshape"
+                            else np.concatenate(inputs, axis=attrs["axis"])
+                        )
                     elif op in {"gather", "transpose"}:
                         if len(maps) != 2 or not identity_map(maps[-1], shape):
                             raise ValueError("source data movement lacks its exact logical result map")
                         value = project(inputs[0], maps[0], shape)
                     elif op.startswith("atlas.quantize_act."):
-                        if attrs.get("code_dtype") != "uint8" or attrs.get("exponent_dtype") != "int32" or attrs.get("weight_format") != "atlas_e4m3":
+                        if (
+                            attrs.get("code_dtype") != "uint8"
+                            or attrs.get("exponent_dtype") != "int32"
+                            or attrs.get("weight_format") != "atlas_e4m3"
+                        ):
                             raise ValueError("source activation code/exponent metadata differs")
                         cache_key = (node["inputs"][0], json.dumps(attrs, sort_keys=True))
                         if cache_key not in self.quantizers:
@@ -380,12 +451,26 @@ class SourceInterpreter:
                             if source_dtype not in {"bf16", "f32"}:
                                 raise ValueError("source quantizer input is not declared floating data")
                             activation = inputs[0] if source_dtype == "bf16" else inputs[0].view(np.float32)
-                            self.quantizers[cache_key] = quantize_act(activation, attrs["mode"], attrs["reduce"], attrs["rule"], attrs.get("static_exp"), attrs["rows"])
+                            self.quantizers[cache_key] = quantize_act(
+                                activation,
+                                attrs["mode"],
+                                attrs["reduce"],
+                                attrs["rule"],
+                                attrs.get("static_exp"),
+                                attrs["rows"],
+                            )
                         value = self.quantizers[cache_key][0 if op.endswith(".codes") else 1]
                     elif op in {"atlas.qlinear", "atlas.qk_matmul", "atlas.pv_matmul"}:
-                        if len(inputs) != 4 or attrs.get("weight_format") != "atlas_e4m3" or attrs.get("rhs_transposed") != "true" or attrs.get("output_rescale") != "2^(lhs_exp+rhs_exp)":
+                        if (
+                            len(inputs) != 4
+                            or attrs.get("weight_format") != "atlas_e4m3"
+                            or attrs.get("rhs_transposed") != "true"
+                            or attrs.get("output_rescale") != "2^(lhs_exp+rhs_exp)"
+                        ):
                             raise ValueError("source contraction semantics are not the selected unfolded NT contract")
-                        result = (qlinear if op == "atlas.qlinear" else contraction_nt)(*inputs, unit="mxu1", engine=self.engine, threads=self.threads)
+                        result = (qlinear if op == "atlas.qlinear" else contraction_nt)(
+                            *inputs, unit="mxu1", engine=self.engine, threads=self.threads
+                        )
                         value = result.output_bf16 if dtype == "bf16" else widen(result.output_bf16)
                         self.extra[key + ".accumulator_bf16"] = result.accumulator_bf16
                         self.extra[key + ".readout_bf16"] = result.readout_bf16
@@ -394,13 +479,17 @@ class SourceInterpreter:
                     else:
                         if len(maps) != len(inputs) + 1 or not identity_map(maps[-1], shape):
                             raise ValueError("source pointwise result map differs")
-                        operands = [project(source, mapping, shape) for source, mapping in zip(inputs, maps[:-1], strict=True)]
+                        operands = [
+                            project(source, mapping, shape) for source, mapping in zip(inputs, maps[:-1], strict=True)
+                        ]
                         if op == "bf16_to_f32":
                             value = widen(operands[0])
                         elif op == "f32_to_bf16":
                             value = narrow(operands[0])
                         elif op in {"bf16_neg", "f32_neg"}:
-                            value = operands[0] ^ np.array(0x8000 if op == "bf16_neg" else 0x80000000, dtype=operands[0].dtype)
+                            value = operands[0] ^ np.array(
+                                0x8000 if op == "bf16_neg" else 0x80000000, dtype=operands[0].dtype
+                            )
                         elif op in {"bf16_add", "bf16_sub"}:
                             value = host_bf16_add(*operands, subtract=op == "bf16_sub")
                         elif op == "source_f32_exp_unqualified":
@@ -420,7 +509,9 @@ def authenticate_model(model_root):
     hashes = attention_ref.authenticate_model(model_root)
     name = "npu_model/configs/data/sqrt.bin.gz"
     raw = (Path(model_root) / name).read_bytes()
-    pinned = subprocess.check_output(["git", "-C", str(model_root), "cat-file", "blob", f"{attention_ref.MODEL_PIN}:{name}"])
+    pinned = subprocess.check_output(
+        ["git", "-C", str(model_root), "cat-file", "blob", f"{attention_ref.MODEL_PIN}:{name}"]
+    )
     if raw != pinned:
         raise ValueError("instruction-model square-root table differs from pin")
     return {**hashes, name: sha256(raw).hexdigest()}
@@ -434,14 +525,21 @@ def configure_engine(engine, threads, qualification=None):
     if engine != "native" or qualification is None:
         raise ValueError("native independent engine requires its explicit passing qualification")
     from atlas_ref import native
+
     raw = Path(qualification).read_bytes()
     evidence = json.loads(raw)
     root = Path(native.__file__).resolve().parent.parent
-    if evidence.get("pass") is not True or evidence.get("mismatches") != 0 or any(
-        case.get("mismatches") != 0 for case in evidence.get("benchmark_exactness", ())
+    if (
+        evidence.get("pass") is not True
+        or evidence.get("mismatches") != 0
+        or any(case.get("mismatches") != 0 for case in evidence.get("benchmark_exactness", ()))
     ):
         raise ValueError("native independent engine qualification is not passing")
-    if set(evidence.get("reference_source_sha256", {})) != {"atlas_ref/native.py", "atlas_ref/native.c", "atlas_ref/arithmetic.py"}:
+    if set(evidence.get("reference_source_sha256", {})) != {
+        "atlas_ref/native.py",
+        "atlas_ref/native.c",
+        "atlas_ref/arithmetic.py",
+    }:
         raise ValueError("native qualification source inventory differs")
     for name, expected in evidence["reference_source_sha256"].items():
         if sha256((root / name).read_bytes()).hexdigest() != expected:
@@ -453,8 +551,13 @@ def configure_engine(engine, threads, qualification=None):
     backend = native.backend_metadata()
     if backend != evidence["backend"]:
         raise ValueError("local native source/compiler/library identity differs from qualification")
-    return {"engine": engine, "threads": threads, "backend": backend,
-            "qualification_sha256": sha256(raw).hexdigest(), "cache": "invocation TMPDIR; reference source unchanged"}
+    return {
+        "engine": engine,
+        "threads": threads,
+        "backend": backend,
+        "qualification_sha256": sha256(raw).hexdigest(),
+        "cache": "invocation TMPDIR; reference source unchanged",
+    }
 
 
 def main():
@@ -465,7 +568,9 @@ def main():
     parser.add_argument("--source-request", type=Path, required=True)
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--validation", type=Path, help="passing independent ordinary-math and attention validation receipt")
+    parser.add_argument(
+        "--validation", type=Path, help="passing independent ordinary-math and attention validation receipt"
+    )
     parser.add_argument("--engine", choices=("numpy", "native"), default="numpy")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--native-qualification", type=Path)
@@ -479,12 +584,16 @@ def main():
     validation = None
     if args.validation:
         validation = json.loads(args.validation.read_text())
-        if (validation.get("status") != "PASS" or validation.get("mismatches") != 0
-                or validation.get("adapter_sha256") != sha256(Path(__file__).read_bytes()).hexdigest()
-                or validation.get("attention_adapter_sha256") != sha256(Path(attention_ref.__file__).read_bytes()).hexdigest()
-                or validation.get("model_arithmetic_sources") != before
-                or validation.get("reference_sources") != attention_ref.reference_sources()
-                or validation.get("selected_policies") != POLICIES):
+        if (
+            validation.get("status") != "PASS"
+            or validation.get("mismatches") != 0
+            or validation.get("adapter_sha256") != sha256(Path(__file__).read_bytes()).hexdigest()
+            or validation.get("attention_adapter_sha256")
+            != sha256(Path(attention_ref.__file__).read_bytes()).hexdigest()
+            or validation.get("model_arithmetic_sources") != before
+            or validation.get("reference_sources") != attention_ref.reference_sources()
+            or validation.get("selected_policies") != POLICIES
+        ):
             raise ValueError("layer validation differs from selected source arithmetic or adapter identity")
     provenance = json.loads((args.capsule / "source.json").read_text())
     if sha256((args.capsule / "model.pt2").read_bytes()).hexdigest() != provenance["model_sha256"]:
@@ -498,25 +607,55 @@ def main():
         raise ValueError("instruction-model source changed during reference execution")
     args.out.mkdir(parents=True, exist_ok=False)
     np.savez(args.out / "expected.npz", **values, **extra)
-    info = lambda value: {"dtype": value.dtype.str, "shape": list(value.shape), "sha256": sha256(value.tobytes()).hexdigest()}
-    record = {"schema": "atlas.independent_selected_layer.v1", "status": "EXPECTED", "model_pin": attention_ref.MODEL_PIN,
-              "model_arithmetic_sources": before, "source_model_sha256": provenance["model_sha256"],
-              "source_request_sha256": sha256(args.source_request.read_bytes()).hexdigest(),
-              "source_request_digest": sha256(json.dumps(source, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest(),
-              "engine": engine,
-              "selected_policy_sha256": sha256(args.policy.read_bytes()).hexdigest(), "selected_policies": {key: policy[key] for key in POLICIES},
-              "adapter_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
-              "attention_adapter_sha256": sha256(Path(attention_ref.__file__).read_bytes()).hexdigest(),
-              "reference_sources": attention_ref.reference_sources(), "inputs": {k: info(v) for k, v in inputs.items()},
-              "boundaries": {k: info(v) for k, v in {**values, **extra}.items()}, "outputs": source["outputs"],
-              "constant_bytes_identical": True, "compiler_or_emitted_program_inputs": False,
-              "whole_layer_device_exactness": "PENDING separate generated execution comparison",
-              "validation": ({"status": "PASS", "sha256": sha256(args.validation.read_bytes()).hexdigest(),
-                              "case_groups": len(validation["cases"]), "instructions": validation["instructions"],
-                              "attention_validation_sha256": validation["attention_validation_sha256"]}
-                             if validation else "PENDING separate handmade ordinary-math instruction checks")}
+    info = lambda value: {
+        "dtype": value.dtype.str,
+        "shape": list(value.shape),
+        "sha256": sha256(value.tobytes()).hexdigest(),
+    }
+    record = {
+        "schema": "atlas.independent_selected_layer.v1",
+        "status": "EXPECTED",
+        "model_pin": attention_ref.MODEL_PIN,
+        "model_arithmetic_sources": before,
+        "source_model_sha256": provenance["model_sha256"],
+        "source_request_sha256": sha256(args.source_request.read_bytes()).hexdigest(),
+        "source_request_digest": sha256(
+            json.dumps(source, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        ).hexdigest(),
+        "engine": engine,
+        "selected_policy_sha256": sha256(args.policy.read_bytes()).hexdigest(),
+        "selected_policies": {key: policy[key] for key in POLICIES},
+        "adapter_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "attention_adapter_sha256": sha256(Path(attention_ref.__file__).read_bytes()).hexdigest(),
+        "reference_sources": attention_ref.reference_sources(),
+        "inputs": {k: info(v) for k, v in inputs.items()},
+        "boundaries": {k: info(v) for k, v in {**values, **extra}.items()},
+        "outputs": source["outputs"],
+        "constant_bytes_identical": True,
+        "compiler_or_emitted_program_inputs": False,
+        "whole_layer_device_exactness": "PENDING separate generated execution comparison",
+        "validation": (
+            {
+                "status": "PASS",
+                "sha256": sha256(args.validation.read_bytes()).hexdigest(),
+                "case_groups": len(validation["cases"]),
+                "instructions": validation["instructions"],
+                "attention_validation_sha256": validation["attention_validation_sha256"],
+            }
+            if validation
+            else "PENDING separate handmade ordinary-math instruction checks"
+        ),
+    }
     (args.out / "reference.json").write_text(json.dumps(record, indent=2) + "\n")
-    print(json.dumps({"status": "EXPECTED", "nodes": len(values), "outputs": {k: record["boundaries"][k] for k in source["outputs"]}}))
+    print(
+        json.dumps(
+            {
+                "status": "EXPECTED",
+                "nodes": len(values),
+                "outputs": {k: record["boundaries"][k] for k in source["outputs"]},
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

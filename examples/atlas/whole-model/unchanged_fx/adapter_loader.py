@@ -29,14 +29,15 @@ An explicit source receipt ``decoder_layers: [0]`` selects embedding, decoder
 zero, final norm, and head, returning logits and one K/V pair. This is a declared
 one-decoder source graph, distinct from the hidden-only layer0 boundary.
 """
+
 from __future__ import annotations
 
-import os
-import json
 import importlib.util
+import json
+import os
+import sys
 from hashlib import sha256
 from pathlib import Path
-import sys
 
 from atlas_mlir_native.capture import normalize_capture, prepare_model
 
@@ -65,14 +66,20 @@ def layer0_boundary(model, inputs, source, *, tensor_record, prefill_cache=False
     if keys != [f"input_{index}" for index in range(6 if cached else 4)]:
         raise ValueError("layer0 requires hidden, cosine, sine, and additive mask")
     if cached:
-        for field, expected in (("inputs", ["source_tensor", "source_tensor", "source_tensor",
-                                            "past_key", "attention_mask", "past_value"]),
-                                ("outputs", ["hidden_state", "updated_key", "updated_value"])):
+        for field, expected in (
+            ("inputs", ["source_tensor", "source_tensor", "source_tensor", "past_key", "attention_mask", "past_value"]),
+            ("outputs", ["hidden_state", "updated_key", "updated_value"]),
+        ):
             entries = cache_roles.get(field, [])
-            if ([entry.get("role") for entry in entries] != expected
-                    or [entry.get("index") for entry in entries] != list(range(len(expected)))
-                    or any(entry.get("layer") != 0 for entry in entries
-                           if entry.get("role") not in ("source_tensor", "attention_mask"))):
+            if (
+                [entry.get("role") for entry in entries] != expected
+                or [entry.get("index") for entry in entries] != list(range(len(expected)))
+                or any(
+                    entry.get("layer") != 0
+                    for entry in entries
+                    if entry.get("role") not in ("source_tensor", "attention_mask")
+                )
+            ):
                 raise ValueError("layer0 cache roles differ from the original ordered source ABI")
     if set(inputs) != set(source["tensors"]):
         raise ValueError("boundary archive tensor roster differs from selected source")
@@ -86,9 +93,13 @@ def layer0_boundary(model, inputs, source, *, tensor_record, prefill_cache=False
     batch, query, width = hidden.shape
     head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
     past = arguments[3].shape[2] if cached else 0
-    if (any(value.dtype != torch.bfloat16 for value in arguments)
-            or width != config.hidden_size or cosine.shape != (batch, query, head_dim)
-            or sine.shape != cosine.shape or mask.shape != (batch, 1, query, past + query)):
+    if (
+        any(value.dtype != torch.bfloat16 for value in arguments)
+        or width != config.hidden_size
+        or cosine.shape != (batch, query, head_dim)
+        or sine.shape != cosine.shape
+        or mask.shape != (batch, 1, query, past + query)
+    ):
         raise ValueError("layer0 boundary differs from the original BF16 decoder geometry")
     if cached:
         cache_shape = (batch, config.num_key_value_heads, past, head_dim)
@@ -105,8 +116,7 @@ def layer0_boundary(model, inputs, source, *, tensor_record, prefill_cache=False
             self.model.model.layers = nn.ModuleList([model.model.layers[0]])
 
         def forward(self, hidden, cosine, sine, attention_mask):
-            return self.model.model.layers[0](hidden, attention_mask=attention_mask,
-                                              position_embeddings=(cosine, sine))
+            return self.model.model.layers[0](hidden, attention_mask=attention_mask, position_embeddings=(cosine, sine))
 
     if cached or prefill_cache:
         cache_source = _load_sibling("cache_source")
@@ -114,15 +124,25 @@ def layer0_boundary(model, inputs, source, *, tensor_record, prefill_cache=False
         class PrefillCacheLayer0(Layer0):
             def forward(self, hidden, cosine, sine, attention_mask):
                 cache = cache_source._AppendTensorCache(((None, None),))
-                hidden = self.model.model.layers[0](hidden, attention_mask=attention_mask,
-                    position_embeddings=(cosine, sine), past_key_values=cache, use_cache=True)
+                hidden = self.model.model.layers[0](
+                    hidden,
+                    attention_mask=attention_mask,
+                    position_embeddings=(cosine, sine),
+                    past_key_values=cache,
+                    use_cache=True,
+                )
                 return (hidden, *cache.tensors())
 
         class CachedLayer0(Layer0):
             def forward(self, hidden, cosine, sine, past_key, attention_mask, past_value):
                 cache = cache_source._AppendTensorCache(((past_key, past_value),))
-                hidden = self.model.model.layers[0](hidden, attention_mask=attention_mask,
-                    position_embeddings=(cosine, sine), past_key_values=cache, use_cache=True)
+                hidden = self.model.model.layers[0](
+                    hidden,
+                    attention_mask=attention_mask,
+                    position_embeddings=(cosine, sine),
+                    past_key_values=cache,
+                    use_cache=True,
+                )
                 return (hidden, *cache.tensors())
 
         boundary = CachedLayer0().eval() if cached else PrefillCacheLayer0().eval()
@@ -166,13 +186,16 @@ def head_boundary(model, inputs, source, *, tensor_record):
     return boundary, (hidden,)
 
 
-def model_cache_boundary(model, inputs, source, *, tensor_record, prefill_cache,
-                         authenticated_parameters=None):
+def model_cache_boundary(model, inputs, source, *, tensor_record, prefill_cache, authenticated_parameters=None):
     """Select source logits/KV, optionally declaring only decoder layer zero."""
     cache_source = _load_sibling("cache_source")
     decoder_layers = source.get("decoder_layers")
-    if "decoder_layers" in source and (type(decoder_layers) is not list or len(decoder_layers) != 1
-            or type(decoder_layers[0]) is not int or decoder_layers[0] != 0):
+    if "decoder_layers" in source and (
+        type(decoder_layers) is not list
+        or len(decoder_layers) != 1
+        or type(decoder_layers[0]) is not int
+        or decoder_layers[0] != 0
+    ):
         raise ValueError("decoder_layers currently requires exactly [0]")
     layer_count = 1 if decoder_layers is not None else model.config.num_hidden_layers
     count = 3 if prefill_cache else 3 + 2 * layer_count
@@ -201,26 +224,34 @@ def model_cache_boundary(model, inputs, source, *, tensor_record, prefill_cache,
                 expected_outputs.append((f"updated_{operand}", layer))
         for field, expected in (("inputs", expected_inputs), ("outputs", expected_outputs)):
             entries = roles.get(field, [])
-            if (len(entries) != len(expected)
-                    or any(entry.get("index") != index or entry.get("role") != role
-                           or entry.get("layer") != layer
-                           for index, (entry, (role, layer)) in enumerate(zip(entries, expected)))):
+            if len(entries) != len(expected) or any(
+                entry.get("index") != index or entry.get("role") != role or entry.get("layer") != layer
+                for index, (entry, (role, layer)) in enumerate(zip(entries, expected))
+            ):
                 raise ValueError("model cache roles differ from the ordered source ABI")
     selector = cache_source.TensorPrefillLogits if prefill_cache else cache_source.TensorCacheLogits
     boundary = selector(model.eval(), decoder_layers=decoder_layers).eval()
     state = list(boundary.named_parameters()) + list(boundary.named_buffers())
     actual_state = {name: tensor_record(value) for name, value in state if value.device.type != "meta"}
     if decoder_layers is not None and authenticated_parameters is not None:
-        authenticated_parameters = {name: record for name, record in authenticated_parameters.items()
-            if not name.startswith("model.model.layers.") or name.startswith("model.model.layers.0.")}
+        authenticated_parameters = {
+            name: record
+            for name, record in authenticated_parameters.items()
+            if not name.startswith("model.model.layers.") or name.startswith("model.model.layers.0.")
+        }
     expected_state = source.get("parameters", authenticated_parameters)
     if expected_state is None or actual_state != expected_state:
         missing = sorted(set(expected_state or {}) - set(actual_state))
         extra = sorted(set(actual_state) - set(expected_state or {}))
-        changed = sorted(name for name in actual_state.keys() & (expected_state or {}).keys()
-                         if actual_state[name] != expected_state[name])
-        raise ValueError(f"live model cache parameters differ from selected source boundary: "
-                         f"missing={missing}, extra={extra}, changed={changed}")
+        changed = sorted(
+            name
+            for name in actual_state.keys() & (expected_state or {}).keys()
+            if actual_state[name] != expected_state[name]
+        )
+        raise ValueError(
+            f"live model cache parameters differ from selected source boundary: "
+            f"missing={missing}, extra={extra}, changed={changed}"
+        )
     return boundary, arguments
 
 
@@ -243,13 +274,15 @@ def get_model_and_inputs():
     architecture = Path(os.environ["ATLAS_ARCHITECTURE"])
     expected_contract = os.environ["ATLAS_EXPECTED_CONTRACT_SHA256"]
     expected_policy = os.environ["ATLAS_EXPECTED_POLICY_SHA256"]
-    for path, expected in ((export / "manifest.json", expected_contract),
-                           (export / "policy.json", expected_policy)):
+    for path, expected in ((export / "manifest.json", expected_contract), (export / "policy.json", expected_policy)):
         if sha256(path.read_bytes()).hexdigest() != expected:
             raise ValueError(f"selected source receipt digest differs: {path.name}")
     # read_export authenticates files before any model reconstruction.
     tensors, policy, manifest = load_quantized.read_export(export, verify=True)
-    if sha256((architecture / "config.json").read_bytes()).hexdigest() != manifest["model"]["checkpoint"]["config_json_sha256"]:
+    if (
+        sha256((architecture / "config.json").read_bytes()).hexdigest()
+        != manifest["model"]["checkpoint"]["config_json_sha256"]
+    ):
         raise ValueError("architecture differs from authenticated export")
     before = inventory(tensors)
     config = AutoConfig.from_pretrained(str(architecture), local_files_only=True)
@@ -260,8 +293,14 @@ def get_model_and_inputs():
         module._non_persistent_buffers_set.clear()
     replay = load_quantized.PolicyAlgo(policy, tensors)
     with prohibit_weight_conversion(), algos.active(replay):
-        reconstruct(model, policy, tensors, replay=replay, linear_class=ref_profile.RefQuantLinear,
-                    patch_attention=ref_attention.patch_attention)
+        reconstruct(
+            model,
+            policy,
+            tensors,
+            replay=replay,
+            linear_class=ref_profile.RefQuantLinear,
+            patch_attention=ref_attention.patch_attention,
+        )
     if inventory(tensors) != before:
         raise ValueError("raw source state changed during reconstruction")
     inputs = load_file(os.environ["ATLAS_INPUTS_SAFETENSORS"])
@@ -279,17 +318,25 @@ def get_model_and_inputs():
         if selected in {"model-prefill-cache", "model-decode-cache"}:
             selector = model_cache_boundary
             ordinary, quantized = raw_capture.state_tensor_names(tensors, policy)
-            options = {"prefill_cache": selected == "model-prefill-cache",
-                       "authenticated_parameters": {f"model.{name}": before[name] for name in ordinary | quantized}}
+            options = {
+                "prefill_cache": selected == "model-prefill-cache",
+                "authenticated_parameters": {f"model.{name}": before[name] for name in ordinary | quantized},
+            }
         else:
             selector = head_boundary if selected == "head" else layer0_boundary
             options = {"prefill_cache": True} if selected == "layer0-prefill-cache" else {}
-        boundary, arguments = selector(model, inputs, json.loads(source_bytes),
-                                      tensor_record=raw_capture.tensor_record, **options)
+        boundary, arguments = selector(
+            model, inputs, json.loads(source_bytes), tensor_record=raw_capture.tensor_record, **options
+        )
     else:
         raise ValueError(f"unsupported live capture boundary: {selected}")
     with prohibit_weight_conversion(), algos.active(replay):
-        return prepare_model(boundary, arguments, export / "manifest.json",
-                             export / "policy.json", export_prefix="model.",
-                             expected_contract_sha256=expected_contract,
-                             expected_policy_sha256=expected_policy)
+        return prepare_model(
+            boundary,
+            arguments,
+            export / "manifest.json",
+            export / "policy.json",
+            export_prefix="model.",
+            expected_contract_sha256=expected_contract,
+            expected_policy_sha256=expected_policy,
+        )

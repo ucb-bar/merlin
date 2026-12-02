@@ -224,7 +224,11 @@ def reconcile_source_plan(traced: dict, spec: dict) -> dict:
 
 
 def export(
-    model2mlir: Path, openpi: Path, spec: dict, *, return_program: bool = False,
+    model2mlir: Path,
+    openpi: Path,
+    spec: dict,
+    *,
+    return_program: bool = False,
 ) -> dict | tuple[dict, object]:
     source = _sources(model2mlir, openpi, spec)
     import torch

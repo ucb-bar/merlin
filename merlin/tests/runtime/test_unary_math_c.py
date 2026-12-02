@@ -172,7 +172,7 @@ int main(long hart) {{
  const unsigned char nonfinite[]={{{",".join(map(str, bad))}}};
  memcpy(input+sizeof(input)-sizeof(nonfinite),nonfinite,sizeof(nonfinite));
  if(unary(0,inputs,outputs)!=-2 || !untouched()) htif_exit(4);
- const unsigned char nan[]={{{','.join(map(str,nan))}}};
+ const unsigned char nan[]={{{",".join(map(str, nan))}}};
  memcpy(input+sizeof(input)-sizeof(nan),nan,sizeof(nan));
  if(unary(0,inputs,outputs)!=-2 || !untouched()) htif_exit(8);
  outputs[0]=input;if(unary(0,inputs,outputs)!=-1) htif_exit(5);

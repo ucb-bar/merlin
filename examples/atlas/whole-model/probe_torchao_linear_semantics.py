@@ -98,12 +98,11 @@ def main() -> None:
         "module_scale_codes": 'prov.atlas_e8m0_scale_codes_by_module = "{\\22\\22:[122,116]}"' in mlir,
         "one_f32_matmul": len(re.findall(r'"linalg\.matmul"\(', mlir)) == 1
         and '"linalg.matmul"(%' in mlir
-        and ': (tensor<32x32xf32>, tensor<32x32xf32>, tensor<32x32xf32>) -> tensor<32x32xf32>' in mlir,
+        and ": (tensor<32x32xf32>, tensor<32x32xf32>, tensor<32x32xf32>) -> tensor<32x32xf32>" in mlir,
         "f32_to_bf16_round": bool(re.search(r'"arith\.truncf"\(%\d+\).*: \(f32\) -> bf16', mlir)),
         "bf16_to_f32_extension": bool(re.search(r'"arith\.extf"\(%\d+\).*: \(bf16\) -> f32', mlir)),
         "f32_to_fp8_cast": bool(re.search(r'"arith\.truncf"\(%\d+\).*: \(f32\) -> f8E4M3FN', mlir)),
-        "f32_dequantization": 'value = 3.125000e-02 : f32' in mlir
-        and 'value = 0.00048828125 : f32' in mlir,
+        "f32_dequantization": "value = 3.125000e-02 : f32" in mlir and "value = 0.00048828125 : f32" in mlir,
         "no_op_policy": "merlin.numeric_semantics" not in mlir,
         "no_op_domain": "merlin.input_domain" not in mlir,
         "no_op_scale": "merlin.scale_code" not in mlir,

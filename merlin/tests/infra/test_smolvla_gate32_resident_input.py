@@ -16,7 +16,9 @@ def test_gate32_activation_payload_uses_physical_pair_halves() -> None:
     example = repo_root() / "examples/atlas/whole-model"
     sys.path.insert(0, str(example))
     try:
-        spec = importlib.util.spec_from_file_location("resident_gate32_example", example / "compile_smolvla_gate32_resident.py")
+        spec = importlib.util.spec_from_file_location(
+            "resident_gate32_example", example / "compile_smolvla_gate32_resident.py"
+        )
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -27,8 +29,9 @@ def test_gate32_activation_payload_uses_physical_pair_halves() -> None:
     # pass by symmetry or repeated values.
     words = np.arange(1024, dtype=np.uint16).reshape(32, 32)
     logical, physical = module.physical_activation_input(words)
-    expected = b"".join(words[row, start : start + 16].astype("<u2").tobytes()
-                        for start in (0, 16) for row in range(32))
+    expected = b"".join(
+        words[row, start : start + 16].astype("<u2").tobytes() for start in (0, 16) for row in range(32)
+    )
     assert logical == words.astype("<u2").tobytes()
     assert physical == expected
     assert physical != logical

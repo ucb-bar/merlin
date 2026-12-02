@@ -3,20 +3,23 @@
 This changes representation only. Callers still execute their original
 instruction implementations and select any qualification receipt explicitly.
 """
+
 from __future__ import annotations
 
-from hashlib import sha256
 import json
+from hashlib import sha256
 from pathlib import Path
 
 import torch
 
-
 SEMANTICS_ID = "uniform-default-byte-sparse-memory-cloned-reads-v1"
 QUALIFICATION_SCHEMA = "merlin.uniform_sparse_byte_memory_qualification.v1"
 REQUIRED_CASES = (
-    "randomized_cross_page", "zero_writes", "uniform_page_reclamation",
-    "bounds_and_errors", "mutation_isolation",
+    "randomized_cross_page",
+    "zero_writes",
+    "uniform_page_reclamation",
+    "bounds_and_errors",
+    "mutation_isolation",
 )
 
 
@@ -41,7 +44,7 @@ class UniformSparseByteMemory:
         self.size = size
         self.default_byte = _default_byte(default_byte)
         self._pages: dict[int, bytearray] = {}
-        self._default_page = bytes((self.default_byte,))*self.PAGE_BYTES
+        self._default_page = bytes((self.default_byte,)) * self.PAGE_BYTES
 
     def __getitem__(self, key: slice) -> torch.Tensor:
         if not isinstance(key, slice) or key.step not in (None, 1):
@@ -52,14 +55,14 @@ class UniformSparseByteMemory:
             raise AssertionError(f"Memory read out of bounds: [{start}, {stop})/{self.size}")
         if start == stop:
             return torch.empty(0, dtype=torch.uint8)
-        output = bytearray((self.default_byte,))*(stop-start)
+        output = bytearray((self.default_byte,)) * (stop - start)
         cursor = start
         while cursor < stop:
             page_index, page_offset = divmod(cursor, self.PAGE_BYTES)
-            count = min(stop-cursor, self.PAGE_BYTES-page_offset)
+            count = min(stop - cursor, self.PAGE_BYTES - page_offset)
             page = self._pages.get(page_index)
             if page is not None:
-                output[cursor-start:cursor-start+count] = page[page_offset:page_offset+count]
+                output[cursor - start : cursor - start + count] = page[page_offset : page_offset + count]
             cursor += count
         return torch.frombuffer(output, dtype=torch.uint8).clone()
 
@@ -68,20 +71,20 @@ class UniformSparseByteMemory:
             raise TypeError("Functional memory supports contiguous slices only")
         start = 0 if key.start is None else key.start
         data = value.detach().to(device="cpu", dtype=torch.uint8).contiguous().numpy().tobytes()
-        stop = start+len(data) if key.stop is None else key.stop
-        if start < 0 or stop < start or stop > self.size or stop-start != len(data):
+        stop = start + len(data) if key.stop is None else key.stop
+        if start < 0 or stop < start or stop > self.size or stop - start != len(data):
             raise AssertionError(f"Memory write out of bounds: [{start}, {stop})/{self.size}")
         cursor, data_offset = start, 0
         while cursor < stop:
             page_index, page_offset = divmod(cursor, self.PAGE_BYTES)
-            count = min(stop-cursor, self.PAGE_BYTES-page_offset)
-            chunk = data[data_offset:data_offset+count]
+            count = min(stop - cursor, self.PAGE_BYTES - page_offset)
+            chunk = data[data_offset : data_offset + count]
             page = self._pages.get(page_index)
-            if page is None and chunk != self._default_page[page_offset:page_offset+count]:
+            if page is None and chunk != self._default_page[page_offset : page_offset + count]:
                 page = bytearray(self._default_page)
                 self._pages[page_index] = page
             if page is not None:
-                page[page_offset:page_offset+count] = chunk
+                page[page_offset : page_offset + count] = chunk
                 if page == self._default_page:
                     del self._pages[page_index]
             cursor += count
@@ -119,10 +122,13 @@ def verify_qualification(receipt, *, reference_source, expected_reference_sha256
     actual = reference_source_identity(reference_source, expected_reference_sha256)
     expected = adapter_identity(default_byte)
     checks = receipt.get("checks", {})
-    if (receipt.get("schema") != QUALIFICATION_SCHEMA or receipt.get("status") != "passed"
-            or receipt.get("reference_source_sha256") != actual
-            or any(receipt.get(key) != value for key, value in expected.items())
-            or any(type(checks.get(key)) is not int or checks[key] <= 0 for key in REQUIRED_CASES)):
+    if (
+        receipt.get("schema") != QUALIFICATION_SCHEMA
+        or receipt.get("status") != "passed"
+        or receipt.get("reference_source_sha256") != actual
+        or any(receipt.get(key) != value for key, value in expected.items())
+        or any(type(checks.get(key)) is not int or checks[key] <= 0 for key in REQUIRED_CASES)
+    ):
         raise ValueError("uniform sparse byte-memory qualification differs from selected sources or semantics")
     return {
         **expected,

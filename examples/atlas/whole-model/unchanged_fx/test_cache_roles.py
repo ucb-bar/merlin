@@ -1,4 +1,5 @@
 """Small exported graphs establish cache source identities without model intake."""
+
 from __future__ import annotations
 
 import copy
@@ -6,7 +7,6 @@ import json
 import unittest
 
 import torch
-
 from cache_roles import bind_region_cache_roles, derive_cache_phase_abi, prioritize_stage_output
 
 
@@ -23,10 +23,12 @@ class TinyCachePhase(torch.nn.Module):
 
 
 def tiny_export(past=4, query=1, layers=2):
-    args = (torch.ones((1, query), dtype=torch.int64),
-            torch.arange(past, past + query)[None],
-            torch.zeros((1, 1, query, past + query), dtype=torch.bfloat16),
-            *(torch.zeros((1, 2, past, 3), dtype=torch.bfloat16) for _ in range(2 * layers)))
+    args = (
+        torch.ones((1, query), dtype=torch.int64),
+        torch.arange(past, past + query)[None],
+        torch.zeros((1, 1, query, past + query), dtype=torch.bfloat16),
+        *(torch.zeros((1, 2, past, 3), dtype=torch.bfloat16) for _ in range(2 * layers)),
+    )
     return torch.export.export(TinyCachePhase(), args, strict=True)
 
 
@@ -38,14 +40,16 @@ class TinyPrefillPhase(TinyCachePhase):
 
 
 def tiny_prefill_export(query=4):
-    args = (torch.ones((1, query), dtype=torch.int64), torch.arange(query)[None],
-            torch.zeros((1, 1, query, query), dtype=torch.bfloat16))
+    args = (
+        torch.ones((1, query), dtype=torch.int64),
+        torch.arange(query)[None],
+        torch.zeros((1, 1, query, query), dtype=torch.bfloat16),
+    )
     return torch.export.export(TinyPrefillPhase(), args, strict=True)
 
 
 def abi(program, past=4, query=1, **kwargs):
-    return derive_cache_phase_abi(program, layer_count=2, past_length=past,
-                                  query_length=query, **kwargs)
+    return derive_cache_phase_abi(program, layer_count=2, past_length=past, query_length=query, **kwargs)
 
 
 class CacheRoleTests(unittest.TestCase):
@@ -58,11 +62,14 @@ class CacheRoleTests(unittest.TestCase):
         result = abi(self.program, kv_heads=2, head_dim=3, batch_size=1)
         names = list(self.program.graph_signature.user_inputs)
         self.assertEqual([entry["source_node"] for entry in result["inputs"]], names)
-        self.assertEqual([entry["source_node"] for entry in result["outputs"]],
-                         list(self.program.graph_signature.user_outputs))
+        self.assertEqual(
+            [entry["source_node"] for entry in result["outputs"]], list(self.program.graph_signature.user_outputs)
+        )
         self.assertEqual(result["inputs"][0]["role"], "input_ids")
-        self.assertEqual(result["inputs"][3], dict(index=3, role="past_key", layer=0,
-                         source_node=names[3], shape=[1, 2, 4, 3], dtype="torch.bfloat16"))
+        self.assertEqual(
+            result["inputs"][3],
+            dict(index=3, role="past_key", layer=0, source_node=names[3], shape=[1, 2, 4, 3], dtype="torch.bfloat16"),
+        )
         self.assertNotIn("b_source_bias", [entry["source_node"] for entry in result["inputs"]])
         self.assertEqual(result["outputs"][-1]["shape"], [1, 2, 5, 3])
         json.dumps(result)
@@ -77,13 +84,15 @@ class CacheRoleTests(unittest.TestCase):
     def test_implicit_empty_prefill_has_three_inputs_and_positive_outputs(self):
         result = abi(tiny_prefill_export(), 0, 4)
         self.assertIs(result["initial_cache_empty"], True)
-        self.assertEqual([entry["role"] for entry in result["inputs"]],
-                         ["input_ids", "position_ids", "attention_mask"])
+        self.assertEqual([entry["role"] for entry in result["inputs"]], ["input_ids", "position_ids", "attention_mask"])
         self.assertEqual((result["kv_heads"], result["head_dim"]), (2, 3))
         self.assertEqual(len(result["outputs"]), 5)
         self.assertTrue(all(entry["shape"] == [1, 2, 4, 3] for entry in result["outputs"][1:]))
-        record = dict(kind="layer1", source_boundaries=["hidden_in"],
-                      source_outputs=[result["outputs"][3]["source_node"], "hidden_out"])
+        record = dict(
+            kind="layer1",
+            source_boundaries=["hidden_in"],
+            source_outputs=[result["outputs"][3]["source_node"], "hidden_out"],
+        )
         bound = bind_region_cache_roles(result, record)
         self.assertEqual(bound["outputs"][0]["role"], "updated_key")
         self.assertEqual(bound["outputs"][0]["layer"], 1)
@@ -91,12 +100,19 @@ class CacheRoleTests(unittest.TestCase):
 
     def test_three_input_prefill_refuses_positive_past_or_incompatible_geometry(self):
         program = tiny_prefill_export()
-        for options in (dict(past=1, query=4), dict(past=0, query=3),
-                        dict(past=0, query=4, kv_heads=4), dict(past=0, query=4, head_dim=8)):
+        for options in (
+            dict(past=1, query=4),
+            dict(past=0, query=3),
+            dict(past=0, query=4, kv_heads=4),
+            dict(past=0, query=4, head_dim=8),
+        ):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 abi(program, **options)
-        for shape, dtype in (((1, 2, 0, 3), torch.bfloat16), ((1, 4, 4, 3), torch.bfloat16),
-                             ((1, 2, 4, 3), torch.float32)):
+        for shape, dtype in (
+            ((1, 2, 0, 3), torch.bfloat16),
+            ((1, 4, 4, 3), torch.bfloat16),
+            ((1, 2, 4, 3), torch.float32),
+        ):
             changed = copy.deepcopy(program)
             name = abi(program, 0, 4)["outputs"][-1]["source_node"]
             node = next(node for node in changed.graph.nodes if node.name == name)
@@ -115,8 +131,14 @@ class CacheRoleTests(unittest.TestCase):
         self.assertNotIn("initial_cache_empty", abi(tiny_export(0, 4), 0, 4))
 
     def test_expected_layer_count_and_phase_geometry_refuse(self):
-        for options in (dict(layer_count=3), dict(past_length=3), dict(query_length=2),
-                        dict(kv_heads=4), dict(head_dim=8), dict(batch_size=2)):
+        for options in (
+            dict(layer_count=3),
+            dict(past_length=3),
+            dict(query_length=2),
+            dict(kv_heads=4),
+            dict(head_dim=8),
+            dict(batch_size=2),
+        ):
             values = dict(layer_count=2, past_length=4, query_length=1)
             values.update(options)
             with self.subTest(options=options), self.assertRaises(ValueError):
@@ -131,8 +153,7 @@ class CacheRoleTests(unittest.TestCase):
             with self.subTest(name=node.name), self.assertRaisesRegex(ValueError, "dtype/geometry"):
                 abi(changed)
         changed = copy.deepcopy(self.program)
-        node = next(node for node in changed.graph.nodes
-                    if node.name == result["outputs"][-1]["source_node"])
+        node = next(node for node in changed.graph.nodes if node.name == result["outputs"][-1]["source_node"])
         node.meta["val"] = torch.empty((1, 4, 5, 3), dtype=torch.bfloat16)
         with self.assertRaisesRegex(ValueError, "dtype/geometry"):
             abi(changed)
@@ -155,8 +176,11 @@ class CacheRoleTests(unittest.TestCase):
         past_key = result["inputs"][5]["source_node"]
         updated_key = result["outputs"][3]["source_node"]
         updated_value = result["outputs"][4]["source_node"]
-        record = dict(kind="layer1", source_boundaries=["hidden_in", past_key],
-                      source_outputs=[updated_key, updated_value, "hidden_out"])
+        record = dict(
+            kind="layer1",
+            source_boundaries=["hidden_in", past_key],
+            source_outputs=[updated_key, updated_value, "hidden_out"],
+        )
         bound = bind_region_cache_roles(result, record)
         self.assertEqual(bound["inputs"][1]["global_index"], 5)
         self.assertEqual(bound["inputs"][1]["role"], "past_key")
@@ -177,8 +201,9 @@ class CacheRoleTests(unittest.TestCase):
 
     def test_region_duplicate_identities_refuse(self):
         with self.assertRaisesRegex(ValueError, "unique"):
-            bind_region_cache_roles(abi(self.program), dict(kind="layer0",
-                                    source_boundaries=["x", "x"], source_outputs=[]))
+            bind_region_cache_roles(
+                abi(self.program), dict(kind="layer0", source_boundaries=["x", "x"], source_outputs=[])
+            )
 
 
 if __name__ == "__main__":

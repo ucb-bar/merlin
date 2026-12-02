@@ -13,10 +13,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
-
 from profile_attention32_pretrained_vmem import bf16_to_e4m3_words
-from profile_attention_k32_masked_virtual import physical_bf16
 from profile_attention_fullkeys_q0_n64_virtual import slots_from_source
+from profile_attention_k32_masked_virtual import physical_bf16
 
 HERE = Path(__file__).resolve().parent
 TASK_TMP = HERE.parents[3] / ".tmp"
@@ -54,21 +53,28 @@ def source_payload() -> tuple[bytes, bytes, bytes, dict]:
         or baseline["target_sha256"] != sha(TARGET.read_bytes())
         or baseline["selected_rtl_revision"] != RTL_REVISION
         or baseline["requires_dram"]
-        or not all(s["independent_p_pack_exact"] and s["independent_pv_scale_exact"]
-                   and s["independent_hand_stream_p_pv_first_tile_exact"] for s in baseline["samples"])
+        or not all(
+            s["independent_p_pack_exact"]
+            and s["independent_pv_scale_exact"]
+            and s["independent_hand_stream_p_pv_first_tile_exact"]
+            for s in baseline["samples"]
+        )
     ):
         raise ValueError("attention source, baseline model or independent target differs")
     slots = slots_from_source(virtual.decode())
     spans = sorted((address, address + size) for address, size in slots.values())
-    if spans[0][0] != VMEM_START or spans[-1][1] != VMEM_END or sum(b-a for a,b in spans) != VMEM_BYTES:
+    if spans[0][0] != VMEM_START or spans[-1][1] != VMEM_END or sum(b - a for a, b in spans) != VMEM_BYTES:
         raise ValueError("attention resident slots no longer fill admitted VMEM window")
-    if any(a[1] != b[0] for a,b in zip(spans, spans[1:])):
+    if any(a[1] != b[0] for a, b in zip(spans, spans[1:])):
         raise ValueError("attention resident slots have a gap")
     with np.load(FIXTURE, allow_pickle=False) as fixture:
         for name, spec in capture["arrays"].items():
             value = fixture[name]
-            if (("shape" in spec and list(value.shape) != spec["shape"])
-                    or str(value.dtype) != spec["dtype"] or sha(value.tobytes()) != spec["sha256"]):
+            if (
+                ("shape" in spec and list(value.shape) != spec["shape"])
+                or str(value.dtype) != spec["dtype"]
+                or sha(value.tobytes()) != spec["sha256"]
+            ):
                 raise ValueError(f"source array {name} differs")
         q_words = fixture["q_source_bf16_words"][:32, :].copy()
         q_fp8 = fixture["q_fp8"][:32, :].copy()
@@ -91,15 +97,15 @@ def source_payload() -> tuple[bytes, bytes, bytes, dict]:
     v_pad = np.pad(v, ((0, 29), (0, 0)))
     mask_pad = np.pad(mask, ((0, 0), (0, 29)))
     for half in range(2):
-        stage(f"q{half}", physical_bf16(q_words[:, half*32:(half+1)*32]))
+        stage(f"q{half}", physical_bf16(q_words[:, half * 32 : (half + 1) * 32]))
     for tile in range(6):
         for half in range(2):
-            panel = kt_pad[half*32:(half+1)*32, tile*32:(tile+1)*32]
+            panel = kt_pad[half * 32 : (half + 1) * 32, tile * 32 : (tile + 1) * 32]
             stage(f"k{tile}_{half}", panel.T.tobytes())
-        additive = np.where(mask_pad[:, tile*32:(tile+1)*32], 0, 0xFF80).astype("<u2")
+        additive = np.where(mask_pad[:, tile * 32 : (tile + 1) * 32], 0, 0xFF80).astype("<u2")
         stage(f"mask{tile}", physical_bf16(additive))
         for output in range(2):
-            panel = v_pad[tile*32:(tile+1)*32, output*32:(output+1)*32]
+            panel = v_pad[tile * 32 : (tile + 1) * 32, output * 32 : (output + 1) * 32]
             stage(f"v{output}_{tile}", panel.T.tobytes())
         stage(f"p{tile}", b"\xa5" * 1024)
         stage(f"p_bf16_{tile}", b"\xa5" * 2048)
@@ -113,12 +119,12 @@ def source_payload() -> tuple[bytes, bytes, bytes, dict]:
     for tile in range(6):
         for name in (f"p{tile}", f"p_bf16_{tile}"):
             size = slots[name][1]
-            stage(name, target[offset:offset+size])
+            stage(name, target[offset : offset + size])
             offset += size
     for output in range(2):
         name = f"out{output}"
         size = slots[name][1]
-        stage(name, target[offset:offset+size])
+        stage(name, target[offset : offset + size])
         offset += size
     if offset != len(target):
         raise ValueError("attention target layout differs")
@@ -148,12 +154,11 @@ def run_model(image: bytes, initial: bytes, *, seed: int, atlas_source: Path) ->
     from tools.model_instructions import model_instruction
 
     inventory = json.loads((atlas_source / "docs/selected-variant-inventory.json").read_text())
-    instructions = [
-        model_instruction(row, inventory, isa)
-        for row in decode_binary(inventory, image)["instructions"]
-    ]
+    instructions = [model_instruction(row, inventory, isa) for row in decode_binary(inventory, image)["instructions"]]
     config = DefaultHardwareConfig()
-    config.arch_state_config = dataclasses.replace(config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed)
+    config.arch_state_config = dataclasses.replace(
+        config.arch_state_config, numerics="rtl", randomize_init=True, init_seed=seed
+    )
     torch.set_num_threads(1)
     core = Core(config, Logger(LoggerConfig(filename=os.devnull)))
     core.load_program(InstantiableProgram(instructions))
@@ -167,7 +172,7 @@ def run_model(image: bytes, initial: bytes, *, seed: int, atlas_source: Path) ->
     core.stop()
     observed = bytes(core.arch_state.read_vmem(0, 0, 1048576).numpy().tobytes())
     result = {
-        "device_cycles": core.cycle_count-start,
+        "device_cycles": core.cycle_count - start,
         "instret": core.arch_state.read_csrf(0xC01),
         "completion_dbg0": core.arch_state.read_csrf(0xC10),
         "kernel_cycle_delta32_dbg1": core.arch_state.read_csrf(0xC11),
@@ -190,20 +195,43 @@ def prepare(args: argparse.Namespace) -> dict:
     out.mkdir(parents=True)
     env = dict(os.environ)
     env["PYTHONPATH"] = str(HERE.parents[2] / "src")
-    subprocess.run([
-        sys.executable, "-m", "merlin.compile_cli", "--atlas-bringup-no-dram", "--bringup-profile-kernel-cycles",
-        "--workload", "smolvla-head0-attention", "--bringup-virtual-ir", str(SOURCE),
-        "--bringup-source-receipt", str(SOURCE_RECEIPT),
-        "--bringup-compiler-bin", str(args.atlas_bin), "--bringup-compiler-source", str(args.atlas_source),
-        "--output", str(out / "compile"), "--json",
-    ], cwd=HERE.parents[2], env=env, check=True, capture_output=True, text=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "merlin.compile_cli",
+            "--atlas-bringup-no-dram",
+            "--bringup-profile-kernel-cycles",
+            "--workload",
+            "smolvla-head0-attention",
+            "--bringup-virtual-ir",
+            str(SOURCE),
+            "--bringup-source-receipt",
+            str(SOURCE_RECEIPT),
+            "--bringup-compiler-bin",
+            str(args.atlas_bin),
+            "--bringup-compiler-source",
+            str(args.atlas_source),
+            "--output",
+            str(out / "compile"),
+            "--json",
+        ],
+        cwd=HERE.parents[2],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     compiled = json.loads((out / "compile/receipt.json").read_text())
     image = (out / "compile/program.bin").read_bytes()
     if (
-        compiled["program_sha256"] != sha(image) or len(image) > 65536
-        or compiled["vmem_bytes"] != 1048576 or compiled["imem_bytes"] != 65536
+        compiled["program_sha256"] != sha(image)
+        or len(image) > 65536
+        or compiled["vmem_bytes"] != 1048576
+        or compiled["imem_bytes"] != 65536
         or compiled["selected_rtl_revision"] != RTL_REVISION
-        or compiled["dma_instruction_count"] or compiled["requires_dram"]
+        or compiled["dma_instruction_count"]
+        or compiled["requires_dram"]
         or compiled["virtual_sha256"] != sha(SOURCE.read_bytes())
         or compiled["source_receipt_sha256"] != sha(SOURCE_RECEIPT.read_bytes())
         or compiled["kernel_cycle_profile"]["schema"] != "atlas.dbg1_c00_delta32.v1"
@@ -282,7 +310,7 @@ def prepare(args: argparse.Namespace) -> dict:
         "vmem_input_sha256": sha(input_payload),
         "vmem_expected_sha256": sha(expected_payload),
         "vmem_payload_bytes": VMEM_BYTES,
-        "vmem_backup_bytes": VMEM_BYTES+8,
+        "vmem_backup_bytes": VMEM_BYTES + 8,
         "imem_backup_bytes": len(image),
         "model_kernel_cycles_dbg1": model_delta,
         "model_instret": model_instret,

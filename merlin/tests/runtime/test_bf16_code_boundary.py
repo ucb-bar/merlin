@@ -49,15 +49,24 @@ int main(void) {
     )
     compiler = shutil.which("cc")
     assert compiler, "a C compiler is required"
-    subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source),
-                    "-o", str(tmp_path / "boundary")], check=True, capture_output=True)
+    subprocess.run(
+        [compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(tmp_path / "boundary")],
+        check=True,
+        capture_output=True,
+    )
     subprocess.run([str(tmp_path / "boundary")], check=True)
 
 
-@pytest.mark.parametrize("change", [
-    {"pre_encode_scale_exponent": 1}, {"canonicalize_negative_zero": True},
-    {"flush_below_normal": True}, {"format": "fp8_e4m3"}, {"direction": "decode"},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"pre_encode_scale_exponent": 1},
+        {"canonicalize_negative_zero": True},
+        {"flush_below_normal": True},
+        {"format": "fp8_e4m3"},
+        {"direction": "decode"},
+    ],
+)
 def test_code_copy_does_not_admit_numerical_conversion(change):
     spec = replace(FloatBoundarySpec("selected-domain", "bf16", "encode"), **change)
     with pytest.raises(ValueError, match="without numerical conversion"):

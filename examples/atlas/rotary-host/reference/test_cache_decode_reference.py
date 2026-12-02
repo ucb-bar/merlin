@@ -1,16 +1,16 @@
 """Independent whole-source cache replay and poisoned-cache refusal checks."""
-from pathlib import Path
-from unittest.mock import patch
+
 import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
+import cache_decode_reference as reference
 import numpy as np
 import torch
 from safetensors.torch import save_file
-
-import cache_decode_reference as reference
 
 
 class Source(torch.nn.Module):
@@ -31,13 +31,14 @@ def capture(folder, past=0, query=2):
     ids = torch.arange(past, past + query, dtype=torch.int64).reshape(1, query)
     positions = ids.clone()
     keep = np.arange(past + query)[None, :] <= np.arange(past, past + query)[:, None]
-    mask = torch.from_numpy(np.where(keep, 0, 0xff7f).astype(np.uint16)).view(torch.bfloat16)[None, None]
+    mask = torch.from_numpy(np.where(keep, 0, 0xFF7F).astype(np.uint16)).view(torch.bfloat16)[None, None]
     args = (ids, positions, mask)
     if past:
         poison = torch.full((1, 1, past, 2), 99, dtype=torch.bfloat16)
         args += (poison.clone(), poison.clone())
     program = torch.export.export(Source(), args)
     specs = {spec.arg.name: spec for spec in program.graph_signature.input_specs}
+
     def encode(value):
         if isinstance(value, torch.fx.Node):
             return {"node_id": value.name}
@@ -48,22 +49,39 @@ def capture(folder, past=0, query=2):
         if isinstance(value, dict):
             return {key: encode(item) for key, item in value.items()}
         return value
+
     nodes = []
     for node in program.graph.nodes:
         value = node.meta.get("val")
-        results = [{"kind": "tensor", "shape": list(value.shape),
-                    "dtype": str(value.dtype).removeprefix("torch.")}] if isinstance(value, torch.Tensor) else []
-        row = dict(id=node.name, target=str(node.target), op=node.op,
-                   args=encode(node.args), kwargs=encode(node.kwargs), results=results)
+        results = (
+            [{"kind": "tensor", "shape": list(value.shape), "dtype": str(value.dtype).removeprefix("torch.")}]
+            if isinstance(value, torch.Tensor)
+            else []
+        )
+        row = dict(
+            id=node.name,
+            target=str(node.target),
+            op=node.op,
+            args=encode(node.args),
+            kwargs=encode(node.kwargs),
+            results=results,
+        )
         if node.op == "placeholder":
             spec = specs[node.name]
             row.update(input_kind=spec.kind.name, input_target="model." + spec.target if spec.target else None)
         nodes.append(row)
     reference.write(folder / "frontend-trace.json", {"graphs": {"quantized": {"nodes": nodes}}})
-    save_file({"model." + key: value for key, value in {**program.state_dict, **program.constants}.items()},
-              str(folder / "weights.safetensors"))
-    np.savez(folder / "inputs.npz", **{f"in{i}": value.float().numpy() if value.dtype == torch.bfloat16 else value.numpy()
-                                      for i, value in enumerate(args)})
+    save_file(
+        {"model." + key: value for key, value in {**program.state_dict, **program.constants}.items()},
+        str(folder / "weights.safetensors"),
+    )
+    np.savez(
+        folder / "inputs.npz",
+        **{
+            f"in{i}": value.float().numpy() if value.dtype == torch.bfloat16 else value.numpy()
+            for i, value in enumerate(args)
+        },
+    )
 
 
 class WholeCacheTests(unittest.TestCase):
@@ -79,20 +97,34 @@ class WholeCacheTests(unittest.TestCase):
         self.publish_export_manifest()
 
     def publish_export_manifest(self):
-        reference.write(self.export / "manifest.json", {"files": {
-            name: {"sha256": reference.digest(self.export / name)}
-            for name in ("model.safetensors", "policy.json")}})
+        reference.write(
+            self.export / "manifest.json",
+            {
+                "files": {
+                    name: {"sha256": reference.digest(self.export / name)}
+                    for name in ("model.safetensors", "policy.json")
+                }
+            },
+        )
 
     def test_embedding_and_decode_use_independent_expected_cache_words(self):
         capture(self.root / "prefill")
-        prefill = reference.run(self.root / "prefill", self.root / "prefill-reference", self.policy, export_dir=self.export)
+        prefill = reference.run(
+            self.root / "prefill", self.root / "prefill-reference", self.policy, export_dir=self.export
+        )
         capture(self.root / "decode", past=2, query=1)
-        decode = reference.run(self.root / "decode", self.root / "decode-reference", self.policy, export_dir=self.export,
-                               parent=self.root / "prefill-reference")
+        decode = reference.run(
+            self.root / "decode",
+            self.root / "decode-reference",
+            self.policy,
+            export_dir=self.export,
+            parent=self.root / "prefill-reference",
+        )
         self.assertEqual(len(prefill["outputs"]), 3)
         self.assertEqual(prefill["original_export"]["authenticated_tensor_count"], 1)
-        self.assertEqual(prefill["original_export"]["model_safetensors_sha256"],
-                         reference.digest(self.export / "model.safetensors"))
+        self.assertEqual(
+            prefill["original_export"]["model_safetensors_sha256"], reference.digest(self.export / "model.safetensors")
+        )
         self.assertTrue(decode["cache_prefix_preserved"])
         with np.load(self.root / "decode-reference/expected.npz") as arrays:
             expected = torch.arange(6, dtype=torch.bfloat16).view(torch.uint16).numpy().reshape(1, 1, 3, 2)
@@ -103,8 +135,14 @@ class WholeCacheTests(unittest.TestCase):
         capture(self.root / "prefill")
         reference.run(self.root / "prefill", self.root / "parent", self.policy, export_dir=self.export)
         capture(self.root / "decode", past=2, query=1)
-        result = reference.run(self.root / "decode", self.root / "greedy", self.policy,
-                               export_dir=self.export, parent=self.root / "parent", greedy_parent=True)
+        result = reference.run(
+            self.root / "decode",
+            self.root / "greedy",
+            self.policy,
+            export_dir=self.export,
+            parent=self.root / "parent",
+            greedy_parent=True,
+        )
         # Parent logits are [[0, 1], [2, 3]], so vocabulary index 1 wins.
         selected = np.array([[1]], dtype=np.int64)
         self.assertEqual(result["inputs"]["input_0"], reference.reference.info(selected))
@@ -115,16 +153,22 @@ class WholeCacheTests(unittest.TestCase):
             expected = Source().weight[1].view(torch.uint16).numpy().reshape(1, 1, 2)
             np.testing.assert_array_equal(arrays["output_0"], expected)
         capture(self.root / "decode2", past=3, query=1)
-        chained = reference.run(self.root / "decode2", self.root / "greedy2", self.policy,
-                                export_dir=self.export, parent=self.root / "greedy", greedy_parent=True)
+        chained = reference.run(
+            self.root / "decode2",
+            self.root / "greedy2",
+            self.policy,
+            export_dir=self.export,
+            parent=self.root / "greedy",
+            greedy_parent=True,
+        )
         self.assertEqual(chained["greedy_selection"]["token_ids"], [[1]])
         self.assertEqual(chained["parent_reference_sha256"], reference.digest(self.root / "greedy/reference.json"))
 
     def test_greedy_last_row_ties_signed_values_and_nan(self):
-        words = np.array([[[0x7f80, 0, 0, 0], [0xbf80, 0x4000, 0x4000, 0x3f80]]], dtype=np.uint16)
+        words = np.array([[[0x7F80, 0, 0, 0], [0xBF80, 0x4000, 0x4000, 0x3F80]]], dtype=np.uint16)
         np.testing.assert_array_equal(reference.greedy_tokens(words), [[1]])
         np.testing.assert_array_equal(reference.greedy_tokens(np.array([[[0x8000, 0]]], dtype=np.uint16)), [[0]])
-        words[0, 0, 0] = 0x7fc1
+        words[0, 0, 0] = 0x7FC1
         with self.assertRaisesRegex(ValueError, "NaN"):
             reference.greedy_tokens(words)
         with self.assertRaisesRegex(ValueError, "BF16"):

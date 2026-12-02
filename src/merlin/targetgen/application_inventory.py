@@ -172,7 +172,8 @@ def verify_capture_receipt(path: str | Path) -> dict:
                     raise ValueError("manifest bytes differ from receipt")
                 manifest = json.loads(manifest_bytes)
                 if not isinstance(manifest, dict) or manifest.get("schema") not in {
-                    "m2m.quantization_manifest.v1", "m2m.quantization_manifest.v2",
+                    "m2m.quantization_manifest.v1",
+                    "m2m.quantization_manifest.v2",
                 }:
                     raise ValueError("unsupported manifest schema")
                 if manifest["schema"] == "m2m.quantization_manifest.v2":

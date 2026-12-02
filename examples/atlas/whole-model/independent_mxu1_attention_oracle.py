@@ -53,10 +53,7 @@ def _anchor_dot(a: np.ndarray, w: np.ndarray, previous: int) -> int:
     shift = max(0, lead - 7)
     significand = magnitude >> shift
     remainder = magnitude & ((1 << shift) - 1)
-    if shift and (
-        remainder > (1 << (shift - 1))
-        or (remainder == (1 << (shift - 1)) and significand & 1)
-    ):
+    if shift and (remainder > (1 << (shift - 1)) or (remainder == (1 << (shift - 1)) and significand & 1)):
         significand += 1
     if significand >= 256:
         significand >>= 1

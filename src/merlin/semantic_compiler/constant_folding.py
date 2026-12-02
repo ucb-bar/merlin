@@ -108,14 +108,18 @@ def _binary(left, right, dtype, operation):
 def _policy(node, operands):
     shape = node.type.shape
     mapped = (node.op in _ARITHMETIC or node.op in PREDICATE_OPERATIONS) and node.index_maps != pointwise_identity_maps(
-        len(shape), len(operands))
+        len(shape), len(operands)
+    )
     if not shape or (not mapped and node.index_maps != pointwise_identity_maps(len(shape), len(operands))):
         raise ValueError("constant primitive requires equal-shape identity maps")
-    if mapped and (len(node.index_maps) != len(operands) + 1
-                   or node.index_maps[-1] != pointwise_identity_maps(len(shape), len(operands))[-1]
-                   or any(index_map.loop_rank != len(shape)
-                          or len(index_map.coefficients) != len(operand.type.shape)
-                          for index_map, operand in zip(node.index_maps[:-1], operands, strict=True))):
+    if mapped and (
+        len(node.index_maps) != len(operands) + 1
+        or node.index_maps[-1] != pointwise_identity_maps(len(shape), len(operands))[-1]
+        or any(
+            index_map.loop_rank != len(shape) or len(index_map.coefficients) != len(operand.type.shape)
+            for index_map, operand in zip(node.index_maps[:-1], operands, strict=True)
+        )
+    ):
         raise ValueError("constant mapped arithmetic has different affine index domains")
     if node.op in PREDICATE_OPERATIONS:
         predicate_widths(node, _logical_operands(node, operands))
@@ -133,8 +137,10 @@ def _policy(node, operands):
     numerical_policy = "signed-i64" if source_dtype == "i64" else "raw-bit-pattern"
     expected = TensorType(shape, source_dtype, numerical_policy)
     if (
-        any(operand.type != (TensorType(operand.type.shape, source_dtype, numerical_policy) if mapped else expected)
-            for operand in operands)
+        any(
+            operand.type != (TensorType(operand.type.shape, source_dtype, numerical_policy) if mapped else expected)
+            for operand in operands
+        )
         or node.type != TensorType(shape, dtype, "signed-i64" if dtype == "i64" else "raw-bit-pattern")
         or dict(node.attrs) != {"numeric_semantics": policy}
     ):
@@ -182,7 +188,12 @@ def _mapped_flat_index(index_map, coordinate, shape):
 
 
 def fold_source_constants(
-    source, *, element_budget=65536, eliminate_dead=False, include_f32=True, include_tensor_ops=False,
+    source,
+    *,
+    element_budget=65536,
+    eliminate_dead=False,
+    include_f32=True,
+    include_tensor_ops=False,
 ):
     """Fold byte-bound constants, optionally eliminating unused pure computation.
 
@@ -253,10 +264,17 @@ def fold_source_constants(
                     args = [
                         int.from_bytes(data[position * w : (position + 1) * w], "little")
                         for operand, data, w, position in (
-                            (operand, data, w, index if coordinate is None else _mapped_flat_index(
-                                node.index_maps[operand_index], coordinate, operand.type.shape
-                            ))
-                            for operand_index, (operand, data, w) in enumerate(zip(operands, payloads, widths, strict=True))
+                            (
+                                operand,
+                                data,
+                                w,
+                                index
+                                if coordinate is None
+                                else _mapped_flat_index(node.index_maps[operand_index], coordinate, operand.type.shape),
+                            )
+                            for operand_index, (operand, data, w) in enumerate(
+                                zip(operands, payloads, widths, strict=True)
+                            )
                         )
                     ]
                     value = predicate_element(node, args, widths) if predicate else _element(node, args)
@@ -347,8 +365,11 @@ def verify_constant_folding(source, record):
     if original.digest() != record["before_digest"]:
         raise ValueError("constant folding original source changed")
     replayed, expected = fold_source_constants(
-        original, element_budget=record["element_budget"], eliminate_dead=eliminate_dead,
-        include_f32=include_f32, include_tensor_ops=include_tensor_ops,
+        original,
+        element_budget=record["element_budget"],
+        eliminate_dead=eliminate_dead,
+        include_f32=include_f32,
+        include_tensor_ops=include_tensor_ops,
     )
     if replayed.digest() != optimized.digest() or expected != record:
         raise ValueError("constant folding bytes or derivation differ from replay")

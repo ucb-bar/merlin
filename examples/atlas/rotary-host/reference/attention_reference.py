@@ -4,14 +4,15 @@ This adapter consumes no generated program, compiler evaluator, kernel library,
 framework softmax, or emitted result. Ordinary source-node device equivalence
 remains pending: the explicit selected arithmetic below is its comparison scope.
 """
+
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
 import json
-from pathlib import Path
 import subprocess
 import sys
+from hashlib import sha256
+from pathlib import Path
 
 import numpy as np
 
@@ -41,8 +42,12 @@ def _bits(value):
 def authenticate_model(model_root):
     """Authenticate the exact arithmetic implementation and both exhaustive LUTs."""
     root = Path(model_root).resolve()
-    names = ("npu_model/configs/numerics.py", "npu_model/configs/rtl_math.py",
-             "npu_model/configs/data/exp.bin.gz", "npu_model/configs/data/rcp.bin.gz")
+    names = (
+        "npu_model/configs/numerics.py",
+        "npu_model/configs/rtl_math.py",
+        "npu_model/configs/data/exp.bin.gz",
+        "npu_model/configs/data/rcp.bin.gz",
+    )
     hashes = {}
     for name in names:
         live = (root / name).read_bytes()
@@ -69,20 +74,20 @@ def normalized_softmax(scores_bf16, keep):
         raise ValueError("softmax requires a same-shape Boolean keep mask and 1..65536 keys")
     if not np.all(np.any(keep, axis=-1)):
         raise ValueError("selected causal policy requires every row to retain at least one key")
-    magnitude = scores & 0x7fff
+    magnitude = scores & 0x7FFF
     exponent = (scores >> 7) & 255
     if np.any(keep & ((magnitude > 0x4200) | ((magnitude != 0) & ((exponent < 8) | (exponent > 132))))):
         raise ValueError("kept score leaves the selected normal/signed-zero [-32,32] domain")
     tiles, masks, maxima = [], [], []
     for start in range(0, scores.shape[-1], 32):
         count = min(32, scores.shape[-1] - start)
-        tile = np.full((*scores.shape[:-1], 32), 0xc200, dtype=np.uint16)
+        tile = np.full((*scores.shape[:-1], 32), 0xC200, dtype=np.uint16)
         valid = np.zeros(tile.shape, dtype=np.bool_)
-        tile[..., :count] = np.where(keep[..., start:start + count], scores[..., start:start + count], 0xc200)
-        valid[..., :count] = keep[..., start:start + count]
+        tile[..., :count] = np.where(keep[..., start : start + count], scores[..., start : start + count], 0xC200)
+        valid[..., :count] = keep[..., start : start + count]
         tensor = _torch_bf16(tile)
         tiles.append(tensor)
-        masks.append(_torch_bf16(np.where(valid, 0x3f80, 0).astype(np.uint16)))
+        masks.append(_torch_bf16(np.where(valid, 0x3F80, 0).astype(np.uint16)))
         maxima.append(rtl.amax(tensor, -1))
     maximum = maxima[0]
     for partial in maxima[1:]:
@@ -99,12 +104,16 @@ def normalized_softmax(scores_bf16, keep):
         denominator = rtl.add(denominator, partial)
     reciprocal = rtl.unary("rcp", denominator)
     probabilities = [rtl.mul(exponential, reciprocal) for exponential in exponentials]
-    trim = lambda values: np.concatenate([_bits(value) for value in values], axis=-1)[..., :scores.shape[-1]]
+    trim = lambda values: np.concatenate([_bits(value) for value in values], axis=-1)[..., : scores.shape[-1]]
     return {
-        "scores_bf16": trim(tiles), "keep": keep.copy(), "row_max_bf16": _bits(maximum),
-        "shifted_bf16": trim(shifted), "exp_bf16": trim(exponentials),
+        "scores_bf16": trim(tiles),
+        "keep": keep.copy(),
+        "row_max_bf16": _bits(maximum),
+        "shifted_bf16": trim(shifted),
+        "exp_bf16": trim(exponentials),
         "tile_sums_bf16": np.concatenate([_bits(value) for value in sums], axis=-1),
-        "denominator_bf16": _bits(denominator), "reciprocal_bf16": _bits(reciprocal),
+        "denominator_bf16": _bits(denominator),
+        "reciprocal_bf16": _bits(reciprocal),
         "probabilities_bf16": trim(probabilities),
     }
 
@@ -114,8 +123,10 @@ def reference_sources():
     import atlas_ref.arithmetic as arithmetic
     import atlas_ref.contractions as contractions
 
-    return {Path(module.__file__).name: sha256(Path(module.__file__).read_bytes()).hexdigest()
-            for module in (activation, arithmetic, contractions)}
+    return {
+        Path(module.__file__).name: sha256(Path(module.__file__).read_bytes()).hexdigest()
+        for module in (activation, arithmetic, contractions)
+    }
 
 
 def attention(q_bf16, k_bf16, mask_bf16, v_bf16):
@@ -133,7 +144,7 @@ def attention(q_bf16, k_bf16, mask_bf16, v_bf16):
     q, k, mask, v = map(_raw_bf16, (q_bf16, k_bf16, mask_bf16, v_bf16))
     if q.ndim < 2 or k.ndim < 2 or v.ndim < 2 or q.shape[-1] != k.shape[-1] or k.shape[-2] != v.shape[-2]:
         raise ValueError("attention Q/K/V contraction dimensions differ")
-    if np.any((mask != 0) & (mask != 0xff7f)):
+    if np.any((mask != 0) & (mask != 0xFF7F)):
         raise ValueError("causal mask must preserve the source +0 or BF16 minfinite sentinel")
     q_codes, q_exp = quantize_act(q, "dynamic", "head", "ref", None)
     k_codes, k_exp = quantize_act(k, "dynamic", "head", "ref", None)
@@ -152,14 +163,26 @@ def attention(q_bf16, k_bf16, mask_bf16, v_bf16):
     vt_codes = np.swapaxes(v_codes, -1, -2).copy()
     pv = contraction_nt(p_codes, p_exp, vt_codes, v_exp, unit="mxu1")
     return {
-        "q_codes": q_codes, "q_exp": q_exp, "k_codes": k_codes, "k_exp": k_exp,
-        "v_codes": v_codes, "v_exp": v_exp, "vt_codes": vt_codes,
-        "qk_accumulator_bf16": qk.accumulator_bf16, "qk_readout_bf16": qk.readout_bf16,
-        "qk_output_bf16": qk.output_bf16, "scaled_scores_f32_bits": scaled.view(np.uint32).copy(),
-        "source_scores_f32_bits": source_scores.view(np.uint32).copy(), "source_scores_bf16": scores,
-        "source_mask_bf16": mask.copy(), "keep_bf16": np.where(keep, 0x3f80, 0).astype(np.uint16),
-        **softmax, "p_codes": p_codes, "p_exp": p_exp,
-        "pv_accumulator_bf16": pv.accumulator_bf16, "pv_readout_bf16": pv.readout_bf16,
+        "q_codes": q_codes,
+        "q_exp": q_exp,
+        "k_codes": k_codes,
+        "k_exp": k_exp,
+        "v_codes": v_codes,
+        "v_exp": v_exp,
+        "vt_codes": vt_codes,
+        "qk_accumulator_bf16": qk.accumulator_bf16,
+        "qk_readout_bf16": qk.readout_bf16,
+        "qk_output_bf16": qk.output_bf16,
+        "scaled_scores_f32_bits": scaled.view(np.uint32).copy(),
+        "source_scores_f32_bits": source_scores.view(np.uint32).copy(),
+        "source_scores_bf16": scores,
+        "source_mask_bf16": mask.copy(),
+        "keep_bf16": np.where(keep, 0x3F80, 0).astype(np.uint16),
+        **softmax,
+        "p_codes": p_codes,
+        "p_exp": p_exp,
+        "pv_accumulator_bf16": pv.accumulator_bf16,
+        "pv_readout_bf16": pv.readout_bf16,
         "output_bf16": pv.output_bf16,
     }
 
@@ -168,26 +191,32 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--model-root", type=Path, required=True)
     parser.add_argument("--reference-root", type=Path, required=True)
-    parser.add_argument("--inputs", type=Path, required=True, help="NPZ raw BF16 input_0=q,input_1=k,input_2=mask,input_3=v")
+    parser.add_argument(
+        "--inputs", type=Path, required=True, help="NPZ raw BF16 input_0=q,input_1=k,input_2=mask,input_3=v"
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--validation", type=Path, help="passing separate handmade instruction validation receipt")
     args = parser.parse_args()
     before = authenticate_model(args.model_root)
     sys.path.insert(0, str(args.model_root.resolve()))
     sys.path.insert(0, str(args.reference_root.resolve()))
-    import torch
     import npu_model.configs.numerics as numerics
+    import torch
+
     if Path(numerics.__file__).resolve() != args.model_root.resolve() / "npu_model/configs/numerics.py":
         raise ValueError("loaded instruction-model package differs from selected source")
     torch.set_num_threads(1)
     validation = None
     if args.validation:
         validation = json.loads(args.validation.read_text())
-        if (validation.get("status") != "PASS" or validation.get("policy") != POLICY
-                or validation.get("adapter_sha256") != sha256(Path(__file__).read_bytes()).hexdigest()
-                or validation.get("model_arithmetic_sources") != before
-                or validation.get("reference_sources") != reference_sources()
-                or validation.get("mismatches") != 0):
+        if (
+            validation.get("status") != "PASS"
+            or validation.get("policy") != POLICY
+            or validation.get("adapter_sha256") != sha256(Path(__file__).read_bytes()).hexdigest()
+            or validation.get("model_arithmetic_sources") != before
+            or validation.get("reference_sources") != reference_sources()
+            or validation.get("mismatches") != 0
+        ):
             raise ValueError("handmade validation differs from this adapter, reference, policy, or pinned model")
     with np.load(args.inputs, allow_pickle=False) as archive:
         data = {f"input_{index}": archive[f"input_{index}"] for index in range(4)}
@@ -197,26 +226,49 @@ def main():
     if authenticate_model(args.model_root) != before:
         raise ValueError("instruction-model arithmetic changed while computing expectations")
     record = {
-        "schema": "atlas.independent_normalized_attention.v1", "status": "EXPECTED",
-        "policy": POLICY, "model_pin": MODEL_PIN, "model_arithmetic_sources": before,
+        "schema": "atlas.independent_normalized_attention.v1",
+        "status": "EXPECTED",
+        "policy": POLICY,
+        "model_pin": MODEL_PIN,
+        "model_arithmetic_sources": before,
         "reference_sources": reference_sources(),
         "adapter_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
         "input_archive_sha256": sha256(args.inputs.read_bytes()).hexdigest(),
-        "inputs": {name: {"dtype": value.dtype.str, "shape": list(value.shape),
-                          "sha256": sha256(value.tobytes()).hexdigest()} for name, value in data.items()},
-        "boundaries": {name: {"dtype": value.dtype.str, "shape": list(value.shape),
-                              "sha256": sha256(value.tobytes()).hexdigest()} for name, value in result.items()},
-        "compiler_or_emitted_program_inputs": False, "normalized_probability_then_static_pack": True,
-        "source_score_scale": "0.25", "source_probability_exponent": -8,
+        "inputs": {
+            name: {"dtype": value.dtype.str, "shape": list(value.shape), "sha256": sha256(value.tobytes()).hexdigest()}
+            for name, value in data.items()
+        },
+        "boundaries": {
+            name: {"dtype": value.dtype.str, "shape": list(value.shape), "sha256": sha256(value.tobytes()).hexdigest()}
+            for name, value in result.items()
+        },
+        "compiler_or_emitted_program_inputs": False,
+        "normalized_probability_then_static_pack": True,
+        "source_score_scale": "0.25",
+        "source_probability_exponent": -8,
         "mask": "preserved BF16 +0 or minfinite sentinel; explicit keep multiplication",
         "whole_layer_device_exactness": "PENDING ordinary source policy qualification",
-        "validation": ({"status": "PASS", "sha256": sha256(args.validation.read_bytes()).hexdigest(),
-                        "cases": len(validation["cases"]), "instructions": validation["instructions"]}
-                       if validation else "PENDING separate handmade instruction tests"),
+        "validation": (
+            {
+                "status": "PASS",
+                "sha256": sha256(args.validation.read_bytes()).hexdigest(),
+                "cases": len(validation["cases"]),
+                "instructions": validation["instructions"],
+            }
+            if validation
+            else "PENDING separate handmade instruction tests"
+        ),
     }
     (args.out / "reference.json").write_text(json.dumps(record, indent=2) + "\n")
-    print(json.dumps({"status": "EXPECTED", "output_elements": result["output_bf16"].size,
-                      "output_sha256": record["boundaries"]["output_bf16"]["sha256"]}))
+    print(
+        json.dumps(
+            {
+                "status": "EXPECTED",
+                "output_elements": result["output_bf16"].size,
+                "output_sha256": record["boundaries"]["output_bf16"]["sha256"],
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

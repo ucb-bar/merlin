@@ -126,8 +126,13 @@ def build(args: argparse.Namespace) -> dict:
         or len(model["samples"]) != 2
         or model["samples"][0] != model["samples"][1]
         or model["samples"][0]["output_sha256"] != sha(output)
-        or (profile and (model["samples"][0].get("kernel_cycle_delta32_dbg1", 0) < 1
-                         or model["samples"][0].get("completion_dbg0") != 1))
+        or (
+            profile
+            and (
+                model["samples"][0].get("kernel_cycle_delta32_dbg1", 0) < 1
+                or model["samples"][0].get("completion_dbg0") != 1
+            )
+        )
     ):
         raise ValueError("pinned compiler/model evidence differs")
 
@@ -136,21 +141,21 @@ def build(args: argparse.Namespace) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(HERE.parents[2] / "src")
     compile_command = [
-            sys.executable,
-            "-m",
-            "merlin.compile_cli",
-            "--atlas-bringup-no-dram",
-            *(["--bringup-profile-kernel-cycles"] if profile else []),
-            "--workload",
-            "smolvla-gate32-k32",
-            "--bringup-compiler-bin",
-            str(args.atlas_bin),
-            "--bringup-compiler-source",
-            str(args.atlas_source),
-            "--output",
-            str(compile_out),
-            "--json",
-        ]
+        sys.executable,
+        "-m",
+        "merlin.compile_cli",
+        "--atlas-bringup-no-dram",
+        *(["--bringup-profile-kernel-cycles"] if profile else []),
+        "--workload",
+        "smolvla-gate32-k32",
+        "--bringup-compiler-bin",
+        str(args.atlas_bin),
+        "--bringup-compiler-source",
+        str(args.atlas_source),
+        "--output",
+        str(compile_out),
+        "--json",
+    ]
     subprocess.run(
         compile_command,
         cwd=HERE.parents[2],
@@ -171,7 +176,12 @@ def build(args: argparse.Namespace) -> dict:
         image != (expected_dir / "program.bin").read_bytes()
         or sha(image) != expected_sha
         or len(image) != expected_bytes
-        or compiled["compiler_pass"] != ("--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true" if profile else "--atlas-compile=program-size-limit-bytes=65536")
+        or compiled["compiler_pass"]
+        != (
+            "--atlas-compile=program-size-limit-bytes=65536 profile-kernel-cycles=true"
+            if profile
+            else "--atlas-compile=program-size-limit-bytes=65536"
+        )
         or compiled["program_sha256"] != expected_sha
         or compiled["selected_rtl_revision"] != RTL_REVISION
         or compiled["vmem_bytes"] != 1048576
@@ -192,16 +202,17 @@ def build(args: argparse.Namespace) -> dict:
     sample = model["samples"][0]
     template = (HERE / "compiled_gate32_k32_runner.openocd.tcl.in").read_text()
     cycle_report = (
-        "  echo \"MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=DBG1_SNAPSHOT\""
-        if profile else
-        "  echo \"MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=UNAVAILABLE\""
+        '  echo "MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=DBG1_SNAPSHOT"'
+        if profile
+        else '  echo "MODEL_CYCLES_REFERENCE=$model_cycle_csr BOARD_KERNEL_CYCLES=UNAVAILABLE"'
     )
     profile_assertions = (
         "  checkhex DBG0_COMPLETION [readhex 0x00040010] 00000001\n"
         "  scan [readhex 0x00040014] %x kernel_cycles\n"
-        "  if {$kernel_cycles < 1 || $kernel_cycles > 10000000} { error \"invalid kernel cycle delta $kernel_cycles\" }\n"
-        "  echo \"ATLAS_KERNEL_CYCLES_SAMPLED=$kernel_cycles MODEL_KERNEL_CYCLES=$model_cycle_csr\""
-        if profile else ""
+        '  if {$kernel_cycles < 1 || $kernel_cycles > 10000000} { error "invalid kernel cycle delta $kernel_cycles" }\n'
+        '  echo "ATLAS_KERNEL_CYCLES_SAMPLED=$kernel_cycles MODEL_KERNEL_CYCLES=$model_cycle_csr"'
+        if profile
+        else ""
     )
     replacements = {
         "@@CASE_NAME@@": "compiler_gate32_k32_profiled" if profile else "compiler_gate32_k32",

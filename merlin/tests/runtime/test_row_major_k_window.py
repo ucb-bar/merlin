@@ -30,14 +30,36 @@ def packer(tmp_path_factory: pytest.TempPathFactory):
         }
     """)
     subprocess.run(
-        [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
-         "-I", str(repo_root() / "merlin/runtime/c"), str(source), "-o", str(library)],
-        check=True, capture_output=True, text=True,
+        [
+            compiler,
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-shared",
+            "-fPIC",
+            "-I",
+            str(repo_root() / "merlin/runtime/c"),
+            str(source),
+            "-o",
+            str(library),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     )
     function = ctypes.CDLL(str(library)).pack
-    function.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
-                         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
-                         ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
+    function.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+    ]
     function.restype = ctypes.c_int
     return function
 
@@ -54,8 +76,15 @@ def test_pack_every_small_exact_window_and_preserve_canary(packer) -> None:
                         tile_bytes = rows * tile_columns * element_bytes
                         destination = (ctypes.c_uint8 * (tile_bytes + 2))(*([0xA5] * (tile_bytes + 2)))
                         result = packer(
-                            source_buffer, len(source), ctypes.byref(destination, 1), tile_bytes,
-                            rows, source_columns, start, tile_columns, element_bytes,
+                            source_buffer,
+                            len(source),
+                            ctypes.byref(destination, 1),
+                            tile_bytes,
+                            rows,
+                            source_columns,
+                            start,
+                            tile_columns,
+                            element_bytes,
                         )
                         assert result == 0
                         expected = bytes(
@@ -66,15 +95,14 @@ def test_pack_every_small_exact_window_and_preserve_canary(packer) -> None:
                         )
                         assert bytes(destination[1:-1]) == expected
                         assert destination[0] == destination[-1] == 0xA5
-                        assert bytes(source_buffer.raw[:len(source)]) == source
+                        assert bytes(source_buffer.raw[: len(source)]) == source
 
 
 def test_invalid_geometry_lengths_and_overlap_leave_output_untouched(packer) -> None:
     source = ctypes.create_string_buffer(bytes(range(24)))
     destination = (ctypes.c_uint8 * 9)(*([0xA5] * 9))
     valid = (source, 24, destination, 6, 3, 8, 2, 2, 1)
-    for changed_index, changed_value in ((1, 23), (3, 5), (4, 0),
-                                         (5, 0), (6, 7), (7, 3), (8, 0)):
+    for changed_index, changed_value in ((1, 23), (3, 5), (4, 0), (5, 0), (6, 7), (7, 3), (8, 0)):
         arguments = list(valid)
         arguments[changed_index] = changed_value
         assert packer(*arguments) == 1

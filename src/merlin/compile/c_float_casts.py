@@ -65,8 +65,10 @@ def emit_float_cast_c(source, name):
     dtype, output_dtype, width, output_width, policy = _CASTS[node.op]
     if (
         {item.id for item in source.nodes} != {operand.id, node.id}
-        or operand.effect not in {"input", "constant"} or operand.index_maps
-        or not node.type.shape or node.index_maps != pointwise_identity_maps(len(node.type.shape), 1)
+        or operand.effect not in {"input", "constant"}
+        or operand.index_maps
+        or not node.type.shape
+        or node.index_maps != pointwise_identity_maps(len(node.type.shape), 1)
         or operand.type != TensorType(node.type.shape, dtype, "raw-bit-pattern")
         or node.type != TensorType(node.type.shape, output_dtype, "raw-bit-pattern")
         or dict(node.attrs) != {"numeric_semantics": policy}
@@ -84,15 +86,20 @@ def emit_float_cast_c(source, name):
         if binding.encoding != f"{dtype}-le-raw":
             raise ValueError("float cast constant needs its exact source encoding")
         data = bytes.fromhex(binding.data_hex)
-        if any(int.from_bytes(data[i:i + width], "little") & magnitude > infinity
-               for i in range(0, len(data), width)):
+        if any(
+            int.from_bytes(data[i : i + width], "little") & magnitude > infinity for i in range(0, len(data), width)
+        ):
             raise ValueError("float cast constant NaN payload is unqualified")
-    rounding = f"""static uint64_t {name}_round_right(uint64_t value,unsigned shift) {{
+    rounding = (
+        f"""static uint64_t {name}_round_right(uint64_t value,unsigned shift) {{
   uint64_t high=value>>shift, low=value&((UINT64_C(1)<<shift)-1u);
   uint64_t half=UINT64_C(1)<<(shift-1u);
   return high+(low>half || (low==half && (high&1u)));
 }}
-""" if node.op == "f64_to_f32" else ""
+"""
+        if node.op == "f64_to_f32"
+        else ""
+    )
     implementation = f"""#include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
@@ -121,11 +128,17 @@ int {name}(void *context,const void *const *inputs,void *const *outputs) {{
 }}
 """
     return {
-        "source_request_digest": source.digest(), "implementation": name,
-        "inputs": list(node.inputs), "outputs": [node.id],
-        "arithmetic": "exact-source-float-conversion", "numeric_semantics": policy,
+        "source_request_digest": source.digest(),
+        "implementation": name,
+        "inputs": list(node.inputs),
+        "outputs": [node.id],
+        "arithmetic": "exact-source-float-conversion",
+        "numeric_semantics": policy,
         "domain": "all non-NaN source encodings; reject before output writes",
     }, c_source_pair(
-        name, public_headers={}, private_headers={}, sources={"float_cast.c": implementation},
+        name,
+        public_headers={},
+        private_headers={},
+        sources={"float_cast.c": implementation},
         declarations=f"int {name}(void *, const void *const *, void *const *);\n",
     )

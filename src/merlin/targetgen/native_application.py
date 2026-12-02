@@ -50,11 +50,16 @@ def _source(args, binding, target_identity):
         source_translators = getattr(adapter, "source_operation_translators", None)
         if callable(source_translators):
             source_translators = source_translators()
-        if not isinstance(source_translators, dict) or not source_translators or any(
-            not isinstance(name, str) or not callable(translator)
-            for name, translator in source_translators.items()
+        if (
+            not isinstance(source_translators, dict)
+            or not source_translators
+            or any(
+                not isinstance(name, str) or not callable(translator) for name, translator in source_translators.items()
+            )
         ):
-            raise NativeCompilationError("unsupported_semantics", "selected support has no already-quantized source translators")
+            raise NativeCompilationError(
+                "unsupported_semantics", "selected support has no already-quantized source translators"
+            )
     state_path = getattr(args, "application_state", None)
     declaration = None
     if state_path:
@@ -69,17 +74,24 @@ def _source(args, binding, target_identity):
     external = parameter_mode in ("external", "external-reachable")
     reachable = parameter_mode == "external-reachable"
     parameters = load_lifted_argument_bytes(
-        directory, staged,
+        directory,
+        staged,
         **({"kinds": ("constant", "buffer"), "max_bytes": 64 * 1024 * 1024} if external else {}),
     )
     state_arguments = {port.argument_index for port in declaration.ports} if declaration else set()
     selected = getattr(args, "application_input_specialization", None) or ()
-    specializations = tuple(sorted((load_input_specialization(path, staged) for path in selected), key=lambda row: row[0]))
-    scheduled = tuple(sorted((load_input_schedule(path, staged)
-                              for path in getattr(args, "application_input_schedule", None) or ()),
-                             key=lambda row: row[0]))
-    if (len({row[0] for row in (*specializations, *scheduled)}) != len(specializations) + len(scheduled)
-            or any(row[0] in parameters or row[0] in state_arguments for row in (*specializations, *scheduled))):
+    specializations = tuple(
+        sorted((load_input_specialization(path, staged) for path in selected), key=lambda row: row[0])
+    )
+    scheduled = tuple(
+        sorted(
+            (load_input_schedule(path, staged) for path in getattr(args, "application_input_schedule", None) or ()),
+            key=lambda row: row[0],
+        )
+    )
+    if len({row[0] for row in (*specializations, *scheduled)}) != len(specializations) + len(scheduled) or any(
+        row[0] in parameters or row[0] in state_arguments for row in (*specializations, *scheduled)
+    ):
         raise NativeCompilationError("unsupported_semantics", "selected input overlaps lifted parameters or state")
     argument_constants = {index: payload for index, payload in parameters.items() if index not in state_arguments}
     argument_constants.update((index, value) for index, value, _ in specializations)
@@ -95,25 +107,36 @@ def _source(args, binding, target_identity):
     if external:
         source = replace(source, source_identity=parameter_source_identity(source.source_identity, staged))
     if reachable:
-        source = replace(source, source_identity=sha256(
-            (source.source_identity + ":reachable-parameters").encode()).hexdigest())
+        source = replace(
+            source, source_identity=sha256((source.source_identity + ":reachable-parameters").encode()).hexdigest()
+        )
     if specializations:
-        source = replace(source, source_identity=sha256(
-            (source.source_identity + ":specialization:" + ":".join(row[2] for row in specializations)).encode()
-        ).hexdigest())
+        source = replace(
+            source,
+            source_identity=sha256(
+                (source.source_identity + ":specialization:" + ":".join(row[2] for row in specializations)).encode()
+            ).hexdigest(),
+        )
     if scheduled:
-        source = replace(source, source_identity=sha256(
-            (source.source_identity + ":schedule:" + ":".join(row[2] for row in scheduled)).encode()
-        ).hexdigest())
+        source = replace(
+            source,
+            source_identity=sha256(
+                (source.source_identity + ":schedule:" + ":".join(row[2] for row in scheduled)).encode()
+            ).hexdigest(),
+        )
     session_part = getattr(args, "application_session_part", None)
     session_inputs = tuple(sorted(getattr(args, "application_session_invariant", None) or ()))
     if bool(session_part) != bool(session_inputs):
         raise NativeCompilationError(
-            "unsupported_semantics", "session hoisting needs both invariant inputs and a selected part")
+            "unsupported_semantics", "session hoisting needs both invariant inputs and a selected part"
+        )
     if session_part:
-        source = replace(source, source_identity=sha256(
-            (source.source_identity + ":session:" + session_part + ":" + ",".join(session_inputs)).encode()
-        ).hexdigest())
+        source = replace(
+            source,
+            source_identity=sha256(
+                (source.source_identity + ":session:" + session_part + ":" + ",".join(session_inputs)).encode()
+            ).hexdigest(),
+        )
     if declaration is not None:
         source = replace(
             source,
@@ -123,10 +146,13 @@ def _source(args, binding, target_identity):
         )
     try:
         source, folding = prepare_source(
-            source, constant_math_policy=(staged.precision_policy or {}).get("source_constant_math"),
+            source,
+            constant_math_policy=(staged.precision_policy or {}).get("source_constant_math"),
             removable_inputs=tuple(
                 f"arg{index}" for index, row in enumerate(staged.argument_bindings) if row["kind"] == "param"
-            ) if reachable else (),
+            )
+            if reachable
+            else (),
             input_schedules=tuple((f"arg{index}", values) for index, values, _ in scheduled),
             layout_rules=getattr(adapter, "layout_propagation_rules", None),
             representation_rules=getattr(adapter, "representation_rules", None),
@@ -140,8 +166,9 @@ def _source(args, binding, target_identity):
         raise NativeCompilationError("resource_limit", json.dumps(folding["limits"], sort_keys=True))
     if declaration is not None:
         state = declaration.bind(source, parameters)
-    model_parameters = (bind_application_parameters(directory, staged, source, reachable_only=reachable)
-                        if external else None)
+    model_parameters = (
+        bind_application_parameters(directory, staged, source, reachable_only=reachable) if external else None
+    )
     return staged, source, adapter, state, folding, model_parameters
 
 
@@ -171,10 +198,14 @@ def compile_application_report(args, *, binding, snapshot, limits, write_status)
                 state=state,
                 source_folding=folding,
                 parameters=parameters,
-                reuse_materializations=(getattr(args, "materialization_cache", False)
-                    and not getattr(args, "no_materialization_cache", False)),
-                reuse_region_materializations=(getattr(args, "region_materialization_cache", False)
-                    and not getattr(args, "no_materialization_cache", False)),
+                reuse_materializations=(
+                    getattr(args, "materialization_cache", False)
+                    and not getattr(args, "no_materialization_cache", False)
+                ),
+                reuse_region_materializations=(
+                    getattr(args, "region_materialization_cache", False)
+                    and not getattr(args, "no_materialization_cache", False)
+                ),
                 emit_region_loop=getattr(args, "application_region_loop", False),
                 deterministic_receipts=getattr(args, "deterministic_receipts", False),
                 materialization_stats=materialization_stats,
@@ -182,8 +213,12 @@ def compile_application_report(args, *, binding, snapshot, limits, write_status)
             _, current, _, current_state, current_folding, current_parameters = _source(
                 args, binding, snapshot.profile.target_identity
             )
-            if (current.digest() != source.digest() or current_state != state or current_folding != folding
-                    or current_parameters != parameters):
+            if (
+                current.digest() != source.digest()
+                or current_state != state
+                or current_folding != folding
+                or current_parameters != parameters
+            ):
                 raise ValueError("staged application inputs changed during compilation")
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError, UnicodeError) as error:
             if destination.exists():
@@ -262,7 +297,9 @@ def verify_application_command(args, write_status):
             parameters=parameters,
         )
         report.update(
-            status="verified_artifacts", engine=args.engine, scope="application_source_and_emitted_C_identity",
+            status="verified_artifacts",
+            engine=args.engine,
+            scope="application_source_and_emitted_C_identity",
             materialization_cache=materialization_stats,
         )
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError, UnicodeError) as error:

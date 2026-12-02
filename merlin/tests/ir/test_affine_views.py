@@ -189,12 +189,16 @@ def test_replay_rejects_changed_source_maps_and_generated_nodes(fault):
 def test_weight_transpose_is_composed_into_matmul_rhs_map():
     def f32(shape):
         return TensorType(shape, "f32", "raw-bit-pattern")
+
     lhs = SemanticNode("lhs", "input", (), f32((2, 3)), effect="input")
     weight = SemanticNode("weight", "input", (), f32((4, 3)), effect="input")
     seed = SemanticNode("seed", "input", (), f32((2, 4)), effect="input")
     swap = IndexMap(2, ((0, 1), (1, 0)), (0, 0))
     view = SemanticNode(
-        "view", "transpose", ("weight",), f32((3, 4)),
+        "view",
+        "transpose",
+        ("weight",),
+        f32((3, 4)),
         index_maps=(swap, pointwise_identity_maps(2, 1)[-1]),
     )
     maps = (
@@ -203,13 +207,19 @@ def test_weight_transpose_is_composed_into_matmul_rhs_map():
         IndexMap(3, ((1, 0, 0), (0, 1, 0)), (0, 0)),
     )
     matmul = SemanticNode(
-        "out", "source_f32_matmul_unqualified", ("lhs", "view", "seed"), f32((2, 4)),
+        "out",
+        "source_f32_matmul_unqualified",
+        ("lhs", "view", "seed"),
+        f32((2, 4)),
         (("numeric_semantics", "source-f32-mul-add-unqualified-v1"), ("reduction_order", "unresolved")),
         index_maps=(*maps, maps[2]),
     )
     original = KernelRequest(
-        (lhs, weight, seed, view, matmul), ("out",), ("external",),
-        (("lhs", "external"), ("weight", "external"), ("seed", "external")), "synthetic",
+        (lhs, weight, seed, view, matmul),
+        ("out",),
+        ("external",),
+        (("lhs", "external"), ("weight", "external"), ("seed", "external")),
+        "synthetic",
     )
     prepared, receipt = prepare_source(original)
     assert verify_source_preparation(prepared, receipt).digest() == original.digest()
@@ -233,7 +243,11 @@ def test_identity_gather_is_removed_even_through_a_chain():
     second = SemanticNode("second", "gather", ("first",), value_type, index_maps=identity)
     output = SemanticNode("out", "identity", ("second",), value_type)
     original = KernelRequest(
-        (arg, first, second, output), ("out",), ("external",), (("arg", "external"),), "synthetic",
+        (arg, first, second, output),
+        ("out",),
+        ("external",),
+        (("arg", "external"),),
+        "synthetic",
     )
     prepared, receipt = prepare_source(original)
     assert [node.id for node in prepared.nodes] == ["arg", "out"]

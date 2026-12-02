@@ -27,7 +27,9 @@ def main() -> None:
     }
     try:
         translated = translate_linalg_text(
-            raw.decode(), entry="forward", target_identity=report["target_identity"],
+            raw.decode(),
+            entry="forward",
+            target_identity=report["target_identity"],
             lowering_policy="diagnostic",
         )
     except (ValueError, TypeError, RuntimeError, NotImplementedError) as error:

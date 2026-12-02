@@ -1,11 +1,10 @@
 """Application edges preserve raw words and refuse changed producer evidence."""
 
-from hashlib import sha256
 import json
+from hashlib import sha256
 
 import numpy as np
 import pytest
-
 from application_bindings import load_output_bindings
 
 
@@ -13,15 +12,22 @@ def fixture(tmp_path):
     producer, execution = tmp_path / "producer", tmp_path / "execution"
     producer.mkdir()
     execution.mkdir()
-    words = np.array([0x8000, 0x7fc1, 0xffff, 1], dtype=np.uint16)
+    words = np.array([0x8000, 0x7FC1, 0xFFFF, 1], dtype=np.uint16)
     signature = {"dtype": "bf16", "shape": [4]}
-    compiled = {"status": "COMPILED", "source_request_digest": "request",
-                "source_model_sha256": "model", "interface": {
-                    "outputs": ["cache", "other"], "output_types": [signature, signature]}}
-    receipt = {"status": "EXECUTED_UNCOMPARED", "source_request_digest": "request",
-               "source_model_sha256": "model", "outputs": [
-                   {"dtype": words.dtype.str, "shape": [4], "sha256": sha256(words.tobytes()).hexdigest()}
-                   for _ in range(2)]}
+    compiled = {
+        "status": "COMPILED",
+        "source_request_digest": "request",
+        "source_model_sha256": "model",
+        "interface": {"outputs": ["cache", "other"], "output_types": [signature, signature]},
+    }
+    receipt = {
+        "status": "EXECUTED_UNCOMPARED",
+        "source_request_digest": "request",
+        "source_model_sha256": "model",
+        "outputs": [
+            {"dtype": words.dtype.str, "shape": [4], "sha256": sha256(words.tobytes()).hexdigest()} for _ in range(2)
+        ],
+    }
     consumer = {"interface": {"inputs": ["cache"], "input_types": [signature.copy()]}}
     save(producer / "compiled.json", compiled)
     receipt["compiled_sha256"] = sha256((producer / "compiled.json").read_bytes()).hexdigest()
@@ -41,16 +47,33 @@ def test_bf16_edges_preserve_unsigned_words_and_authenticate_all_publications(tm
     assert arrays["input_0"].tobytes() == words.tobytes()
     assert arrays["input_0"].flags.owndata and arrays["input_0"].flags.c_contiguous
     assert rows[0]["sha256"] == sha256(words.tobytes()).hexdigest()
-    for field, path in (("producer_compiled_sha256", producer / "compiled.json"),
-                        ("producer_execution_sha256", execution / "execution.json"),
-                        ("producer_actual_sha256", execution / "actual.npz")):
+    for field, path in (
+        ("producer_compiled_sha256", producer / "compiled.json"),
+        ("producer_execution_sha256", execution / "execution.json"),
+        ("producer_actual_sha256", execution / "actual.npz"),
+    ):
         assert rows[0][field] == sha256(path.read_bytes()).hexdigest()
 
 
-@pytest.mark.parametrize("fault", ["status", "identity", "compiled_identity", "missing_compiled_identity",
-                                   "receipt_hash", "receipt_dtype", "receipt_shape",
-                                   "compiled_shape", "consumer_dtype", "consumer_shape", "unselected",
-                                   "extra", "missing", "cast"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "status",
+        "identity",
+        "compiled_identity",
+        "missing_compiled_identity",
+        "receipt_hash",
+        "receipt_dtype",
+        "receipt_shape",
+        "compiled_shape",
+        "consumer_dtype",
+        "consumer_shape",
+        "unselected",
+        "extra",
+        "missing",
+        "cast",
+    ],
+)
 def test_mutated_evidence_and_incompatible_edges_refuse(tmp_path, fault):
     producer, execution, consumer, words, compiled, receipt = fixture(tmp_path)
     if fault == "status":

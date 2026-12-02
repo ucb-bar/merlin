@@ -5,6 +5,7 @@ recurrent decode, or SmolVLA prefix encode followed by recurrent flow matching a
 This module keeps that orchestration declarative.  It validates every cross-program tensor edge
 against the captured MLIR ABIs and emits C glue; it does not choose schedules or inspect model names.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -80,19 +81,16 @@ def _child_state_names(program: Program) -> set[str]:
     path = program.bundle / "session_contract.yaml"
     if not path.is_file():
         if program.steps != 1:
-            raise ValueError(
-                f"program {program.name}: {program.steps} steps require a child session contract")
+            raise ValueError(f"program {program.name}: {program.steps} steps require a child session contract")
         return set()
     child = _mapping(load_yaml(path), f"program {program.name} child session")
     if int(child.get("version", 0)) != 1:
         raise ValueError(f"program {program.name}: child session contract must be version 1")
     if list(child.get("stages", ()) or ()) != [program.name]:
-        raise ValueError(
-            f"program {program.name}: child session stages must be exactly [{program.name!r}]")
+        raise ValueError(f"program {program.name}: child session stages must be exactly [{program.name!r}]")
     if int(child.get("steps", 0) or 0) != program.steps:
         raise ValueError(f"program {program.name}: child step count differs from root schedule")
-    return {str(item.get("name")) for item in child.get("states", ()) or ()
-            if isinstance(item, dict)}
+    return {str(item.get("name")) for item in child.get("states", ()) or () if isinstance(item, dict)}
 
 
 def load(root: str | Path, *, runtime_inputs: bool = True) -> MultiProgramSession:
@@ -123,8 +121,7 @@ def load(root: str | Path, *, runtime_inputs: bool = True) -> MultiProgramSessio
         required = ("model.mlir", "weights.safetensors.manifest.json")
         if runtime_inputs:
             required += ("inputs.npz",)
-        missing = [str(bundle / filename) for filename in required
-                   if not (bundle / filename).is_file()]
+        missing = [str(bundle / filename) for filename in required if not (bundle / filename).is_file()]
         if missing:
             raise ValueError(f"program {name}: capture artifacts are absent: {missing}")
         manifest = _mapping(
@@ -170,8 +167,7 @@ def load(root: str | Path, *, runtime_inputs: bool = True) -> MultiProgramSessio
             raise ValueError(f"bindings[{index}] references an unknown program")
         if order[source_name] >= order[target_name]:
             raise ValueError(f"bindings[{index}] must flow forward in stage order")
-        source_output, target_input = int(source.get("output_index", -1)), int(
-            target.get("input_arg", -1))
+        source_output, target_input = int(source.get("output_index", -1)), int(target.get("input_arg", -1))
         source_program, target_program = by_name[source_name], by_name[target_name]
         if source_output < 0 or source_output >= len(source_program.outputs):
             raise ValueError(f"bindings[{index}] source output is outside the compiled ABI")
@@ -184,9 +180,11 @@ def load(root: str | Path, *, runtime_inputs: bool = True) -> MultiProgramSessio
         if source_program.outputs[source_output] != target_program.inputs[target_input]:
             raise ValueError(
                 f"bindings[{index}] ABI mismatch: {source_program.outputs[source_output]} -> "
-                f"{target_program.inputs[target_input]}")
-        bindings.append(Binding(str(item.get("name", f"binding{index}")), source_name,
-                                source_output, target_name, target_input))
+                f"{target_program.inputs[target_input]}"
+            )
+        bindings.append(
+            Binding(str(item.get("name", f"binding{index}")), source_name, source_output, target_name, target_input)
+        )
 
     # Cross-program bindings also carry immutable context (e.g. prefix padding masks) and final
     # values into a post-processing stage. Only child recurrent contracts define carried state;
@@ -194,12 +192,12 @@ def load(root: str | Path, *, runtime_inputs: bool = True) -> MultiProgramSessio
     routed_states: set[str] = set()
     for program in programs:
         routed_states.update(_child_state_names(program))
-    declared_states = {str(item.get("name")) for item in raw.get("states", ()) or ()
-                       if isinstance(item, dict)}
+    declared_states = {str(item.get("name")) for item in raw.get("states", ()) or () if isinstance(item, dict)}
     if declared_states != routed_states:
         raise ValueError(
             f"root carried states differ from executable routes: declared={sorted(declared_states)} "
-            f"routed={sorted(routed_states)}")
+            f"routed={sorted(routed_states)}"
+        )
     quality = _mapping(raw.get("quality"), "quality")
     quality_program = str(quality.get("program", ""))
     if quality_program not in by_name:
@@ -208,12 +206,10 @@ def load(root: str | Path, *, runtime_inputs: bool = True) -> MultiProgramSessio
     quality_child_path = by_name[quality_program].bundle / "session_contract.yaml"
     if quality_child_path.is_file():
         quality_child = _mapping(load_yaml(quality_child_path), "quality child session")
-        quality_output = int(_mapping(quality_child.get("quality"), "quality child output").get(
-            "output_index", 0))
+        quality_output = int(_mapping(quality_child.get("quality"), "quality child output").get("output_index", 0))
     if quality_output < 0 or quality_output >= len(by_name[quality_program].outputs):
         raise ValueError("quality output is outside the compiled program ABI")
-    return MultiProgramSession(
-        root, raw, tuple(programs), tuple(bindings), quality_program, quality_output)
+    return MultiProgramSession(root, raw, tuple(programs), tuple(bindings), quality_program, quality_output)
 
 
 # MLIR bare-identifier continuation characters, per the langref (`[a-zA-Z0-9_$.]`).  A word boundary
@@ -242,7 +238,7 @@ def rename_forward(mlir_text: str, entrypoint: str) -> str:
 
 def _adapter_source(index: int, program: Program, invoke_name: str) -> str:
     prefix = f"merlin_stage_{index}"
-    return f'''/* Generated multi-program stage adapter. */
+    return f"""/* Generated multi-program stage adapter. */
 #include <stddef.h>
 #include "merlin_model.h"
 #include "model_gen.h"
@@ -304,7 +300,7 @@ long {prefix}_output_lastdim(int output) {{
   int arg = output_arg(output); return arg >= 0 && MERLIN_ARGS[arg].rank > 0
       ? MERLIN_ARGS[arg].dims[MERLIN_ARGS[arg].rank - 1] : 1;
 }}
-'''
+"""
 
 
 def _session_sources(session: MultiProgramSession) -> tuple[str, str]:
@@ -314,8 +310,10 @@ def _session_sources(session: MultiProgramSession) -> tuple[str, str]:
         declarations += [
             f"void {prefix}_reset(void);",
             f"int {prefix}_run(const void *, long, int);",
-            f"void *{prefix}_input(int);", f"size_t {prefix}_input_bytes(int);",
-            f"void *{prefix}_output(int);", f"size_t {prefix}_output_bytes(int);",
+            f"void *{prefix}_input(int);",
+            f"size_t {prefix}_input_bytes(int);",
+            f"void *{prefix}_output(int);",
+            f"size_t {prefix}_output_bytes(int);",
             f"long {prefix}_quality_steps(void);",
             f"long {prefix}_quality_min_cos_ppm(void);",
             f"long {prefix}_quality_max_rel_ppm(void);",
@@ -324,12 +322,12 @@ def _session_sources(session: MultiProgramSession) -> tuple[str, str]:
             f"long {prefix}_correctness_min_cos_ppm(void);",
             f"long {prefix}_correctness_max_rel_ppm(void);",
             f"long {prefix}_correctness_top1(void);",
-            f"size_t {prefix}_output_elems(int);", f"long {prefix}_output_lastdim(int);",
+            f"size_t {prefix}_output_elems(int);",
+            f"long {prefix}_output_lastdim(int);",
         ]
     names = ",".join(json.dumps(program.name) for program in session.programs)
     steps = ",".join(str(program.steps) for program in session.programs)
-    reset_lines = "\n".join(f"  merlin_stage_{i}_reset();"
-                              for i in range(len(session.programs)))
+    reset_lines = "\n".join(f"  merlin_stage_{i}_reset();" for i in range(len(session.programs)))
     cases: list[str] = []
     for target_index, target in enumerate(session.programs):
         copies: list[str] = []
@@ -340,10 +338,8 @@ def _session_sources(session: MultiProgramSession) -> tuple[str, str]:
             target_size = f"target_bytes_{binding_index}"
             source_index = session.program_names.index(binding.source_program)
             copies += [
-                f"      size_t {source_size} = merlin_stage_{source_index}_output_bytes("
-                f"{binding.source_output});",
-                f"      size_t {target_size} = merlin_stage_{target_index}_input_bytes("
-                f"{binding.target_input});",
+                f"      size_t {source_size} = merlin_stage_{source_index}_output_bytes({binding.source_output});",
+                f"      size_t {target_size} = merlin_stage_{target_index}_input_bytes({binding.target_input});",
                 f"      if (!{source_size} || {source_size} != {target_size}) return -1;",
                 f"      memcpy(merlin_stage_{target_index}_input({binding.target_input}), "
                 f"merlin_stage_{source_index}_output({binding.source_output}), {source_size});",
@@ -352,9 +348,10 @@ def _session_sources(session: MultiProgramSession) -> tuple[str, str]:
         cases.append(f"    case {target_index}: {{\n{body}\n      return 0;\n    }}")
     run_cases = "\n".join(
         f"    case {index}: return merlin_stage_{index}_run(weights, step, validate);"
-        for index in range(len(session.programs)))
+        for index in range(len(session.programs))
+    )
     quality_index = session.program_names.index(session.quality_program)
-    source = f'''/* Generated multi-program session scheduler. */
+    source = f"""/* Generated multi-program session scheduler. */
 #include <stddef.h>
 #include <string.h>
 #include "merlin_session.h"
@@ -411,8 +408,8 @@ size_t merlin_session_quality_output_elems(void) {{
 long merlin_session_quality_output_lastdim(void) {{
   return merlin_stage_{quality_index}_output_lastdim({session.quality_output});
 }}
-'''
-    header = f'''/* Generated multi-program session API. */
+"""
+    header = f"""/* Generated multi-program session API. */
 #ifndef MERLIN_SESSION_H
 #define MERLIN_SESSION_H
 #define MERLIN_SESSION_N_PROGRAMS {len(session.programs)}
@@ -433,7 +430,7 @@ void *merlin_session_quality_output(void);
 size_t merlin_session_quality_output_elems(void);
 long merlin_session_quality_output_lastdim(void);
 #endif
-'''
+"""
     return header, source
 
 
@@ -447,37 +444,46 @@ def generate(root: str | Path, out_dir: str | Path) -> dict[str, Any]:
         entrypoint = f"merlin_stage_{index}_{program.name}"
         invoke = "merlin_invoke" if index == 0 else f"merlin_stage_{index}_invoke"
         stage_out = out / f"stage_{index}_{program.name}"
-        info = c_runtime.generate(program.bundle, stage_out, program.bundle / "inputs.npz",
-                                  ciface_name=entrypoint, invoke_name=invoke)
+        info = c_runtime.generate(
+            program.bundle, stage_out, program.bundle / "inputs.npz", ciface_name=entrypoint, invoke_name=invoke
+        )
         # A stage is lowered from its own `model.renamed.mlir` below, without the preparation step
         # that lifts a quantized subclass's inner tensors to arguments. The table generated above
         # already carries rows for them, so the two would describe different argument lists.
         if int(info.get("n_qinner", 0)):
             raise ValueError(
                 f"stage {program.name!r} bundle {program.bundle} carries {info['n_qinner']} "
-                "quant-inner tensor(s); the session lowering does not lift them to arguments")
-        (stage_out / "stage_adapter.c").write_text(
-            _adapter_source(index, program, invoke), encoding="utf-8")
-        renamed = rename_forward(
-            (program.bundle / "model.mlir").read_text(encoding="utf-8"), entrypoint)
+                "quant-inner tensor(s); the session lowering does not lift them to arguments"
+            )
+        (stage_out / "stage_adapter.c").write_text(_adapter_source(index, program, invoke), encoding="utf-8")
+        renamed = rename_forward((program.bundle / "model.mlir").read_text(encoding="utf-8"), entrypoint)
         (stage_out / "model.renamed.mlir").write_text(renamed, encoding="utf-8")
         weights = stage_out / "weights.bin"
         with weights.open("rb") as stream:
             weights_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-        records.append({
-            "index": index, "name": program.name, "steps": program.steps,
-            "bundle": str(program.bundle), "entrypoint": entrypoint, "invoke": invoke,
-            "generated": str(stage_out),
-            "weights_sha256": weights_sha256,
-            **info,
-        })
+        records.append(
+            {
+                "index": index,
+                "name": program.name,
+                "steps": program.steps,
+                "bundle": str(program.bundle),
+                "entrypoint": entrypoint,
+                "invoke": invoke,
+                "generated": str(stage_out),
+                "weights_sha256": weights_sha256,
+                **info,
+            }
+        )
     header, source = _session_sources(session)
     (out / "merlin_session.h").write_text(header, encoding="utf-8")
     (out / "merlin_session.c").write_text(source, encoding="utf-8")
-    manifest = {"version": 1, "session_root": str(session.root),
-                "programs": records, "bindings": [binding.__dict__ for binding in session.bindings],
-                "quality_program": session.quality_program,
-                "quality_output": session.quality_output}
-    (out / "session_build.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    manifest = {
+        "version": 1,
+        "session_root": str(session.root),
+        "programs": records,
+        "bindings": [binding.__dict__ for binding in session.bindings],
+        "quality_program": session.quality_program,
+        "quality_output": session.quality_output,
+    }
+    (out / "session_build.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return manifest

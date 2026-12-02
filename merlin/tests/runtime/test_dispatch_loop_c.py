@@ -1,7 +1,8 @@
 """Execute a two-iteration generic C schedule against its unrolled authority."""
-from dataclasses import replace
+
 import shutil
 import subprocess
+from dataclasses import replace
 
 import pytest
 
@@ -13,8 +14,7 @@ from merlin.xdsl_dialects.lowering.global_plan_emission import dispatch_digest
 
 
 def fixture(count=6, capacity=64):
-    buffers = {"x": Buffer("x", [4], "i8", "arg", 0),
-               "constant": Buffer("constant", [4], "i8", "const")}
+    buffers = {"x": Buffer("x", [4], "i8", "arg", 0), "constant": Buffer("constant", [4], "i8", "const")}
     nodes = []
     previous = "x"
     for i in range(count):
@@ -23,11 +23,17 @@ def fixture(count=6, capacity=64):
         nodes.append(Node("dispatch", f"op{i}", [previous, "constant"], [key]))
         previous = key
     graph = DispatchProgram("forward", [0], buffers, nodes, [previous])
-    program = build_program(graph, memory_requirements=ArenaRequirements(
-        capacity, tuple(2*i for i in range(count)), tuple(2*i+1 for i in range(count)),
-        alignment=1, dispatch_digest=dispatch_digest(graph)))
-    calls = {i: DispatchCall(f"variant{i}", "device" if i % 2 else "host", context_index=i)
-             for i in range(count)}
+    program = build_program(
+        graph,
+        memory_requirements=ArenaRequirements(
+            capacity,
+            tuple(2 * i for i in range(count)),
+            tuple(2 * i + 1 for i in range(count)),
+            alignment=1,
+            dispatch_digest=dispatch_digest(graph),
+        ),
+    )
+    calls = {i: DispatchCall(f"variant{i}", "device" if i % 2 else "host", context_index=i) for i in range(count)}
     return program, calls
 
 
@@ -44,7 +50,7 @@ def test_two_iteration_compiled_loop_exact_pointers_variants_and_failure(tmp_pat
     assert loop["loop"]["trip_count"] == 2
     for member, content in {**flat_files, **loop_files}.items():
         (tmp_path / member).write_text(content)
-    (tmp_path / "counted_alloc.c").write_text(r'''
+    (tmp_path / "counted_alloc.c").write_text(r"""
 #include <stdlib.h>
 #include <assert.h>
 int allocations, fail_allocation;
@@ -59,8 +65,8 @@ static void tracked_free(void *pointer) {
 #define malloc tracked_malloc
 #define free tracked_free
 #include "counted.c"
-''')
-    (tmp_path / "check.c").write_text(r'''
+""")
+    (tmp_path / "check.c").write_text(r"""
 #include "flat.h"
 #include "counted.h"
 #include <assert.h>
@@ -137,10 +143,26 @@ int main(void) {
   }
   return 0;
 }
-''')
-    subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                    "flat.c", "counted_alloc.c", "check.c", "-o", "check"],
-                   cwd=tmp_path, check=True, capture_output=True, timeout=60)
+""")
+    subprocess.run(
+        [
+            compiler,
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "flat.c",
+            "counted_alloc.c",
+            "check.c",
+            "-o",
+            "check",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
     subprocess.run([str(tmp_path / "check")], check=True, capture_output=True, timeout=10)
 
 
@@ -148,16 +170,32 @@ def test_large_loop_has_bounded_stack_frame(tmp_path):
     compiler = shutil.which("cc")
     if not compiler:
         pytest.skip("C compiler unavailable")
-    program, calls = fixture(count=2048, capacity=2048*64)
+    program, calls = fixture(count=2048, capacity=2048 * 64)
     schedule = prepare_dispatch_loop(program, calls, offset=0, period=1, trip_count=2048)
     _, files = emit_program_c(program, "counted", calls, loop=schedule)
     for member, content in files.items():
         (tmp_path / member).write_text(content)
     # The original stack table alone exceeded 96 KiB at this scale. Check the
     # unoptimized frame so scalar replacement cannot hide an automatic table.
-    subprocess.run([compiler, "-std=c11", "-O0", "-Wall", "-Wextra", "-Werror",
-                    "-Wframe-larger-than=4096", "-c", "counted.c", "-o", "counted.o"],
-                   cwd=tmp_path, check=True, capture_output=True, timeout=60)
+    subprocess.run(
+        [
+            compiler,
+            "-std=c11",
+            "-O0",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wframe-larger-than=4096",
+            "-c",
+            "counted.c",
+            "-o",
+            "counted.o",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
 
 
 @pytest.mark.parametrize("field", ["source", "placement", "symbol", "context", "binding", "memory", "authority"])
@@ -182,7 +220,7 @@ def test_stale_schedule_rejected(field):
         emit_program_c(program, "test", calls, loop=loop)
 
 
-@pytest.mark.parametrize("bounds", [(-1,2,2), (True,2,2), (1,0,2), (1,2,1), (1,3,2)])
+@pytest.mark.parametrize("bounds", [(-1, 2, 2), (True, 2, 2), (1, 0, 2), (1, 2, 1), (1, 3, 2)])
 def test_invalid_bounds_refused(bounds):
     program, calls = fixture()
     with pytest.raises(ValueError, match="bounds"):
@@ -191,16 +229,19 @@ def test_invalid_bounds_refused(bounds):
 
 def test_changed_selected_plan_rejected_even_with_updated_emission():
     from merlin.tests.runtime.test_global_plan_emission import _split_emission
+
     _, plan, emission = _split_emission()
     graph = emission.dispatch
-    program = build_program(graph, memory_requirements=ArenaRequirements(
-        256, (0,2,4), (1,3,5), dispatch_digest=dispatch_digest(graph)))
+    program = build_program(
+        graph, memory_requirements=ArenaRequirements(256, (0, 2, 4), (1, 3, 5), dispatch_digest=dispatch_digest(graph))
+    )
     program.global_plan, program.global_plan_emission = plan, emission
     calls = {i: DispatchCall(f"variant{i}", "engine") for i in range(3)}
     loop = prepare_dispatch_loop(program, calls, offset=0, period=1, trip_count=2)
     emit_program_c(program, "test", calls, loop=loop)
-    program.global_plan = replace(plan, selected=(replace(plan.selected[0],
-        implementation="different_kernel"), plan.selected[1]))
+    program.global_plan = replace(
+        plan, selected=(replace(plan.selected[0], implementation="different_kernel"), plan.selected[1])
+    )
     program.global_plan_emission = replace(emission, plan_digest=program.global_plan.digest)
     with pytest.raises(ValueError, match="loop differs"):
         emit_program_c(program, "test", calls, loop=loop)

@@ -34,16 +34,17 @@ def _body(node, operands):
             or not 0 <= axis < len(source.shape)
             or source != TensorType(source.shape, "i64", "signed-i64")
             or node.type != integer
-            or shape != source.shape[:axis] + source.shape[axis + 1:]
+            or shape != source.shape[:axis] + source.shape[axis + 1 :]
             or node.index_maps
-            or attrs != {
+            or attrs
+            != {
                 "axis": axis,
                 "minimum_index_bits": max(2, max(source.shape).bit_length() + 1),
                 "numeric_semantics": "signed-i64-min-first-index-v1",
             }
         ):
             raise ValueError("minimum/first-index reduction has a different type, axis, indexing or policy")
-        outer, extent, inner = prod(source.shape[:axis]), source.shape[axis], prod(source.shape[axis + 1:])
+        outer, extent, inner = prod(source.shape[:axis]), source.shape[axis], prod(source.shape[axis + 1 :])
         selected = "best" if node.op == "i64_min_value" else "first"
         return (
             f"""for (size_t row=0;row<{outer}u;++row) for (size_t col=0;col<{inner}u;++col) {{
@@ -57,8 +58,11 @@ def _body(node, operands):
       }}
     }}
     (void)first;
-    {_store(f'row*{inner}u+col', selected, 8)}
-  }}""", 8, [8], "",
+    {_store(f"row*{inner}u+col", selected, 8)}
+  }}""",
+            8,
+            [8],
+            "",
         )
     if node.op in {"i64_reduce_add", "i64_cumsum"}:
         scan = node.op == "i64_cumsum"

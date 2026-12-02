@@ -110,12 +110,22 @@ def verify_native_publication(
     if manifest.get("artifact_kind") == "host_application":
         regions = manifest.get("regions")
         segments = staged / "segments"
-        if (manifest.get("segments") != [] or not isinstance(regions, list) or not regions
-                or any(not isinstance(row, dict) or row.get("placement") != "host"
-                       or row.get("native_programs") != [] for row in regions)
-                or not isinstance(stage_artifacts, dict) or not stage_artifacts
-                or not segments.is_dir() or segments.is_symlink() or any(segments.iterdir())
-                or (staged / "program.bin").exists() or (staged / "execution_plan.json").exists()):
+        if (
+            manifest.get("segments") != []
+            or not isinstance(regions, list)
+            or not regions
+            or any(
+                not isinstance(row, dict) or row.get("placement") != "host" or row.get("native_programs") != []
+                for row in regions
+            )
+            or not isinstance(stage_artifacts, dict)
+            or not stage_artifacts
+            or not segments.is_dir()
+            or segments.is_symlink()
+            or any(segments.iterdir())
+            or (staged / "program.bin").exists()
+            or (staged / "execution_plan.json").exists()
+        ):
             raise ValueError("host-only application must contain authenticated host regions and no device programs")
         return
     if manifest.get("artifact_kind") == "program_set":
@@ -148,8 +158,11 @@ def verify_native_publication(
                 parent = Path(*parts[:depth]).as_posix()
                 branches.setdefault(parent, set()).add(parts[depth])
             segment = staged / relative
-            if (any((staged / Path(*parts[:depth])).is_symlink() for depth in range(1, len(parts) + 1))
-                    or not segment.is_dir() or not segment.resolve().is_relative_to(staged.resolve())):
+            if (
+                any((staged / Path(*parts[:depth])).is_symlink() for depth in range(1, len(parts) + 1))
+                or not segment.is_dir()
+                or not segment.resolve().is_relative_to(staged.resolve())
+            ):
                 raise ValueError("native program set segment is missing or escapes its package")
             segment_manifest = segment / "manifest.json"
             if (
@@ -180,9 +193,14 @@ def verify_native_publication(
                 # its image leaves. The parent publication must authenticate
                 # each such regular file; extra directories remain refused.
                 member = item.relative_to(staged).as_posix()
-                if (relative != "segments" and item.name not in {"manifest.json", "program.bin", "execution_plan.json"}
-                        and isinstance(stage_artifacts, dict) and member in stage_artifacts
-                        and not item.is_symlink() and item.is_file()):
+                if (
+                    relative != "segments"
+                    and item.name not in {"manifest.json", "program.bin", "execution_plan.json"}
+                    and isinstance(stage_artifacts, dict)
+                    and member in stage_artifacts
+                    and not item.is_symlink()
+                    and item.is_file()
+                ):
                     continue
                 raise ValueError("native program set has an unaccounted segment")
         return

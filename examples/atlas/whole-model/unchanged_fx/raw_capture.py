@@ -4,16 +4,17 @@ Intake is CPU-only and refuses unsupported policy features. A successful intake 
 not source parity, generated execution, or quality evidence. Capturing a different
 length requires a separately completed source-shape parity capture first.
 """
+
 from __future__ import annotations
 
 import argparse
 import contextlib
-from hashlib import sha256
 import importlib
 import json
-from pathlib import Path
 import platform
 import sys
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
@@ -111,8 +112,9 @@ def raw_linear(linear, name, site, tensors, replay, linear_class):
     result.fm, result.algo, result.layer_name = None, replay, name
     result.in_features, result.out_features = linear.in_features, linear.out_features
     # Only dtype/shape are used by source forwards. The placeholder has no payload.
-    result.weight = nn.Parameter(torch.empty(tuple(linear.weight.shape), dtype=linear.weight.dtype, device="meta"),
-                                 requires_grad=False)
+    result.weight = nn.Parameter(
+        torch.empty(tuple(linear.weight.shape), dtype=linear.weight.dtype, device="meta"), requires_grad=False
+    )
     result.register_parameter("bias", None)
     result.weight_block, result.residual = 0, None
     result.register_buffer("weight_codes", tensors[site["weight"]["codes"]].clone(), persistent=False)
@@ -128,15 +130,20 @@ def reconstruct(model, policy, tensors, *, replay, linear_class, patch_attention
     """Install raw state on an architecture-only model; perform no forwards."""
     validate_policy(policy, tensors)
     before = inventory(tensors)
-    sites = {name: site for name, site in policy["sites"].items()
-             if site.get("status") == "quantized" and site["kind"] == "linear"}
+    sites = {
+        name: site
+        for name, site in policy["sites"].items()
+        if site.get("status") == "quantized" and site["kind"] == "linear"
+    }
     quant_keys = {f"{name}.weight" for name in sites}
     suffixes = (".weight_codes", ".weight_scale_exp", ".input_scale_exp")
     ordinary = {name: value for name, value in tensors.items() if not name.endswith(suffixes)}
     expected = set(model.state_dict()) - quant_keys
     if expected != set(ordinary):
-        raise ValueError(f"architecture tensor roster mismatch: missing={sorted(expected - set(ordinary))}, "
-                         f"extra={sorted(set(ordinary) - expected)}")
+        raise ValueError(
+            f"architecture tensor roster mismatch: missing={sorted(expected - set(ordinary))}, "
+            f"extra={sorted(set(ordinary) - expected)}"
+        )
     for name, value in ordinary.items():
         parent, _, attr = name.rpartition(".")
         module = get_module(model, parent)
@@ -154,8 +161,11 @@ def reconstruct(model, policy, tensors, *, replay, linear_class, patch_attention
         module = get_module(model, parent)
         setattr(module, attr, raw_linear(getattr(module, attr), name, site, tensors, replay, linear_class))
     actual_attention = patch_attention(model)
-    declared_attention = {name for name, site in policy["sites"].items()
-                          if site.get("status") == "quantized" and site["kind"] == "attention"}
+    declared_attention = {
+        name
+        for name, site in policy["sites"].items()
+        if site.get("status") == "quantized" and site["kind"] == "attention"
+    }
     if {site["site"] for site in actual_attention} != declared_attention:
         raise ValueError("architecture attention policy roster mismatch")
     if inventory(tensors) != before:
@@ -166,11 +176,15 @@ def reconstruct(model, policy, tensors, *, replay, linear_class, patch_attention
 
 def state_tensor_names(tensors, policy):
     """Separate ordinary payloads from policy-declared native weight state."""
-    ordinary = {name for name in tensors if not name.endswith(
-        (".weight_codes", ".weight_scale_exp", ".input_scale_exp"))}
-    quantized = {site["weight"][key] for site in policy["sites"].values()
-                 if site.get("status") == "quantized" and site["kind"] == "linear"
-                 for key in ("codes", "scale_exp")}
+    ordinary = {
+        name for name in tensors if not name.endswith((".weight_codes", ".weight_scale_exp", ".input_scale_exp"))
+    }
+    quantized = {
+        site["weight"][key]
+        for site in policy["sites"].values()
+        if site.get("status") == "quantized" and site["kind"] == "linear"
+        for key in ("codes", "scale_exp")
+    }
     return ordinary, quantized
 
 
@@ -207,11 +221,18 @@ def authenticate_state(program, tensors, policy):
 @contextlib.contextmanager
 def prohibit_weight_conversion():
     """Tripwires cover source entry points that would rederive or fold weights."""
-    targets = ("algos.base.weight_cast", "quant_modes.quantize", "load_quantized.apply_export",
-               "pack_fold.apply_folds", "pack_fold.fold_export_dir")
+    targets = (
+        "algos.base.weight_cast",
+        "quant_modes.quantize",
+        "load_quantized.apply_export",
+        "pack_fold.apply_folds",
+        "pack_fold.fold_export_dir",
+    )
     with contextlib.ExitStack() as stack:
         for target in targets:
-            stack.enter_context(patch(target, side_effect=RuntimeError(f"immutable weight conversion forbidden: {target}")))
+            stack.enter_context(
+                patch(target, side_effect=RuntimeError(f"immutable weight conversion forbidden: {target}"))
+            )
         yield
 
 
@@ -232,19 +253,27 @@ def source_identity(bundle, export_dir, architecture):
     if source["native_fp8"]["storage"] != "uint8":
         raise ValueError("raw source capture currently requires original uint8 code carriers")
     modules = ("fx_export", "load_quantized", "ref_profile", "ref_attention", "atlas_fx_ops", "algos.base")
-    return source, dict(source_manifest_sha256=file_hash(bundle / "fx_manifest.json"),
-        export_manifest_sha256=export_hash, config_file_sha256=config_hash,
+    return source, dict(
+        source_manifest_sha256=file_hash(bundle / "fx_manifest.json"),
+        export_manifest_sha256=export_hash,
+        config_file_sha256=config_hash,
         loader_sha256=file_hash(__file__),
         source_modules={name: file_hash(importlib.import_module(name).__file__) for name in modules},
-        python=platform.python_version(), torch=torch.__version__,
-        transformers=importlib.import_module("transformers").__version__)
+        python=platform.python_version(),
+        torch=torch.__version__,
+        transformers=importlib.import_module("transformers").__version__,
+    )
 
 
 def verify_source_gate(path, identity, source_length):
     gate = read_json(path)
-    if (gate.get("schema") != "atlas.raw_source_capture.v1" or gate.get("status") != "SOURCE_PARITY_CAPTURED"
-            or gate.get("identity") != identity or gate.get("seqlen") != source_length
-            or gate.get("source_shape_parity_cases", 0) < 2):
+    if (
+        gate.get("schema") != "atlas.raw_source_capture.v1"
+        or gate.get("status") != "SOURCE_PARITY_CAPTURED"
+        or gate.get("identity") != identity
+        or gate.get("seqlen") != source_length
+        or gate.get("source_shape_parity_cases", 0) < 2
+    ):
         raise ValueError("missing, stale, or incomplete original-shape source parity gate")
     parent = checked_path(path).parent
     if file_hash(parent / "fx_manifest.json") != gate["capture_manifest_sha256"]:
@@ -269,7 +298,9 @@ def main(argv=None):
     parser.add_argument("--intake-only", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
-    bundle, export_dir, architecture, output = map(checked_path, (args.bundle, args.export_dir, args.architecture, args.out))
+    bundle, export_dir, architecture, output = map(
+        checked_path, (args.bundle, args.export_dir, args.architecture, args.out)
+    )
     if output.exists() or args.seqlen < 2:
         parser.error("a fresh output path and seqlen >= 2 are required")
     torch.set_num_threads(1)
@@ -281,14 +312,15 @@ def main(argv=None):
         if args.source_shape_gate is None:
             parser.error("different-length capture requires --source-shape-gate from original-length capture")
         verify_source_gate(args.source_shape_gate, identity, source_length)
-    from safetensors.torch import load_file
     import algos
     import atlas_fx_ops  # noqa: F401, register original source operators before load.
     import fx_export
     import load_quantized
     import ref_attention
     import ref_profile
+    from safetensors.torch import load_file
     from transformers import AutoConfig, AutoModelForCausalLM
+
     policy = read_json(export_dir / "policy.json")
     tensors = load_file(str(export_dir / "model.safetensors"))
     validate_policy(policy, tensors)
@@ -307,17 +339,30 @@ def main(argv=None):
         module._non_persistent_buffers_set.clear()
     replay = load_quantized.PolicyAlgo(policy, tensors)
     with prohibit_weight_conversion(), algos.active(replay):
-        reconstruct(model, policy, tensors, replay=replay, linear_class=ref_profile.RefQuantLinear,
-                    patch_attention=ref_attention.patch_attention)
+        reconstruct(
+            model,
+            policy,
+            tensors,
+            replay=replay,
+            linear_class=ref_profile.RefQuantLinear,
+            patch_attention=ref_attention.patch_attention,
+        )
     boundary = fx_export.CausalLogits(model).eval()
     effective_hash = sha256(json.dumps(model.config.to_dict(), sort_keys=True, default=str).encode()).hexdigest()
     if effective_hash != source["provenance"]["config_sha256"]:
         raise ValueError("reconstructed effective config differs from original source capture")
     print(json.dumps(dict(stage="RAW_INTAKE_AUTHENTICATED")), flush=True)
-    result = dict(schema="atlas.raw_source_capture.v1", status="INTAKE_ONLY", identity=identity,
-                  seqlen=args.seqlen, source_shape_parity_cases=0,
-                  weight_conversion_performed=False, pack_fold_performed=False,
-                  source_state=source_state, raw_export_tensors=frozen)
+    result = dict(
+        schema="atlas.raw_source_capture.v1",
+        status="INTAKE_ONLY",
+        identity=identity,
+        seqlen=args.seqlen,
+        source_shape_parity_cases=0,
+        weight_conversion_performed=False,
+        pack_fold_performed=False,
+        source_state=source_state,
+        raw_export_tensors=frozen,
+    )
     if args.intake_only:
         output.mkdir(parents=True)
     else:
@@ -333,15 +378,31 @@ def main(argv=None):
                         raise ValueError("raw reconstruction differs from original source fixture")
             result["source_shape_parity_cases"] = len(cases)
         else:
-            cases = [(torch.randint(model.config.vocab_size, (1, args.seqlen),
-                      generator=torch.Generator().manual_seed(args.seed + index)),) for index in range(2)]
+            cases = [
+                (
+                    torch.randint(
+                        model.config.vocab_size,
+                        (1, args.seqlen),
+                        generator=torch.Generator().manual_seed(args.seed + index),
+                    ),
+                )
+                for index in range(2)
+            ]
         with prohibit_weight_conversion():
-            fx_export.capture_fx(boundary, cases, output, policy=policy, native_fp8="uint8",
-                provenance={**source["provenance"], "seqlen": args.seqlen, "raw_capture": identity,
-                            "seed": args.seed}, fresh_process=True)
-        result.update(status="SOURCE_PARITY_CAPTURED" if args.seqlen == source_length else "RECAPTURED_UNEXECUTED",
-                      capture_manifest_sha256=file_hash(output / "fx_manifest.json"),
-                      verification_sha256=file_hash(output / "verification.json"))
+            fx_export.capture_fx(
+                boundary,
+                cases,
+                output,
+                policy=policy,
+                native_fp8="uint8",
+                provenance={**source["provenance"], "seqlen": args.seqlen, "raw_capture": identity, "seed": args.seed},
+                fresh_process=True,
+            )
+        result.update(
+            status="SOURCE_PARITY_CAPTURED" if args.seqlen == source_length else "RECAPTURED_UNEXECUTED",
+            capture_manifest_sha256=file_hash(output / "fx_manifest.json"),
+            verification_sha256=file_hash(output / "verification.json"),
+        )
         authenticate_state(torch.export.load(output / "model.pt2"), tensors, policy)
     if inventory(tensors) != frozen:
         raise ValueError("raw export tensors changed during capture")

@@ -525,10 +525,14 @@ def evaluate_graph(
             continue
         if node.op in {"f32_neg", "f64_neg"}:
             dtype = node.op.removesuffix("_neg")
-            if (len(operands) != 1 or operands[0].type != node.type
-                    or node.type.dtype != dtype or node.type.numerical_policy != "raw-bit-pattern"
-                    or dict(node.attrs) != {"numeric_semantics": f"{dtype}-sign-bit-flip-v1"}
-                    or node.index_maps != pointwise_identity_maps(len(node.type.shape), 1)):
+            if (
+                len(operands) != 1
+                or operands[0].type != node.type
+                or node.type.dtype != dtype
+                or node.type.numerical_policy != "raw-bit-pattern"
+                or dict(node.attrs) != {"numeric_semantics": f"{dtype}-sign-bit-flip-v1"}
+                or node.index_maps != pointwise_identity_maps(len(node.type.shape), 1)
+            ):
                 raise ValueError("floating sign flip has an unsupported type or policy")
             sign = 1 << (31 if dtype == "f32" else 63)
             values[node.id] = TensorValue(node.type, tuple(bits ^ sign for bits in operands[0].elements))

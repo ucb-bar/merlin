@@ -1,8 +1,9 @@
 """Real generic C policy, persistent physical IMEM and actual trampoline execution."""
+
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from program_residency import NativeProgramResidency
 
@@ -20,8 +21,7 @@ class NativeResidencyTest(unittest.TestCase):
         absolute = raw(0x17, 0x73)
         with tempfile.TemporaryDirectory() as directory:
             active = [False]
-            bridge = NativeProgramResidency(ATLAS, [a, b, c, absolute], directory,
-                                           capacity=2, busy=lambda: active[0])
+            bridge = NativeProgramResidency(ATLAS, [a, b, c, absolute], directory, capacity=2, busy=lambda: active[0])
             first, one = bridge.prepare(a)
             second, two = bridge.prepare(b)
             repeated, three = bridge.prepare(bytes(bytearray(a)))
@@ -51,22 +51,34 @@ class NativeResidencyTest(unittest.TestCase):
 
     def test_functional_executes_complete_physical_imem_from_reset_pc(self):
         from resident_runtime import ResidentFunctionalModelRuntime, SelectedDelayInterpreter
+
         model_root = os.environ.get("GATES_MODEL_ROOT")
         if not model_root:
             self.skipTest("selected instruction-model source required")
-        a = raw(0x02a00093, 0x73)
+        a = raw(0x02A00093, 0x73)
         b = raw(0x00700093, 0x73)
         from hashlib import sha256
-        plan = dict(schema="atlas.layout_device.v1", input_addresses=[0x90000000],
-                    input_payload_bytes=[32], output_addresses=[0x90000020], output_bytes=32)
+
+        plan = dict(
+            schema="atlas.layout_device.v1",
+            input_addresses=[0x90000000],
+            input_payload_bytes=[32],
+            output_addresses=[0x90000020],
+            output_bytes=32,
+        )
         with tempfile.TemporaryDirectory() as directory:
-            runtime = ResidentFunctionalModelRuntime(ATLAS, Path(model_root), [a, b], Path(directory),
+            runtime = ResidentFunctionalModelRuntime(
+                ATLAS,
+                Path(model_root),
+                [a, b],
+                Path(directory),
                 image_plans={sha256(value).hexdigest(): plan for value in (a, b)},
-                memory_bytes=128, trace_payloads=False)
+                memory_bytes=128,
+                trace_payloads=False,
+            )
             for image, expected in ((a, 42), (b, 7), (a, 42)):
                 for index in range(len(image) // 4):
-                    runtime.write(None, 0x20000 + index * 4,
-                                  int.from_bytes(image[index * 4:index * 4 + 4], "little"))
+                    runtime.write(None, 0x20000 + index * 4, int.from_bytes(image[index * 4 : index * 4 + 4], "little"))
                 runtime.write(None, 0x40018, 1)
                 self.assertEqual(runtime.read(None, 0x40008), 0)
                 self.assertEqual(runtime.read(None, 0x40008), 5)

@@ -413,9 +413,10 @@ def main() -> None:
             )
             image = b"".join(struct.pack("<I", int(line, 16)) for line in emitted.splitlines())
             if label == "V3" and args.v3_one_flag_dir is not None:
-                if image != (args.v3_one_flag_dir / "program.bin").read_bytes() or digest(image) != one_flag_receipt[
-                    "program_sha256"
-                ]:
+                if (
+                    image != (args.v3_one_flag_dir / "program.bin").read_bytes()
+                    or digest(image) != one_flag_receipt["program_sha256"]
+                ):
                     raise ValueError("V3 one-flag image differs from independently emitted machine IR")
             operations = [row["operation"] for row in program["instructions"]]
             if (

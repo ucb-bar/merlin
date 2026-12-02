@@ -201,8 +201,10 @@ class InstructionDescriptor:
     def __post_init__(self) -> None:
         if not all((self.name, self.computation, self.output_storage, self.output_dtype, self.numerical_policy)):
             raise ValueError("instruction descriptor needs semantic, storage and numerical identity")
-        if not isinstance(self.bundle_name, str) or type(self.bundle_result_index) is not int or (
-            type(self.bundle_result_count) is not int
+        if (
+            not isinstance(self.bundle_name, str)
+            or type(self.bundle_result_index) is not int
+            or (type(self.bundle_result_count) is not int)
         ):
             raise ValueError("multi-result instruction fields need typed names and indexes")
         if self.bundle_name:
@@ -230,9 +232,13 @@ class InstructionDescriptor:
         if self.source_required_attrs and not self.value_preserving_copy:
             raise ValueError("source attributes require a value-preserving copy")
         arity = len(self.input_storages)
-        if not isinstance(self.input_layouts, tuple) or self.input_layouts and (
-            len(self.input_layouts) != arity
-            or any(not isinstance(layout, str) or not layout for layout in self.input_layouts)
+        if (
+            not isinstance(self.input_layouts, tuple)
+            or self.input_layouts
+            and (
+                len(self.input_layouts) != arity
+                or any(not isinstance(layout, str) or not layout for layout in self.input_layouts)
+            )
         ):
             raise ValueError("instruction input layouts must cover every operand")
         if not isinstance(self.output_layout, str):
@@ -346,8 +352,7 @@ class InstructionDescriptor:
         if not 0 <= index < len(self.input_numerical_policies):
             return False
         return policy == self.input_numerical_policies[index] or (
-            bool(self.input_policy_alternatives)
-            and policy in self.input_policy_alternatives[index]
+            bool(self.input_policy_alternatives) and policy in self.input_policy_alternatives[index]
         )
 
     def accepts(self, node: SemanticNode, inputs: tuple[SemanticNode, ...]) -> bool:
@@ -375,8 +380,7 @@ class InstructionDescriptor:
             and all(type(attributes[key]) is type(value) and attributes[key] == value for key, value in fixed.items())
             and all(bound.accepts(attributes[bound.name]) for bound in self.parameter_attrs)
             and all(n.type.dtype == dtype for n, dtype in zip(inputs, self.input_dtypes))
-            and all(self.accepts_input_policy(index, n.type.numerical_policy)
-                    for index, n in enumerate(inputs))
+            and all(self.accepts_input_policy(index, n.type.numerical_policy) for index, n in enumerate(inputs))
             and (not self.input_ranks or all(len(n.type.shape) == rank for n, rank in zip(inputs, self.input_ranks)))
             and (
                 all(n.type.shape == node.type.shape for n in inputs)
@@ -462,8 +466,13 @@ class InstructionDescriptor:
         }
         required = expected - {"source_required_attrs"}
         allowed = expected | {
-            "parameter_attrs", "input_policy_alternatives", "input_layouts", "output_layout",
-            "bundle_name", "bundle_result_index", "bundle_result_count",
+            "parameter_attrs",
+            "input_policy_alternatives",
+            "input_layouts",
+            "output_layout",
+            "bundle_name",
+            "bundle_result_index",
+            "bundle_result_count",
         }
         if not required <= set(row) <= allowed:
             raise ValueError("instruction descriptor has missing or unknown fields")
@@ -496,9 +505,7 @@ class InstructionDescriptor:
             validity=tuple(AddressConstraint.from_record(item) for item in row["validity"]),
             input_dtypes=tuple(row["input_dtypes"]),
             input_numerical_policies=tuple(row["input_numerical_policies"]),
-            input_policy_alternatives=tuple(
-                tuple(policies) for policies in raw_alternatives
-            ),
+            input_policy_alternatives=tuple(tuple(policies) for policies in raw_alternatives),
             input_ranks=tuple(row["input_ranks"]),
             output_axis_bounds=tuple(AxisBound.from_record(item) for item in row["output_axis_bounds"]),
             input_axis_bounds=tuple(
@@ -542,7 +549,10 @@ class ViewDescriptor:
 
     def __post_init__(self) -> None:
         if (
-            not self.name or not self.storage or type(self.extent) is not int or self.extent <= 0
+            not self.name
+            or not self.storage
+            or type(self.extent) is not int
+            or self.extent <= 0
             or type(self.physical_offset) is not int
         ):
             raise ValueError("view needs a name, storage and positive physical extent")
@@ -550,7 +560,8 @@ class ViewDescriptor:
             raise ValueError("view needs a declared contiguous element order")
         if self.kind == "reshape":
             if (
-                self.source_extent is not None or self.physical_offset != 0
+                self.source_extent is not None
+                or self.physical_offset != 0
                 or self.source_type.dtype != self.result_type.dtype
                 or self.source_type.numerical_policy != self.result_type.numerical_policy
                 or prod(self.source_type.shape) != prod(self.result_type.shape)
@@ -565,8 +576,10 @@ class ViewDescriptor:
             if (
                 len(self.source_type.shape) != len(self.result_type.shape)
                 or self.source_type.shape[1:] != self.result_type.shape[1:]
-                or type(self.source_extent) is not int or self.source_extent <= 0
-                or type(self.physical_offset) is not int or self.physical_offset < 0
+                or type(self.source_extent) is not int
+                or self.source_extent <= 0
+                or type(self.physical_offset) is not int
+                or self.physical_offset < 0
                 or self.source_extent % prod(self.source_type.shape)
             ):
                 raise ValueError("slice view needs outermost-axis contiguous physical geometry")
@@ -616,8 +629,9 @@ class ViewDescriptor:
             "physical_layout": self.physical_layout,
         }
         if self.kind == "slice":
-            row.update({"kind": self.kind, "source_extent": self.source_extent,
-                        "physical_offset": self.physical_offset})
+            row.update(
+                {"kind": self.kind, "source_extent": self.source_extent, "physical_offset": self.physical_offset}
+            )
         return row
 
     @classmethod
@@ -630,9 +644,15 @@ class ViewDescriptor:
         if set(row) != expected:
             raise ValueError("view has missing or unknown fields")
         return cls(
-            row["name"], row["storage"], TensorType.from_record(row["source_type"]),
-            TensorType.from_record(row["result_type"]), row["extent"], row["physical_layout"],
-            kind, row.get("source_extent"), row.get("physical_offset", 0),
+            row["name"],
+            row["storage"],
+            TensorType.from_record(row["source_type"]),
+            TensorType.from_record(row["result_type"]),
+            row["extent"],
+            row["physical_layout"],
+            kind,
+            row.get("source_extent"),
+            row.get("physical_offset", 0),
         )
 
 
@@ -657,17 +677,20 @@ class ConcatViewDescriptor:
         if not self.name or not self.storage or self.physical_layout != "contiguous_element_order":
             raise ValueError("concat view needs named contiguous storage")
         if (
-            len(self.source_types) < 2 or len(self.source_types) != len(self.source_extents)
+            len(self.source_types) < 2
+            or len(self.source_types) != len(self.source_extents)
             or not self.result_type.shape
             or any(len(source.shape) != len(self.result_type.shape) for source in self.source_types)
             or any(type(size) is not int or size <= 0 for size in self.source_extents)
-            or type(self.extent) is not int or self.extent <= 0
+            or type(self.extent) is not int
+            or self.extent <= 0
         ):
             raise ValueError("concat view needs equal-rank positive source extents")
         if (
-            any((source.dtype, source.numerical_policy)
-                != (self.result_type.dtype, self.result_type.numerical_policy)
-                for source in self.source_types)
+            any(
+                (source.dtype, source.numerical_policy) != (self.result_type.dtype, self.result_type.numerical_policy)
+                for source in self.source_types
+            )
             or any(source.shape[1:] != self.result_type.shape[1:] for source in self.source_types)
             or sum(source.shape[0] for source in self.source_types) != self.result_type.shape[0]
         ):
@@ -705,18 +728,31 @@ class ConcatViewDescriptor:
 
     @classmethod
     def from_record(cls, row: dict[str, Any]) -> ConcatViewDescriptor:
-        if set(row) != {
-            "kind", "name", "storage", "source_types", "result_type",
-            "source_extents", "extent", "physical_layout",
-        } or row["kind"] != "concat":
+        if (
+            set(row)
+            != {
+                "kind",
+                "name",
+                "storage",
+                "source_types",
+                "result_type",
+                "source_extents",
+                "extent",
+                "physical_layout",
+            }
+            or row["kind"] != "concat"
+        ):
             raise ValueError("concat view has missing or unknown fields")
         if not isinstance(row["source_types"], list) or not isinstance(row["source_extents"], list):
             raise ValueError("concat view sources must be lists")
         return cls(
-            row["name"], row["storage"],
+            row["name"],
+            row["storage"],
             tuple(TensorType.from_record(source) for source in row["source_types"]),
-            TensorType.from_record(row["result_type"]), tuple(row["source_extents"]),
-            row["extent"], row["physical_layout"],
+            TensorType.from_record(row["result_type"]),
+            tuple(row["source_extents"]),
+            row["extent"],
+            row["physical_layout"],
         )
 
 
@@ -764,19 +800,25 @@ def bundle_catalog(descriptors: tuple[InstructionDescriptor, ...]) -> dict[str, 
     complete: dict[str, tuple[InstructionDescriptor, ...]] = {}
     for name, members in groups.items():
         count = next(iter(members.values())).bundle_result_count
-        if set(members) != set(range(count)) or any(
-            item.bundle_result_count != count for item in members.values()
-        ):
+        if set(members) != set(range(count)) or any(item.bundle_result_count != count for item in members.values()):
             raise ValueError("multi-result instruction descriptor is incomplete")
         ordered = tuple(members[index] for index in range(count))
         first = ordered[0]
+
         def common(item: InstructionDescriptor) -> tuple:
             return (
-                item.input_storages, item.input_dtypes, item.input_numerical_policies,
-                item.input_policy_alternatives, item.input_ranks, item.input_axis_bounds,
-                item.input_layouts, item.input_read_offsets, item.completion_offset,
+                item.input_storages,
+                item.input_dtypes,
+                item.input_numerical_policies,
+                item.input_policy_alternatives,
+                item.input_ranks,
+                item.input_axis_bounds,
+                item.input_layouts,
+                item.input_read_offsets,
+                item.completion_offset,
                 item.index_maps[:-1] if item.index_maps else (),
             )
+
         if any(common(item) != common(first) for item in ordered[1:]):
             raise ValueError("multi-result instruction projections disagree on shared operands or timing")
         complete[name] = ordered
@@ -832,8 +874,9 @@ def generate_rules(
             if not descriptor.value_preserving_copy:
                 continue
             source_attrs = dict(node.attrs)
-            if any(key not in source_attrs or source_attrs[key] != value
-                   for key, value in descriptor.source_required_attrs):
+            if any(
+                key not in source_attrs or source_attrs[key] != value for key, value in descriptor.source_required_attrs
+            ):
                 continue
             copy_value = SemanticNode("copy_value", "identity", (node.id,), node.type)
             if not descriptor.accepts(copy_value, (node,)):
@@ -927,15 +970,22 @@ def generate_rules(
                     "source_node": node.id,
                     "type": node.type.record(),
                     **({"instantiated_attrs": dict(node.attrs)} if descriptor.parameter_attrs else {}),
-                    **({
-                        "bundle_instance": "m_" + _digest((
-                            descriptor.bundle_name,
-                            [item.record() for item in bundles[descriptor.bundle_name]],
-                            tuple(source_symbol[child] for child in node.inputs),
-                        )),
-                        "bundle_result_index": descriptor.bundle_result_index,
-                        "bundle_result_count": descriptor.bundle_result_count,
-                    } if descriptor.bundle_name else {}),
+                    **(
+                        {
+                            "bundle_instance": "m_"
+                            + _digest(
+                                (
+                                    descriptor.bundle_name,
+                                    [item.record() for item in bundles[descriptor.bundle_name]],
+                                    tuple(source_symbol[child] for child in node.inputs),
+                                )
+                            ),
+                            "bundle_result_index": descriptor.bundle_result_index,
+                            "bundle_result_count": descriptor.bundle_result_count,
+                        }
+                        if descriptor.bundle_name
+                        else {}
+                    ),
                 },
             )
             rhs = (

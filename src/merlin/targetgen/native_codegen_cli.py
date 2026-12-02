@@ -94,47 +94,60 @@ def add_native_codegen_commands(sub, handlers):
         "--application", action="store_true", help="compile every supported region of a staged capture"
     )
     native_compile.add_argument(
-        "--materialization-cache", action="store_true",
+        "--materialization-cache",
+        action="store_true",
         help="opt in to invocation-local exact application tool output reuse; verification stays fresh",
     )
     native_compile.add_argument(
-        "--region-materialization-cache", action="store_true",
+        "--region-materialization-cache",
+        action="store_true",
         help="opt in to checked canonical application region reuse; off by default",
     )
     native_compile.add_argument(
-        "--no-materialization-cache", action="store_true",
+        "--no-materialization-cache",
+        action="store_true",
         help="disable both application reuse options, including explicit opt-ins",
     )
     native_compile.add_argument(
-        "--deterministic-receipts", action="store_true",
+        "--deterministic-receipts",
+        action="store_true",
         help="opt in to target deterministic application receipts; off by default",
     )
     native_compile.add_argument(
-        "--application-region-loop", action="store_true",
+        "--application-region-loop",
+        action="store_true",
         help="opt in to a counted dispatch loop when the complete application plan proves a repeated body",
     )
     native_compile.add_argument(
         "--application-state", help="source-bound JSON mapping state inputs, updates and initialization"
     )
     native_compile.add_argument(
-        "--application-input-specialization", action="append",
-        help="source-bound exact input schedule and selected step JSON; repeat for independent inputs"
+        "--application-input-specialization",
+        action="append",
+        help="source-bound exact input schedule and selected step JSON; repeat for independent inputs",
     )
     native_compile.add_argument(
-        "--application-session-invariant", action="append",
+        "--application-session-invariant",
+        action="append",
         help="runtime input node id (for example arg808) fixed across the steps of one inference; "
         "with --application-session-part, invariant work is hoisted into a once-per-inference preamble",
     )
     native_compile.add_argument(
-        "--application-session-part", choices=("preamble", "step"),
+        "--application-session-part",
+        choices=("preamble", "step"),
         help="publish the once-per-inference preamble (invariant frontier outputs) or the per-step remainder",
     )
     native_compile.add_argument(
-        "--application-input-schedule", action="append",
+        "--application-input-schedule",
+        action="append",
         help="source-bound exact input schedule JSON whose constant closure is lifted per step; "
         "one application then serves every step",
     )
-    native_compile.add_argument("--already-quantized", action="store_true", help="preserve authored codes and exponent data through the selected application provider")
+    native_compile.add_argument(
+        "--already-quantized",
+        action="store_true",
+        help="preserve authored codes and exponent data through the selected application provider",
+    )
     native_compile.add_argument("--application-name", default="application", help="C application namespace")
     native_compile.add_argument(
         "--application-parameters",
@@ -262,7 +275,8 @@ def add_native_codegen_commands(sub, handlers):
     native_verify.add_argument("--engine", choices=("merlin_native",), required=True)
     native_verify.add_argument("--snapshot", required=True)
     native_verify.add_argument(
-        "--no-materialization-cache", action="store_true",
+        "--no-materialization-cache",
+        action="store_true",
         help="compatibility option; application verification always executes every tool fresh",
     )
     native_verify.add_argument(
@@ -272,20 +286,24 @@ def add_native_codegen_commands(sub, handlers):
         "--application-state", help="same explicit state interface used during application compilation"
     )
     native_verify.add_argument(
-        "--application-input-specialization", action="append",
-        help="same source-bound exact input schedule and selected step JSON; repeat for independent inputs"
+        "--application-input-specialization",
+        action="append",
+        help="same source-bound exact input schedule and selected step JSON; repeat for independent inputs",
     )
     native_verify.add_argument(
-        "--application-session-invariant", action="append",
+        "--application-session-invariant",
+        action="append",
         help="runtime input node id (for example arg808) fixed across the steps of one inference; "
         "with --application-session-part, invariant work is hoisted into a once-per-inference preamble",
     )
     native_verify.add_argument(
-        "--application-session-part", choices=("preamble", "step"),
+        "--application-session-part",
+        choices=("preamble", "step"),
         help="publish the once-per-inference preamble (invariant frontier outputs) or the per-step remainder",
     )
     native_verify.add_argument(
-        "--application-input-schedule", action="append",
+        "--application-input-schedule",
+        action="append",
         help="same lifted source-bound exact input schedules used during application compilation",
     )
     native_verify.add_argument(
@@ -294,7 +312,11 @@ def add_native_codegen_commands(sub, handlers):
         default="embedded",
         help="same model parameter storage used during application compilation",
     )
-    native_verify.add_argument("--already-quantized", action="store_true", help="replay authored code/exponent intake with no numeric conversion")
+    native_verify.add_argument(
+        "--already-quantized",
+        action="store_true",
+        help="replay authored code/exponent intake with no numeric conversion",
+    )
     native_verify.add_argument("--target-source", help="selected target source for application C replay")
     verify_source = native_verify.add_mutually_exclusive_group(required=True)
     verify_source.add_argument("--request", help="original typed semantic kernel JSON")

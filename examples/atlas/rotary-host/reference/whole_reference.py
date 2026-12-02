@@ -6,14 +6,15 @@ independent, rigorously enclosed correctly rounded binary32 sin and cos.
 The v2 BF16 linear policy remains exact-product ascending-K binary32 RNE.
 Other qualified arithmetic remains delegated to the original source adapters.
 """
+
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
 import json
-from pathlib import Path
 import sys
 import time
+from hashlib import sha256
+from pathlib import Path
 
 import numpy as np
 
@@ -21,8 +22,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import fx_layer_reference as base
 import layer_reference as primitives
-import rowspan_softmax
 import rotary_exact
+import rowspan_softmax
 
 Tensor = base.Tensor
 REFERENCE_VERSION = 3
@@ -36,12 +37,12 @@ def checked(path):
 
 
 def info(value):
-    return {"dtype": value.dtype.str, "shape": list(value.shape),
-            "sha256": sha256(value.tobytes()).hexdigest()}
+    return {"dtype": value.dtype.str, "shape": list(value.shape), "sha256": sha256(value.tobytes()).hexdigest()}
 
 
 def raw_tensor(value):
     import torch
+
     if value.dtype == torch.int64:
         return Tensor(value.detach().contiguous().numpy().copy(), "i64")
     if value.dtype == torch.bool:
@@ -63,34 +64,36 @@ def bf16_linear(activation, weight, *, columns=256):
     a, b = np.asarray(activation), np.asarray(weight)
     if a.dtype != np.uint16 or b.dtype != np.uint16 or b.ndim != 2 or a.ndim < 1 or a.shape[-1] != b.shape[-1]:
         raise ValueError("BF16 linear requires raw BF16 [...,K] and [N,K]")
-    if columns < 1 or np.any((a & 0x7fff) >= 0x7f80) or np.any((b & 0x7fff) >= 0x7f80):
+    if columns < 1 or np.any((a & 0x7FFF) >= 0x7F80) or np.any((b & 0x7FFF) >= 0x7F80):
         raise ValueError("BF16 linear requires finite unchanged operands")
     aa = (a.reshape(-1, a.shape[-1]).astype(np.uint32) << np.uint32(16)).view(np.float32)
     bb = (b.astype(np.uint32) << np.uint32(16)).view(np.float32)
     output = np.empty((aa.shape[0], b.shape[0]), np.uint16)
     with np.errstate(over="raise", invalid="raise", under="ignore"):
         for begin in range(0, b.shape[0], columns):
-            right = bb[begin:begin + columns]
+            right = bb[begin : begin + columns]
             total = np.zeros((aa.shape[0], right.shape[0]), np.float32)
             for k in range(aa.shape[-1]):
                 product = np.multiply(aa[:, k, None], right[None, :, k], dtype=np.float32)
                 np.add(total, product, out=total, dtype=np.float32)
             raw = total.view(np.uint32)
-            rounded = (
-                (raw + np.uint32(0x7fff) + ((raw >> np.uint32(16)) & np.uint32(1)))
-                >> np.uint32(16)).astype(np.uint16)
-            if np.any((rounded & 0x7fff) >= 0x7f80):
+            rounded = ((raw + np.uint32(0x7FFF) + ((raw >> np.uint32(16)) & np.uint32(1))) >> np.uint32(16)).astype(
+                np.uint16
+            )
+            if np.any((rounded & 0x7FFF) >= 0x7F80):
                 raise ValueError("BF16 linear final result must be finite")
-            output[:, begin:begin + right.shape[0]] = rounded
+            output[:, begin : begin + right.shape[0]] = rounded
     return output.reshape((*a.shape[:-1], b.shape[0]))
 
 
 class Interpreter(base.Interpreter):
     """Same arithmetic dispatch, with typed inputs and last-consumer release."""
-    def __init__(self, program, policy, *, engine="numpy", threads=1, linear_policy=None,
-                 retain=(), progress=None):
+
+    def __init__(self, program, policy, *, engine="numpy", threads=1, linear_policy=None, retain=(), progress=None):
         for field, expected in primitives.POLICIES.items():
-            if not primitives.selected_policy_matches(field, policy.get(field)) and not (field == "already_quantized_mask" and policy.get(field) == rowspan_softmax.POLICY):
+            if not primitives.selected_policy_matches(field, policy.get(field)) and not (
+                field == "already_quantized_mask" and policy.get(field) == rowspan_softmax.POLICY
+            ):
                 raise ValueError("original FX selected policy missing or changed: " + field)
         self.program, self.policy = program, policy
         self.engine, self.threads, self.linear_policy = engine, threads, linear_policy
@@ -103,6 +106,7 @@ class Interpreter(base.Interpreter):
 
     def dtype(self, node):
         import torch
+
         dtype = getattr(node.meta.get("val"), "dtype", None)
         return {torch.int64: "i64", torch.bool: "bool"}.get(dtype) or super().dtype(node)
 
@@ -125,9 +129,16 @@ class Interpreter(base.Interpreter):
         if target in {"aten.matmul.default", "aten.bmm.default", "aten.mm.default"}:
             args, kwargs = self.resolve(node.args), self.resolve(node.kwargs)
             left, right = args
-            if (kwargs or left.dtype != "f32" or right.dtype != "f32" or self.dtype(node) != "f32"
-                    or left.raw.ndim < 2 or right.raw.ndim < 2
-                    or left.raw.shape[-1] != 1 or right.raw.shape[-2] != 1):
+            if (
+                kwargs
+                or left.dtype != "f32"
+                or right.dtype != "f32"
+                or self.dtype(node) != "f32"
+                or left.raw.ndim < 2
+                or right.raw.ndim < 2
+                or left.raw.shape[-1] != 1
+                or right.raw.shape[-2] != 1
+            ):
                 raise ValueError("rotary source matmul requires binary32 reduction extent one")
             # Positive-zero seeded K=1 source reduction equals the rounded product
             # on the captured nonnegative frequency/position operands.
@@ -143,13 +154,17 @@ class Interpreter(base.Interpreter):
             return Tensor(np.arange(args[0], dtype=np.int64), "i64")
         if target == "aten.to.dtype" and self.resolve(node.args[0]).dtype == "i64":
             import torch
+
             value, dtype = self.resolve(node.args)[:2]
             if dtype != torch.float32 or np.any(value.raw < 0) or np.any(value.raw > 2047):
                 raise ValueError("source integer-to-f32 conversion leaves rotary position domain")
-            raw = np.array([rotary_exact.ratio_to_f32(int(x)) for x in value.raw.flat], np.uint32).reshape(value.raw.shape)
+            raw = np.array([rotary_exact.ratio_to_f32(int(x)) for x in value.raw.flat], np.uint32).reshape(
+                value.raw.shape
+            )
             return Tensor(raw, "f32")
         if target == "aten.to.dtype_layout":
             import torch
+
             args, kwargs = self.resolve(node.args), self.resolve(node.kwargs)
             names = {torch.bfloat16: "bf16", torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}
             if names.get(kwargs.get("dtype")) != args[0].dtype:
@@ -157,8 +172,16 @@ class Interpreter(base.Interpreter):
             return Tensor(args[0].raw.copy(), args[0].dtype)
         if target == "aten._assert_tensor_metadata.default":
             import torch
+
             args, kwargs = self.resolve(node.args), self.resolve(node.kwargs)
-            names = {torch.bfloat16: "bf16", torch.float32: "f32", torch.uint8: "u8", torch.int32: "i32", torch.int64: "i64", torch.bool: "bool"}
+            names = {
+                torch.bfloat16: "bf16",
+                torch.float32: "f32",
+                torch.uint8: "u8",
+                torch.int32: "i32",
+                torch.int64: "i64",
+                torch.bool: "bool",
+            }
             if "dtype" in kwargs and names.get(kwargs["dtype"]) != args[0].dtype:
                 raise ValueError("source dtype assertion differs")
             return None
@@ -181,7 +204,12 @@ class Interpreter(base.Interpreter):
             args = self.resolve(node.args)
             if self.linear_policy != BF16_LINEAR_POLICY:
                 raise ValueError("unquantized BF16 linear requires an explicit selected policy")
-            if self.dtype(node) != "bf16" or any(value.dtype != "bf16" for value in args[:2]) or len(args) > 2 and args[2] is not None:
+            if (
+                self.dtype(node) != "bf16"
+                or any(value.dtype != "bf16" for value in args[:2])
+                or len(args) > 2
+                and args[2] is not None
+            ):
                 raise ValueError("selected BF16 linear requires bias-free BF16 operands/output")
             return Tensor(bf16_linear(args[0].raw, args[1].raw), "bf16")
         return super().call(node)
@@ -192,16 +220,30 @@ class Interpreter(base.Interpreter):
             if left.dtype != "i64" or type(right) is not int or abs(right) > 2048 or kwargs:
                 raise ValueError("source integer position arithmetic differs")
             return Tensor((left.raw + right if operation == "add" else left.raw - right).astype(np.int64), "i64")
-        if (operation == "mul" and self.dtype(node) == "f32" and len(args) == 2
-                and type(args[1]) in {int, float} and args[1] == 1
-                and str(getattr(node.args[0], "target", "")) in {"aten.sin.default", "aten.cos.default"}):
+        if (
+            operation == "mul"
+            and self.dtype(node) == "f32"
+            and len(args) == 2
+            and type(args[1]) in {int, float}
+            and args[1] == 1
+            and str(getattr(node.args[0], "target", "")) in {"aten.sin.default", "aten.cos.default"}
+        ):
             if kwargs or args[0].dtype != "f32":
                 raise ValueError("rotary attention scale must be binary32 one")
             return Tensor(args[0].raw.copy(), "f32")
-        if (self.policy.get("already_quantized_mask") == rowspan_softmax.POLICY and operation == "add"
-                and self.dtype(node) == "f32" and any(str(user.target) == "aten.softmax.int" for user in node.users)):
+        if (
+            self.policy.get("already_quantized_mask") == rowspan_softmax.POLICY
+            and operation == "add"
+            and self.dtype(node) == "f32"
+            and any(str(user.target) == "aten.softmax.int" for user in node.users)
+        ):
             left, right = args[:2]
-            if kwargs or not isinstance(right, Tensor) or right.dtype != "bf16" or np.any((right.raw != 0) & (right.raw != 0xff7f)):
+            if (
+                kwargs
+                or not isinstance(right, Tensor)
+                or right.dtype != "bf16"
+                or np.any((right.raw != 0) & (right.raw != 0xFF7F))
+            ):
                 raise ValueError("rowspan80 source mask must retain BF16 minfinite/zero bytes")
             scores = base.as_f32(left)
             values = scores.view(np.float32)
@@ -226,7 +268,11 @@ class Interpreter(base.Interpreter):
                         incoming = next(user)
                     except StopIteration as error:
                         raise ValueError("original FX input count is too small") from error
-                    value = incoming if isinstance(incoming, Tensor) else Tensor(np.asarray(incoming).copy(), self.dtype(node))
+                    value = (
+                        incoming
+                        if isinstance(incoming, Tensor)
+                        else Tensor(np.asarray(incoming).copy(), self.dtype(node))
+                    )
                 elif spec.kind.name in {"PARAMETER", "BUFFER", "CONSTANT_TENSOR"}:
                     source = self.program.constants if spec.kind.name == "CONSTANT_TENSOR" else self.program.state_dict
                     value = raw_tensor(source[spec.target])
@@ -248,8 +294,14 @@ class Interpreter(base.Interpreter):
             if isinstance(value, Tensor):
                 if tuple(value.raw.shape) != tuple(node.meta["val"].shape) or value.dtype != self.dtype(node):
                     raise ValueError("original FX result shape/dtype differs at " + node.name)
-                expected_raw = {"bf16": np.uint16, "f32": np.uint32, "u8": np.uint8,
-                                "i32": np.int32, "i64": np.int64, "bool": np.bool_}[value.dtype]
+                expected_raw = {
+                    "bf16": np.uint16,
+                    "f32": np.uint32,
+                    "u8": np.uint8,
+                    "i32": np.int32,
+                    "i64": np.int64,
+                    "bool": np.bool_,
+                }[value.dtype]
                 if value.raw.dtype != np.dtype(expected_raw):
                     raise ValueError("original FX input/result raw encoding differs at " + node.name)
             self.env[node] = value
@@ -280,23 +332,42 @@ class Interpreter(base.Interpreter):
 def validate_helpers(validation, model_root):
     before = primitives.authenticate_model(model_root)
     evidence = json.loads(checked(validation).read_text())
-    if (evidence.get("status") != "PASS" or evidence.get("mismatches") != 0
-            or evidence.get("adapter_sha256") != sha256(Path(primitives.__file__).read_bytes()).hexdigest()
-            or evidence.get("attention_adapter_sha256") != sha256(Path(primitives.attention_ref.__file__).read_bytes()).hexdigest()
-            or evidence.get("selected_policies") != primitives.POLICIES
-            or evidence.get("model_arithmetic_sources") != before
-            or evidence.get("reference_sources") != primitives.attention_ref.reference_sources()):
+    if (
+        evidence.get("status") != "PASS"
+        or evidence.get("mismatches") != 0
+        or evidence.get("adapter_sha256") != sha256(Path(primitives.__file__).read_bytes()).hexdigest()
+        or evidence.get("attention_adapter_sha256")
+        != sha256(Path(primitives.attention_ref.__file__).read_bytes()).hexdigest()
+        or evidence.get("selected_policies") != primitives.POLICIES
+        or evidence.get("model_arithmetic_sources") != before
+        or evidence.get("reference_sources") != primitives.attention_ref.reference_sources()
+    ):
         raise ValueError("selected ordinary/attention arithmetic lacks matching validation")
     return before
 
 
-def run_sequence(capsules, output, policy, *, engine="numpy", threads=1,
-                 linear_policy=None, stages=None, retain=(), provenance=None,
-                 initial_inputs=None, initial_preparation=None, initial_tokens=None,
-                 source_bundle=None, selection_manifest=None,
-                 rotary_source_bundle=None, rotary_validation=None):
+def run_sequence(
+    capsules,
+    output,
+    policy,
+    *,
+    engine="numpy",
+    threads=1,
+    linear_policy=None,
+    stages=None,
+    retain=(),
+    provenance=None,
+    initial_inputs=None,
+    initial_preparation=None,
+    initial_tokens=None,
+    source_bundle=None,
+    selection_manifest=None,
+    rotary_source_bundle=None,
+    rotary_validation=None,
+):
     import torch
     from safetensors.torch import load_file
+
     capsule_root, output = checked(capsules), checked(output)
     manifest = json.loads((capsule_root / "manifest.json").read_text())
     whole = manifest["whole_model"]
@@ -307,58 +378,79 @@ def run_sequence(capsules, output, policy, *, engine="numpy", threads=1,
     initial_activation, initial_receipt = None, None
     if initial_inputs is not None:
         import initial_embedding
+
         if initial_preparation is None or source_bundle is None:
             raise ValueError("initial embedding override requires its preparation and unchanged source bundle")
         if stage_names[0] != whole["regions"][0] or stage_names[0] != "layer0":
             raise ValueError("initial embedding override requires the first decoder stage")
         first_capsule = json.loads((capsule_root / stage_names[0] / "source.json").read_text())
         initial_activation, initial_receipt = initial_embedding.authenticate(
-            initial_inputs, initial_preparation,
+            initial_inputs,
+            initial_preparation,
             initial_tokens if initial_tokens is not None else checked(initial_preparation).parent / "tokens.npy",
-            source_bundle, manifest, first_capsule, selection_manifest)
+            source_bundle,
+            manifest,
+            first_capsule,
+            selection_manifest,
+        )
     elif any(value is not None for value in (initial_preparation, initial_tokens, source_bundle, selection_manifest)):
         raise ValueError("initial embedding options require --initial-inputs")
     rotary_outputs, rotary_provenance = None, None
     if rotary_source_bundle is not None:
         import rotary_source
+
         if rotary_validation is None:
             raise ValueError("v3 rotary source replay requires its exhaustive qualification receipt")
         qualification = json.loads(checked(rotary_validation).read_text())
         trace_path = checked(rotary_source_bundle) / "frontend-trace.json"
-        if (qualification.get("status") != "PASS" or qualification.get("mismatches") != 0
-                or qualification.get("selected_policy") != ROTARY_POLICY
-                or qualification.get("oracle_sha256") != sha256(Path(rotary_exact.__file__).read_bytes()).hexdigest()
-                or qualification.get("source_adapter_sha256") != sha256(Path(rotary_source.__file__).read_bytes()).hexdigest()
-                or qualification.get("whole_interpreter_sha256") != sha256(Path(__file__).read_bytes()).hexdigest()
-                or qualification.get("source_slice", {}).get("trace_sha256") != sha256(trace_path.read_bytes()).hexdigest()):
+        if (
+            qualification.get("status") != "PASS"
+            or qualification.get("mismatches") != 0
+            or qualification.get("selected_policy") != ROTARY_POLICY
+            or qualification.get("oracle_sha256") != sha256(Path(rotary_exact.__file__).read_bytes()).hexdigest()
+            or qualification.get("source_adapter_sha256")
+            != sha256(Path(rotary_source.__file__).read_bytes()).hexdigest()
+            or qualification.get("whole_interpreter_sha256") != sha256(Path(__file__).read_bytes()).hexdigest()
+            or qualification.get("source_slice", {}).get("trace_sha256") != sha256(trace_path.read_bytes()).hexdigest()
+        ):
             raise ValueError("v3 rotary qualification differs from source or independent oracle")
         gate_path = checked(qualification["archive_gate_path"])
         if sha256(gate_path.read_bytes()).hexdigest() != qualification["archive_gate_sha256"]:
             raise ValueError("v3 rotary archive gate changed")
         rotary_outputs, rotary_provenance, _ = rotary_source.replay(trace_path, policy)
-        rotary_provenance.update(qualification_sha256=sha256(checked(rotary_validation).read_bytes()).hexdigest(),
-                                 archive_gate_sha256=qualification["archive_gate_sha256"])
+        rotary_provenance.update(
+            qualification_sha256=sha256(checked(rotary_validation).read_bytes()).hexdigest(),
+            archive_gate_sha256=qualification["archive_gate_sha256"],
+        )
     elif rotary_validation is not None:
         raise ValueError("rotary qualification requires a captured rotary source bundle")
     prior, records = {}, []
     output.mkdir(parents=True, exist_ok=False)
-    record = {"schema": "atlas.independent_original_fx_sequence.v3", "reference_version": REFERENCE_VERSION, "status": "RUNNING",
-              "source_model_sha256": manifest["source_model_sha256"],
-              "adapter_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
-              "base_adapter_sha256": sha256(Path(base.__file__).read_bytes()).hexdigest(),
-              "primitive_helper_sha256": sha256(Path(primitives.__file__).read_bytes()).hexdigest(),
-              "attention_adapter_sha256": sha256(Path(primitives.attention_ref.__file__).read_bytes()).hexdigest(),
-              "selected_policies": policy, "bf16_linear_policy": linear_policy,
-              "rotary_policy": ROTARY_POLICY,
-              "rotary_oracle_sha256": sha256(Path(rotary_exact.__file__).read_bytes()).hexdigest(),
-              "ordinary_framework_kernels_called": False,
-              "compiler_or_emitted_program_inputs": False, "stages": records,
-              "initial_embedding_override": initial_receipt,
-              "rotary_source_replay": rotary_provenance}
+    record = {
+        "schema": "atlas.independent_original_fx_sequence.v3",
+        "reference_version": REFERENCE_VERSION,
+        "status": "RUNNING",
+        "source_model_sha256": manifest["source_model_sha256"],
+        "adapter_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "base_adapter_sha256": sha256(Path(base.__file__).read_bytes()).hexdigest(),
+        "primitive_helper_sha256": sha256(Path(primitives.__file__).read_bytes()).hexdigest(),
+        "attention_adapter_sha256": sha256(Path(primitives.attention_ref.__file__).read_bytes()).hexdigest(),
+        "selected_policies": policy,
+        "bf16_linear_policy": linear_policy,
+        "rotary_policy": ROTARY_POLICY,
+        "rotary_oracle_sha256": sha256(Path(rotary_exact.__file__).read_bytes()).hexdigest(),
+        "ordinary_framework_kernels_called": False,
+        "compiler_or_emitted_program_inputs": False,
+        "stages": records,
+        "initial_embedding_override": initial_receipt,
+        "rotary_source_replay": rotary_provenance,
+    }
     if provenance:
         record.update(provenance)
+
     def write():
         (output / "reference.json").write_text(json.dumps(record, indent=2) + "\n")
+
     write()
     try:
         for name in stage_names:
@@ -384,41 +476,72 @@ def run_sequence(capsules, output, policy, *, engine="numpy", threads=1,
                         if provenance["source_boundaries"][index] != "embedding":
                             raise ValueError("initial embedding override cannot replace a different source boundary")
                         inputs[index] = Tensor(initial_activation.copy(), "bf16")
-                        origins.append({"input": key, "source_boundary": "embedding",
-                                        "arithmetic": "independently authenticated raw source BF16 gather",
-                                        "preparation_sha256": initial_receipt["preparation_sha256"],
-                                        "tokens_sha256": initial_receipt["tokens_sha256"]})
+                        origins.append(
+                            {
+                                "input": key,
+                                "source_boundary": "embedding",
+                                "arithmetic": "independently authenticated raw source BF16 gather",
+                                "preparation_sha256": initial_receipt["preparation_sha256"],
+                                "tokens_sha256": initial_receipt["tokens_sha256"],
+                            }
+                        )
                         continue
                     boundary = provenance["source_boundaries"][index]
                     rotary_name = {"to_7": "cos", "to_8": "sin"}.get(boundary)
                     if rotary_name is not None:
                         if rotary_outputs is None:
-                            raise ValueError("v3 refuses rotary fixtures; provide captured rotary source bundle and qualification")
+                            raise ValueError(
+                                "v3 refuses rotary fixtures; provide captured rotary source bundle and qualification"
+                            )
                         value = rotary_outputs[rotary_name]
-                        if (value.dtype != "bf16" or list(value.raw.shape) != provenance["tensors"][key]["shape"]):
+                        if value.dtype != "bf16" or list(value.raw.shape) != provenance["tensors"][key]["shape"]:
                             raise ValueError("computed rotary shape differs from source boundary")
                         inputs[index] = Tensor(value.raw.copy(), value.dtype)
-                        origins.append({"input": key, "source_boundary": boundary,
-                                        "arithmetic": "v3 independent original-ATen rotary interpreter",
-                                        "rotary_operation": rotary_name, "rotary_source_replay": rotary_provenance})
+                        origins.append(
+                            {
+                                "input": key,
+                                "source_boundary": boundary,
+                                "arithmetic": "v3 independent original-ATen rotary interpreter",
+                                "rotary_operation": rotary_name,
+                                "rotary_source_replay": rotary_provenance,
+                            }
+                        )
                         continue
                     value = fixtures[key]
                     # Fixtures may supply preparation boundaries, never a hidden-state predecessor.
                     if info(raw_tensor(value).raw)["sha256"] != provenance["tensors"][key]["sha256"]:
                         raise ValueError("unchanged preparation fixture differs: " + key)
                     inputs[index] = raw_tensor(value)
-                    origins.append({"input": key, "source_boundary": provenance["source_boundaries"][index],
-                                    "arithmetic": "unchanged source preparation fixture"})
+                    origins.append(
+                        {
+                            "input": key,
+                            "source_boundary": provenance["source_boundaries"][index],
+                            "arithmetic": "unchanged source preparation fixture",
+                        }
+                    )
             program = torch.export.load(model_file)
             folder = output / name
             folder.mkdir()
             np.savez(folder / "runtime_inputs.npz", **{f"input_{i}": value.raw for i, value in enumerate(inputs)})
-            (folder / "inputs.json").write_text(json.dumps({
-                f"input_{i}": {**info(value.raw), "logical_dtype": value.dtype, "origin": origins[i]}
-                for i, value in enumerate(inputs)}, indent=2) + "\n")
-            interpreter = Interpreter(program, policy, engine=engine, threads=threads,
-                                      linear_policy=linear_policy, retain=retain,
-                                      progress=lambda node, **rest: print(json.dumps({"stage": name, "node": node, **rest}), flush=True))
+            (folder / "inputs.json").write_text(
+                json.dumps(
+                    {
+                        f"input_{i}": {**info(value.raw), "logical_dtype": value.dtype, "origin": origins[i]}
+                        for i, value in enumerate(inputs)
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+            interpreter = Interpreter(
+                program,
+                policy,
+                engine=engine,
+                threads=threads,
+                linear_policy=linear_policy,
+                retain=retain,
+                progress=lambda node, **rest: print(json.dumps({"stage": name, "node": node, **rest}), flush=True),
+            )
             values = interpreter.run(inputs)
             values = values if isinstance(values, (tuple, list)) else (values,)
             if not all(isinstance(value, Tensor) for value in values):
@@ -426,22 +549,34 @@ def run_sequence(capsules, output, policy, *, engine="numpy", threads=1,
             prior[name] = values
             arrays = {**interpreter.saved, **{f"output_{i}": value.raw for i, value in enumerate(values)}}
             np.savez(folder / "expected.npz", **arrays)
-            stage_record = {"schema": "atlas.independent_original_fx_layer.v3", "reference_version": REFERENCE_VERSION, "stage": name, "status": "EXPECTED", "source_model_sha256": provenance["model_sha256"],
-                            "inputs": origins, "constants": interpreter.constants,
-                            "original_lifted_constants": {key: value for key, value in interpreter.constants.items()
-                                                          if key in program.state_dict},
-                            "ordinary_framework_kernels_called": False,
-                            "semantic_json_or_emitted_program_inputs": False,
-                            "selected_policy_sha256": record.get("selected_policy_sha256"),
-                            "boundaries": interpreter.boundaries,
-                            "outputs": {f"output_{i}": {**info(value.raw), "logical_dtype": value.dtype}
-                                        for i, value in enumerate(values)},
-                            "constant_bytes_identical": True,
-                            "elapsed_seconds": round(time.monotonic() - start, 6)}
+            stage_record = {
+                "schema": "atlas.independent_original_fx_layer.v3",
+                "reference_version": REFERENCE_VERSION,
+                "stage": name,
+                "status": "EXPECTED",
+                "source_model_sha256": provenance["model_sha256"],
+                "inputs": origins,
+                "constants": interpreter.constants,
+                "original_lifted_constants": {
+                    key: value for key, value in interpreter.constants.items() if key in program.state_dict
+                },
+                "ordinary_framework_kernels_called": False,
+                "semantic_json_or_emitted_program_inputs": False,
+                "selected_policy_sha256": record.get("selected_policy_sha256"),
+                "boundaries": interpreter.boundaries,
+                "outputs": {
+                    f"output_{i}": {**info(value.raw), "logical_dtype": value.dtype} for i, value in enumerate(values)
+                },
+                "constant_bytes_identical": True,
+                "elapsed_seconds": round(time.monotonic() - start, 6),
+            }
             (folder / "reference.json").write_text(json.dumps(stage_record, indent=2) + "\n")
             records.append(stage_record)
             write()
-            print(json.dumps({"stage": name, "status": "EXPECTED", "elapsed_seconds": stage_record["elapsed_seconds"]}), flush=True)
+            print(
+                json.dumps({"stage": name, "status": "EXPECTED", "elapsed_seconds": stage_record["elapsed_seconds"]}),
+                flush=True,
+            )
             del interpreter, program, fixtures
         record["status"] = "EXPECTED"
         record["whole_model_device_exactness"] = "PENDING separate generated execution comparison"
@@ -480,6 +615,7 @@ def main():
     sys.path[:0] = [str(checked(args.model_root).resolve()), str(checked(args.reference_root).resolve())]
     import torch
     from atlas_ref.ops import register
+
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     register()
@@ -489,47 +625,79 @@ def main():
         if args.mask_validation is None:
             raise ValueError("rowspan80 softmax requires an independent instruction qualification receipt")
         qualification = json.loads(checked(args.mask_validation).read_text())
-        if (qualification.get("status") != "PASS" or qualification.get("mismatches") != 0
-                or qualification.get("selected_policy") != rowspan_softmax.POLICY
-                or qualification.get("model_arithmetic_sources") != before
-                or qualification.get("oracle_sha256") != rowspan_softmax.source_hash()):
+        if (
+            qualification.get("status") != "PASS"
+            or qualification.get("mismatches") != 0
+            or qualification.get("selected_policy") != rowspan_softmax.POLICY
+            or qualification.get("model_arithmetic_sources") != before
+            or qualification.get("oracle_sha256") != rowspan_softmax.source_hash()
+        ):
             raise ValueError("rowspan80 instruction qualification differs from arithmetic or oracle")
     if args.bf16_linear_policy:
         import inspect
+
         if args.bf16_linear_validation is None:
             raise ValueError("BF16 linear requires its independent directed qualification receipt")
         qualification = json.loads(checked(args.bf16_linear_validation).read_text())
-        if (qualification.get("status") != "PASS" or qualification.get("mismatches") != 0
-                or qualification.get("selected_policy") != args.bf16_linear_policy
-                or qualification.get("model_arithmetic_sources") != before
-                or qualification.get("bf16_linear_oracle_sha256") != sha256(inspect.getsource(bf16_linear).encode()).hexdigest()):
+        if (
+            qualification.get("status") != "PASS"
+            or qualification.get("mismatches") != 0
+            or qualification.get("selected_policy") != args.bf16_linear_policy
+            or qualification.get("model_arithmetic_sources") != before
+            or qualification.get("bf16_linear_oracle_sha256")
+            != sha256(inspect.getsource(bf16_linear).encode()).hexdigest()
+        ):
             raise ValueError("BF16 linear qualification differs from selected arithmetic or oracle")
     engine_identity = primitives.configure_engine(args.engine, args.threads, args.native_qualification)
-    result = run_sequence(args.capsules, args.out, policy,
-                          engine=args.engine, threads=args.threads, linear_policy=args.bf16_linear_policy,
-                          stages=args.stage, retain=args.retain,
-                          initial_inputs=args.initial_inputs, initial_preparation=args.initial_preparation,
-                          initial_tokens=args.initial_tokens, source_bundle=args.source_bundle,
-                          selection_manifest=args.selection_manifest,
-                          rotary_source_bundle=args.rotary_source_bundle, rotary_validation=args.rotary_validation,
-                          provenance={
-                              "model_arithmetic_sources": before, "engine": engine_identity,
-                              "validation_sha256": sha256(checked(args.validation).read_bytes()).hexdigest(),
-                              "selected_policy_sha256": sha256(checked(args.policy).read_bytes()).hexdigest(),
-                              "mask_validation_sha256": (sha256(checked(args.mask_validation).read_bytes()).hexdigest()
-                                                         if args.mask_validation else None),
-                              "bf16_linear_validation_sha256": (sha256(checked(args.bf16_linear_validation).read_bytes()).hexdigest()
-                                                                if args.bf16_linear_validation else None),
-                              "reference_sources": primitives.attention_ref.reference_sources()})
+    result = run_sequence(
+        args.capsules,
+        args.out,
+        policy,
+        engine=args.engine,
+        threads=args.threads,
+        linear_policy=args.bf16_linear_policy,
+        stages=args.stage,
+        retain=args.retain,
+        initial_inputs=args.initial_inputs,
+        initial_preparation=args.initial_preparation,
+        initial_tokens=args.initial_tokens,
+        source_bundle=args.source_bundle,
+        selection_manifest=args.selection_manifest,
+        rotary_source_bundle=args.rotary_source_bundle,
+        rotary_validation=args.rotary_validation,
+        provenance={
+            "model_arithmetic_sources": before,
+            "engine": engine_identity,
+            "validation_sha256": sha256(checked(args.validation).read_bytes()).hexdigest(),
+            "selected_policy_sha256": sha256(checked(args.policy).read_bytes()).hexdigest(),
+            "mask_validation_sha256": (
+                sha256(checked(args.mask_validation).read_bytes()).hexdigest() if args.mask_validation else None
+            ),
+            "bf16_linear_validation_sha256": (
+                sha256(checked(args.bf16_linear_validation).read_bytes()).hexdigest()
+                if args.bf16_linear_validation
+                else None
+            ),
+            "reference_sources": primitives.attention_ref.reference_sources(),
+        },
+    )
     if primitives.authenticate_model(args.model_root) != before:
         raise ValueError("instruction-model arithmetic changed during sequential replay")
-    result.update(model_arithmetic_sources=before, engine=engine_identity,
-                  validation_sha256=sha256(checked(args.validation).read_bytes()).hexdigest(),
-                  selected_policy_sha256=sha256(checked(args.policy).read_bytes()).hexdigest(),
-                  mask_validation_sha256=(sha256(checked(args.mask_validation).read_bytes()).hexdigest() if args.mask_validation else None),
-                  bf16_linear_validation_sha256=(sha256(checked(args.bf16_linear_validation).read_bytes()).hexdigest()
-                                                 if args.bf16_linear_validation else None),
-                  reference_sources=primitives.attention_ref.reference_sources())
+    result.update(
+        model_arithmetic_sources=before,
+        engine=engine_identity,
+        validation_sha256=sha256(checked(args.validation).read_bytes()).hexdigest(),
+        selected_policy_sha256=sha256(checked(args.policy).read_bytes()).hexdigest(),
+        mask_validation_sha256=(
+            sha256(checked(args.mask_validation).read_bytes()).hexdigest() if args.mask_validation else None
+        ),
+        bf16_linear_validation_sha256=(
+            sha256(checked(args.bf16_linear_validation).read_bytes()).hexdigest()
+            if args.bf16_linear_validation
+            else None
+        ),
+        reference_sources=primitives.attention_ref.reference_sources(),
+    )
     (args.out / "reference.json").write_text(json.dumps(result, indent=2) + "\n")
 
 

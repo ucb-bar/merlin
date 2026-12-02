@@ -44,8 +44,10 @@ def main() -> None:
     if (
         compiled.get("schema") != "merlin.atlas_resident_virtual_compile.v1"
         or not isinstance(source, dict)
-        or source.get("schema") != (
-            "merlin.smolvla_patch768_raw_strip_source.v1" if args.raw_strip
+        or source.get("schema")
+        != (
+            "merlin.smolvla_patch768_raw_strip_source.v1"
+            if args.raw_strip
             else "merlin.smolvla_patch768_virtual_source.v1"
         )
         or compiled["virtual_sha256"] != source["virtual_sha256"]
@@ -83,8 +85,7 @@ def main() -> None:
             value = 0
             for panel in range(24):
                 for k in range(32):
-                    value = fma_bits(int(activation_fp8[panel, row, k]),
-                                     int(weight_fp8[panel, col, k]), value)
+                    value = fma_bits(int(activation_fp8[panel, row, k]), int(weight_fp8[panel, col, k]), value)
             acc_words[row, col] = value
     acc_bf16 = torch.from_numpy(acc_words.view(np.int16).copy()).view(torch.bfloat16)
     factor = torch.tensor(2.0**-18, dtype=torch.bfloat16)
@@ -98,7 +99,7 @@ def main() -> None:
         staged_a = raw_strip.astype("<u2").tobytes()
         if source["panel_alias_count"] != 24 or source["raw_strip_bytes"] != len(staged_a):
             raise ValueError("raw strip alias count or byte length differs")
-        if [digest(staged_a[i * 2048:(i + 1) * 2048]) for i in range(24)] != source["panel_alias_bytes_sha256"]:
+        if [digest(staged_a[i * 2048 : (i + 1) * 2048]) for i in range(24)] != source["panel_alias_bytes_sha256"]:
             raise ValueError("source raw-strip panel alias hashes differ")
     else:
         staged_a = physical_panels
@@ -119,10 +120,9 @@ def main() -> None:
     initial = bytearray((index * 13 + 71) % 256 for index in range(last - first))
     if args.raw_strip:
         raw_at = slots["activation_0"] * 4 - first
-        if any(slots[f"activation_{panel}"] * 4 != slots["activation_0"] * 4 + panel * 2048
-               for panel in range(24)):
+        if any(slots[f"activation_{panel}"] * 4 != slots["activation_0"] * 4 + panel * 2048 for panel in range(24)):
             raise ValueError("raw strip panel slots are not contiguous")
-        initial[raw_at:raw_at + len(staged_a)] = staged_a
+        initial[raw_at : raw_at + len(staged_a)] = staged_a
     for panel in range(24):
         w_at = slots[f"weight_{panel}"] * 4 - first
         if not args.raw_strip:
@@ -164,8 +164,8 @@ def main() -> None:
             mismatch = next(i for i, (got, want) in enumerate(zip(observed, expected, strict=True)) if got != want)
             raise ValueError(
                 f"compiled patch output or VMEM guard differs at {mismatch:#x}; "
-                f"observed={observed[mismatch:mismatch + 16].hex()} "
-                f"expected={expected[mismatch:mismatch + 16].hex()}"
+                f"observed={observed[mismatch : mismatch + 16].hex()} "
+                f"expected={expected[mismatch : mismatch + 16].hex()}"
             )
         busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
         if busy["DmaExecutionUnit"]:
@@ -181,8 +181,11 @@ def main() -> None:
         if profiled:
             sample["kernel_cycle_delta32_dbg1"] = core.arch_state.read_csrf(0xC11)
             sample["completion_dbg0"] = core.arch_state.read_csrf(0xC10)
-            if (sample["completion_dbg0"] != 1 or sample["kernel_cycle_delta32_dbg1"] < 1
-                    or sample["kernel_cycle_delta32_dbg1"] > sample["cycles"]):
+            if (
+                sample["completion_dbg0"] != 1
+                or sample["kernel_cycle_delta32_dbg1"] < 1
+                or sample["kernel_cycle_delta32_dbg1"] > sample["cycles"]
+            ):
                 raise ValueError("profiled patch counters are inconsistent")
         samples.append(sample)
     if samples[0] != samples[1]:
@@ -190,7 +193,8 @@ def main() -> None:
     cycles = samples[0]["cycles"]
     receipt = {
         "schema": (
-            "merlin.smolvla_patch768_raw_strip_compiled_model.v1" if args.raw_strip
+            "merlin.smolvla_patch768_raw_strip_compiled_model.v1"
+            if args.raw_strip
             else "merlin.smolvla_patch768_resident_compiled_model.v1"
         ),
         "execution_tier": "registered_atlas_compile_and_pinned_npu_model",
@@ -209,7 +213,8 @@ def main() -> None:
         "vpu_engine_busy_fraction": samples[0]["unit_busy_cycles"]["VectorExecutionUnit"] / cycles,
         "im2col_input": (
             "24 source-proven zero-copy BF16 raw-strip aliases; initial host strip selection/BF16 cast"
-            if args.raw_strip else "source-captured BF16 panels; device gather not yet lowered"
+            if args.raw_strip
+            else "source-captured BF16 panels; device gather not yet lowered"
         ),
         "requires_dram": False,
         "dma_bytes": 0,

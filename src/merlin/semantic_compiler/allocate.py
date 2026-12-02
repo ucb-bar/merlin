@@ -784,7 +784,10 @@ def allocate(
     if status != z3.sat:
         reason_unknown = solver.reason_unknown()
         return AllocationResult(
-            "search_timeout", order, {}, f"solver returned {status}: {reason_unknown}",
+            "search_timeout",
+            order,
+            {},
+            f"solver returned {status}: {reason_unknown}",
             reason_unknown=reason_unknown,
         )
     # Optimize may return a SAT incumbent when interrupted before proving all
@@ -792,20 +795,23 @@ def allocate(
     # addresses; accepting an incumbent would make emission depend on timing.
     bounds = [(objective.lower(), objective.upper()) for objective in objectives]
     if any(
-        not z3.is_int_value(lower)
-        or not z3.is_int_value(upper)
-        or lower.as_long() != upper.as_long()
+        not z3.is_int_value(lower) or not z3.is_int_value(upper) or lower.as_long() != upper.as_long()
         for lower, upper in bounds
     ):
         reason_unknown = solver.reason_unknown()
         return AllocationResult(
-            "search_timeout", order, {}, "solver did not prove every placement objective optimal",
+            "search_timeout",
+            order,
+            {},
+            "solver did not prove every placement objective optimal",
             reason_unknown=reason_unknown,
         )
     model = solver.model()
     addresses = {value_id: model[variable].as_long() for value_id, variable in variables.items()}
     if any(addresses[value_id] != lower.as_long() for value_id, (lower, _) in zip(sorted(variables), bounds)):
-        return AllocationResult("modeling_failure", order, addresses, "solver model differs from proven placement optimum")
+        return AllocationResult(
+            "modeling_failure", order, addresses, "solver model differs from proven placement optimum"
+        )
     checked, reason = check_assignment(
         graph,
         order,

@@ -167,10 +167,9 @@ def main() -> None:
                 mismatches.append((tile_index, local_m, local_n, bits, int(cells[local_m, local_n])))
     if mismatches:
         raise ValueError(f"MXU1 matrix differs from RTL arithmetic mirror on {len(mismatches)} sampled cells")
-    if (
-        receipt["aggregate_model_cycles"] != [cycle_sum, cycle_sum]
-        or receipt["aggregate_dma_bytes_by_operand"] != {key: [value, value] for key, value in transfer_sum.items()}
-    ):
+    if receipt["aggregate_model_cycles"] != [cycle_sum, cycle_sum] or receipt["aggregate_dma_bytes_by_operand"] != {
+        key: [value, value] for key, value in transfer_sum.items()
+    }:
         raise ValueError("full matrix sums or first-tile anchor changed")
     if args.observation_report is None and (
         output[:32, :32].reshape(32, 2, 16).transpose(1, 0, 2).tobytes()

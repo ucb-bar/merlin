@@ -42,11 +42,13 @@ def main() -> None:
     if (
         source["schema"] != "merlin.smolvla_chain_mxu0_repeat_source.v1"
         or source["scope"] != "synthetic_repeated_source_panel_diagnostic_not_model_operator"
-        or source["requires_dram"] or source["dma_instruction_count"]
+        or source["requires_dram"]
+        or source["dma_instruction_count"]
         or compiled["schema"] != "merlin.atlas_resident_virtual_compile.v1"
         or compiled["virtual_sha256"] != source["virtual_sha256"]
         or compiled["source_receipt_sha256"] != digest(source_path.read_bytes())
-        or compiled["requires_dram"] or compiled["dma_instruction_count"]
+        or compiled["requires_dram"]
+        or compiled["dma_instruction_count"]
         or compiled.get("kernel_cycle_profile", {}).get("schema") != "atlas.dbg1_c00_delta32.v1"
     ):
         raise ValueError("not a profiled, source-bound, no-DRAM synthetic image")
@@ -57,10 +59,12 @@ def main() -> None:
     expected = (args.source_dir / "vmem-expected.bin").read_bytes()
     first, last = source["window_start"], source["window_end"]
     if (
-        len(initial) != len(expected) or len(initial) != last - first
+        len(initial) != len(expected)
+        or len(initial) != last - first
         or digest(initial) != source["input_window_sha256"]
         or digest(expected) != source["expected_window_sha256"]
-        or first < 0 or last > 1048576
+        or first < 0
+        or last > 1048576
     ):
         raise ValueError("source VMEM window differs")
     if digest(args.fixture_npz.read_bytes()) != source["fixture_sha256"]:
@@ -110,25 +114,29 @@ def main() -> None:
             mismatch = next(i for i, (got, want) in enumerate(zip(observed, full_expected, strict=True)) if got != want)
             raise ValueError(f"output or full-VMEM guard differs at {mismatch:#x}")
         busy = {type(unit).__name__: unit.busy_cycles for unit in core.exus if hasattr(unit, "busy_cycles")}
-        if (
-            busy["MatrixExecutionUnitSystolic"] <= 0
-            or any(busy[name] for name in ("MatrixExecutionUnitInner", "VectorExecutionUnit", "DmaExecutionUnit"))
+        if busy["MatrixExecutionUnitSystolic"] <= 0 or any(
+            busy[name] for name in ("MatrixExecutionUnitInner", "VectorExecutionUnit", "DmaExecutionUnit")
         ):
             raise ValueError(f"MXU0 isolation failed: {busy}")
         cycles = core.cycle_count - start
         target_cycles = core.arch_state.read_csrf(0xC11)
         if core.arch_state.read_csrf(0xC10) != 1 or not cycles - 16 <= target_cycles <= cycles:
             raise ValueError("compiler profile window failed")
-        samples.append({
-            "seed": seed,
-            "device_cycles": cycles,
-            "kernel_cycle_delta32_dbg1": target_cycles,
-            "instruction_csr": core.arch_state.read_csrf(0xC01),
-            "prelaunch_full_vmem_sha256": prelaunch_sha,
-            "checked_full_vmem_sha256": digest(observed),
-            "unit_busy_cycles": busy,
-        })
-    if any({k: v for k, v in row.items() if k != "seed"} != {k: v for k, v in samples[0].items() if k != "seed"} for row in samples[1:]):
+        samples.append(
+            {
+                "seed": seed,
+                "device_cycles": cycles,
+                "kernel_cycle_delta32_dbg1": target_cycles,
+                "instruction_csr": core.arch_state.read_csrf(0xC01),
+                "prelaunch_full_vmem_sha256": prelaunch_sha,
+                "checked_full_vmem_sha256": digest(observed),
+                "unit_busy_cycles": busy,
+            }
+        )
+    if any(
+        {k: v for k, v in row.items() if k != "seed"} != {k: v for k, v in samples[0].items() if k != "seed"}
+        for row in samples[1:]
+    ):
         raise ValueError("seeded model replays differ")
     target_cycles = samples[0]["kernel_cycle_delta32_dbg1"]
     receipt = {
@@ -155,12 +163,16 @@ def main() -> None:
         "checked_full_vmem_bytes": 1048576,
     }
     args.out.write_text(json.dumps(receipt, indent=2) + "\n")
-    print(json.dumps({
-        "repeats": repeats,
-        "target_cycles": target_cycles,
-        "instret": samples[0]["instruction_csr"],
-        "synthetic_peak_fraction": receipt["synthetic_nominal_mxu0_peak_fraction"],
-    }))
+    print(
+        json.dumps(
+            {
+                "repeats": repeats,
+                "target_cycles": target_cycles,
+                "instret": samples[0]["instruction_csr"],
+                "synthetic_peak_fraction": receipt["synthetic_nominal_mxu0_peak_fraction"],
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

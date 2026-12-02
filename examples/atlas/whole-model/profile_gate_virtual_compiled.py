@@ -118,13 +118,13 @@ def main() -> None:
         if busy["DmaExecutionUnit"]:
             raise ValueError("DMA was active")
         sample = {
-                "device_cycles": core.cycle_count - start,
-                "cycle_csr": core.arch_state.read_csrf(0xC00),
-                "instruction_csr": core.arch_state.read_csrf(0xC01),
-                "unit_busy_cycles": busy,
-                "output_sha256": digest(observed[slots["gate_output"] * 4 : slots["gate_output"] * 4 + 2048]),
-                "checked_full_vmem_sha256": digest(observed),
-            }
+            "device_cycles": core.cycle_count - start,
+            "cycle_csr": core.arch_state.read_csrf(0xC00),
+            "instruction_csr": core.arch_state.read_csrf(0xC01),
+            "unit_busy_cycles": busy,
+            "output_sha256": digest(observed[slots["gate_output"] * 4 : slots["gate_output"] * 4 + 2048]),
+            "checked_full_vmem_sha256": digest(observed),
+        }
         if profile_contract is not None:
             sampled_cycle = core.arch_state.read_csrf(0xC11)
             completed = core.arch_state.read_csrf(0xC10)

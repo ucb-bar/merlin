@@ -101,12 +101,18 @@ class FloatBoundarySpec:
             raise ValueError("RTL FP8Pack needs its BF16/E8M0/E4M3 code contract")
         if self.underflow_rounding not in {"flush-before-rounding", "round-normal-significand-then-flush"}:
             raise ValueError("unsupported underflow rounding policy")
-        if self.underflow_rounding != "flush-before-rounding" and (not self.flush_below_normal or self.direction != "encode"):
+        if self.underflow_rounding != "flush-before-rounding" and (
+            not self.flush_below_normal or self.direction != "encode"
+        ):
             raise ValueError("normal-significand underflow rounding requires a flushing encode")
         previous_column = 0
         for start, stop, exponent in self.column_scale_exponents:
-            if (any(type(value) is not int for value in (start, stop, exponent))
-                    or start != previous_column or stop <= start or not -64 <= exponent <= 64):
+            if (
+                any(type(value) is not int for value in (start, stop, exponent))
+                or start != previous_column
+                or stop <= start
+                or not -64 <= exponent <= 64
+            ):
                 raise ValueError("column scales must form a contiguous partition with bounded exponents")
             if self.direction == "encode" and not -32 <= exponent <= 32:
                 raise ValueError("column encode scale outside [-32,32]")
@@ -154,16 +160,27 @@ class FloatBoundarySpec:
 
     def scalar_panel(self, exponent: int) -> "FloatBoundarySpec":
         from dataclasses import replace
-        return replace(self, column_scale_exponents=(), **{
-            "pre_encode_scale_exponent" if self.direction == "encode" else "post_decode_scale_exponent": exponent})
+
+        return replace(
+            self,
+            column_scale_exponents=(),
+            **{"pre_encode_scale_exponent" if self.direction == "encode" else "post_decode_scale_exponent": exponent},
+        )
 
     def _column_convert(self, values: np.ndarray) -> np.ndarray:
         if values.ndim != 2 or values.shape[self.scale_axis] != self.column_scale_exponents[-1][1]:
             raise ValueError("column scale partition differs from complete tensor shape")
-        slices = [(slice(start, stop), slice(None)) if self.scale_axis == 0 else (slice(None), slice(start, stop))
-                  for start, stop, _exponent in self.column_scale_exponents]
-        return np.concatenate([getattr(self.scalar_panel(exponent), self.direction)(values[window])
-                               for window, (_start, _stop, exponent) in zip(slices, self.column_scale_exponents, strict=True)], axis=self.scale_axis)
+        slices = [
+            (slice(start, stop), slice(None)) if self.scale_axis == 0 else (slice(None), slice(start, stop))
+            for start, stop, _exponent in self.column_scale_exponents
+        ]
+        return np.concatenate(
+            [
+                getattr(self.scalar_panel(exponent), self.direction)(values[window])
+                for window, (_start, _stop, exponent) in zip(slices, self.column_scale_exponents, strict=True)
+            ],
+            axis=self.scale_axis,
+        )
 
     def encode(self, source: np.ndarray) -> np.ndarray:
         """Return logical code elements, before any target physical packing."""
@@ -202,8 +219,11 @@ class FloatBoundarySpec:
             threshold = min_value
             if self.underflow_rounding == "round-normal-significand-then-flush":
                 threshold *= 1.0 - 2.0 ** (-mb - 2)
-                values = np.where((np.abs(values) >= threshold) & (np.abs(values) < min_value),
-                                  np.copysign(np.float32(min_value), values), values)
+                values = np.where(
+                    (np.abs(values) >= threshold) & (np.abs(values) < min_value),
+                    np.copysign(np.float32(min_value), values),
+                    values,
+                )
             values = np.where(np.abs(values) < threshold, np.copysign(np.float32(0), values), values)
         codes = float_to_codes(values, self.format).reshape(source.shape)
         if self.canonicalize_negative_zero:

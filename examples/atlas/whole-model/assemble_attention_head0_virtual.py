@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-
 from profile_attention32_pretrained_vmem import bf16_to_float, fp8_to_float
 from profile_attention32_vmem import digest
 from profile_attention_k32_masked_virtual import logical_bf16
@@ -20,8 +19,11 @@ def main() -> None:
     parser.add_argument("--fixture-receipt", required=True, type=Path)
     parser.add_argument("--target", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--optimized-receipts", action="store_true",
-                        help="assemble the main compiler's independently replayed query receipts")
+    parser.add_argument(
+        "--optimized-receipts",
+        action="store_true",
+        help="assemble the main compiler's independently replayed query receipts",
+    )
     args = parser.parse_args()
     directory = Path(__file__).parent
     source_receipt = json.loads(args.fixture_receipt.read_text())
@@ -37,40 +39,41 @@ def main() -> None:
         target_path = directory / f"{prefix}_target.bin"
         receipt = json.loads(receipt_path.read_text())
         data = target_path.read_bytes()
-        if (digest(data) != receipt["target_sha256"] or len(data) != 22528
-                or receipt["board_runs"] != 0 or receipt["requires_dram"]):
+        if (
+            digest(data) != receipt["target_sha256"]
+            or len(data) != 22528
+            or receipt["board_runs"] != 0
+            or receipt["requires_dram"]
+        ):
             raise ValueError(f"wrong model target for query block {block}")
         proof = receipt
         if args.optimized_receipts and not all(
-            sample.get("independent_mxu1_pv_both_tiles_exact", False)
-            for sample in receipt["samples"]
+            sample.get("independent_mxu1_pv_both_tiles_exact", False) for sample in receipt["samples"]
         ):
             original = json.loads((directory / f"{prefix}_receipt.json").read_text())
-            if (original["target_sha256"] != receipt["target_sha256"]
-                    or original["source_sha256"] != receipt["source_sha256"]):
+            if (
+                original["target_sha256"] != receipt["target_sha256"]
+                or original["source_sha256"] != receipt["source_sha256"]
+            ):
                 raise ValueError("optimized query target lacks matching independent arithmetic proof")
             proof = original
-        if not all(sample.get("independent_mxu1_pv_both_tiles_exact", False)
-                   for sample in proof["samples"]):
+        if not all(sample.get("independent_mxu1_pv_both_tiles_exact", False) for sample in proof["samples"]):
             raise ValueError(f"missing independent MXU1 proof for block {block}")
         p_tiles = [
-            np.frombuffer(data[tile * 3072:tile * 3072 + 1024],
-                          dtype=np.uint8).reshape(32, 32)
-            for tile in range(6)
+            np.frombuffer(data[tile * 3072 : tile * 3072 + 1024], dtype=np.uint8).reshape(32, 32) for tile in range(6)
         ]
         probabilities.append(np.concatenate(p_tiles, axis=1)[:rows, :163])
-        output_tiles = [
-            logical_bf16(data[18432 + output * 2048:20480 + output * 2048])
-            for output in range(2)
-        ]
+        output_tiles = [logical_bf16(data[18432 + output * 2048 : 20480 + output * 2048]) for output in range(2)]
         outputs.append(np.concatenate(output_tiles, axis=1)[:rows, :])
-        input_receipts.append({
-            "query_block": block,
-            "receipt_sha256": digest(receipt_path.read_bytes()),
-            "target_sha256": receipt["target_sha256"],
-            "program_sha256": receipt["program_sha256"],
-            "cycles": receipt["samples"][0]["cycles"],
-        })
+        input_receipts.append(
+            {
+                "query_block": block,
+                "receipt_sha256": digest(receipt_path.read_bytes()),
+                "target_sha256": receipt["target_sha256"],
+                "program_sha256": receipt["program_sha256"],
+                "cycles": receipt["samples"][0]["cycles"],
+            }
+        )
     if input_receipts[0]["program_sha256"] != input_receipts[1]["program_sha256"]:
         raise ValueError("query blocks did not run the same compiled image")
     p_codes = np.concatenate(probabilities, axis=0)
@@ -101,8 +104,7 @@ def main() -> None:
         "p_row_sum_min": float(np.min(p.sum(axis=1))),
         "p_row_sum_max": float(np.max(p.sum(axis=1))),
     }
-    if (diagnostics["p_max_abs_vs_quantized_fp32"] > 0.1
-            or diagnostics["out_max_abs_vs_quantized_fp32"] > 0.04):
+    if diagnostics["p_max_abs_vs_quantized_fp32"] > 0.1 or diagnostics["out_max_abs_vs_quantized_fp32"] > 0.04:
         raise ValueError(f"assembled head differs from independent FP32 oracle: {diagnostics}")
     target = p_codes.tobytes() + out_words.astype("<u2").tobytes()
     if args.target.exists() and args.target.read_bytes() != target:
@@ -125,10 +127,7 @@ def main() -> None:
         "total_model_cycles": sum(row["cycles"] for row in input_receipts),
         "diagnostics": diagnostics,
         "requires_dram": False,
-        "runtime_boundary": (
-            "Q BF16, K FP8 and V FP8 are staged source fixtures; "
-            "projections are not connected"
-        ),
+        "runtime_boundary": ("Q BF16, K FP8 and V FP8 are staged source fixtures; projections are not connected"),
     }
     args.out.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"cycles": report["total_model_cycles"], "diagnostics": diagnostics}))

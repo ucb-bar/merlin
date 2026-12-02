@@ -9,7 +9,11 @@ import pytest
 from merlin.compile.semantic_application import CompiledCRegion, compile_semantic_application
 from merlin.semantic_compiler import materialization
 from merlin.semantic_compiler.materialization import (
-    cached_tool_output, canonical_request_record, materialization_session, materialization_key, materialization_region,
+    cached_tool_output,
+    canonical_request_record,
+    materialization_key,
+    materialization_region,
+    materialization_session,
 )
 from merlin.tests.ir.test_semantic_regions import graph, plan_for
 
@@ -20,7 +24,8 @@ def encoded(value):
 
 def tool(invoke, *, data=b"input", identity=None, namespace="synthetic.compiler"):
     return cached_tool_output(
-        namespace=namespace, input_bytes=data,
+        namespace=namespace,
+        input_bytes=data,
         compilation_identity=identity or {"executable_sha256": "tool-1", "argv": ["--compile"]},
         invoke=invoke,
     )
@@ -120,8 +125,9 @@ class SyntheticAdapter:
             return b"return 0;"
 
         body = tool(
-            invoke, data=getattr(self, "exact_tool_input", None) or encoded(
-                canonical_request_record(region, source_identity_policy="provenance")),
+            invoke,
+            data=getattr(self, "exact_tool_input", None)
+            or encoded(canonical_request_record(region, source_identity_policy="provenance")),
             identity={"executable_sha256": "synthetic-1", "limits": limits},
         )
         return self._export(region, name, body)
@@ -136,12 +142,16 @@ class SyntheticAdapter:
     def _export(self, region, name, body):
         declaration = f"int {name}(void *,const void *const *,void *const *);\n"
         implementation = (
-            f"/* {region.digest()} */\n"
-            f"int {name}(void *c,const void *const *i,void *const *o){{{body.decode()}}}\n"
+            f"/* {region.digest()} */\nint {name}(void *c,const void *const *i,void *const *o){{{body.decode()}}}\n"
         )
         return CompiledCRegion(
-            name, name + ".h", tuple(key for key, _ in region.input_storages), region.outputs,
-            {name + ".h": declaration.encode(), name + ".c": implementation.encode()}, (), (),
+            name,
+            name + ".h",
+            tuple(key for key, _ in region.input_storages),
+            region.outputs,
+            {name + ".h": declaration.encode(), name + ".c": implementation.encode()},
+            (),
+            (),
             {"request_digest": region.digest(), "original_outputs": list(region.outputs)},
         )
 
@@ -149,7 +159,9 @@ class SyntheticAdapter:
 @pytest.mark.parametrize("supported", [True, False])
 @pytest.mark.parametrize("constant_tool_input", [False, True])
 @pytest.mark.parametrize("identity_hook", [False, True])
-def test_application_cached_and_fresh_publications_match_every_byte(tmp_path, supported, constant_tool_input, identity_hook):
+def test_application_cached_and_fresh_publications_match_every_byte(
+    tmp_path, supported, constant_tool_input, identity_hook
+):
     source = graph()
     snapshot_root = tmp_path / "snapshot"
     snapshot_root.mkdir()
@@ -167,15 +179,24 @@ def test_application_cached_and_fresh_publications_match_every_byte(tmp_path, su
         stats = {}
         output = tmp_path / ("cached" if enabled else "fresh")
         compile_semantic_application(
-            source, adapter=adapter, snapshot=snapshot, target_source=tmp_path,
-            destination=output, limits={"max_candidates": 5}, name="test_application", capacity=4096,
-            allow_host_only=True, reuse_materializations=enabled, materialization_stats=stats,
+            source,
+            adapter=adapter,
+            snapshot=snapshot,
+            target_source=tmp_path,
+            destination=output,
+            limits={"max_candidates": 5},
+            name="test_application",
+            capacity=4096,
+            allow_host_only=True,
+            reuse_materializations=enabled,
+            materialization_stats=stats,
         )
         assert adapter.compiles == adapter.replays == stats["region_calls"] == stats["calls"] == 4
         assert adapter.tool_calls == stats["misses"] == (3 if enabled and supported and identity_hook else 4)
         assert stats["hits"] == (1 if enabled and supported and identity_hook else 0)
-        results.append({path.relative_to(output).as_posix(): path.read_bytes()
-                        for path in output.rglob("*") if path.is_file()})
+        results.append(
+            {path.relative_to(output).as_posix(): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+        )
     assert results[0] == results[1]
 
 
@@ -183,9 +204,24 @@ def test_cli_exposes_fresh_application_baseline():
     from merlin.targetgen.cli import build_parser
 
     arguments = [
-        "native-compile", "--engine", "merlin_native", "--support", "synthetic", "--snapshot", "snapshot",
-        "--application", "--compile-inputs", "inputs", "--abi", "auto", "--target-source", "target",
-        "--mode", "diagnostic", "--out", "output",
+        "native-compile",
+        "--engine",
+        "merlin_native",
+        "--support",
+        "synthetic",
+        "--snapshot",
+        "snapshot",
+        "--application",
+        "--compile-inputs",
+        "inputs",
+        "--abi",
+        "auto",
+        "--target-source",
+        "target",
+        "--mode",
+        "diagnostic",
+        "--out",
+        "output",
     ]
     parser = build_parser()
     defaults = parser.parse_args(arguments)
@@ -199,7 +235,9 @@ def test_cli_exposes_fresh_application_baseline():
 
 @pytest.mark.parametrize("collide", [False, True])
 @pytest.mark.parametrize("identity_hook", [False, True])
-def test_region_materialization_reduces_real_compile_calls_and_retains_publications(tmp_path, monkeypatch, collide, identity_hook):
+def test_region_materialization_reduces_real_compile_calls_and_retains_publications(
+    tmp_path, monkeypatch, collide, identity_hook
+):
     identities, canonical_sources = [], []
 
     class RebindingAdapter(SyntheticAdapter):
@@ -233,9 +271,18 @@ def test_region_materialization_reduces_real_compile_calls_and_retains_publicati
             adapter.materialization_identity = None
         output = tmp_path / str(enabled)
         compile_semantic_application(
-            graph(), adapter=adapter, snapshot=SimpleNamespace(root=snapshot_root), target_source=tmp_path,
-            destination=output, limits={"max_candidates": 5}, name="test_application", capacity=4096,
-            allow_host_only=True, reuse_region_materializations=enabled, materialization_stats=stats)
+            graph(),
+            adapter=adapter,
+            snapshot=SimpleNamespace(root=snapshot_root),
+            target_source=tmp_path,
+            destination=output,
+            limits={"max_candidates": 5},
+            name="test_application",
+            capacity=4096,
+            allow_host_only=True,
+            reuse_region_materializations=enabled,
+            materialization_stats=stats,
+        )
         shared = enabled and identity_hook
         assert adapter.compiles == stats["region_compiles"] == (3 if shared else 4)
         assert stats["region_calls"] == adapter.replays == 4
@@ -246,8 +293,9 @@ def test_region_materialization_reduces_real_compile_calls_and_retains_publicati
         assert len(identities) == (8 if identity_hook else 0)
         if enabled:
             assert all(bool(source.source_identity) == (not identity_hook) for source in canonical_sources)
-        publications.append({path.relative_to(output).as_posix(): path.read_bytes()
-                             for path in output.rglob("*") if path.is_file()})
+        publications.append(
+            {path.relative_to(output).as_posix(): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+        )
     assert all(publication == publications[0] for publication in publications)
 
 
@@ -268,21 +316,34 @@ def test_target_can_decline_checked_materialization_without_repeating_probe(tmp_
     (snapshot_root / "manifest.json").write_bytes(b"snapshot")
     adapter, stats = DecliningAdapter(), {}
     compile_semantic_application(
-        graph(), adapter=adapter, snapshot=SimpleNamespace(root=snapshot_root), target_source=tmp_path,
-        destination=tmp_path / "output", limits={}, name="test_application", capacity=4096,
-        allow_host_only=True, reuse_region_materializations=True, materialization_stats=stats)
+        graph(),
+        adapter=adapter,
+        snapshot=SimpleNamespace(root=snapshot_root),
+        target_source=tmp_path,
+        destination=tmp_path / "output",
+        limits={},
+        name="test_application",
+        capacity=4096,
+        allow_host_only=True,
+        reuse_region_materializations=True,
+        materialization_stats=stats,
+    )
     assert adapter.compiles == stats["region_compiles"] == 7  # Three canonical probes, four original requests.
     assert adapter.replays == stats["region_calls"] == 4
     assert stats["region_materializations"] == 3 and stats["region_hits"] == 0
 
 
 def test_canonical_region_partition_semantics_provenance_and_collisions(monkeypatch):
-    from merlin.tests.ir.test_materialization import request
     from merlin.semantic_compiler.codegen import CodegenOptions
+    from merlin.tests.ir.test_materialization import request
 
     def region_key(source, **overrides):
-        kwargs = dict(target_choice={"engine": "synthetic"}, options=CodegenOptions(),
-                      compilation_identity={"revision": "test-1"}, source_identity_policy="provenance")
+        kwargs = dict(
+            target_choice={"engine": "synthetic"},
+            options=CodegenOptions(),
+            compilation_identity={"revision": "test-1"},
+            source_identity_policy="provenance",
+        )
         kwargs.update(overrides)
         return materialization_key(source, **kwargs)
 
@@ -299,10 +360,12 @@ def test_canonical_region_partition_semantics_provenance_and_collisions(monkeypa
         for region, output in ((request("b", source_identity="other"), b"first"), (changed, b"second")):
             with materialization_region(region_key(region)):
                 assert tool(lambda: pytest.fail("canonical region missed")) == output
-        for overrides in ({"source_identity_policy": "preserve"},
-                          {"compilation_identity": {"revision": "test-2"}},
-                          {"target_choice": {"engine": "other"}},
-                          {"options": CodegenOptions(io_memory_bytes=4096)}):
+        for overrides in (
+            {"source_identity_policy": "preserve"},
+            {"compilation_identity": {"revision": "test-2"}},
+            {"target_choice": {"engine": "other"}},
+            {"options": CodegenOptions(io_memory_bytes=4096)},
+        ):
             with materialization_region(region_key(source, **overrides)):
                 assert tool(lambda: b"distinct") == b"distinct"
     assert stats["misses"] == 6 and stats["hits"] == 2
@@ -332,10 +395,13 @@ class SubprocessAdapter(SyntheticAdapter):
         import os
         import subprocess
         import sys
-        program = ("from pathlib import Path;import sys;"
-                   "p=Path(sys.argv[1]);"
-                   "f=p.open('ab');f.write(b'child\\n');f.close();"
-                   "sys.stdout.buffer.write(b'return 0;')")
+
+        program = (
+            "from pathlib import Path;import sys;"
+            "p=Path(sys.argv[1]);"
+            "f=p.open('ab');f.write(b'child\\n');f.close();"
+            "sys.stdout.buffer.write(b'return 0;')"
+        )
         command = [sys.executable, "-c", program, str(self.child_log)]
 
         def invoke():
@@ -344,8 +410,10 @@ class SubprocessAdapter(SyntheticAdapter):
             return result.stdout
 
         return cached_tool_output(
-            namespace="synthetic.child.compiler", input_bytes=b"same exact input",
-            compilation_identity={"command": command, "environment": dict(os.environ)}, invoke=invoke,
+            namespace="synthetic.child.compiler",
+            input_bytes=b"same exact input",
+            compilation_identity={"command": command, "environment": dict(os.environ)},
+            invoke=invoke,
         )
 
     def compile_region(self, snapshot, region, alternative, name, segments, target_source, limits):
@@ -359,8 +427,8 @@ class SubprocessAdapter(SyntheticAdapter):
 
 @pytest.mark.parametrize("supported", [False, True])
 def test_cli_compile_report_includes_actual_source_replay_tool_processes(tmp_path, monkeypatch, supported):
-    from merlin.targetgen import native_application
     from merlin.compile.semantic_application import verify_semantic_application
+    from merlin.targetgen import native_application
 
     source = graph()
     snapshot_root = tmp_path / "snapshot"
@@ -384,12 +452,23 @@ def test_cli_compile_report_includes_actual_source_replay_tool_processes(tmp_pat
         staged = SimpleNamespace(program_sha256="source")
         monkeypatch.setattr(native_application, "_source", lambda *args: (staged, source, adapter, None, None, None))
         output = tmp_path / ("cached" if enabled else "fresh")
-        args = SimpleNamespace(abi="auto", application_memory_bytes=4096, out=str(output),
-                               status_file=None, target_source=str(tmp_path), application_name="process_test",
-                               materialization_cache=enabled, no_materialization_cache=False,
-                               engine="merlin_native", support="synthetic")
+        args = SimpleNamespace(
+            abi="auto",
+            application_memory_bytes=4096,
+            out=str(output),
+            status_file=None,
+            target_source=str(tmp_path),
+            application_name="process_test",
+            materialization_cache=enabled,
+            no_materialization_cache=False,
+            engine="merlin_native",
+            support="synthetic",
+        )
         report = native_application.compile_application_report(
-            args, binding=object(), snapshot=snapshot, limits={"candidates": 5},
+            args,
+            binding=object(),
+            snapshot=snapshot,
+            limits={"candidates": 5},
             write_status=lambda *args: None,
         )
         expected = 7 if enabled and supported else 8
@@ -402,14 +481,21 @@ def test_cli_compile_report_includes_actual_source_replay_tool_processes(tmp_pat
         assert stats["compilation"]["calls"] == stats["verification"]["calls"] == 4
         assert stats["verification"]["hits"] == 0
         assert stats["verification"]["misses"] == 4
-        results.append({path.relative_to(output).as_posix(): path.read_bytes()
-                        for path in output.rglob("*") if path.is_file()})
+        results.append(
+            {path.relative_to(output).as_posix(): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+        )
         # A later verification owns a fresh cache and reauthenticates all four
         # exports. It never borrows a previous compile invocation's storage.
         later_stats = {}
         verify_semantic_application(
-            source, adapter=adapter, snapshot=snapshot, target_source=tmp_path, artifact=output,
-            allow_host_only=True, reuse_materializations=enabled, materialization_stats=later_stats,
+            source,
+            adapter=adapter,
+            snapshot=snapshot,
+            target_source=tmp_path,
+            artifact=output,
+            allow_host_only=True,
+            reuse_materializations=enabled,
+            materialization_stats=later_stats,
         )
         later_expected = 4
         assert len(child_log.read_bytes().splitlines()) == expected + later_expected
@@ -421,9 +507,24 @@ def test_cli_compile_report_includes_actual_source_replay_tool_processes(tmp_pat
 def test_verify_cli_exposes_fresh_application_replay_baseline():
     from merlin.targetgen.cli import build_parser
 
-    arguments = ["native-verify", "--engine", "merlin_native", "--support", "synthetic",
-                 "--snapshot", "snapshot", "--application", "--compile-inputs", "inputs",
-                 "--mode", "diagnostic", "--artifact", "artifact", "--out", "status"]
+    arguments = [
+        "native-verify",
+        "--engine",
+        "merlin_native",
+        "--support",
+        "synthetic",
+        "--snapshot",
+        "snapshot",
+        "--application",
+        "--compile-inputs",
+        "inputs",
+        "--mode",
+        "diagnostic",
+        "--artifact",
+        "artifact",
+        "--out",
+        "status",
+    ]
     parser = build_parser()
     defaults = parser.parse_args(arguments)
     assert defaults.no_materialization_cache is False
@@ -455,14 +556,24 @@ def test_region_and_tool_reuse_default_off_and_enable_independently(tmp_path):
         adapter, stats = DefaultAdapter(), {}
         output = tmp_path / label
         compile_semantic_application(
-            graph(), adapter=adapter, snapshot=SimpleNamespace(root=snapshot_root), target_source=tmp_path,
-            destination=output, limits={}, name="test_application", capacity=4096, allow_host_only=True,
-            **options, materialization_stats=stats)
+            graph(),
+            adapter=adapter,
+            snapshot=SimpleNamespace(root=snapshot_root),
+            target_source=tmp_path,
+            destination=output,
+            limits={},
+            name="test_application",
+            capacity=4096,
+            allow_host_only=True,
+            **options,
+            materialization_stats=stats,
+        )
         assert adapter.compiles == stats["region_compiles"] == (3 if region_reuse else 4)
         assert stats["region_materializations"] == (3 if region_reuse else 0)
         assert stats["region_hits"] == (1 if region_reuse else 0)
-        publications.append({path.relative_to(output).as_posix(): path.read_bytes()
-                             for path in output.rglob("*") if path.is_file()})
+        publications.append(
+            {path.relative_to(output).as_posix(): path.read_bytes() for path in output.rglob("*") if path.is_file()}
+        )
     assert all(publication == publications[0] for publication in publications)
 
 
@@ -485,8 +596,12 @@ def test_verification_cannot_join_or_populate_an_enabled_compile_cache(tmp_path,
     with materialization_session(enabled=True) as compile_stats:
         assert tool(invoke) == b"checked"
         semantic_application.verify_semantic_application(
-            object(), adapter=SimpleNamespace(supports_materialization_cache=True), snapshot=None,
-            target_source=tmp_path, artifact=tmp_path, reuse_materializations=reuse,
+            object(),
+            adapter=SimpleNamespace(supports_materialization_cache=True),
+            snapshot=None,
+            target_source=tmp_path,
+            artifact=tmp_path,
+            reuse_materializations=reuse,
             materialization_stats=stats,
         )
         assert tool(lambda: pytest.fail("verification replaced compile cache")) == b"checked"
@@ -512,21 +627,34 @@ def test_cli_cache_flags_are_independent_and_global_disable_wins(tmp_path, monke
     monkeypatch.setattr(native_application, "compile_semantic_application", compile_source)
     for index, (tools, regions) in enumerate(((False, False), (True, False), (False, True), (True, True))):
         args = SimpleNamespace(
-            abi="auto", application_memory_bytes=4096, out=str(tmp_path / str(index)), status_file=None,
-            target_source=str(tmp_path), application_name="flags", engine="merlin_native", support="synthetic",
-            materialization_cache=tools, region_materialization_cache=regions, no_materialization_cache=disabled,
+            abi="auto",
+            application_memory_bytes=4096,
+            out=str(tmp_path / str(index)),
+            status_file=None,
+            target_source=str(tmp_path),
+            application_name="flags",
+            engine="merlin_native",
+            support="synthetic",
+            materialization_cache=tools,
+            region_materialization_cache=regions,
+            no_materialization_cache=disabled,
         )
         native_application.compile_application_report(
-            args, binding=object(), snapshot=SimpleNamespace(profile=SimpleNamespace(target_identity="test")),
-            limits={}, write_status=lambda *args: None,
+            args,
+            binding=object(),
+            snapshot=SimpleNamespace(profile=SimpleNamespace(target_identity="test")),
+            limits={},
+            write_status=lambda *args: None,
         )
-    assert selected == ([(False, False)] * 4 if disabled else
-                        [(False, False), (True, False), (False, True), (True, True)])
+    assert selected == (
+        [(False, False)] * 4 if disabled else [(False, False), (True, False), (False, True), (True, True)]
+    )
 
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_deterministic_receipts_are_explicit_target_scope(tmp_path, monkeypatch, enabled):
     from contextlib import contextmanager
+
     from merlin.compile import semantic_application
 
     active = []
@@ -545,10 +673,20 @@ def test_deterministic_receipts_are_explicit_target_scope(tmp_path, monkeypatch,
         return "published"
 
     monkeypatch.setattr(semantic_application, "_compile_semantic_application", compile_source)
-    assert semantic_application.compile_semantic_application(
-        object(), adapter=SimpleNamespace(publication_options=publication_options), snapshot=None,
-        target_source=tmp_path, destination=tmp_path, limits={}, name="scope", capacity=1,
-        deterministic_receipts=enabled) == "published"
+    assert (
+        semantic_application.compile_semantic_application(
+            object(),
+            adapter=SimpleNamespace(publication_options=publication_options),
+            snapshot=None,
+            target_source=tmp_path,
+            destination=tmp_path,
+            limits={},
+            name="scope",
+            capacity=1,
+            deterministic_receipts=enabled,
+        )
+        == "published"
+    )
     assert active == []
 
 
@@ -557,12 +695,21 @@ def test_deterministic_receipts_require_target_capability(tmp_path):
 
     with pytest.raises(ValueError, match="target does not support"):
         compile_semantic_application(
-            object(), adapter=object(), snapshot=None, target_source=tmp_path, destination=tmp_path,
-            limits={}, name="scope", capacity=1, deterministic_receipts=True)
+            object(),
+            adapter=object(),
+            snapshot=None,
+            target_source=tmp_path,
+            destination=tmp_path,
+            limits={},
+            name="scope",
+            capacity=1,
+            deterministic_receipts=True,
+        )
 
 
 def test_publication_scope_failure_preserves_error_and_clears_stats(tmp_path):
     from contextlib import contextmanager
+
     from merlin.compile.semantic_application import compile_semantic_application
 
     @contextmanager
@@ -573,7 +720,15 @@ def test_publication_scope_failure_preserves_error_and_clears_stats(tmp_path):
     stats = {"stale": True}
     with pytest.raises(ValueError, match="publication refused"):
         compile_semantic_application(
-            object(), adapter=SimpleNamespace(publication_options=publication_options), snapshot=None,
-            target_source=tmp_path, destination=tmp_path, limits={}, name="scope", capacity=1,
-            deterministic_receipts=True, materialization_stats=stats)
+            object(),
+            adapter=SimpleNamespace(publication_options=publication_options),
+            snapshot=None,
+            target_source=tmp_path,
+            destination=tmp_path,
+            limits={},
+            name="scope",
+            capacity=1,
+            deterministic_receipts=True,
+            materialization_stats=stats,
+        )
     assert stats == {}

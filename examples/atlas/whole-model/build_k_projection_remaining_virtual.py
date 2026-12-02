@@ -26,8 +26,10 @@ def build(receipt: dict, block: int) -> str:
         or receipt["source_rows"] != {"prefix": [0, 113], "expert": [113, 163]}
         or receipt["k_output_e8m0_code"] != 121
         or any(
-            [receipt["source_policies"][tag]["activation_e8m0_code"],
-             receipt["source_policies"][tag]["weight_e8m0_code"]]
+            [
+                receipt["source_policies"][tag]["activation_e8m0_code"],
+                receipt["source_policies"][tag]["weight_e8m0_code"],
+            ]
             != list(SOURCE_CODES[tag][1:3])
             for tag in SOURCE_CODES
         )
@@ -37,9 +39,11 @@ def build(receipt: dict, block: int) -> str:
     p = VirtualProgram()
     p.lines[0] = f"// Pretrained head-0 K keys{block * 32}:{min((block + 1) * 32, 163)}."
     p.lines[1] = "// Two source projection branches share K3 rows96:112/113:127."
-    p.lines[3] = p.lines[3].replace(
-        "@smolvla_attention_fullkeys_q0", f"@smolvla_head0_k_projection_block{block}"
-    ).replace("atlas.resident_vmem}", "atlas.resident_vmem, atlas.resident_full_vmem}")
+    p.lines[3] = (
+        p.lines[3]
+        .replace("@smolvla_attention_fullkeys_q0", f"@smolvla_head0_k_projection_block{block}")
+        .replace("atlas.resident_vmem}", "atlas.resident_vmem, atlas.resident_full_vmem}")
+    )
     p.next_word = K_TARGET_WORDS[block]
     p.slot("k0_target", "fp8", "output")
     p.slot("k1_target", "fp8", "output")
@@ -68,7 +72,8 @@ def build(receipt: dict, block: int) -> str:
             acc = None
             for panel in range(panels):
                 a = p.state_op(
-                    f"{tag}_a_{half}_{panel}", "virtual_restore",
+                    f"{tag}_a_{half}_{panel}",
+                    "virtual_restore",
                     [(p.slots[f"{tag}_a{panel}"], "!atlas.virtual_spill")],
                     result_type="!atlas.virtual_bf16",
                 )
@@ -83,7 +88,8 @@ def build(receipt: dict, block: int) -> str:
                 p.save("prefix_tmp", value, "bf16")
             elif tag == "expert" and len(kinds) == 2:
                 prefix_value = p.state_op(
-                    f"prefix_tmp_{half}", "virtual_restore",
+                    f"prefix_tmp_{half}",
+                    "virtual_restore",
                     [(p.slots["prefix_tmp"], "!atlas.virtual_spill")],
                     result_type="!atlas.virtual_bf16",
                 )

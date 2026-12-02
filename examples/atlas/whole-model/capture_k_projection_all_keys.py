@@ -57,12 +57,16 @@ def main() -> None:
         module = modules[name]
         if not isinstance(module, nn.Linear) or module.bias is not None:
             raise ValueError(f"{name} is not a bias-free Linear")
-        hooks.append(module.register_forward_pre_hook(
-            lambda _m, values, key=name: observed[key]["input"].append(values[0].detach().cpu().clone())
-        ))
-        hooks.append(module.register_forward_hook(
-            lambda _m, _values, value, key=name: observed[key]["output"].append(value.detach().cpu().clone())
-        ))
+        hooks.append(
+            module.register_forward_pre_hook(
+                lambda _m, values, key=name: observed[key]["input"].append(values[0].detach().cpu().clone())
+            )
+        )
+        hooks.append(
+            module.register_forward_hook(
+                lambda _m, _values, value, key=name: observed[key]["output"].append(value.detach().cpu().clone())
+            )
+        )
     try:
         with torch.inference_mode():
             session = capture.external_runtime_session()
@@ -99,7 +103,7 @@ def main() -> None:
             )
         positions = torch.arange(start, start + rows, dtype=torch.int64)[None, :]
         rotated = apply_rope(output.reshape(1, rows, heads, 64), positions)[0, :, 0, :].float().numpy()
-        if not np.array_equal(rotated, source_k[start:start + rows]):
+        if not np.array_equal(rotated, source_k[start : start + rows]):
             raise ValueError(f"{name} projection and RoPE differ from full-head K operand")
         a = activation[0].float().contiguous()
         w = weight.float().contiguous()
@@ -115,14 +119,16 @@ def main() -> None:
         panel_count = (k + 31) // 32
         freq_exp = (2.0 / 64) * torch.arange(32, dtype=torch.float32)
         radians = positions[0, :, None].float() / (10000**freq_exp)[None, :]
-        arrays.update({
-            f"{tag}_activation_bf16_words": a_words.reshape(rows, panel_count, 32).transpose(1, 0, 2).copy(),
-            f"{tag}_activation_fp8": packed_a.reshape(rows, panel_count, 32).transpose(1, 0, 2).copy(),
-            f"{tag}_weight_fp8": packed_w.reshape(64, panel_count, 32).transpose(1, 0, 2).copy(),
-            f"{tag}_cos_bf16_words": torch.cos(radians).to(torch.bfloat16).view(torch.uint16).numpy().copy(),
-            f"{tag}_sin_bf16_words": torch.sin(radians).to(torch.bfloat16).view(torch.uint16).numpy().copy(),
-            f"{tag}_source_pre_rope_fp32": output[0, :, :64].float().numpy().copy(),
-        })
+        arrays.update(
+            {
+                f"{tag}_activation_bf16_words": a_words.reshape(rows, panel_count, 32).transpose(1, 0, 2).copy(),
+                f"{tag}_activation_fp8": packed_a.reshape(rows, panel_count, 32).transpose(1, 0, 2).copy(),
+                f"{tag}_weight_fp8": packed_w.reshape(64, panel_count, 32).transpose(1, 0, 2).copy(),
+                f"{tag}_cos_bf16_words": torch.cos(radians).to(torch.bfloat16).view(torch.uint16).numpy().copy(),
+                f"{tag}_sin_bf16_words": torch.sin(radians).to(torch.bfloat16).view(torch.uint16).numpy().copy(),
+                f"{tag}_source_pre_rope_fp32": output[0, :, :64].float().numpy().copy(),
+            }
+        )
         policies[tag] = {
             "module": name,
             "full_mnk": [rows, heads * 64, k],
@@ -159,10 +165,16 @@ def main() -> None:
         "fixture_sha256": file_sha(args.out_npz),
     }
     args.out_receipt.write_text(json.dumps(receipt, indent=2) + "\n")
-    print(json.dumps({"fixture_sha256": receipt["fixture_sha256"], "policies": {
-        tag: [item["activation_e8m0_code"], item["weight_e8m0_code"]]
-        for tag, item in policies.items()
-    }}))
+    print(
+        json.dumps(
+            {
+                "fixture_sha256": receipt["fixture_sha256"],
+                "policies": {
+                    tag: [item["activation_e8m0_code"], item["weight_e8m0_code"]] for tag, item in policies.items()
+                },
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 """Independent original-FX interpreter regressions, with real layer fixtures."""
-from pathlib import Path
+
 import sys
 import unittest
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -15,13 +16,24 @@ class ReplayTests(unittest.TestCase):
         class Movement(torch.nn.Module):
             def forward(self, codes, exponents, bits):
                 return codes.reshape(2, 2).transpose(0, 1), exponents.reshape(2, 1), bits.clone()
-        program = torch.export.export(Movement(), (torch.arange(4, dtype=torch.uint8),
-                                                  torch.tensor([3, -4], dtype=torch.int32),
-                                                  torch.tensor([1, 2], dtype=torch.int64)))
+
+        program = torch.export.export(
+            Movement(),
+            (
+                torch.arange(4, dtype=torch.uint8),
+                torch.tensor([3, -4], dtype=torch.int32),
+                torch.tensor([1, 2], dtype=torch.int64),
+            ),
+        )
         interpreter = reference.Interpreter(program, reference.primitives.POLICIES)
-        inputs = [reference.raw_tensor(value) for value in (torch.arange(4, dtype=torch.uint8),
-                                                          torch.tensor([3, -4], dtype=torch.int32),
-                                                          torch.tensor([1, 2], dtype=torch.int64))]
+        inputs = [
+            reference.raw_tensor(value)
+            for value in (
+                torch.arange(4, dtype=torch.uint8),
+                torch.tensor([3, -4], dtype=torch.int32),
+                torch.tensor([1, 2], dtype=torch.int64),
+            )
+        ]
         for _ in range(2):
             outputs = interpreter.run(inputs)
             np.testing.assert_array_equal(outputs[0].raw, np.array([[0, 2], [1, 3]], np.uint8))
@@ -34,6 +46,7 @@ class ReplayTests(unittest.TestCase):
         class Identity(torch.nn.Module):
             def forward(self, value):
                 return value
+
         program = torch.export.export(Identity(), (torch.ones(2, dtype=torch.bfloat16),))
         interpreter = reference.Interpreter(program, reference.primitives.POLICIES)
         with self.assertRaisesRegex(ValueError, "raw encoding"):
@@ -43,6 +56,7 @@ class ReplayTests(unittest.TestCase):
         class Movement(torch.nn.Module):
             def forward(self, value):
                 return value.reshape(2, 2)
+
         program = torch.export.export(Movement(), (torch.arange(4, dtype=torch.uint8),))
         interpreter = reference.Interpreter(program, reference.primitives.POLICIES, retain=("*",))
         interpreter.run([np.arange(4, dtype=np.uint8)])
@@ -54,12 +68,14 @@ class ReplayTests(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.register_buffer("weight", torch.ones((2, 3), dtype=torch.bfloat16))
+
             def forward(self, value):
                 return torch.nn.functional.linear(value, self.weight)
+
         program = torch.export.export(Head(), (torch.ones((1, 3), dtype=torch.bfloat16),))
         interpreter = reference.Interpreter(program, reference.primitives.POLICIES)
         with self.assertRaisesRegex(ValueError, "explicit selected policy"):
-            interpreter.run([np.full((1, 3), 0x3f80, np.uint16)])
+            interpreter.run([np.full((1, 3), 0x3F80, np.uint16)])
 
 
 if __name__ == "__main__":

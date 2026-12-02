@@ -16,7 +16,6 @@ from time import monotonic
 
 from .allocate import Reservation, StorageBank
 
-
 _DEFAULT_ALLOCATION_TIMEOUT = object()
 _ALLOCATION_WALL_BUDGET_MS = ContextVar("buffer_allocation_wall_budget_ms", default=1000)
 
@@ -206,12 +205,13 @@ def first_fit_buffer_assignment(
         if item.name in placed:
             continue
         bank = storage[item.storage]
-        blocked = [(r.start, r.start + r.extent) for r in reservations
-                   if storage[r.storage].backing == bank.backing]
+        blocked = [(r.start, r.start + r.extent) for r in reservations if storage[r.storage].backing == bank.backing]
         for other in root_items:
             a, b = life[item.name], life[other.name]
-            if other.name in placed and storage[other.storage].backing == bank.backing and (
-                a[2] or b[2] or a[0] <= b[1] and b[0] <= a[1]
+            if (
+                other.name in placed
+                and storage[other.storage].backing == bank.backing
+                and (a[2] or b[2] or a[0] <= b[1] and b[0] <= a[1])
             ):
                 blocked.append((placed[other.name], placed[other.name] + other.extent))
         alignment = lcm(bank.alignment, item.alignment)
@@ -271,11 +271,17 @@ def allocate_buffers(
     # roots, so their fixed offsets cannot change the root ordering. A failed
     # proposal remains inconclusive and keeps the original optimization path.
     first_view = next((i for i, item in enumerate(buffers) if item.view_of is not None), len(buffers))
-    if (buffers and not reservations
-            and all(item.fixed_start is None and not item.persistent
-                    and (item.first_event, item.last_event) == (buffers[0].first_event, buffers[0].last_event)
-                    for item in buffers)
-            and all(item.view_of is not None for item in buffers[first_view:])):
+    if (
+        buffers
+        and not reservations
+        and all(
+            item.fixed_start is None
+            and not item.persistent
+            and (item.first_event, item.last_event) == (buffers[0].first_event, buffers[0].last_event)
+            for item in buffers
+        )
+        and all(item.view_of is not None for item in buffers[first_view:])
+    ):
         proposed = first_fit_buffer_assignment(buffers, banks)
         if proposed is not None:
             check_buffer_allocation(buffers, banks, proposed, reservations=reservations)

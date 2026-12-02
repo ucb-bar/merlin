@@ -55,8 +55,10 @@ def _selected() -> dict:
             "request_digest": request,
             "source_sha256": hashlib.sha256(SOURCE.encode()).hexdigest(),
             "boundary_conversions": [
-                {"source": "input0"}, {"source": "input1"},
-                {"source": "right"}, {"source": "left"},
+                {"source": "input0"},
+                {"source": "input1"},
+                {"source": "right"},
+                {"source": "left"},
             ],
         },
         "execution_plan": execution,
@@ -67,8 +69,7 @@ def test_whole_graph_bridge_preserves_ordered_c_interface() -> None:
     record, text = diagnostic_whole_graph_host_bridge(**_selected())
     module = parse_mlir_text(text)
     module.verify()
-    functions = {op.sym_name.data: op for op in module.body.block.ops
-                 if isinstance(op, func.FuncOp)}
+    functions = {op.sym_name.data: op for op in module.body.block.ops if isinstance(op, func.FuncOp)}
     assert set(functions) == {"forward", "selected_graph"}
     assert not functions["selected_graph"].body.blocks
     assert "llvm.emit_c_interface" in functions["selected_graph"].attributes
@@ -86,17 +87,20 @@ def test_whole_graph_bridge_preserves_ordered_c_interface() -> None:
     assert not record["linked"] and not record["executed"]
 
 
-@pytest.mark.parametrize("change", [
-    lambda data: data.update(program=data["program"] + "\n"),
-    lambda data: data["compilation"].update(engine="act_reference"),
-    lambda data: data["compilation"].update(binary_sha256=None),
-    lambda data: data["compilation"].update(native_check_fingerprint=None),
-    lambda data: data["selection"].update(source_outputs=["left", "right"]),
-    lambda data: data["selection"].update(graph_outputs=[1]),
-    lambda data: data["execution_plan"].update(output_addresses=[2048, 2048]),
-    lambda data: data["execution_plan"].update(output_addresses=[2048]),
-    lambda data: data["precision_plan"].update(source_sha256="0" * 64),
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: data.update(program=data["program"] + "\n"),
+        lambda data: data["compilation"].update(engine="act_reference"),
+        lambda data: data["compilation"].update(binary_sha256=None),
+        lambda data: data["compilation"].update(native_check_fingerprint=None),
+        lambda data: data["selection"].update(source_outputs=["left", "right"]),
+        lambda data: data["selection"].update(graph_outputs=[1]),
+        lambda data: data["execution_plan"].update(output_addresses=[2048, 2048]),
+        lambda data: data["execution_plan"].update(output_addresses=[2048]),
+        lambda data: data["precision_plan"].update(source_sha256="0" * 64),
+    ],
+)
 def test_whole_graph_bridge_rejects_changed_selection(change) -> None:
     data = copy.deepcopy(_selected())
     change(data)
@@ -132,17 +136,26 @@ def test_cli_bridge_checks_native_artifact_bytes_before_writing(tmp_path: Path) 
     compilation = selected["compilation"]
     compilation["binary_sha256"] = hashlib.sha256(members["program.bin"]).hexdigest()
     compilation["stage_artifacts"] = {
-        name: hashlib.sha256(members[name]).hexdigest()
-        for name in ("native-selection.json", "precision-plan.json")
+        name: hashlib.sha256(members[name]).hexdigest() for name in ("native-selection.json", "precision-plan.json")
     }
     (compiled / "manifest.json").write_text(json.dumps(compilation, sort_keys=True) + "\n")
 
     def invoke(destination: Path) -> int:
-        return cli.main([
-            "native-bridge-graph", "--linalg", str(source), "--entry", "forward",
-            "--compiled", str(compiled), "--device-symbol", "selected_graph",
-            "--out", str(destination),
-        ])
+        return cli.main(
+            [
+                "native-bridge-graph",
+                "--linalg",
+                str(source),
+                "--entry",
+                "forward",
+                "--compiled",
+                str(compiled),
+                "--device-symbol",
+                "selected_graph",
+                "--out",
+                str(destination),
+            ]
+        )
 
     good = tmp_path / "good"
     assert invoke(good) == 0
@@ -178,7 +191,8 @@ def _write_compiled(root: Path, selected: dict, layouts: dict | None = None) -> 
     compilation["binary_sha256"] = hashlib.sha256(members["program.bin"]).hexdigest()
     compilation["stage_artifacts"] = {
         name: hashlib.sha256(content).hexdigest()
-        for name, content in members.items() if name not in {"execution_plan.json", "program.bin"}
+        for name, content in members.items()
+        if name not in {"execution_plan.json", "program.bin"}
     }
     (root / "manifest.json").write_text(json.dumps(compilation, sort_keys=True) + "\n")
 
@@ -202,11 +216,21 @@ def test_cli_bridge_accepts_precision_plan_bound_before_physical_layouts(tmp_pat
     }
 
     def invoke(compiled: Path, destination: Path) -> int:
-        return cli.main([
-            "native-bridge-graph", "--linalg", str(source), "--entry", "forward",
-            "--compiled", str(compiled), "--device-symbol", "selected_graph",
-            "--out", str(destination),
-        ])
+        return cli.main(
+            [
+                "native-bridge-graph",
+                "--linalg",
+                str(source),
+                "--entry",
+                "forward",
+                "--compiled",
+                str(compiled),
+                "--device-symbol",
+                "selected_graph",
+                "--out",
+                str(destination),
+            ]
+        )
 
     def selected_after_layouts() -> dict:
         selected = _selected()
@@ -229,7 +253,10 @@ def test_cli_bridge_accepts_precision_plan_bound_before_physical_layouts(tmp_pat
     assert invoke(stale, tmp_path / "stale-bridge") == 2
 
     legacy = tmp_path / "legacy"
-    _write_compiled(legacy, selected_after_layouts(), {
-        key: value for key, value in layouts.items() if key != "request_digest"
-    } | {"schema": "merlin.physical_boundary_layouts.v1"})
+    _write_compiled(
+        legacy,
+        selected_after_layouts(),
+        {key: value for key, value in layouts.items() if key != "request_digest"}
+        | {"schema": "merlin.physical_boundary_layouts.v1"},
+    )
     assert invoke(legacy, tmp_path / "legacy-bridge") == 2

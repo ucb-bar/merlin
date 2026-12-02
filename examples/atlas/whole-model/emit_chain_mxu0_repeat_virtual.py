@@ -42,7 +42,11 @@ def prepare(fixture_path: Path, receipt_path: Path, repeats: int, output: Path) 
     with np.load(fixture_path, allow_pickle=False) as arrays:
         for name, row in capture["arrays"].items():
             value = arrays[name]
-            if list(value.shape) != row["shape"] or str(value.dtype) != row["dtype"] or digest(value.tobytes()) != row["sha256"]:
+            if (
+                list(value.shape) != row["shape"]
+                or str(value.dtype) != row["dtype"]
+                or digest(value.tobytes()) != row["sha256"]
+            ):
                 raise ValueError(f"source array changed: {name}")
         source_a = arrays["activation_fp8"].copy()
         source_w = arrays["weight_fp8"].copy()
@@ -65,7 +69,9 @@ def prepare(fixture_path: Path, receipt_path: Path, repeats: int, output: Path) 
             inputs = (f"activation_{m}", "weight_0")
             if repeat:
                 inputs += (f"acc_{m}_{repeat - 1}",)
-            nodes.append(SemanticNode(name, "atlas_mxu0_reset" if repeat == 0 else "atlas_mxu0_accumulate", inputs, acc))
+            nodes.append(
+                SemanticNode(name, "atlas_mxu0_reset" if repeat == 0 else "atlas_mxu0_accumulate", inputs, acc)
+            )
     for m in range(2):
         nodes.append(SemanticNode(f"raw_result_{m}", "atlas_mxu0_readout_bf16", (f"acc_{m}_{repeats - 1}",), bf16))
     request = KernelRequest.from_record(
@@ -73,7 +79,11 @@ def prepare(fixture_path: Path, receipt_path: Path, repeats: int, output: Path) 
             nodes=tuple(nodes),
             outputs=("raw_result_0", "raw_result_1"),
             output_storages=("vmem_bf16_tile", "vmem_bf16_tile"),
-            input_storages=(("activation_0", "vmem_fp8_tile"), ("activation_1", "vmem_fp8_tile"), ("weight_0", "vmem_fp8_tile")),
+            input_storages=(
+                ("activation_0", "vmem_fp8_tile"),
+                ("activation_1", "vmem_fp8_tile"),
+                ("weight_0", "vmem_fp8_tile"),
+            ),
             target_identity=TARGET,
             lowering_policy="strict-native",
             source_identity=(
@@ -85,7 +95,7 @@ def prepare(fixture_path: Path, receipt_path: Path, repeats: int, output: Path) 
     lines = [
         f"// Quantized-chain source panel 0, repeated {repeats} times on two M streams; diagnostic only.",
         "module {",
-        '  func.func @smolvla_chain_mxu0_repeat() -> !atlas.virtual_state attributes {atlas.resident_vmem} {',
+        "  func.func @smolvla_chain_mxu0_repeat() -> !atlas.virtual_state attributes {atlas.resident_vmem} {",
         '    %s0 = "atlas.virtual_start"() : () -> !atlas.virtual_state',
     ]
     slots = {}
@@ -111,13 +121,13 @@ def prepare(fixture_path: Path, receipt_path: Path, repeats: int, output: Path) 
         state += 1
         lines.append(
             f'    %s{state}, %{name} = "atlas.virtual_restore"(%s{state - 1}, %{name}_slot) '
-            ': (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_fp8)'
+            ": (!atlas.virtual_state, !atlas.virtual_spill) -> (!atlas.virtual_state, !atlas.virtual_fp8)"
         )
     state += 1
     lines.append(
         f'    %s{state}, %weight_handle = "atlas.virtual_mxu_load_weight"(%s{state - 1}, %weight_0) '
-        '{unit = 0 : i32} : (!atlas.virtual_state, !atlas.virtual_fp8) '
-        '-> (!atlas.virtual_state, !atlas.virtual_mxu_weight<0>)'
+        "{unit = 0 : i32} : (!atlas.virtual_state, !atlas.virtual_fp8) "
+        "-> (!atlas.virtual_state, !atlas.virtual_mxu_weight<0>)"
     )
     for repeat in range(repeats):
         for m in range(2):
@@ -134,24 +144,26 @@ def prepare(fixture_path: Path, receipt_path: Path, repeats: int, output: Path) 
                 if node.op != "atlas_mxu0_accumulate" or node.inputs != (f"activation_{m}", "weight_0", previous):
                     raise ValueError("semantic accumulation changed")
                 operands = f"%s{state}, %activation_{m}, %weight_handle, %{previous}"
-                types = "!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<0>, !atlas.virtual_mxu_acc<0>"
+                types = (
+                    "!atlas.virtual_state, !atlas.virtual_fp8, !atlas.virtual_mxu_weight<0>, !atlas.virtual_mxu_acc<0>"
+                )
                 operation = "atlas.virtual_mxu_accumulate"
             state += 1
             lines.append(
                 f'    %s{state}, %{name} = "{operation}"({operands}) : ({types}) '
-                '-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>)'
+                "-> (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>)"
             )
     for m in range(2):
         name = f"raw_result_{m}"
         state += 1
         lines.append(
             f'    %s{state}, %{name} = "atlas.virtual_mxu_readout_bf16"(%s{state - 1}, %acc_{m}_{repeats - 1}) '
-            ': (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) -> (!atlas.virtual_state, !atlas.virtual_bf16)'
+            ": (!atlas.virtual_state, !atlas.virtual_mxu_acc<0>) -> (!atlas.virtual_state, !atlas.virtual_bf16)"
         )
         state += 1
         lines.append(
             f'    %s{state} = "atlas.virtual_save"(%s{state - 1}, %{name}_slot, %{name}) '
-            ': (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_bf16) -> !atlas.virtual_state'
+            ": (!atlas.virtual_state, !atlas.virtual_spill, !atlas.virtual_bf16) -> !atlas.virtual_state"
         )
     lines.extend((f"    return %s{state} : !atlas.virtual_state", "  }", "}"))
     virtual = "\n".join(lines) + "\n"
@@ -169,7 +181,9 @@ def prepare(fixture_path: Path, receipt_path: Path, repeats: int, output: Path) 
     expected[at : at + 1024] = weight.tobytes()
     output_hashes = []
     for m in range(2):
-        raw = _physical_bf16(mxu0_raw_oracle(np.repeat(activation[m : m + 1], repeats, axis=0), np.repeat(weight[None], repeats, axis=0)))
+        raw = _physical_bf16(
+            mxu0_raw_oracle(np.repeat(activation[m : m + 1], repeats, axis=0), np.repeat(weight[None], repeats, axis=0))
+        )
         at = slots[f"raw_result_{m}"] * 4 - first
         initial[at : at + 2048] = b"\xa5" * 2048
         expected[at : at + 2048] = raw

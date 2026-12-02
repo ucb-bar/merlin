@@ -3,11 +3,12 @@
 The capture's framework golden is capture data only. Compiler intake uses the
 checked MLIR, argument signature, and parameter archive, never that golden.
 """
+
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, replace
 from hashlib import sha256
-import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -69,28 +70,43 @@ def prepare_external_capsule_parameters(
     trace are reused; this helper never re-exports, quantizes, or casts weights.
     ``staged_dir`` must be fresh and separate from ``capture_dir``.
     """
-    from xdsl.dialects.builtin import StringAttr
     from m2m.capture.bundle import write_bundle
+    from xdsl.dialects.builtin import StringAttr
+
     from merlin.compile.c_parameters import bind_application_parameters, parameter_source_identity
     from merlin.frontends.compile_inputs import (
-        load_compile_inputs, load_lifted_argument_bytes, stage_compile_inputs,
+        load_compile_inputs,
+        load_lifted_argument_bytes,
+        stage_compile_inputs,
     )
     from merlin.semantic_compiler.linalg_bridge import translate_linalg_text
 
     capture_dir, staged_dir = Path(capture_dir).absolute(), Path(staged_dir).absolute()
     source_path = Path(source_path).absolute()
     result = conversion_result
-    if (not result.ok or result.path_taken != "fx_importer" or result.module is None
-            or result.exported_program is not program or result.capture_trace is None):
+    if (
+        not result.ok
+        or result.path_taken != "fx_importer"
+        or result.module is None
+        or result.exported_program is not program
+        or result.capture_trace is None
+    ):
         raise ValueError("external parameters require the exact traced conversion of the supplied saved export")
     original_text = result.mlir_text
     original_hash = sha256(original_text.encode()).hexdigest()
     weight_reference = result.module.attributes.get("prov.weights_file")
-    if (not isinstance(weight_reference, StringAttr)
-            or Path(weight_reference.data).resolve() != (capture_dir / "weights.safetensors").resolve()):
+    if (
+        not isinstance(weight_reference, StringAttr)
+        or Path(weight_reference.data).resolve() != (capture_dir / "weights.safetensors").resolve()
+    ):
         raise ValueError("first conversion must externalize weights into the exact capture directory")
-    if (not source_path.is_file() or staged_dir.exists() or staged_dir.is_symlink()
-            or staged_dir.is_relative_to(capture_dir) or capture_dir.is_relative_to(staged_dir)):
+    if (
+        not source_path.is_file()
+        or staged_dir.exists()
+        or staged_dir.is_symlink()
+        or staged_dir.is_relative_to(capture_dir)
+        or capture_dir.is_relative_to(staged_dir)
+    ):
         raise ValueError("saved source must exist and capture/staged directories must be distinct and fresh")
     policy = dict(precision_policy)
     if policy.get("source_sha256") != original_hash:
@@ -109,9 +125,15 @@ def prepare_external_capsule_parameters(
     model.eval = lambda: model
     model.train = lambda mode=True: model
     write_bundle(
-        model, tuple(inputs), capture_dir, exported_program=program,
-        conversion_result=result, capture_trace=True, capture_regions=False,
-        source_path=source_path, quant=quantization,
+        model,
+        tuple(inputs),
+        capture_dir,
+        exported_program=program,
+        conversion_result=result,
+        capture_trace=True,
+        capture_regions=False,
+        source_path=source_path,
+        quant=quantization,
         quantization_preapplied=quantization is not None,
         metadata={"capture_quantization": "already_materialized", "read_only_buffer_arguments": readonly},
     )
@@ -137,24 +159,40 @@ def prepare_external_capsule_parameters(
         row = staged.argument_bindings[index]
         if kind in {"PARAMETER", "BUFFER"} and row["kind"] != "param":
             raise ValueError("saved immutable model tensor was not preserved as an external parameter")
-        validated.append({"argument_index": index, "source_target": name, "source_kind": kind,
-                          "staged_kind": row["kind"], "shape": list(value.shape),
-                          "dtype": str(value.dtype).removeprefix("torch."),
-                          "bytes": len(expected), "sha256": sha256(expected).hexdigest()})
-    constants = {index: data for index, data in payloads.items()
-                 if staged.argument_bindings[index]["kind"] == "constant"}
+        validated.append(
+            {
+                "argument_index": index,
+                "source_target": name,
+                "source_kind": kind,
+                "staged_kind": row["kind"],
+                "shape": list(value.shape),
+                "dtype": str(value.dtype).removeprefix("torch."),
+                "bytes": len(expected),
+                "sha256": sha256(expected).hexdigest(),
+            }
+        )
+    constants = {
+        index: data for index, data in payloads.items() if staged.argument_bindings[index]["kind"] == "constant"
+    }
     del payloads
     compiler_staged, compiler_view = staged, None
     if result.quantization_manifest is not None:
         from atlas_mlir_native.capture import compiler_input_view
+
         compiler_staged, compiler_view = compiler_input_view(staged, result.quantization_manifest)
         (capture_dir.parent / "compiler-input-view.json").write_text(json.dumps(compiler_view, indent=2) + "\n")
     translated = translate_linalg_text(
-        compiler_staged.program, entry=staged.entry, target_identity=target_identity,
-        lowering_policy="diagnostic", argument_constants=constants,
+        compiler_staged.program,
+        entry=staged.entry,
+        target_identity=target_identity,
+        lowering_policy="diagnostic",
+        argument_constants=constants,
         source_operation_translators=source_operation_translators,
     )
-    source = replace(translated.request, source_identity=parameter_source_identity(translated.request.source_identity, compiler_staged))
+    source = replace(
+        translated.request,
+        source_identity=parameter_source_identity(translated.request.source_identity, compiler_staged),
+    )
     parameters = bind_application_parameters(staged_dir, compiler_staged, source)
     if parameters is None:
         raise ValueError("external parameter mode requires immutable model parameter tensors")

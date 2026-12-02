@@ -1228,8 +1228,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = sys.argv[1:] if argv is None else argv
     ap = command.parser(
-        _RVV_DTYPES, _RUNS, "k1", ("k1", "zephyr", "spike", "verilator"),
-        discover_oot_targets="--atlas-bringup-no-dram" not in args,
+        _RVV_DTYPES,
+        _RUNS,
+        "k1",
+        ("k1", "zephyr", "spike", "verilator"),
+        discover_oot_targets="--atlas-bringup-no-dram" not in args,  # target-ok: the bringup switch skips OOT discovery
     )
     a = ap.parse_args(argv)
     if a.list_passes:

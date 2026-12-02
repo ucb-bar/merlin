@@ -10,6 +10,7 @@ This wrapper does not load a model, change its policy, quantize weights, or
 claim generated execution. Each fixed prefill/decode shape needs its own source
 capture, extraction, independent reference, compilation, and cache seam proof.
 """
+
 from __future__ import annotations
 
 from copy import copy
@@ -24,8 +25,9 @@ def empty_cache(model, batch_size=1):
     weight = model.model.embed_tokens.weight
     head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
     shape = (batch_size, config.num_key_value_heads, 0, head_dim)
-    return tuple(torch.empty(shape, dtype=torch.bfloat16, device=weight.device)
-                 for _ in range(2 * config.num_hidden_layers))
+    return tuple(
+        torch.empty(shape, dtype=torch.bfloat16, device=weight.device) for _ in range(2 * config.num_hidden_layers)
+    )
 
 
 def phase_positions_and_mask(input_ids, past_length):
@@ -58,8 +60,13 @@ def validate_phase(input_ids, position_ids, attention_mask, cache_tensors):
         raise ValueError("positions must append immediately after the consumed cache")
     if attention_mask.dtype != torch.bfloat16 or not torch.equal(attention_mask, expected_mask):
         raise ValueError("mask must be the exact unpadded BF16 causal append mask")
-    if any(value.ndim != 4 or value.dtype != torch.bfloat16 or value.shape != first.shape
-           or value.device != input_ids.device for value in cache_tensors):
+    if any(
+        value.ndim != 4
+        or value.dtype != torch.bfloat16
+        or value.shape != first.shape
+        or value.device != input_ids.device
+        for value in cache_tensors
+    ):
         raise ValueError("all layers require matching BF16 cache lengths, geometry, and device")
 
 
@@ -127,8 +134,12 @@ class TensorCacheLogits(nn.Module):
         if model.training:
             raise ValueError("source model must already be in evaluation mode")
         if decoder_layers is not None:
-            if (type(decoder_layers) is not list or len(decoder_layers) != 1
-                    or type(decoder_layers[0]) is not int or decoder_layers[0] != 0):
+            if (
+                type(decoder_layers) is not list
+                or len(decoder_layers) != 1
+                or type(decoder_layers[0]) is not int
+                or decoder_layers[0] != 0
+            ):
                 raise ValueError("decoder_layers currently requires exactly [0]")
             # Register only the declared source modules, retaining their names
             # and objects. The original full model/config remain untouched.
@@ -142,13 +153,16 @@ class TensorCacheLogits(nn.Module):
             selected.model.norm = model.model.norm
             selected.lm_head = model.lm_head
             model = selected.eval()
-        if any(getattr(layer.self_attn, "_atlas_ref_attn", {}).get("variant") != "text"
-               for layer in model.model.layers):
+        if any(
+            getattr(layer.self_attn, "_atlas_ref_attn", {}).get("variant") != "text" for layer in model.model.layers
+        ):
             raise ValueError("source attention must already carry the original reference policy")
         self.model = model
         self.layer_count = model.config.num_hidden_layers
         self.kv_heads = model.config.num_key_value_heads
-        self.head_dim = getattr(model.config, "head_dim", None) or model.config.hidden_size // model.config.num_attention_heads
+        self.head_dim = (
+            getattr(model.config, "head_dim", None) or model.config.hidden_size // model.config.num_attention_heads
+        )
 
     def forward(self, input_ids, position_ids, attention_mask, *cache_tensors):
         if len(cache_tensors) != 2 * self.layer_count:
@@ -174,9 +188,14 @@ class TensorCacheLogits(nn.Module):
         hidden = self.model.model.embed_tokens(input_ids)
         position_embeddings = self.model.model.rotary_emb(hidden, position_ids)
         for layer in self.model.model.layers:
-            hidden = layer(hidden, attention_mask=attention_mask, position_ids=position_ids,
-                           past_key_values=cache, position_embeddings=position_embeddings,
-                           use_cache=True)
+            hidden = layer(
+                hidden,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                past_key_values=cache,
+                position_embeddings=position_embeddings,
+                use_cache=True,
+            )
             if isinstance(hidden, tuple):
                 raise ValueError("source decoder-layer return ABI differs from the pinned tensor ABI")
         logits = self.model.lm_head(self.model.model.norm(hidden))

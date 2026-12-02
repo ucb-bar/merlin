@@ -63,13 +63,19 @@ def prepare(args: argparse.Namespace) -> dict:
         weight_fp8 = panel["weight_fp8"].copy()
         expected_bf16 = panel["expected_bf16_words"].copy()
     if (
-        source_bf16.shape != (32, 32) or source_bf16.dtype != np.dtype("uint16")
-        or any(value.shape != (32, 32) or value.dtype != np.dtype("uint8")
-               for value in (activation_fp8, weight_fp8))
-        or expected_bf16.shape != (32, 32) or expected_bf16.dtype != np.dtype("uint16")
-        or any(sha(value.tobytes()) != fixture["arrays"][key]["sha256"] for key, value in (
-            ("activation_fp8", activation_fp8), ("weight_fp8", weight_fp8),
-            ("expected_bf16_words", expected_bf16)))
+        source_bf16.shape != (32, 32)
+        or source_bf16.dtype != np.dtype("uint16")
+        or any(value.shape != (32, 32) or value.dtype != np.dtype("uint8") for value in (activation_fp8, weight_fp8))
+        or expected_bf16.shape != (32, 32)
+        or expected_bf16.dtype != np.dtype("uint16")
+        or any(
+            sha(value.tobytes()) != fixture["arrays"][key]["sha256"]
+            for key, value in (
+                ("activation_fp8", activation_fp8),
+                ("weight_fp8", weight_fp8),
+                ("expected_bf16_words", expected_bf16),
+            )
+        )
     ):
         raise ValueError("fixture arrays differ from pinned shapes or hashes")
     physical_output = expected_bf16.reshape(32, 2, 16).transpose(1, 0, 2).astype("<u2").tobytes()
@@ -95,7 +101,8 @@ def prepare(args: argparse.Namespace) -> dict:
         or model.get("vmem_guard_bytes") != 8
         or entry.get("source_sha256") != sha(source.read_bytes())
         or entry.get("vmem_window_bytes") != window_bytes
-        or len(samples) != 2 or samples[0] != samples[1]
+        or len(samples) != 2
+        or samples[0] != samples[1]
     ):
         raise ValueError("model receipt does not bind the exact pinned candidate")
     sample = samples[0]
@@ -105,7 +112,8 @@ def prepare(args: argparse.Namespace) -> dict:
         cycles <= 0
         or busy["MatrixExecutionUnitSystolic"] / cycles < 0.70
         or busy["VectorExecutionUnit"] / cycles < 0.70
-        or sample.get("dma_bytes") != 0 or busy["DmaExecutionUnit"] != 0
+        or sample.get("dma_bytes") != 0
+        or busy["DmaExecutionUnit"] != 0
         or sample.get("cycle_csr_delta", 0) <= 0
         or sample.get("instruction_csr_delta", 0) <= 0
         or sample.get("all_outputs_sha256") != sha(outputs)
@@ -119,19 +127,28 @@ def prepare(args: argparse.Namespace) -> dict:
     )
     emitted = subprocess.check_output([str(args.atlas_bin / "atlas-emit"), str(source)], text=True).splitlines()
     image = b"".join(struct.pack("<I", int(word, 16)) for word in emitted)
-    program = json.loads(subprocess.check_output(
-        [str(args.atlas_bin / "atlas-emit"), "--program-json", str(source)], text=True))
+    program = json.loads(
+        subprocess.check_output([str(args.atlas_bin / "atlas-emit"), "--program-json", str(source)], text=True)
+    )
     operations = Counter(row["operation"] for row in program["instructions"])
     if (
-        len(image) > 65536 or len(image) != entry["program_bytes"]
+        len(image) > 65536
+        or len(image) != entry["program_bytes"]
         or sha(image) != entry["program_sha256"]
         or program["selected_rtl_revision"] != RTL_REVISION
         or any(name.startswith("atlas.dma") for name in operations)
         or program["instructions"][-1]["operation"] != "atlas.trap"
-        or any(operations[name] != count for name, count in (
-            ("atlas.mxu_push", 1), ("atlas.mxu_matmul", args.panels),
-            ("atlas.mxu_pop", args.panels), ("atlas.vpu_pack", args.panels),
-            ("atlas.vpu_binary", args.panels), ("atlas.vstore", args.panels * 2)))
+        or any(
+            operations[name] != count
+            for name, count in (
+                ("atlas.mxu_push", 1),
+                ("atlas.mxu_matmul", args.panels),
+                ("atlas.mxu_pop", args.panels),
+                ("atlas.vpu_pack", args.panels),
+                ("atlas.vpu_binary", args.panels),
+                ("atlas.vstore", args.panels * 2),
+            )
+        )
     ):
         raise ValueError("emitted image, target, or required operation counts differ")
     inventory = json.loads((args.atlas_source / "docs/selected-variant-inventory.json").read_text())

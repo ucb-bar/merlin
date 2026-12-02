@@ -1,17 +1,24 @@
 """Small source-framework cache semantics; no original checkpoint execution."""
+
 from __future__ import annotations
 
-from hashlib import sha256
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
-
-from cache_source import (TensorCacheLogits, TensorPrefillLogits, _AppendTensorCache, empty_cache,
-                          phase_positions_and_mask, validate_phase, validate_prefill_phase)
+from cache_source import (
+    TensorCacheLogits,
+    TensorPrefillLogits,
+    _AppendTensorCache,
+    empty_cache,
+    phase_positions_and_mask,
+    validate_phase,
+    validate_prefill_phase,
+)
 
 
 def raw_hash(value):
@@ -19,8 +26,10 @@ def raw_hash(value):
 
 
 def state_inventory(model):
-    return {name: (str(value.dtype), tuple(value.shape), raw_hash(value))
-            for name, value in list(model.named_parameters()) + list(model.named_buffers())}
+    return {
+        name: (str(value.dtype), tuple(value.shape), raw_hash(value))
+        for name, value in list(model.named_parameters()) + list(model.named_buffers())
+    }
 
 
 def tiny_source(**config_overrides):
@@ -31,18 +40,34 @@ def tiny_source(**config_overrides):
     from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(21)
-    settings = dict(vocab_size=32, hidden_size=32, intermediate_size=48,
-                    num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
-                    max_position_embeddings=64, attn_implementation="eager")
+    settings = dict(
+        vocab_size=32,
+        hidden_size=32,
+        intermediate_size=48,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
+        attn_implementation="eager",
+    )
     settings.update(config_overrides)
     config = LlamaConfig(**settings)
     model = LlamaForCausalLM(config).bfloat16().eval()
-    policy = {"sites": {f"model.layers.{i}.self_attn": {
-        "status": "quantized", "kind": "attention", "operands": {
-            "q": {"source": "reference"}, "k": {"source": "reference"},
-            "v": {"source": "reference"},
-            "p": {"mode": "static", "exp": -8, "label": "static"}}}
-        for i in range(config.num_hidden_layers)}}
+    policy = {
+        "sites": {
+            f"model.layers.{i}.self_attn": {
+                "status": "quantized",
+                "kind": "attention",
+                "operands": {
+                    "q": {"source": "reference"},
+                    "k": {"source": "reference"},
+                    "v": {"source": "reference"},
+                    "p": {"mode": "static", "exp": -8, "label": "static"},
+                },
+            }
+            for i in range(config.num_hidden_layers)
+        }
+    }
     replay = load_quantized.PolicyAlgo(policy, {})
     with algos.active(replay):
         ref_attention.patch_attention(model)
@@ -60,8 +85,8 @@ class TensorCacheSourceTests(unittest.TestCase):
         self.assertEqual(raw_hash(lhs), raw_hash(rhs))
 
     def test_prefill_and_two_decodes_match_original_cache_framework(self):
-        from transformers import DynamicCache
         from raw_capture import prohibit_weight_conversion
+        from transformers import DynamicCache
 
         model = tiny_source()
         original_state = state_inventory(model)
@@ -76,8 +101,9 @@ class TensorCacheSourceTests(unittest.TestCase):
                 validate_phase(ids, positions, mask, tensors)
                 frozen_inputs = [raw_hash(value) for value in tensors]
                 actual = wrapped(ids, positions, mask, *tensors)
-                expected = model(ids, position_ids=positions, attention_mask=mask,
-                                 past_key_values=conventional, use_cache=True)
+                expected = model(
+                    ids, position_ids=positions, attention_mask=mask, past_key_values=conventional, use_cache=True
+                )
                 self.assert_same_words(actual[0], expected.logits)
                 for i, layer in enumerate(conventional.layers):
                     self.assert_same_words(actual[1 + 2 * i], layer.keys)
@@ -111,9 +137,11 @@ class TensorCacheSourceTests(unittest.TestCase):
             self.assertNotEqual(raw_hash(result[1]), raw_hash(key))
             casts = []
             original_cast = ref_attention._cast
+
             def observe(algo, site, operand, tensor, dims):
                 casts.append((site, operand, tuple(tensor.shape), dims))
                 return original_cast(algo, site, operand, tensor, dims)
+
             token = torch.tensor([[7]])
             positions, mask = phase_positions_and_mask(token, 3)
             with patch.object(ref_attention, "_cast", side_effect=observe):
@@ -204,8 +232,11 @@ class TensorCacheSourceTests(unittest.TestCase):
             nodes = [node for node in program.graph.nodes if node.op == "call_function"]
             self.assertEqual(sum(str(node.target) == "atlas.qk_matmul.default" for node in nodes), 2)
             self.assertEqual(sum(str(node.target) == "atlas.pv_matmul.default" for node in nodes), 2)
-            cache_casts = [node for node in nodes if str(node.target) == "atlas.quantize_act.default"
-                           and node.args[6].endswith((":k", ":v"))]
+            cache_casts = [
+                node
+                for node in nodes
+                if str(node.target) == "atlas.quantize_act.default" and node.args[6].endswith((":k", ":v"))
+            ]
             self.assertEqual(len(cache_casts), 4)
             for node in cache_casts:
                 self.assertEqual(node.args[1], "dynamic")
@@ -214,8 +245,8 @@ class TensorCacheSourceTests(unittest.TestCase):
         self.assertEqual(state_inventory(model), frozen)
 
     def test_three_input_prefill_and_two_decodes_match_original_and_legacy(self):
-        from transformers import DynamicCache
         from raw_capture import prohibit_weight_conversion
+        from transformers import DynamicCache
 
         model = tiny_source()
         frozen = state_inventory(model)
@@ -237,8 +268,9 @@ class TensorCacheSourceTests(unittest.TestCase):
                 else:
                     validate_phase(ids, positions, mask, tensors)
                     actual = decode(ids, positions, mask, *tensors)
-                expected = model(ids, position_ids=positions, attention_mask=mask,
-                                 past_key_values=original, use_cache=True)
+                expected = model(
+                    ids, position_ids=positions, attention_mask=mask, past_key_values=original, use_cache=True
+                )
                 self.assert_same_words(actual[0], expected.logits)
                 for index, layer in enumerate(original.layers):
                     self.assert_same_words(actual[1 + 2 * index], layer.keys)
@@ -264,8 +296,9 @@ class TensorCacheSourceTests(unittest.TestCase):
             actual = program.module()(ids, positions, mask)
         for lhs, rhs in zip(actual, expected):
             self.assert_same_words(lhs, rhs)
-        abi = derive_cache_phase_abi(program, layer_count=2, past_length=0, query_length=4,
-                                    kv_heads=2, head_dim=8, batch_size=1)
+        abi = derive_cache_phase_abi(
+            program, layer_count=2, past_length=0, query_length=4, kv_heads=2, head_dim=8, batch_size=1
+        )
         self.assertTrue(abi["initial_cache_empty"])
         self.assertEqual(len(abi["inputs"]), 3)
         self.assertEqual(len(abi["outputs"]), 5)
@@ -275,8 +308,13 @@ class TensorCacheSourceTests(unittest.TestCase):
                     self.assertTrue(all(extent > 0 for extent in value.shape), node.name)
         native = [node for node in program.graph.nodes if str(node.target) == "atlas.qk_matmul.default"]
         self.assertEqual(len(native), 2)
-        self.assertTrue(any(path == "model.model.layers.0"
-            for node in native for path, _ in node.meta.get("nn_module_stack", {}).values()))
+        self.assertTrue(
+            any(
+                path == "model.model.layers.0"
+                for node in native
+                for path, _ in node.meta.get("nn_module_stack", {}).values()
+            )
+        )
 
     def test_absent_initial_cache_update_returns_source_tensors_without_concat(self):
         key = torch.ones((1, 2, 4, 8), dtype=torch.bfloat16)
@@ -312,17 +350,22 @@ class TensorCacheSourceTests(unittest.TestCase):
         replay = model.model.layers[0].self_attn._atlas_ref_attn["algo"]
         observed = []
         original_update = original_cache.update
+
         def observe_update(key, value, layer, *args, **kwargs):
             observed.append((layer, key.is_contiguous(), raw_hash(key), raw_hash(value)))
             return original_update(key, value, layer, *args, **kwargs)
+
         with torch.no_grad():
             with patch.object(original_cache, "update", side_effect=observe_update):
-                original = model(ids, position_ids=positions, attention_mask=mask,
-                                 past_key_values=original_cache, use_cache=True)
+                original = model(
+                    ids, position_ids=positions, attention_mask=mask, past_key_values=original_cache, use_cache=True
+                )
             self.assertFalse(observed[0][1])
             actual = boundary(ids, positions, mask)
-            expected = (original.logits, *(value for layer in original_cache.layers
-                                           for value in (layer.keys, layer.values)))
+            expected = (
+                original.logits,
+                *(value for layer in original_cache.layers for value in (layer.keys, layer.values)),
+            )
             for lhs, rhs in zip(actual, expected):
                 self.assert_same_words(lhs, rhs)
             self.assertTrue(all(value.is_contiguous() for value in actual[1:]))
@@ -334,13 +377,19 @@ class TensorCacheSourceTests(unittest.TestCase):
                     self.assert_same_words(value, restored[f"output_{i}"])
             with fx_export._native_sites(boundary, replay.policy, "uint8"):
                 program = torch.export.export(boundary, (ids, positions, mask), strict=True)
-        abi = derive_cache_phase_abi(program, layer_count=2, past_length=0, query_length=4,
-                                    kv_heads=4, head_dim=8, batch_size=1)
+        abi = derive_cache_phase_abi(
+            program, layer_count=2, past_length=0, query_length=4, kv_heads=4, head_dim=8, batch_size=1
+        )
         nodes = {node.name: node for node in program.graph.nodes}
         for output in abi["outputs"][1:]:
             node = nodes[output["source_node"]]
-            self.assertTrue(any(path == f"model.model.layers.{output['layer']}"
-                for path, _ in node.meta.get("nn_module_stack", {}).values()), node.name)
+            self.assertTrue(
+                any(
+                    path == f"model.model.layers.{output['layer']}"
+                    for path, _ in node.meta.get("nn_module_stack", {}).values()
+                ),
+                node.name,
+            )
         self.assertEqual(state_inventory(model), before)
 
 

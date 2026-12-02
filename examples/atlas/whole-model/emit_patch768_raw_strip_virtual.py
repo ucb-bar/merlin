@@ -13,35 +13,43 @@ import json
 from pathlib import Path
 
 import numpy as np
+from emit_patch768_virtual import digest, emit_virtual, format_only_oracle, physical_bf16, semantic_request
 
 from merlin.semantic_compiler.model import KernelRequest, SemanticNode, TensorType
-
-from emit_patch768_virtual import digest, emit_virtual, format_only_oracle, physical_bf16, semantic_request
 
 
 def raw_strip_request(capture: dict, fixture_sha: str) -> KernelRequest:
     base = semantic_request(capture, fixture_sha)
     raw = SemanticNode(
-        "raw_strip", "input", (), TensorType((3, 16, 512), "bf16", "source_input_bf16_cast"),
+        "raw_strip",
+        "input",
+        (),
+        TensorType((3, 16, 512), "bf16", "source_input_bf16_cast"),
         effect="input",
     )
     nodes = [raw]
     for node in base.nodes:
         if node.id.startswith("activation_"):
             panel = int(node.id.removeprefix("activation_"))
-            nodes.append(SemanticNode(
-                node.id, "atlas_patch_raw_strip_panel_alias", ("raw_strip",), node.type,
-                attrs=(("channel", panel // 8), ("row_pair", panel % 8),
-                       ("source_byte_offset", panel * 2048)),
-            ))
+            nodes.append(
+                SemanticNode(
+                    node.id,
+                    "atlas_patch_raw_strip_panel_alias",
+                    ("raw_strip",),
+                    node.type,
+                    attrs=(("channel", panel // 8), ("row_pair", panel % 8), ("source_byte_offset", panel * 2048)),
+                )
+            )
         else:
             nodes.append(node)
     request = KernelRequest(
-        nodes=tuple(nodes), outputs=base.outputs, output_storages=base.output_storages,
-        input_storages=(("raw_strip", "vmem_raw_bf16_strip"),) + tuple(
-            (name, kind) for name, kind in base.input_storages if not name.startswith("activation_")
-        ),
-        target_identity=base.target_identity, lowering_policy=base.lowering_policy,
+        nodes=tuple(nodes),
+        outputs=base.outputs,
+        output_storages=base.output_storages,
+        input_storages=(("raw_strip", "vmem_raw_bf16_strip"),)
+        + tuple((name, kind) for name, kind in base.input_storages if not name.startswith("activation_")),
+        target_identity=base.target_identity,
+        lowering_policy=base.lowering_policy,
         source_identity=base.source_identity + ":raw-strip-24-panel-zero-copy",
     )
     return KernelRequest.from_record(request.record())
@@ -72,7 +80,7 @@ def checked_arrays(fixture_path: Path, receipt: dict) -> dict[str, np.ndarray]:
         raise ValueError("raw patch strip shape or dtype differs")
     for panel in range(24):
         channel, row_pair = divmod(panel, 8)
-        source = raw[channel, 2 * row_pair:2 * row_pair + 2, :]
+        source = raw[channel, 2 * row_pair : 2 * row_pair + 2, :]
         physical = panels[panel].reshape(32, 2, 16).transpose(1, 0, 2).reshape(2, 512)
         if not np.array_equal(source, physical):
             raise ValueError(f"source raw-strip alias differs for K32 panel {panel}")
@@ -119,7 +127,7 @@ def main() -> None:
         "raw_strip_bytes": len(raw_bytes),
         "raw_strip_vmem_range": [slots["activation_0"] * 4, slots["activation_0"] * 4 + len(raw_bytes)],
         "panel_alias_count": 24,
-        "panel_alias_bytes_sha256": [digest(raw_bytes[i * 2048:(i + 1) * 2048]) for i in range(24)],
+        "panel_alias_bytes_sha256": [digest(raw_bytes[i * 2048 : (i + 1) * 2048]) for i in range(24)],
         "weight_staging_sha256": digest(arrays["full_weight_fp8"].tobytes()),
         "bias_staging_sha256": digest(physical_bf16(arrays["bias_broadcast_bf16_words"])),
         "format_only_raw_sha256": digest(physical_bf16(format_raw)),

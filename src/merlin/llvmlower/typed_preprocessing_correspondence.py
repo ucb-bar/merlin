@@ -57,9 +57,7 @@ def _operation_name(operation) -> str:
 
 def _may_elide(operation) -> bool:
     name = _operation_name(operation)
-    return bool(operation.results) and name.startswith(
-        ("arith.", "linalg.", "math.", "tensor.", "quant_ext.")
-    )
+    return bool(operation.results) and name.startswith(("arith.", "linalg.", "math.", "tensor.", "quant_ext."))
 
 
 def _check_operation_rows(source_ops, processed_ops, receipt: dict) -> tuple[int, int, int]:
@@ -117,11 +115,7 @@ def _check_operation_rows(source_ops, processed_ops, receipt: dict) -> tuple[int
         for source_result, mapping in zip(source.results, mappings):
             target_index = mapping.get("preprocessed_op_index")
             result_index = mapping.get("preprocessed_result_index")
-            if (
-                type(target_index) is not int
-                or target_index not in owned
-                or not 0 <= target_index < len(processed_ops)
-            ):
+            if type(target_index) is not int or target_index not in owned or not 0 <= target_index < len(processed_ops):
                 raise ValueError("mapped result is not owned by its source operation")
             target_results = processed_ops[target_index].results
             if type(result_index) is not int or not 0 <= result_index < len(target_results):
@@ -150,11 +144,7 @@ def check_result_types(source_mlir: bytes, preprocessed_mlir: bytes, audit_index
     if index.get("outcome") != "completed":
         raise ValueError("audit did not complete")
     selected = index.get("source_transform_map") or {}
-    receipts = [
-        item
-        for item in index.get("accounting_receipts") or []
-        if item.get("name") == "source-transform-map"
-    ]
+    receipts = [item for item in index.get("accounting_receipts") or [] if item.get("name") == "source-transform-map"]
     if len(receipts) != 1:
         raise ValueError("audit has no unique source-transform map receipt")
     descriptor = receipts[0]
@@ -191,8 +181,7 @@ def check_result_types(source_mlir: bytes, preprocessed_mlir: bytes, audit_index
         if source_entry != processed_entry or receipt.get("entry") != source_entry:
             raise ValueError("entry identity differs across the audited preprocessing boundary")
         source_count = len(source_ops)
-        checked_results, elided_results, elided_operations = _check_operation_rows(
-            source_ops, processed_ops, receipt)
+        checked_results, elided_results, elided_operations = _check_operation_rows(source_ops, processed_ops, receipt)
         function_count = 1
     else:
         source_signatures, source_functions = _function_inventory(source_mlir)
@@ -202,8 +191,11 @@ def check_result_types(source_mlir: bytes, preprocessed_mlir: bytes, audit_index
         if list(source_functions) != list(processed_functions):
             raise ValueError("defined function order differs across preprocessing")
         parts = receipt.get("functions")
-        if (not isinstance(parts, list) or len(parts) != len(source_functions)
-                or receipt.get("defined_function_count") != len(parts)):
+        if (
+            not isinstance(parts, list)
+            or len(parts) != len(source_functions)
+            or receipt.get("defined_function_count") != len(parts)
+        ):
             raise ValueError("source-transform map function denominator differs from exact IR")
         source_count = 0
         processed_count = 0
@@ -220,8 +212,7 @@ def check_result_types(source_mlir: bytes, preprocessed_mlir: bytes, audit_index
             checked_results += checked
             elided_results += elided
             elided_operations += elided_ops
-        if (receipt.get("source_op_count") != source_count
-                or receipt.get("preprocessed_op_count") != processed_count):
+        if receipt.get("source_op_count") != source_count or receipt.get("preprocessed_op_count") != processed_count:
             raise ValueError("source-transform map aggregate operation denominator differs from exact IR")
         function_count = len(parts)
     result = {

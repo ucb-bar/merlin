@@ -5,21 +5,26 @@ performs source framework execution and native uint8 FX capture only. It does
 not compile or execute generated device arithmetic, evaluate quality, or replace
 weights. Each source fixture follows its own actual cache chain.
 """
+
 from __future__ import annotations
 
 import argparse
-from hashlib import sha256
 import importlib
 import json
-from pathlib import Path
 import sys
-
-import torch
+from hashlib import sha256
+from pathlib import Path
 
 import raw_capture as raw
-from cache_source import (TensorCacheLogits, TensorPrefillLogits, phase_positions_and_mask,
-                          validate_phase, validate_prefill_phase)
+import torch
 from cache_roles import derive_cache_phase_abi
+from cache_source import (
+    TensorCacheLogits,
+    TensorPrefillLogits,
+    phase_positions_and_mask,
+    validate_phase,
+    validate_prefill_phase,
+)
 
 PHASES = (("prefill4", 0, 4), ("decode5", 4, 1), ("decode6", 5, 1))
 
@@ -33,8 +38,11 @@ def module_inventory(model):
     result = {}
     for kind, values in (("parameter", model.named_parameters()), ("buffer", model.named_buffers())):
         for name, value in values:
-            result[f"{kind}.{name}"] = (dict(dtype=str(value.dtype), shape=list(value.shape), device="meta")
-                                          if value.device.type == "meta" else raw.tensor_record(value))
+            result[f"{kind}.{name}"] = (
+                dict(dtype=str(value.dtype), shape=list(value.shape), device="meta")
+                if value.device.type == "meta"
+                else raw.tensor_record(value)
+            )
     return result
 
 
@@ -52,37 +60,62 @@ def fixture_sequences(fixtures, parity):
             raise ValueError("original source fixture needs int64 [1,S] with S >= 6")
         selected = value[:, :6].detach().clone().contiguous()
         sequences.append(selected)
-        origins.append(dict(source_case=index, source_input=key, original=raw.tensor_record(value),
-                            selected=raw.tensor_record(selected), selection="positions 0 through 5"))
+        origins.append(
+            dict(
+                source_case=index,
+                source_input=key,
+                original=raw.tensor_record(value),
+                selected=raw.tensor_record(selected),
+                selection="positions 0 through 5",
+            )
+        )
     if raw.tensor_record(sequences[0][:, :4]) == raw.tensor_record(sequences[1][:, :4]):
         raise ValueError("the two original prefill prefixes must differ")
     return sequences, origins
 
 
 def phase_interface(layer_count):
-    inputs = [dict(index=0, role="input_ids"), dict(index=1, role="position_ids"),
-              dict(index=2, role="attention_mask")]
+    inputs = [dict(index=0, role="input_ids"), dict(index=1, role="position_ids"), dict(index=2, role="attention_mask")]
     outputs = [dict(index=0, role="logits")]
     for layer in range(layer_count):
         for offset, operand in enumerate(("key", "value")):
             inputs.append(dict(index=3 + 2 * layer + offset, role=f"past_{operand}", layer=layer))
             outputs.append(dict(index=1 + 2 * layer + offset, role=f"updated_{operand}", layer=layer))
-    links = [dict(producer=PHASES[i - 1][0], consumer=PHASES[i][0], layer=layer,
-                  operand=operand, output_index=1 + 2 * layer + offset, input_index=3 + 2 * layer + offset)
-             for i in range(1, len(PHASES)) for layer in range(layer_count)
-             for offset, operand in enumerate(("key", "value"))]
-    phases = {name: dict(inputs=inputs[:3] if past == 0 else inputs, outputs=outputs,
-                        **({"initial_cache_empty": True} if past == 0 else {})) for name, past, _ in PHASES}
-    return dict(inputs=inputs, outputs=outputs, source_cache_links=links, phases=phases,
-                default_input_layout="decode_explicit_cache")
+    links = [
+        dict(
+            producer=PHASES[i - 1][0],
+            consumer=PHASES[i][0],
+            layer=layer,
+            operand=operand,
+            output_index=1 + 2 * layer + offset,
+            input_index=3 + 2 * layer + offset,
+        )
+        for i in range(1, len(PHASES))
+        for layer in range(layer_count)
+        for offset, operand in enumerate(("key", "value"))
+    ]
+    phases = {
+        name: dict(
+            inputs=inputs[:3] if past == 0 else inputs,
+            outputs=outputs,
+            **({"initial_cache_empty": True} if past == 0 else {}),
+        )
+        for name, past, _ in PHASES
+    }
+    return dict(
+        inputs=inputs,
+        outputs=outputs,
+        source_cache_links=links,
+        phases=phases,
+        default_input_layout="decode_explicit_cache",
+    )
 
 
 def collect_parity_cases(model, sequences):
     """Require source wrapper/original-forward parity before any capture."""
     from transformers import DynamicCache
 
-    if len(sequences) != 2 or any(value.dtype != torch.int64 or tuple(value.shape) != (1, 6)
-                                  for value in sequences):
+    if len(sequences) != 2 or any(value.dtype != torch.int64 or tuple(value.shape) != (1, 6) for value in sequences):
         raise ValueError("source cache parity requires two six-token int64 [1,6] sequences")
     decode = TensorCacheLogits(model).eval()
     boundaries = {name: TensorPrefillLogits(model).eval() if past == 0 else decode for name, past, _ in PHASES}
@@ -96,7 +129,7 @@ def collect_parity_cases(model, sequences):
             for name, past, query in PHASES:
                 if past and (tensors is None or tensors[0].shape[-2] != past):
                     raise ValueError("source cache chain length differs from phase plan")
-                ids = sequence[:, past:past + query].contiguous()
+                ids = sequence[:, past : past + query].contiguous()
                 positions, mask = phase_positions_and_mask(ids, past)
                 if past == 0:
                     validate_prefill_phase(ids, positions, mask)
@@ -106,10 +139,13 @@ def collect_parity_cases(model, sequences):
                     args = (ids, positions, mask, *tensors)
                 incoming = raw.inventory({f"input_{i}": value for i, value in enumerate(args)})
                 actual = boundaries[name](*args)
-                original = model(ids, position_ids=positions, attention_mask=mask,
-                                 past_key_values=original_cache, use_cache=True)
-                expected = (original.logits, *(value for layer in original_cache.layers
-                                               for value in (layer.keys, layer.values)))
+                original = model(
+                    ids, position_ids=positions, attention_mask=mask, past_key_values=original_cache, use_cache=True
+                )
+                expected = (
+                    original.logits,
+                    *(value for layer in original_cache.layers for value in (layer.keys, layer.values)),
+                )
                 if len(actual) != 1 + 2 * model.config.num_hidden_layers or len(actual) != len(expected):
                     raise ValueError("source cache output roster differs")
                 outputs = raw.inventory({f"output_{i}": value for i, value in enumerate(actual)})
@@ -124,28 +160,39 @@ def collect_parity_cases(model, sequences):
                     if past and raw.tensor_record(tensors[index]) != raw.tensor_record(updated[:, :, :past]):
                         raise ValueError("source cache append changed old BF16 words")
                 cases[name].append(tuple(value.detach().clone() for value in args))
-                comparisons.append(dict(case=case_index, phase=name, status="SOURCE_WORDS_EXACT",
-                                        past_length=past, query_length=query, total_length=past + query,
-                                        inputs=incoming, outputs=outputs,
-                                        original_forward_cache_outputs=wanted, input_mutation=False))
+                comparisons.append(
+                    dict(
+                        case=case_index,
+                        phase=name,
+                        status="SOURCE_WORDS_EXACT",
+                        past_length=past,
+                        query_length=query,
+                        total_length=past + query,
+                        inputs=incoming,
+                        outputs=outputs,
+                        original_forward_cache_outputs=wanted,
+                        input_mutation=False,
+                    )
+                )
                 tensors = actual[1:]
     if module_inventory(model) != before:
         raise ValueError("source state changed during cache parity")
     for name, args in cases.items():
         if len(args) != 2 or record_hash(raw.inventory(dict(enumerate(args[0])))) == record_hash(
-                raw.inventory(dict(enumerate(args[1])))):
+            raw.inventory(dict(enumerate(args[1])))
+        ):
             raise ValueError(f"phase requires two distinct original-source cases: {name}")
     return boundaries, cases, comparisons, before
 
 
 def construct_source(bundle, export_dir, architecture, source):
     """Mirror raw intake's architecture setup, reusing its frozen auth helpers."""
-    from safetensors.torch import load_file
     import algos
     import atlas_fx_ops  # noqa: F401, register original saved source operators.
     import load_quantized
     import ref_attention
     import ref_profile
+    from safetensors.torch import load_file
     from transformers import AutoConfig, AutoModelForCausalLM
 
     policy = raw.read_json(export_dir / "policy.json")
@@ -165,10 +212,18 @@ def construct_source(bundle, export_dir, architecture, source):
         module._non_persistent_buffers_set.clear()
     replay = load_quantized.PolicyAlgo(policy, tensors)
     with raw.prohibit_weight_conversion(), algos.active(replay):
-        raw.reconstruct(model, policy, tensors, replay=replay, linear_class=ref_profile.RefQuantLinear,
-                        patch_attention=ref_attention.patch_attention)
-    if sha256(json.dumps(model.config.to_dict(), sort_keys=True, default=str).encode()).hexdigest() != source[
-            "provenance"]["config_sha256"]:
+        raw.reconstruct(
+            model,
+            policy,
+            tensors,
+            replay=replay,
+            linear_class=ref_profile.RefQuantLinear,
+            patch_attention=ref_attention.patch_attention,
+        )
+    if (
+        sha256(json.dumps(model.config.to_dict(), sort_keys=True, default=str).encode()).hexdigest()
+        != source["provenance"]["config_sha256"]
+    ):
         raise ValueError("reconstructed effective config differs from original source")
     return model, policy, tensors, frozen, source_state
 
@@ -180,8 +235,12 @@ def capture_phase(boundary, cases, directory, *, policy, provenance, tensors, so
     past = 0 if implicit_prefill else cases[0][3].shape[2]
     query = cases[0][0].shape[1]
     expected_inputs = 3 if past == 0 else 3 + 2 * layer_count
-    if (past == 0 and not implicit_prefill or provenance.get("past_length", past) != past
-            or provenance.get("seqlen", query) != query):
+    if (
+        past == 0
+        and not implicit_prefill
+        or provenance.get("past_length", past) != past
+        or provenance.get("seqlen", query) != query
+    ):
         raise ValueError("prefill capture requires three inputs and phase geometry must match")
     for case in cases:
         if len(case) != expected_inputs or case[0].shape[1] != query:
@@ -194,17 +253,24 @@ def capture_phase(boundary, cases, directory, *, policy, provenance, tensors, so
                 raise ValueError("source phase cache length differs between cases")
     incoming = [raw.inventory({f"input_{i}": value for i, value in enumerate(case)}) for case in cases]
     with raw.prohibit_weight_conversion():
-        verification = fx.capture_fx(boundary, cases, directory, policy=policy, provenance=provenance,
-                                     native_fp8="uint8", fresh_process=True)
+        verification = fx.capture_fx(
+            boundary, cases, directory, policy=policy, provenance=provenance, native_fp8="uint8", fresh_process=True
+        )
     if incoming != [raw.inventory({f"input_{i}": value for i, value in enumerate(case)}) for case in cases]:
         raise ValueError("source capture changed its admitted phase inputs")
     native = verification.get("native_fp8_detail", {})
     fresh = verification.get("fresh_process_reload", {})
-    if (verification.get("status") != "passed" or not verification.get("fresh_process_requested")
-            or native.get("storage") != "uint8" or native.get("code_bytes_equal_uint8_source") is not True
-            or native.get("outputs_identical_to_decode_graph") is not True
-            or fresh.get("status") != "passed" or fresh.get("all_outputs_byte_identical") is not True
-            or fresh.get("code_scale_bytes_preserved") is not True or fresh.get("model_replay_modules_imported") != []):
+    if (
+        verification.get("status") != "passed"
+        or not verification.get("fresh_process_requested")
+        or native.get("storage") != "uint8"
+        or native.get("code_bytes_equal_uint8_source") is not True
+        or native.get("outputs_identical_to_decode_graph") is not True
+        or fresh.get("status") != "passed"
+        or fresh.get("all_outputs_byte_identical") is not True
+        or fresh.get("code_scale_bytes_preserved") is not True
+        or fresh.get("model_replay_modules_imported") != []
+    ):
         raise ValueError("phase capture lacks original native uint8 and fresh-process qualification")
     if raw.read_json(directory / "fresh_process_verification.json") != fresh:
         raise ValueError("phase fresh-process verification publication differs")
@@ -217,20 +283,37 @@ def capture_phase(boundary, cases, directory, *, policy, provenance, tensors, so
     user_outputs = [spec for spec in program.graph_signature.output_specs if spec.kind.name == "USER_OUTPUT"]
     if len(user_inputs) != expected_inputs or len(user_outputs) != 1 + 2 * layer_count:
         raise ValueError("saved phase tensor interface differs from the explicit cache ABI")
-    abi = derive_cache_phase_abi(program, layer_count=layer_count, past_length=past,
-        query_length=query, kv_heads=getattr(boundary, "kv_heads", None),
-        head_dim=getattr(boundary, "head_dim", None), batch_size=cases[0][0].shape[0])
+    abi = derive_cache_phase_abi(
+        program,
+        layer_count=layer_count,
+        past_length=past,
+        query_length=query,
+        kv_heads=getattr(boundary, "kv_heads", None),
+        head_dim=getattr(boundary, "head_dim", None),
+        batch_size=cases[0][0].shape[0],
+    )
     model_hash = raw.file_hash(directory / "model.pt2")
     manifest_hash = raw.file_hash(directory / "fx_manifest.json")
-    binding = dict(schema="atlas.source_cache_phase_binding.v1", model_pt2_sha256=model_hash,
-                   source_fx_manifest_sha256=manifest_hash, abi=abi)
+    binding = dict(
+        schema="atlas.source_cache_phase_binding.v1",
+        model_pt2_sha256=model_hash,
+        source_fx_manifest_sha256=manifest_hash,
+        abi=abi,
+    )
     (directory / "cache_phase_abi.json").write_text(json.dumps(binding, indent=2) + "\n")
-    return dict(status="SOURCE_CAPTURED", manifest_sha256=manifest_hash, model_pt2_sha256=model_hash,
-                verification_sha256=raw.file_hash(directory / "verification.json"),
-                fresh_process_verification_sha256=raw.file_hash(directory / "fresh_process_verification.json"),
-                cache_phase_abi_sha256=raw.file_hash(directory / "cache_phase_abi.json"),
-                source_state_sha256=record_hash(source_state), input_count=len(user_inputs),
-                output_count=len(user_outputs), generated_execution="UNRUN", initial_cache_empty=implicit_prefill)
+    return dict(
+        status="SOURCE_CAPTURED",
+        manifest_sha256=manifest_hash,
+        model_pt2_sha256=model_hash,
+        verification_sha256=raw.file_hash(directory / "verification.json"),
+        fresh_process_verification_sha256=raw.file_hash(directory / "fresh_process_verification.json"),
+        cache_phase_abi_sha256=raw.file_hash(directory / "cache_phase_abi.json"),
+        source_state_sha256=record_hash(source_state),
+        input_count=len(user_inputs),
+        output_count=len(user_outputs),
+        generated_execution="UNRUN",
+        initial_cache_empty=implicit_prefill,
+    )
 
 
 def main(argv=None):
@@ -239,8 +322,9 @@ def main(argv=None):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--parity-only", action="store_true", help="stop after two source cache chains; no FX export")
     args = parser.parse_args(argv)
-    bundle, export_dir, architecture, gate, output = map(raw.checked_path, (
-        args.bundle, args.export_dir, args.architecture, args.source_shape_gate, args.out))
+    bundle, export_dir, architecture, gate, output = map(
+        raw.checked_path, (args.bundle, args.export_dir, args.architecture, args.source_shape_gate, args.out)
+    )
     if output.exists():
         parser.error("a fresh output directory is required")
     # Refuse an absent or still-running raw64 gate before large source intake.
@@ -254,16 +338,27 @@ def main(argv=None):
         raise ValueError("cache capture currently requires the original fixed64 source bundle")
     raw.verify_source_gate(gate, identity, 64)
     output.mkdir(parents=True)
-    result = dict(schema="atlas.source_cache_capture.v1", status="RUNNING", raw_identity=identity,
-                  source_shape_gate_sha256=raw.file_hash(gate),
-                  cache_capture_sha256=raw.file_hash(__file__),
-                  cache_wrapper_sha256=raw.file_hash(importlib.import_module("cache_source").__file__),
-                  cache_roles_sha256=raw.file_hash(importlib.import_module("cache_roles").__file__),
-                  execution_scope="original source framework only", native_fx_scope="source framework emulation only",
-                  generated_execution="UNRUN", independent_atlas_exactness="UNRUN", quality="UNRUN",
-                  weight_conversion_performed=False, pack_fold_performed=False, phases={})
+    result = dict(
+        schema="atlas.source_cache_capture.v1",
+        status="RUNNING",
+        raw_identity=identity,
+        source_shape_gate_sha256=raw.file_hash(gate),
+        cache_capture_sha256=raw.file_hash(__file__),
+        cache_wrapper_sha256=raw.file_hash(importlib.import_module("cache_source").__file__),
+        cache_roles_sha256=raw.file_hash(importlib.import_module("cache_roles").__file__),
+        execution_scope="original source framework only",
+        native_fx_scope="source framework emulation only",
+        generated_execution="UNRUN",
+        independent_atlas_exactness="UNRUN",
+        quality="UNRUN",
+        weight_conversion_performed=False,
+        pack_fold_performed=False,
+        phases={},
+    )
+
     def save():
         (output / "cache_capture.json").write_text(json.dumps(result, indent=2) + "\n")
+
     save()
     try:
         print(json.dumps(dict(stage="AUTHENTICATED_RAW64_GATE")), flush=True)
@@ -271,33 +366,62 @@ def main(argv=None):
         frozen_policy = record_hash(policy)
         result["source_policy_sha256"] = frozen_policy
         from safetensors.torch import load_file
-        sequences, origins = fixture_sequences(load_file(str(bundle / "fixtures.safetensors")),
-                                              raw.read_json(bundle / "parity.json"))
-        result.update(source_fixture_sequences=origins, source_state=source_state,
-                      interface=phase_interface(model.config.num_hidden_layers))
+
+        sequences, origins = fixture_sequences(
+            load_file(str(bundle / "fixtures.safetensors")), raw.read_json(bundle / "parity.json")
+        )
+        result.update(
+            source_fixture_sequences=origins,
+            source_state=source_state,
+            interface=phase_interface(model.config.num_hidden_layers),
+        )
         print(json.dumps(dict(stage="SOURCE_CACHE_PARITY")), flush=True)
         boundaries, cases, comparisons, before = collect_parity_cases(model, sequences)
-        result.update(source_cache_parity=comparisons, source_cache_parity_cases=2,
-                      source_phase_comparisons=len(comparisons), status="SOURCE_CACHE_PARITY")
+        result.update(
+            source_cache_parity=comparisons,
+            source_cache_parity_cases=2,
+            source_phase_comparisons=len(comparisons),
+            status="SOURCE_CACHE_PARITY",
+        )
         save()
         if not args.parity_only:
             for name, past, query in PHASES:
                 print(json.dumps(dict(stage="CAPTURE_SOURCE_PHASE", phase=name)), flush=True)
-                result["phases"][name] = capture_phase(boundaries[name], cases[name], output / name, policy=policy,
-                    provenance={**source["provenance"], "boundary": "causal_lm_tensor_bf16_cache",
-                        "seqlen": query, "past_length": past, "total_length": past + query, "phase": name,
-                        "raw_capture": identity, "cache_interface": result["interface"]["phases"][name],
+                result["phases"][name] = capture_phase(
+                    boundaries[name],
+                    cases[name],
+                    output / name,
+                    policy=policy,
+                    provenance={
+                        **source["provenance"],
+                        "boundary": "causal_lm_tensor_bf16_cache",
+                        "seqlen": query,
+                        "past_length": past,
+                        "total_length": past + query,
+                        "phase": name,
+                        "raw_capture": identity,
+                        "cache_interface": result["interface"]["phases"][name],
                         "source_shape_gate_sha256": result["source_shape_gate_sha256"],
                         "cache_capture_sha256": result["cache_capture_sha256"],
                         "cache_wrapper_sha256": result["cache_wrapper_sha256"],
-                        "cache_roles_sha256": result["cache_roles_sha256"]},
-                    tensors=tensors, source_state=source_state, layer_count=model.config.num_hidden_layers)
-                if (module_inventory(model) != before or raw.inventory(tensors) != frozen
-                        or record_hash(policy) != frozen_policy):
+                        "cache_roles_sha256": result["cache_roles_sha256"],
+                    },
+                    tensors=tensors,
+                    source_state=source_state,
+                    layer_count=model.config.num_hidden_layers,
+                )
+                if (
+                    module_inventory(model) != before
+                    or raw.inventory(tensors) != frozen
+                    or record_hash(policy) != frozen_policy
+                ):
                     raise ValueError("immutable state changed during source phase capture")
                 save()
-        if (module_inventory(model) != before or raw.inventory(tensors) != frozen
-                or record_hash(policy) != frozen_policy):
+        if (
+            module_inventory(model) != before
+            or raw.inventory(tensors) != frozen
+            or record_hash(policy) != frozen_policy
+        ):
             raise ValueError("immutable state changed during source cache work")
         result["status"] = "SOURCE_CACHE_PARITY_ONLY" if args.parity_only else "SOURCE_CACHE_CAPTURED"
     except Exception as error:

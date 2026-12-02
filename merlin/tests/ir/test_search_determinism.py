@@ -17,24 +17,40 @@ from merlin.semantic_compiler.rules import InstructionDescriptor
 def _problem(monkeypatch):
     tensor = TensorType((1,), "i8", "exact")
     request = KernelRequest(
-        (SemanticNode("x", "input", (), tensor, effect="input"),
-         SemanticNode("y", "step", ("x",), tensor)),
-        ("y",), ("external",), (("x", "external"),), "synthetic-determinism",
+        (SemanticNode("x", "input", (), tensor, effect="input"), SemanticNode("y", "step", ("x",), tensor)),
+        ("y",),
+        ("external",),
+        (("x", "external"),),
+        "synthetic-determinism",
     )
-    descriptors = tuple(InstructionDescriptor(
-        name, "step", ("external",), "external", "i8", "exact", (1,),
-        input_dtypes=("i8",), input_numerical_policies=("exact",),
-    ) for name in ("first", "fallback"))
+    descriptors = tuple(
+        InstructionDescriptor(
+            name,
+            "step",
+            ("external",),
+            "external",
+            "i8",
+            "exact",
+            (1,),
+            input_dtypes=("i8",),
+            input_numerical_policies=("exact",),
+        )
+        for name in ("first", "fallback")
+    )
 
     def explore(program, **kwargs):
-        classes = {index: [ENode(row["symbol"], tuple(row["children"]))]
-                   for index, row in enumerate(program.nodes)}
+        classes = {index: [ENode(row["symbol"], tuple(row["children"]))] for index, row in enumerate(program.nodes)}
         for symbol, metadata in program.symbols.items():
             if metadata["kind"] == "instruction":
                 classes[1].append(ENode(symbol, (0,)))
-        return Exploration(program.roots, (0, 1),
-                           {key: tuple(nodes) for key, nodes in classes.items()},
-                           "saturated", 1, sum(map(len, classes.values())))
+        return Exploration(
+            program.roots,
+            (0, 1),
+            {key: tuple(nodes) for key, nodes in classes.items()},
+            "saturated",
+            1,
+            sum(map(len, classes.values())),
+        )
 
     monkeypatch.setattr(search, "explore", explore)
     return request, descriptors, (StorageBank("external", "dram", 3, "word"),)
@@ -42,8 +58,10 @@ def _problem(monkeypatch):
 
 def _select(problem):
     return search.select_and_allocate(
-        *problem, bridge=Path("unused-synthetic-bridge"),
-        fixed_inputs={"x": 0}, fixed_outputs=(1,),
+        *problem,
+        bridge=Path("unused-synthetic-bridge"),
+        fixed_inputs={"x": 0},
+        fixed_outputs=(1,),
     )
 
 
@@ -54,8 +72,9 @@ def test_inconclusive_first_order_aborts_without_trying_fallback(monkeypatch, re
 
     def inconclusive(graph, order, banks, **kwargs):
         calls.append(order)
-        return AllocationResult("search_timeout", order, {}, f"solver returned unknown: {reason}",
-                                reason_unknown=reason)
+        return AllocationResult(
+            "search_timeout", order, {}, f"solver returned unknown: {reason}", reason_unknown=reason
+        )
 
     monkeypatch.setattr(search, "allocate", inconclusive)
     result = _select(problem)
@@ -71,9 +90,14 @@ def test_inconclusive_first_order_aborts_without_trying_fallback(monkeypatch, re
 def test_time_limited_exploration_cannot_select_from_its_partial_graph(monkeypatch):
     problem = _problem(monkeypatch)
     explore = search.explore
-    monkeypatch.setattr(search, "explore", lambda *args, **kwargs: replace(
-        explore(*args, **kwargs), stop_reason="time_limit",
-    ))
+    monkeypatch.setattr(
+        search,
+        "explore",
+        lambda *args, **kwargs: replace(
+            explore(*args, **kwargs),
+            stop_reason="time_limit",
+        ),
+    )
 
     def forbidden(*args, **kwargs):
         pytest.fail("a wall-limited graph must not reach candidate extraction")
@@ -89,11 +113,18 @@ def test_successful_repeats_have_identical_placements_and_attempt_receipts(monke
     problem = _problem(monkeypatch)
     results = [_select(problem) for _ in range(4)]
     assert all(result.status == "selected" for result in results)
-    receipts = [json.dumps({
-        "candidate": result.candidate.digest(), "order": result.allocation.order,
-        "addresses": sorted(result.allocation.addresses.items()),
-        "attempts": [attempt.record() for attempt in result.allocation_attempts],
-    }, sort_keys=True) for result in results]
+    receipts = [
+        json.dumps(
+            {
+                "candidate": result.candidate.digest(),
+                "order": result.allocation.order,
+                "addresses": sorted(result.allocation.addresses.items()),
+                "attempts": [attempt.record() for attempt in result.allocation_attempts],
+            },
+            sort_keys=True,
+        )
+        for result in results
+    ]
     assert len(set(receipts)) == 1
     assert results[0].allocation_attempts[-1].status == "feasible"
 
@@ -150,8 +181,13 @@ def test_sat_incumbent_without_proven_optimality_is_inconclusive(monkeypatch, bo
             pytest.fail("an unproved incumbent must never be published")
 
     monkeypatch.setattr(z3, "Optimize", IncumbentOptimizer)
-    graph = CandidateGraph((Value(0, "first", "register", 1, (), None, "instruction"),
-                            Value(1, "second", "register", 1, (), None, "instruction")), (0, 1))
+    graph = CandidateGraph(
+        (
+            Value(0, "first", "register", 1, (), None, "instruction"),
+            Value(1, "second", "register", 1, (), None, "instruction"),
+        ),
+        (0, 1),
+    )
     result = allocate(graph, (0, 1), (StorageBank("register", "register", 2, "word"),))
     assert result.status == "search_timeout" and result.addresses == {}
     assert result.reason_unknown == "canceled" and "optimal" in result.reason

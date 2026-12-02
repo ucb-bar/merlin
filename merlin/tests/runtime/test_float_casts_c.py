@@ -32,8 +32,14 @@ _libraries = count()
 def request_for(operation, shape=(2, 3)):
     source, destination, _, _, policy = _TYPES[operation]
     arg = SemanticNode("x", "input", (), TensorType(shape, source, "raw-bit-pattern"), effect="input")
-    node = SemanticNode("out", operation, (arg.id,), TensorType(shape, destination, "raw-bit-pattern"),
-                        (("numeric_semantics", policy),), index_maps=pointwise_identity_maps(len(shape), 1))
+    node = SemanticNode(
+        "out",
+        operation,
+        (arg.id,),
+        TensorType(shape, destination, "raw-bit-pattern"),
+        (("numeric_semantics", policy),),
+        index_maps=pointwise_identity_maps(len(shape), 1),
+    )
     return KernelRequest((arg, node), (node.id,), ("external",), ((arg.id, "external"),), "synthetic")
 
 
@@ -50,14 +56,48 @@ def compile_c(directory, source):
       return fesetround(modes[i]);
     }
     """)
-    subprocess.run([shutil.which("cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                    "-shared", "-fPIC", "-fsanitize=undefined", "-fno-sanitize-recover=all",
-                    str(directory / "cast.c"), str(wrapper), "-lm", "-o", str(library_path)],
-                   check=True, capture_output=True)
+    subprocess.run(
+        [
+            shutil.which("cc"),
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-shared",
+            "-fPIC",
+            "-fsanitize=undefined",
+            "-fno-sanitize-recover=all",
+            str(directory / "cast.c"),
+            str(wrapper),
+            "-lm",
+            "-o",
+            str(library_path),
+        ],
+        check=True,
+        capture_output=True,
+    )
     if cross := os.environ.get("MERLIN_RISCV_GCC"):
-        subprocess.run([cross, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
-                        "-march=rv64gcv", "-mabi=lp64d", "-mstrict-align", "-c", str(directory / "cast.c"),
-                        "-o", str(directory / "cast.rv64.o")], check=True, capture_output=True)
+        subprocess.run(
+            [
+                cross,
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-ffreestanding",
+                "-march=rv64gcv",
+                "-mabi=lp64d",
+                "-mstrict-align",
+                "-c",
+                str(directory / "cast.c"),
+                "-o",
+                str(directory / "cast.rv64.o"),
+            ],
+            check=True,
+            capture_output=True,
+        )
     library = ctypes.CDLL(str(library_path))
     function = library.cast
     function.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p)]
@@ -80,16 +120,26 @@ def test_casts_match_independent_source_reference_and_preserve_guards(tmp_path, 
         assert len(codes) == 65282  # Both infinities are qualified too.
     elif operation == "f32_to_bf16":
         # Every non-NaN upper half at the three sides of its BF16 tie.
-        codes = [(high << 16) | low for high in range(65536) for low in (32767, 32768, 32769)
-                 if _non_nan((high << 16) | low, width)]
+        codes = [
+            (high << 16) | low
+            for high in range(65536)
+            for low in (32767, 32768, 32769)
+            if _non_nan((high << 16) | low, width)
+        ]
         codes += [0, 0x80000000, 0x7F800000, 0xFF800000]
     else:
         codes = [rng.getrandbits(width * 8) for _ in range(4096)]
         if width == 8:
             # Exact ties around zero/min-subnormal, min-normal and overflow.
             for power in (-151, -150, -149, -127, -126, 127, 128):
-                fractions = (0, 1, (1 << 28), (1 << 29), (1 << 52) - 1,
-                             *((1 << 52) - (1 << shift) + delta for shift in (28, 29) for delta in (-1, 0, 1)))
+                fractions = (
+                    0,
+                    1,
+                    (1 << 28),
+                    (1 << 29),
+                    (1 << 52) - 1,
+                    *((1 << 52) - (1 << shift) + delta for shift in (28, 29) for delta in (-1, 0, 1)),
+                )
                 positive = [((power + 1023) << 52) | fraction for fraction in fractions]
                 codes += [*positive, *(bits | (1 << 63) for bits in positive)]
         codes += [0, 1, (1 << (8 * width - 1)), (1 << (8 * width - 1)) | 1]
@@ -110,8 +160,8 @@ def test_casts_match_independent_source_reference_and_preserve_guards(tmp_path, 
         for mode in range(4):
             assert library.set_rounding(mode) == 0
             assert function(None, inputs, outputs) == 0
-            assert output.raw[:len(wanted) + 2] == b"\xa7" + wanted + b"\xa7"
-            assert storage.raw[:len(payload) + 2] == b"\xcd" + payload + b"\xcd"
+            assert output.raw[: len(wanted) + 2] == b"\xa7" + wanted + b"\xa7"
+            assert storage.raw[: len(payload) + 2] == b"\xcd" + payload + b"\xcd"
     finally:
         assert library.set_rounding(0) == 0
     assert record["arithmetic"] == "exact-source-float-conversion"

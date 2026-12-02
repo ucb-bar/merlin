@@ -40,11 +40,15 @@ def _write_capture(root, *, change=None, schema="m2m.quantization_manifest.v1", 
         contents["meta.json"] = json.dumps(metadata).encode()
     for name, raw in contents.items():
         (root / name).write_bytes(raw)
-    (root / "capture_receipt.json").write_text(json.dumps({
-        "schema": "m2m.capture-receipt.v1",
-        "materialized_abi": {"complete": True},
-        "artifacts": {name: {"bytes": len(raw), "sha256": _sha(raw)} for name, raw in contents.items()},
-    }))
+    (root / "capture_receipt.json").write_text(
+        json.dumps(
+            {
+                "schema": "m2m.capture-receipt.v1",
+                "materialized_abi": {"complete": True},
+                "artifacts": {name: {"bytes": len(raw), "sha256": _sha(raw)} for name, raw in contents.items()},
+            }
+        )
+    )
 
 
 @pytest.mark.parametrize("schema", ["m2m.quantization_manifest.v1", "m2m.quantization_manifest.v2"])
@@ -67,18 +71,24 @@ def test_v2_generic_site_statuses_are_admitted(tmp_path, status):
     assert observed["source_closure_verified"] is False
 
 
-@pytest.mark.parametrize("overrides,error", [
-    ({"schema": "m2m.quantization_manifest.v3"}, "unsupported manifest schema"),
-    ({"sites": []}, "nonempty site census"),
-    ({"sites": {}}, "nonempty site census"),
-    ({"sites": [None]}, "stable site_id"),
-    ({"sites": [{"site_id": 1, "status": "host"}]}, "stable site_id"),
-    ({"sites": [{"site_id": "one", "status": "unknown"}]}, "explicit status"),
-    ({"sites": [{"site_id": "one", "status": "preserved"}]}, "explicit execution route"),
-    ({"sites": [{"site_id": "one", "status": "preserved", "execution_route": ""}]}, "explicit execution route"),
-    ({"sites": [{"site_id": "one", "status": "preserved", "execution_route": 1}]}, "explicit execution route"),
-    ({"sites": [{"site_id": "one", "status": "host"}, {"site_id": "one", "status": "quantized"}]}, "duplicate site IDs"),
-])
+@pytest.mark.parametrize(
+    "overrides,error",
+    [
+        ({"schema": "m2m.quantization_manifest.v3"}, "unsupported manifest schema"),
+        ({"sites": []}, "nonempty site census"),
+        ({"sites": {}}, "nonempty site census"),
+        ({"sites": [None]}, "stable site_id"),
+        ({"sites": [{"site_id": 1, "status": "host"}]}, "stable site_id"),
+        ({"sites": [{"site_id": "one", "status": "unknown"}]}, "explicit status"),
+        ({"sites": [{"site_id": "one", "status": "preserved"}]}, "explicit execution route"),
+        ({"sites": [{"site_id": "one", "status": "preserved", "execution_route": ""}]}, "explicit execution route"),
+        ({"sites": [{"site_id": "one", "status": "preserved", "execution_route": 1}]}, "explicit execution route"),
+        (
+            {"sites": [{"site_id": "one", "status": "host"}, {"site_id": "one", "status": "quantized"}]},
+            "duplicate site IDs",
+        ),
+    ],
+)
 def test_fully_hash_bound_v2_manifest_still_requires_generic_site_contract(tmp_path, overrides, error):
     # Every artifact, pointer, and MLIR hash agrees with this malformed manifest.
     _write_capture(tmp_path, schema="m2m.quantization_manifest.v2", overrides=overrides)

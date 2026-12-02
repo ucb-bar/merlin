@@ -26,30 +26,59 @@ def load_input_specialization(path, staged):
     raw = Path(path).read_bytes()
     policy = json.loads(raw)
     fields = {
-        "schema", "program_sha256", "source_sha256", "argument_index",
-        "input_name", "input_dtype", "input_shape", "step_index",
-        "values_hex", "schedule_sha256",
+        "schema",
+        "program_sha256",
+        "source_sha256",
+        "argument_index",
+        "input_name",
+        "input_dtype",
+        "input_shape",
+        "step_index",
+        "values_hex",
+        "schedule_sha256",
     }
-    if not isinstance(policy, dict) or set(policy) != fields or policy["schema"] != "merlin.application_input_specialization.v1":
+    if (
+        not isinstance(policy, dict)
+        or set(policy) != fields
+        or policy["schema"] != "merlin.application_input_specialization.v1"
+    ):
         raise ValueError("application input specialization has invalid schema or fields")
     index, step, values = policy["argument_index"], policy["step_index"], policy["values_hex"]
-    if (policy["program_sha256"] != staged.program_sha256
-            or policy["source_sha256"] != staged.original_source_sha256
-            or type(index) is not int or not 0 <= index < len(staged.argument_bindings)
-            or type(step) is not int or not isinstance(values, list)
-            or not values or not 0 <= step < len(values)
-            or any(not isinstance(value, str) or not value or len(value) % 2
-                   or any(char not in "0123456789abcdef" for char in value) for value in values)):
+    if (
+        policy["program_sha256"] != staged.program_sha256
+        or policy["source_sha256"] != staged.original_source_sha256
+        or type(index) is not int
+        or not 0 <= index < len(staged.argument_bindings)
+        or type(step) is not int
+        or not isinstance(values, list)
+        or not values
+        or not 0 <= step < len(values)
+        or any(
+            not isinstance(value, str)
+            or not value
+            or len(value) % 2
+            or any(char not in "0123456789abcdef" for char in value)
+            for value in values
+        )
+    ):
         raise ValueError("application input specialization is not bound to the selected source schedule")
     binding = staged.argument_bindings[index]
-    if (binding != {"kind": "input", "name": policy["input_name"],
-                    "input_index": binding.get("input_index"),
-                    "dtype": policy["input_dtype"], "shape": policy["input_shape"]}
-            or not isinstance(policy["input_name"], str) or not policy["input_name"]
-            or policy["input_dtype"] not in {"i1", "f32", "f64", "bf16", "i32", "i64"}
-            or not isinstance(policy["input_shape"], list)
-            or not policy["input_shape"]
-            or any(type(dim) is not int or dim <= 0 for dim in policy["input_shape"])):
+    if (
+        binding
+        != {
+            "kind": "input",
+            "name": policy["input_name"],
+            "input_index": binding.get("input_index"),
+            "dtype": policy["input_dtype"],
+            "shape": policy["input_shape"],
+        }
+        or not isinstance(policy["input_name"], str)
+        or not policy["input_name"]
+        or policy["input_dtype"] not in {"i1", "f32", "f64", "bf16", "i32", "i64"}
+        or not isinstance(policy["input_shape"], list)
+        or not policy["input_shape"]
+        or any(type(dim) is not int or dim <= 0 for dim in policy["input_shape"])
+    ):
         raise ValueError("application input specialization differs from the staged input ABI")
     width = {"i1": 1, "f32": 4, "f64": 8, "bf16": 2, "i32": 4, "i64": 8}[policy["input_dtype"]]
     size = width

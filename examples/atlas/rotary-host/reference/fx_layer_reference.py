@@ -4,18 +4,18 @@ Dispatch is driven by original ATen/custom-op schemas, dtype metadata, shapes,
 and scalar arguments. No model2MLIR graph, semantic JSON, emitted program,
 compiler evaluator, or ordinary framework numerical kernel is read or called.
 """
+
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 from pathlib import Path
-import sys
-
-import numpy as np
 
 import layer_reference as primitives
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,7 @@ class Tensor:
 
 def raw_tensor(tensor):
     import torch
+
     if tensor.dtype == torch.bfloat16:
         return Tensor(tensor.detach().contiguous().view(torch.uint16).numpy().copy(), "bf16")
     if tensor.dtype == torch.float32:
@@ -63,6 +64,7 @@ class Interpreter:
 
     def resolve(self, value):
         import torch
+
         if isinstance(value, torch.fx.Node):
             return self.env[value]
         if isinstance(value, (list, tuple)):
@@ -73,6 +75,7 @@ class Interpreter:
 
     def dtype(self, node):
         import torch
+
         value = node.meta.get("val")
         names = {torch.bfloat16: "bf16", torch.float32: "f32", torch.uint8: "u8", torch.int32: "i32"}
         return names.get(getattr(value, "dtype", None))
@@ -90,16 +93,28 @@ class Interpreter:
         left, right = args[:2]
         dtype = self.dtype(node)
         if operation == "add" and dtype == "f32" and any(str(user.target) == "aten.softmax.int" for user in node.users):
-            if not isinstance(right, Tensor) or right.dtype != "bf16" or np.any((right.raw != 0) & (right.raw != 0xff7f)):
+            if (
+                not isinstance(right, Tensor)
+                or right.dtype != "bf16"
+                or np.any((right.raw != 0) & (right.raw != 0xFF7F))
+            ):
                 raise ValueError("original FX softmax mask is not declared BF16 minfinite/zero")
             scores = as_f32(left)
             if np.any(~np.isfinite(scores.view(np.float32))) or np.any(np.abs(scores.view(np.float32)) > 32):
                 raise ValueError("original FX pre-mask scores leave the selected bounded mask mapping")
             shape = np.broadcast_shapes(scores.shape, right.raw.shape)
-            self.mask_additions[node.name] = (np.broadcast_to(scores, shape).copy(), np.broadcast_to(right.raw == 0, shape).copy())
+            self.mask_additions[node.name] = (
+                np.broadcast_to(scores, shape).copy(),
+                np.broadcast_to(right.raw == 0, shape).copy(),
+            )
             value = np.add(scores.view(np.float32), as_f32(right).view(np.float32), dtype=np.float32).view(np.uint32)
         elif dtype == "bf16":
-            if not isinstance(left, Tensor) or not isinstance(right, Tensor) or left.dtype != "bf16" or right.dtype != "bf16":
+            if (
+                not isinstance(left, Tensor)
+                or not isinstance(right, Tensor)
+                or left.dtype != "bf16"
+                or right.dtype != "bf16"
+            ):
                 raise ValueError("original BF16 source operation requires BF16 tensor operands")
             if operation in {"add", "sub"}:
                 value = primitives.host_bf16_add(left.raw, right.raw, subtract=operation == "sub")
@@ -115,17 +130,20 @@ class Interpreter:
 
     def call(self, node):
         import operator
+
         import torch
         from atlas_ref.activation import quantize_act
-        from atlas_ref.contractions import qlinear, contraction_nt
+        from atlas_ref.contractions import contraction_nt, qlinear
 
         args, kwargs, target = self.resolve(node.args), self.resolve(node.kwargs), str(node.target)
         if node.target is operator.getitem:
             return args[0][args[1]]
         if target.startswith("atlas."):
             schema = node.target._schema
-            ordered = [args[index] if index < len(args) else kwargs.get(spec.name, spec.default_value)
-                       for index, spec in enumerate(schema.arguments)]
+            ordered = [
+                args[index] if index < len(args) else kwargs.get(spec.name, spec.default_value)
+                for index, spec in enumerate(schema.arguments)
+            ]
             if target == "atlas.quantize_act.default":
                 x, mode, reduce, rule, static_exp, code_dtype, tag, rows = ordered
                 if code_dtype != "uint8" or x.dtype not in {"bf16", "f32"}:
@@ -151,7 +169,9 @@ class Interpreter:
             result = method(*(value.raw for value in values), unit="mxu1", engine=self.engine, threads=self.threads)
             self.extra[node.name + ".accumulator_bf16"] = result.accumulator_bf16
             self.extra[node.name + ".readout_bf16"] = result.readout_bf16
-            return Tensor(result.output_bf16 if output_dtype == "bf16" else primitives.widen(result.output_bf16), output_dtype)
+            return Tensor(
+                result.output_bf16 if output_dtype == "bf16" else primitives.widen(result.output_bf16), output_dtype
+            )
         if target == "aten._assert_tensor_metadata.default":
             if "dtype" in kwargs:
                 names = {torch.bfloat16: "bf16", torch.float32: "f32", torch.uint8: "u8", torch.int32: "i32"}
@@ -179,8 +199,12 @@ class Interpreter:
             value, axes, keepdim = args
             if value.dtype != "f32" or tuple(axes) not in {(-1,), (value.raw.ndim - 1,)}:
                 raise ValueError("original FX mean requires a selected final-axis reduction")
-            summed = primitives.selected_sum(value.raw, np.zeros(value.raw.shape[:-1], np.uint32), axis=value.raw.ndim - 1,
-                                             reduction_policy=self.policy["reduction"])
+            summed = primitives.selected_sum(
+                value.raw,
+                np.zeros(value.raw.shape[:-1], np.uint32),
+                axis=value.raw.ndim - 1,
+                reduction_policy=self.policy["reduction"],
+            )
             denominator = np.asarray(value.raw.shape[-1], np.float32).view(np.uint32)
             result = primitives.selected_pointwise("f32_div", [summed, denominator])
             return Tensor(result[..., None] if keepdim else result, "f32")
@@ -190,16 +214,27 @@ class Interpreter:
             value = args[0]
             if value.dtype not in {"bf16", "f32"}:
                 raise ValueError("source negation dtype differs")
-            return Tensor(value.raw ^ np.array(0x8000 if value.dtype == "bf16" else 0x80000000, dtype=value.raw.dtype), value.dtype)
+            return Tensor(
+                value.raw ^ np.array(0x8000 if value.dtype == "bf16" else 0x80000000, dtype=value.raw.dtype),
+                value.dtype,
+            )
         if target == "aten.silu.default":
             value = args[0]
             x = as_f32(value)
             negated = x ^ np.uint32(0x80000000)
             exponential = primitives.selected_exp(negated)
-            denominator = primitives.selected_pointwise("f32_add", [np.full(x.shape, 0x3f800000, np.uint32), exponential])
+            denominator = primitives.selected_pointwise(
+                "f32_add", [np.full(x.shape, 0x3F800000, np.uint32), exponential]
+            )
             quotient = primitives.selected_pointwise("f32_div", [x, denominator])
-            self.extra.update({node.name + ".negated_f32": negated, node.name + ".exp_f32": exponential,
-                               node.name + ".denominator_f32": denominator, node.name + ".quotient_f32": quotient})
+            self.extra.update(
+                {
+                    node.name + ".negated_f32": negated,
+                    node.name + ".exp_f32": exponential,
+                    node.name + ".denominator_f32": denominator,
+                    node.name + ".quotient_f32": quotient,
+                }
+            )
             return Tensor(primitives.narrow(quotient) if self.dtype(node) == "bf16" else quotient, self.dtype(node))
         if target == "aten.softmax.int":
             value, axis = args[:2]
@@ -290,11 +325,15 @@ def main():
     torch.set_num_threads(1)
     register()
     evidence = json.loads(args.validation.read_text())
-    if (evidence.get("status") != "PASS" or evidence.get("mismatches") != 0
-            or evidence.get("adapter_sha256") != sha256(Path(primitives.__file__).read_bytes()).hexdigest()
-            or evidence.get("attention_adapter_sha256") != sha256(Path(primitives.attention_ref.__file__).read_bytes()).hexdigest()
-            or evidence.get("model_arithmetic_sources") != before
-            or evidence.get("reference_sources") != primitives.attention_ref.reference_sources()):
+    if (
+        evidence.get("status") != "PASS"
+        or evidence.get("mismatches") != 0
+        or evidence.get("adapter_sha256") != sha256(Path(primitives.__file__).read_bytes()).hexdigest()
+        or evidence.get("attention_adapter_sha256")
+        != sha256(Path(primitives.attention_ref.__file__).read_bytes()).hexdigest()
+        or evidence.get("model_arithmetic_sources") != before
+        or evidence.get("reference_sources") != primitives.attention_ref.reference_sources()
+    ):
         raise ValueError("selected arithmetic helpers lack a matching independent validation")
     provenance = json.loads((args.capsule / "source.json").read_text())
     model_path = args.capsule / "model.pt2"
@@ -316,22 +355,41 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     arrays = {**interpreter.saved, **interpreter.extra, **{f"output_{i}": value.raw for i, value in enumerate(outputs)}}
     np.savez(args.out / "expected.npz", **arrays)
-    info = lambda value: {"shape": list(value.shape), "dtype": value.dtype.str, "sha256": sha256(value.tobytes()).hexdigest()}
-    record = {"schema": "atlas.independent_original_fx_layer.v1", "status": "EXPECTED", "engine": engine,
-              "source_model_sha256": provenance["model_sha256"], "model_arithmetic_sources": before,
-              "selected_policy_sha256": sha256(args.policy.read_bytes()).hexdigest(),
-              "reference_sources": primitives.attention_ref.reference_sources(),
-              "adapter_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
-              "primitive_helper_sha256": sha256(Path(primitives.__file__).read_bytes()).hexdigest(),
-              "validation_sha256": sha256(args.validation.read_bytes()).hexdigest(),
-              "inputs": {key: info(value) for key, value in inputs.items()},
-              "original_lifted_constants": {key: info(value.raw) for key, value in interpreter.initial_state.items()},
-              "boundaries": {key: info(value) for key, value in arrays.items()}, "outputs": [f"output_{i}" for i in range(len(outputs))],
-              "ordinary_framework_kernels_called": False, "semantic_json_or_emitted_program_inputs": False,
-              "dispatch": "original saved FX ATen/custom-op attributes, dtypes, shapes, and scalar operands",
-              "whole_layer_device_exactness": "PENDING separate generated execution comparison"}
+    info = lambda value: {
+        "shape": list(value.shape),
+        "dtype": value.dtype.str,
+        "sha256": sha256(value.tobytes()).hexdigest(),
+    }
+    record = {
+        "schema": "atlas.independent_original_fx_layer.v1",
+        "status": "EXPECTED",
+        "engine": engine,
+        "source_model_sha256": provenance["model_sha256"],
+        "model_arithmetic_sources": before,
+        "selected_policy_sha256": sha256(args.policy.read_bytes()).hexdigest(),
+        "reference_sources": primitives.attention_ref.reference_sources(),
+        "adapter_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "primitive_helper_sha256": sha256(Path(primitives.__file__).read_bytes()).hexdigest(),
+        "validation_sha256": sha256(args.validation.read_bytes()).hexdigest(),
+        "inputs": {key: info(value) for key, value in inputs.items()},
+        "original_lifted_constants": {key: info(value.raw) for key, value in interpreter.initial_state.items()},
+        "boundaries": {key: info(value) for key, value in arrays.items()},
+        "outputs": [f"output_{i}" for i in range(len(outputs))],
+        "ordinary_framework_kernels_called": False,
+        "semantic_json_or_emitted_program_inputs": False,
+        "dispatch": "original saved FX ATen/custom-op attributes, dtypes, shapes, and scalar operands",
+        "whole_layer_device_exactness": "PENDING separate generated execution comparison",
+    }
     (args.out / "reference.json").write_text(json.dumps(record, indent=2) + "\n")
-    print(json.dumps({"status": "EXPECTED", "source": "original saved FX", "outputs": {key: info(arrays[key]) for key in record["outputs"]}}))
+    print(
+        json.dumps(
+            {
+                "status": "EXPECTED",
+                "source": "original saved FX",
+                "outputs": {key: info(arrays[key]) for key in record["outputs"]},
+            }
+        )
+    )
 
 
 if __name__ == "__main__":
