@@ -1,0 +1,11 @@
+export R=/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111
+export TMPDIR=/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/.tmp
+export PY=/scratch/agustin/merlin/tasks/atlas-smolvla-ablations/.tmp/model-venv/bin/python
+export PY312=/scratch/agustin/merlin/tasks/smolvla-pretrained-capture/.tmp/venv/bin/python
+export NPU_MODEL_ROOT=/scratch/agustin/merlin/tasks/atlas-smolvla-ablations/.tmp/npu-model
+export PYTHONPATH=$NPU_MODEL_ROOT:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/atlas-mlir/python:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/atlas-mlir/adapter:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/atlas-mlir/test:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/merlin/src:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/merlin
+export ATLAS_OOT_BIN_DIR=/scratch/agustin/merlin/tasks/smolvla-compiler-utilization-20261111/.tmp/atlas-pass-build/bin
+export ATLAS_NATIVE_PIPELINE=optimized
+export RUFF=/scratch/agustin/merlin/tasks/chip-packages/merlin/.venv/bin/ruff
+export C=/scratch/agustin/merlin/tasks/smolvla-compiler-utilization-20261111
+export FLOW_PYTHONPATH=/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/merlin/src:/scratch/agustin/merlin/tasks/smolvla-compiler-utilization-20261111/.tmp/native-py312:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/atlas-mlir/python:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/atlas-mlir/adapter:/scratch/agustin/merlin/tasks/atlas-smolvla-cross-system-20261111/atlas-mlir
