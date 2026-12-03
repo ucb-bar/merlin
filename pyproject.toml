@@ -27,6 +27,7 @@ testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 "merlin.runtime" = ["memref_copy.c"]
+"merlin.runtime.host_math_supplier" = ["*.c", "*.S", "*.h", "*.json", "third_party/core-math/*", "third_party/core-math/pow/*"]
 "merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
 "merlin.agent.prompts" = ["**/*.md"]
 "merlin._optimization_prompts" = ["**/*.md", "**/*.json"]
