@@ -7,10 +7,13 @@ from pathlib import Path
 
 from xdsl.dialects.arith import ConstantOp
 from xdsl.dialects.builtin import (
-    ArrayAttr, BoolAttr, CompileTimeFixedBitwidthType, DictionaryAttr, IndexType, ModuleOp, NoneAttr, i8,
+    ArrayAttr, BoolAttr, CompileTimeFixedBitwidthType, DictionaryAttr, IndexType, ModuleOp, NoneAttr,
+    TensorType, i8,
 )
 from xdsl.dialects.func import FuncOp, ReturnOp
+from xdsl.dialects.linalg.ops import TransposeOp, YieldOp
 from xdsl.dialects.memref import AllocOp, MemRefType, ViewOp
+from xdsl.dialects.tensor import EmptyOp, ExtractOp
 from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
@@ -139,6 +142,39 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile()):
                       object_flags=profile.object_flags, compatible_triples=profile.compatible_triples)
 
 
+def _fold_host_transpose_extracts(block):
+    changed = False
+    for op in tuple(block.ops):
+        if not isinstance(op, TransposeOp) or tuple(op.permutation.get_values()) != (1, 0):
+            continue
+        if len(op.inputs) != 1 or len(op.outputs) != 1 or len(op.res) != 1:
+            continue
+        source, init, result = op.inputs[0], op.outputs[0], op.res[0]
+        if not isinstance(source.type, TensorType) or not isinstance(init.owner, EmptyOp):
+            continue
+        dims = source.type.get_shape()
+        if (len(dims) != 2 or min(dims) <= 0
+                or result.type != TensorType(source.type.element_type, dims[::-1])
+                or init.type != result.type):
+            continue
+        body = op.body.block
+        yield_op = body.first_op
+        if (not isinstance(yield_op, YieldOp) or yield_op is not body.last_op
+                or tuple(yield_op.operands) != (body.args[0],)):
+            continue
+        uses = tuple(result.uses)
+        if not uses or any(not isinstance(use.operation, ExtractOp) or use.index != 0 for use in uses):
+            continue
+        for use in uses:
+            extract = use.operation
+            extract.operands = [source, *reversed(extract.indices)]
+        block.erase_op(op)
+        if not init.uses and init.owner.parent is block:
+            block.erase_op(init.owner)
+        changed = True
+    return changed
+
+
 def outline_host(inputs, outputs, operations):
     """Outline a placed tensor region in its ordered graph ABI."""
     block = Block(arg_types=[value.type for value in inputs])
@@ -153,6 +189,8 @@ def outline_host(inputs, outputs, operations):
                       arg_attrs=ArrayAttr(read_only for _ in inputs))
     module = ModuleOp([function])
     module.verify()
+    if _fold_host_transpose_extracts(block):
+        module.verify()
     return print_generic(module)
 
 
