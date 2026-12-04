@@ -8,3 +8,6 @@ if __name__ == "__main__":
     print(f"Repeated reads avoided: {reuse.avoided_read_bytes} bytes")
     print(f"Heads per tile: {shared_rhs_heads(8, rows=4, row_capacity=32)}")
     print(f"Panels per slice: {uniform_slice_elements(60, capacity=24)}")
+    from merlin.compiler.schedule.operand_reuse import can_forward_private_ports
+    seeds = [(4096, 2048, "bf16.column-halves")]
+    assert can_forward_private_ports(seeds, seeds, intervening_writes=[(0, 4096)])

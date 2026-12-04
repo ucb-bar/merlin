@@ -56,3 +56,22 @@ def shared_rhs_heads(repeated_heads: int, rows: int, row_capacity: int) -> int:
         if repeated_heads % heads == 0:
             return heads
     return 1
+
+
+def can_forward_private_ports(produced, consumed, intervening_writes=()):
+    """Check physical transport for an ordered, single-consumer private edge.
+
+    Ports are (address, byte count, representation) triples in value order.
+    The caller proves ownership and completion before consumption. Every write
+    before the consumer reads its inputs must be included as (address, size).
+    """
+    produced, consumed = tuple(produced), tuple(consumed)
+    writes = tuple(intervening_writes)
+    if not produced or produced != consumed:
+        return False
+    spans = sorted((address, size) for address, size, _ in produced)
+    if any(type(a) is not int or type(n) is not int or a < 0 or n <= 0 for a, n in (*spans, *writes)):
+        return False
+    if any(a + n > b for (a, n), (b, _) in zip(spans, spans[1:])):
+        return False
+    return all(a + n <= b or b + m <= a for a, n in spans for b, m in writes)

@@ -136,3 +136,12 @@ Merlin executes Atlas OOT regions for all 22 TinyLlama layers in prefill and dec
 The source can be a model2MLIR function or a captured PyTorch phase linked to its typed MLIR. Native phase imports retain tuple results, scalar quantization parameters and source identities. Host regions use the arithmetic of their source, including PyTorch's BF16 operations and inference batch normalization. Device contractions reach machine code through a model2MLIR tile bundle, Merlin placement and the Atlas compiler. The runtime obtains the tile dimensions and operand/result storage from the selected design and checks them against the native ISA and allocator before scheduling images.
 
 The evidence checks complete outputs against independently executed source quantization, including the TinyLlama cache across phases and every SmolVLA denoising step. Results cover one input per workload. The compiled SmolVLA partition omits final-prefix computations beyond the KV boundary and verifies its 6,880 physical products against the eager run. Reproduction commands and artifact navigation live in the OOT. [Model examples](../atlas-mlir/examples/merlin_models/README.md) · [Local execution evidence](out/experiments/atlas/oot/out/merlin-full-model/README.md)
+
+### Forwarding private partial sums
+
+The Atlas traffic donor keeps private BF16 values on the device between consumers
+(`ucb-bar/atlas-mlir@27e4ad6`). The shared schedule predicate
+`can_forward_private_ports` checks ordered representation, addresses, sizes and
+intervening writes at a physical boundary. Atlas supplies the private reduction
+chain, synchronous execution order and target-specific image layout. See
+`examples/schedule/shared_operands.py` for the transport check.

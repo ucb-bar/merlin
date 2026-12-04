@@ -58,3 +58,17 @@ def test_stacked_heads_preserve_individual_rhs_products(heads, rows, capacity, e
             block = lhs[group, start:start + width]
             actual = (block.reshape(width * rows, 7) @ rhs[group]).reshape(width, rows, 5)
             np.testing.assert_array_equal(actual, block @ rhs[group])
+
+
+def test_forwarding_requires_identical_live_ports_and_no_intervening_write():
+    from merlin.compiler.schedule.operand_reuse import can_forward_private_ports
+
+    ports = [(96, 32, "bf16.rows"), (32, 32, "bf16.rows")]
+    assert can_forward_private_ports(ports, ports, [(0, 32), (64, 32), (128, 8)])
+    assert not can_forward_private_ports(ports, ports[::-1])
+    for mismatch in [(96, 32, "bf16.columns"), (96, 31, "bf16.rows"), (97, 32, "bf16.rows")]:
+        assert not can_forward_private_ports(ports, [mismatch, ports[1]])
+    for write in [(31, 2), (95, 2), (20, 120), (-1, 1), (0, 0)]:
+        assert not can_forward_private_ports(ports, ports, [write])
+    for invalid in [[], [ports[0], ports[0]], [(0, 0, "bf16")]]:
+        assert not can_forward_private_ports(invalid, invalid)
