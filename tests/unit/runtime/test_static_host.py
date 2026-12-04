@@ -231,3 +231,23 @@ int main(void) {
     binary = tmp_path / "driver"
     subprocess.run([cc, "-std=c11", "-pedantic-errors", "-O2", source, *objects, "-o", binary], check=True)
     subprocess.run([binary], check=True, timeout=30)
+
+
+def test_checked_workspace_places_live_returns_before_short_lived_slots():
+    # A 64-byte ephemeral frame precedes two 32-byte returns that overlap
+    # each other. Reusing that first frame whole would consume 96 bytes.
+    from merlin.runtime.workspace import workspace_frames
+
+    regions = [dict(target="host", inputs=[], outputs=[name]) for name in ("scratch", "left", "right", "empty")]
+    graph = link_regions(regions, ["left", "right", "empty"], lambda _: None, inputs=[])
+    types = {name: Param(name, "i8", (size,)) for name, size in
+             (("scratch", 64), ("left", 32), ("right", 32), ("empty", 0))}
+    before, old_bytes = workspace_frames(graph, types, 16, compact=False)
+    after, new_bytes = workspace_frames(graph, types, 16, compact=True)
+    assert (old_bytes, new_bytes) == (96, 64)
+    assert before["left"] == before["scratch"]
+    assert after == {"scratch": 0, "left": 0, "right": 32}
+    assert workspace_frames(graph, types, 16, compact=True) == (after, new_bytes)
+    driver = static_driver(graph, inputs=[], returns=["left", "right", "empty"], types=types,
+                           entries=[(f"phase_{i}", None) for i in range(4)], compact_workspace=True)
+    assert driver.workspace_bytes == 64

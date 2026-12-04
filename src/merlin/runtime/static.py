@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from .abi import Param, prototype
+from .workspace import workspace_frames
 
 ALIGNMENT = 16
 HOST_TEMPORARY_ALIGNMENT = 64
@@ -12,30 +13,21 @@ class StaticDriver:
     workspace_bytes: int
 
 
-def static_driver(graph, *, inputs, returns, types, entries, host_temporaries=None):
+def static_driver(graph, *, inputs, returns, types, entries, host_temporaries=None, compact_workspace=False):
     """Emit calls and allocate scratch using the linked graph's release schedule."""
     slots = {slot: f"inputs[{i}]" for i, slot in enumerate(inputs)}
     host_temporaries = host_temporaries or {}
     temporary_bytes = max(host_temporaries.values(), default=0)
-    frames, free = {}, []
-    workspace_bytes = 0
+    offsets, workspace_bytes = workspace_frames(graph, types, ALIGNMENT, compact=compact_workspace)
     declarations, calls = [], []
     has_callbacks = has_empty_slot = False
     for step, (entry, native) in zip(graph.steps, entries, strict=True):
         for slot in step.outputs:
-            size = -(-types[slot].nbytes // ALIGNMENT) * ALIGNMENT
-            if size == 0:
+            if slot in offsets:
+                slots[slot] = f"scratch + {offsets[slot]}u"
+            else:
                 slots[slot] = "empty"
                 has_empty_slot = True
-                continue
-            block = next((block for block in free if block[1] >= size), None)
-            if block is None:
-                block = (workspace_bytes, size)
-                workspace_bytes += size
-            else:
-                free.remove(block)
-            frames[slot] = block
-            slots[slot] = f"scratch + {block[0]}u"
         if native is not None:
             native = tuple(native)
             expected = [(types[slot].element, types[slot].shape, False) for slot in step.inputs]
@@ -57,9 +49,6 @@ def static_driver(graph, *, inputs, returns, types, entries, host_temporaries=No
             args = f"(const void *[]){{{args}}}" if args else "NULL"
             outs = f"(void *[]){{{outs}}}" if outs else "NULL"
             calls.append(f"  if ((status = {entry}(context, {args}, {outs}))) return status;")
-        for slot in step.release:
-            if slot in frames:
-                free.append(frames.pop(slot))
     checks = [f"!inputs[{i}]" for i in range(len(inputs))] + [f"!outputs[{i}]" for i in range(len(returns))]
     if inputs:
         checks.insert(0, "!inputs")
