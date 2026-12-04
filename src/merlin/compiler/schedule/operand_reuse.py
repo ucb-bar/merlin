@@ -42,3 +42,17 @@ def plan_operand_reuse(
     if consumers < 2 or tile_count > max_tiles or plan.resident_bytes > capacity_bytes:
         return None
     return plan
+
+
+def shared_rhs_heads(repeated_heads: int, rows: int, row_capacity: int) -> int:
+    """Fit consecutive heads sharing a proved RHS into one physical row tile.
+
+    A divisor of the repetition count prevents a tile crossing a RHS boundary.
+    A single head may span multiple tiles under the caller's ordinary schedule.
+    """
+    if any(type(size) is not int or size <= 0 for size in (repeated_heads, rows, row_capacity)):
+        raise ValueError("head count, rows and row capacity must be positive integers")
+    for heads in range(min(repeated_heads, row_capacity // rows), 1, -1):
+        if repeated_heads % heads == 0:
+            return heads
+    return 1

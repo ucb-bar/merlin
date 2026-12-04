@@ -1,0 +1,10 @@
+"""Run with python examples/schedule/shared_operands.py from an installed Merlin checkout."""
+from merlin.compiler.schedule.operand_reuse import plan_operand_reuse, shared_rhs_heads
+from merlin.compiler.schedule.slice_sizes import uniform_slice_elements
+
+if __name__ == "__main__":
+    # Two matrices share four immutable 1 KiB tiles. The target still verifies allocation.
+    reuse = plan_operand_reuse(tile_count=4, tile_bytes=1024, consumers=2, capacity_bytes=8192, max_tiles=8)
+    print(f"Repeated reads avoided: {reuse.avoided_read_bytes} bytes")
+    print(f"Heads per tile: {shared_rhs_heads(8, rows=4, row_capacity=32)}")
+    print(f"Panels per slice: {uniform_slice_elements(60, capacity=24)}")

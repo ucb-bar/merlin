@@ -41,3 +41,20 @@ def test_zero_budget_declines_but_zero_geometry_is_invalid():
     for field in ("tile_count", "tile_bytes", "consumers"):
         with pytest.raises(ValueError):
             plan_operand_reuse(**{**arguments, field: 0})
+
+
+@pytest.mark.parametrize("heads,rows,capacity,expected", [(6, 3, 10, 3), (5, 2, 8, 1), (4, 33, 32, 1)])
+def test_stacked_heads_preserve_individual_rhs_products(heads, rows, capacity, expected):
+    import numpy as np
+    from merlin.compiler.schedule.operand_reuse import shared_rhs_heads
+
+    width = shared_rhs_heads(heads, rows, capacity)
+    assert width == expected
+    rng = np.random.default_rng(19)
+    lhs = rng.integers(-8, 9, size=(2, heads, rows, 7))
+    rhs = rng.integers(-8, 9, size=(2, 7, 5))
+    for group in range(2):
+        for start in range(0, heads, width):
+            block = lhs[group, start:start + width]
+            actual = (block.reshape(width * rows, 7) @ rhs[group]).reshape(width, rows, 5)
+            np.testing.assert_array_equal(actual, block @ rhs[group])

@@ -142,3 +142,20 @@ def test_contraction_discovery_is_unchanged():
         before = discover(design, program.prepared_text)
         after = discover(design, normalize(program).text)
         assert len(after["regions"]) == len(before["regions"]) > 0
+
+
+@pytest.mark.parametrize("shape,perm,removed", [
+    ("1x1x4", (1, 0, 2), True), ("4x4x1", (1, 0, 2), False),
+])
+def test_transpose_same_shape_checks_dense_element_order(shape, perm, removed):
+    typ = f"tensor<{shape}xf32>"
+    body = f"""
+  %out = tensor.empty() : {typ}
+  %t = linalg.transpose ins(%v : {typ}) outs(%out : {typ}) permutation = {list(perm)}
+  return %t : {typ}"""
+    prepared = _program(body, f"%v: {typ}", typ, ["input"])
+    normalized = normalize(prepared)
+    assert len(_ops(normalized, "linalg.transpose")) == int(not removed)
+    dims = tuple(map(int, shape.split("x")))
+    source = np.arange(np.prod(dims), dtype=np.float32).reshape(dims)
+    assert _same_values(prepared, normalized, [source])

@@ -19,6 +19,17 @@ PURE_DIALECTS = ("arith.", "math.", "tensor.", "linalg.")
 
 
 def _identity_source(op: Operation) -> Any | None:
+    if op.name == "linalg.transpose" and len(op.results) == 1 and "prov.int8_conversion" not in op.attributes:
+        source = op.operands[0]
+        if source.type == op.results[0].type:
+            shape = source.type.get_shape()
+            order = tuple(op.permutation.get_values())
+            # Only singleton axes may change places without changing the
+            # flattened source coordinate. Keep dynamic extents conservative.
+            live = tuple(i for i, size in enumerate(shape) if size != 1)
+            if (all(size > 0 for size in shape) and sorted(order) == list(range(len(shape)))
+                    and tuple(i for i in order if shape[i] != 1) == live):
+                return source
     if op.name in RESHAPES:
         source = op.operands[0]
         inner = source.owner
