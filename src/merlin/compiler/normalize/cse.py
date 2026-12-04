@@ -19,8 +19,8 @@ from merlin.compiler.normalize.canonical import pure
 ANCHOR = "prov.int8_conversion"
 
 
-def _key(op) -> tuple:
-    attributes = tuple(sorted((k, str(v)) for k, v in op.attributes.items() if not k.startswith("prov.") or k == ANCHOR))
+def _key(op, location_attributes) -> tuple:
+    attributes = tuple(sorted((k, str(v)) for k, v in op.attributes.items() if k == ANCHOR or (not k.startswith("prov.") and k not in location_attributes)))
     properties = tuple(sorted((k, str(v)) for k, v in op.properties.items()))
     return (op.name, tuple(map(id, op.operands)), tuple(str(r.type) for r in op.results), attributes, properties,
             len(op.regions))
@@ -30,17 +30,29 @@ def _same_regions(a, b) -> bool:
     return all(x.is_structurally_equivalent(y) for x, y in zip(a.regions, b.regions, strict=True))
 
 
-def eliminate_common(function: Any) -> int:
+def common_pure_operations(operations, *, location_attributes=()):
+    """Yield duplicate and original operations in order without changing the IR.
+
+    The caller selects operations known to be pure and may identify frontend
+    source-location attributes. Numerical attributes and verifier anchors are
+    always part of the comparison unless explicitly classified as locations.
+    """
     seen: dict[tuple, list] = defaultdict(list)
-    count = 0
-    for op in list(function.body.block.ops):
-        if not pure(op) or not op.results:
+    for op in operations:
+        if not op.results:
             continue
-        candidates = seen[_key(op)]
+        candidates = seen[_key(op, location_attributes)]
         kept = next((c for c in candidates if _same_regions(c, op)), None)
         if kept is None:
             candidates.append(op)
-            continue
+        else:
+            yield op, kept
+
+
+def eliminate_common(function: Any) -> int:
+    count = 0
+    operations = [op for op in function.body.block.ops if pure(op)]
+    for op, kept in common_pure_operations(operations):
         for old, new in zip(op.results, kept.results, strict=True):
             old.replace_all_uses_with(new)
         Rewriter.erase_op(op)

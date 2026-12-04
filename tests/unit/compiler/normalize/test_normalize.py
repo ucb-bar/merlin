@@ -159,3 +159,22 @@ def test_transpose_same_shape_checks_dense_element_order(shape, perm, removed):
     dims = tuple(map(int, shape.split("x")))
     source = np.arange(np.prod(dims), dtype=np.float32).reshape(dims)
     assert _same_values(prepared, normalized, [source])
+
+
+def test_read_only_common_operations_keep_semantics_and_verifier_anchors():
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import StringAttr, i32
+
+    from merlin.compiler.normalize.cse import common_pure_operations
+
+    arg, other = (arith.ConstantOp.from_int_and_width(n, i32) for n in (3, 4))
+    first, duplicate, anchored, alternate = (arith.AddiOp(arg, arg) for _ in range(4))
+    first.attributes["frontend.site"] = StringAttr("first")
+    duplicate.attributes["frontend.site"] = StringAttr("second")
+    anchored.attributes["prov.int8_conversion"] = StringAttr("verify")
+    alternate.attributes["numerical_policy"] = StringAttr("different")
+    other_input = arith.AddiOp(arg, other)
+    ops = [first, duplicate, anchored, alternate, other_input]
+    assert list(common_pure_operations(ops)) == []
+    assert list(common_pure_operations(ops, location_attributes=("frontend.site",))) == [(duplicate, first)]
+    assert duplicate.operands[0] is arg.result
