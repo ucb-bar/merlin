@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from xdsl.dialects.builtin import TensorType
+from xdsl.dialects.builtin import NoneAttr, TensorType
+from xdsl.dialects.linalg.ops import TransposeOp, YieldOp
+from xdsl.dialects.tensor import EmptyOp, ExtractOp
 from xdsl.rewriter import Rewriter
 
 #: Argument kinds bound from the bundle's stored weights when the program is built. Session
@@ -77,3 +79,44 @@ def bind_layouts(layouts: list[WeightLayout], arguments: list[Any]) -> list[Any]
                              f"expected {layout.stored_shape}")
         bound[layout.argument] = np.ascontiguousarray(np.transpose(value, layout.permutation))
     return bound
+
+
+def fold_extract_permutations(function) -> int:
+    """Fold private host operand permutations into scalar reads (donor f9429636c).
+
+    Every user must extract one original element. Rewriting just its indices
+    preserves the order of all arithmetic, including reductions in nested loops.
+    """
+    folded = 0
+    for op in list(function.body.block.ops):
+        if not isinstance(op, TransposeOp) or "prov.int8_conversion" in op.attributes:
+            continue
+        if len(op.inputs) != 1 or len(op.outputs) != 1 or len(op.results) != 1:
+            continue
+        source, = op.inputs
+        output, = op.results
+        if not all(isinstance(v.type, TensorType) and isinstance(v.type.encoding, NoneAttr)
+                   for v in (source, output)):
+            continue
+        body = op.body.block
+        if (len(body.ops) != 1 or not isinstance(body.last_op, YieldOp)
+                or tuple(body.last_op.operands) != (body.args[0],)):
+            continue
+        axes = _permutation(op)
+        shape = source.type.get_shape()
+        if (sorted(axes) != list(range(len(shape))) or output.type.get_shape() != tuple(shape[i] for i in axes)
+                or output.type.element_type != source.type.element_type):
+            continue
+        readers = [use.operation for use in output.uses]
+        if not readers or any(not isinstance(read, ExtractOp) or read.tensor is not output for read in readers):
+            continue
+        inverse = [axes.index(i) for i in range(len(axes))]
+        for read in readers:
+            indices = read.indices
+            read.operands = [source, *(indices[i] for i in inverse)]
+        destination, = op.outputs
+        Rewriter.erase_op(op)
+        if isinstance(destination.owner, EmptyOp) and not destination.uses:
+            Rewriter.erase_op(destination.owner)
+        folded += 1
+    return folded

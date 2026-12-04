@@ -178,3 +178,37 @@ def test_read_only_common_operations_keep_semantics_and_verifier_anchors():
     assert list(common_pure_operations(ops)) == []
     assert list(common_pure_operations(ops, location_attributes=("frontend.site",))) == [(duplicate, first)]
     assert duplicate.operands[0] is arg.result
+
+
+@pytest.mark.parametrize("escapes", [False, True])
+def test_fold_private_scalar_transpose_reads(escapes):
+    from xdsl.dialects.builtin import DenseArrayBase, IndexType, TensorType, i32, i64
+    from xdsl.dialects.func import FuncOp, ReturnOp
+    from xdsl.dialects.linalg.ops import TransposeOp
+    from xdsl.dialects.tensor import EmptyOp, ExtractOp
+    from xdsl.ir import Block, Region
+
+    from merlin.compiler.normalize.weights import fold_extract_permutations
+
+    src, dst = TensorType(i32, (2, 3, 4)), TensorType(i32, (4, 2, 3))
+    args = [src, IndexType(), IndexType(), IndexType()]
+    b = Block(arg_types=args)
+    empty = EmptyOp([], dst)
+    transpose = TransposeOp(b.args[0], empty.tensor, DenseArrayBase.from_list(i64, [2, 0, 1]), dst)
+    index = list(b.args[1:])
+    first = ExtractOp(transpose.results[0], index, i32)
+    second = ExtractOp(transpose.results[0], list(reversed(index)), i32)
+    results = [first.result, second.result]
+    if escapes:
+        results.append(transpose.results[0])
+    b.add_ops([empty, transpose, first, second, ReturnOp(*results)])
+    function = FuncOp.from_region("forward", args, [v.type for v in results], Region(b))
+    function.verify()
+    assert fold_extract_permutations(function) == int(not escapes)
+    function.verify()
+    if escapes:
+        assert first.tensor is transpose.results[0] and second.tensor is transpose.results[0]
+    else:
+        assert list(first.operands) == [b.args[i] for i in (0, 2, 3, 1)]
+        assert list(second.operands) == [b.args[i] for i in (0, 2, 1, 3)]
+        assert list(b.ops) == [first, second, b.last_op]

@@ -139,7 +139,7 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile()):
                       object_flags=profile.object_flags, compatible_triples=profile.compatible_triples)
 
 
-def outline_host(inputs, outputs, operations):
+def outline_host(inputs, outputs, operations, *, fold_operand_permutations=False):
     """Outline a placed tensor region in its ordered graph ABI."""
     block = Block(arg_types=[value.type for value in inputs])
     values = dict(zip(inputs, block.args, strict=True))
@@ -153,6 +153,10 @@ def outline_host(inputs, outputs, operations):
                       arg_attrs=ArrayAttr(read_only for _ in inputs))
     module = ModuleOp([function])
     module.verify()
+    if fold_operand_permutations:
+        from merlin.compiler.normalize.weights import fold_extract_permutations
+        fold_extract_permutations(function)
+        module.verify()
     return print_generic(module)
 
 
