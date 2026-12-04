@@ -145,3 +145,9 @@ The Atlas traffic donor keeps private BF16 values on the device between consumer
 intervening writes at a physical boundary. Atlas supplies the private reduction
 chain, synchronous execution order and target-specific image layout. See
 `examples/schedule/shared_operands.py` for the transport check.
+
+Merlin traffic commit `719dbbd04` supplied the repeated dense read proof in
+`src/merlin/compile/layout_c.py`. Its current entry point accepts xDSL affine
+maps and static extents in `merlin.compiler.schedule.dense_reads`. It checks
+per-axis bounds before computing a dense element period. An outer group rank
+lets a caller prove repeated matrices independently for each batch and KV head.

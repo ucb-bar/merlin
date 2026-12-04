@@ -11,3 +11,8 @@ if __name__ == "__main__":
     from merlin.compiler.schedule.operand_reuse import can_forward_private_ports
     seeds = [(4096, 2048, "bf16.column-halves")]
     assert can_forward_private_ports(seeds, seeds, intervening_writes=[(0, 4096)])
+    from xdsl.ir.affine import AffineExpr, AffineMap
+    from merlin.compiler.schedule.dense_reads import repeated_dense_read_period
+    dim = AffineExpr.dimension
+    read = AffineMap(4, 0, (dim(0), dim(2), dim(3)))
+    assert repeated_dense_read_period((4, 32, 64), (4, 8, 32, 64), read, group_rank=1) == 2048
