@@ -32,7 +32,8 @@ POLICY = {'model': {'engine': 'finite_binary_reference'},
  'input_domain': {'nonfinite': 'forbid'},
  'output_domain': {'nonfinite': 'forbid'}}
 
-# MXU1 model 47, npu-model b97b2f5 rtl_math.ipt_row. A normalized product
+# MXU1 model 47, penguin-perfmodel bb2d5cd rtl-math/src/mxu.rs (ported from
+# npu_model b97b2f5 rtl_math.ipt_row). A normalized product
 # is sign * sig * 2^(e-7), 128 <= sig < 256. For a nonempty instruction let
 # H = 7 + max(e_products, e_nonzero_seed). Each signed magnitude contributes
 # floor(sig * 2^(24 + e - H)) to the wrapping i32 sum, including the BF16
