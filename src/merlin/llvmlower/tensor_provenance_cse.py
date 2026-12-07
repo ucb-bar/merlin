@@ -3,6 +3,13 @@
 Only provenance differs in a match. Complete source metadata is retained on
 each surviving operation; no target placement, floating reassociation, opaque
 call purity or memory alias premise is inferred here.
+
+``PURE_ELEMENTWISE_FEATURE`` additionally shares identical all-parallel
+``linalg.generic`` computations whose scalar body is made only of ``Pure``
+``arith``/``math`` operations and ``linalg.index``. Two such operations over
+the same SSA operands compute the same tensor under the default floating-point
+environment, so the selection refuses ``strictfp`` and never reassociates,
+approximates or reads a value through memory.
 """
 
 from __future__ import annotations
@@ -10,13 +17,21 @@ from __future__ import annotations
 import io
 
 FEATURE = "share_exact_tensor_preparations"
+PURE_ELEMENTWISE_FEATURE = "share_pure_elementwise_tensor_computations"
+
+#: Registered side-effect-free scalar operations that the pinned xDSL does not mark ``Pure``.
+_PURE_WITHOUT_TRAIT = frozenset({"arith.extsi", "linalg.index"})
+
+
+def _strict(op):
+    return any("strictfp" in k or "strictfp" in str(v) for p in op.walk()
+               for k, v in (*p.attributes.items(), *p.properties.items()))
 
 
 def _supported(op):
     from xdsl.dialects.builtin import Float32Type, IntegerType, NoneAttr, TensorType
 
-    if any("strictfp" in k or "strictfp" in str(v) for p in op.walk()
-           for k, v in (*p.attributes.items(), *p.properties.items())):
+    if _strict(op):
         return False
     for value in (*op.operands, *op.results):
         if isinstance(value.type, TensorType) and (
@@ -59,6 +74,43 @@ def _supported(op):
     return _parallel_output(op)
 
 
+def _pure_scalar_body(op):
+    from xdsl.traits import Pure
+
+    block = op.regions[0].block
+    return all(
+        inner.name == "linalg.yield" or (
+            not inner.regions and inner.name.startswith(("arith.", "math.", "linalg.index"))
+            and (inner.has_trait(Pure) or inner.name in _PURE_WITHOUT_TRAIT)
+        )
+        for inner in block.ops
+    )
+
+
+def _pure_elementwise(op):
+    """An all-parallel generic with static shapes, an unread output seed and a pure scalar body."""
+    from xdsl.dialects.builtin import NoneAttr, TensorType
+
+    if (op.name != "linalg.generic" or _strict(op) or len(op.results) != 1 or len(op.outputs) != 1
+            or len(op.regions) != 1 or len(op.regions[0].blocks) != 1):
+        return False
+    if any(k not in {"indexing_maps", "iterator_types", "operandSegmentSizes"} and not k.startswith("prov.")
+           for k in (*op.attributes, *op.properties)):
+        return False
+    if any(not isinstance(v.type, TensorType) or not isinstance(v.type.encoding, NoneAttr)
+           or any(d <= 0 for d in v.type.get_shape()) for v in (*op.operands, *op.results)):
+        return False
+    block = op.regions[0].block
+    if (op.results[0].type != op.outputs[0].type or len(block.args) != len(op.operands)
+            or block.args[-1].uses):
+        return False
+    return _parallel_output(op) and _pure_scalar_body(op)
+
+
+def _eligible(op, pure_elementwise):
+    return _supported(op) or (pure_elementwise and _pure_elementwise(op))
+
+
 def _parallel_output(op):
     from xdsl.dialects.linalg.attrs import IteratorType
     from xdsl.ir.affine import AffineMap
@@ -66,7 +118,7 @@ def _parallel_output(op):
     maps = op.indexing_maps
     rank = len(op.results[0].type.get_shape())
     return (all(i.data == IteratorType.PARALLEL for i in op.iterator_types)
-            and len(op.iterator_types) == rank and len(maps) == 2
+            and len(op.iterator_types) == rank and len(maps) == len(op.operands)
             and maps.data[-1].data == AffineMap.identity(rank))
 
 
@@ -103,7 +155,7 @@ def _retain_provenance(kept, removed):
                     left.attributes[name] = ArrayAttr(values)
 
 
-def _returned_preparation(op):
+def _returned_preparation(op, pure_elementwise=False):
     # The selected upstream output conversion cannot materialize duplicated
     # aliased tensor returns. Preserve independent return preparation cones.
     pending, seen = list(op.results), set()
@@ -115,13 +167,18 @@ def _returned_preparation(op):
         for use in value.uses:
             if use.operation.name == "func.return":
                 return True
-            if _supported(use.operation):
+            if _eligible(use.operation, pure_elementwise):
                 pending.extend(use.operation.results)
     return False
 
 
-def deduplicate_tensor_preparation(module) -> dict:
-    """CSE in each sequential block; candidates never cross a region boundary."""
+def deduplicate_tensor_preparation(module, *, pure_elementwise: bool = False) -> dict:
+    """CSE in each sequential block; candidates never cross a region boundary.
+
+    ``pure_elementwise`` also admits the generic elementwise computations
+    described in the module documentation. False keeps the exact preparation
+    contract byte-identical.
+    """
     from collections import Counter
 
     from xdsl.dialects import tensor
@@ -136,7 +193,7 @@ def deduplicate_tensor_preparation(module) -> dict:
         for block in function.regions[0].blocks:
             candidates = {}
             for op in tuple(block.ops):
-                if not _supported(op) or _returned_preparation(op):
+                if not _eligible(op, pure_elementwise) or _returned_preparation(op, pure_elementwise):
                     continue
                 operands = tuple(op.operands)
                 destination = None
@@ -168,13 +225,13 @@ def deduplicate_tensor_preparation(module) -> dict:
     return dict(sorted(counts.items()))
 
 
-def rewrite_text(source: str) -> tuple[str, dict]:
+def rewrite_text(source: str, *, pure_elementwise: bool = False) -> tuple[str, dict]:
     from xdsl.printer import Printer
 
     from merlin.frontends.linalg_mlir import parse_mlir_text
 
     module = parse_mlir_text(source)
-    report = deduplicate_tensor_preparation(module)
+    report = deduplicate_tensor_preparation(module, pure_elementwise=pure_elementwise)
     if not report:
         return source, report
     output = io.StringIO()
@@ -193,5 +250,16 @@ def ensure_registered():
                 "Share identical static immutable tensor views and exact i8/i16-to-f32 preparations, "
                 "retaining all merged provenance; explicit and default off."
             ),
+        ))
+    if PURE_ELEMENTWISE_FEATURE not in known():
+        register(ImprFeature(
+            name=PURE_ELEMENTWISE_FEATURE,
+            action_class="PASS",
+            description=(
+                "Also share identical all-parallel linalg.generic computations with pure arith/math "
+                "bodies over the same SSA operands; assumes the default floating-point environment, "
+                "refuses strictfp, retains merged provenance; explicit and default off."
+            ),
+            implies=frozenset({FEATURE}),
         ))
     return FEATURE
