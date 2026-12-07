@@ -263,3 +263,56 @@ def ensure_registered():
             implies=frozenset({FEATURE}),
         ))
     return FEATURE
+
+
+#: Receipt written by :func:`share_before_routing` in the caller's work directory.
+BEFORE_ROUTING_RECEIPT = "tensor-cse-before-routing.json"
+BEFORE_ROUTING_SOURCE = "model.tensor-cse-before-routing.mlir"
+
+
+def _source_bound_routing(device):
+    """Why a device selection cannot see a rewritten source, or None when it can."""
+    if device is None:
+        return None
+    if any(getattr(device, name, None) is not None
+           for name in ("exact_selection", "catalog_manifest", "catalog_object", "catalog_builder")):
+        # These bind exact source bytes or operation ordinals chosen for the unshared source.
+        return "exact_source_selection"
+    if getattr(device, "require_complete_groups", False) or getattr(device, "sibling_source", None) is not None:
+        # These routes place device groups while preparing the source, before this point.
+        return "routed_during_preparation"
+    return None
+
+
+def share_before_routing(prepared, work, *, device=None):
+    """Share pure tensor computations in a prepared source before device routing reads it.
+
+    Placement then sees one producer where the frontend emitted one per
+    consumer. A device selection bound to exact source bytes or operations, or
+    one that routed during preparation, keeps the original source; the receipt
+    records that refusal. Returns the path routing should read.
+    """
+    from pathlib import Path
+
+    from merlin.common.digest import sha256_text
+    from merlin.common.jsonio import write_pretty_json
+
+    prepared, work = Path(prepared), Path(work)
+    source = prepared.read_text(encoding="utf-8")
+    refusal = _source_bound_routing(device)
+    output, rewrites = (source, {}) if refusal else rewrite_text(source, pure_elementwise=True)
+    work.mkdir(parents=True, exist_ok=True)
+    selected = prepared
+    if rewrites:
+        selected = work / BEFORE_ROUTING_SOURCE
+        selected.write_text(output, encoding="utf-8")
+    write_pretty_json(work / BEFORE_ROUTING_RECEIPT, {
+        "schema": "merlin.tensor_cse_before_routing.v1",
+        "source_sha256": sha256_text(source),
+        "output_sha256": sha256_text(output),
+        "rewrites": rewrites,
+        "refusal": refusal,
+        "provenance": "all merged metadata retained; source and origin IDs unioned",
+        "hardware_cycles": "not_measured",
+    })
+    return selected

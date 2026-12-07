@@ -313,3 +313,64 @@ def test_pure_elementwise_selection_implies_the_exact_preparation_selection():
     ensure_registered()
     assert normalize({PURE_ELEMENTWISE_FEATURE}) == {FEATURE, PURE_ELEMENTWISE_FEATURE}
     assert normalize({FEATURE}) == {FEATURE}
+
+
+def test_host_lowering_shares_computations_and_keeps_every_bit(tmp_path):
+    import io
+
+    import numpy as np
+    from xdsl.printer import Printer
+
+    from merlin.llvmlower.abi import HostModel
+    from merlin.llvmlower.lower import lower_model
+    from merlin.llvmlower.tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE
+
+    typ, row = builtin.TensorType(F32, [2, 3]), builtin.TensorType(F32, [2])
+    block = Block(arg_types=[typ])
+    f = func.FuncOp("forward", ([typ], [row, row]), Region(block))
+    module = builtin.ModuleOp([f])
+
+    def scale(scalar):
+        factor = arith.ConstantOp(builtin.FloatAttr(0.37, F32))
+        product = arith.MulfOp(scalar.args[0], factor)
+        return [factor, product, ops.YieldOp(product)]
+
+    def extreme(value, combine, seed):
+        # Max/min reductions are exact in any order; they keep the duplicates out of the return cone.
+        start = arith.ConstantOp(builtin.FloatAttr(seed, F32))
+        empty = tensor.EmptyOp((), row)
+        fill = ops.FillOp((start.result,), (empty.tensor,), (row,))
+        block.add_ops([start, empty, fill])
+
+        def body(scalar):
+            combined = combine(scalar.args[0], scalar.args[1])
+            return [combined, ops.YieldOp(combined)]
+
+        return generic(block, [value], row, body, "extreme", destination=fill.results[0],
+                       maps=[AffineMap.identity(2), AffineMap.from_callable(lambda d0, d1: (d0,))],
+                       iterators=[IteratorTypeAttr.parallel(), IteratorTypeAttr.reduction()])
+
+    a = generic(block, [block.args[0]], typ, scale, "first")
+    b = generic(block, [block.args[0]], typ, scale, "second")
+    high = extreme(a.results[0], arith.MaximumfOp, float("-inf"))
+    low = extreme(b.results[0], arith.MinimumfOp, float("inf"))
+    block.add_op(func.ReturnOp(high.results[0], low.results[0]))
+    stream = io.StringIO()
+    Printer(stream=stream, print_generic_format=True).print_op(module)
+
+    result = lower_model(stream.getvalue(), tmp_path / "shared", features=frozenset({PURE_ELEMENTWISE_FEATURE}))
+    report = result.stats["tensor_preparation_cse"]
+    assert report["rewrites"] == {"linalg.generic": 1} and report["pure_elementwise"] is True
+
+    model = HostModel.load(str(result.host_so))
+    values = np.array([[-3.5, -1e-7, 0.0], [1.25, 1e30, 7.0]], dtype=np.float32)
+    original = values.copy()
+    buffers = [np.full(20, 73, np.float32) for _ in range(2)]
+    outputs = [storage[8:10] for storage in buffers]
+    model([(v.ctypes.data, v.shape) for v in (values, *outputs)])
+    product = values * np.float32(0.37)
+    for output, storage, expected in zip(outputs, buffers, (product.max(axis=1), product.min(axis=1)), strict=True):
+        np.testing.assert_array_equal(output.view(np.uint32), expected.view(np.uint32))
+        np.testing.assert_array_equal(storage[:8], np.full(8, 73, np.float32))
+        np.testing.assert_array_equal(storage[10:], np.full(10, 73, np.float32))
+    np.testing.assert_array_equal(values, original)

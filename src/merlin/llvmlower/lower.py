@@ -458,10 +458,11 @@ def lower_model(
         from .tensor_provenance_cse import FEATURE as tensor_cse_feature
 
         if tensor_cse_feature in (features or ()):
-            from .tensor_provenance_cse import rewrite_text
+            from .tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE, rewrite_text
 
+            pure_elementwise = PURE_ELEMENTWISE_FEATURE in features
             before_cse = sha256_text(mlir_text)
-            mlir_text, rewrites = rewrite_text(mlir_text)
+            mlir_text, rewrites = rewrite_text(mlir_text, pure_elementwise=pure_elementwise)
             tensor_cse_report = {
                 "schema": "merlin.tensor_preparation_cse.v1",
                 "source_sha256": before_cse,
@@ -470,6 +471,8 @@ def lower_model(
                 "provenance": "all merged metadata retained; source and origin IDs unioned",
                 "hardware_cycles": "not_measured",
             }
+            if pure_elementwise:
+                tensor_cse_report["pure_elementwise"] = True
             (work / "model.tensor-preparations.mlir").write_text(mlir_text, encoding="utf-8")
             write_pretty_json(work / "tensor-preparation-cse.json", tensor_cse_report)
             audit.stage("host-tensor-preparations-shared", mlir_text)
