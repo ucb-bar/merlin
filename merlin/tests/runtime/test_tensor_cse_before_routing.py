@@ -171,3 +171,35 @@ def test_a_caller_model_transform_keeps_the_source_and_records_why(tmp_path):
     source = _write(tmp_path)
     assert share_before_routing(source, tmp_path / "work", caller_transform=True) == source
     assert json.loads((tmp_path / "work" / RECEIPT).read_text())["refusal"] == "caller_source_transform"
+
+
+_MIXED_MATMUL = """module {
+  func.func @forward(%a: tensor<16x32xi8>, %b: tensor<32x16xi8>) -> tensor<16x16xi32> {
+    %z = arith.constant 0 : i32
+    %e = tensor.empty() : tensor<16x16xi32>
+    %f = linalg.fill ins(%z : i32) outs(%e : tensor<16x16xi32>) -> tensor<16x16xi32>
+    %o = linalg.matmul ins(%a, %b : tensor<16x32xi8>, tensor<32x16xi8>)
+                       outs(%f : tensor<16x16xi32>) -> tensor<16x16xi32>
+    return %o : tensor<16x16xi32>
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("text", [_MIXED_MATMUL, _MODEL.replace("%q1, %w1", "%q0, %w1").replace(_QUANTIZE.format(name="q1"), "")],
+                         ids=["unreadable", "nothing_to_share"])
+def test_the_default_leaves_no_receipt_when_nothing_changes(tmp_path, text):
+    source = tmp_path / "prepared.mlir"
+    source.write_text(text, encoding="utf-8")
+    assert share_before_routing(source, tmp_path / "work", explicit=False) == source
+    assert not (tmp_path / "work" / RECEIPT).exists()
+
+
+def test_a_default_whole_model_build_accepts_a_source_the_parser_cannot_read(tmp_path, routing_input):
+    from merlin.runtime.backends.zephyr_model import prepare_for_lowering
+
+    source = tmp_path / "model.mlir"
+    source.write_text(_MIXED_MATMUL, encoding="utf-8")
+    prepare_for_lowering(source, tmp_path, blocking=False)
+    (routed,) = routing_input
+    assert "linalg.matmul" in routed and not (tmp_path / RECEIPT).exists()

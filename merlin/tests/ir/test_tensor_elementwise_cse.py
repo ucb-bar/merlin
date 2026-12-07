@@ -702,3 +702,44 @@ def test_host_lowering_shares_named_reductions_and_keeps_every_bit(tmp_path, def
     for output, factor in zip(outputs, (2.0, 3.0), strict=True):
         expected = largest * np.float32(factor)
         np.testing.assert_array_equal(output.view(np.uint32), expected.view(np.uint32))
+
+
+_UNIQUE = """builtin.module {
+  func.func @forward(%x: tensor<4xf32>) -> tensor<4xf32> {
+    %e = tensor.empty() : tensor<4xf32>
+    %y = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>],
+        iterator_types = ["parallel"]} ins(%x : tensor<4xf32>) outs(%e : tensor<4xf32>) {
+    ^bb0(%in: f32, %out: f32):
+      %t = math.exp %in : f32
+      linalg.yield %t : f32
+    } -> tensor<4xf32>
+    func.return %y : tensor<4xf32>
+  }
+}"""
+
+# Valid upstream MLIR whose custom tensor.insert_slice form the pinned xDSL parser cannot read.
+_UNREADABLE = """module {
+  func.func @forward(%a: tensor<4x8xf32>) -> tensor<4x16xf32> {
+    %z = arith.constant 0.0 : f32
+    %e = tensor.splat %z : tensor<4x16xf32>
+    %0 = tensor.insert_slice %a into %e[0, 0] [4, 8] [1, 1] : tensor<4x8xf32> into tensor<4x16xf32>
+    return %0 : tensor<4x16xf32>
+  }
+}"""
+
+
+def test_default_lowering_without_duplicates_leaves_no_trace(tmp_path, default_selection):
+    from merlin.llvmlower.lower import lower_model
+
+    stats = lower_model(_UNIQUE, tmp_path / "unique").stats
+    assert "tensor_preparation_cse" not in stats and "pure_tensor_cse_default_skipped" not in stats
+    assert not (tmp_path / "unique" / "tensor-preparation-cse.json").exists()
+
+
+def test_default_lowering_keeps_a_source_the_parser_cannot_read(tmp_path, default_selection):
+    from merlin.llvmlower.lower import lower_model
+
+    # The textual route reads upstream MLIR without the xDSL parser.
+    stats = lower_model(_UNREADABLE, tmp_path / "unreadable", textual=True).stats
+    assert "tensor_preparation_cse" not in stats
+    assert stats["pure_tensor_cse_default_skipped"] == "unparsed_source"

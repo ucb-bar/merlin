@@ -471,11 +471,17 @@ def lower_model(
             else:
                 default_cse = True
         if explicit_cse or default_cse:
-            from .tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE, rewrite_text
+            from .tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE, rewrite_text, share_by_default
 
             pure_elementwise = default_cse or PURE_ELEMENTWISE_FEATURE in features
             before_cse = sha256_text(mlir_text)
-            mlir_text, rewrites = rewrite_text(mlir_text, pure_elementwise=pure_elementwise)
+            if explicit_cse:
+                shared, rewrites = rewrite_text(mlir_text, pure_elementwise=pure_elementwise)
+            else:
+                # The default leaves no trace unless something merges.
+                shared, rewrites, default_cse_skipped = share_by_default(mlir_text)
+        if (explicit_cse or default_cse) and (explicit_cse or rewrites):
+            mlir_text = shared
             tensor_cse_report = {
                 "schema": "merlin.tensor_preparation_cse.v1",
                 "source_sha256": before_cse,

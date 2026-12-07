@@ -1092,9 +1092,11 @@ def prepare_for_lowering(
     # On by default (optional pass ``pure-tensor-cse``); an explicit feature selection also applies.
     from ...llvmlower import tensor_provenance_cse as _tensor_cse
 
-    if _tensor_cse.PURE_ELEMENTWISE_FEATURE in _closed or _tensor_cse.selected_by_default():
+    _explicit_cse = _tensor_cse.PURE_ELEMENTWISE_FEATURE in _closed
+    if _explicit_cse or _tensor_cse.selected_by_default():
         prepared = _tensor_cse.share_before_routing(
-            Path(prepared), Path(work), device=device, caller_transform=prepared_model_transform is not None
+            Path(prepared), Path(work), device=device, caller_transform=prepared_model_transform is not None,
+            explicit=_explicit_cse,
         )
     # SAY SO when a requested lever cannot fire on this module. A transform schedule matches by op
     # name, and `transform.structured.match` on a name nothing carries yields an empty handle, so

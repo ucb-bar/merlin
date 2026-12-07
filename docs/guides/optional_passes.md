@@ -141,21 +141,25 @@ It runs in two places:
 * **Whole-model preparation,** after the quantization policy binds the prepared
   source and before outlining, matrix or device routing read it. Placement then
   sees one producer where a frontend emitted one per consumer.
-  `tensor-cse-before-routing.json` records the rewrites or the refusal.
+  `tensor-cse-before-routing.json` records the rewrites.
 * **Host lowering,** in `stats["tensor_preparation_cse"]`.
 
-The default leaves these routes on their original source:
+The default leaves no trace when nothing merges: no receipt, file, audit stage
+or stats entry, so such a build is byte-identical to one made without the pass.
+It also leaves these routes on their original source:
 
-| route | recorded refusal |
+| route | where the reason is recorded |
 |---|---|
-| exact device selection, static or built catalogs, an offload selection, connected-spatial or quantized-sum routes | `exact_source_selection` |
-| complete-group or sibling-source routing | `routed_during_preparation` |
-| a caller `prepared_model_transform`, or a device `prepared_transform` or `post_offload_transform` | `caller_source_transform` |
+| exact device selection, static or built catalogs, an offload selection, connected-spatial or quantized-sum routes | nowhere by default; an explicit selection's receipt records `exact_source_selection` |
+| complete-group or sibling-source routing | nowhere by default; an explicit receipt records `routed_during_preparation` |
+| a caller `prepared_model_transform`, or a device `prepared_transform` or `post_offload_transform` | nowhere by default; an explicit receipt records `caller_source_transform` |
+| a source the xDSL parser cannot read or verify (textual and stock routes read it without xDSL) | `pure_tensor_cse_default_skipped`: `unparsed_source` |
 | vector, parallel or scheduled host lowering | `pure_tensor_cse_default_skipped`: `non_serial_host_route` |
 | source optimizations, recomputation, graph optimizations, descriptor results or borrowed calls | `pure_tensor_cse_default_skipped`: `exact_source_binding` |
 
 Selecting `share_pure_elementwise_tensor_computations` applies the rule on every
-host route, even when the default is opted out. Opt out with
+host route, even when the default is opted out. An explicit selection always
+writes its receipt, and a source it cannot read is an error. Opt out with
 `--no-pass pure-tensor-cse`, `MERLIN_PASSES=-pure-tensor-cse` or
 `MERLIN_PURE_TENSOR_CSE=0`.
 

@@ -336,6 +336,32 @@ def rewrite_text(source: str, *, pure_elementwise: bool = False) -> tuple[str, d
     return output.getvalue(), report
 
 
+def share_by_default(source: str) -> tuple[str, dict, str | None]:
+    """The default selection over text: ``(output, rewrites, refusal)``.
+
+    Nothing changes unless something merges. A source the pinned xDSL parser
+    cannot read or verify keeps its bytes (``unparsed_source``); textual and
+    stock routes read such sources without xDSL. Only reading is excused: a
+    failure after it is a fault in the rewrite.
+    """
+    from xdsl.printer import Printer
+    from xdsl.utils.exceptions import ParseError, VerifyException
+
+    from merlin.frontends.linalg_mlir import parse_mlir_text
+
+    try:
+        module = parse_mlir_text(source)
+        module.verify()
+    except (ParseError, VerifyException):
+        return source, {}, "unparsed_source"
+    rewrites = deduplicate_tensor_preparation(module, pure_elementwise=True)
+    if not rewrites:
+        return source, {}, None
+    output = io.StringIO()
+    Printer(stream=output, print_generic_format=True).print_op(module)
+    return output.getvalue(), rewrites, None
+
+
 def ensure_registered():
     from .impr_features import ImprFeature, known, register
 
@@ -397,7 +423,7 @@ def _source_bound_routing(device, caller_transform):
     return None
 
 
-def share_before_routing(prepared, work, *, device=None, caller_transform=False):
+def share_before_routing(prepared, work, *, device=None, caller_transform=False, explicit=True):
     """Share pure tensor computations in a prepared source before device routing reads it.
 
     Placement then sees one producer where the frontend emitted one per
@@ -405,6 +431,10 @@ def share_before_routing(prepared, work, *, device=None, caller_transform=False)
     that routed during preparation, or a caller source transform keeps the
     original source; the receipt records that refusal. Returns the path routing
     should read.
+
+    ``explicit`` is an explicit feature selection: it always writes a receipt and
+    raises on a source it cannot parse. The default writes nothing and keeps the
+    source unless something merges.
     """
     from pathlib import Path
 
@@ -414,7 +444,14 @@ def share_before_routing(prepared, work, *, device=None, caller_transform=False)
     prepared, work = Path(prepared), Path(work)
     source = prepared.read_text(encoding="utf-8")
     refusal = _source_bound_routing(device, caller_transform)
-    output, rewrites = (source, {}) if refusal else rewrite_text(source, pure_elementwise=True)
+    if refusal:
+        output, rewrites = source, {}
+    elif explicit:
+        output, rewrites = rewrite_text(source, pure_elementwise=True)
+    else:
+        output, rewrites, refusal = share_by_default(source)
+    if not explicit and not rewrites:
+        return prepared
     work.mkdir(parents=True, exist_ok=True)
     selected = prepared
     if rewrites:
