@@ -606,3 +606,99 @@ def test_seeds_of_distinct_named_reductions_are_not_shared():
     report = deduplicate_tensor_preparation(module, pure_elementwise=True)
     assert "tensor.splat" not in report
     assert first.operands[-1] is not second.operands[-1]
+
+
+def test_repeated_activation_ranges_merge_to_one_minimum_and_one_maximum():
+    # The captured activation-range pattern: per-row max and min of one tensor, once per consumer.
+    typ, row = builtin.TensorType(F32, [8, 32]), builtin.TensorType(F32, [8])
+    module, _, block = function([typ])
+    ranges = []
+    for label in ("q", "k", "v"):
+        high = _named_reduction(block, block.args[0], _splat(block, float("-inf"), row), label + "-max")
+        low = _named_reduction(block, block.args[0], _splat(block, float("inf"), row), label + "-min",
+                               combine=arith.MinimumfOp)
+        ranges += [high, low]
+    call = observe(module, block, *(op.results[0] for op in ranges))
+    assert deduplicate_tensor_preparation(module, pure_elementwise=True) == {
+        "arith.constant": 4, "linalg.reduce": 4}
+    assert tuple(call.operands) == (ranges[0].results[0], ranges[1].results[0]) * 3
+
+
+def test_default_selection_keeps_named_reductions_separate():
+    typ, row = builtin.TensorType(F32, [8, 32]), builtin.TensorType(F32, [8])
+    module, _, block = function([typ])
+    a = _named_reduction(block, block.args[0], _splat(block, float("-inf"), row), "first")
+    b = _named_reduction(block, block.args[0], _splat(block, float("-inf"), row), "second")
+    observe(module, block, a.results[0], b.results[0])
+    assert "linalg.reduce" not in deduplicate_tensor_preparation(module)
+
+
+def test_generic_reductions_seeded_by_identical_splats_merge():
+    typ, row = builtin.TensorType(F32, [8, 32]), builtin.TensorType(F32, [8])
+    module, _, block = function([typ])
+    a = _row_absmax(block, block.args[0], _splat(block, 0.0, row), "first")
+    b = _row_absmax(block, block.args[0], _splat(block, 0.0, row), "second")
+    call = observe(module, block, a.results[0], b.results[0])
+    assert deduplicate_tensor_preparation(module, pure_elementwise=True)["linalg.generic"] == 1
+    assert tuple(call.operands) == (a.results[0], a.results[0])
+
+
+@pytest.mark.parametrize("difference", ["dimension", "seed_value", "seed_root", "input", "strict", "attribute"])
+def test_distinct_named_reductions_stay_separate(difference):
+    typ, row = builtin.TensorType(F32, [8, 8]), builtin.TensorType(F32, [8])
+    module, _, block = function([typ, typ, row])
+    a = _named_reduction(block, block.args[0], SimpleSeed(block.args[2]) if difference == "seed_root"
+                         else _splat(block, float("-inf"), row), "first")
+    b = _named_reduction(block, block.args[1] if difference == "input" else block.args[0],
+                         _splat(block, 0.0 if difference == "seed_value" else float("-inf"), row), "second",
+                         dimension=0 if difference == "dimension" else 1)
+    if difference == "strict":
+        for op in (a, b):
+            op.regions[0].block.first_op.attributes["strictfp"] = builtin.UnitAttr()
+    if difference == "attribute":
+        b.attributes["unknown.mode"] = builtin.StringAttr("different")
+    call = observe(module, block, a.results[0], b.results[0])
+    assert "linalg.reduce" not in deduplicate_tensor_preparation(module, pure_elementwise=True)
+    assert tuple(call.operands) == (a.results[0], b.results[0])
+
+
+def test_host_lowering_shares_named_reductions_and_keeps_every_bit(tmp_path, default_selection):
+    import io
+
+    import numpy as np
+    from xdsl.printer import Printer
+
+    from merlin.llvmlower.abi import HostModel
+    from merlin.llvmlower.lower import lower_model
+
+    typ, row = builtin.TensorType(F32, [4, 6]), builtin.TensorType(F32, [4])
+    block = Block(arg_types=[typ])
+    f = func.FuncOp("forward", ([typ], [row, row]), Region(block))
+    module = builtin.ModuleOp([f])
+    first = _named_reduction(block, block.args[0], _splat(block, float("-inf"), row), "first")
+    second = _named_reduction(block, block.args[0], _splat(block, float("-inf"), row), "second")
+
+    def times(factor):
+        def body(scalar):
+            constant = arith.ConstantOp(builtin.FloatAttr(factor, F32))
+            product = arith.MulfOp(scalar.args[0], constant)
+            return [constant, product, ops.YieldOp(product)]
+        return body
+
+    doubled = generic(block, [first.results[0]], row, times(2.0), "doubled")
+    tripled = generic(block, [second.results[0]], row, times(3.0), "tripled")
+    block.add_op(func.ReturnOp(doubled.results[0], tripled.results[0]))
+    stream = io.StringIO()
+    Printer(stream=stream, print_generic_format=True).print_op(module)
+
+    result = lower_model(stream.getvalue(), tmp_path / "named")
+    assert result.stats["tensor_preparation_cse"]["rewrites"]["linalg.reduce"] == 1
+    model = HostModel.load(str(result.host_so))
+    values = np.array([[-3.5, -1e-7, 0.0, 9.0, -0.0, 2.5], [1.25, 1e30, 7.0, -8.0, 3.0, 3.0],
+                       [-1.0, -2.0, -3.0, -4.0, -5.0, -6.0], [0.5, 0.25, 0.125, 4.0, 2.0, 1.0]], dtype=np.float32)
+    outputs = [np.full(4, 73, np.float32) for _ in range(2)]
+    model([(v.ctypes.data, v.shape) for v in (values, *outputs)])
+    largest = values.max(axis=1)
+    for output, factor in zip(outputs, (2.0, 3.0), strict=True):
+        expected = largest * np.float32(factor)
+        np.testing.assert_array_equal(output.view(np.uint32), expected.view(np.uint32))

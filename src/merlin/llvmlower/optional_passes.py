@@ -244,10 +244,10 @@ REGISTRY: tuple[OptionalPass, ...] = (
     ),
     OptionalPass(
         name="pure-tensor-cse",
-        summary="share identical pure tensor computations, reductions, fills and preparations",
-        changes=("one producer replaces identical pure generics and fills over the same SSA operands "
-                 "and seeds, before device routing and again in host lowering; two directly "
-                 "returned duplicates stay separate"),
+        summary="share identical pure tensor computations, reductions and preparations",
+        changes=("one producer replaces identical pure generics and reductions over the same SSA "
+                 "operands and equal seeds, before device routing and again in host lowering; "
+                 "destinations and two directly returned duplicates stay separate"),
         exactness=EXACT,
         default=("on for whole-model preparation and ordinary serial host lowering; source-bound device "
                  "selections, caller source transforms and vector/parallel or source-bound host routes "

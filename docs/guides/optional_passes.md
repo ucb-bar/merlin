@@ -107,26 +107,34 @@ experiment, or use `MERLIN_PREPARE_REPEATED_POINTWISE=1` in its build environmen
 ## Pure tensor CSE
 
 `pure-tensor-cse` defaults on. It merges identical `linalg.generic` operations
-(elementwise and reductions) and `linalg.fill` seeds over the same SSA operands.
-It also merges the exact views, constants and integer-to-float casts that
-`share_exact_tensor_preparations` already merges. A match needs:
+(elementwise and reductions) and `linalg.reduce` operations over the same SSA
+operands. It also merges the exact views, constants and integer-to-float casts
+that `share_exact_tensor_preparations` already merges. A match needs:
 
 * static positive shapes and no tensor encoding;
 * identical indexing maps, iterator types and attributes, ignoring only `prov.*`,
   whose records are unioned on the kept operation;
 * a scalar body of only `Pure` `arith`/`math` operations and `linalg.index`;
-* for an all-parallel generic or a fill, an unread `tensor.empty` seed;
-* for a reduction, which reads its seed, the same seed value. Identical fills
-  merge first, so two reductions seeded by the same constant match.
+* for an all-parallel generic, an unread `tensor.empty` seed;
+* for a reduction, which reads its seeds, seeds that hold the same value: the
+  same SSA value, or the same scalar filled or splatted into a static tensor.
+
+A value that another operation writes into is never shared: a linalg destination
+(`outputs`, or `init` on reduce and broadcast) or a tensor insert destination.
+Two writers of one shared value would force bufferization to copy it. Fills are
+therefore not merged, and a merged reduction leaves its seed for the host
+pipeline's `canonicalize` to remove.
 
 `strictfp` on the operation, in its body or on its function refuses the merge.
 If two duplicates are both returned directly, they stay separate, because the
 output conversion cannot return one tensor twice. A shared producer of
 distinct returned values still merges.
 
-On core's dynamic int8 preparation this merges the whole per-activation scale
-chain (seed, per-row maximum of |x|, scale, inverse scale and quantizer) when
-several contractions read one activation.
+When several contractions read one activation, core's dynamic int8 preparation
+builds one scale chain per contraction. The pass collapses the per-row maximum
+of |x|, the scale, the inverse scale and the quantizer into one copy. It also
+collapses the per-row minimum and maximum `linalg.reduce` pairs that captures
+compute once per consumer.
 
 It runs in two places:
 

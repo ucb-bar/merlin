@@ -5,11 +5,12 @@ each surviving operation; no target placement, floating reassociation, opaque
 call purity or memory alias premise is inferred here.
 
 ``PURE_ELEMENTWISE_FEATURE`` additionally shares identical ``linalg.generic``
-computations whose scalar body is made only of ``Pure`` ``arith``/``math``
-operations and ``linalg.index``, and identical ``linalg.fill`` seeds. An
-all-parallel generic or a fill overwrites its unread ``tensor.empty`` seed, so
-only the seed's type must match; a reduction reads its seed, so the seed must be
-the same value. Two such operations over the same SSA operands compute the same
+and ``linalg.reduce`` computations whose scalar body is made only of ``Pure``
+``arith``/``math`` operations and ``linalg.index``. An all-parallel generic
+overwrites its unread ``tensor.empty`` seed, so only the seed's type must match;
+a reduction reads its seeds, so each must hold the same value: the same SSA
+value, or one scalar filled or splatted into a static tensor. A value another
+operation writes into is never shared. Two such operations over the same SSA operands compute the same
 tensor under the default floating-point environment, so the selection refuses
 ``strictfp`` and never reassociates, approximates or reads through memory.
 
@@ -142,8 +143,30 @@ def _pure_fill(op):
             and _structural_attributes_only(op, {"operandSegmentSizes"}) and _pure_scalar_body(op))
 
 
+def _pure_named_reduction(op):
+    """A ``linalg.reduce`` over static tensors with a pure combiner; it reads every seed."""
+    if (op.name != "linalg.reduce" or _strict(op) or len(op.regions) != 1 or len(op.regions[0].blocks) != 1
+            or not op.results or len(op.operands) != 2 * len(op.results)):
+        return False
+    if not _structural_attributes_only(op, {"dimensions", "operandSegmentSizes"}):
+        return False
+    seeds = op.operands[len(op.results):]
+    return (all(_static_tensor(v) for v in (*op.operands, *op.results))
+            and tuple(v.type for v in op.results) == tuple(v.type for v in seeds) and _pure_scalar_body(op))
+
+
+def _seed_count(op, pure_elementwise):
+    """How many trailing seed operands ``op`` reads, or 0 when it overwrites an unread seed."""
+    if not pure_elementwise:
+        return 0
+    if _pure_named_reduction(op):
+        return len(op.results)
+    return 1 if _pure_reduction(op) else 0
+
+
 def _eligible(op, pure_elementwise):
-    return _supported(op) or (pure_elementwise and (_pure_elementwise(op) or _pure_reduction(op)))
+    return _supported(op) or (pure_elementwise and (
+        _pure_elementwise(op) or _pure_reduction(op) or _pure_named_reduction(op)))
 
 
 #: Tensor operations whose operand at this index is the destination they write into.
@@ -174,13 +197,16 @@ def _written_into(op):
 
 
 def _seed_signature(seed):
-    """The value a reduction seed holds: a fill of one scalar into ``tensor.empty``, else its SSA value."""
+    """The value a reduction seed holds: one scalar filled or splatted into a static tensor, else itself."""
     from xdsl.dialects import tensor
 
     owner = seed.owner
     if (getattr(owner, "name", None) == "linalg.fill" and _pure_fill(owner)
             and isinstance(owner.outputs[0].owner, tensor.EmptyOp)):
-        return ("fill", owner.inputs[0], seed.type)
+        return ("splat", owner.inputs[0], seed.type)
+    if (getattr(owner, "name", None) == "tensor.splat" and len(owner.operands) == 1 and _static_tensor(seed)
+            and _structural_attributes_only(owner, set())):
+        return ("splat", owner.operands[0], seed.type)
     return seed
 
 
@@ -261,21 +287,23 @@ def deduplicate_tensor_preparation(module, *, pure_elementwise: bool = False) ->
                 if pure_elementwise and _written_into(op):
                     continue
                 operands = tuple(op.operands)
-                destination = None
-                if pure_elementwise and _pure_reduction(op):
-                    # A reduction reads its seed: the seeds must hold the same value.
-                    operands, destination = (*operands[:-1], _seed_signature(operands[-1])), operands[-1]
+                seeds = ()
+                read = _seed_count(op, pure_elementwise)
+                if read:
+                    # A reduction reads its seeds: each must hold the same value as its counterpart.
+                    seeds = operands[-read:]
+                    operands = (*operands[:-read], *(_seed_signature(seed) for seed in seeds))
                 elif op.name.startswith("linalg."):
                     # The whole seed is overwritten unread, so only its type matters.
                     if not isinstance(operands[-1].owner, tensor.EmptyOp):
                         continue
-                    operands, destination = operands[:-1], operands[-1]
+                    operands, seeds = operands[:-1], operands[-1:]
                 key = (op.name, operands, tuple(v.type for v in op.results))
                 normalized = _stripped(op)
                 match = None
                 for previous in candidates.get(key, ()):
                     other = _stripped(previous)
-                    context = {} if destination is None else {destination: previous.operands[-1]}
+                    context = dict(zip(seeds, previous.operands[len(previous.operands) - len(seeds):]))
                     equivalent = normalized.is_structurally_equivalent(other, context)
                     other.drop_all_references()
                     if equivalent and not (_returned(op) and _returned(previous)):
@@ -325,9 +353,9 @@ def ensure_registered():
             name=PURE_ELEMENTWISE_FEATURE,
             action_class="PASS",
             description=(
-                "Also share identical linalg.generic computations with pure arith/math bodies, "
-                "including seeded reductions, and identical linalg.fill seeds over the same SSA "
-                "operands; assumes the default floating-point environment, refuses strictfp, "
+                "Also share identical linalg.generic and linalg.reduce computations with pure "
+                "arith/math bodies over the same SSA operands and equal-valued seeds; never shares "
+                "a destination; assumes the default floating-point environment, refuses strictfp, "
                 "retains merged provenance. Selected by default through the pure-tensor-cse pass."
             ),
             implies=frozenset({FEATURE}),
