@@ -1,15 +1,22 @@
-"""Share exact immutable tensor views and exact integer-to-float casts.
+"""Share exact immutable tensor views, integer-to-float casts and pure elementwise computations.
 
 Only provenance differs in a match. Complete source metadata is retained on
 each surviving operation; no target placement, floating reassociation, opaque
 call purity or memory alias premise is inferred here.
 
-``PURE_ELEMENTWISE_FEATURE`` additionally shares identical all-parallel
-``linalg.generic`` computations whose scalar body is made only of ``Pure``
-``arith``/``math`` operations and ``linalg.index``. Two such operations over
-the same SSA operands compute the same tensor under the default floating-point
-environment, so the selection refuses ``strictfp`` and never reassociates,
-approximates or reads a value through memory.
+``PURE_ELEMENTWISE_FEATURE`` additionally shares identical ``linalg.generic``
+computations whose scalar body is made only of ``Pure`` ``arith``/``math``
+operations and ``linalg.index``, and identical ``linalg.fill`` seeds. An
+all-parallel generic or a fill overwrites its unread ``tensor.empty`` seed, so
+only the seed's type must match; a reduction reads its seed, so the seed must be
+the same value. Two such operations over the same SSA operands compute the same
+tensor under the default floating-point environment, so the selection refuses
+``strictfp`` and never reassociates, approximates or reads through memory.
+
+The optional pass ``pure-tensor-cse`` selects that rule by default for
+whole-model preparation and ordinary serial host lowering. Opt out with
+``--no-pass pure-tensor-cse``, ``MERLIN_PASSES=-pure-tensor-cse`` or
+``MERLIN_PURE_TENSOR_CSE=0``; an explicit feature selection still applies.
 """
 
 from __future__ import annotations
@@ -18,6 +25,8 @@ import io
 
 FEATURE = "share_exact_tensor_preparations"
 PURE_ELEMENTWISE_FEATURE = "share_pure_elementwise_tensor_computations"
+#: The optional pass (:mod:`.optional_passes`) that selects the elementwise rule by default.
+PASS_NAME = "pure-tensor-cse"
 
 #: Registered side-effect-free scalar operations that the pinned xDSL does not mark ``Pure``.
 _PURE_WITHOUT_TRAIT = frozenset({"arith.extsi", "linalg.index"})
@@ -87,28 +96,92 @@ def _pure_scalar_body(op):
     )
 
 
-def _pure_elementwise(op):
-    """An all-parallel generic with static shapes, an unread output seed and a pure scalar body."""
+def _static_tensor(value):
     from xdsl.dialects.builtin import NoneAttr, TensorType
 
+    return (isinstance(value.type, TensorType) and isinstance(value.type.encoding, NoneAttr)
+            and all(d > 0 for d in value.type.get_shape()))
+
+
+def _structural_attributes_only(op, allowed):
+    return all(k in allowed or k.startswith("prov.") for k in (*op.attributes, *op.properties))
+
+
+def _closed_generic(op):
+    """A single-result generic over static tensors with only structural attributes and a pure body."""
     if (op.name != "linalg.generic" or _strict(op) or len(op.results) != 1 or len(op.outputs) != 1
             or len(op.regions) != 1 or len(op.regions[0].blocks) != 1):
         return False
-    if any(k not in {"indexing_maps", "iterator_types", "operandSegmentSizes"} and not k.startswith("prov.")
-           for k in (*op.attributes, *op.properties)):
+    if not _structural_attributes_only(op, {"indexing_maps", "iterator_types", "operandSegmentSizes"}):
         return False
-    if any(not isinstance(v.type, TensorType) or not isinstance(v.type.encoding, NoneAttr)
-           or any(d <= 0 for d in v.type.get_shape()) for v in (*op.operands, *op.results)):
+    if not all(_static_tensor(v) for v in (*op.operands, *op.results)):
         return False
-    block = op.regions[0].block
-    if (op.results[0].type != op.outputs[0].type or len(block.args) != len(op.operands)
-            or block.args[-1].uses):
-        return False
-    return _parallel_output(op) and _pure_scalar_body(op)
+    return (op.results[0].type == op.outputs[0].type and len(op.regions[0].block.args) == len(op.operands)
+            and len(op.indexing_maps) == len(op.operands) and _pure_scalar_body(op))
+
+
+def _pure_elementwise(op):
+    """An all-parallel generic that writes every output element and never reads its seed."""
+    return _closed_generic(op) and not op.regions[0].block.args[-1].uses and _parallel_output(op)
+
+
+def _pure_reduction(op):
+    """A generic with a reduction iterator. Its seed is read, so a match needs the same seed value."""
+    from xdsl.dialects.linalg.attrs import IteratorType
+
+    return _closed_generic(op) and any(i.data == IteratorType.REDUCTION for i in op.iterator_types)
+
+
+def _pure_fill(op):
+    """A scalar broadcast into a static tensor."""
+    from xdsl.dialects.builtin import TensorType
+
+    return (op.name == "linalg.fill" and not _strict(op) and len(op.results) == 1 and len(op.inputs) == 1
+            and len(op.outputs) == 1 and not isinstance(op.inputs[0].type, TensorType)
+            and _static_tensor(op.outputs[0]) and op.results[0].type == op.outputs[0].type
+            and _structural_attributes_only(op, {"operandSegmentSizes"}) and _pure_scalar_body(op))
 
 
 def _eligible(op, pure_elementwise):
-    return _supported(op) or (pure_elementwise and _pure_elementwise(op))
+    return _supported(op) or (pure_elementwise and (_pure_elementwise(op) or _pure_reduction(op)))
+
+
+#: Tensor operations whose operand at this index is the destination they write into.
+_INSERT_DESTINATION = {"tensor.insert": 1, "tensor.insert_slice": 1, "tensor.parallel_insert_slice": 1}
+
+
+def _written_into(op):
+    """Whether an operation writes into one of ``op``'s results as its destination.
+
+    Sharing such a value between two writers forces bufferization to copy it
+    for one of them, which can cost more than computing it twice.
+    """
+    for value in op.results:
+        for use in value.uses:
+            user = use.operation
+            if user.name.startswith("linalg."):
+                # Destination operands trail the inputs: ``outputs``, or ``init`` on reduce/broadcast.
+                destinations = getattr(user, "outputs", None)
+                if destinations is None:
+                    destinations = getattr(user, "init", None)
+                if destinations is not None and not isinstance(destinations, tuple):
+                    destinations = (destinations,)
+                if destinations and use.index >= len(user.operands) - len(destinations):
+                    return True
+            if _INSERT_DESTINATION.get(user.name) == use.index:
+                return True
+    return False
+
+
+def _seed_signature(seed):
+    """The value a reduction seed holds: a fill of one scalar into ``tensor.empty``, else its SSA value."""
+    from xdsl.dialects import tensor
+
+    owner = seed.owner
+    if (getattr(owner, "name", None) == "linalg.fill" and _pure_fill(owner)
+            and isinstance(owner.outputs[0].owner, tensor.EmptyOp)):
+        return ("fill", owner.inputs[0], seed.type)
+    return seed
 
 
 def _parallel_output(op):
@@ -155,21 +228,11 @@ def _retain_provenance(kept, removed):
                     left.attributes[name] = ArrayAttr(values)
 
 
-def _returned_preparation(op, pure_elementwise=False):
-    # The selected upstream output conversion cannot materialize duplicated
-    # aliased tensor returns. Preserve independent return preparation cones.
-    pending, seen = list(op.results), set()
-    while pending:
-        value = pending.pop()
-        if value in seen:
-            continue
-        seen.add(value)
-        for use in value.uses:
-            if use.operation.name == "func.return":
-                return True
-            if _eligible(use.operation, pure_elementwise):
-                pending.extend(use.operation.results)
-    return False
+def _returned(op):
+    # The selected upstream output conversion cannot materialize one tensor
+    # returned twice, so two directly returned duplicates stay separate. A
+    # shared producer of distinct returned values is ordinary storage.
+    return any(use.operation.name == "func.return" for value in op.results for use in value.uses)
 
 
 def deduplicate_tensor_preparation(module, *, pure_elementwise: bool = False) -> dict:
@@ -193,11 +256,17 @@ def deduplicate_tensor_preparation(module, *, pure_elementwise: bool = False) ->
         for block in function.regions[0].blocks:
             candidates = {}
             for op in tuple(block.ops):
-                if not _eligible(op, pure_elementwise) or _returned_preparation(op, pure_elementwise):
+                if not _eligible(op, pure_elementwise):
+                    continue
+                if pure_elementwise and _written_into(op):
                     continue
                 operands = tuple(op.operands)
                 destination = None
-                if op.name.startswith("linalg."):
+                if pure_elementwise and _pure_reduction(op):
+                    # A reduction reads its seed: the seeds must hold the same value.
+                    operands, destination = (*operands[:-1], _seed_signature(operands[-1])), operands[-1]
+                elif op.name.startswith("linalg."):
+                    # The whole seed is overwritten unread, so only its type matters.
                     if not isinstance(operands[-1].owner, tensor.EmptyOp):
                         continue
                     operands, destination = operands[:-1], operands[-1]
@@ -209,7 +278,7 @@ def deduplicate_tensor_preparation(module, *, pure_elementwise: bool = False) ->
                     context = {} if destination is None else {destination: previous.operands[-1]}
                     equivalent = normalized.is_structurally_equivalent(other, context)
                     other.drop_all_references()
-                    if equivalent:
+                    if equivalent and not (_returned(op) and _returned(previous)):
                         match = previous
                         break
                 normalized.drop_all_references()
@@ -256,13 +325,23 @@ def ensure_registered():
             name=PURE_ELEMENTWISE_FEATURE,
             action_class="PASS",
             description=(
-                "Also share identical all-parallel linalg.generic computations with pure arith/math "
-                "bodies over the same SSA operands; assumes the default floating-point environment, "
-                "refuses strictfp, retains merged provenance; explicit and default off."
+                "Also share identical linalg.generic computations with pure arith/math bodies, "
+                "including seeded reductions, and identical linalg.fill seeds over the same SSA "
+                "operands; assumes the default floating-point environment, refuses strictfp, "
+                "retains merged provenance. Selected by default through the pure-tensor-cse pass."
             ),
             implies=frozenset({FEATURE}),
         ))
     return FEATURE
+
+
+def selected_by_default() -> bool:
+    """Whether the default selection is on: the active pass selection, else ``MERLIN_PURE_TENSOR_CSE``."""
+    import os
+
+    from .optional_passes import switched
+
+    return switched(PASS_NAME, os.environ.get("MERLIN_PURE_TENSOR_CSE", "1") != "0")
 
 
 #: Receipt written by :func:`share_before_routing` in the caller's work directory.
@@ -270,13 +349,19 @@ BEFORE_ROUTING_RECEIPT = "tensor-cse-before-routing.json"
 BEFORE_ROUTING_SOURCE = "model.tensor-cse-before-routing.mlir"
 
 
-def _source_bound_routing(device):
+def _source_bound_routing(device, caller_transform):
     """Why a device selection cannot see a rewritten source, or None when it can."""
+    if caller_transform or any(getattr(device, name, None) is not None
+                               for name in ("prepared_transform", "post_offload_transform")):
+        # A caller callback was written against the unshared source.
+        return "caller_source_transform"
     if device is None:
         return None
     if any(getattr(device, name, None) is not None
-           for name in ("exact_selection", "catalog_manifest", "catalog_object", "catalog_builder")):
-        # These bind exact source bytes or operation ordinals chosen for the unshared source.
+           for name in ("exact_selection", "catalog_manifest", "catalog_object", "catalog_builder",
+                        "offload_selection", "connected_spatial", "quantized_sum")):
+        # These bind source bytes, operation ordinals, digests or named source operations
+        # chosen against the unshared source.
         return "exact_source_selection"
     if getattr(device, "require_complete_groups", False) or getattr(device, "sibling_source", None) is not None:
         # These routes place device groups while preparing the source, before this point.
@@ -284,13 +369,14 @@ def _source_bound_routing(device):
     return None
 
 
-def share_before_routing(prepared, work, *, device=None):
+def share_before_routing(prepared, work, *, device=None, caller_transform=False):
     """Share pure tensor computations in a prepared source before device routing reads it.
 
     Placement then sees one producer where the frontend emitted one per
-    consumer. A device selection bound to exact source bytes or operations, or
-    one that routed during preparation, keeps the original source; the receipt
-    records that refusal. Returns the path routing should read.
+    consumer. A device selection bound to exact source bytes or operations, one
+    that routed during preparation, or a caller source transform keeps the
+    original source; the receipt records that refusal. Returns the path routing
+    should read.
     """
     from pathlib import Path
 
@@ -299,7 +385,7 @@ def share_before_routing(prepared, work, *, device=None):
 
     prepared, work = Path(prepared), Path(work)
     source = prepared.read_text(encoding="utf-8")
-    refusal = _source_bound_routing(device)
+    refusal = _source_bound_routing(device, caller_transform)
     output, rewrites = (source, {}) if refusal else rewrite_text(source, pure_elementwise=True)
     work.mkdir(parents=True, exist_ok=True)
     selected = prepared

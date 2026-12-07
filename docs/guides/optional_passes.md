@@ -3,10 +3,11 @@ title: Optional lowering passes — list, select, copy
 kind: guide
 status: current
 owner: compiler
-last_verified: 2026-10-21
+last_verified: 2026-12-06
 related: [model_lowering, whole_model_on_accelerator, extending_the_stack]
 code_refs: [src/merlin/llvmlower/optional_passes.py,
             src/merlin/llvmlower/repeated_pointwise.py,
+            src/merlin/llvmlower/tensor_provenance_cse.py,
             src/merlin/llvmlower/int_softmax_table.py,
             src/merlin/llvmlower/normalization_reassociation.py,
             src/merlin/llvmlower/passes_xdsl.py,
@@ -102,6 +103,53 @@ evaluations, and joins the ordinary bare-metal compilation recipe. These are
 structural observations; complete numerical gates and target timing remain
 independent. Select `--pass prepare-repeated-pointwise` for an explicit paired
 experiment, or use `MERLIN_PREPARE_REPEATED_POINTWISE=1` in its build environment.
+
+## Pure tensor CSE
+
+`pure-tensor-cse` defaults on. It merges identical `linalg.generic` operations
+(elementwise and reductions) and `linalg.fill` seeds over the same SSA operands.
+It also merges the exact views, constants and integer-to-float casts that
+`share_exact_tensor_preparations` already merges. A match needs:
+
+* static positive shapes and no tensor encoding;
+* identical indexing maps, iterator types and attributes, ignoring only `prov.*`,
+  whose records are unioned on the kept operation;
+* a scalar body of only `Pure` `arith`/`math` operations and `linalg.index`;
+* for an all-parallel generic or a fill, an unread `tensor.empty` seed;
+* for a reduction, which reads its seed, the same seed value. Identical fills
+  merge first, so two reductions seeded by the same constant match.
+
+`strictfp` on the operation, in its body or on its function refuses the merge.
+If two duplicates are both returned directly, they stay separate, because the
+output conversion cannot return one tensor twice. A shared producer of
+distinct returned values still merges.
+
+On core's dynamic int8 preparation this merges the whole per-activation scale
+chain (seed, per-row maximum of |x|, scale, inverse scale and quantizer) when
+several contractions read one activation.
+
+It runs in two places:
+
+* **Whole-model preparation,** after the quantization policy binds the prepared
+  source and before outlining, matrix or device routing read it. Placement then
+  sees one producer where a frontend emitted one per consumer.
+  `tensor-cse-before-routing.json` records the rewrites or the refusal.
+* **Host lowering,** in `stats["tensor_preparation_cse"]`.
+
+The default leaves these routes on their original source:
+
+| route | recorded refusal |
+|---|---|
+| exact device selection, static or built catalogs, an offload selection, connected-spatial or quantized-sum routes | `exact_source_selection` |
+| complete-group or sibling-source routing | `routed_during_preparation` |
+| a caller `prepared_model_transform`, or a device `prepared_transform` or `post_offload_transform` | `caller_source_transform` |
+| vector, parallel or scheduled host lowering | `pure_tensor_cse_default_skipped`: `non_serial_host_route` |
+| source optimizations, recomputation, graph optimizations, descriptor results or borrowed calls | `pure_tensor_cse_default_skipped`: `exact_source_binding` |
+
+Selecting `share_pure_elementwise_tensor_computations` applies the rule on every
+host route, even when the default is opted out. Opt out with
+`--no-pass pure-tensor-cse`, `MERLIN_PASSES=-pure-tensor-cse` or
+`MERLIN_PURE_TENSOR_CSE=0`.
 
 ## int-softmax-table
 

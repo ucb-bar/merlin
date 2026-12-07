@@ -1089,12 +1089,13 @@ def prepare_for_lowering(
     # PURE TENSOR CSE, after the quantization policy has bound the preparation product and before
     # any outlining, matrix or device routing reads the source. Once a contraction becomes a call,
     # the preparation its siblings share sits in separate host subgraphs and is no longer visible.
-    from ...llvmlower.tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE as _PURE_TENSOR_CSE
+    # On by default (optional pass ``pure-tensor-cse``); an explicit feature selection also applies.
+    from ...llvmlower import tensor_provenance_cse as _tensor_cse
 
-    if _PURE_TENSOR_CSE in _closed:
-        from ...llvmlower.tensor_provenance_cse import share_before_routing
-
-        prepared = share_before_routing(Path(prepared), Path(work), device=device)
+    if _tensor_cse.PURE_ELEMENTWISE_FEATURE in _closed or _tensor_cse.selected_by_default():
+        prepared = _tensor_cse.share_before_routing(
+            Path(prepared), Path(work), device=device, caller_transform=prepared_model_transform is not None
+        )
     # SAY SO when a requested lever cannot fire on this module. A transform schedule matches by op
     # name, and `transform.structured.match` on a name nothing carries yields an empty handle, so
     # every op downstream of it is a vacuous no-op -- the feature builds, gates clean, and reports

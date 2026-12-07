@@ -11,6 +11,12 @@ from merlin.llvmlower.tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE, sha
 
 RECEIPT = "tensor-cse-before-routing.json"
 
+
+@pytest.fixture(autouse=True)
+def _default_selection(monkeypatch):
+    monkeypatch.delenv("MERLIN_PASSES", raising=False)
+    monkeypatch.delenv("MERLIN_PURE_TENSOR_CSE", raising=False)
+
 _QUANTIZE = """
     %{name}e = tensor.empty() : tensor<8x32xi8>
     %{name} = linalg.generic {{indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
@@ -97,11 +103,27 @@ def test_routing_receives_one_quantizer_for_both_products(tmp_path, routing_inpu
     assert receipt["rewrites"]["linalg.generic"] == 1
 
 
-def test_without_the_selection_routing_receives_the_original_source(tmp_path, routing_input):
+def test_a_default_build_shares_before_routing(tmp_path, routing_input):
+    _prepare(tmp_path, frozenset())
+    (routed,) = routing_input
+    assert len(_quantizers(routed)) == 1
+    assert json.loads((tmp_path / RECEIPT).read_text())["rewrites"]["linalg.generic"] == 1
+
+
+@pytest.mark.parametrize("variable, value", [("MERLIN_PASSES", "-pure-tensor-cse"), ("MERLIN_PURE_TENSOR_CSE", "0")])
+def test_opting_out_hands_routing_the_original_source(tmp_path, routing_input, monkeypatch, variable, value):
+    monkeypatch.setenv(variable, value)
     _prepare(tmp_path, frozenset())
     (routed,) = routing_input
     assert len(_quantizers(routed)) == 2
     assert not (tmp_path / RECEIPT).exists()
+
+
+def test_an_explicit_selection_runs_when_the_default_is_opted_out(tmp_path, routing_input, monkeypatch):
+    monkeypatch.setenv("MERLIN_PURE_TENSOR_CSE", "0")
+    _prepare(tmp_path, frozenset({PURE_ELEMENTWISE_FEATURE}))
+    (routed,) = routing_input
+    assert len(_quantizers(routed)) == 1
 
 
 def _write(tmp_path):
@@ -124,8 +146,13 @@ def test_unbound_selection_writes_the_shared_source_and_its_receipt(tmp_path):
     (SimpleNamespace(exact_selection=object()), "exact_source_selection"),
     (SimpleNamespace(catalog_manifest="catalog.json", catalog_object="catalog.o"), "exact_source_selection"),
     (SimpleNamespace(catalog_builder=lambda prepared, work: None), "exact_source_selection"),
+    (SimpleNamespace(offload_selection=object()), "exact_source_selection"),
+    (SimpleNamespace(connected_spatial=object()), "exact_source_selection"),
+    (SimpleNamespace(quantized_sum=object()), "exact_source_selection"),
     (SimpleNamespace(require_complete_groups=True), "routed_during_preparation"),
     (SimpleNamespace(sibling_source=object()), "routed_during_preparation"),
+    (SimpleNamespace(prepared_transform=lambda prepared, work: prepared), "caller_source_transform"),
+    (SimpleNamespace(post_offload_transform=lambda prepared, work: prepared), "caller_source_transform"),
 ])
 def test_source_bound_routing_keeps_the_source_and_records_why(tmp_path, device, reason):
     source = _write(tmp_path)
@@ -138,3 +165,9 @@ def test_a_shape_selector_alone_does_not_refuse(tmp_path):
     source = _write(tmp_path)
     output = share_before_routing(source, tmp_path / "work", device=SimpleNamespace(select=lambda _shape: True))
     assert len(_quantizers(output.read_text())) == 1
+
+
+def test_a_caller_model_transform_keeps_the_source_and_records_why(tmp_path):
+    source = _write(tmp_path)
+    assert share_before_routing(source, tmp_path / "work", caller_transform=True) == source
+    assert json.loads((tmp_path / "work" / RECEIPT).read_text())["refusal"] == "caller_source_transform"

@@ -455,12 +455,25 @@ def lower_model(
             mlir_text, borrowed_buffer_calls = native_source.prepare(mlir_text, work)
             borrowed_source = mlir_text
         tensor_cse_report = None
-        from .tensor_provenance_cse import FEATURE as tensor_cse_feature
+        from . import tensor_provenance_cse as tensor_cse
 
-        if tensor_cse_feature in (features or ()):
+        explicit_cse = tensor_cse.FEATURE in (features or ())
+        default_cse, default_cse_skipped = False, None
+        if not (features and tensor_cse.PURE_ELEMENTWISE_FEATURE in features) and tensor_cse.selected_by_default():
+            # The default keeps routes whose schedules or bindings name exact source operations.
+            if not serial_rows or _env("MERLIN_COMPILER_DRIVER", "python") != "python":
+                default_cse_skipped = "non_serial_host_route"
+            elif any(binding is not None for binding in (
+                source_choices, recomputation, graph_optimizations, descriptor_preparation, native_source,
+                borrowed_buffer_calls,
+            )):
+                default_cse_skipped = "exact_source_binding"
+            else:
+                default_cse = True
+        if explicit_cse or default_cse:
             from .tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE, rewrite_text
 
-            pure_elementwise = PURE_ELEMENTWISE_FEATURE in features
+            pure_elementwise = default_cse or PURE_ELEMENTWISE_FEATURE in features
             before_cse = sha256_text(mlir_text)
             mlir_text, rewrites = rewrite_text(mlir_text, pure_elementwise=pure_elementwise)
             tensor_cse_report = {
@@ -473,6 +486,7 @@ def lower_model(
             }
             if pure_elementwise:
                 tensor_cse_report["pure_elementwise"] = True
+                tensor_cse_report["selection"] = "default" if default_cse else "explicit"
             (work / "model.tensor-preparations.mlir").write_text(mlir_text, encoding="utf-8")
             write_pretty_json(work / "tensor-preparation-cse.json", tensor_cse_report)
             audit.stage("host-tensor-preparations-shared", mlir_text)
@@ -579,6 +593,8 @@ def lower_model(
             stats["source_recomputation"] = recomputation.report
         if tensor_cse_report is not None:
             stats["tensor_preparation_cse"] = tensor_cse_report
+        if default_cse_skipped is not None:
+            stats["pure_tensor_cse_default_skipped"] = default_cse_skipped
         if proved_maximum_report is not None:
             stats["proved_float_maximum"] = proved_maximum_report
         if broadcast_divisor_report is not None:

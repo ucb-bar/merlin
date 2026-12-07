@@ -258,6 +258,23 @@ def test_independently_returned_computations_keep_separate_storage():
     assert deduplicate_tensor_preparation(module, pure_elementwise=True) == {}
 
 
+def test_shared_producers_of_returned_values_merge_but_returns_stay_distinct():
+    # Merging the producers makes both returned computations identical; they still return two values.
+    typ = builtin.TensorType(F32, [7, 3])
+    block = Block(arg_types=[typ])
+    f = func.FuncOp("forward", ([typ], [typ, typ]), Region(block))
+    module = builtin.ModuleOp([f])
+    a = generic(block, [block.args[0]], typ, add_constant(0.5), "first")
+    b = generic(block, [block.args[0]], typ, add_constant(0.5), "second")
+    ca = generic(block, [a.results[0]], typ, add_constant(1.0), "first-out")
+    cb = generic(block, [b.results[0]], typ, add_constant(1.0), "second-out")
+    ret = func.ReturnOp(ca.results[0], cb.results[0])
+    block.add_op(ret)
+    assert deduplicate_tensor_preparation(module, pure_elementwise=True) == {"linalg.generic": 1}
+    assert ca.operands[0] is cb.operands[0] is a.results[0]
+    assert tuple(ret.operands) == (ca.results[0], cb.results[0])
+
+
 @pytest.mark.parametrize("kind", ["dynamic", "encoding"])
 def test_dynamic_shapes_and_encodings_refuse(kind):
     if kind == "dynamic":
@@ -315,15 +332,11 @@ def test_pure_elementwise_selection_implies_the_exact_preparation_selection():
     assert normalize({FEATURE}) == {FEATURE}
 
 
-def test_host_lowering_shares_computations_and_keeps_every_bit(tmp_path):
+def _shared_extremes_source():
+    """Two identical scalings of one input, each read by a reduction that keeps it out of the return cone."""
     import io
 
-    import numpy as np
     from xdsl.printer import Printer
-
-    from merlin.llvmlower.abi import HostModel
-    from merlin.llvmlower.lower import lower_model
-    from merlin.llvmlower.tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE
 
     typ, row = builtin.TensorType(F32, [2, 3]), builtin.TensorType(F32, [2])
     block = Block(arg_types=[typ])
@@ -358,7 +371,23 @@ def test_host_lowering_shares_computations_and_keeps_every_bit(tmp_path):
     stream = io.StringIO()
     Printer(stream=stream, print_generic_format=True).print_op(module)
 
-    result = lower_model(stream.getvalue(), tmp_path / "shared", features=frozenset({PURE_ELEMENTWISE_FEATURE}))
+    return stream.getvalue()
+
+
+@pytest.fixture
+def default_selection(monkeypatch):
+    monkeypatch.delenv("MERLIN_PASSES", raising=False)
+    monkeypatch.delenv("MERLIN_PURE_TENSOR_CSE", raising=False)
+
+
+def test_host_lowering_shares_computations_and_keeps_every_bit(tmp_path, default_selection):
+    import numpy as np
+
+    from merlin.llvmlower.abi import HostModel
+    from merlin.llvmlower.lower import lower_model
+    from merlin.llvmlower.tensor_provenance_cse import PURE_ELEMENTWISE_FEATURE
+
+    result = lower_model(_shared_extremes_source(), tmp_path / "shared", features=frozenset({PURE_ELEMENTWISE_FEATURE}))
     report = result.stats["tensor_preparation_cse"]
     assert report["rewrites"] == {"linalg.generic": 1} and report["pure_elementwise"] is True
 
@@ -374,3 +403,206 @@ def test_host_lowering_shares_computations_and_keeps_every_bit(tmp_path):
         np.testing.assert_array_equal(storage[:8], np.full(8, 73, np.float32))
         np.testing.assert_array_equal(storage[10:], np.full(10, 73, np.float32))
     np.testing.assert_array_equal(values, original)
+
+
+def test_default_host_lowering_shares_without_a_selection(tmp_path, default_selection):
+    from merlin.llvmlower.lower import lower_model
+
+    report = lower_model(_shared_extremes_source(), tmp_path / "default").stats["tensor_preparation_cse"]
+    assert report["rewrites"] == {"linalg.generic": 1} and report["selection"] == "default"
+
+
+@pytest.mark.parametrize("variable, value", [("MERLIN_PASSES", "-pure-tensor-cse"), ("MERLIN_PURE_TENSOR_CSE", "0")])
+def test_opted_out_host_lowering_keeps_its_source(tmp_path, default_selection, monkeypatch, variable, value):
+    from merlin.llvmlower.lower import lower_model
+
+    monkeypatch.setenv(variable, value)
+    stats = lower_model(_shared_extremes_source(), tmp_path / "opted-out").stats
+    assert "tensor_preparation_cse" not in stats
+
+
+def test_vector_host_lowering_keeps_its_source_by_default(tmp_path, default_selection):
+    from merlin.llvmlower.lower import lower_model
+
+    stats = lower_model(_shared_extremes_source(), tmp_path / "vector", vectorize=True).stats
+    assert "tensor_preparation_cse" not in stats
+    assert stats["pure_tensor_cse_default_skipped"] == "non_serial_host_route"
+
+
+def _seed(block, value, out_type):
+    start = arith.ConstantOp(builtin.FloatAttr(value, F32))
+    empty = tensor.EmptyOp((), out_type)
+    fill = ops.FillOp((start.result,), (empty.tensor,), (out_type,))
+    block.add_ops([start, empty, fill])
+    return fill
+
+
+def _row_absmax(block, value, seed, label, *, over=1):
+    row = seed.results[0].type
+    keep = (lambda d0, d1: (d0,)) if over == 1 else (lambda d0, d1: (d1,))
+    iterators = [IteratorTypeAttr.parallel(), IteratorTypeAttr.reduction()]
+
+    def body(scalar):
+        magnitude = math.AbsFOp(scalar.args[0])
+        largest = arith.MaximumfOp(magnitude, scalar.args[1])
+        return [magnitude, largest, ops.YieldOp(largest)]
+
+    return generic(block, [value], row, body, label, destination=seed.results[0],
+                   maps=[AffineMap.identity(2), AffineMap.from_callable(keep)],
+                   iterators=iterators if over == 1 else iterators[::-1])
+
+
+def test_identical_seeded_reductions_merge_with_their_fills():
+    typ, row = builtin.TensorType(F32, [8, 32]), builtin.TensorType(F32, [8])
+    module, _, block = function([typ])
+    a = _row_absmax(block, block.args[0], _seed(block, 0.0, row), "first")
+    b = _row_absmax(block, block.args[0], _seed(block, 0.0, row), "second")
+    call = observe(module, block, a.results[0], b.results[0])
+    # Equal fill seeds let the reductions match; the fills themselves are destinations, so they stay.
+    assert deduplicate_tensor_preparation(module, pure_elementwise=True) == {
+        "arith.constant": 1, "linalg.generic": 1}
+    assert tuple(call.operands) == (a.results[0], a.results[0])
+
+
+def test_default_selection_keeps_reductions_separate():
+    typ, row = builtin.TensorType(F32, [8, 32]), builtin.TensorType(F32, [8])
+    module, _, block = function([typ])
+    a = _row_absmax(block, block.args[0], _seed(block, 0.0, row), "first")
+    b = _row_absmax(block, block.args[0], _seed(block, 0.0, row), "second")
+    observe(module, block, a.results[0], b.results[0])
+    assert deduplicate_tensor_preparation(module) == {"arith.constant": 1}
+
+
+def test_a_dynamic_quantization_chain_collapses_to_one():
+    # Per-row scale from a seeded |x| maximum, then the saturating quantizer that reads it.
+    x, row, q = builtin.TensorType(F32, [8, 32]), builtin.TensorType(F32, [8]), builtin.TensorType(builtin.i8, [8, 32])
+    module, _, block = function([x])
+
+    def chain(label):
+        largest = _row_absmax(block, block.args[0], _seed(block, 0.0, row), label)
+
+        def inverse(scalar):
+            limit = arith.ConstantOp(builtin.FloatAttr(127.0, F32))
+            ratio = arith.DivfOp(limit, scalar.args[0])
+            return [limit, ratio, ops.YieldOp(ratio)]
+
+        scale = generic(block, [largest.results[0]], row, inverse, label)
+
+        def quantize(scalar):
+            scaled = arith.MulfOp(scalar.args[0], scalar.args[1])
+            rounded = math.RoundEvenOp(scaled)
+            integer = arith.FPToSIOp(rounded, builtin.i8)
+            return [scaled, rounded, integer, ops.YieldOp(integer)]
+
+        maps = [AffineMap.identity(2), AffineMap.from_callable(lambda d0, d1: (d0,)), AffineMap.identity(2)]
+        return generic(block, [block.args[0], scale.results[0]], q, quantize, label, maps=maps)
+
+    first, second = chain("first"), chain("second")
+    call = observe(module, block, first.results[0], second.results[0])
+    assert deduplicate_tensor_preparation(module, pure_elementwise=True)["linalg.generic"] == 3
+    assert tuple(call.operands) == (first.results[0], first.results[0])
+
+
+@pytest.mark.parametrize("difference", ["seed_value", "seed_root", "input", "reduced_dimension"])
+def test_distinct_reductions_stay_separate(difference):
+    typ = builtin.TensorType(F32, [8, 8])
+    row = builtin.TensorType(F32, [8])
+    module, _, block = function([typ, typ, row])
+    first_seed = SimpleSeed(block.args[2]) if difference == "seed_root" else _seed(block, 0.0, row)
+    a = _row_absmax(block, block.args[0], first_seed, "first")
+    if difference == "seed_root":
+        b = _row_absmax(block, block.args[0], _seed(block, 0.0, row), "second")
+    else:
+        b = _row_absmax(block, block.args[1] if difference == "input" else block.args[0],
+                        _seed(block, 1.0 if difference == "seed_value" else 0.0, row), "second",
+                        over=0 if difference == "reduced_dimension" else 1)
+    call = observe(module, block, a.results[0], b.results[0])
+    report = deduplicate_tensor_preparation(module, pure_elementwise=True)
+    assert "linalg.generic" not in report
+    assert tuple(call.operands) == (a.results[0], b.results[0])
+
+
+class SimpleSeed:
+    """A seed that is already a value, such as a caller-provided accumulator."""
+
+    def __init__(self, value):
+        self.results = (value,)
+
+
+def _accumulate(block, lhs, rhs, init, label):
+    maps = [AffineMap.from_callable(lambda d0, d1, d2: (d0, d2)), AffineMap.from_callable(lambda d0, d1, d2: (d2, d1)),
+            AffineMap.from_callable(lambda d0, d1, d2: (d0, d1))]
+
+    def body(scalar):
+        product = arith.MulfOp(scalar.args[0], scalar.args[1])
+        total = arith.AddfOp(scalar.args[2], product)
+        return [product, total, ops.YieldOp(total)]
+
+    return generic(block, [lhs, rhs], init.results[0].type, body, label, destination=init.results[0], maps=maps,
+                   iterators=[IteratorTypeAttr.parallel(), IteratorTypeAttr.parallel(), IteratorTypeAttr.reduction()])
+
+
+@pytest.mark.parametrize("seed", ["fill", "broadcast"])
+def test_seeds_of_distinct_writers_are_not_shared(seed):
+    # One shared seed for two different writers would force bufferization to copy it for one of them.
+    x, w, out = builtin.TensorType(F32, [8, 4]), builtin.TensorType(F32, [4, 6]), builtin.TensorType(F32, [8, 6])
+    bias = builtin.TensorType(F32, [6])
+    module, _, block = function([x, w, w, bias])
+
+    def init(label):
+        if seed == "fill":
+            return _seed(block, 0.0, out)
+
+        def copy(scalar):
+            return [ops.YieldOp(scalar.args[0])]
+
+        return generic(block, [block.args[3]], out, copy, label,
+                       maps=[AffineMap.from_callable(lambda d0, d1: (d1,)), AffineMap.identity(2)])
+
+    first = _accumulate(block, block.args[0], block.args[1], init("first-init"), "first")
+    second = _accumulate(block, block.args[0], block.args[2], init("second-init"), "second")
+    observe(module, block, first.results[0], second.results[0])
+    report = deduplicate_tensor_preparation(module, pure_elementwise=True)
+    assert "linalg.generic" not in report and "linalg.fill" not in report
+    assert first.operands[-1] is not second.operands[-1]
+
+
+def test_a_fill_into_a_live_destination_is_not_merged():
+    row = builtin.TensorType(F32, [8])
+    module, _, block = function([row])
+    start = arith.ConstantOp(builtin.FloatAttr(0.0, F32))
+    block.add_op(start)
+    fills = [ops.FillOp((start.result,), (block.args[0],), (row,)) for _ in range(2)]
+    block.add_ops(fills)
+    observe(module, block, *(f.results[0] for f in fills))
+    assert "linalg.fill" not in deduplicate_tensor_preparation(module, pure_elementwise=True)
+
+
+def _splat(block, value, typ):
+    start = arith.ConstantOp(builtin.FloatAttr(value, F32))
+    splat = tensor.SplatOp(start.result, (), typ)
+    block.add_ops([start, splat])
+    return splat
+
+
+def _named_reduction(block, value, seed, label, *, combine=arith.MaximumfOp, dimension=1):
+    from xdsl.dialects.linalg.ops import ReduceOp
+
+    body = Block(arg_types=[F32, F32])
+    combined = combine(body.args[0], body.args[1])
+    body.add_ops([combined, ops.YieldOp(combined)])
+    op = ReduceOp(value, seed.results[0], builtin.DenseArrayBase.from_list(builtin.i64, [dimension]), Region(body))
+    op.attributes["prov.source_node_ids"] = builtin.ArrayAttr([builtin.StringAttr(label)])
+    block.add_op(op)
+    return op
+
+
+def test_seeds_of_distinct_named_reductions_are_not_shared():
+    typ, row = builtin.TensorType(F32, [8, 32]), builtin.TensorType(F32, [8])
+    module, _, block = function([typ, typ])
+    first = _named_reduction(block, block.args[0], _splat(block, float("-inf"), row), "first")
+    second = _named_reduction(block, block.args[1], _splat(block, float("-inf"), row), "second")
+    observe(module, block, first.results[0], second.results[0])
+    report = deduplicate_tensor_preparation(module, pure_elementwise=True)
+    assert "tensor.splat" not in report
+    assert first.operands[-1] is not second.operands[-1]
