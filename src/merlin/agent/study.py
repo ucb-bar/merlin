@@ -442,7 +442,12 @@ def _build_id(build: Any) -> str | None:
     """A short name for the engine binary a verdict reports (``metrics.engine_build``)."""
     if not isinstance(build, dict):
         return None
-    sha = build.get("sha256") or hashlib.sha256(json.dumps(build, sort_keys=True).encode()).hexdigest()
+    declared = build.get("sha256")
+    if isinstance(declared, str) and declared:
+        sha = declared
+    else:
+        binary_hashes = declared if isinstance(declared, dict) and declared else build
+        sha = hashlib.sha256(json.dumps(binary_hashes, sort_keys=True).encode()).hexdigest()
     return sha[:12] + ("" if build.get("pinned", True) else " (unpinned)")
 
 

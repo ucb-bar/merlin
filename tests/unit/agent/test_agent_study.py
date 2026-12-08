@@ -283,3 +283,19 @@ def test_cycles_are_never_pooled_across_fidelities_and_differing_builds_are_flag
     md = (study.out / "results.md").read_text()
     assert "Warning: fidelity of the final tier speed differs between runs" in md
     assert "final speed (rtl, verilator): 4,000 [4,000–4,000] †" in md
+
+
+def test_report_identifies_simulators_by_all_binary_hashes(tmp_path):
+    study = _study(tmp_path, [{"level": 1}], repeats=3)
+    runs, _ = plan(study)
+    hashes = {"emulator": "a" * 64, "extension": "b" * 64}
+    builds = [hashes, dict(reversed(tuple(hashes.items()))), {**hashes, "extension": "c" * 64}]
+    for run, build in zip(runs, builds, strict=True):
+        FakeArchitect(arm_config(study, run.experiment, run.run_dir)).run()
+        state = RunState.load(run.run_dir)
+        metrics = _measured("gsim", "cycle-accurate", build)
+        state.final["verdict"] = {"passed": True, "metrics_by_tier": {"rtl": metrics}}
+        state.save(run.run_dir)
+    results = write_results(study, runs)
+    first, reordered, changed = [row["measurements"][0]["engine_build"] for row in results[0]["runs"]]
+    assert len(first) == 12 and first == reordered and first != changed
