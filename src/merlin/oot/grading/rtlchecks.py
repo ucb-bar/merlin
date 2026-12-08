@@ -709,14 +709,13 @@ def check_output_store_coverage(trace: Trace, commands: list[Command], facts: Rt
     if facts.input_bytes is None or facts.accumulator_bytes is None:
         return Check(cid, "warn", "not_run", "the RTL facts give no scratchpad or accumulator element width")
     by_event = {c.event: c for c in commands}
-    segments: list[tuple[str, int, int]] = []  # (who, start, end) of every stored byte range
+    segments: list[tuple[int, str, int, int]] = []  # (event, label, start, end) of every stored byte range
     stride, pooled, unconfigured = None, False, []
     for e, event in enumerate(trace.events):
         c = by_event.get(e)
         if event["op"] == "store":
-            # One label per host store: a shared label would put a store into one output and a store into
-            # another in the same "touching" and "outside" sets, flagging every two-output host program.
-            segments.append((f"host @0x{event['pc']:x}", event["addr"], event["addr"] + event["size"]))
+            # One instruction can write different outputs across executions.
+            segments.append((e, f"host @0x{event['pc']:x}", event["addr"], event["addr"] + event["size"]))
         elif c is not None and c.cls == "CONFIG_ST":
             stride, pooled = c.rs2 & 0xFFFFFFFF, bool(c.rs1 >> 4 & 3)
         elif c is not None and c.cls in protocol.stores:
@@ -729,7 +728,7 @@ def check_output_store_coverage(trace: Trace, commands: list[Command], facts: Rt
             local, cols, rows = c.rs2 & 0xFFFFFFFF, c.rs2 >> 32 & 0xFFFF, c.rs2 >> 48 & 0xFFFF
             full = local >> protocol.acc_bit & 1 and local >> protocol.full_row_bit & 1
             width = cols * (facts.accumulator_bytes if full else facts.input_bytes)
-            segments += [(f"#{c.index}", c.rs1 + r * stride, c.rs1 + r * stride + width) for r in range(rows)]
+            segments += [(e, f"#{c.index}", c.rs1 + r * stride, c.rs1 + r * stride + width) for r in range(rows)]
     if unconfigured:
         return Check(cid, "warn", "not_run", f"{len(unconfigured)} store(s) come before any store configuration, "
                      "so their row pitch is unknown", got=_where(unconfigured))  # fmt: skip
@@ -739,14 +738,14 @@ def check_output_store_coverage(trace: Trace, commands: list[Command], facts: Rt
         lo, n = p["address"], math.prod(p["shape"]) * size
         hi = lo + n
         written = bytearray(n)
-        touching, outside = set(), set()  # stores that write this output, and stores that write outside it
-        for who, start, end in segments:
+        touching, outside = {}, set()  # stores that write this output, and stores that write outside it
+        for event, label, start, end in segments:
             if start < hi and lo < end:
                 written[max(start, lo) - lo : min(end, hi) - lo] = b"\x01" * (min(end, hi) - max(start, lo))
-                touching.add(who)
+                touching[event] = label
             if start < lo or end > hi:
-                outside.add(who)
-        past = touching & outside
+                outside.add(event)
+        past = [touching[event] for event in sorted(touching.keys() & outside)]
         missing = [i for i in range(n // size) if 0 in written[i * size : (i + 1) * size]]
         covered = n // size - len(missing)
         ratios.append(covered / (n // size))

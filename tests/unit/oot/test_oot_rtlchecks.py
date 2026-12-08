@@ -205,17 +205,20 @@ def test_float_outputs_are_sized_by_their_element_width(facts):
 
 
 def test_host_stores_into_two_outputs_are_not_past_either(facts):
-    """A program whose host core writes two outputs (residual) stores inside each: no store runs past either."""
+    """Repeated executions of one host instruction may write different outputs."""
     trace = recorded("matmul_bias_0_2x5x5")
     out = next(p for p in trace.params if p["output"])
     second = dict(out, name="out1", address=out["address"] + 4096)
     trace.params.append(second)
+    host_store = next(e for e in trace.events if e["op"] == "store" and
+                      out["address"] <= e["addr"] < out["address"] + 40)
     for i in range(10):  # the host writes every element of the second [2, 5] output, one word at a time
-        trace.events.insert(-1, {"op": "store", "pc": 0x80001000, "addr": second["address"] + 4 * i, "size": 4})
+        trace.events.insert(-1, dict(host_store, addr=second["address"] + 4 * i, size=4))
     assert statuses(trace, facts)["output_store_coverage"] == "pass"
-    trace.events.insert(-1, {"op": "store", "pc": 0x80001004, "addr": second["address"] + 36, "size": 8})
+    trace.events.insert(-1, dict(host_store, addr=second["address"] + 36, size=8))
     check = failing(trace, facts)["output_store_coverage"]
-    assert "out1" in check.message and "run past its end (host @0x80001004)" in check.message
+    assert "out0" not in check.message and "out1" in check.message
+    assert f"run past its end (host @0x{host_store['pc']:x})" in check.message
 
 
 def test_no_accelerator_command_is_a_finding(facts):
