@@ -49,46 +49,38 @@
     ]
   },
   "public_format": "merlin.design",
-  "source_commit": "aa81d543115b2f30ad14f4847e59f97d4140dc49",
+  "source_commit": "863dd4458ed2629100765a4f3e9b72e3ef36923b",
   "status": "Standalone public descriptions. MX numerical execution, native lowering and hardware bindings are not implemented by this consumer.",
   "files": [
     {
-      "path": "spec/sw.py",
-      "sha256": "024ca398198f9629d0d6d5edd6adbac0f4a7ca6db09256fd2aa41a28dcfcb0c4",
-      "source_path": "examples/designs/mx_gemmini/spec/sw.py",
-      "source_sha256": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b"
-    },
-    {
-      "path": "spec/nums.py",
-      "sha256": "6f8d50507a8313e005af23aeb12520f06085471d29ddd7a52c58a1051894c832",
-      "source_path": "examples/designs/mx_gemmini/spec/nums.py",
-      "source_sha256": "6fad7dc5bf7a401da26fb675bfe0e28c95e00c2eaeed770e596546a40ad7c863"
-    },
-    {
-      "path": "spec/isa.py",
-      "sha256": "c8d593e7d73685a0cd77a7bd8a44747bf1650136867b8611e6441569a917381e",
-      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
-      "source_sha256": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a"
-    },
-    {
       "path": "spec/app.py",
-      "sha256": "871a5e94cff25a39742637ff54101bd1403dc0c40939ff637fc1e8e2fae606b2",
       "source_path": "examples/designs/mx_gemmini/spec/app.py",
-      "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
+      "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6",
+      "sha256": "551d31a5cc1faa4a09b1e4ef2fe818f461a267cd6eaa888fa85c55d5c00cf404"
     },
     {
       "path": "spec/config.py",
-      "sha256": "1716ff98e3b1be7eedfb29232420dee979ac5a5fd64237958243aa9ac70a8b29",
-      "source_paths": [
-        "examples/designs/mx_gemmini/spec/sw.py",
-        "examples/designs/mx_gemmini/spec/nums.py",
-        "examples/designs/mx_gemmini/spec/sys.py"
-      ],
-      "source_sha256": {
-        "sw.py": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b",
-        "nums.py": "6fad7dc5bf7a401da26fb675bfe0e28c95e00c2eaeed770e596546a40ad7c863",
-        "sys.py": "8e5899858ddcacf9fb4ca331af9fa6cfa5a89db52bbe46342154210ce29a33ed"
-      }
+      "source_path": "examples/designs/mx_gemmini/spec/config.py",
+      "source_sha256": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870",
+      "sha256": "9fc9656cab04153d93898ab0dd71c00af1703d26bce7464023e27c59085fe836"
+    },
+    {
+      "path": "spec/isa.py",
+      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
+      "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
+      "sha256": "b3d902673178eb53f139d7733269ef79c1ae13e09d105b378fed513b2ec9babf"
+    },
+    {
+      "path": "spec/nums.py",
+      "source_path": "examples/designs/mx_gemmini/spec/nums.py",
+      "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
+      "sha256": "86170ad0ea7d60ac849ca301ad0db7ae4aa53424b34a6dcf9f1f9cc79afdd894"
+    },
+    {
+      "path": "spec/sw.py",
+      "source_path": "examples/designs/mx_gemmini/spec/sw.py",
+      "source_sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
+      "sha256": "09ca9fd852718887014aa0526850d27a8abb54517690221be2ec58a5d83a028f"
     }
   ],
   "interpretation_scope": {
@@ -98,24 +90,76 @@
     "hardware_binding": "unresolved"
   },
   "configuration_agreement": {
-    "source_commit": "7ff21a676452efda7f9e78a867409979ea2682a8",
-    "source_selection": "Selected authored checkout, including uncommitted source declarations identified by file hashes.",
-    "source_hashes": {
-      "sw.py": "075fd7568ea059500f0f679b3dc691694ceb14705cd72a8f8a98c7b52909894b",
-      "nums.py": "6fad7dc5bf7a401da26fb675bfe0e28c95e00c2eaeed770e596546a40ad7c863",
-      "isa.py": "708bc9650f8d91ef345d816cbc9e0e63806c79d49c15ce06eb023c54ce4da51a",
-      "app.py": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
-    },
+    "source_commit": "863dd4458ed2629100765a4f3e9b72e3ef36923b",
+    "target": "mx_gemmini",
+    "design_sha256": "17aeabeaf0c0ad9a46a1d116be0a1d998781579811b5d012d4d31175cf1115cd",
     "checked": {
-      "constants": 15,
+      "constants": 21,
       "parameters": 7,
       "parameter_domains": 1,
       "instructions": 42,
       "numerical_policy": false
     },
-    "public_additions": [],
+    "public_additions": [
+      "MVIN2 has selected RTL payload subfields",
+      "MVIN has selected RTL payload subfields",
+      "MVOUT has selected RTL payload subfields",
+      "MVIN3 has selected RTL payload subfields",
+      "COMPUTE_PRELOADED has selected RTL payload subfields",
+      "COMPUTE_ACCUMULATE has selected RTL payload subfields",
+      "PRELOAD has selected RTL payload subfields",
+      "LOOP_WS_CONFIG_BOUNDS has selected RTL payload subfields",
+      "STORE_SPAD has selected RTL payload subfields",
+      "MX_READ_SMEM is disabled for the selected RTL"
+    ],
+    "uncompared_merlin_annotations": [
+      "LOOP_WS.compiler_use",
+      "LOOP_WS_CONFIG_BOUNDS.compiler_use",
+      "LOOP_WS_CONFIG_ADDRS_AB.compiler_use",
+      "LOOP_WS_CONFIG_ADDRS_DC.compiler_use",
+      "LOOP_WS_CONFIG_STRIDES_AB.compiler_use",
+      "LOOP_WS_CONFIG_STRIDES_DC.compiler_use",
+      "LOOP_CONV_WS.compiler_use",
+      "LOOP_CONV_WS_CONFIG_1.compiler_use",
+      "LOOP_CONV_WS_CONFIG_2.compiler_use",
+      "LOOP_CONV_WS_CONFIG_3.compiler_use",
+      "LOOP_CONV_WS_CONFIG_4.compiler_use",
+      "LOOP_CONV_WS_CONFIG_5.compiler_use",
+      "LOOP_CONV_WS_CONFIG_6.compiler_use",
+      "LOOP_WS_CONFIG_SPAD_AB.compiler_use",
+      "LOOP_WS_CONFIG_SPAD_C.compiler_use",
+      "LOOP_WS_CONFIG_SCALES.compiler_use",
+      "LOOP_WS_CONFIG_SCALE_STRIDES.compiler_use",
+      "LOOP_WS_CONFIG_LUTS.compiler_use",
+      "LOOP_WS_CONFIG_KMIX.compiler_use",
+      "LOOP_WS_CONFIG_KMASK.compiler_use",
+      "LOOP_WS_CONFIG_KMIX_A.compiler_use"
+    ],
     "uncompared_private_payload_fields": [],
-    "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
+    "source_hashes": {
+      "sw.py": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
+      "nums.py": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
+      "isa.py": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
+      "app.py": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6",
+      "config.py": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870",
+      "sys.py": "dfb71c91c385e90987e5edd2f6bcbcc39f4449795f8aa1545f7b87f46a0ee544"
+    },
+    "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
+    "checked_views": [
+      "decoder schedule",
+      "decoder and expert profiles",
+      "query projection",
+      "operand quantization rules"
+    ],
     "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py"
-  }
+  },
+  "source_selection": "MX-Gemmini authored specification at 6b3ad220b2685583fd84bd3ff2c3bda1c748c657, assembled from the SpecIR checkout at the recorded commit.",
+  "source_dependencies": [
+    {
+      "source_path": "examples/designs/mx_gemmini/spec/sys.py",
+      "source_sha256": "dfb71c91c385e90987e5edd2f6bcbcc39f4449795f8aa1545f7b87f46a0ee544"
+    }
+  ],
+  "derived_instruction_catalog_sha256": "8da2d39a988d1f07552018af921d56ea7e4924397877f893b0867ab854de628e",
+  "public_isa_sha256": "9936554587ac768a8051f175cc4efb7063cb32dad9df8ae524b111a5b13e2f8c"
 }

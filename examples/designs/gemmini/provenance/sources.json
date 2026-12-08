@@ -1,102 +1,108 @@
 {
   "source_project": "SpecIR",
-  "source_commit": "adec55144393418abbcf6191513d768d58c58f9f",
-  "source_selection": "Derived from current specification declarations and the assembled instruction export, including uncommitted source changes.",
+  "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
+  "source_selection": "Authored Gemmini declarations from specir-main at the recorded commit. The checked assembly includes local block edits identified by the report's file hashes.",
   "status": "Shared public four-view format. Raw integer matrix testing is implemented for Gemmini. Unsupported execution and private hardware bindings are explicit.",
   "files": [
     {
-      "path": "spec/sw.py",
-      "source_path": "examples/designs/gemmini/spec/sw.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
-      "sha256": "e7f3051b30d1f6f9e2198cb50f08e66e3812950fb7a0322b569075bba1d1990c"
+      "path": "spec/app.py",
+      "source_path": "examples/designs/gemmini/spec/app.py",
+      "source_sha256": "7ee90b58667032d868db87ec33d3bf0019a9aeb50651200800e7617dbbbe9e1b",
+      "sha256": "71cde8609a5ca4a5d16ef7c7be8ac3b8d8311b2b20c080e10dc7780325d7e58e"
     },
     {
-      "path": "spec/nums.py",
-      "source_path": "examples/designs/gemmini/spec/nums.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "a34afc2a2c01ba3230fcc644d66d53a7c9b834f01af79455d7e2e7b4536d3b5f",
-      "sha256": "1d5372702a76806101907deb169591e3ff945b27ef643e8b36449b3950148c8b"
+      "path": "spec/config.py",
+      "source_path": "examples/designs/gemmini/spec/config.py",
+      "source_sha256": "266507857c39f6b99f125ea949de216f455f8cd6fbbe67df4102690426e73f32",
+      "sha256": "9717848fe70c49522308fe5791e8b7925a94a43b3bf3fc7bde38df242a59854e"
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/gemmini/spec/isa.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "a2497665d94402594e1703a11489d37e54ec6e6ab65fecb33dba4fed4bd82372",
-      "sha256": "6a9d1b6cb061815f89a7bb19f7cd303f6bd23b8f01d6a8085779e83581ba1775"
+      "source_sha256": "adec51553014f9182db4535e6f692871bb39d859dd8c075a8f7bf0a704253d98",
+      "sha256": "c71af5113a55c0f4f4b518f3766cfdcbe0fbc05ff60ae32987eb8b627e368339"
     },
     {
-      "path": "spec/app.py",
-      "source_path": "examples/designs/gemmini/spec/app.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
-      "sha256": "4c36ddb5fff63f0d7b28160704746bcfcc5c28fb2061e71aaffc77f28a946cd5"
+      "path": "spec/nums.py",
+      "source_path": "examples/designs/gemmini/spec/nums.py",
+      "source_sha256": "4c7e3ccd618c5e11233f756524f9f46ed272f57a9e1de8a5a34becde270851e4",
+      "sha256": "95b8b389b4f06aa7f8de742db362b42a55b2f0e291104bf17c537123a7ecfb83"
     },
     {
-      "path": "spec/config.py",
-      "sha256": "aca9a1db8c906253d270aefc26aa427063f2ee46a52b2acf209dd7a7902f7679",
-      "source_path": "examples/designs/gemmini/spec/config.py",
-      "source_sha256": "4c5b9261526585ca49ddbb72d94dc1250e1f38f9f9d4091396766f7305c4167b"
+      "path": "spec/sw.py",
+      "source_path": "examples/designs/gemmini/spec/sw.py",
+      "source_sha256": "6b9dfb44ff7d9734c57046385a1daf743af934af2ee7f6aadfb4463783df04d8",
+      "sha256": "4879838a9f80ee47729385eaf52c066e49f4df3c1a9179222c3ddf388f273e95"
     }
   ],
   "notices": [
     "LICENSE"
   ],
   "public_format": "merlin.design",
-  "derived_instruction_catalog_sha256": "595d0d1504a7149fc982df6b902af820f9185f5682ce02aa29b0532dbf1cee4f",
-  "public_isa_sha256": "67a335ea441ced314ec48062c87f44f9c3aa1031b5263fcc8ed3e0845d46d6b3",
+  "derived_instruction_catalog_sha256": "f01352f6c97d3ddfde9940b9e55119de1675631157dbafe6fcdf065734637c69",
+  "public_isa_sha256": "c2d0b020a4ce1e0f2d67b60f2eff5ea17cabd2233da83efa9e3eba97c62f3f2f",
   "migration_sources": {
     "accumulator_scale_and_relu": "gemmini-refactored@9c6dfe8d, src/gemmini/conversion/from_interface.py; gemmini-rocc-tests/include/gemmini_params.h ACC_SCALE",
     "evaluation": "merlin-full-model@e7df771e8, examples/gemmini/numerics and examples/gemmini/protocol/recipes",
     "status": "Executable accumulator exits and workload bindings extend the original shared description."
   },
   "configuration_agreement": {
-    "source_commit": "7ff21a676452efda7f9e78a867409979ea2682a8",
-    "source_selection": "Selected authored checkout, including uncommitted source declarations identified by file hashes.",
-    "source_hashes": {
-      "sw.py": "a0a6a35bec9e7f5c5675c29a042aafef20f835204c95236a6ec50732504cc865",
-      "nums.py": "a34afc2a2c01ba3230fcc644d66d53a7c9b834f01af79455d7e2e7b4536d3b5f",
-      "isa.py": "dc65f110abe8a5b2a6e65fd11792cecea330c3247d9a87bbccb59e9e2bba2605",
-      "app.py": "fb64bc3486f40965f3dcab1ee6b223c3c60050fcdc405c84ee3d7eccdf5e48d9",
-      "config.py": "4c5b9261526585ca49ddbb72d94dc1250e1f38f9f9d4091396766f7305c4167b"
-    },
+    "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
+    "target": "gemmini",
+    "design_sha256": "f5c234a746fa7e2ecf9a29a8fdc23a75ca58da651442cd7d53dd0b63e285c324",
     "checked": {
-      "constants": 28,
-      "parameters": 5,
-      "parameter_domains": 3,
+      "constants": 16,
+      "parameters": 3,
+      "parameter_domains": 1,
       "instructions": 27,
-      "numerical_policy": true
+      "numerical_policy": false
     },
     "public_additions": [],
-    "uncompared_private_payload_fields": [
-      "CONFIG.execute.equations",
-      "CONFIG.load.equations",
-      "CONFIG.store.equations",
-      "MVIN2.move_in.equations",
-      "MVIN.move_in.equations",
-      "MVOUT.mvout.equations",
-      "COMPUTE_PRELOADED.compute.equations",
-      "COMPUTE_ACCUMULATE.compute_accumulate.equations",
-      "PRELOAD.preload.equations",
-      "LOOP_WS.loop_ws.equations",
-      "LOOP_WS.loop_ws.loop_storage",
-      "LOOP_WS_CONFIG_BOUNDS.loop_ws_config_bounds.equations",
-      "LOOP_WS_CONFIG_ADDRS_AB.loop_ws_config_addrs_ab.equations",
-      "LOOP_WS_CONFIG_ADDRS_DC.loop_ws_config_addrs_dc.equations",
-      "LOOP_WS_CONFIG_STRIDES_AB.loop_ws_config_strides_ab.equations",
-      "LOOP_WS_CONFIG_STRIDES_DC.loop_ws_config_strides_dc.equations",
-      "MVIN3.move_in.equations",
-      "LOOP_CONV_WS.loop_conv_ws.equations",
-      "LOOP_CONV_WS_CONFIG_1.loop_conv_ws_config_1.equations",
-      "LOOP_CONV_WS_CONFIG_2.loop_conv_ws_config_2.equations",
-      "LOOP_CONV_WS_CONFIG_3.loop_conv_ws_config_3.equations",
-      "LOOP_CONV_WS_CONFIG_4.loop_conv_ws_config_4.equations",
-      "LOOP_CONV_WS_CONFIG_5.loop_conv_ws_config_5.equations",
-      "LOOP_CONV_WS_CONFIG_6.loop_conv_ws_config_6.equations",
-      "STORE_SPAD.store_spad.equations",
-      "LOOP_WS_CONFIG_SPAD_AB.loop_ws_config_spad_ab.equations"
+    "uncompared_merlin_annotations": [
+      "LOOP_WS.compiler_use",
+      "LOOP_WS_CONFIG_BOUNDS.compiler_use",
+      "LOOP_WS_CONFIG_ADDRS_AB.compiler_use",
+      "LOOP_WS_CONFIG_ADDRS_DC.compiler_use",
+      "LOOP_WS_CONFIG_STRIDES_AB.compiler_use",
+      "LOOP_WS_CONFIG_STRIDES_DC.compiler_use",
+      "LOOP_WS_CONFIG_SPAD_AB.compiler_use",
+      "LOOP_WS_CONFIG_SPAD_C.compiler_use",
+      "LOOP_CONV_WS.compiler_use",
+      "LOOP_CONV_WS_CONFIG_1.compiler_use",
+      "LOOP_CONV_WS_CONFIG_2.compiler_use",
+      "LOOP_CONV_WS_CONFIG_3.compiler_use",
+      "LOOP_CONV_WS_CONFIG_4.compiler_use",
+      "LOOP_CONV_WS_CONFIG_5.compiler_use",
+      "LOOP_CONV_WS_CONFIG_6.compiler_use"
     ],
-    "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
-    "command": "python tests/integration/contracts/check_source.py examples/designs/gemmini/spec"
-  }
+    "uncompared_private_payload_fields": [],
+    "source_hashes": {
+      "sw.py": "6b9dfb44ff7d9734c57046385a1daf743af934af2ee7f6aadfb4463783df04d8",
+      "nums.py": "4c7e3ccd618c5e11233f756524f9f46ed272f57a9e1de8a5a34becde270851e4",
+      "isa.py": "adec51553014f9182db4535e6f692871bb39d859dd8c075a8f7bf0a704253d98",
+      "app.py": "7ee90b58667032d868db87ec33d3bf0019a9aeb50651200800e7617dbbbe9e1b",
+      "config.py": "266507857c39f6b99f125ea949de216f455f8cd6fbbe67df4102690426e73f32",
+      "isa_encoding.py": "2b92a202ec866fb58f79948cbae69330d4b659a3236a398c6c883306c38318d4",
+      "sys.py": "dd8f721a788ac0be14949da09eb31f58e778bb5df9d4a0fb68b5eab4e316c995",
+      "block/systolic_array.py": "6c691d4c6fcfffcabd073d957ce5994dc41f9005075dc367ec5a8a06f7b6d5b4"
+    },
+    "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
+    "checked_views": [
+      "local memory geometry",
+      "retirement boundaries",
+      "numerical widths",
+      "model tensor ABIs"
+    ],
+    "command": "python tests/integration/contracts/check_source.py examples/designs/gemmini/spec --adapter examples/designs/gemmini/provenance/specir.py"
+  },
+  "source_dependencies": [
+    {
+      "source_path": "examples/designs/gemmini/spec/isa_encoding.py",
+      "source_sha256": "2b92a202ec866fb58f79948cbae69330d4b659a3236a398c6c883306c38318d4"
+    },
+    {
+      "source_path": "examples/designs/gemmini/spec/sys.py",
+      "source_sha256": "dd8f721a788ac0be14949da09eb31f58e778bb5df9d4a0fb68b5eab4e316c995"
+    }
+  ]
 }

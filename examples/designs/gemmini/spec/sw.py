@@ -14,6 +14,8 @@ from .config import (
 )
 
 ARRAY_DIM = MESH_DIM
+SCRATCHPAD_ROW_BYTES = ARRAY_DIM * OPERAND_BITS // 8
+ACCUMULATOR_ROW_BYTES = ARRAY_DIM * ACCUMULATOR_BITS // 8
 
 SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'gemmini',
@@ -22,15 +24,15 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                              'banks': SCRATCHPAD_BANKS,
                              'row_elements': ARRAY_DIM,
                              'format': 'operand',
-                             'address_unit': {'kind': 'local_row', 'bytes': ARRAY_DIM * OPERAND_BITS // 8}},
+                             'address_unit': {'kind': 'local_row', 'bytes': SCRATCHPAD_ROW_BYTES}},
               'accumulator': {'bytes': ACCUMULATOR_BYTES,
                               'banks': ACCUMULATOR_BANKS,
                               'row_elements': ARRAY_DIM,
                               'format': 'accumulator',
-                              'address_unit': {'kind': 'local_row', 'bytes': ARRAY_DIM * ACCUMULATOR_BITS // 8}}},
+                              'address_unit': {'kind': 'local_row', 'bytes': ACCUMULATOR_ROW_BYTES}}},
  'address_spaces': {'host': {'unit': 'byte', 'bytes_per_unit': 1},
-                    'scratchpad': {'unit': 'local_row', 'bytes_per_unit': ARRAY_DIM * OPERAND_BITS // 8},
-                    'accumulator': {'unit': 'local_row', 'bytes_per_unit': ARRAY_DIM * ACCUMULATOR_BITS // 8}},
+                    'scratchpad': {'unit': 'local_row', 'bytes_per_unit': SCRATCHPAD_ROW_BYTES},
+                    'accumulator': {'unit': 'local_row', 'bytes_per_unit': ACCUMULATOR_ROW_BYTES}},
  'mappings': {'matmul': {'operation': 'matmul',
                          'tile': [ARRAY_DIM, ARRAY_DIM, ARRAY_DIM],
                          'reduction': 'raw_i8',
@@ -127,5 +129,7 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                                                                 'reason': 'Bind the final host memory write '
                                                                           'and its visibility to the '
                                                                           'software completion event.'}},
-                                'engine': {'region': 'examples.designs.gemmini.spec.block.sequencer.ReservationStation.report_completions'}}},
+                                'engine': {'region': 'examples.designs.gemmini.spec.block.issue.Issue.retire',
+                                           'load': 'local rows written',
+                                           'store': 'local rows dispatched'}}},
  'unresolved': ['Bind the platform host-memory visibility event before claiming completed device execution.']}

@@ -1,13 +1,8 @@
-"""Compare public design data with an explicitly installed, authored SpecIR design.
-
-Run in an environment containing both projects. This is a development check,
-not a dependency of Merlin's reader. No hardware graph is copied or published.
-"""
+"""Compare Merlin's public design data with an assembled SpecIR design."""
 
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
 import hashlib
 import importlib
 import json
@@ -15,7 +10,7 @@ import runpy
 from pathlib import Path
 
 from merlin.contracts import load_design
-from merlin.contracts.forbidden import KEY as COMPILER_USE
+from merlin.contracts.isa.policy import KEY as COMPILER_USE
 
 
 def normalized(value):
@@ -38,27 +33,29 @@ def configuration(prefix, system):
     return constants, domains, parameters, policy
 
 
-
-def native_snapshot(target, configuration):
+def native_snapshot(target):
     """Read declarations directly from the selected SpecIR source."""
-    from spec.compiler_contract import payload_record
-    from spec.programming_contract import _register_operands
+    try:
+        from spec.dsl.intent.operands import payload_record
+    except ModuleNotFoundError:
+        from spec.compiler_contract import payload_record
 
     prefix = f"examples.designs.{target}.spec"
     system = importlib.import_module(prefix + ".sys").build()
-    architecture = next(view for view in system.specifications if view.kind == "architecture")
-    constants, domains, parameters, policy = configuration(prefix, system)
+    catalog = system.isa if hasattr(system, "isa") else next(
+        view.instruction_set for view in system.specifications if view.kind == "architecture"
+    )
     instructions, omitted = [], []
-    for priority, instruction in enumerate(architecture.instruction_set.instructions):
-        mask, match = instruction.mask_match
-        row = {"id": instruction.name, "priority": priority, "encoding": "word",
-               "width": len(instruction.pattern), "mask": mask, "match": match,
-               "operands": [{k: v for k, v in asdict(field).items() if v is not None}
-                            for field in instruction.operands],
-               "operand_domains": [{k: v for k, v in asdict(field).items() if v is not None}
-                                   for field in instruction.operand_domains]}
+    for priority, instruction in enumerate(catalog.instructions):
+        row = {**instruction.word_layout(), "priority": priority}
         if instruction.register_operands:
-            row["register_operands"] = _register_operands(instruction)
+            row["register_operands"] = [
+                {"field": op.name, "register_file": op.register_file or op.unit,
+                 "offset": op.offset, "width": op.width, "access": op.access,
+                 "span": op.span, "hardwired_zero": op.hardwired_zero,
+                 **({"enable": {"field": op.enable.name, "offset": op.enable.offset}} if op.enable else {})}
+                for op in instruction.register_operands
+            ]
         if instruction.effect:
             row["effect"] = instruction.effect
         if instruction.payloads:
@@ -74,12 +71,12 @@ def native_snapshot(target, configuration):
                 row["payloads"].append(payload)
         instructions.append(normalized(row))
     package = Path(importlib.import_module(prefix + ".sw").__file__).parent
-    hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-              for path in (package / (name + ".py") for name in ("sw", "nums", "isa", "app", "config"))
+    hashes = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in (package / (name + ".py")
+                           for name in ("sw", "nums", "isa", "app", "config", "isa_encoding", "sys",
+                                        "block/adder_tree", "block/sequencer", "block/systolic_array"))
               if path.exists()}
-    return {"constants": constants, "parameters": parameters, "domains": domains,
-            "instructions": instructions, "policy": policy, "omitted": omitted,
-            "source_hashes": hashes}
+    return prefix, system, {"instructions": instructions, "omitted": omitted, "source_hashes": hashes}
 
 
 def compare(design, source, public_additions=None):
@@ -88,8 +85,9 @@ def compare(design, source, public_additions=None):
         raise ValueError("source comparison requires an explicit config.py")
     cfg = design.configuration
     for field in ("constants", "domains"):
-        if cfg[field] != source[field]:
-            raise ValueError(f"{design.name}: authored source and public {field} differ")
+        for key, value in source[field].items():
+            if cfg[field].get(key) != value:
+                raise ValueError(f"{design.name}: authored source and public {field}.{key} differ")
     for key, value in source["parameters"].items():
         if cfg["parameters"].get(key) != value:
             raise ValueError(f"{design.name}: selected parameter {key} differs from source")
@@ -116,15 +114,27 @@ def compare(design, source, public_additions=None):
         "uncompared_merlin_annotations": annotations,
         "uncompared_private_payload_fields": source["omitted"],
         "source_hashes": source["source_hashes"],
-        "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
+        "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
     }
 
 
 def check(path, adapter=None):
     design = load_design(path)
     hooks = runpy.run_path(str(adapter)) if adapter else {}
-    source = native_snapshot(design.name, hooks.get("configuration", configuration))
-    return compare(design, source, hooks.get("public_additions"))
+    prefix, system, source = native_snapshot(design.name)
+    constants, domains, parameters, policy = hooks.get("configuration", configuration)(prefix, system)
+    for row in source["instructions"]:
+        for operand in row.get("register_operands", ()):
+            operand["wait_for_readers"] = True
+    if "decorate_source" in hooks:
+        hooks["decorate_source"](system, source)
+    if "check_views" in hooks:
+        source["checked_views"] = hooks["check_views"](design, prefix, system)
+    source.update(constants=constants, domains=domains, parameters=parameters, policy=policy)
+    report = compare(design, source, hooks.get("public_additions"))
+    if "checked_views" in source:
+        report["checked_views"] = source["checked_views"]
+    return report
 
 
 if __name__ == "__main__":

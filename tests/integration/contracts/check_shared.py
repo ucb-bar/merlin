@@ -4,7 +4,7 @@ import argparse
 import json
 
 from merlin.contracts import load_design
-from merlin.contracts.forbidden import KEY as COMPILER_USE
+from merlin.contracts.isa.policy import KEY as COMPILER_USE
 from merlin.contracts.isa import decode, decode_payload, encode, encode_payload
 
 
@@ -12,14 +12,18 @@ def check(spec, *, specir=False):
     design = load_design(spec)
     counts = {"instructions": 0, "payloads": 0, "scalar_functions": 0}
     if specir:
-        from spec.compiler_isa import decode as other_decode, decode_payload as other_payload
-        from spec.compiler_isa import encode as other_encode, encode_payload as other_encode_payload
-        from spec.core.scalar_values import ScalarFunction
-        from spec.compiler_contract import AddressSpace, program_abi
+        try:
+            from spec.dsl.intent import operands as other
+            from spec.dsl.semantics.scalar_values import ScalarFunction
+        except ModuleNotFoundError:
+            from spec import compiler_isa as other
+            from spec.core.scalar_values import ScalarFunction
+            from spec.compiler_contract import AddressSpace, program_abi
 
-        spaces = [AddressSpace(name, **space) for name, space in design.software["address_spaces"].items()]
-        if program_abi(*spaces, completion=design.software["programming"]["completion"])["address_spaces"] != design.software["address_spaces"]:
-            raise ValueError("SpecIR address units differ from the shared description")
+            spaces = [AddressSpace(name, **space) for name, space in design.software["address_spaces"].items()]
+            completion = design.software["programming"]["completion"]
+            if program_abi(*spaces, completion=completion)["address_spaces"] != design.software["address_spaces"]:
+                raise ValueError("SpecIR address units differ from the shared description")
     # SpecIR's consumers read the hardware records. ``compiler_use`` is Merlin's annotation of what its
     # compilers may emit, which the authored source does not declare, so they get the rows without it.
     native = [{key: value for key, value in mode.items() if key != COMPILER_USE}
@@ -29,8 +33,8 @@ def check(spec, *, specir=False):
         word = encode(design.isa["instructions"], mode["id"], operands)
         if decode(design.isa["instructions"], word) != (mode["id"], operands):
             raise ValueError("instruction round-trip failed")
-        if specir and (other_encode(native, mode["id"], operands) != word
-                       or other_decode(native, word) != (mode["id"], operands)):
+        if specir and (other.encode(native, mode["id"], operands) != word
+                       or other.decode(native, word) != (mode["id"], operands)):
             raise ValueError("SpecIR instruction interpretation differs")
         counts["instructions"] += 1
         for form in mode.get("payloads", ()):
@@ -39,8 +43,8 @@ def check(spec, *, specir=False):
             if selector := form.get("selector"):
                 operands[selector["register"]][selector["field"]] = selector["value"]
             values = encode_payload(mode, form["name"], operands)
-            if specir and (other_encode_payload(native_mode, form["name"], operands) != values
-                           or other_payload(native_mode, values) != decode_payload(mode, values)):
+            if specir and (other.encode_payload(native_mode, form["name"], operands) != values
+                           or other.decode_payload(native_mode, values) != decode_payload(mode, values)):
                 raise ValueError("SpecIR payload interpretation differs")
             counts["payloads"] += 1
     for function in design.numerics["functions"].values():

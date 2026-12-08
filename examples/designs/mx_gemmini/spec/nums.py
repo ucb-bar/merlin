@@ -1,6 +1,7 @@
 """Packed operand choices, block scales and mixed-precision reduction policy."""
 
 from merlin.contracts import floating, unsigned
+from .config import PROJECTION, SCALE_BLOCK
 
 # Storage words do not imply integer arithmetic for the packed operands.
 FORMATS = {
@@ -24,7 +25,7 @@ NUMERICS = {'schema': 'merlin.design.nums',
                            'readout': None,
                            'unsupported': 'MX block-scaled floating-point arithmetic and mixed lane '
                                           'precision are not implemented by the public integer reference.'}},
- 'policy': {'selected_projection': 'fp8',
+ 'policy': {'selected_projection': PROJECTION,
             'projection_formats': [{'name': 'fp8',
                                     'operand': {'name': 'fp8.e4m3.raw', 'bits': 8},
                                     'config_code': 0,
@@ -34,6 +35,7 @@ NUMERICS = {'schema': 'merlin.design.nums',
                                     'codebook_log2_rows': 0,
                                     'codebook_bytes': 0,
                                     'stored_bits_per_element': 8,
+                                    'alternate_operand': {'name': 'e5m2', 'bits': 8, 'bias': 15},
                                     'payload_kind': 'encoded_float'},
                                    {'name': 'fp6',
                                     'operand': {'name': 'e3m2', 'bits': 6},
@@ -44,6 +46,7 @@ NUMERICS = {'schema': 'merlin.design.nums',
                                     'codebook_log2_rows': 4,
                                     'codebook_bytes': 12,
                                     'stored_bits_per_element': 4,
+                                    'alternate_operand': {'name': 'e2m3', 'bits': 6, 'bias': 1},
                                     'payload_kind': 'codebook_index'},
                                    {'name': 'fp4',
                                     'operand': {'name': 'e2m1', 'bits': 4},
@@ -55,7 +58,7 @@ NUMERICS = {'schema': 'merlin.design.nums',
                                     'codebook_bytes': 0,
                                     'stored_bits_per_element': 4,
                                     'payload_kind': 'encoded_float'}],
-            'scale_block': 32,
+            'scale_block': SCALE_BLOCK,
             'operand_scale': {'codec': 'E8M0',
                               'elements': 32,
                               'bias': 127,
@@ -120,8 +123,9 @@ NUMERICS = {'schema': 'merlin.design.nums',
                                               [8, 7]]},
             'reduction': 'round both inputs to lane precision (nearest even), then add exactly',
             'tile_accumulation': 'scale tile sum, round to BF16, accumulate tiles in BF16',
-            'fp4_rounding': 'nearest even, saturate at magnitude 6',
-            'fp6_lut_assignment': 'BF16 normalized input to E3M2, nearest entry in the row-group codebook',
+            'fp4_rounding': 'Round BF16 to E3M1 ties-to-even, then pack to saturating E2M1',
+            'fp6_lut_assignment': 'BF16 normalized input to E3M2, nearest entry in the row-group codebook, '
+                                  'ties to the lowest original index',
             'fp6_weight_calibration': 'E3M2 codebook fit per 16 columns, up to 50 iterations',
             'fp6_activation_calibration': 'One fitted E3M2 codebook per tensor, replicated per 16 rows',
             'attention_format': 'fp8',

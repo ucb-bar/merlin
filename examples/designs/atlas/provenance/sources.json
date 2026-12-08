@@ -1,42 +1,38 @@
 {
   "source_project": "SpecIR",
-  "source_commit": "adec55144393418abbcf6191513d768d58c58f9f",
-  "source_selection": "Derived from current specification declarations and the assembled instruction export, including uncommitted source changes.",
+  "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
+  "source_selection": "Authored Atlas declarations from specir-main at the recorded commit. The checked assembly includes local block edits identified by the report's file hashes.",
   "status": "Shared public four-view format. Raw integer matrix testing is implemented for Gemmini. Unsupported execution and private hardware bindings are explicit.",
   "files": [
     {
-      "path": "spec/sw.py",
-      "source_path": "examples/designs/atlas/spec/sw.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "ee3048bc292f9639f3c1a148f38fed4b3862eb214d15d3c3c50681930e8210dd",
-      "sha256": "344637220a714451297c68a72794378022ec5614fe5f04285d613868e1fad0be"
+      "path": "spec/app.py",
+      "source_path": "examples/designs/atlas/spec/app.py",
+      "source_sha256": "23726fd067accc9d67e8576bb960025e23b06935815e0c60f985612c54e7e8f1",
+      "sha256": "9ded3efaf0498a9416f8c690b731868c4f392e5c79ed96b7e32b14dc7cdcf925"
     },
     {
-      "path": "spec/nums.py",
-      "source_path": "examples/designs/atlas/spec/nums.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "23e7e7ed935205b2cde30fdb232d710c756e9225be64105afcb83ecce20402e7",
-      "sha256": "5b39edd6927879c8c9046b4d1cb6f3c7ce5985233c79502dd892c767407b8568"
+      "path": "spec/config.py",
+      "source_path": "examples/designs/atlas/spec/config.py",
+      "source_sha256": "bc4d7ec50e5852d77f3bef445215f4a81372eb0b0571fec6f2dd07bfb75c8d3f",
+      "sha256": "79f320c01fd5f060de113931ad62bf543567431bac138d61478d87a1b2ebe085"
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/atlas/spec/isa.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
-      "sha256": "544c1f54bbe38eb710606c930dd0ea3563156a8c38e2979d21a2f7c93901e1d4"
+      "source_sha256": "d2f3a7eab5124de00f5c825623bbc7b90f4cf81655fd9ca6d76f805fe40156b2",
+      "sha256": "7928fdc42aa79459b0fb679cae65f2a71418d172242bc0ebd50d0a41f38e543a"
     },
     {
-      "path": "spec/app.py",
-      "source_path": "examples/designs/atlas/spec/app.py",
-      "differs_from_source_commit": true,
-      "reference_sha256": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
-      "sha256": "7b2825221b989036a660dc0b0acb30c2922c99418cf5253fbad4b2c1d67cb7ea"
+      "path": "spec/nums.py",
+      "source_path": "examples/designs/atlas/spec/nums.py",
+      "source_sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
+      "sha256": "c13b4a658f7b38fcb70fafa7ef631f20530438d3de01c2d6f7480b103f22186b"
     },
     {
-      "path": "spec/config.py",
-      "sha256": "e7602bd6600c675ebf32be99521ac4d3c102bed40e08b2de2a2cbdeea03fe68f",
-      "source_path": "examples/designs/atlas/spec/config.py",
-      "source_sha256": "4d202c4f42f3a3723016cd8149376537c7b8ff892a01e05d4c1f6f3a6d8f4562"
+      "path": "spec/sw.py",
+      "source_path": "examples/designs/atlas/spec/sw.py",
+      "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
+      "sha256": "fec0ae1367aa42f503484231f0e17ab18ee42dc438f0fd1ea0699ec076ac3012"
     }
   ],
   "notices": [
@@ -45,35 +41,58 @@
     "licenses/RocketChip-SiFive.txt"
   ],
   "public_format": "merlin.design",
-  "derived_instruction_catalog_sha256": "166e1bb1a3afcdb68214e111a94047680a060ea6974e782f129580b7736277f7",
-  "public_isa_sha256": "a150603163d0e8d3669e001b30679cdf39fb21775b53c7d3fbd4df57d465c470",
+  "derived_instruction_catalog_sha256": "feab3a2c85ffc03779860b41f08371a19c8ec1c9035545043f063d0bdacbba8d",
+  "public_isa_sha256": "45bb3a7ff397274573d6819f4f3e3b8a3526fe34b255f6c5eef3412f78af7d5c",
   "migration_sources": {
     "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
     "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",
     "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping."
   },
   "configuration_agreement": {
-    "source_commit": "7ff21a676452efda7f9e78a867409979ea2682a8",
-    "source_selection": "Selected authored checkout, including uncommitted source declarations identified by file hashes.",
-    "source_hashes": {
-      "sw.py": "6f8c18da2d96e51df027638a6e70f5b4eb8465b0c93472a92c7d053ee6a54e63",
-      "nums.py": "23e7e7ed935205b2cde30fdb232d710c756e9225be64105afcb83ecce20402e7",
-      "isa.py": "344d59ed131f87f065c06795af2230d0e9b468bbd2fad1fe33213e44ce0a6984",
-      "app.py": "770a63dd571658327a6b75d14ceaa671cf3afe13183ea77c7e01159bf09cac8d",
-      "config.py": "4d202c4f42f3a3723016cd8149376537c7b8ff892a01e05d4c1f6f3a6d8f4562"
-    },
+    "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
+    "target": "atlas",
+    "design_sha256": "9fdd1188c14661126ec163449f41ffb8f63583f05fb3d616dfb672fb160d6340",
     "checked": {
-      "constants": 44,
-      "parameters": 18,
-      "parameter_domains": 4,
+      "constants": 11,
+      "parameters": 4,
+      "parameter_domains": 3,
       "instructions": 99,
-      "numerical_policy": true
+      "numerical_policy": false
     },
     "public_additions": [
       "DMA_CONFIG_ANY.channel exposes ignored bits 14:12 for legacy encoding"
     ],
+    "uncompared_merlin_annotations": [],
     "uncompared_private_payload_fields": [],
-    "scope": "Selected configuration and instruction records, not complete hardware-graph or workload equivalence.",
+    "source_hashes": {
+      "sw.py": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
+      "nums.py": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
+      "isa.py": "d2f3a7eab5124de00f5c825623bbc7b90f4cf81655fd9ca6d76f805fe40156b2",
+      "app.py": "23726fd067accc9d67e8576bb960025e23b06935815e0c60f985612c54e7e8f1",
+      "config.py": "bc4d7ec50e5852d77f3bef445215f4a81372eb0b0571fec6f2dd07bfb75c8d3f",
+      "isa_encoding.py": "483425fdd5bb0edbc1af3fa0c216ec69c6d0944ffe03b62f860cfbaa726c192f",
+      "sys.py": "da651aefb8c579f5df7bb6dace1d36030bea9d461cdd70b517ec1e80e7b9e9ec",
+      "block/adder_tree.py": "7f1250102923fb7cd8527850d72f24f65d32f5ce667512044a18dd7cbcf8ba08",
+      "block/sequencer.py": "0ea4f5beaa98d49958405ef50c798d1c0cb18e105aaae9fcea167a9a16a237f1",
+      "block/systolic_array.py": "54564488252bf5f7d9c2c43b8f7fd659774db06d14cd9c3c2628eb5d6a9c7441"
+    },
+    "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
+    "checked_views": [
+      "matrix mappings",
+      "MREG scheduling",
+      "fanout tensor ABI",
+      "compiler conversion rules"
+    ],
     "command": "python tests/integration/contracts/check_source.py examples/designs/atlas/spec --adapter examples/designs/atlas/provenance/specir.py"
-  }
+  },
+  "source_dependencies": [
+    {
+      "source_path": "examples/designs/atlas/spec/isa_encoding.py",
+      "source_sha256": "483425fdd5bb0edbc1af3fa0c216ec69c6d0944ffe03b62f860cfbaa726c192f"
+    },
+    {
+      "source_path": "examples/designs/atlas/spec/sys.py",
+      "source_sha256": "da651aefb8c579f5df7bb6dace1d36030bea9d461cdd70b517ec1e80e7b9e9ec"
+    }
+  ]
 }

@@ -37,6 +37,7 @@ VMEM_BASE = 0x20000000
 DMA_CHANNELS = 8
 DMA_BEAT_BYTES = VMEM_LINE_BYTES
 DMA_INFLIGHT = 64
+PE_ROWS_PER_STAGE = 1
 DMA_MAX_BYTES = 4096
 DMA_SOURCE_BITS = (DMA_INFLIGHT - 1).bit_length()
 DMA_SOURCE_IDS = 1 << DMA_SOURCE_BITS
@@ -65,6 +66,7 @@ CONFIG = {
         'imem_bytes': IMEM_BYTES,
         'dma_channels': DMA_CHANNELS,
         'dma_inflight': DMA_INFLIGHT,
+        'pe_rows_per_stage': PE_ROWS_PER_STAGE,
         'peripheral_bytes': 8,
         'system_bytes': 32,
         'system_max_transfer_bytes': 4096,
@@ -110,6 +112,7 @@ CONFIG = {
         'DMA_CHANNELS': DMA_CHANNELS,
         'DMA_BEAT_BYTES': DMA_BEAT_BYTES,
         'DMA_INFLIGHT': DMA_INFLIGHT,
+        'PE_ROWS_PER_STAGE': PE_ROWS_PER_STAGE,
         'DMA_MAX_BYTES': DMA_MAX_BYTES,
         'DMA_SOURCE_BITS': DMA_SOURCE_BITS,
         'DMA_SOURCE_IDS': DMA_SOURCE_IDS,

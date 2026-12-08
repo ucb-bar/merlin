@@ -1,4 +1,4 @@
-"""Selected FP8/BF16 matrix precision, without a floating-point reference engine."""
+"""Selected FP8/BF16 matrix precision and Atlas compiler conversion rules."""
 
 from merlin.contracts import floating
 from .config import TILE
@@ -18,6 +18,17 @@ POLICY = {'model': {'engine': 'finite_binary_reference'},
  'rounding': 'rne',
  'reduction_order': 'index_sequential',
  'reduction_cadence': 'per_step',
+ 'conversion_contract': {
+     'bf16_readout': {'result': 'fp32.raw', 'rule': 'preserve BF16 bits in FP32 bits 31:16'},
+     'bf16_pack_exact': {
+         'allow_positive_zero': True,
+         'bf16_exponent': [1, 254],
+         'bf16_fraction_low_zero_bits': 4,
+         'packed_exponent': [-6, 7],
+         'e8m0_max_finite_code': 254,
+         'reciprocal_scale_code_sum': 254,
+     },
+ },
  'input_domain': {'nonfinite': 'forbid'},
  'output_domain': {'nonfinite': 'forbid'}}
 

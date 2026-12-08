@@ -6,7 +6,7 @@ TILE_MNK = [TILE, TILE, TILE]
 WEIGHT = {'field': 'weight_slot', 'selector': 'weight_slot'}
 ACC = {'field': 'accumulator', 'selector': 'accumulator'}
 RESULT = {'readout': {'dtype': 'bf16.raw', 'bits': 16},
-          'application': {'dtype': 'fp32.raw', 'bits': 32}, 'conversion': 'lib.blocks.e4m3.widen_bf16'}
+          'application': {'dtype': 'fp32.raw', 'bits': 32}, 'conversion': 'lib.numerics.e4m3.widen_bf16'}
 
 SOFTWARE = {'schema': 'merlin.design.sw',
  'target': 'atlas',
@@ -49,10 +49,10 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                  'retirement': 'scalar_issue_with_asynchronous_engine_completion',
                  'wait_instructions': ['DELAY', 'DMA_WAIT_ANY'],
                  'completion': {'buffers': 'tagged_dma_retirement',
-                                'result_ready': {'region': 'examples.designs.atlas.spec.block.dma.DmaHardware.dma_complete'},
+                                'result_ready': {'region': 'examples.designs.atlas.spec.block.dma.DMA.transfer'},
                                 'scalar_halt': {'byte_offset': 8,
                                                 'mask': 1,
-                                                'read': 'examples.designs.atlas.spec.block.host.HostHardware.csr_read'},
+                                                'read': 'examples.designs.atlas.spec.block.host.AtlasHost.csr_read'},
                                 'visibility': {'unresolved': {'subject': 'platform_memory_contract',
                                                               'reason': 'Bind the DRAM aperture, cache '
                                                                         'visibility and bus response '

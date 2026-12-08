@@ -102,7 +102,8 @@ def test_source_comparison_rejects_real_drift_without_needing_specir():
     assert report["checked"]["instructions"] == 27
     assert len(report["uncompared_merlin_annotations"]) == 15
     assert "LOOP_WS.compiler_use" in report["uncompared_merlin_annotations"]
-    assert design.isa["instructions"][8]["compiler_use"]["policy"] == "forbidden"  # the comparison copies, not strips
+    loop = next(row for row in design.isa["instructions"] if row["id"] == "LOOP_WS")
+    assert loop["compiler_use"]["policy"] == "forbidden"
     source["instructions"][0]["payloads"][0]["registers"][0]["fields"][0]["width"] += 1
     with pytest.raises(ValueError, match="CONFIG differs"):
         checker.compare(design, source)

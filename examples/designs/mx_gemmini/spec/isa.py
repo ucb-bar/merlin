@@ -5,6 +5,7 @@ reserved selectors remain visible as descriptions, not executable capabilities.
 """
 
 from merlin.contracts import fields
+from .config import ROW_ADDRESS_BITS
 
 CONFIG_WORD_FIELDS = fields([
     ('rd', 7, 5),
@@ -423,10 +424,10 @@ COUNTER_OP_COUNTER_OP_RS1_FIELDS = fields([
 ])
 
 VPU_EXEC_VPU_EXEC_RS1_FIELDS = fields([
-    ('src1', 0, 14),
-    ('src2', 14, 14),
-    ('dst', 28, 14),
-    ('rows', 42, 16),
+    ('src1', 0, ROW_ADDRESS_BITS),
+    ('src2', ROW_ADDRESS_BITS, ROW_ADDRESS_BITS),
+    ('dst', 2 * ROW_ADDRESS_BITS, ROW_ADDRESS_BITS),
+    ('rows', 3 * ROW_ADDRESS_BITS, 16),
 ])
 
 VPU_EXEC_VPU_EXEC_RS2_FIELDS = fields([
@@ -437,11 +438,11 @@ VPU_EXEC_VPU_EXEC_RS2_FIELDS = fields([
 ])
 
 SPAD_REQUANT_SPAD_REQUANT_RS1_FIELDS = fields([
-    ('src', 0, 14),
-    ('dst', 14, 14),
-    ('tiled', 28, 1),
-    ('resident', 29, 1),
-    ('scale_dram', 30, 33),
+    ('src', 0, ROW_ADDRESS_BITS),
+    ('dst', ROW_ADDRESS_BITS, ROW_ADDRESS_BITS),
+    ('tiled', 2 * ROW_ADDRESS_BITS, 1),
+    ('resident', 2 * ROW_ADDRESS_BITS + 1, 1),
+    ('scale_dram', 2 * ROW_ADDRESS_BITS + 2, min(33, 62 - 2 * ROW_ADDRESS_BITS)),
 ])
 
 SPAD_REQUANT_SPAD_REQUANT_RS2_FIELDS = fields([
@@ -470,7 +471,7 @@ HARDWARE_LOOP = {
 
 ISA = {
     # Frozen source configuration used to derive these instruction layouts.
-    "configuration_sha256": '093c0f1951c43f40aca50881d2f5b9ca39378fb7fa8999f84a69d85da5934eff',
+    "configuration_sha256": '40588154257a3241ccd1c05cdc4983a443d6d3ce7bcf7595c94bd95a0bae2c35',
     "schema": "merlin.design.isa", "target": "mx_gemmini", "xlen": 64,
     "instructions": [
     {"id": 'CONFIG', "priority": 0, "encoding": "word",

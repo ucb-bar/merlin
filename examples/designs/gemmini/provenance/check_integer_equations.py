@@ -1,14 +1,15 @@
 import random
 import sys
 from merlin.contracts import evaluate_scalar, load_design
-from spec.core.captured_values import CapturedFunction, evaluate
+from spec.dsl.semantics.captured_values import CapturedFunction, evaluate
 from examples.designs.gemmini.spec import nums
 
 
 def check(spec):
     design = load_design(spec)
     rng = random.Random(19)
-    originals = {"mac": nums.internal_mac, "add": nums.accumulator_add, "readout": nums.raw_readout}
+    originals = {"mac": nums.GemminiNumerics.mac, "add": nums.GemminiNumerics.accumulator_add,
+                 "readout": nums.GemminiNumerics.full_readout}
     checked = 0
     for name, body in originals.items():
         public = design.numerics["functions"][name]

@@ -70,8 +70,8 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                                               'and platform completion event.'}},
  'unresolved': ['The source host profile specifies accumulator row capacity but not its bank partition.',
                 'The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.',
-                'Scale and codebook windows, resident buffers and decoder dependencies are not included in '
-                'the minimum tile-storage check.',
+                'Native projection uses separate scale and codebook windows per loop half. See '
+                'config.py for limits. The minimum tile-storage check covers the matrix data tiles.',
                 'The native projection uses hardware-loop instructions. These are description data, not a '
                 'new Merlin backend.',
                 'Bind the selected MX hardware implementation and memory visibility before claiming device '

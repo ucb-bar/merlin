@@ -66,25 +66,29 @@ python tests/integration/contracts/check_shared.py examples/designs/atlas/spec -
 python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/spec --specir
 ```
 
-The example loads the same public files through `merlin.contracts.load_design`. It passes their instruction records directly to `spec.compiler_isa` and their scalar records directly to `spec.core.scalar_values.ScalarFunction`. It compares the interpretations with Merlin's independent implementations. Neither project needs a second version of the public declarations for these consumers.
+The example loads the public files through `merlin.contracts.load_design`. It passes instruction and scalar records to the installed SpecIR codecs and compares their results with Merlin's implementations.
 
 Those checks establish that two consumers interpret the public records identically. They do not compare the records against the original authored design. For that second check, run the following in an environment containing both Merlin and the private source:
 
 ```sh
-python tests/integration/contracts/check_source.py examples/designs/gemmini/spec
+python tests/integration/contracts/check_source.py examples/designs/gemmini/spec --adapter examples/designs/gemmini/provenance/specir.py
 python tests/integration/contracts/check_source.py examples/designs/atlas/spec --adapter examples/designs/atlas/provenance/specir.py
 python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py
 ```
 
-Historical source comments refer to `examples/designs/check_source.py`. Its current location is `tests/integration/contracts/check_source.py`. Atlas and MX supply their source-specific adaptations from each design’s `provenance/specir.py`; the shared comparison otherwise requires exact instruction records.
+`check_source.py` assembles the selected SpecIR design and compares instruction order, encodings, operand constraints, register effects and payloads alongside the configuration and facts selected by each adapter. The report includes file hashes and the exact scope of the checks. In the Atlas and Gemmini source checkouts, `isa_encoding.py` supplies word and payload fields to the assembled catalog. Merlin reads those assembled fields from its own `isa.py`.
 
-`check_source.py` constructs the original selected design and compares its configuration constants, parameter domains, selected system parameters, instruction ordering, encodings, operand constraints, register effects and payloads with Merlin's description. Gemmini and Atlas numerical policy dictionaries are compared in full. The report records exact source-file hashes. MX has no source `config.py`, so its selected configuration is projected from `Mesh`, projection selection and the default system build. Its remaining numerical policy is not covered by this comparison. Separate tests compare the original Gemmini scalar equations and the MX native projection trace.
+The report lists public encoding extensions, including Atlas's legacy `DMA_CONFIG_ANY.channel` field and MX-Gemmini's RTL payload subfields. Atlas's base address remains shared. The selected MX RTL has no decoder for `MX_READ_SMEM`, so Merlin marks that form disabled. Separate checks compare Gemmini's scalar equations and the MX native projection packet trace.
 
-Atlas retains one explicit encoding extension from its historical emitter: `DMA_CONFIG_ANY.channel` exposes bits 14:12, which the source declares ignored. This field permits encoding existing emitter output. It does not select a channel-specific address base. The agreement checker permits only that exact additional field and reports it separately. Other differences fail the check.
+To regenerate the machine dialects and a Gemmini reference case from the public files, run from the Merlin checkout:
 
-This does not replace SpecIR's private hardware graph. Binding the public declarations to that graph remains a separate integration step. Private payload equations and loop-storage contracts omitted from the comparison are listed in the report. No public contract supplies dependency, arbitration or completion equations merely by naming them. Existing hardware assembly files have not been rewritten by this migration. Merlin's later readout, indexed-mapping and stream-verification additions remain explicit public extensions. A passing source check establishes agreement for its listed fields, not complete equivalence of every software, application or hardware behavior.
-
-The source of hardware facts should remain the authored design. Merlin's files form its versioned public projection. Changes to shared facts should update that projection and pass the source check, rather than independently changing both representations. Platform completion and visibility, instruction effects, aliasing and numerical acceptance must be added as explicit public declarations when needed. Copying private `arch.py`, `sys.py`, hardware blocks or physical-design scripts would introduce a second implementation and is not required to read the public format.
+```sh
+for target in atlas gemmini mx_gemmini; do
+    merlin design machine "examples/designs/$target/spec" --out "out/tools/design-refresh/$target"
+done
+merlin design generate examples/designs/gemmini/spec --case partial_tiles \
+    --out out/tools/design-refresh/gemmini-cases/partial_tiles
+```
 
 ## Current scope
 
@@ -103,6 +107,6 @@ The standalone test copies only the public reader, integer reference, test gener
 
 Instruction effects, aliasing, lifetimes and numerical equivalence must be bound and checked before these descriptions can justify fusion. A description's presence or a successful encoding check does not establish those properties. Unresolved requirements stay in their owning views, and unsupported numerical execution raises an error.
 
-The optional integration tests use `SPECIR_SOURCE` and `SPECIR_PYTHON` to select an existing private checkout and interpreter. They additionally compare the public integer equations against the original captured Gemmini arithmetic at signed boundaries and deterministic random inputs. These checks do not modify or publish specIR.
+The optional integration tests use `SPECIR_SOURCE` for Atlas and Gemmini and `SPECIR_MX_SOURCE` for MX-Gemmini. Set `SPECIR_PYTHON` to override the interpreter. The source revisions and projection scope are recorded in each design's `provenance/sources.json`.
 
 Gemmini's extended numerical and software views bind accumulator exits to ISA fields and workload regression policies. The runnable commands for machine dialect generation, PyTorch capture, ATen coverage, dispatch analysis and regression are in [Deriving compiler artifacts](design-derivation.md).

@@ -13,11 +13,18 @@ SCRATCHPAD_BYTES = (128 if MESH_DIM == 4 else 256) * 1024
 SCRATCHPAD_BANKS = 4
 SCRATCHPAD_ROWS = SCRATCHPAD_BYTES // MESH_DIM
 SCRATCHPAD_BANK_BYTES = SCRATCHPAD_BYTES // SCRATCHPAD_BANKS
-ROW_ADDRESS_BITS = max(14, (SCRATCHPAD_ROWS - 1).bit_length())
+SCRATCHPAD_ADDRESS_BITS = (SCRATCHPAD_ROWS - 1).bit_length()
+ROW_ADDRESS_BITS = max(14, SCRATCHPAD_ADDRESS_BITS)
 ACCUMULATOR_BYTES = 65536
 ACCUMULATOR_ROWS = ACCUMULATOR_BYTES // (8 * MESH_DIM)
 ACCUMULATOR_ROW_BYTES = 8 * MESH_DIM
 BF16_RESULTS_PER_ROW = 4 * MESH_DIM
+VECTOR_LANES = MESH_DIM // 2
+CODEBOOK_TABLES = 0 if MESH_DIM == 32 else 64
+CODEBOOKS_PER_HALF = CODEBOOK_TABLES // 2
+MIXED_PRODUCTS = MESH_DIM != 32
+SIGNIFICAND_FRAGMENT_BITS = 3 if MIXED_PRODUCTS else 2
+
 PROJECTION = 'fp8'
 MODEL = 'tiny'
 
@@ -54,6 +61,12 @@ CONFIG = {
                 'scales_and_luts_bytes': 8,
                 'bf16_output_bytes': 2,
             },
+            'loop_storage': {
+                'scratchpad_halves': 2,
+                'accumulator_halves': 2,
+                'scale_elements_per_half': 4096,
+                'codebook_tables_per_half': CODEBOOKS_PER_HALF,
+            },
             'row_pitch_bytes': {
                 'a': 'K',
                 'b': 'N // elements_per_byte',
@@ -71,6 +84,12 @@ CONFIG = {
         'SCRATCHPAD_ROWS': SCRATCHPAD_ROWS,
         'SCRATCHPAD_BANK_BYTES': SCRATCHPAD_BANK_BYTES,
         'ROW_ADDRESS_BITS': ROW_ADDRESS_BITS,
+        'VECTOR_LANES': VECTOR_LANES,
+        'SCRATCHPAD_ADDRESS_BITS': SCRATCHPAD_ADDRESS_BITS,
+        'CODEBOOK_TABLES': CODEBOOK_TABLES,
+        'CODEBOOKS_PER_HALF': CODEBOOKS_PER_HALF,
+        'MIXED_PRODUCTS': MIXED_PRODUCTS,
+        'SIGNIFICAND_FRAGMENT_BITS': SIGNIFICAND_FRAGMENT_BITS,
         'ACCUMULATOR_BYTES': ACCUMULATOR_BYTES,
         'ACCUMULATOR_ROWS': ACCUMULATOR_ROWS,
         'ACCUMULATOR_ROW_BYTES': ACCUMULATOR_ROW_BYTES,
