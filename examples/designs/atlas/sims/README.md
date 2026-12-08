@@ -4,12 +4,18 @@ One file per fidelity level. Each file lists every simulator for that level in p
 
 | level | file | options, in order | status on this host |
 |---|---|---|---|
-| functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declared, no driver yet; the checkout matches its pin |
+| functional | `functional.json` | 1. `penguin-functional`: Rust npu-model-rs with RTL arithmetic; 2. `npu-model-functional`: Python functional assembly interpreter (`.fs`) | Penguin runs raw instruction images with independent memory goldens; the Python interpreter still has no driver |
 | cycle-approx | `cycle-approx.json` | `npu-model`: npu_model's tick-based performance model (`scripts/run.py --hardware_config DefaultHardwareConfig`) | declared, no driver yet; the checkout matches its pin |
 | cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` runs and matches its pin (chosen); `atlas-arc` declared, no driver yet |
 | fpga-sim | `fpga-sim.json` | `firesim-atlas-tl100`: Penguin26 and its bring-up host on a shared F2 image. `firesim-atlas`: historical untethered recipe | TL100 requires the image owner’s manager or a compatible manager with image load permissions |
 
 `verilator-atlas` declares `"concurrency": 4, "cpus": 1` in its `run`: at most four of its runs at once on the host, across every Merlin process, each holding one slot of the host's CPU pool. The SoC is larger than Gemmini's, so the cap is lower (`docs/cpu-pool.md`).
+
+For the first generated MXU0 case, follow the [Penguin walkthrough](../README.md#first-case-generated-mxu0-in-penguin).
+The driver requires explicit output/golden file pairs, a normal halt, and the
+declared hardware/numerics/tile fields in the simulator report. It refuses stale
+outputs and ELF images. This is a raw-program engine connection; the generic
+ELF-based OOT grading harness still needs an Atlas loader/ABI adapter.
 
 ## cycle-accurate: the Verilator simulation
 
@@ -88,6 +94,8 @@ guest cycles and FireSim timing.
 | `MERLIN_EXT_ATLAS_CHIPYARD` | `verilator-atlas`, `firesim-atlas` (source check) | the bringup-chipyard checkout above |
 | `MERLIN_ATLAS_VERILATOR` | `verilator-atlas` (optional) | the simulator binary itself, overriding the checkout's `sims/verilator/simulator-chipyard.harness-EE290SimConfig` |
 | `MERLIN_EXT_NPU_MODEL` | `npu-model-functional`, `npu-model` | an npu_model checkout at the pinned commit |
+| `MERLIN_EXT_PENGUIN` | `penguin-functional` | clean Penguin checkout at `bb2d5cdf` |
+| `MERLIN_PENGUIN_MODEL` | `penguin-functional` | pinned `npu-model-rs` binary built with `rtl-numerics` |
 | `MERLIN_EXT_ATLAS_ARC` | `atlas-arc` | the arc build directory (`mlc-overlay/runs/circt-arc/atlas/native_run/` holds the model) |
 
 Each variable is looked up in the process environment first, then in `examples/designs/atlas/.env`, then in the repository's root `.env`. The design's `.env` is untracked and holds this host's paths for the variables below; `.env.example` beside it is the tracked template that lists each one with what it points to. Shared host tools (`MERLIN_EXT_CHIPYARD`, LLVM, Python environments, `MERLIN_EXT_SEARCH`) stay in the root `.env`. A tracked file cannot be committed once and then hold local edits: git shows it as modified from then on, and `skip-worktree` holds only in one clone and breaks on pull. That is why the bindings live in a template plus an ignored copy.

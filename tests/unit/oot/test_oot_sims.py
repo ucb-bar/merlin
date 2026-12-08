@@ -374,12 +374,13 @@ def test_the_shipped_declarations_are_well_formed():
     assert accurate[0].build["memory_model"] == accurate[1].build["memory_model"] == "mm_magic"
     atlas = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "atlas" / "sims")}
     assert {f: [o.name for o in lv.options] for f, lv in atlas.items()} == {
-        "functional": ["npu-model-functional"], "cycle-approx": ["npu-model"],
+        "functional": ["penguin-functional", "npu-model-functional"], "cycle-approx": ["npu-model"],
         "cycle-accurate": ["verilator-atlas", "atlas-arc"], "fpga-sim": ["firesim-atlas-tl100", "firesim-atlas"]}  # fmt: skip
     assert all(o.target == "atlas" for lv in atlas.values() for o in lv.options)
     runnable = [o for lv in atlas.values() for o in lv.options if o.driver is not None and not o.unavailable]
-    assert [o.name for o in runnable] == ["verilator-atlas", "firesim-atlas-tl100"]
-    assert engines.build(runnable[0]).fidelity == "cycle-accurate"
+    assert [o.name for o in runnable] == ["penguin-functional", "verilator-atlas", "firesim-atlas-tl100"]
+    assert engines.build(runnable[0]).fidelity == "functional"
+    assert engines.build(runnable[1]).fidelity == "cycle-accurate"
     tl100, historical = atlas["fpga-sim"].options
     assert tl100.run["region"] == "us-east-1" and tl100.run["batch"] == 1
     assert tl100.remote["agfi"] == "agfi-01801609946571cda"

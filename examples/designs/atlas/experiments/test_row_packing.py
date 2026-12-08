@@ -8,7 +8,7 @@ from merlin.testgen.eqsat import generate
 
 def test_row_pack_guards_on_input_program(tmp_path):
     design = load_design(Path(__file__).resolve().parents[1] / "spec")
-    baseline = generate(design, tmp_path / "baseline")
+    baseline = generate(design, tmp_path / "baseline", mapping="mxu0_matmul", rule="tile-rows")
     assert baseline["alternatives"] == [2, 1]
     source = (tmp_path / "baseline/source.mlir").read_text()
     module = ir.parse(source)
@@ -35,7 +35,7 @@ def test_row_pack_guards_on_input_program(tmp_path):
         assert value in source
         path.write_text(source.replace(value, replacement))
         assert bool(discover(design, path.read_text()).get("rewrite_candidates")) == (status == "matched")
-        result = generate(design, tmp_path / str(i), program=path)
+        result = generate(design, tmp_path / str(i), program=path, mapping="mxu0_matmul", rule="tile-rows")
         assert result["status"] == status
         if status == "matched":
             assert result["row_ranges"] == [[(5,16), (0,16)]]
@@ -49,6 +49,6 @@ def test_target_name_is_irrelevant_to_row_identity(tmp_path):
         view["target"] = "renamed_unit"
     design.configuration["target"] = "renamed_unit"
     design.validate()
-    result = generate(design, tmp_path / "renamed")
+    result = generate(design, tmp_path / "renamed", mapping="mxu0_matmul", rule="tile-rows")
     assert result["alternatives"] == [2, 1]
     assert "renamed_unit_tile." in (tmp_path / "renamed" / "row-packed.mlir").read_text()

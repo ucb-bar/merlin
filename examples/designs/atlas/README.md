@@ -6,6 +6,91 @@ The authored [Atlas ISA](spec/isa.py) uses [its encoding declarations](spec/isa_
 
 `provenance/sources.json` records the source identities and current description hashes. The earlier reference copies remain in Git history. Applicable source and dependency notices remain under `provenance/`.
 
+## First case: generated MXU0 instructions in Penguin
+
+[experiments/mxu0.py](experiments/mxu0.py) runs one 32×32×32 FP8-to-BF16
+matrix product through the registered `penguin` engine. It uses the generated
+ISA operations and encoder, with an explicit single-tile instruction sequence
+and conservative `DELAY`s. It does not implement general virtual-to-machine
+lowering. The Rust model runs without interlocks, so missing waits are errors.
+
+The independent oracle uses NumPy and `ml_dtypes`, rounding to BF16 after each
+MAC. Neither the generated tile interpreter nor Penguin computes the expected
+file. Both are checked against it. Inputs have nonuniform signed values and an
+order-sensitive `256 + 1 - 256` dot. All 1,024 output words and 64 guard bytes
+are checked, including the split-column layout of the BF16 register pair.
+
+Use an activated Merlin environment with the `test,float-reference` extras,
+and PyTorch 2.15 for the pinned Rust model's `tch` dependency. Build the clean
+[Penguin checkout](https://github.com/ucb-ee194-tapeout/penguin-perfmodel) at
+`bb2d5cdfb085a46ea533e5635ebd7a55ce44b532`:
+
+```sh
+export MERLIN_EXT_PENGUIN=/path/to/penguin-perfmodel
+export CARGO_TARGET_DIR="$TMPDIR/penguin-build"
+LIBTORCH_USE_PYTORCH=1 cargo build --manifest-path "$MERLIN_EXT_PENGUIN/Cargo.toml" \
+  --release --locked --features rtl-numerics -j4
+export MERLIN_PENGUIN_MODEL="$CARGO_TARGET_DIR/release/npu-model-rs"
+# Review the reported source and binary pins when recording a local rebuild.
+merlin oot sims --repin penguin-functional --design examples/designs/atlas
+merlin oot new "$TMPDIR/atlas-oot" --target atlas --flavor xdsl --levels tile,isa \
+  --design examples/designs/atlas/spec
+merlin oot check "$TMPDIR/atlas-oot" --design examples/designs/atlas/spec
+python examples/designs/atlas/experiments/mxu0.py "$TMPDIR/atlas-oot" "$TMPDIR/mxu0"
+MERLIN_TEST_ATLAS_OOT="$TMPDIR/atlas-oot" python -m pytest \
+  examples/designs/atlas/experiments/test_mxu0.py tests/unit/oot/test_oot_penguin.py
+```
+
+Use fresh output directories. `mxu0/result.json` records source/binary pins,
+the instruction image hash, simulator report and numerical verdict. The first
+run on the incremental-migration base passed with 14 retired instructions
+(plus the terminating `EBREAK`) and 911 model cycles. These deliberately padded
+functional runs are not performance measurements or RTL validation. Removing
+the delays, changing one expected byte, exhausting the cycle limit, and issuing
+an illegal instruction were each checked to fail.
+
+## Small test set and discovery boundary
+
+The tutorials' sequence applies: inspect the spec and RTL facts, generate the
+OOT dialects, derive candidates, publish applicable tests, then execute them
+against independent outputs. The existing `merlin design generate` integer
+oracle does not implement Atlas's floating-point reductions. Use
+`merlin.testgen.quantization.floating.capture` for a frontend FP8/BF16 capsule;
+it requires the capsule frontend revision in `sources.lock.json` and TorchAO.
+The first physical case above deliberately starts at the generated tile level.
+
+Keep the first study to six cases, rather than a full workload suite:
+
+| Case | Obligation and current status |
+| --- | --- |
+| MXU0 basic tile | Generated tile and Rust execution match an independent BF16 oracle; implemented here. |
+| MXU1 basic tile | Needs its own anchored accumulation oracle and virtual semantics; MXU0's rounding rule cannot be reused. |
+| Tail tile | Zero-pad an M=7, N=11, K=17 product; check valid elements and padded output. Follow-up. |
+| Numerical boundary | Preserve per-MAC BF16 rounding and K order; flush exponent-zero inputs and reject exponent 15. First order-sensitive dot executes here; broader boundary coverage is follow-up. |
+| Accepted fusion | Existing `experiments/row_packing.py` derives two half-row tiles with shared weights → one packed tile and checks 1,024 output words in the generated interpreter. |
+| Rejected fusion | Existing row-packing guards reject different weights or invalid slices; reassociating K changes the BF16 result and is not a legal row-packing rule. |
+
+`compiler/discovery` reports the row-packing alternative as a rewrite candidate.
+An ordered source FP8/BF16 recurrence can produce an `ordered-finite-dot`
+**conditional** candidate: finite operands and agreement of the rounding step
+remain obligations. These are distinct from directly dispatchable regions in
+the integer partition enumerator. The row-packing example has one rewrite and
+no directly dispatchable regions. Do not interpret that as enumeration of all
+legal Atlas placements. Proof emission also does not mean Lean has checked it.
+
+The existing spec generates 99 ISA encodings and one executable virtual mapping,
+MXU0; the OOT lowering hooks remain placeholders. RTL extraction uses the
+separate flow below and requires actual elaborated FIRRTL. No fresh Atlas RTL
+elaboration was available for this Rust smoke run, so its success does not
+qualify the historical RTL facts against the selected simulator or spec.
+
+This scoped migration uses incremental-migration `33f223214` as its base. No
+compiler components were copied from the mlsys submission branch. The prior
+generalized-pass implementation remains on
+`backup/atlas-target-before-incremental-20261208`; it was not bulk-imported
+into the refactored layout. The small row-packing test correction explicitly
+selects MXU0 now that the design declares two mappings.
+
 ## Generate and run the two dialect levels
 
 ```sh
