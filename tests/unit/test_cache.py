@@ -3,6 +3,8 @@
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -59,6 +61,38 @@ def test_dedupe_frees_duplicate_bytes_and_counts_them_in_a_dry_run(tmp_path):
     assert done.bytes_saved == 2 * BIG
     assert os.path.samefile(d / "r1/w.bin", d / "r3/w.bin") and (d / "r1/w.bin").read_bytes() == b"w" * BIG
     assert cache.dedupe(d).already == 4
+
+
+def test_generated_artifacts_share_bytes_and_replace_without_mutating_previous_paths(tmp_path):
+    source = tmp_path / "run-a/window.bin"
+    other = tmp_path / "run-b/window.bin"
+    cache.write_artifact(source, b"shared", threshold=1)
+    cache.write_artifact(other, b"shared", threshold=1)
+    assert source.samefile(other)
+    assert source.stat().st_mode & 0o222 == 0
+    cache.write_artifact(source, b"updated", threshold=1)
+    assert other.read_bytes() == b"shared"
+    assert source.read_bytes() == b"updated"
+
+
+def test_file_and_byte_publishers_share_the_winning_inode(tmp_path, monkeypatch):
+    source = _big(tmp_path / "source")
+    from_file, from_bytes = tmp_path / "from-file", tmp_path / "from-bytes"
+    ready = Barrier(2, timeout=5)
+    publish = cache._publish_object
+
+    def simultaneous_publish(staging, target):
+        ready.wait()
+        publish(staging, target)
+
+    monkeypatch.setattr(cache, "_publish_object", simultaneous_publish)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        copied = pool.submit(cache.place, source, from_file)
+        generated = pool.submit(cache.write_artifact, from_bytes, source.read_bytes())
+        assert copied.result().samefile(generated.result())
+    # Replacing a path with a link to its own inode must also clear the staging name.
+    cache.write_artifact(from_bytes, source.read_bytes())
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["cache", "from-bytes", "from-file", "source"]
 
 
 def test_publish_is_atomic_and_read_only_and_memo_builds_once(tmp_path):

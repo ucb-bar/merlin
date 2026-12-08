@@ -109,6 +109,10 @@ as shell exports for your own shell.
   the same entry (`cache.materialize` links it into a run directory).
 - **Results already on disk** shrink with `merlin cache dedupe DIR`: identical large files become
   hard links to one object. The files become read-only. Use `--dry-run` first.
+- **Finalized generated payloads** can be written with `cache.write_artifact(path, data)` or
+  copied with `cache.place(source, path)`. Large payloads share a read-only object on the same
+  filesystem. Use these at publication boundaries. A new publication replaces its destination
+  atomically, so a different path that refers to the previous object still sees the previous bytes.
 
 ## Simulators and chipyard
 
