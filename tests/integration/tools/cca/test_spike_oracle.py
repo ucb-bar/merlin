@@ -39,7 +39,7 @@ def _param(elf: Path):
     return pytest.param(elf, id=elf.name.removesuffix("-baremetal"))
 
 
-def spike_trace(spike: Path, elf: Path, entry: int, skip: set[int], timeout: float):
+def spike_trace(spike: Path, elf: Path, entry: int, skip: set[int], stop: set[int], timeout: float):
     """Spike's whole trace from ``entry``, or ``None`` and why no oracle exists."""
     env = dict(os.environ)
     lib = spike.resolve().parent.parent / "lib"
@@ -51,8 +51,8 @@ def spike_trace(spike: Path, elf: Path, entry: int, skip: set[int], timeout: flo
     timer = threading.Timer(timeout, lambda: (fired.set(), proc.kill()))
     timer.start()
     try:
-        trace = oracle.commands(proc.stderr, "spike", entry=entry, skip=skip)
-        proc.stderr.read()  # let Spike finish the program after the entry returns
+        trace = oracle.commands(proc.stderr, "spike", entry=entry, skip=skip, stop=stop)
+        proc.stderr.read()  # let Spike finish after the entry returns or reaches a terminal call
         code = proc.wait()
     finally:
         timer.cancel()
@@ -75,7 +75,8 @@ def test_cca_lifts_the_full_command_stream_spike_executes(elf, tmp_path):
     program = load_elf(elf)
     target = load_target(DESIGNS / "gemmini" / "cca.json", Path(facts))
     skip = {program.symbols[s] for s in target.skip_calls if s in program.symbols}
-    trace, why = spike_trace(Path(spike), elf, program.symbols["main"], skip,
+    stop = {program.symbols[s] for s in target.stop_calls if s in program.symbols}
+    trace, why = spike_trace(Path(spike), elf, program.symbols["main"], skip, stop,
                              float(os.environ.get("MERLIN_SPIKE_TIMEOUT", 900)))
     if trace is None:
         pytest.skip(f"oracle unavailable: {why}")
