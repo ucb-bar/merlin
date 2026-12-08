@@ -44,7 +44,7 @@ Original results remain attributed to their original compiler, frontend, simulat
 
 ### Frontend boundary (suggested step 2)
 
-- **Entry points:** `merlin.api` (`load_bundle`, `prepare`, `verify`, `inspect`), `merlin.compiler.frontend`, `merlin.verification`, `merlin frontend inspect|prepare`, `merlin verify`; example `examples/compilation/frontend_fixture.py`.
+- **Entry points:** `merlin.api` (`load_bundle`, `prepare`, `verify`, `inspect`), `merlin.compiler.frontend`, `merlin.verification`, `merlin frontend inspect|prepare`, `merlin verify`. See [PyTorch to `merlin_iface`](examples/tutorials/01-pytorch-to-merlin-iface.ipynb) for live capture and existing bundle inspection.
 - **Producer:** model2MLIR `model2mlir-frontend` in `sources.lock.json` (`m2m.bundle`, contract in that repository's `docs/bundle-contract.md`). Merlin does not import it.
 - **Donors:** quantize lowering from `merlin-refactored` `src/merlin/compiler/quantization/linalg.py`; numpy reference from `merlin-full-model` `src/merlin/runtime/linalg_numpy.py` and `dispatch_runtime.py` (`_eval_view`); bundle and rule checks are new. Text repairs, opaque-call recovery, qinner lifting and the capture worker were not migrated: model2MLIR now emits IR that needs none of them, and Merlin refuses the forms they repaired.
 - **Supported:** fp32 and static int8 programs in linalg-on-tensors with static shapes and f32/f64/i1/i8/i32/i64 tensors, one `@forward` per program, multi-program sessions with bindings. Anything else is refused with the rule that failed.

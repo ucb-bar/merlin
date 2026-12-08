@@ -30,14 +30,17 @@ Imports flow one way: `codex`, `prompts` <- `nodes`, `experiments`, `subagents` 
 
 ## Run an experiment
 
+The [agentic-loop notebook](../../../examples/tutorials/03-agentic-loop-experiment.ipynb) runs two scripted author rounds on Gemmini raw matmul through the production loop and shows the grading artifacts. Run these commands from the repository root.
+
 ```sh
-PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json
-PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3   # out/experiments/misc/requantize/runs/<id>
-PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --level 3 --without cca --run-dir out/scratch/el3-cca
-PYTHONPATH=src python -m merlin.agent run examples/agent/requantize/run.json --loop review --runner sdk
-PYTHONPATH=src python -m merlin.agent status out/experiments/misc/requantize/runs/<id>
-PYTHONPATH=src python -m merlin.agent final examples/agent/requantize/run.json   # grade the newest run's final tiers again
-PYTHONPATH=src python -m merlin.agent tools examples/agent/requantize/run.json --level 4   # what would be granted; runs nothing
+config=examples/designs/gemmini/experiments/raw-matmul/run.json
+PYTHONPATH=src python -m merlin.agent run "$config"
+PYTHONPATH=src python -m merlin.agent run "$config" --level 3
+PYTHONPATH=src python -m merlin.agent run "$config" --level 3 --without cca --run-dir out/scratch/el3-cca
+PYTHONPATH=src python -m merlin.agent run "$config" --loop review --runner sdk
+PYTHONPATH=src python -m merlin.agent status RUN_DIRECTORY
+PYTHONPATH=src python -m merlin.agent final "$config"   # grade the newest run's final tiers again
+PYTHONPATH=src python -m merlin.agent tools "$config" --level 4
 PYTHONPATH=src python -m merlin.agent levels
 PYTHONPATH=src python -m merlin.agent loops
 ```

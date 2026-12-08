@@ -61,7 +61,7 @@
   "audit": {
     "forbidden": [
       "grade.py",
-      "agent/requantize/grader"
+      "fixtures/agent/requantize/grader"
     ]
   }
 }

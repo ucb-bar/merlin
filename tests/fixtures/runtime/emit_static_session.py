@@ -1,7 +1,7 @@
 """Emit a C11 prefill, cache update and decode example using Merlin's static driver.
 
 Run with the Merlin environment:
-    python examples/compilation/static_state_session.py > session.c
+    python tests/fixtures/runtime/emit_static_session.py > session.c
     cc -std=c11 -O2 session.c -o session && ./session
 """
 

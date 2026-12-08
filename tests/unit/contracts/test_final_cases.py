@@ -14,7 +14,7 @@ from merlin.testgen import case_digest, case_operands, declared_digests, draw_ca
 ROOT = Path(__file__).resolve().parents[3]
 DESIGN = load_design(ROOT / "examples" / "designs" / "gemmini" / "spec")
 RAW_MATMUL = ROOT / "examples" / "designs" / "gemmini" / "experiments" / "raw-matmul" / "grader"
-REQUANTIZE = ROOT / "examples" / "agent" / "requantize" / "grader"
+REQUANTIZE = ROOT / "tests" / "fixtures" / "agent" / "requantize" / "grader"
 
 GEMMINI = """
 def wrap(value, bits):

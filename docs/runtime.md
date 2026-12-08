@@ -2,6 +2,8 @@
 
 Merlin owns assembly, execution order, live state, and result readback. An OOT compiler returns compiled code and the bindings needed to call it. The workload supplies inputs and defines the application’s state updates. A target adapter implements individual device calls, including operand packing, instruction submission and synchronization. The shared implementation lives in [src/merlin/runtime](../src/merlin/runtime/).
 
+The [runtime and execution notebook](../examples/tutorials/10-runtime-and-execution.ipynb) runs Python phase callbacks, checks a linked RV64 session against them, and replays one Gemmini ELF across local simulators.
+
 ## Returning compiled MLIR
 
 A compiler that implements the native `merlin.c` ABI writes a `compile.json` containing the conversion passes, intermediate stages, and final LLVM-dialect MLIR. The generated OOT driver sets `"abi": "merlin.c"`. The last stage names the file that defines `forward`. Arguments are pointers to dense input arrays followed by pointers to caller-owned results in signature order. The device must finish writing the results before returning. The [OOT format](oot-repository-format.md) describes the stage and ABI checks.
@@ -18,7 +20,7 @@ merlin runtime run-oot "$OOT" tests/fixtures/frontend/session-int8 \
   --out out/scratch/runtime/session
 ```
 
-The bundle defines three edges. The output of `encode` becomes the first input of `step`. The first `step` invocation reads its initial state and feeds its output back as the second invocation’s state. The final `step` output goes to `head`. The same interface accepts new inputs by phase name and runtime input ordinal. [Runnable example with a new seed](../examples/compilation/runtime_session.py) · [Independent numerical test](../tests/integration/runtime/test_native_session_live.py)
+The bundle defines three edges. The output of `encode` becomes the first input of `step`. The first `step` invocation reads its initial state and feeds its output back as the second invocation’s state. The final `step` output goes to `head`. The same interface accepts new inputs by phase name and runtime input ordinal. [Host/device assembly with a new seed](../examples/tutorials/08-host-device-ensamble.ipynb) · [Independent numerical test](../tests/integration/runtime/test_native_session_live.py)
 
 For an interface-input compiler Merlin uses the selected dispatch forms. For a prepared-input compiler with a design, Merlin asks discovery whether it recognizes a direct, rewrite or conditional device candidate in the phase. It sends a candidate-bearing phase to the OOT and compiles a phase with no recognized candidates on the control CPU. The Gemmini example compiles two projections through the OOT and the final strided slice through upstream MLIR. A bare-metal host phase must be supported by the installed lowering passes and its linked runtime services. Merlin records placement and evidence per phase. [Placement](../src/merlin/runtime/host_phase.py) · [Assembly and execution](../src/merlin/runtime/native.py)
 
@@ -48,7 +50,7 @@ For a backend with native image and host bindings, `assemble_regions` takes orde
 Atlas uses this interface for the mixed regions of each phase, and for the prefill/decode cache and denoising loop across phases. The Atlas OOT binds compiled host functions and synchronized NPU image invocations. The Atlas experiment uses its functional instruction model. This execution mode does not require a single RV64 ELF for the Atlas graph. [Atlas bindings](../../atlas-mlir/python/atlas_mlir_native/mixed.py) · [Runtime replay results](../REVIEW.md#executed-programs)
 
 
-The [static state example](../examples/compilation/static_state_session.py) emits
+The [host/device assembly notebook](../examples/tutorials/08-host-device-ensamble.ipynb) emits
 a C11 session with typed prefill and decode entries and a checked C cache
 update. Merlin derives the workspace and reuses released values. The example
 executes two inputs and checks live cache propagation and error handling.

@@ -34,8 +34,8 @@ python examples/designs/atlas/experiments/row_packing.py out/atlas-row-packing \
   --lean-project "$LEAN_MLIR" --lake "$LAKE"
 python examples/designs/gemmini/experiments/eqsat_convolution.py out/conv \
   --lean-project "$LEAN_MLIR" --lake "$LAKE"
-python examples/compilation/padded_convolution.py examples/designs/atlas/spec out/atlas-window \
-  --mapping mxu0_matmul --lean-project "$LEAN_MLIR" --lake "$LAKE"
 ```
+
+The [experiment prep notebook](../examples/tutorials/02-experiment-prep.ipynb) generates and replays Gemmini's capsules, including its padded convolution case.
 
 Pass `--program PATH` to `design eqsat` to analyze an existing MLIR program. For a padded convolution, also pass `--rule padded-dot`. For generated virtual tile IR use `--rule tile-rows`. An unsupported operand domain, access pattern, or binding supplies no corresponding proof. Routine `design support` witness generation and three-stage readout admission use the readout e-graph. Core discovery reports padded-dot and tile-row opportunities automatically. The explicit experiments also materialize and exercise the alternatives. Replaying the proof of an extracted region checks its projected equations. Full PyTorch semantics, OOT-generated machine code and hardware time require their own evidence.

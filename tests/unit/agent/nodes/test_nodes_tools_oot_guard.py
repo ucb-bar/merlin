@@ -1,6 +1,7 @@
 """The agent's oot tools hide held-out programs: own seed space, sandbox, no evaluation variables."""
 
 import argparse
+from pathlib import Path
 
 import pytest
 
@@ -29,9 +30,7 @@ def test_agent_probe_is_sandboxed_in_its_own_seed_space(monkeypatch):
 
 def test_eval_seeds_stay_below_the_agent_seed_space(tmp_path):
     import dataclasses
-    from pathlib import Path
-
-    src = Path(__file__).resolve().parents[4] / "examples" / "agent" / "requantize" / "run.json"
+    src = Path(__file__).resolve().parents[3] / "fixtures/agent/requantize/run.json"
     config = load_config(src, run_dir=tmp_path / "run")
     with pytest.raises(ConfigError, match="eval.seed"):
         dataclasses.replace(config, eval_seed=2**30).validate()

@@ -180,7 +180,7 @@ def test_changing_the_experiment_restarts_the_thread(tmp_path):
 
 
 def test_reading_the_grader_fails_the_audit(tmp_path):
-    steps = [(RIGHT, TurnStatus.COMPLETED, report(), "cat ../../examples/agent/requantize/grader/grade.py")]
+    steps = [(RIGHT, TurnStatus.COMPLETED, report(), f"cat {EXAMPLE.parent / 'grader/grade.py'}")]
     result = make(tmp_path, steps)[0].run()
     assert result.reason is StopReason.AUDIT_FAILED
     assert result.state.rounds[0].verdict["passed"] is True  # the grade alone would have passed

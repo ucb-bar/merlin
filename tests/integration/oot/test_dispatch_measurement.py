@@ -57,7 +57,11 @@ def test_compare_real_compiled_arms(tmp_path, monkeypatch):
 
     repo = make_raw_compiler(tmp_path / "compiler")
     monkeypatch.setenv("MERLIN_DISPATCH_OOT", str(repo))
-    runner = DispatchRunner(ROOT / "examples/compilation/measure_oot_dispatch.py", budget=1, repeats=1)
+    path = tmp_path / "measure_oot_dispatch.py"
+    script = (ROOT / "tests/fixtures/oot/measure_dispatch.py").read_text()
+    path.write_text(f"#!{sys.executable}\n" + script.split("\n", 1)[1])
+    path.chmod(0o755)
+    runner = DispatchRunner(path, budget=1, repeats=1)
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}, "units": ["gemmini"]}}
     (result,) = lower(
         Path(os.environ["MERLIN_TEST_DISPATCH_BUNDLE"]),

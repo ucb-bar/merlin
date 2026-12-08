@@ -12,7 +12,7 @@ def test_live_state_between_native_phases(tmp_path):
     cc = shutil.which("cc")
     if cc is None:
         pytest.skip("C11 compiler required")
-    example = Path(__file__).resolve().parents[3] / "examples/compilation/static_state_session.py"
+    example = Path(__file__).resolve().parents[2] / "fixtures/runtime/emit_static_session.py"
     source = tmp_path / "session.c"
     with source.open("w") as stream:
         subprocess.run([sys.executable, example], stdout=stream, check=True)

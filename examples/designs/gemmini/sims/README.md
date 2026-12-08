@@ -1,5 +1,7 @@
 # Gemmini simulators
 
+The [runtime and execution notebook](../../../tutorials/10-runtime-and-execution.ipynb) surveys the host's configured platforms and runs one self-checking Gemmini ELF on the local engines.
+
 One file per fidelity level. Each file lists every simulator that level has, in preference order (`merlin.oot.sims`):
 
 | level | file | options, in order | status on this host |

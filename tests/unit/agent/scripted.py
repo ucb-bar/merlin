@@ -6,7 +6,7 @@ from pathlib import Path
 from merlin.agent.codex import AgentEvent, EventKind, TurnOutcome, Usage
 from merlin.agent.codex.events import normalize_item
 
-EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "agent" / "requantize" / "run.json"
+EXAMPLE = Path(__file__).resolve().parents[2] / "fixtures/agent/requantize/run.json"
 
 KERNEL = "def requantize(acc, scale, zero_point):\n    return [max(-128, min(127, {})) for a in acc]\n"
 WRONG = KERNEL.format("round(a * scale)")  # ignores the zero point: fails a public check

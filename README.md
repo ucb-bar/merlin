@@ -118,7 +118,6 @@ m2m capture tiny_llama --format int8 --recipe merlin_tiny_llama.json --out B   #
 merlin frontend inspect B --verify          # out/models/tiny_llama/int8/inspect/REPORT.md
 merlin frontend prepare B -o prepared/      # prepared MLIR per program
 merlin verify B [--native]                  # numerical checks; --native also runs each program on the host CPU
-python examples/compilation/frontend_fixture.py
 ```
 
 The same steps are `merlin.api.load_bundle`, `prepare`, `verify` and `inspect` in Python.
@@ -142,6 +141,31 @@ Legality comes from the design descriptions; a `merlin.plan` plan (written by an
 experiment or by hand) chooses only among legal alternatives. Per program it writes
 `interface.mlir`, `placement.json` (every site's legal alternatives, the choice and why) and
 `lowering.json`. See [docs/lowering.md](docs/lowering.md).
+
+## Development notebooks
+
+Launch `./.venv/bin/jupyter-lab` from the repository root and open [examples/tutorials](examples/tutorials/) with the **Python (Merlin tutorials)** kernel. Run the cells in order. Each run writes its own directory under `out/tutorials/`. Follow **Open run artifact index** in a cell’s output to browse that run’s IR, diffs, reports, and available runtime evidence.
+
+Cells headed by `%%writefile` contain editable source. Running one writes its body to the displayed artifact path. The following cells invoke the relevant frontend, compiler, or simulator on that file.
+
+To reproduce the kernel in a fresh checkout, run the following from the repository root. Notebook 01 shows how to set up the separate TorchAO and model2MLIR frontend environment.
+
+```sh
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e '.[test]' jupyterlab ipykernel ml_dtypes
+.venv/bin/python -m ipykernel install --prefix .venv --name python3 --display-name 'Python (Merlin tutorials)'
+```
+
+1. [PyTorch to `merlin_iface`](examples/tutorials/01-pytorch-to-merlin-iface.ipynb)
+2. [Experiment prep](examples/tutorials/02-experiment-prep.ipynb)
+3. [Agentic-loop experiment](examples/tutorials/03-agentic-loop-experiment.ipynb)
+4. [Fusion and dispatches](examples/tutorials/04-fusion-and-dispatches.ipynb)
+5. [Scheduling dialect](examples/tutorials/05-scheduling-dialect.ipynb)
+6. [Transformation library](examples/tutorials/06-transformations-lib.ipynb)
+7. [CCA](examples/tutorials/07-cca.ipynb)
+8. [Host/device assembly](examples/tutorials/08-host-device-ensamble.ipynb)
+9. [Full-model compilation](examples/tutorials/09-full-model-compilation.ipynb)
+10. [Runtime and execution](examples/tutorials/10-runtime-and-execution.ipynb)
 
 ## Migrate a component
 

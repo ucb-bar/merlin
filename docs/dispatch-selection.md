@@ -26,12 +26,12 @@ Merlin derives the legal alternatives in [core discovery](../src/merlin/compiler
 
 ## Run measurements
 
-With the simulator toolchain and an OOT compiler on the Python environment's PATH, use the included adapter. Activate the same environment that runs Merlin.
+The [fusion and dispatches notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb) checks fusion legality and plan replay. Its optional measurement cell prepares the [integration test adapter](../tests/fixtures/oot/measure_dispatch.py) for a paired run. To use your own timing adapter, point the CLI at its executable.
 
 ```sh
 export MERLIN_DISPATCH_OOT=/path/to/compiler
 export MERLIN_DISPATCH_ENGINE=gsim
-merlin lower BUNDLE --design SPEC --dispatch-runner examples/compilation/measure_oot_dispatch.py \
+merlin lower BUNDLE --design SPEC --dispatch-runner /path/to/timing-runner \
   --dispatch-budget 16 --dispatch-repeats 3 --out out/dispatch-study
 ```
 

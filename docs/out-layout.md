@@ -51,7 +51,7 @@ In code, the places come from `merlin.common.paths`: `models_dir()`, `model_dir(
 
 `<design>` and `<name>` come from where the config file sits:
 `examples/designs/gemmini/experiments/compiler/run.json` runs in
-`out/experiments/gemmini/compiler/`. A config anywhere else (for example `examples/agent/requantize/run.json`)
+`out/experiments/gemmini/compiler/`. A config outside the design experiment directories
 goes to `out/experiments/misc/<config name>/`, unless the config says `"design": "<design>"`.
 A `run_dir` in the config, `--run-dir` on the command line, or a study's `"out"` / `--out` still wins.
 
