@@ -2,6 +2,8 @@
 
 The authored [MX-Gemmini ISA](spec/isa.py) uses SpecIR's `InstructionCatalog` and the mixed-precision layouts in [isa_encoding.py](spec/isa_encoding.py). Generate from these sources with the current SpecIR checkout, or read the [portable compiler views](../../../docs/design-format.md) in `spec/public/`. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
+The selected catalog shares all 27 Gemmini mnemonics and their RoCC word selectors. Some shared commands have MX-specific register payloads, including the operand-format fields in `CONFIG.execute`. The 15 additional selectors cover scale memory, codebooks, mixed-K loop controls, queue status, BF16 vector execution, and scratchpad requantization. The authored ISA lists each command by family and the encoding file defines its bit layout.
+
 ```sh
 merlin design inspect examples/designs/mx_gemmini/spec
 python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/spec

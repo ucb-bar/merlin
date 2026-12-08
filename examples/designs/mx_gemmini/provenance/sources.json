@@ -189,17 +189,17 @@
     },
     {
       "path": "spec/isa.py",
-      "sha256": "9a8d62930fe66273fedf113d5b1151fe0a0de6c08947847fc4c90d7280e3e0eb",
+      "sha256": "d31aa06bcd9c7c28b7081a7abb03b94a5bd4eafa22462efcf0f32b3b9f57ed75",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
-      "adaptation": "Current SpecIR DSL and class layout."
+      "adaptation": "Command families and MX extension declarations in the current SpecIR DSL."
     },
     {
       "path": "spec/isa_encoding.py",
-      "sha256": "e4e25455d58b135a6252526535753ac7d6e90c09c8cb362e019898d1c68ccaff",
+      "sha256": "12305827ff294099323451088c7387e4267968218f7434aefaa8cf42b61f4edf",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
-      "adaptation": "Word and payload declarations extracted from the upstream ISA."
+      "adaptation": "RoCC word form and register payload layouts."
     },
     {
       "path": "spec/nums.py",
