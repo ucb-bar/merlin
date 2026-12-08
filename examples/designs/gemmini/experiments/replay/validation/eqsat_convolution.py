@@ -36,7 +36,7 @@ def capture(directory):
 def run(directory, lean_project=None, lake="lake"):
     directory.mkdir(parents=True, exist_ok=False)
     args, expected = capture(directory)
-    design = load_design(Path(__file__).resolve().parents[1] / "spec")
+    design = load_design(Path(__file__).resolve().parents[3] / "spec")
     result = generate(design, directory / "derived", program=directory / "program.mlir", rule="padded-dot",
                       lean_project=lean_project, lake=lake)
     if result["status"] != "matched" or result["interface"]["dispatches"] != {design.name: 1}:

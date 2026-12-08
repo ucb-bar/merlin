@@ -1,11 +1,13 @@
 # Gemmini agent experiments
 
-Each folder here is one experiment: a task an agent attempts on the Gemmini design, an independent grader, and a study that runs the task at several experiment levels. The machinery is `merlin.agent` (see [`src/merlin/agent/README.md`](../../../../src/merlin/agent/README.md)).
+Each agent experiment has a task, an independent grader, and a study that runs the task at several experiment levels. [Agent runner](../../../../src/merlin/agent/README.md)
 
 | Experiment | What the agent does | What it tests |
 | --- | --- | --- |
 | [`compiler/`](compiler) | builds a Gemmini compiler (xDSL, dialect levels `tile` and `isa`) in the [`merlin.oot`](../../../../docs/oot-repository-format.md) layout, as a versioned repository, in three stages: correct, fast, whole model | the layout and the compiler-not-library rules (`merlin oot check`), compiling random unseen programs through every level (`merlin oot probe`), executing them on the Gemmini RTL with every output compared to Merlin's reference (`merlin oot run`), then the speed of its code and a whole ResNet-50 (see `compiler/grader/README.md`). |
 | [`raw-matmul/`](raw-matmul) | implements Gemmini's raw signed-i8 → i32 matrix path in Python | that the harness, the grader and the level ladder work on a real design. With int8 operands and 16-wide panels the declared 20-bit partial sum never overflows, so the task is an exact integer matrix product: too easy to separate the levels. Use it as a setup check and a template. |
+
+The [replay tools](replay/README.md) rebuild evidence from the archived study and exercise individual Gemmini compiler behaviors. Use [Notebook 02](../../../tutorials/02-experiment-prep.ipynb) to prepare a new study.
 
 ## Before the first run
 
@@ -48,7 +50,7 @@ python -m merlin.agent run   examples/designs/gemmini/experiments/raw-matmul/run
 python -m merlin.agent status out/experiments/gemmini/raw-matmul/runs/<id>-study/EL2/rep-0
 ```
 
-- A study is one run of its experiment: `out/experiments/gemmini/<experiment>/runs/<UTC time>-study/<grant id>/rep-<k>/` ([docs/out-layout.md](../../../docs/out-layout.md)). A single `run` goes to `out/experiments/gemmini/<experiment>/runs/<UTC time>-run/`. `merlin out ls` lists them.
+- A study is one run of its experiment: `out/experiments/gemmini/<experiment>/runs/<UTC time>-study/<grant id>/rep-<k>/`. A single `run` goes to `out/experiments/gemmini/<experiment>/runs/<UTC time>-run/`. `merlin out ls` lists them. [Output layout](../../../../docs/out-layout.md)
 - `--parallel N` (or `"parallel": N` in `study.json`) runs up to N runs at once, each in its own process. Each run's output goes to `console.txt` in its run directory, and the terminal shows one line per start and finish. If a run fails, the study reports it and finishes the others; start the study again to retry it. The results are the same whatever N is. All runs share the machine's CPU allowance (`MERLIN_CPUS`, default all CPUs), and grading goes first, so N mostly sets how many agent sessions run at once. Check the plan first: `--plan` shows how many will run at once.
 - Running the study again continues its newest run: it skips finished runs and resumes interrupted ones, such as after a rate limit or quota stop (exit code 3). Once every arm has finished, starting the study again begins a new run; `--report` rebuilds the results of the newest one.
 - When it finishes, `results.md` and `results.json` in the study directory give, per arm: runs finished, runs solved, mean rounds, tokens and active time, and stop reasons.

@@ -289,7 +289,8 @@ def source_replay(spec, index, inputs, runner, out, *, lean_project=None, lake=N
             "the [parent index](../index.json). Regional candidate proofs cover the matched parts of each program.\n\n"
             "Run `python -m pytest tests/historical-capsules/source-replay` from the OOT root. To regenerate "
             "with the original data, run `ATEN_CPU_CAPABILITY=default python examples/designs/gemmini/experiments/"
-            "historical_source.py SPEC HISTORICAL_INDEX FRESH5_PRIVATE_CORPUS_PUBLIC CAMPAIGN_MODELS_PY NEW_OUTPUT` "
+            "replay/historical/historical_source.py SPEC HISTORICAL_INDEX FRESH5_PRIVATE_CORPUS_PUBLIC "
+            "CAMPAIGN_MODELS_PY NEW_OUTPUT` "
             "from Merlin. The runner verifies the hashes of the original loaders, traces and tensors before use. "
             "Set `MERLIN_LEAN_PROJECT` and `MERLIN_LAKE` to kernel-check the regenerated proofs.\n")
         root.rename(out)

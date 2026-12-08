@@ -12,7 +12,7 @@ from merlin.contracts import load_design
 
 def test_padded_convolution_discovery_and_rewrite(tmp_path):
     capture(tmp_path)
-    design = load_design(Path(__file__).resolve().parents[1] / "spec")
+    design = load_design(Path(__file__).resolve().parents[3] / "spec")
     text = (tmp_path / "program.mlir").read_text()
     mapping, = design.software["mappings"]
     module = ir.parse(text)

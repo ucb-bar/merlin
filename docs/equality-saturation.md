@@ -32,7 +32,7 @@ python -m merlin.cli design eqsat examples/designs/gemmini/spec --rule readout \
   --lean-project "$LEAN_MLIR" --lake "$LAKE" --out out/readout
 python examples/designs/atlas/experiments/row_packing.py out/atlas-row-packing \
   --lean-project "$LEAN_MLIR" --lake "$LAKE"
-python examples/designs/gemmini/experiments/eqsat_convolution.py out/conv \
+python examples/designs/gemmini/experiments/replay/validation/eqsat_convolution.py out/conv \
   --lean-project "$LEAN_MLIR" --lake "$LAKE"
 ```
 

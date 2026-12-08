@@ -283,7 +283,7 @@ if __name__ == "__main__":
     parser.add_argument("--backend", required=True, type=Path, help="Existing Gemmini MLIR OOT checkout")
     parser.add_argument("--llvm", required=True, type=Path, help="LLVM/MLIR installation")
     parser.add_argument("--chipyard", required=True, type=Path)
-    parser.add_argument("--spec", type=Path, default=Path(__file__).resolve().parents[1]/"spec")
+    parser.add_argument("--spec", type=Path, default=Path(__file__).resolve().parents[3] / "spec")
     options = parser.parse_args()
     print(json.dumps(replay(options.capsule.resolve(), options.out.resolve(), options.backend.resolve(),
                             options.llvm.resolve(), options.chipyard.resolve(), load_design(options.spec)), indent=2))

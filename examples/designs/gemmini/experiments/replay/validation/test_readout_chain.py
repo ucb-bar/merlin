@@ -30,7 +30,7 @@ def capture():
     values = torch.arange(12, dtype=torch.int8).reshape(3, 4)
     args = (values, values.T.contiguous())
     program = m2m.convert(torch.export.export(Exit(), args), args)
-    design = load_design(Path(__file__).resolve().parents[1] / "spec")
+    design = load_design(Path(__file__).resolve().parents[3] / "spec")
     region = next(r for r in discover(design, program.mlir_text)["regions"] if "relu" in r["parameters"])
     witness = readout_witness(design, region)
     assert witness["scale"] == literal

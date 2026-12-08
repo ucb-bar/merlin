@@ -8,7 +8,7 @@ from spike_capsule import check_readout
 
 
 def test_retired_scaled_exit_requires_the_observed_activation_scale_and_control():
-    design = load_design(Path(__file__).resolve().parents[1] / "spec")
+    design = load_design(Path(__file__).resolve().parents[3] / "spec")
     mapping, = design.software["mappings"]
     name, binding = next((name, b) for name, b in design.software["readout_bindings"][mapping].items()
                          if "scale" in b and "relu_after_narrow" in b)

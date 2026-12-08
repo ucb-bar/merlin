@@ -28,7 +28,8 @@ def source_replay_details(enabled):
                 "[Source provenance for all 159 cases](source-replay/provenance.json)\n")
     return ("To generate the six source comparisons alongside these results, supply "
             "`--source-inputs FRESH5_PRIVATE_CORPUS_PUBLIC --source-runner CAMPAIGN_MODELS_PY` to "
-            "`examples/designs/gemmini/experiments/historical_capsules.py` when rebuilding the suite.\n")
+            "`examples/designs/gemmini/experiments/replay/historical/historical_capsules.py` "
+            "when rebuilding the suite.\n")
 
 
 def index_core(spec, archive, out, lean_project=None, lake="lake", jobs=1, *, source_inputs=None, source_runner=None):
