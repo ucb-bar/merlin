@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
-class Mesh:
+class MxGemminiConfig:
     dim: int = 16
 
     def __post_init__(self):

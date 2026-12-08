@@ -109,18 +109,20 @@
   "authored_files": [
     {
       "path": "spec/__init__.py",
+      "sha256": "ae13b555d6a2d365e244ea7a5b0b26c2ef6cdf71d2a0416130487e1b6601bd7f",
       "source_path": "examples/designs/gemmini/spec/__init__.py",
-      "sha256": "73d36901d928eeaddab6bd8dfb6cb0e77717d3e4f9993f7eaa4d5f34039658d1"
+      "source_sha256": "73d36901d928eeaddab6bd8dfb6cb0e77717d3e4f9993f7eaa4d5f34039658d1",
+      "adaptation": "Resolve the exact donor architecture import from _support."
+    },
+    {
+      "path": "spec/_support/arch.py",
+      "source_path": "examples/designs/gemmini/spec/arch.py",
+      "sha256": "16e437d9f14365e88111ad1d13e158e79da8439cc525ede40f0461877bb2cb65"
     },
     {
       "path": "spec/app.py",
       "source_path": "examples/designs/gemmini/spec/app.py",
       "sha256": "7ee90b58667032d868db87ec33d3bf0019a9aeb50651200800e7617dbbbe9e1b"
-    },
-    {
-      "path": "spec/arch.py",
-      "source_path": "examples/designs/gemmini/spec/arch.py",
-      "sha256": "16e437d9f14365e88111ad1d13e158e79da8439cc525ede40f0461877bb2cb65"
     },
     {
       "path": "spec/config.py",
@@ -147,5 +149,6 @@
       "source_path": "examples/designs/gemmini/spec/sw.py",
       "sha256": "6b9dfb44ff7d9734c57046385a1daf743af934af2ee7f6aadfb4463783df04d8"
     }
-  ]
+  ],
+  "compiler_binding": "src/merlin/contracts/specir/gemmini.py"
 }

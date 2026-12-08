@@ -147,6 +147,13 @@ def register(subparsers):
     generate.add_argument("--case", required=True)
     generate.add_argument("--out", type=Path, required=True)
     generate.set_defaults(func=_checked(_generate))
+    export = subparsers.add_parser("export", help="export portable compiler views from trusted SpecIR")
+    export.add_argument("spec", type=Path)
+    export.add_argument("--out", type=Path, required=True)
+    export.set_defaults(func=_checked(_export))
+    for command in (capsules, workload, machine, inspect, generate, export):
+        command.add_argument("--specir-source", type=Path, required=command is export,
+                             help="trusted SpecIR checkout used to assemble the authored design")
 
 
 def _checked(callback):
@@ -266,7 +273,7 @@ def _capsules(args):
     selected = dict(args.calibrated_format)
     if len(selected) != len(args.calibrated_format):
         raise ValueError("select one calibrated format per mapping")
-    result = write_capsules(load_design(args.spec), args.oot, programs=args.program, bundles=args.bundle,
+    result = write_capsules(_generation_design(args), args.oot, programs=args.program, bundles=args.bundle,
                             section_bundles=args.section_bundle, calibrated_formats=selected, lean_project=args.lean_project, lake=args.lake, z3=args.z3)
     print(f"{args.oot / 'tests/capsules/index.json'} ({len(result['programs'])} programs, {len(result['proofs'])} certificates)")
 
@@ -319,16 +326,16 @@ def _quant_section(args):
 
 def _workload(args):
     from merlin.testgen.workload import write_workload
-    write_workload(load_design(args.spec), args.case, args.out, scaled=args.scaled, batched=args.batched, linear=args.linear)
+    write_workload(_generation_design(args), args.case, args.out, scaled=args.scaled, batched=args.batched, linear=args.linear)
 
 
 def _machine(args):
     from .dialects.machine import generate_machine
-    generate_machine(load_design(args.spec), args.out)
+    generate_machine(_generation_design(args), args.out)
 
 
 def _inspect(args):
-    design = load_design(args.spec)
+    design = _generation_design(args)
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,
                       "instructions": len(design.isa["instructions"]),
                       "memories": {name: design.memory(name) for name in design.software["memories"]},
@@ -357,11 +364,28 @@ def _generate(args):
 
     if args.out.exists() or args.out.is_symlink():
         raise FileExistsError("test output must be a fresh directory")
-    test = generate_matmul(load_design(args.spec), args.case)
+    test = generate_matmul(_generation_design(args), args.case)
     args.out.mkdir(parents=True)
     (args.out / "program.mlir").write_text(test.pop("program"), encoding="utf-8")
     (args.out / "test.json").write_text(json.dumps(test, indent=1) + "\n", encoding="utf-8")
     print(args.out)
+
+
+def _generation_design(args):
+    from .authored import load_for_generation
+
+    return load_for_generation(args.spec, args.specir_source)
+
+
+def _export(args):
+    from .io import write_design
+
+    design = _generation_design(args)
+    path = write_design(design, args.out)
+    receipt = {"target": design.name, "design_sha256": design.sha256,
+               "source_hashes": design.source_hashes}
+    (path / "sources.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(path)
 
 
 def main(argv=None):

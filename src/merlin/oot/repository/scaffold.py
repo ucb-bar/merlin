@@ -99,6 +99,7 @@ def create(
     unit: str | None = None,
     design: Path | None = None,
     input: str = PREPARED,
+    specir_source: Path | None = None,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -114,12 +115,14 @@ def create(
         raise FileExistsError(f"{dest} is not empty")
     generated = {}
     schemes = SCHEMES
+    if specir_source is not None and design is None:
+        raise ValueError("--specir-source requires a design")
     if design is not None:
-        from merlin.contracts import load_design
+        from merlin.contracts.authored import load_for_generation
         from merlin.contracts.dialects.machine import machine_files
         from .scheme_contracts import design_schemes
 
-        spec = load_design(design)
+        spec = load_for_generation(design, specir_source)
         if spec.name != target or flavor != "xdsl" or "isa" not in levels:
             raise ValueError("the design needs a matching target and an xDSL isa level")
         schemes = design_schemes(spec)

@@ -3,12 +3,11 @@
 from dataclasses import dataclass
 
 from lib.protocols.rocc import command
-from spec import software
-from spec.intent.programming import ProgrammingModel
-from spec.intent.workloads import Matmul, TensorInput, TensorOperation
+from spec.dsl.intent.isa import InstructionSet
+from spec.dsl.intent.workloads import Matmul, TensorInput, TensorOperation
 
-from . import isa
-from .config import Mesh
+from .isa_encoding import FULL_PRECISION, VectorRowLength
+from .config import MxGemminiConfig
 from .nums import SCALE_BLOCK, ProjectionFormat
 
 # region 1. Geometry and host buffers
@@ -45,7 +44,7 @@ class DecoderSchedule:
             if (layer.hidden % columns == 0
                     and columns * input_bytes <= mesh.bank_bytes
                     and columns * output_bytes + 16 * mesh.dim <= mesh.bank_bytes
-                    and columns // lanes <= (1 << isa.VectorRowLength.bits)):
+                    and columns // lanes <= (1 << VectorRowLength.bits)):
                 break
         else:
             raise ValueError("no RMS reduction chunk fits the banks and VPU row counter")
@@ -60,9 +59,9 @@ class DecoderSchedule:
 
 @dataclass(frozen=True)
 class NativeProjection:
-    mesh: Mesh
+    mesh: MxGemminiConfig
     projection: ProjectionFormat
-    instruction_set: isa.InstructionSet
+    instruction_set: InstructionSet
     operation: TensorOperation = TensorOperation.MATMUL
 
     def tiling(self, m, k, n):
@@ -115,7 +114,7 @@ class NativeProjection:
             cmds.append(command(self.instruction_set, name, form=form, rs1=rs1, rs2=rs2))
 
         emit("CONFIG", {"ws": 1, "lut": int(uses_lut), "a_format": code, "b_format": code,
-                            "out_format": isa.FULL_PRECISION, "a_stride": 1}, {"c_stride": 1}, "execute")
+                            "out_format": FULL_PRECISION, "a_stride": 1}, {"c_stride": 1}, "execute")
         if uses_lut:
             emit("CONFIG_SCALE_MEM", {"i": 1, "j": 1, "k": 1}, {"lut_log2_rows": self.projection.codebook_log2_rows})
         for stream, stride in enumerate((k, ldb)):
@@ -140,20 +139,17 @@ class NativeProjection:
         return tuple(cmds)
 
 
-PROGRAMMING = ProgrammingModel("rocc_ready_valid", "dependency_ready_per_queue", "reservation_station",
-                               (), "fence_before_host_observation", target="mx_gemmini")
+@dataclass(frozen=True)
+class MxGemminiSoftware:
+    """Compiler-facing schedule and projection bindings for a selected profile."""
 
+    mapping: NativeProjection
+    decoder_schedule: DecoderSchedule
 
-def software_spec(mesh, numerics, catalog):
-    @software
-    class Software:
-        instruction_set = catalog
-        programming = PROGRAMMING
-        workloads = numerics.applications
-        numerical_policy = numerics
-        mapping = NativeProjection(mesh, numerics.projection, catalog)
-        decoder_schedule = DecoderSchedule.derive(workloads.selected_decoder, mesh, numerics.projection)
+    @classmethod
+    def for_profile(cls, config, projection, catalog, application):
+        return cls(NativeProjection(config, projection, catalog),
+                   DecoderSchedule.derive(application.selected_decoder, config, projection))
 
-    return Software
 
 # endregion

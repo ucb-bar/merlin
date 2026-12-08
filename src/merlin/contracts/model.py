@@ -63,6 +63,7 @@ class Design:
         }
         optional = {
             "sw": {"readout_bindings"},
+            "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256"},
             "nums": {"readouts", "regression"},  # absent budgets select exact comparison
         }
@@ -239,6 +240,17 @@ class Design:
         from .numerics.readout import validate_readouts
         validate_readouts(self)
         seen = set()
+        generators = self.application.get("reference_kernels", {})
+        if not isinstance(generators, dict):
+            raise ValueError("authored matrix input generators must be a dictionary")
+        for name, kernel in generators.items():
+            if (not isinstance(name, str) or not name.isidentifier()
+                    or not isinstance(kernel, dict) or set(kernel) != {"algorithm", "inputs"}
+                    or kernel["algorithm"] != "shake256-small-integers-v1"
+                    or not isinstance(kernel["inputs"], list) or len(kernel["inputs"]) != 2
+                    or any(not isinstance(arg, str) or not arg for arg in kernel["inputs"])
+                    or kernel["inputs"][0] == kernel["inputs"][1]):
+                raise ValueError("invalid authored matrix input generator")
         for case in self.application["matmuls"]:
             if set(case) != {"name", "mapping", "m", "k", "n", "input_bound", "seed"}:
                 raise ValueError("invalid matrix-product case fields")
@@ -253,6 +265,8 @@ class Design:
                 raise ValueError("test input bound must be a nonnegative integer")
             if type(case["seed"]) is not int or case["seed"] < 0:
                 raise ValueError("test seed must be a nonnegative integer")
+        if generators.keys() - seen:
+            raise ValueError("authored input generator references an unknown case")
         canonical(self.record())
 
     def reduction_policy(self, mapping):

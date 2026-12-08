@@ -109,4 +109,21 @@ Instruction effects, aliasing, lifetimes and numerical equivalence must be bound
 
 The optional integration tests use `SPECIR_SOURCE` for Atlas and Gemmini and `SPECIR_MX_SOURCE` for MX-Gemmini. Set `SPECIR_PYTHON` to override the interpreter. The source revisions and projection scope are recorded in each design's `provenance/sources.json`.
 
+## Generate from the authored SpecIR
+
+Atlas, Gemmini and MX-Gemmini expose an `ISA` built with SpecIR's `InstructionCatalog`. Their word and payload layout declarations are in `spec/isa_encoding.py`. Use the current Atlas/Gemmini SpecIR checkout for all three Merlin authored packages. The older MX checkout is used by the independent source comparison. Merlin's target bindings live in `src/merlin/contracts/specir/`. The export records its input hashes in `sources.json`.
+
+```sh
+SPEC=examples/designs/gemmini/spec
+OUT=out/scratch/authored-gemmini
+merlin design export "$SPEC" --specir-source "$SPECIR_SOURCE" --out "$OUT/spec"
+merlin design machine "$OUT/spec" --out "$OUT/machine"
+merlin design generate "$OUT/spec" --case declared_workload --out "$OUT/reference"
+merlin oot new "$OUT/oot" --target gemmini --flavor xdsl --levels tile,isa --design "$OUT/spec"
+```
+
+`machine`, `generate`, `workload`, `inspect`, `capsules` and `oot new` also accept `--specir-source` directly with the authored `spec/` path. This option imports trusted Python from the selected SpecIR checkout and design package in a child process. The regular loader reads portable views with no SpecIR dependency. Use `MERLIN_TUTORIAL_SPECIR_SOURCE` to try the authored workflow in Notebook 02.
+
+The export builds the ISA in source order, reads the selected application matrix shape and seed, checks authored geometry against the platform profile, and retains Merlin's instruction policies and platform bindings. Gemmini's raw integer equations come from `nums.py`, and its declared matrix case uses the application’s deterministic SHAKE256 inputs. Merlin still checks exact results against an independent mathematical product. Supplemental cases such as `partial_tiles` use Merlin's deterministic fixtures. Profile geometry changes require an updated platform binding. Atlas and MX-Gemmini can generate machine dialects from their authored catalogs. The whole-workload exact-integer generator applies to Gemmini.
+
 Gemmini's extended numerical and software views bind accumulator exits to ISA fields and workload regression policies. The runnable commands for machine dialect generation, PyTorch capture, ATen coverage, dispatch analysis and regression are in [Deriving compiler artifacts](design-derivation.md).

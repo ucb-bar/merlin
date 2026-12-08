@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 
 from merlin.verification.design_reference import matmul
@@ -40,9 +41,18 @@ def generate_matmul(design, case_name: str, *, max_elements: int = 1_000_000) ->
     storage = design.tile_storage(case["mapping"])
     if not storage["fits"]:
         raise ValueError("the declared minimum tile allocation exceeds on-chip capacity")
-    rng = random.Random(case["seed"])
-    lhs = [[rng.randint(-bound, bound) for _ in range(k)] for _ in range(m)]
-    rhs = [[rng.randint(-bound, bound) for _ in range(n)] for _ in range(k)]
+    generator = design.application.get("reference_kernels", {}).get(case_name)
+    if generator is not None:
+        if bound < 2:
+            raise ValueError("authored input generator requires a bound of at least two")
+        lhs, rhs = (
+            _authored_matrix(generator["algorithm"], case["seed"], name, rows, columns)
+            for name, (rows, columns) in zip(generator["inputs"], ((m, k), (k, n)), strict=True)
+        )
+    else:
+        rng = random.Random(case["seed"])
+        lhs = [[rng.randint(-bound, bound) for _ in range(k)] for _ in range(m)]
+        rhs = [[rng.randint(-bound, bound) for _ in range(n)] for _ in range(k)]
     expected = matmul(design, case["mapping"], lhs, rhs)
     mathematical = [[sum(lhs[row][inner] * rhs[inner][column] for inner in range(k))
                      for column in range(n)] for row in range(m)]
@@ -75,4 +85,12 @@ def generate_matmul(design, case_name: str, *, max_elements: int = 1_000_000) ->
             "inputs": {"lhs": lhs, "rhs": rhs}, "expected": expected, "program": program,
             "checks": {"numerical": "exact_integer", "reference_matches_mathematical_product": True,
                        "device_execution": "not_checked"},
-            "minimum_tile_storage": storage, "source_hashes": dict(design.source_hashes)}
+            "minimum_tile_storage": storage, "source_hashes": dict(design.source_hashes),
+            **({"generator": dict(generator)} if generator else {})}
+
+
+def _authored_matrix(algorithm, seed, name, rows, columns):
+    key = f"{algorithm}/{seed}/{name}/{rows}/{columns}".encode("utf-8")
+    values = hashlib.shake_256(key).digest(rows * columns)
+    return [[byte % 5 - 2 for byte in values[start:start + columns]]
+            for start in range(0, len(values), columns)]

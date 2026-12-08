@@ -160,5 +160,6 @@
       "source_path": "examples/designs/atlas/spec/sw.py",
       "sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360"
     }
-  ]
+  ],
+  "compiler_binding": "src/merlin/contracts/specir/atlas.py"
 }

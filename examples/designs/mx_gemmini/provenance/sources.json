@@ -151,14 +151,18 @@
       "query projection",
       "operand quantization rules"
     ],
-    "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py",
-    "authored_word_layouts": 42
+    "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py"
   },
-  "source_selection": "MX-Gemmini authored specification at 6b3ad220b2685583fd84bd3ff2c3bda1c748c657, assembled from the SpecIR checkout at the recorded commit.",
+  "source_selection": "MX-Gemmini authored declarations from 6b3ad220b2685583fd84bd3ff2c3bda1c748c657, adapted to the current SpecIR API used by Atlas and Gemmini. The older assembly remains the independent reference for instruction and packet checks.",
   "source_dependencies": [
     {
       "source_path": "examples/designs/mx_gemmini/spec/sys.py",
       "source_sha256": "dfb71c91c385e90987e5edd2f6bcbcc39f4449795f8aa1545f7b87f46a0ee544"
+    },
+    {
+      "source_path": "lib/numerics/bf16_vector.py",
+      "source_sha256": "dafbbccf8ab060425face8b3381a46afc2d8989cb4c6e8618ded3f07358f4b6e",
+      "used_by": "spec/nums.py"
     }
   ],
   "derived_instruction_catalog_sha256": "8da2d39a988d1f07552018af921d56ea7e4924397877f893b0867ab854de628e",
@@ -171,38 +175,51 @@
     },
     {
       "path": "spec/app.py",
+      "sha256": "6f1ccf34e2297a17da88435c74e5361296e7654d3b388ef7fa542d9f84f813f9",
       "source_path": "examples/designs/mx_gemmini/spec/app.py",
-      "sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
-    },
-    {
-      "path": "spec/arch.py",
-      "source_path": "examples/designs/mx_gemmini/spec/arch.py",
-      "sha256": "a0c80f866ab721702a4b9b26bebc080bb237574a945e702050ff319c85011a83"
+      "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6",
+      "adaptation": "Current SpecIR DSL and class layout."
     },
     {
       "path": "spec/config.py",
+      "sha256": "fbead817abef4bd9ef9134a03d018041beaea2d3a2dbe7747d3d8df69c53d841",
       "source_path": "examples/designs/mx_gemmini/spec/config.py",
-      "sha256": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870"
+      "source_sha256": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870",
+      "adaptation": "Current SpecIR DSL and class layout."
     },
     {
       "path": "spec/isa.py",
+      "sha256": "9a8d62930fe66273fedf113d5b1151fe0a0de6c08947847fc4c90d7280e3e0eb",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
-      "sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d"
+      "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
+      "adaptation": "Current SpecIR DSL and class layout."
+    },
+    {
+      "path": "spec/isa_encoding.py",
+      "sha256": "e4e25455d58b135a6252526535753ac7d6e90c09c8cb362e019898d1c68ccaff",
+      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
+      "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
+      "adaptation": "Word and payload declarations extracted from the upstream ISA."
     },
     {
       "path": "spec/nums.py",
+      "sha256": "1736f390a669c7255b3783a5969f1f904b9cad5cf48032b37e757de14a520b37",
       "source_path": "examples/designs/mx_gemmini/spec/nums.py",
-      "sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a"
+      "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
+      "adaptation": "Current SpecIR DSL and class layout."
     },
     {
       "path": "spec/sw.py",
+      "sha256": "5c12c71806e0ff16d54939471b4cae7c21e7cac65e2f85a1f0bababd81c49e4b",
       "source_path": "examples/designs/mx_gemmini/spec/sw.py",
-      "sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65"
+      "source_sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
+      "adaptation": "Current SpecIR DSL and class layout."
     }
   ],
   "notices": [
     "licenses/gemmini.txt",
     "licenses/mxgen.txt",
     "licenses/npu-exploration.txt"
-  ]
+  ],
+  "compiler_binding": "src/merlin/contracts/specir/mx_gemmini.py"
 }

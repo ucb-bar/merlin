@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from merlin.contracts import load_design
+from merlin.contracts.authored import instruction_records, load_package
 from merlin.contracts.isa.policy import KEY as COMPILER_USE
 
 
@@ -36,41 +37,12 @@ def configuration(prefix, system):
 
 def native_snapshot(target):
     """Read declarations directly from the selected SpecIR source."""
-    try:
-        from spec.dsl.intent.operands import payload_record
-    except ModuleNotFoundError:
-        from spec.compiler_contract import payload_record
-
     prefix = f"examples.designs.{target}.spec"
     system = importlib.import_module(prefix + ".sys").build()
     catalog = system.isa if hasattr(system, "isa") else next(
         view.instruction_set for view in system.specifications if view.kind == "architecture"
     )
-    instructions, omitted = [], []
-    for priority, instruction in enumerate(catalog.instructions):
-        row = {**instruction.word_layout(), "priority": priority}
-        if instruction.register_operands:
-            row["register_operands"] = [
-                {"field": op.name, "register_file": op.register_file or op.unit,
-                 "offset": op.offset, "width": op.width, "access": op.access,
-                 "span": op.span, "hardwired_zero": op.hardwired_zero,
-                 **({"enable": {"field": op.enable.name, "offset": op.enable.offset}} if op.enable else {})}
-                for op in instruction.register_operands
-            ]
-        if instruction.effect:
-            row["effect"] = instruction.effect
-        if instruction.payloads:
-            row["payloads"] = []
-            for form in instruction.payloads:
-                payload = payload_record(form)
-                # These refer to private equations/graph objects. Their omission
-                # is reported, not treated as evidence of semantic equivalence.
-                for key in ("equations", "loop_storage"):
-                    if key in payload:
-                        omitted.append(f"{instruction.name}.{form.name}.{key}")
-                        del payload[key]
-                row["payloads"].append(payload)
-        instructions.append(normalized(row))
+    instructions, omitted = instruction_records(catalog)
     package = Path(importlib.import_module(prefix + ".sw").__file__).parent
     hashes = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in (package / (name + ".py")
@@ -82,12 +54,8 @@ def native_snapshot(target):
 
 def check_authored_views(root, source):
     """Import the vendored declarations with the selected SpecIR environment."""
-    package = "_merlin_authored_design"
-    spec = importlib.util.spec_from_file_location(package, root / "__init__.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[package] = module
+    package = load_package(root).__name__
     try:
-        spec.loader.exec_module(module)
         for name in ("config", "app", "nums", "sw"):
             importlib.import_module(f"{package}.{name}")
         authored = importlib.import_module(f"{package}.isa").ISA.instructions
@@ -146,9 +114,6 @@ def check(path, adapter=None):
     hooks = runpy.run_path(str(adapter)) if adapter else {}
     prefix, system, source = native_snapshot(design.name)
     constants, domains, parameters, policy = hooks.get("configuration", configuration)(prefix, system)
-    for row in source["instructions"]:
-        for operand in row.get("register_operands", ()):
-            operand["wait_for_readers"] = True
     if "decorate_source" in hooks:
         hooks["decorate_source"](system, source)
     if "check_views" in hooks:
@@ -159,7 +124,13 @@ def check(path, adapter=None):
         report["checked_views"] = source["checked_views"]
     root = Path(path)
     if (root / "public").is_dir():
-        report["authored_word_layouts"] = check_authored_views(root, source)
+        if design.name == "mx_gemmini":
+            # The comparison above uses the older donor assembly. The modern
+            # Merlin source is tested with the same DSL as Atlas and Gemmini.
+            if importlib.util.find_spec("spec.dsl") is not None:
+                report["authored_word_layouts"] = check_authored_views(root, source)
+        else:
+            report["authored_word_layouts"] = check_authored_views(root, source)
     return report
 
 

@@ -1,19 +1,19 @@
 """MX operand assignments, per-lane reduction precision and quality criteria."""
 
 from dataclasses import dataclass
-from math import frexp, isfinite, ldexp
+from math import frexp, isfinite, ldexp, sqrt
 
-from lib.numerics.bf16_vector import (
-    clamped_exp, maximum, reciprocal_flush_underflow as vector_reciprocal,
-    reciprocal_square_root_flush_underflow,
-)
+from lib.numerics.bf16_exp_q12 import exponential_bf16
+from lib.numerics.bf16_lut import sqrt_q16
+from lib.numerics.bf16_vector import maximum
+from lib.numerics.bits import highest_set_bit
 from lib.numerics.e4m3 import E8M0, E8M0_FORMAT
 from lib.numerics.mx_rounding import e2m1, finite_code_value, floating_encoder, poisoned_code, scale_bf16
 from spec import BF16, Bool, E4M3_FORMAT, FP32_FORMAT, FloatFormat, Type, UInt, Unresolved, functional, numerical_model
-from spec.intent.numerics import Precision
 
 from .app import Applications
-from .isa import FormatSelector, MX_FP4, MX_FP6, MX_FP8
+from .isa_encoding import FormatSelector, MX_FP4, MX_FP6, MX_FP8
+
 
 # region 1. Block formats and workload assignments
 
@@ -140,6 +140,41 @@ def quantize_lane(value: BF16, scale: E8M0, format_code: FormatSelector,
 
 # endregion
 
+# MX BF16 vector variants from SpecIR 6b3ad220.
+RCP_TABLE = tuple(round(65536 / (1 + i / 128)) for i in range(128))
+lut_square_root = sqrt_q16(round(65536 * sqrt(1 + i / 128)) for i in range(128))
+
+
+@functional
+def clamped_exp(value: BF16) -> BF16:
+    if value & 0x8000 and 0x4300 <= (value & 0x7FFF) < 0x7F80:
+        return 0
+    return exponential_bf16(value, False)
+
+
+@functional
+def reciprocal_flush_underflow(value: BF16) -> BF16:
+    sign = value & 0x8000
+    exponent = (value >> 7) & 255
+    if exponent == 255:
+        return sign
+    if exponent == 0:
+        return sign | 0x7F80
+    fixed = RCP_TABLE[value & 127]
+    highest = highest_set_bit(fixed, 17)
+    adjusted = 254 + highest - 16 - exponent
+    if adjusted <= 0:
+        return sign
+    if adjusted >= 255:
+        return sign | 0x7F80
+    return sign | (adjusted << 7) | ((fixed >> (highest - 7)) & 127)
+
+
+@functional
+def reciprocal_square_root_flush_underflow(value: BF16) -> BF16:
+    return reciprocal_flush_underflow(lut_square_root(value))
+
+
 # region 3. Numerical realization and evaluation
 
 def lane_precision(dim):
@@ -162,12 +197,12 @@ def numerical_spec(dim, projection, applications=Applications):
     if projection not in PROJECTIONS or dim not in projection.decoder_meshes:
         raise ValueError("decoder projection format and mesh have no upstream workload profile")
     return numerical_model(
-        "MxNumerics", applications=applications, reference=Precision.uniform(FP32_FORMAT.dtype),
+        "MxNumerics", applications=applications, reference=FP32_FORMAT.dtype,
         fp6_weight_calibration=f"E3M2 codebook fit per {1 << FP6_LUT.codebook_log2_rows} columns, up to 50 iterations",
         fp6_activation_calibration=f"One fitted E3M2 codebook per tensor, replicated per {1 << FP6_LUT.codebook_log2_rows} rows",
         projection_choices=PROJECTIONS, projection=projection, attention=FP8_SINGLE, kv_cache=FP8_SINGLE,
         moe_expert_choices=(FP8_SINGLE, FP4_QUAD), moe_router=FP8_SINGLE, vpu=BF16,
-        vpu_lane_equations={"exp": clamped_exp, "rcp": vector_reciprocal,
+        vpu_lane_equations={"exp": clamped_exp, "rcp": reciprocal_flush_underflow,
                             "rsqrt": reciprocal_square_root_flush_underflow, "max": maximum},
         moe_fp4_weight_scale=BlockScale(exponent_shift=2), moe_fp4_activation_scale=E8M0_SCALE,
         operand_scale=E8M0_SCALE, requantize=quantize_lane, nearest_codebook_entry=nearest_codebook_entry,

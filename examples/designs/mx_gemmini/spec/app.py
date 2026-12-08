@@ -5,7 +5,7 @@ from functools import lru_cache
 from math import exp, fsum, isfinite
 
 from spec import FP32_FORMAT, application
-from spec.intent.workloads import GeneratedInputs, attention, matrix_product
+from spec.dsl.intent.workloads import GeneratedInputs, attention, matrix_product
 
 # region 1. Decoder layer inputs and projection shapes
 

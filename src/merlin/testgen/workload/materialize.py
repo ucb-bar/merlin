@@ -44,8 +44,12 @@ def write_workload(
     else:
         config += f"scaled = {str(scaled).lower()}\n"
         config += f"batched = {str(batched).lower()}\n"
+        if generator := test.get("generator"):
+            config += f"generator = {json.dumps(generator['algorithm'])}\n"
     (destination / "workload.toml").write_text(config)
     (destination / "model.py").write_text(LINEAR if linear else MODEL)
+    if not linear and test.get("generator"):
+        (destination / "inputs.json").write_text(json.dumps(test["inputs"]) + "\n")
     (destination / "requirements.json").write_text(
         json.dumps(
             {
@@ -60,7 +64,9 @@ def write_workload(
     )
 
 
-MODEL = """import random
+MODEL = """import json
+import random
+from pathlib import Path
 
 import torch
 from m2m.workload import Program
@@ -91,7 +97,11 @@ def build(params, *, seed):
         return torch.tensor([[rng.randint(-bound, bound) for _ in range(cols)]
                              for _ in range(rows)], dtype=torch.int8)
 
-    inputs = (matrix(params["m"], params["k"]), matrix(params["k"], params["n"]))
+    if params.get("generator"):
+        case = json.loads(Path(__file__).with_name("inputs.json").read_text())
+        inputs = tuple(torch.tensor(case[name], dtype=torch.int8) for name in ("lhs", "rhs"))
+    else:
+        inputs = (matrix(params["m"], params["k"]), matrix(params["k"], params["n"]))
     if params["batched"]:
         more = (matrix(params["m"], params["k"]), matrix(params["k"], params["n"]))
         return [Program("forward", BatchedProduct(), tuple(torch.stack(pair) for pair in zip(inputs, more)))]

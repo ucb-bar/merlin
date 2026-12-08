@@ -1,7 +1,9 @@
 """Run SpecIR's existing consumers on precisely the same four public files."""
 
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -17,7 +19,7 @@ def run_specir(tmp_path, target, script, *args):
     source = Path(source).resolve()
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(tmp_path),
            "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(source / "src"), str(source)])}
-    subprocess.run([os.environ.get("SPECIR_PYTHON", sys.executable), "-B", script, *args],
+    subprocess.run([os.environ.get("SPECIR_PYTHON", sys.executable), "-B", "-P", str(script), *map(str, args)],
                    check=True, cwd=tmp_path, env=env)
 
 
@@ -42,3 +44,101 @@ def test_public_configuration_and_catalog_match_authored_source(target, tmp_path
     adapter = design / "provenance/specir.py"
     run_specir(tmp_path, target, Path(__file__).with_name("check_source.py"), design / "spec",
                *(["--adapter", adapter] if adapter.is_file() else []))
+
+
+@pytest.mark.parametrize("target", ["atlas", "gemmini", "mx_gemmini"])
+def test_generate_from_authored_catalog(target, tmp_path):
+    from merlin.contracts import load_design
+    from merlin.contracts.authored import load_for_generation
+    from merlin.contracts.cli import main
+    from merlin.contracts.dialects.machine import isa_digest
+
+    source = os.environ.get("SPECIR_SOURCE")
+    if not source:
+        pytest.skip("set SPECIR_SOURCE to the current SpecIR checkout")
+    spec = ROOT / "examples/designs" / target / "spec"
+    native = load_for_generation(spec, source)
+    portable = load_design(spec)
+    assert isa_digest(native) == isa_digest(portable)
+    out = tmp_path / "machine"
+    assert main(["machine", str(spec), "--specir-source", source, "--out", str(out)]) == 0
+    catalog = json.loads((out / "dialect/isa/machine.json").read_text())
+    assert catalog["design_sha256"] == native.sha256
+    assert catalog["instructions"] == native.isa["instructions"]
+
+
+def test_mx_catalog_and_software_preserve_native_projection_packets(tmp_path):
+    run_specir(tmp_path, "gemmini", "-c", """
+import hashlib
+from pathlib import Path
+import sys
+from merlin.contracts.authored import load_package
+
+package = load_package(Path(sys.argv[1]))
+from _merlin_specir.app import Applications
+from _merlin_specir.config import MxGemminiConfig
+from _merlin_specir.isa import catalog, MxGemminiISA
+from _merlin_specir.nums import FP8_SINGLE
+from _merlin_specir.sw import Buffers, MxGemminiSoftware
+from spec.dsl.intent.isa import InstructionCatalog
+
+assert issubclass(MxGemminiISA, InstructionCatalog)
+config = MxGemminiConfig()
+software = MxGemminiSoftware.for_profile(config, FP8_SINGLE, catalog(config.row_bits), Applications)
+buffers = Buffers(0x100000, 0x200000, 0x300000, 0x400000, 0x500000)
+commands = software.mapping.lower(Applications.query_projection, buffers, first_loop=1)
+trace = "".join(f"{c.instruction.mask_match[1] >> 25} {c.rs1} {c.rs2}\\n" for c in commands)
+assert hashlib.sha256(trace.encode()).hexdigest() == "d75e1a30ddf015a204ec61dfcedb21208c22ff027e59111fa3b9fd2f4fd6d036"
+""", ROOT / "examples/designs/mx_gemmini/spec")
+
+
+def test_authored_workload_and_instruction_changes_reach_generators(tmp_path):
+    from merlin.contracts.cli import main
+
+    source = os.environ.get("SPECIR_SOURCE")
+    if not source:
+        pytest.skip("set SPECIR_SOURCE to the current SpecIR checkout")
+    spec = tmp_path / "spec"
+    shutil.copytree(ROOT / "examples/designs/gemmini/spec", spec, ignore=shutil.ignore_patterns("__pycache__"))
+    app = spec / "app.py"
+    app.write_text(app.read_text().replace("m=64, n=64, k=128", "m=3, n=5, k=17").replace(
+        "GeneratedInputs(seed=1)", "GeneratedInputs(seed=7)"
+    ))
+    isa = spec / "isa.py"
+    isa.write_text(isa.read_text().replace('"Invalidate frontend translations."', '"Invalidate translations for the example."'))
+    args = ["--specir-source", source]
+    test = tmp_path / "test"
+    assert main(["generate", str(spec), *args, "--case", "declared_workload", "--out", str(test)]) == 0
+    receipt = json.loads((test / "test.json").read_text())
+    case = receipt["case"]
+    assert (case["m"], case["n"], case["k"], case["seed"]) == (3, 5, 17, 7)
+    assert receipt["generator"]["algorithm"] == "shake256-small-integers-v1"
+    assert "app.py" in receipt["source_hashes"] and "public/app.py" in receipt["source_hashes"]
+    assert receipt["checks"]["reference_matches_mathematical_product"]
+    run_specir(tmp_path, "gemmini", "-c", """
+import json
+import sys
+from pathlib import Path
+from merlin.contracts.authored import load_package
+
+package = load_package(Path(sys.argv[1]))
+from _merlin_specir.app import GemminiApplication
+
+test = json.loads(Path(sys.argv[2]).read_text())
+kernel = GemminiApplication.matmul
+for name, tensor in zip(("lhs", "rhs"), kernel.inputs, strict=True):
+    assert [list(row) for row in kernel.generator.matrix(tensor)] == test["inputs"][name]
+""", spec, test / "test.json")
+    out = tmp_path / "machine"
+    assert main(["machine", str(spec), *args, "--out", str(out)]) == 0
+    catalog = json.loads((out / "dialect/isa/machine.json").read_text())
+    assert catalog["design_sha256"] == receipt["design_sha256"]
+    modes = {item["id"]: item for item in catalog["instructions"]}
+    assert modes["FLUSH"]["payloads"][0]["effect"] == "Invalidate translations for the example."
+    assert modes["LOOP_WS"]["compiler_use"]["policy"] == "forbidden"
+
+    cfg = spec / "config.py"
+    cfg.write_text(cfg.read_text().replace("mesh_dim: int = 16", "mesh_dim: int = 8"))
+    refused = tmp_path / "bad"
+    assert main(["machine", str(spec), *args, "--out", str(refused)]) == 2
+    assert not refused.exists()

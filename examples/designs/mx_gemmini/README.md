@@ -1,6 +1,6 @@
 # MX-Gemmini design description
 
-The authored [MX-Gemmini ISA](spec/isa.py) defines the mixed-precision RoCC instructions alongside the numerical, software and workload sources in `spec/`. Merlin reads the [compiler views](../../../docs/design-format.md) in `spec/public/`. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
+The authored [MX-Gemmini ISA](spec/isa.py) uses SpecIR's `InstructionCatalog` and the mixed-precision layouts in [isa_encoding.py](spec/isa_encoding.py). Generate from these sources with the current SpecIR checkout, or read the [portable compiler views](../../../docs/design-format.md) in `spec/public/`. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
 ```sh
 merlin design inspect examples/designs/mx_gemmini/spec

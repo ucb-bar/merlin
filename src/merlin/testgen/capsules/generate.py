@@ -217,7 +217,8 @@ def write_capsules(design, oot, *, programs=(), bundles=(), section_bundles=(), 
             f"# {design.name} derivation capsules\n\n[Manifest](index.json) · [Quantization](quantization.json)\n\n"
             "Each program has its input IR, candidate report, and a proof index into the shared proofs directory. "
             "Run `python -m pytest tests/capsules` in the OOT with the capture environment active. "
-            "Set `MERLIN_DESIGN_SPEC` to replay discovery against the authored files. "
+            "Set `MERLIN_DESIGN_SPEC` to replay discovery. For authored generation, use the projected "
+            "views or also set `MERLIN_DESIGN_SPECIR_SOURCE` to the trusted SpecIR checkout. "
             "Set `MERLIN_LEAN_PROJECT` and optionally `MERLIN_LAKE` for fresh kernel checks.\n\n"
             + "\n".join(links) + "\n")
         root.rename(out)
