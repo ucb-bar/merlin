@@ -756,6 +756,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     execution went (:class:`Decisions`), and the lift stops where a transfer it computes leaves that
     path. A branch with known operands runs as computed.
     """
+    if type(max_events) is not int or max_events < 0:
+        raise ValueError("max_events must be a nonnegative integer")
     m = target.machine
     state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32, image=program.segments)
     stack_top = None
@@ -991,6 +993,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                           "forms": dict(site["forms"]),
                           "fields": [{"name": f["name"], "form": f["form"], **st.to_json()} for f, st in site["fields"] if st.count],
                           "loops": [lp["id"] for lp in sorted(inner, key=lambda lp: len(lp["body"]))]})
+    commands = sum(site["count"] for site in sites.values())
     return {
         "schema": SCHEMA,
         "program": {"path": program.path, "sha256": program.sha256, "kind": program.kind,
@@ -1005,10 +1008,10 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                    "machine": {"xlen": m.xlen, "pc_unit": m.pc_unit, "delay_slots": m.delay_slots,
                                "extensions": m.extensions, "reset_zero": m.reset_zero,
                                "csr_storage": [f"0x{lo:x}-0x{hi:x}" for lo, hi in m.csr_storage]}},
-        "status": {**stop, "steps": steps, "commands": sum(s_["count"] for s_ in sites.values()),
+        "status": {**stop, "steps": steps, "commands": commands,
                    "registers": {_reg_name(target, r): v for r, v in enumerate(state.regs)
                                  if r and v is not None and not state.relative(state.reg_ids[r])},
-                   "events_kept": len(events), "truncated": len(events) >= max_events, "skipped_calls": skipped,
+                   "events_kept": len(events), "truncated": len(events) < commands, "skipped_calls": skipped,
                    "external_calls": external_calls,
                    "assumptions": decisions.rows(texts),
                    "memory_writes": written, "hardware_loops": dict(launches)},

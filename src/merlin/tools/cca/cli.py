@@ -129,6 +129,11 @@ def _lift(args) -> int:
 
 def _compare(args) -> int:
     result = api.compare(args.a, args.b, args.out)
+    coverage = result["coverage"]
+    print(f"{coverage['compared_axes']} axes compared, {len(coverage['unknown_axes'])} fields without full evidence")
+    if not coverage["complete"]:
+        for side, reason in coverage["stop"].items():
+            print(f"{side.upper()} stopped: {reason}")
     for d in result["differences"]:
         print(f"{d['axis']:<8} {d['key']:<40} {str(d['a'])[:40]:<42} {str(d['b'])[:40]}")
     for role in result.get("applicability", {}).get("roles", []):

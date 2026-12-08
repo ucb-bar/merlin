@@ -78,6 +78,13 @@ def test_lift_recovers_operands_fields_loops_and_rtl_links(setup):
     assert "LOAD_CMD" in (tmp / "out" / "report.html").read_text()
 
 
+@pytest.mark.parametrize(("limit", "kept", "truncated"), [(0, 0, True), (3, 3, True), (4, 4, False)])
+def test_lift_only_reports_truncation_when_events_were_omitted(setup, limit, kept, truncated):
+    tmp, facts, words, target = setup
+    record = api.lift(target=target, facts=facts, out=tmp / "limited", words=words, max_events=limit)
+    assert (record["status"]["events_kept"], record["status"]["truncated"]) == (kept, truncated)
+
+
 def test_delay_slot_runs_the_next_instruction_before_the_redirect(setup):
     tmp, facts, words, target = setup
     doc = json.loads(target.read_text())
@@ -120,6 +127,36 @@ def test_cli_show_and_compare(setup, capsys):
     assert "rs2 = x5 = 0x50, produced by:" in out and "operand.io_cmd_rs1.7_4" in out
     assert main(["cca", "compare", str(tmp / "a"), str(tmp / "a"), "--out", str(tmp / "cmp")]) == 0
     assert json.loads((tmp / "cmp" / "compare.json").read_text())["differences"] == []
+
+
+def test_comparison_distinguishes_unknown_and_missing_fields_from_agreement(setup):
+    import copy
+
+    from merlin.tools.cca.comparison import compare
+    from merlin.tools.cca.report import render_comparison
+
+    tmp, facts, words, target = setup
+    baseline = api.lift(target=target, facts=facts, out=tmp / "b", words=words)
+    candidate = copy.deepcopy(baseline)
+    site = next(site for site in candidate["sites"] if site["fields"])
+    field = site["fields"][0]
+    key = f"{site['role'] or 'unbound'}.{field['name']}"
+    field["unknown"] = 1
+    candidate["status"]["reason"] = "step budget of 1 instructions reached"
+
+    result = compare(baseline, candidate)
+    coverage = result["coverage"]
+    assert not coverage["complete"]
+    assert coverage["compared_axes"] == len(result["differences"]) + len(result["agreements"])
+    assert any(row["key"] == key and "unknown value" in row["b"] for row in coverage["unknown_axes"])
+    assert all(row["key"] != key for row in result["agreements"] + result["differences"])
+    assert "Comparison coverage" in render_comparison(result)
+
+    for row in candidate["sites"]:
+        row["fields"] = []
+    result = compare(baseline, candidate)
+    assert any(row["key"] == key and row["b"] == "field not observed"
+               for row in result["coverage"]["unknown_axes"])
 
 
 def test_roles_must_name_decoded_commands(setup):

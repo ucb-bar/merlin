@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Iterable
 
 from merlin.tools.cca import api
-from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target
+from merlin.tools.cca.lifting import ExecutedPath, _entry_pc, load_elf, load_target
 from merlin.tools.cca.lifting import lift as lift_program
 
 SCHEMA = "merlin.cca_oracle"
@@ -81,15 +81,19 @@ class Trace:
     complete: bool
     entry_registers: dict  # register index -> value
     path: ExecutedPath = field(default_factory=ExecutedPath)
+    entry_found: bool = True
 
 
 def _spike(lines: Iterable[str], hart: int):
     """``(pc, word, reads, writes)`` per committed instruction; Spike prints writes only."""
     core = f"{hart}:"
     for line in lines:
-        if not line.startswith("core"):
+        # The simulator or program may print a fragment before the commit logger
+        # writes its record, especially when stdout and stderr share a stream.
+        start = line.find("core ")
+        if start < 0:
             continue
-        parts = line.split()
+        parts = line[start:].split()
         if len(parts) < 5 or parts[1] != core or not parts[2].isdigit():  # not a commit line (``-l`` prints both)
             continue
         writes, i = [], 5
@@ -115,11 +119,11 @@ def _verilator(lines: Iterable[str], hart: int):
 
 
 def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None = None, hart: int = 0,
-             limit: int | None = None, skip: Iterable[int] = ()) -> Trace:
+             limit: int | None = None, skip: Iterable[int] = (), stop: Iterable[int] = ()) -> Trace:
     """The commands in a trace; the window is incomplete when it holds more than ``limit`` commands.
 
     With ``entry``, only commands from the first instruction at ``entry`` until the return to its
-    caller count; the return address is the address after the instruction that transferred there.
+    caller or a configured terminal address in `stop` count. EOF before either is incomplete.
     The path leaves out what runs inside a call (``jal`` with a link) to a ``skip`` address, as the
     lift skips such calls.
     """
@@ -127,6 +131,7 @@ def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None =
         raise ValueError(f"engine must be one of {', '.join(ENGINES)}")
     retired = _spike(lines, hart) if engine == "spike" else _verilator(lines, hart)
     skip = frozenset(skip)
+    stop = frozenset(stop)
     regs: dict[int, int] = {0: 0}
     out, inside, back, prev, at_entry = [], entry is None, None, None, {}
     path = ExecutedPath()
@@ -141,7 +146,7 @@ def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None =
                     back = prev[0] + (4 if prev[1] & 3 == 3 else 2)
             else:
                 prev = (pc, word)
-        elif pc == back:
+        elif pc == back or pc in stop:
             return Trace(out, True, at_entry, path)
         if inside:
             if pending is not None:
@@ -168,7 +173,7 @@ def commands(lines: Iterable[str], engine: str = "spike", *, entry: int | None =
                 regs.pop(rd, None)
             else:
                 regs[rd] = value
-    return Trace(out, True, at_entry, path)
+    return Trace(out, entry is None, at_entry, path, entry_found=inside)
 
 
 def entry_registers(trace: Trace) -> dict[str, int]:
@@ -197,10 +202,13 @@ def compare(trace: Trace, lifted: dict) -> dict:
     executed, trace_complete = trace.commands, trace.complete
     events = lifted_commands(lifted)
     status = lifted["status"]
+    words = {site["pc"]: int(site["word"], 16) for site in lifted.get("sites", ()) if "word" in site}
     matched, unknown, mismatch = 0, 0, None
     for x, e in zip(executed, events):
         wrong = [k for k, o in e["operands"].items()
                  if o["value"] is not None and x.operands.get(k) is not None and o["value"] != x.operands[k]]
+        if e["pc"] in words and x.word != words[e["pc"]]:
+            wrong.insert(0, "word")
         if x.pc != e["pc"] or wrong:
             mismatch = {"index": matched, "executed": x.to_json(), "lifted": _event_json(e),
                         "differs": ["pc"] * (x.pc != e["pc"]) + wrong}
@@ -213,6 +221,8 @@ def compare(trace: Trace, lifted: dict) -> dict:
     early = len(events) < len(executed)
     if mismatch is not None:
         verdict, why = "mismatch", f"command {mismatch['index']}: {', '.join(mismatch['differs'])}"
+    elif not trace.entry_found:
+        verdict, why = "incomplete trace", "the trace never reached the requested entry"
     elif status["reason"].startswith("left the executed path"):
         verdict, why = "diverged", status["reason"]
     elif status.get("truncated"):
@@ -220,6 +230,8 @@ def compare(trace: Trace, lifted: dict) -> dict:
     elif early and not _explicit(status["reason"]):
         verdict, why = "silent stop", f"stopped after {len(events)} commands ({status['reason']}) " \
                                       f"while the execution issued {'more than ' * (not trace_complete)}{len(executed)}"
+    elif not trace_complete:
+        verdict, why = "incomplete trace", "the trace ended before the entry returned or reached a terminal call"
     else:
         verdict, why = "ok", "stopped explicitly" if early else "issued every command of the execution"
     traced = [a for a in status.get("assumptions", ()) if a.get("from") == "trace"]
@@ -244,8 +256,9 @@ def check(*, elf: Path, target: Path, facts: Path, trace: Path, engine: str = "s
     tgt = load_target(Path(target), Path(facts))
     program = load_elf(Path(elf), object_base=tgt.object_base)
     skip = {program.symbols[s] for s in tgt.skip_calls if s in program.symbols}
+    stop = {program.symbols[s] for s in tgt.stop_calls if s in program.symbols}
     with open(trace, errors="replace") as lines:
-        run = commands(lines, engine, entry=program.symbols[entry or "main"], skip=skip)
+        run = commands(lines, engine, entry=_entry_pc(program, entry), skip=skip, stop=stop)
     registers = {**entry_registers(run), **(registers or {})}
     path = run.path if follow else None
     if out is not None:

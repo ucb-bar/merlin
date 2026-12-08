@@ -142,3 +142,28 @@ def test_a_full_lift_reaches_the_end_of_the_program_and_a_departure_from_the_pat
     assert compare(EXECUTED, lifted([LOAD_EVENT, STORE_EVENT], "step budget of 9 instructions reached"))["full"] is False
     r = compare(EXECUTED, lifted([LOAD_EVENT], "left the executed path at bne a0, a1, +8: execution 2 went to 0x10"))
     assert (r["verdict"], r["full"]) == ("diverged", False)
+
+
+def test_trace_without_the_entry_or_its_return_cannot_prove_a_match():
+    result = lifted([LOAD_EVENT, STORE_EVENT], "returned from the entry")
+    missing = commands(spike_trace(), entry=0x1234)
+    assert compare(missing, result)["verdict"] == "incomplete trace"
+    truncated = commands(spike_trace()[:-2], entry=0x1014)
+    assert len(truncated.commands) == 2 and not truncated.complete
+    verdict = compare(truncated, result)
+    assert verdict["verdict"] == "incomplete trace" and not verdict["full"]
+    assert commands(spike_trace()[:-2], entry=0x1014, stop={0x1020}).complete
+
+
+def test_oracle_checks_the_instruction_word_at_each_command():
+    result = lifted([LOAD_EVENT, STORE_EVENT], "returned from the entry")
+    result["sites"] = [{"pc": 0x1018, "word": f"0x{LOAD ^ (1 << 25):08x}"}]
+    verdict = compare(EXECUTED, result)
+    assert verdict["verdict"] == "mismatch"
+    assert verdict["first_mismatch"]["differs"] == ["word"]
+
+
+def test_spike_commit_record_can_follow_a_diagnostic_on_the_same_line():
+    lines = ["Gemmini result 16 16 " + line if line.startswith("core") else line for line in spike_trace()]
+    trace = commands(lines, "spike", entry=0x1014)
+    assert trace.complete and trace.commands == COMMANDS

@@ -209,6 +209,16 @@ def render_comparison(result: dict) -> str:
 
     rows = [[_e(d["axis"]), f"<code>{_e(d['key'])}</code>", fmt(d["a"]), fmt(d["b"])] for d in result["differences"]]
     same = [[_e(d["axis"]), f"<code>{_e(d['key'])}</code>", fmt(d["a"])] for d in result["agreements"]]
+    coverage = result.get("coverage")
+    evidence = ""
+    if coverage is not None:
+        unknown = [[_e(row["key"]), _e(row["a"] or "observed"), _e(row["b"] or "observed")]
+                   for row in coverage["unknown_axes"]]
+        status = "Both lifts reached the end of their entry." if coverage["complete"] else "At least one lift stopped early."
+        evidence = _section("coverage", "Comparison coverage", "Counts describe the executions that were lifted.",
+                            f"<p>{status} {coverage['compared_axes']} axes compared.</p>"
+                            f"<p>A stopped at {_e(coverage['stop']['a'])}. B stopped at {_e(coverage['stop']['b'])}.</p>"
+                            + _table(unknown, ["uncompared field", "A", "B"]))
     app = result.get("applicability")
     capability = ""
     if app:
@@ -228,7 +238,7 @@ def render_comparison(result: dict) -> str:
                               "field both implementations set differently.",
                               _table(role_rows, ["role", "commands", "used", "candidates", "decoded, used by neither"])
                               + _table(field_rows, ["field", "A", "B", "declared bits", "RTL readers"]))
-    body = (capability + _section("differences", "Differences", "Axes on which the two implementations differ.",
+    body = (evidence + capability + _section("differences", "Differences", "Axes on which the two implementations differ.",
                      _table(rows, ["axis", "key", "A", "B"]))
             + _section("agreements", "Agreements", "Axes on which they agree.", _table(same, ["axis", "key", "value"])))
     return _page("Kernel comparison", f"A = {result['a']}   B = {result['b']}", body)
