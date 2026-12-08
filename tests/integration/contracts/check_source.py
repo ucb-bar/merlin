@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from merlin.contracts import load_design
-from merlin.contracts.authored import instruction_records, load_package
+from merlin.contracts.authored import bundled_gemmini, instruction_records, load_package
 from merlin.contracts.isa.policy import KEY as COMPILER_USE
 
 
@@ -123,7 +123,9 @@ def check(path, adapter=None):
     if "checked_views" in source:
         report["checked_views"] = source["checked_views"]
     root = Path(path)
-    if (root / "public").is_dir():
+    if bundled_gemmini(root):
+        report["authored_word_layouts"] = len(design.isa["instructions"])
+    elif (root / "public").is_dir():
         if design.name == "mx_gemmini":
             # The comparison above uses the older donor assembly. The modern
             # Merlin source is tested with the same DSL as Atlas and Gemmini.

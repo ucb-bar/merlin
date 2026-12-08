@@ -1,6 +1,6 @@
 # Shared design descriptions
 
-The Atlas, Gemmini and MX-Gemmini `spec/` directories contain the authored SpecIR source. The compiler projections live in `spec/public/` as four public views and a shared `config.py`. Merlin reads those declarations using the Python standard library. Give `load_design` or a Merlin command either the `spec/` directory or the public directory itself. Exported and custom designs can still put the public views directly in a single directory.
+Gemmini's authored Python files in `examples/designs/gemmini/spec/` build its compiler contract using Merlin and the Python standard library. Give that directory directly to Merlin. Atlas and MX-Gemmini retain compiler views in `spec/public/`. The declarations below describe the flat format used by portable exports and custom designs. Merlin reads those files as data.
 
 | File | Public declaration | Responsibility |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ The emitted scalar record has `name`, `arguments`, `result` and `expression`, th
 
 `isa.py` uses `fields` for rows of `(name, low bit, width, optional constraints)`. Shared layouts are declared once and referenced by instruction records. Those records retain the operand and payload structure used by SpecIR's native instruction codec. The public codec validates layout, bounds, alignment, selector consistency and decoder priority. It does not evaluate the hardware's command preconditions or completion events.
 
-`load_design(path)` parses public declarations without executing modules. `write_design(design, fresh_path)` exports the public format as a flat directory, including configuration when present. The semantic digest covers all resolved views and configuration data. The file hashes identify the public inputs used by the compiler.
+`load_design(path)` assembles the Gemmini spec shipped with the checkout and parses portable declarations as data. `write_design(design, fresh_path)` exports the public format as a flat directory, including configuration when present. The semantic digest covers all resolved views and configuration data. The file hashes identify the public inputs used by the compiler.
 
 ## Inspect and generate a test
 
@@ -76,11 +76,11 @@ python tests/integration/contracts/check_source.py examples/designs/atlas/spec -
 python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py
 ```
 
-`check_source.py` assembles the selected SpecIR design and compares instruction order, encodings, operand constraints, register effects and payloads alongside the configuration and facts selected by each adapter. It also imports the checked-in authored views and compares their word layouts with the source assembly. Atlas and Gemmini use `spec/isa_encoding.py` to assemble the catalog. Merlin reads those assembled fields from `spec/public/isa.py`.
+`check_source.py` assembles the selected SpecIR design and compares instruction order, encodings, operand constraints, register effects and payloads alongside the configuration and facts selected by each adapter. It also imports the checked-in authored views and compares their word layouts with the source assembly. Atlas and Gemmini use `spec/isa_encoding.py` to assemble the catalog. Merlin reads Gemmini's encodings directly from the standalone specification.
 
 The report lists public encoding extensions, including Atlas's legacy `DMA_CONFIG_ANY.channel` field and MX-Gemmini's RTL payload subfields. Atlas's base address remains shared. The selected MX RTL has no decoder for `MX_READ_SMEM`, so Merlin marks that form disabled. Separate checks compare Gemmini's scalar equations and the MX native projection packet trace.
 
-To regenerate the machine dialects and a Gemmini reference case from the public files, run from the Merlin checkout:
+To regenerate the machine dialects and a Gemmini reference case from the checked-in designs, run from the Merlin checkout:
 
 ```sh
 for target in atlas gemmini mx_gemmini; do
@@ -103,27 +103,27 @@ merlin design generate examples/designs/gemmini/spec --case partial_tiles \
 
 MX-Gemmini separates floating-point numerical precision from packed operand storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts remain `None` with an explicit requirement, rather than guessed values. The capacity check does not establish bank-conflict freedom, native-loop legality, internal arithmetic layout, or space for scale/codebook windows.
 
-The standalone test puts the authored and public views beside the reader and reference generator. Python runs with `-I -S` to verify that Merlin loads all three public descriptions and generates Gemmini's integer test independently of SpecIR and site packages.
+The standalone test runs Python with `-I -S` to load Gemmini's authored spec and the other two portable descriptions, generate a Gemmini integer test, and round-trip a snapshot.
 
 Instruction effects, aliasing, lifetimes and numerical equivalence must be bound and checked before these descriptions can justify fusion. A description's presence or a successful encoding check does not establish those properties. Unresolved requirements stay in their owning views, and unsupported numerical execution raises an error.
 
 The optional integration tests use `SPECIR_SOURCE` for Atlas and Gemmini and `SPECIR_MX_SOURCE` for MX-Gemmini. Set `SPECIR_PYTHON` to override the interpreter. The source revisions and projection scope are recorded in each design's `provenance/sources.json`.
 
-## Generate from the authored SpecIR
+## Export a portable snapshot
 
-Atlas, Gemmini and MX-Gemmini expose an `ISA` built with SpecIR's `InstructionCatalog`. Their word and payload layout declarations are in `spec/isa_encoding.py`. Use the current Atlas/Gemmini SpecIR checkout for all three Merlin authored packages. The older MX checkout is used by the independent source comparison. Merlin's target bindings live in `src/merlin/contracts/specir/`. The export records its input hashes in `sources.json`.
+Generate a Gemmini snapshot from its standalone authored files. The export saves the compiler views and their source hashes under the selected output directory.
 
 ```sh
 SPEC=examples/designs/gemmini/spec
 OUT=out/scratch/authored-gemmini
-merlin design export "$SPEC" --specir-source "$SPECIR_SOURCE" --out "$OUT/spec"
+merlin design export "$SPEC" --out "$OUT/spec"
 merlin design machine "$OUT/spec" --out "$OUT/machine"
 merlin design generate "$OUT/spec" --case declared_workload --out "$OUT/reference"
 merlin oot new "$OUT/oot" --target gemmini --flavor xdsl --levels tile,isa --design "$OUT/spec"
 ```
 
-`machine`, `generate`, `workload`, `inspect`, `capsules` and `oot new` also accept `--specir-source` directly with the authored `spec/` path. This option imports trusted Python from the selected SpecIR checkout and design package in a child process. The regular loader reads portable views with no SpecIR dependency. Use `MERLIN_TUTORIAL_SPECIR_SOURCE` to try the authored workflow in Notebook 02.
+Notebook 02 runs this export and replays the generated tests. Gemmini derives geometry, instruction records, the raw integer equations and workload inputs from the files in `spec/`. The standalone matrix case uses SHAKE256 inputs and checks the result against an independent mathematical product. The partial tile and three-panel cases use fixed seeds.
 
-The export builds the ISA in source order, reads the selected application matrix shape and seed, checks authored geometry against the platform profile, and retains Merlin's instruction policies and platform bindings. Gemmini's raw integer equations come from `nums.py`, and its declared matrix case uses the application’s deterministic SHAKE256 inputs. Merlin still checks exact results against an independent mathematical product. Supplemental cases such as `partial_tiles` use Merlin's deterministic fixtures. Profile geometry changes require an updated platform binding. Atlas and MX-Gemmini can generate machine dialects from their authored catalogs. The whole-workload exact-integer generator applies to Gemmini.
+Atlas and MX-Gemmini also accept `--specir-source` on `export`, `machine`, `generate`, `workload`, `inspect`, `capsules` and `oot new`. The option loads a trusted SpecIR checkout in a child process. The existing target bindings are under `src/merlin/contracts/specir/`.
 
 Gemmini's extended numerical and software views bind accumulator exits to ISA fields and workload regression policies. The runnable commands for machine dialect generation, PyTorch capture, ATen coverage, dispatch analysis and regression are in [Deriving compiler artifacts](design-derivation.md).

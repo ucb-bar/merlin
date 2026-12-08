@@ -4,13 +4,12 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import random
-import shutil
 
 import pytest
 
 from merlin.common.digest import canonical_sha256, write_pretty_json
 from merlin.compiler.frontend import ir
-from merlin.contracts import load_design
+from merlin.contracts import load_design, write_design
 from merlin.oot.grading import families
 from merlin.oot.grading.probe import draw, probe
 from merlin.testgen.family_profile import _source_pattern, _residual_patterns, workload_profile
@@ -50,9 +49,7 @@ def test_selected_phases_and_execution_counts_change_observations(tmp_path):
 
 
 def test_agent_probe_and_manifest_use_the_same_profile(tmp_path, monkeypatch):
-    spec = tmp_path / "spec"
-    shutil.copytree(SPEC / "public", spec)
-    (spec / "app.py").write_text("APPLICATION = " + repr(app(["initial"]).application))
+    spec = write_design(app(["initial"]), tmp_path / "spec")
     design = load_design(spec)
     bundle = FIXTURES / "session-int8"
     expected = workload_profile(design, [bundle])

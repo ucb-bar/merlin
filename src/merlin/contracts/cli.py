@@ -147,12 +147,12 @@ def register(subparsers):
     generate.add_argument("--case", required=True)
     generate.add_argument("--out", type=Path, required=True)
     generate.set_defaults(func=_checked(_generate))
-    export = subparsers.add_parser("export", help="export portable compiler views from trusted SpecIR")
+    export = subparsers.add_parser("export", help="write a portable design snapshot")
     export.add_argument("spec", type=Path)
     export.add_argument("--out", type=Path, required=True)
     export.set_defaults(func=_checked(_export))
     for command in (capsules, workload, machine, inspect, generate, export):
-        command.add_argument("--specir-source", type=Path, required=command is export,
+        command.add_argument("--specir-source", type=Path,
                              help="trusted SpecIR checkout used to assemble the authored design")
 
 

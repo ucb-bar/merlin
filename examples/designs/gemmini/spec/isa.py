@@ -1,21 +1,30 @@
 """Gemmini RoCC instructions, register payloads and software-visible effects."""
 
-from spec.dsl.intent.isa import InstructionCatalog
-from .isa_encoding import GemminiEncoding, COMPUTE_PRELOADED, COMPUTE_ACCUMULATE, PRELOAD
+from copy import deepcopy
+
+from merlin.contracts.isa.encoding import validate_modes
+
+from .isa_encoding import COMPUTE_ACCUMULATE, COMPUTE_PRELOADED, PRELOAD, XLEN, GemminiEncoding, payload
 
 
-class GemminiISA(InstructionCatalog):
+class GemminiISA:
     """RoCC commands in decode order for the advertised tile and memory sizes."""
 
     def __init__(self, *, tile_extent=16, scratchpad_rows=16384, accumulator_rows=1024):
-        super().__init__()
         encoding = GemminiEncoding(tile_extent, scratchpad_rows, accumulator_rows)
-        self.rocc_commands = self.family(encoding.rocc_word)
+        self._instructions = []
 
         self.config_and_tiles(encoding.config, encoding.tiles)
         self.matrix_loop(encoding.matrix)
         self.convolution_loop(encoding.ConvolutionLoop)
         self.control(encoding.Control)
+
+    def add(self, mnemonic, funct, forms):
+        self._instructions.append(GemminiEncoding.instruction(mnemonic, funct, forms, len(self._instructions)))
+
+    def build(self):
+        validate_modes(self._instructions)
+        return deepcopy(self._instructions)
 
     def config_and_tiles(self, config, tiles):
         forms = (
@@ -25,7 +34,7 @@ class GemminiISA(InstructionCatalog):
             config.normalization("Set normalization constants.", availability="disabled",
                                  requirement="Normalization is unavailable in this ISA profile."),
         )
-        self.rocc_commands("CONFIG", funct=0, payloads=forms)
+        self.add("CONFIG", 0, forms)
         for mnemonic, funct in {"MVIN2": 1, "MVIN": 2, "MVIN3": 14}.items():
             self.command(mnemonic, funct, tiles.move_in, "Load a host tile into local rows.", payload_name="move_in")
         self.command("MVOUT", 3, tiles.move_out, "Store local rows to host.")
@@ -63,8 +72,8 @@ class GemminiISA(InstructionCatalog):
 
     def command(self, mnemonic, funct, layout, effect, *, payload_name=None, **profile):
         """Match the RoCC funct field and interpret rs1/rs2 using this register layout."""
-        payload = GemminiEncoding.host_registers(payload_name or mnemonic.lower(), effect, registers=layout, **profile)
-        self.rocc_commands(mnemonic, funct=funct, payloads=(payload,))
+        form = payload(payload_name or mnemonic.lower(), effect, registers=layout, **profile)
+        self.add(mnemonic, funct, (form,))
 
     def register_pair_command(self, mnemonic, funct, rs1_field, rs2_field):
         layout = GemminiEncoding.host_register_pair(rs1_field, rs2_field)

@@ -93,6 +93,8 @@ assert hashlib.sha256(trace.encode()).hexdigest() == "d75e1a30ddf015a204ec61dfce
 
 
 def test_authored_workload_and_instruction_changes_reach_generators(tmp_path):
+    from merlin.contracts import write_design
+    from merlin.contracts.authored import _load_gemmini
     from merlin.contracts.cli import main
 
     source = os.environ.get("SPECIR_SOURCE")
@@ -106,31 +108,33 @@ def test_authored_workload_and_instruction_changes_reach_generators(tmp_path):
     ))
     isa = spec / "isa.py"
     isa.write_text(isa.read_text().replace('"Invalidate frontend translations."', '"Invalidate translations for the example."'))
-    args = ["--specir-source", source]
+    design = _load_gemmini(spec)
+    snapshot = write_design(design, tmp_path / "snapshot")
     test = tmp_path / "test"
-    assert main(["generate", str(spec), *args, "--case", "declared_workload", "--out", str(test)]) == 0
+    assert main(["generate", str(snapshot), "--case", "declared_workload", "--out", str(test)]) == 0
     receipt = json.loads((test / "test.json").read_text())
     case = receipt["case"]
     assert (case["m"], case["n"], case["k"], case["seed"]) == (3, 5, 17, 7)
     assert receipt["generator"]["algorithm"] == "shake256-small-integers-v1"
-    assert "app.py" in receipt["source_hashes"] and "public/app.py" in receipt["source_hashes"]
+    assert "app.py" in receipt["source_hashes"] and "app.py" in design.source_hashes
     assert receipt["checks"]["reference_matches_mathematical_product"]
     run_specir(tmp_path, "gemmini", "-c", """
 import json
 import sys
 from pathlib import Path
-from merlin.contracts.authored import load_package
+from spec import SInt
+from spec.dsl.intent.workloads import GeneratedInputs, TensorInput
 
-package = load_package(Path(sys.argv[1]))
-from _merlin_specir.app import GemminiApplication
-
-test = json.loads(Path(sys.argv[2]).read_text())
-kernel = GemminiApplication.matmul
-for name, tensor in zip(("lhs", "rhs"), kernel.inputs, strict=True):
-    assert [list(row) for row in kernel.generator.matrix(tensor)] == test["inputs"][name]
-""", spec, test / "test.json")
+test = json.loads(Path(sys.argv[1]).read_text())
+case = test["case"]
+generator = GeneratedInputs(seed=case["seed"])
+for key, name, shape in zip(("lhs", "rhs"), test["generator"]["inputs"],
+                            ((case["m"], case["k"]), (case["k"], case["n"])), strict=True):
+    tensor = TensorInput(name, SInt(8), shape)
+    assert [list(row) for row in generator.matrix(tensor)] == test["inputs"][key]
+""", test / "test.json")
     out = tmp_path / "machine"
-    assert main(["machine", str(spec), *args, "--out", str(out)]) == 0
+    assert main(["machine", str(snapshot), "--out", str(out)]) == 0
     catalog = json.loads((out / "dialect/isa/machine.json").read_text())
     assert catalog["design_sha256"] == receipt["design_sha256"]
     modes = {item["id"]: item for item in catalog["instructions"]}
@@ -139,6 +143,7 @@ for name, tensor in zip(("lhs", "rhs"), kernel.inputs, strict=True):
 
     cfg = spec / "config.py"
     cfg.write_text(cfg.read_text().replace("mesh_dim: int = 16", "mesh_dim: int = 8"))
-    refused = tmp_path / "bad"
-    assert main(["machine", str(spec), *args, "--out", str(refused)]) == 2
-    assert not refused.exists()
+    resized = _load_gemmini(spec)
+    assert resized.configuration["parameters"]["mesh_dim"] == 8
+    assert resized.software["mappings"]["matmul"]["tile"] == [8, 8, 8]
+    assert resized.isa["configuration_sha256"] != design.isa["configuration_sha256"]

@@ -1,46 +1,13 @@
 {
   "source_project": "SpecIR",
   "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
-  "source_selection": "Authored Gemmini declarations copied from specir-main. The authored_files entries identify any local edits in copied dependencies. The source assembly report also identifies files used by the selected checkout.",
-  "status": "Shared public four-view format. Raw integer matrix testing is implemented for Gemmini. Unsupported execution and private hardware bindings are explicit.",
-  "files": [
-    {
-      "path": "spec/public/app.py",
-      "source_path": "examples/designs/gemmini/spec/app.py",
-      "source_sha256": "7ee90b58667032d868db87ec33d3bf0019a9aeb50651200800e7617dbbbe9e1b",
-      "sha256": "71cde8609a5ca4a5d16ef7c7be8ac3b8d8311b2b20c080e10dc7780325d7e58e"
-    },
-    {
-      "path": "spec/public/config.py",
-      "source_path": "examples/designs/gemmini/spec/config.py",
-      "source_sha256": "266507857c39f6b99f125ea949de216f455f8cd6fbbe67df4102690426e73f32",
-      "sha256": "9717848fe70c49522308fe5791e8b7925a94a43b3bf3fc7bde38df242a59854e"
-    },
-    {
-      "path": "spec/public/isa.py",
-      "source_path": "examples/designs/gemmini/spec/isa.py",
-      "source_sha256": "adec51553014f9182db4535e6f692871bb39d859dd8c075a8f7bf0a704253d98",
-      "sha256": "c71af5113a55c0f4f4b518f3766cfdcbe0fbc05ff60ae32987eb8b627e368339"
-    },
-    {
-      "path": "spec/public/nums.py",
-      "source_path": "examples/designs/gemmini/spec/nums.py",
-      "source_sha256": "4c7e3ccd618c5e11233f756524f9f46ed272f57a9e1de8a5a34becde270851e4",
-      "sha256": "95b8b389b4f06aa7f8de742db362b42a55b2f0e291104bf17c537123a7ecfb83"
-    },
-    {
-      "path": "spec/public/sw.py",
-      "source_path": "examples/designs/gemmini/spec/sw.py",
-      "source_sha256": "6b9dfb44ff7d9734c57046385a1daf743af934af2ee7f6aadfb4463783df04d8",
-      "sha256": "4879838a9f80ee47729385eaf52c066e49f4df3c1a9179222c3ddf388f273e95"
-    }
-  ],
+  "source_selection": "Gemmini declarations adapted from SpecIR into a standalone compiler spec.",
+  "status": "Standalone Gemmini compiler declarations. Private SpecIR is used for source conformance.",
   "notices": [
     "LICENSE"
   ],
   "public_format": "merlin.design",
   "derived_instruction_catalog_sha256": "f01352f6c97d3ddfde9940b9e55119de1675631157dbafe6fcdf065734637c69",
-  "public_isa_sha256": "c2d0b020a4ce1e0f2d67b60f2eff5ea17cabd2233da83efa9e3eba97c62f3f2f",
   "migration_sources": {
     "accumulator_scale_and_relu": "gemmini-refactored@9c6dfe8d, src/gemmini/conversion/from_interface.py; gemmini-rocc-tests/include/gemmini_params.h ACC_SCALE",
     "evaluation": "merlin-full-model@e7df771e8, examples/gemmini/numerics and examples/gemmini/protocol/recipes",
@@ -49,7 +16,7 @@
   "configuration_agreement": {
     "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
     "target": "gemmini",
-    "design_sha256": "f5c234a746fa7e2ecf9a29a8fdc23a75ca58da651442cd7d53dd0b63e285c324",
+    "design_sha256": "42b66787397bb3ac79a6d980d3dcd9a98e9d012ed56fd11a6bf80305963ab8d8",
     "checked": {
       "constants": 16,
       "parameters": 3,
@@ -84,7 +51,7 @@
       "config.py": "266507857c39f6b99f125ea949de216f455f8cd6fbbe67df4102690426e73f32",
       "isa_encoding.py": "2b92a202ec866fb58f79948cbae69330d4b659a3236a398c6c883306c38318d4",
       "sys.py": "dd8f721a788ac0be14949da09eb31f58e778bb5df9d4a0fb68b5eab4e316c995",
-      "block/systolic_array.py": "6c691d4c6fcfffcabd073d957ce5994dc41f9005075dc367ec5a8a06f7b6d5b4"
+      "block/systolic_array.py": "b73622c8c378263a567997feffbceeaaf033dbd0e91375ca5b647748c6abcb0a"
     },
     "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
     "checked_views": [
@@ -93,8 +60,11 @@
       "numerical widths",
       "model tensor ABIs"
     ],
+    "authored_word_layouts": 27,
     "command": "python tests/integration/contracts/check_source.py examples/designs/gemmini/spec --adapter examples/designs/gemmini/provenance/specir.py",
-    "authored_word_layouts": 27
+    "source_worktree_modified": [
+      "block/systolic_array.py"
+    ]
   },
   "source_dependencies": [
     {
@@ -109,46 +79,52 @@
   "authored_files": [
     {
       "path": "spec/__init__.py",
-      "sha256": "ae13b555d6a2d365e244ea7a5b0b26c2ef6cdf71d2a0416130487e1b6601bd7f",
+      "sha256": "55021fe2fe0fbe8d17d611c8c63300da375e967e0122355e76815c6c7f3b1d4e",
       "source_path": "examples/designs/gemmini/spec/__init__.py",
       "source_sha256": "73d36901d928eeaddab6bd8dfb6cb0e77717d3e4f9993f7eaa4d5f34039658d1",
-      "adaptation": "Resolve the exact donor architecture import from _support."
-    },
-    {
-      "path": "spec/_support/arch.py",
-      "source_path": "examples/designs/gemmini/spec/arch.py",
-      "sha256": "16e437d9f14365e88111ad1d13e158e79da8439cc525ede40f0461877bb2cb65"
+      "adaptation": "Assemble the standalone views and apply Merlin's hardware-loop emission policy."
     },
     {
       "path": "spec/app.py",
       "source_path": "examples/designs/gemmini/spec/app.py",
-      "sha256": "7ee90b58667032d868db87ec33d3bf0019a9aeb50651200800e7617dbbbe9e1b"
+      "sha256": "a6e15703733402f28a8757dcb7ad7e9d6f3af350871ec138a379ad0443a8e098",
+      "source_sha256": "7ee90b58667032d868db87ec33d3bf0019a9aeb50651200800e7617dbbbe9e1b",
+      "adaptation": "Declare workloads with local Python types and retain Merlin capture and regression bindings."
     },
     {
       "path": "spec/config.py",
       "source_path": "examples/designs/gemmini/spec/config.py",
-      "sha256": "266507857c39f6b99f125ea949de216f455f8cd6fbbe67df4102690426e73f32"
+      "sha256": "634d8ad7e5243e4290795536aca0aa92956c1e2d4cdea89afdc9198cdcc8c21b",
+      "source_sha256": "266507857c39f6b99f125ea949de216f455f8cd6fbbe67df4102690426e73f32",
+      "adaptation": "Export the selected profile and derive compiler geometry from GemminiConfig."
     },
     {
       "path": "spec/isa.py",
       "source_path": "examples/designs/gemmini/spec/isa.py",
-      "sha256": "adec51553014f9182db4535e6f692871bb39d859dd8c075a8f7bf0a704253d98"
+      "sha256": "c82b875102a925aeaa8baa403922154470b42a18bdecfcb2719ccfd927bf6241",
+      "source_sha256": "adec51553014f9182db4535e6f692871bb39d859dd8c075a8f7bf0a704253d98",
+      "adaptation": "Use the standalone instruction catalog and Merlin's shared validation."
     },
     {
       "path": "spec/isa_encoding.py",
       "source_path": "examples/designs/gemmini/spec/isa_encoding.py",
-      "sha256": "2b92a202ec866fb58f79948cbae69330d4b659a3236a398c6c883306c38318d4"
+      "sha256": "280d1971ae984a6a886c11735be70e3dd72f944e7952e9f1341d03c1258dff02",
+      "source_sha256": "2b92a202ec866fb58f79948cbae69330d4b659a3236a398c6c883306c38318d4",
+      "adaptation": "Describe word and register layouts with standalone Python."
     },
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/gemmini/spec/nums.py",
-      "sha256": "4c7e3ccd618c5e11233f756524f9f46ed272f57a9e1de8a5a34becde270851e4"
+      "sha256": "b0b0a6824621ca8cf196a8788bf8c6546b639c87e0222e1896390f5a52d1af4f",
+      "source_sha256": "4c7e3ccd618c5e11233f756524f9f46ed272f57a9e1de8a5a34becde270851e4",
+      "adaptation": "Represent raw scalar arithmetic with Merlin's scalar records and preserve the scaled readout."
     },
     {
       "path": "spec/sw.py",
       "source_path": "examples/designs/gemmini/spec/sw.py",
-      "sha256": "6b9dfb44ff7d9734c57046385a1daf743af934af2ee7f6aadfb4463783df04d8"
+      "sha256": "509ac0492e601de52345c8dca815714c5e2584bb75163945a3de6bd99eb72501",
+      "source_sha256": "6b9dfb44ff7d9734c57046385a1daf743af934af2ee7f6aadfb4463783df04d8",
+      "adaptation": "Use Merlin's codecs and derive the compiler's matrix and readout mappings."
     }
-  ],
-  "compiler_binding": "src/merlin/contracts/specir/gemmini.py"
+  ]
 }

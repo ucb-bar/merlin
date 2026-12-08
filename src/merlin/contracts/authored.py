@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import RLock
 from types import SimpleNamespace
 
 from .io import load_design
@@ -21,9 +22,45 @@ def _from_record(record, hashes):
     return Design(*(record[key] for key in VIEWS), hashes, record.get("config"))
 
 
+def bundled_gemmini(directory):
+    """Only the package shipped with this checkout may run through the default loader."""
+    root = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"
+    return Path(directory).resolve() == root and root.is_dir()
+
+
+_gemmini_import = RLock()
+
+
+def _load_gemmini(root):
+    """Assemble trusted standalone Gemmini sources and record what was read."""
+    root = Path(root).resolve()
+    forms = ("__init__", "config", "isa_encoding", "isa", "nums", "sw", "app")
+    paths = [root / (form + ".py") for form in forms]
+    if any(path.is_symlink() or not path.is_file() for path in paths):
+        raise ValueError(f"{root}: expected standalone Gemmini source files")
+    sources = {path.name: path.read_bytes() for path in paths}
+    name = "_merlin_gemmini"
+    with _gemmini_import:
+        loaded = {}
+        try:
+            for form, path in zip(forms, paths):
+                qualified = name if form == "__init__" else f"{name}.{form}"
+                spec = importlib.util.spec_from_file_location(qualified, path)
+                module = importlib.util.module_from_spec(spec)
+                loaded[qualified] = sys.modules[qualified] = module
+                if qualified != name:
+                    setattr(loaded[name], form, module)
+                exec(compile(sources[path.name], str(path), "exec", dont_inherit=True), module.__dict__)
+            record = loaded[name].build()
+        finally:
+            for qualified in loaded:
+                del sys.modules[qualified]
+    return _from_record(record, {key: hashlib.sha256(value).hexdigest() for key, value in sources.items()})
+
+
 def load_for_generation(directory, specir_source=None):
-    """Use portable views by default. An explicit source enables trusted SpecIR."""
-    if specir_source is None:
+    """Load Gemmini or portable views directly. An explicit source enables SpecIR."""
+    if specir_source is None or bundled_gemmini(directory):
         return load_design(directory)
     source = Path(specir_source).resolve()
     if not (source / "src/spec/__init__.py").is_file() or not (source / "lib").is_dir():
@@ -98,7 +135,7 @@ def _export_record(root):
         raise ValueError("public compiler views changed during export")
     package = load_package(root)
     target = public.name
-    if target not in ("atlas", "gemmini", "mx_gemmini"):
+    if target not in ("atlas", "mx_gemmini"):
         raise ValueError(f"{target}: no Merlin binding for this authored design")
     binding = importlib.import_module(f"merlin.contracts.specir.{target}")
     source = SimpleNamespace(**{

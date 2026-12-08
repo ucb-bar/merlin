@@ -53,8 +53,9 @@ def test_source_distributivity_and_target_bounds():
     assert signed_dot_derivation(design, "matmul", 131072) is None
 
     mac = design.numerics["functions"]["mac"]
-    for equation, accepted in (("partial + rhs * (lhs + 1) - rhs", True),
-                               ("partial + rhs * (lhs + 1)", False)):
+    lhs, rhs, partial = (arg[0] for arg in mac["arguments"])
+    for equation, accepted in ((f"{partial} + {rhs} * ({lhs} + 1) - {rhs}", True),
+                               (f"{partial} + {rhs} * ({lhs} + 1)", False)):
         design.numerics["functions"]["mac"] = scalar("mac", mac["arguments"], mac["result"], equation)
         design.validate()
         regions = discover(design, expanded)["regions"]

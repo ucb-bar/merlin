@@ -66,3 +66,41 @@ class GemminiConfig:
     @property
     def reservations(self):
         return {"load": 8, "execute": 16, "store": 4}
+
+
+def configuration(cfg, *, xlen, opcode, pool_bits):
+    scratchpad_bank_rows = cfg.scratchpad_rows // cfg.scratchpad_banks
+    accumulator_bank_rows = cfg.accumulator_rows // cfg.accumulator_banks
+    return {
+        "schema": "merlin.design.config",
+        "target": "gemmini",
+        "parameters": {
+            "mesh_dim": cfg.mesh_dim, "scratchpad_banks": cfg.scratchpad_banks,
+            "scratchpad_bank_rows": scratchpad_bank_rows, "accumulator_banks": cfg.accumulator_banks,
+            "accumulator_bank_rows": accumulator_bank_rows,
+        },
+        "constants": {
+            "PROFILE": "gemmini-int8-local", "PLATFORM": "firesim_gemmini_rocket_u250_30mhz",
+            "XLEN": xlen, "ROCC_OPCODE": opcode, "DMA_MAX_BYTES": cfg.dma_max_bytes,
+            "DMA_ADDRESS_BITS": cfg.dma_address_bits, "DMA_BEAT_BYTES": DMA_BEAT_BYTES,
+            **{f"{engine.upper()}_QUEUE_DEPTH": count for engine, count in cfg.queue_depths.items()},
+            **{f"{engine.upper()}_RESERVATION_ENTRIES": count for engine, count in cfg.reservations.items()},
+            "RESERVATION_TAG_BITS": 2 + (max(cfg.reservations.values()) - 1).bit_length(),
+            "COUNTERS": 8, "HAS_EXTERNAL_SCRATCHPAD_WRITER": False,
+            "MESH_DIM": cfg.mesh_dim, "MESH_COLUMN_BITS": (cfg.mesh_dim - 1).bit_length(),
+            "POOL_PARAMETER_BITS": pool_bits, "MAX_POOL_WINDOW": (1 << pool_bits) - 1,
+            "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "ACCUMULATOR_BYTES": cfg.accumulator_bytes,
+            "SCRATCHPAD_BANKS": cfg.scratchpad_banks, "ACCUMULATOR_BANKS": cfg.accumulator_banks,
+            "SCRATCHPAD_BANK_ROWS": scratchpad_bank_rows, "ACCUMULATOR_BANK_ROWS": accumulator_bank_rows,
+            "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "ACCUMULATOR_ROWS": cfg.accumulator_rows,
+            "SCRATCHPAD_ADDRESS_BITS": (cfg.scratchpad_rows - 1).bit_length(),
+            "ACCUMULATOR_ADDRESS_BITS": (cfg.accumulator_rows - 1).bit_length(),
+        },
+        "domains": {
+            "mesh_dim": {"role": "architectural", "values": [8, 16]},
+            "scratchpad_bank_rows": {"role": "derived", "values": []},
+            "accumulator_bank_rows": {"role": "derived", "values": []},
+        },
+        "unresolved": ["Instruction field widths describe this selected snapshot. "
+                       "Regenerate and qualify the catalog before selecting another configuration."],
+    }

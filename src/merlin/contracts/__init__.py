@@ -1,8 +1,4 @@
-"""Public design descriptions shared by compiler and specification consumers.
-
-This module and its reader require only Python's standard library. Importing
-them does not import a compiler, numerical framework, or private SpecIR module.
-"""
+"""Merlin design contracts and portable snapshots with standard-library loading."""
 
 from pathlib import Path
 
