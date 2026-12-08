@@ -63,17 +63,41 @@ def test_no_preferred_unit_leaves_everything_on_the_host():
     assert {s["why"] for s in result.placement["sites"]} == {"no preferred unit has a legal region for it"}
 
 
-def test_transforms_run_in_plan_order_and_are_checked_each():
+def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
     plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"},
                                                        {"pass": "layout.islands", "options": {"connected": True}}]}
-    (result,) = lower(FIXTURES / "attention-int8", [GEMMINI], plan, check_level="each")
+    (result,) = lower(FIXTURES / "attention-int8", [GEMMINI], plan, check_level="each", keep_stages=True)
     assert [row["pass"] for row in result.record["transforms"]] == ["layout.propagate", "layout.islands"]
     assert all(row["ok"] for row in result.record["check"]["transforms"]) and result.record["check"]["final"]["ok"]
+    write([result], tmp_path, plan)
+    assert list(result.stages) == [
+        "normalized", "transform-01-layout.propagate", "transform-02-layout.islands", "transformed"
+    ]
+    for record in result.record["transforms"]:
+        path = tmp_path / result.name / record["stage"]
+        assert path.read_text() == result.stages[path.stem]
+
+
+def test_budget_refusal_preserves_the_previous_module():
+    plan = {"schema": "merlin.plan", "transforms": [
+        {"pass": "layout.propagate", "options": {"maximum_added_operations": 1}},
+    ]}
+    (baseline,) = lower(FIXTURES / "fp32", [GEMMINI])
+    (candidate,) = lower(FIXTURES / "fp32", [GEMMINI], plan, check_level="each", keep_stages=True)
+    (applied,) = candidate.record["transforms"]
+    assert applied["status"] == "declined"
+    assert applied["net_operations"] == 0 and "budget" in applied["reason"]
+    assert baseline.text == candidate.text
+    assert candidate.stages["transform-01-layout.propagate"] == candidate.stages["normalized"]
 
 
 @pytest.mark.parametrize("plan,error", [
     ({"schema": "merlin.plan", "transforms": [{"pass": "fuse-everything"}]}, PlanError),
     ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": {"connected": 1}}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": ["layout.islands"]}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": None}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.islands", "options": {"maximum_added_operations": 0}}]}, PlanError),
+    ({"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate", "options": {"reduction_channel_block": -1}}]}, PlanError),
     ({"schema": "merlin.plan", "phases": ["place"]}, PlanError),
     ({"schema": "merlin.plan", "placement": {"sites": {"no_such_site": "host"}}}, PlacementError),
     ({"schema": "merlin.plan", "placement": {"units": ["vector"]}}, PlacementError),

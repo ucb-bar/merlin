@@ -39,6 +39,7 @@ from merlin.compiler.global_opt.layout.propagation import (
     ordered_reduction_bounds,
     pointwise_kind,
 )
+from merlin.compiler.normalize.fusion import ANCHOR
 
 # ---- host_layout_planning ----------------------------------------------------------------------
 
@@ -94,6 +95,8 @@ def _tensor(value):
 
 
 def _supported(operation, *, connected=False):
+    if ANCHOR in operation.attributes:
+        return False
     kind = connected_kind(operation) if connected else pointwise_kind(operation)
     if kind not in {"generic", "transpose", "reduction"}:
         return False

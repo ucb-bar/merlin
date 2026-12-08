@@ -52,34 +52,50 @@ class PlanError(ValueError):
 
 @dataclass(frozen=True)
 class Transform:
-    """An exact library pass a plan may select: ``apply(module, **options)`` returns its rewrite count."""
+    """An exact library pass and the options accepted by a lowering plan."""
 
-    apply: Callable[..., int]
+    apply: Callable[..., dict[str, Any]]
     options: dict[str, Any]
     summary: str
+    minimums: dict[str, int]
+
+    def validate_options(self, name: str, options: object) -> None:
+        if not isinstance(options, dict):
+            raise PlanError(f"{name}: options must be an object")
+        for key, value in options.items():
+            if key not in self.options or type(value) is not type(self.options[key]):
+                raise PlanError(f"{name}: option {key}={value!r}; options are {self.options}")
+            minimum = self.minimums.get(key)
+            if minimum is not None and value < minimum:
+                raise PlanError(f"{name}: option {key} must be at least {minimum}, got {value}")
 
 
-def _propagate(module, *, pointwise_only, reduction_channel_block):
+def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added_operations):
     from merlin.compiler.global_opt.layout import propagation
 
-    return propagation.rewrite_module(module, pointwise_only=pointwise_only,
-                                      reduction_channel_block=reduction_channel_block).requested
+    report = propagation.rewrite_module(module, pointwise_only=pointwise_only,
+                                        reduction_channel_block=reduction_channel_block,
+                                        maximum_added_operations=maximum_added_operations)
+    return {"rewrites": report.requested, "detail": report.to_dict()}
 
 
 def _islands(module, *, connected, maximum_added_operations):
     from merlin.compiler.global_opt.layout import islands
 
     plan = islands.plan_islands(module, connected=connected)
-    islands.rewrite_module(module, islands=plan, maximum_added_operations=maximum_added_operations)
-    return len(plan)
+    realized = islands.rewrite_module(module, islands=plan, maximum_added_operations=maximum_added_operations)
+    return {"rewrites": len(realized.islands), "detail": realized.to_dict()}
 
 
 #: The selectable passes. Each is exact; whether it pays depends on the target.
 TRANSFORMS: dict[str, Transform] = {
-    "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0},
-                                  "carry demanded permutations through pointwise ops, slices and reductions"),
+    "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0,
+                                              "maximum_added_operations": 8192},
+                                  "carry demanded permutations through pointwise ops, slices and reductions",
+                                  {"reduction_channel_block": 0, "maximum_added_operations": 1}),
     "layout.islands": Transform(_islands, {"connected": False, "maximum_added_operations": 1 << 20},
-                                "choose one permutation per same-rank region and realize it"),
+                                "choose one permutation per same-rank region and realize it",
+                                {"maximum_added_operations": 1}),
 }
 
 
@@ -88,7 +104,12 @@ def load_plan(plan: dict[str, Any] | str | Path | None) -> dict[str, Any]:
     if plan is None:
         plan = {"schema": SCHEMA}
     elif not isinstance(plan, dict):
-        plan = json.loads(Path(plan).read_text())
+        try:
+            plan = json.loads(Path(plan).read_text())
+        except (OSError, ValueError) as exc:
+            raise PlanError(f"cannot read transform plan {plan}: {exc}") from exc
+    if not isinstance(plan, dict) or any(not isinstance(key, str) for key in plan):
+        raise PlanError("a plan must be an object with string keys")
     unknown = set(plan) - {"schema", "transforms", "placement", "why"}
     if plan.get("schema") != SCHEMA or unknown:
         raise PlanError(f"a plan is {SCHEMA} with transforms, placement and why; got {sorted(plan)}")
@@ -96,12 +117,10 @@ def load_plan(plan: dict[str, Any] | str | Path | None) -> dict[str, Any]:
     if not isinstance(transforms, list):
         raise PlanError("transforms is a list")
     for row in transforms:
-        if not isinstance(row, dict) or set(row) - {"pass", "options"} or row.get("pass") not in TRANSFORMS:
+        name = row.get("pass") if isinstance(row, dict) else None
+        if not isinstance(name, str) or name not in TRANSFORMS or set(row) - {"pass", "options"}:
             raise PlanError(f"{row!r}: a transform is {{pass, options}} with pass one of {sorted(TRANSFORMS)}")
-        defaults = TRANSFORMS[row["pass"]].options
-        for key, value in row.get("options", {}).items():
-            if key not in defaults or type(value) is not type(defaults[key]):
-                raise PlanError(f"{row['pass']}: option {key}={value!r}; options are {defaults}")
+        TRANSFORMS[name].validate_options(name, row.get("options", {}))
     if not isinstance(plan.get("placement", {}), dict):
         raise PlanError("placement is an object")
     return {"schema": SCHEMA, "transforms": transforms, "placement": plan.get("placement", {}),
@@ -249,24 +268,42 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         if keep_stages:
             stages["normalized"] = normalized.text
         module = normalized.module  # the transforms rewrite it in place; normalized.text keeps the original
-        function = ir.entry_function(module)
+        from merlin.compiler.global_opt.layout.islands import GraphOptimizationUnavailable
+        from merlin.compiler.global_opt.layout.propagation import LayoutBudgetExceeded
+
         applied, checks = [], []
         reference = None
-        for row in plan["transforms"]:
+        for index, row in enumerate(plan["transforms"], 1):
             options = {**TRANSFORMS[row["pass"]].options, **row.get("options", {})}
-            count = TRANSFORMS[row["pass"]].apply(module, **options)
-            module.verify()
-            applied.append({"pass": row["pass"], "options": options, "rewrites": count})
-            if check_level == "each":
+            candidate = module.clone()
+            before_count = sum(1 for _ in module.walk())
+            stage = f"transform-{index:02d}-{row['pass']}" if keep_stages else None
+            try:
+                result = TRANSFORMS[row["pass"]].apply(candidate, **options)
+            except (LayoutBudgetExceeded, GraphOptimizationUnavailable) as error:
+                applied.append({"pass": row["pass"], "options": options, "rewrites": 0,
+                                "status": "declined", "reason": str(error), "net_operations": 0})
+            else:
+                candidate.verify()
+                module = candidate
+                applied.append({"pass": row["pass"], "options": options, **result,
+                                "status": "applied" if result["rewrites"] else "unchanged",
+                                "net_operations": sum(1 for _ in module.walk()) - before_count})
+            stage_text = ir.print_generic(module) if stage or check_level == "each" else None
+            if stage:
+                stages[stage] = stage_text
+                applied[-1]["stage"] = f"{stage}.mlir"
+            if check_level == "each" and applied[-1]["status"] != "declined":
                 from merlin.compiler.normalize.check import _arguments
 
                 reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
                                               dialects=dialects)
-                report = check(bundle.path, prepared, normalized, ir.print_generic(module), before=reference)
+                report = check(bundle.path, prepared, normalized, stage_text, before=reference)
                 checks.append({"after": row["pass"], **report})
                 if not report["ok"]:
                     raise ValueError(f"{prepared.name}: {row['pass']} changed a value: {report}")
         lap("transform")
+        function = ir.entry_function(module)
         cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
                    "eliminate-dead": eliminate_dead(function)}
         text = ir.print_generic(module)
@@ -319,7 +356,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
 
 
 def write(lowered: list[Lowered], out: str | Path, plan: dict[str, Any] | str | Path | None = None) -> Path:
-    """``out/<program>/{interface.mlir, placement.json, lowering.json}`` plus ``out/lowering.json``."""
+    """Write the interface, placement, lowering receipt and any retained IR to each program directory."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     for result in lowered:

@@ -35,8 +35,13 @@ from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineExpr, Affine
 from merlin.compiler.ir.xdsl_io import DenseFloatPrinter
 from merlin.compiler.lower.quant.readout import pure_scalar_body
 from merlin.compiler.ir.certificates import ir_text
+from merlin.compiler.normalize.fusion import ANCHOR
 
 # ---- layout_propagation ------------------------------------------------------------------------
+
+
+class LayoutBudgetExceeded(ValueError):
+    """This rewrite would exceed its explicit code-growth limit."""
 
 
 @dataclass
@@ -49,6 +54,7 @@ class LayoutReport:
     ordered_reductions: int = 0
     blocked_reductions: int = 0
     boundary_transposes: int = 0
+    added_operations: int = 0
 
     def to_dict(self):
         return asdict(self)
@@ -197,8 +203,9 @@ def rewrite_module(
     def add(op, anchor):
         nonlocal added
         added += sum(1 for _ in op.walk())
-        if pointwise_only and added > maximum_added_operations:
-            raise ValueError("layout exceeds its explicit compilation-space cost contract")
+        if added > maximum_added_operations:
+            raise LayoutBudgetExceeded("layout propagation exceeds its added-operation budget")
+        report.added_operations = added
         anchor.parent.insert_op_before(op, anchor)
         if pointwise_only:
             segments[op] = segments[anchor]
@@ -221,6 +228,8 @@ def rewrite_module(
             isinstance(op, Operation)
             and op.parent is anchor.parent
             and eligible(op)
+            # Keep instrumented conversions in their original logical coordinates.
+            and ANCHOR not in op.attributes
             and (not pointwise_only or segments[op] == segments[anchor])
         )
         result = None
@@ -364,7 +373,8 @@ def rewrite_module(
         for op in (module.walk() if selected_transposes is None else selected_transposes)
     ]
     for op, permutation in originals:
-        if not eligible(op) or permutation is None or not op.results[0].uses or _static_type(op.results[0]) is None:
+        if (not eligible(op) or ANCHOR in op.attributes or permutation is None
+                or not op.results[0].uses or _static_type(op.results[0]) is None):
             continue
         report.requested += 1
         result = demand(op.operands[0], permutation, op)

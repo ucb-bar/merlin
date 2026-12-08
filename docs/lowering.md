@@ -47,7 +47,7 @@ A plan is data that an agent experiment or a person writes:
  "why": "free text, recorded"}
 ```
 
-- `transforms`: an ordered list from `merlin.compiler.pipeline.TRANSFORMS`, which today holds `layout.propagate` and `layout.islands`, each with typed options and defaults. After each transform the module is verified. With `--check each`, it is also compared with the prepared program.
+- `transforms` lists passes in execution order. Both `layout.propagate` and `layout.islands` accept a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
 - `placement.units`: the preference order among the given designs. An empty list keeps everything on the host.
 - `placement.prefer`: `largest` (the default) absorbs as many operations as a legal region allows; `smallest` takes the bare contraction.
 - `placement.shared_operands`: replaces two bare products that retain one operand with one dispatch.
@@ -112,7 +112,10 @@ Outlining is refused, before anything changes, if an intermediate value of the r
 - `interface.mlir`: `merlin_iface`.
 - `placement.json` (`merlin.placement`): for every contraction site, its kind, shape, full menu of legal alternatives (unit, variant, mapping, exit, absorbed operations, parameters), the choice and why. Float contractions are listed, with the reason they stay on the host.
 - `lowering.json` (`merlin.lowering`): the phases, the plan digest, unit design digests, normalization rewrites and weight layouts, transforms with rewrite counts, the interface census (dispatches and contractions per unit, host operations), the check, and the time per phase.
-- With `--stages`: `normalized.mlir` and `transformed.mlir`.
+- With `--stages`, inspect `normalized.mlir`, each `transform-NN-PASS.mlir` before cleanup, and
+  `transformed.mlir` after cleanup when the plan requests transforms. Each transform record links
+  to its snapshot. A declined transform records the input it left in place. This follows the
+  per-pass inspection in the refactored Merlin tutorial at the `merlin-refactored` source pin.
 
 `DIR/plan.json` holds the resolved plan and `DIR/lowering.json` the summary.
 
