@@ -45,6 +45,11 @@ OPS = [
 ]
 TYPES = ["handle", "plan", "policy"]
 
+DEFAULT_PANEL_ISSUE_ORDER = "compute_then_prefetch"
+PANEL_ISSUE_ORDERS = (DEFAULT_PANEL_ISSUE_ORDER, "prefetch_rhs_between_columns")
+OUTPUT_GROUP_PREFETCH = "prefetch_rhs_between_output_groups"
+SEGMENTED_PANEL_ISSUE_ORDERS = (*PANEL_ISSUE_ORDERS, "prefetch_rhs_between_k_tiles", OUTPUT_GROUP_PREFETCH)
+
 # Interface abstractions `schedule.select_interface` may materialize (verifier-checked).
 KNOWN_INTERFACES = {
     "resident_packed_tensor",
@@ -201,18 +206,21 @@ if HAS_XDSL:
         kind = opt_prop_def(StringAttr)
 
         def verify_(self) -> None:
-            if self.kind is not None and self.kind.data not in (
-                "two_window",
-                "retained_full_k",
-                "retained_lhs_segmented_k",
-            ):
+            kind = self.kind.data if self.kind is not None else "two_window"
+            if kind not in ("two_window", "retained_full_k", "retained_lhs_segmented_k"):
                 raise VerifyException("unsupported executable panel pipeline kind")
             if (
-                self.kind is not None
-                and self.kind.data == "retained_full_k"
+                kind == "retained_full_k"
                 and (self.prefetch.value.data or self.issue_order is not None or self.window_offsets is not None)
             ):
                 raise VerifyException("retained full-K stages do not accept prefetch or two-window decisions")
+            if self.issue_order is not None:
+                order = self.issue_order.data
+                supported = SEGMENTED_PANEL_ISSUE_ORDERS if kind == "retained_lhs_segmented_k" else PANEL_ISSUE_ORDERS
+                if order not in supported:
+                    raise VerifyException(f"{kind}: unsupported executable panel issue order {order!r}")
+                if kind == "retained_lhs_segmented_k" and order != DEFAULT_PANEL_ISSUE_ORDER and not self.prefetch.value.data:
+                    raise VerifyException(f"{kind}: {order} requires prefetch")
             if self.window_offsets is not None and (
                 self.window_offsets.elt_type != i64
                 or len(values := tuple(self.window_offsets.get_values())) != 4
@@ -240,11 +248,12 @@ if HAS_XDSL:
                 raise VerifyException("loop_transform requires an executable action and nonempty path")
             if any(not value.data for value in self.path):
                 raise VerifyException("loop_transform path names must be nonempty")
+            if self.cuts is not None and self.cuts.elt_type != i64:
+                raise VerifyException("loop_transform interior cuts must be i64")
             cuts = () if self.cuts is None else tuple(self.cuts.get_values())
             if action == "partition":
                 if (
                     self.cuts is None
-                    or self.cuts.elt_type != i64
                     or not 1 <= len(cuts) <= 15
                     or any(value <= 0 for value in cuts)
                     or tuple(sorted(set(cuts))) != cuts

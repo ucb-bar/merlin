@@ -17,8 +17,11 @@ from xdsl.dialects.builtin import ArrayAttr, BoolAttr, Builtin, DenseArrayBase, 
 from xdsl.ir import Block, Region
 from xdsl.parser import Parser
 from xdsl.printer import Printer
+from xdsl.utils.exceptions import VerifyException
 
-from merlin.compiler.dialects.schedule import BindOp, HandleType, LoopTransformOp, PanelPipelineOp, PlanOp, get_dialect
+from merlin.compiler.dialects.schedule import (
+    DEFAULT_PANEL_ISSUE_ORDER, BindOp, HandleType, LoopTransformOp, PanelPipelineOp, PlanOp, get_dialect,
+)
 from merlin.compiler.dialects.dense_schedule import DenseScheduleOp, dense_schedule_op
 from merlin.compiler.target.systolic.planning import dense_blocks
 
@@ -320,7 +323,10 @@ def read_dense_schedule_plan(
         raise ValueError("dense schedule consumer requires a typed builtin.module")
     # Consume a snapshot: later edits cannot alter the selected executable IR.
     plan = plan.clone()
-    plan.verify()
+    try:
+        plan.verify()
+    except VerifyException as error:
+        raise ValueError(f"invalid dense schedule: {error}") from error
     if (
         plan.attributes
         or plan.properties
@@ -378,18 +384,9 @@ def read_dense_schedule_plan(
             else (
                 selected_pipeline.issue_order.data
                 if selected_pipeline.issue_order is not None
-                else "compute_then_prefetch"
+                else DEFAULT_PANEL_ISSUE_ORDER
             )
         )
-        if pipeline_kind == "retained_lhs_segmented_k":
-            from merlin.compiler.target.systolic.panels.segmented_pipeline import (
-                SEGMENTED_ISSUE_ORDERS as supported_issue_orders,
-            )
-        else:
-            from merlin.compiler.target.systolic.panels.pipeline import ISSUE_ORDERS as supported_issue_orders
-
-        if pipeline_issue_order is not None and pipeline_issue_order not in supported_issue_orders:
-            raise ValueError("unsupported executable panel issue order")
         if selected_pipeline.window_offsets is not None:
             offsets = tuple(selected_pipeline.window_offsets.get_values())
             pipeline_window_offsets = (offsets[:2], offsets[2:])

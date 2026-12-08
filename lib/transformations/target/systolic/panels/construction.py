@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from itertools import product
 
+from merlin.compiler.dialects.schedule import PANEL_ISSUE_ORDERS as ISSUE_ORDERS
 from merlin.compiler.schedule.kernel_ir.ir import (
     Call,
     Const,
@@ -59,10 +60,6 @@ def _serial_projection(kernel):
 
 # ---- dense_panel_build -------------------------------------------------------------------------
 # Construct dense panel windows, counted issue and RHS stripes.
-
-ISSUE_ORDERS = ("compute_then_prefetch", "prefetch_rhs_between_columns")
-
-
 def _shift(value, old, new, scale, offset):
     """Substitute old = scale*new+offset, including exact equality predicates."""
     if type(value) is Ptr:

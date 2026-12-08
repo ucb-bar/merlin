@@ -67,6 +67,40 @@ def test_group_dispatch_rejects_empty():
         op.verify()
 
 
+@pytest.mark.parametrize(("kind", "prefetch", "order", "error"), [
+    (None, True, "prefetch_rhs_between_k_tiles", "unsupported executable panel issue order"),
+    ("retained_lhs_segmented_k", False, "prefetch_rhs_between_k_tiles", "requires prefetch"),
+    ("retained_lhs_segmented_k", True, "prefetch_rhs_between_k_tiles", None),
+])
+def test_pipeline_verifies_the_selected_issue_order(kind, prefetch, order, error):
+    from xdsl.dialects.builtin import BoolAttr, StringAttr
+    from xdsl.utils.exceptions import VerifyException
+
+    bind = s.BindOp(result_types=[s.HandleType()], properties={"target": StringAttr("@work")})
+    properties = {"prefetch": BoolAttr.from_bool(prefetch), "issue_order": StringAttr(order)}
+    if kind is not None:
+        properties["kind"] = StringAttr(kind)
+    proposal = s.PanelPipelineOp(operands=[bind.handle], properties=properties)
+    if error:
+        with pytest.raises(VerifyException, match=error):
+            proposal.verify()
+    else:
+        proposal.verify()
+
+
+def test_partition_rejects_noninteger_dense_cuts():
+    from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, StringAttr, f32
+    from xdsl.utils.exceptions import VerifyException
+
+    bind = s.BindOp(result_types=[s.HandleType()], properties={"target": StringAttr("@work")})
+    proposal = s.LoopTransformOp(operands=[bind.handle], properties={
+        "action": StringAttr("partition"), "path": ArrayAttr([StringAttr("k")]),
+        "cuts": DenseArrayBase.from_list(f32, [2.0]),
+    })
+    with pytest.raises(VerifyException, match="interior cuts must be i64"):
+        proposal.verify()
+
+
 def test_bad_enum_spelling_rejected_by_parser():
     from xdsl.parser import Parser
     from xdsl.utils.exceptions import ParseError

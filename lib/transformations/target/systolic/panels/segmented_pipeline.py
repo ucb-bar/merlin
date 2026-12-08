@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from math import gcd
 
+from merlin.compiler.dialects.schedule import OUTPUT_GROUP_PREFETCH
+from merlin.compiler.dialects.schedule import SEGMENTED_PANEL_ISSUE_ORDERS as SEGMENTED_ISSUE_ORDERS
 from merlin.compiler.schedule.kernel_ir.ir import (
     Call,
     Const,
@@ -36,7 +38,6 @@ from merlin.compiler.target.systolic.dense.contracts import DenseTiledIntegerRea
 from merlin.compiler.target.common.library_sources import admission_point
 from merlin.compiler.target.systolic.panels.pipeline import (
     DRAIN,
-    ISSUE_ORDERS,
     DensePanelOverlapAdmission,
     DenseRetainedReductionAdmission,
     _calls,
@@ -46,10 +47,6 @@ from merlin.compiler.target.systolic.panels.pipeline import (
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 # ---- dense_segmented_pipeline ------------------------------------------------------------------
-
-OUTPUT_GROUP_PREFETCH = "prefetch_rhs_between_output_groups"
-SEGMENTED_ISSUE_ORDERS = (*ISSUE_ORDERS, "prefetch_rhs_between_k_tiles", OUTPUT_GROUP_PREFETCH)
-
 
 @dataclass(frozen=True)
 class DenseSegmentedAdmission:
