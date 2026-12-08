@@ -182,7 +182,7 @@ def test_missing_hooks_are_errors_and_an_unused_plan_is_a_warning(tmp_path):
 def _without_retained_inputs(tmp_path) -> Path:
     """The MX-Gemmini description without its stationary operand: no compute organization follows from it."""
     import shutil
-    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec", tmp_path / "spec")
+    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec" / "public", tmp_path / "spec")
     text = (spec / "sw.py").read_text()
     (spec / "sw.py").write_text(text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):])
     return spec

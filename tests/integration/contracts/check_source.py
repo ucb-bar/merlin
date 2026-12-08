@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import json
 import runpy
+import sys
 from pathlib import Path
 
 from merlin.contracts import load_design
@@ -79,6 +80,28 @@ def native_snapshot(target):
     return prefix, system, {"instructions": instructions, "omitted": omitted, "source_hashes": hashes}
 
 
+def check_authored_views(root, source):
+    """Import the vendored declarations with the selected SpecIR environment."""
+    package = "_merlin_authored_design"
+    spec = importlib.util.spec_from_file_location(package, root / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[package] = module
+    try:
+        spec.loader.exec_module(module)
+        for name in ("config", "app", "nums", "sw"):
+            importlib.import_module(f"{package}.{name}")
+        authored = importlib.import_module(f"{package}.isa").ISA.instructions
+        layouts = [normalized(instruction.word_layout()) for instruction in authored]
+    finally:
+        for name in tuple(sys.modules):
+            if name == package or name.startswith(package + "."):
+                del sys.modules[name]
+    fields = ("id", "encoding", "width", "mask", "match", "operands", "operand_domains")
+    if layouts != [{key: row[key] for key in fields} for row in source["instructions"]]:
+        raise ValueError(f"{root}: authored word layouts differ from the selected SpecIR assembly")
+    return len(layouts)
+
+
 def compare(design, source, public_additions=None):
     """Fail on drift in compared fields, report supported additions separately."""
     if design.configuration is None:
@@ -134,6 +157,9 @@ def check(path, adapter=None):
     report = compare(design, source, hooks.get("public_additions"))
     if "checked_views" in source:
         report["checked_views"] = source["checked_views"]
+    root = Path(path)
+    if (root / "public").is_dir():
+        report["authored_word_layouts"] = check_authored_views(root, source)
     return report
 
 

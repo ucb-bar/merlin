@@ -4,7 +4,7 @@
 
 This branch is a minimal starting point for rebuilding Merlin one component at a time. Compiler implementations, experiment data, model weights, generated artifacts, and toolchains stay in their existing repositories and releases.
 
-The Atlas, Gemmini and MX-Gemmini descriptions under `examples/designs/<design>/spec/` use the public four-file format: `sw.py`, `nums.py`, `isa.py`, and `app.py`. `merlin.contracts` reads them without executing Python or importing specIR. Gemmini's bounded raw-integer matrix tests are executable through the independent reference and emit standard MLIR. Atlas and MX-Gemmini instruction descriptions are readable, while unsupported numerical execution and hardware obligations remain explicit. See [the format and examples](docs/design-format.md).
+Atlas, Gemmini and MX-Gemmini keep their authored SpecIR views under `examples/designs/<design>/spec/` and their Merlin compiler views under `spec/public/`. `merlin.contracts` reads the public views without executing Python or importing SpecIR. Gemmini's bounded raw-integer matrix tests run through the independent reference and emit standard MLIR. See [the format and examples](docs/design-format.md).
 
 Merlin executes complete TinyLlama, SmolVLA and ResNet-50 graphs with compiled regions from the sibling Atlas OOT and its functional instruction model. The local experiments include the source graphs, typed MLIR, physical images and full numerical results. [Explore the runs](out/experiments/atlas/oot/out/merlin-full-model/README.md) · [Replay instructions](../atlas-mlir/examples/merlin_models/README.md)
 

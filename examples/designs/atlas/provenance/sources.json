@@ -1,35 +1,35 @@
 {
   "source_project": "SpecIR",
   "source_commit": "84a9dfa4227354f495c30e5d31014d5c5c587383",
-  "source_selection": "Authored Atlas declarations from specir-main at the recorded commit. The checked assembly includes local block edits identified by the report's file hashes.",
+  "source_selection": "Authored Atlas declarations copied from specir-main. The authored_files entries identify any local edits in copied dependencies. The source assembly report also identifies files used by the selected checkout.",
   "status": "Shared public four-view format. Raw integer matrix testing is implemented for Gemmini. Unsupported execution and private hardware bindings are explicit.",
   "files": [
     {
-      "path": "spec/app.py",
+      "path": "spec/public/app.py",
       "source_path": "examples/designs/atlas/spec/app.py",
       "source_sha256": "23726fd067accc9d67e8576bb960025e23b06935815e0c60f985612c54e7e8f1",
       "sha256": "9ded3efaf0498a9416f8c690b731868c4f392e5c79ed96b7e32b14dc7cdcf925"
     },
     {
-      "path": "spec/config.py",
+      "path": "spec/public/config.py",
       "source_path": "examples/designs/atlas/spec/config.py",
       "source_sha256": "bc4d7ec50e5852d77f3bef445215f4a81372eb0b0571fec6f2dd07bfb75c8d3f",
       "sha256": "79f320c01fd5f060de113931ad62bf543567431bac138d61478d87a1b2ebe085"
     },
     {
-      "path": "spec/isa.py",
+      "path": "spec/public/isa.py",
       "source_path": "examples/designs/atlas/spec/isa.py",
       "source_sha256": "d2f3a7eab5124de00f5c825623bbc7b90f4cf81655fd9ca6d76f805fe40156b2",
       "sha256": "7928fdc42aa79459b0fb679cae65f2a71418d172242bc0ebd50d0a41f38e543a"
     },
     {
-      "path": "spec/nums.py",
+      "path": "spec/public/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
       "source_sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad",
       "sha256": "c13b4a658f7b38fcb70fafa7ef631f20530438d3de01c2d6f7480b103f22186b"
     },
     {
-      "path": "spec/sw.py",
+      "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
       "sha256": "fec0ae1367aa42f503484231f0e17ab18ee42dc438f0fd1ea0699ec076ac3012"
@@ -71,10 +71,10 @@
       "app.py": "23726fd067accc9d67e8576bb960025e23b06935815e0c60f985612c54e7e8f1",
       "config.py": "bc4d7ec50e5852d77f3bef445215f4a81372eb0b0571fec6f2dd07bfb75c8d3f",
       "isa_encoding.py": "483425fdd5bb0edbc1af3fa0c216ec69c6d0944ffe03b62f860cfbaa726c192f",
-      "sys.py": "da651aefb8c579f5df7bb6dace1d36030bea9d461cdd70b517ec1e80e7b9e9ec",
+      "sys.py": "e70c397864ad921b5768fd12040a482ea816183db36b4db7ed1c9ce07ea7dd3c",
       "block/adder_tree.py": "7f1250102923fb7cd8527850d72f24f65d32f5ce667512044a18dd7cbcf8ba08",
       "block/sequencer.py": "0ea4f5beaa98d49958405ef50c798d1c0cb18e105aaae9fcea167a9a16a237f1",
-      "block/systolic_array.py": "54564488252bf5f7d9c2c43b8f7fd659774db06d14cd9c3c2628eb5d6a9c7441"
+      "block/systolic_array.py": "c9048684d3f8e95c996e3bb3bf7f87ba4bb83b7fcaa0532936f2947865b05132"
     },
     "scope": "Selected configuration facts and instruction records. Hardware and workload validation are separate.",
     "checked_views": [
@@ -83,7 +83,8 @@
       "fanout tensor ABI",
       "compiler conversion rules"
     ],
-    "command": "python tests/integration/contracts/check_source.py examples/designs/atlas/spec --adapter examples/designs/atlas/provenance/specir.py"
+    "command": "python tests/integration/contracts/check_source.py examples/designs/atlas/spec --adapter examples/designs/atlas/provenance/specir.py",
+    "authored_word_layouts": 99
   },
   "source_dependencies": [
     {
@@ -93,6 +94,71 @@
     {
       "source_path": "examples/designs/atlas/spec/sys.py",
       "source_sha256": "da651aefb8c579f5df7bb6dace1d36030bea9d461cdd70b517ec1e80e7b9e9ec"
+    }
+  ],
+  "authored_files": [
+    {
+      "path": "spec/__init__.py",
+      "source_path": "examples/designs/atlas/spec/__init__.py",
+      "sha256": "cfdc843bbd9421f74f6d7797b67705b557bfd273edf74b26f3b7a4b063915f7d"
+    },
+    {
+      "path": "spec/app.py",
+      "source_path": "examples/designs/atlas/spec/app.py",
+      "sha256": "23726fd067accc9d67e8576bb960025e23b06935815e0c60f985612c54e7e8f1"
+    },
+    {
+      "path": "spec/block/__init__.py",
+      "source_path": "examples/designs/atlas/spec/block/__init__.py",
+      "sha256": "e5ba9e808d68cd7b81fc781aa9da5a519b8b237236c5ae12c4b67b1b4a678573"
+    },
+    {
+      "path": "spec/block/adder_tree.py",
+      "source_path": "examples/designs/atlas/spec/block/adder_tree.py",
+      "sha256": "7f1250102923fb7cd8527850d72f24f65d32f5ce667512044a18dd7cbcf8ba08",
+      "source_worktree_edits": true
+    },
+    {
+      "path": "spec/block/matrix_storage.py",
+      "source_path": "examples/designs/atlas/spec/block/matrix_storage.py",
+      "sha256": "09052aed963206e4e577fa3356750f3a58ceb4ee1cbad00ffb359723ee45f24d",
+      "source_worktree_edits": true
+    },
+    {
+      "path": "spec/block/memory.py",
+      "source_path": "examples/designs/atlas/spec/block/memory.py",
+      "sha256": "759ad7c8cf454e0aed8003391176b24ebefe02f2d871cefc738a059d7b0e71ee"
+    },
+    {
+      "path": "spec/block/systolic_array.py",
+      "source_path": "examples/designs/atlas/spec/block/systolic_array.py",
+      "sha256": "c9048684d3f8e95c996e3bb3bf7f87ba4bb83b7fcaa0532936f2947865b05132",
+      "source_worktree_edits": true
+    },
+    {
+      "path": "spec/config.py",
+      "source_path": "examples/designs/atlas/spec/config.py",
+      "sha256": "bc4d7ec50e5852d77f3bef445215f4a81372eb0b0571fec6f2dd07bfb75c8d3f"
+    },
+    {
+      "path": "spec/isa.py",
+      "source_path": "examples/designs/atlas/spec/isa.py",
+      "sha256": "d2f3a7eab5124de00f5c825623bbc7b90f4cf81655fd9ca6d76f805fe40156b2"
+    },
+    {
+      "path": "spec/isa_encoding.py",
+      "source_path": "examples/designs/atlas/spec/isa_encoding.py",
+      "sha256": "483425fdd5bb0edbc1af3fa0c216ec69c6d0944ffe03b62f860cfbaa726c192f"
+    },
+    {
+      "path": "spec/nums.py",
+      "source_path": "examples/designs/atlas/spec/nums.py",
+      "sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad"
+    },
+    {
+      "path": "spec/sw.py",
+      "source_path": "examples/designs/atlas/spec/sw.py",
+      "sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360"
     }
   ]
 }

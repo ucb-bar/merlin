@@ -1,6 +1,6 @@
 # Design contracts
 
-Start with `from merlin.contracts import load_design`. The [reader](io.py) loads the authored design files and [Design](model.py) validates their cross-references. Reading a design requires only the Python standard library.
+Start with `from merlin.contracts import load_design`. The [reader](io.py) loads declarative compiler views from the design directory or its `public/` subdirectory. [Design](model.py) validates their cross-references. Reading a design requires only the Python standard library.
 
 Follow [fusion and dispatch discovery, numerical recipe selection, and OOT capture](../../../docs/fusion-dispatch-quantization.md) from a PyTorch test through workload placement.
 

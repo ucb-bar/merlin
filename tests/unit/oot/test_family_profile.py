@@ -51,7 +51,7 @@ def test_selected_phases_and_execution_counts_change_observations(tmp_path):
 
 def test_agent_probe_and_manifest_use_the_same_profile(tmp_path, monkeypatch):
     spec = tmp_path / "spec"
-    shutil.copytree(SPEC, spec)
+    shutil.copytree(SPEC / "public", spec)
     (spec / "app.py").write_text("APPLICATION = " + repr(app(["initial"]).application))
     design = load_design(spec)
     bundle = FIXTURES / "session-int8"

@@ -1,791 +1,199 @@
-"""Instruction words and source-register payloads in decoder priority order.
+"""Atlas instructions in decode order. Each declaration adds one word to its family."""
 
-Field rows are (name, low bit, width, optional constraints). Shared layouts
-are declared once. Encoding alone does not establish legal command ordering.
-"""
+from spec.dsl.intent.isa import Branch, InstructionCatalog, InstructionFamily, VariantEquation
+from lib.riscv import RV32I
+from .isa_encoding import AtlasEncoding
 
-from merlin.contracts import fields
 
-ADD_WORD_FIELDS = fields([
-    ('rd', 7, 5, {'unit': 'scalar_register'}),
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('rs2', 20, 5, {'unit': 'scalar_register'}),
-])
+CONTROL_TARGET = "atlas.control.target"
 
-ADDI_WORD_FIELDS = fields([
-    ('rd', 7, 5, {'unit': 'scalar_register'}),
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('immediate', 20, 12),
-])
 
-SLLI_WORD_FIELDS = fields([
-    ('rd', 7, 5, {'unit': 'scalar_register'}),
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('shift', 20, 5, {'unit': 'shift_bit'}),
-])
+class AtlasISA(InstructionCatalog):
+    """Software-visible instructions in first-match decode order."""
 
-BEQ_WORD_FIELDS = fields([
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('rs2', 20, 5, {'unit': 'scalar_register'}),
-    ('immediate_4_1', 8, 4),
-    ('immediate_10_5', 25, 6),
-    ('immediate_11', 7, 1),
-    ('immediate_12', 31, 1),
-])
+    def __init__(self):
+        super().__init__()
+        self.scalar_instructions()
+        self.memory_instructions()
+        self.dma_commands()
+        self.matrix_commands()
+        self.vector_instructions()
 
-JAL_WORD_FIELDS = fields([
-    ('rd', 7, 5, {'unit': 'scalar_register'}),
-    ('immediate_10_1', 21, 10),
-    ('immediate_11', 20, 1),
-    ('immediate_19_12', 12, 8),
-    ('immediate_20', 31, 1),
-])
+    def scalar_instructions(self):
+        encoding = AtlasEncoding.Scalar
+        alu = self.family(encoding.alu, semantics="atlas.scalar.alu")
+        RV32I.register_arithmetic(alu)
 
-DELAY_WORD_FIELDS = fields([
-    ('cycles', 20, 12, {'unit': 'cycle'}),
-])
+        self.register_arithmetic = alu.instructions
+        self.immediate_arithmetic = self.derive(encoding.immediate, alu, inherit=("funct3",), **RV32I.immediate_alu_names)
+        self.immediate_shifts = self.derive(encoding.shift, alu, inherit=("funct3", "funct7"), **RV32I.immediate_shift_names)
 
-LUI_WORD_FIELDS = fields([
-    ('rd', 7, 5, {'unit': 'scalar_register'}),
-    ('upper_immediate', 12, 20, {'unit': 'raw_bits'}),
-])
+        # Branches have one delay slot. Offsets count instruction words.
+        branch_rule = Branch(condition="atlas.control.branch_taken", target=CONTROL_TARGET)
+        branch = self.family(encoding.branch, semantics=branch_rule)
+        RV32I.branches(branch)
 
-CSRRW_WORD_FIELDS = fields([
-    ('rd', 7, 5, {'unit': 'scalar_register'}),
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('csr', 20, 12, {'unit': 'csr_index'}),
-])
+        link = (CONTROL_TARGET, "atlas.control.jump_link")
+        jump = self.family(encoding.jump)
+        jump("JAL", "Jump relative and link.", opcode=0x6f, operands=encoding.jump_relative, semantics=link)
+        jump("JALR", "Jump indirect and link.", opcode=0x67, funct3=0,
+            operands=encoding.jump_register, semantics=link)
+        jump("DELAY", "Delay the next scalar instruction by the encoded cycle count.", opcode=0x67, funct3=1,
+            operands=encoding.delay, semantics="atlas.control.delay_cycles")
+        upper = self.family(encoding.upper, semantics="atlas.scalar.alu")
+        upper("LUI", "Load the upper immediate.", opcode=0x37)
+        upper("AUIPC", "Add the upper immediate to the word PC.", opcode=0x17)
 
-CSRRWI_WORD_FIELDS = fields([
-    ('rd', 7, 5, {'unit': 'scalar_register'}),
-    ('immediate', 15, 5, {'unit': 'raw_bits'}),
-    ('csr', 20, 12, {'unit': 'csr_index'}),
-])
+        # Control and status registers
+        csr_rules = ("atlas.csr.byte_offset", "atlas.csr.writable", "atlas.csr.status_word")
+        csr = self.family(encoding.csr_register, semantics=csr_rules,
+                           note="Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.")
+        csr("CSRRW", "Read then replace.", action=1, semantics="atlas.csr.replace")
+        csr("CSRRS", "Read then set bits.", action=2, semantics="atlas.csr.set_bits")
+        csr("CSRRC", "Read then clear bits.", action=3, semantics="atlas.csr.clear_bits")
 
-ECALL_WORD_FIELDS = fields([
-])
+        self.derive(encoding.csr_literal, csr, inherit=("action",),
+            semantics=(*csr_rules, "atlas.csr.immediate_operand"), CSRRWI="CSRRW", CSRRSI="CSRRS", CSRRCI="CSRRC")
+        trap = self.family(encoding.trap, semantics=("atlas.control.halt_reason", "atlas.csr.status_word"))
+        trap("ECALL", "Halt without retiring this instruction, reason 2.", word=0x00000073)
+        trap("EBREAK", "Halt without retiring this instruction, reason 3.", word=0x00100073)
+        fence = self.family(encoding.fence, semantics="atlas.control.scalar_fence")
+        fence("FENCE", "Advance scalar execution without waiting for accelerator completion.", funct3=0)
 
-SELD_WORD_FIELDS = fields([
-    ('scale_register', 7, 5, {'unit': 'e8m0_scale_register'}),
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('immediate', 20, 12),
-])
+    def memory_instructions(self):
+        encoding = AtlasEncoding.Memory
+        address = ("atlas.vmem.scalar_byte_address", "atlas.vmem.scalar_address_in_range")
+        byte_range = "Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM."
+        load = self.family(encoding.load, semantics=address, note=byte_range)
+        load("LB", "Load signed byte.", funct3=0, semantics="atlas.vmem.signed_byte")
+        load("LH", "Load signed halfword.", funct3=1, semantics="atlas.vmem.signed_halfword")
+        load("LW", "Load word.", funct3=2, semantics="atlas.vmem.word")
+        load("LBU", "Load unsigned byte.", funct3=4, semantics="atlas.vmem.unsigned_byte")
+        load("LHU", "Load unsigned halfword.", funct3=5, semantics="atlas.vmem.unsigned_halfword")
+        load("SELD", "Load the low byte into a scale register.", funct3=6,
+            operands=encoding.load_scale, semantics=("atlas.vmem.word", "atlas.scale.byte"))
+        scale = self.family(encoding.scale_immediate, semantics="atlas.scale.byte")
+        scale("SELI", "Write the low byte to a scale register.", funct3=7)
+        store = self.family(encoding.store, semantics=address, note=byte_range)
+        store("SB", "Store byte.", funct3=0, semantics="atlas.vmem.store_byte")
+        store("SH", "Store halfword.", funct3=1, semantics="atlas.vmem.store_halfword")
+        store("SW", "Store word.", funct3=2, semantics="atlas.vmem.store_word")
+        self.loads, self.stores = load.instructions, store.instructions
 
-SELI_WORD_FIELDS = fields([
-    ('scale_register', 7, 5, {'unit': 'e8m0_scale_register'}),
-    ('scale_bits', 20, 8, {'unit': 'e8m0_bits'}),
-])
+        vector_address = ("atlas.vmem.vector_word_offset", "atlas.vmem.vector_base_line",
+                          "atlas.vmem.vector_line_in_range", "atlas.vmem.vector_row_line")
+        vector_move = self.family(encoding.vector_word, semantics=vector_address,
+                                   note="Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.")
+        vector_move("VLOAD", "Load VMEM lines into MREG rows.", function=0, operands=encoding.load_vector)
+        vector_move("VSTORE", "Store MREG rows into VMEM lines.", function=1, operands=encoding.store_vector)
 
-SB_WORD_FIELDS = fields([
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('rs2', 20, 5, {'unit': 'scalar_register'}),
-    ('immediate_low', 7, 5),
-    ('immediate_high', 25, 7),
-])
+    def dma_commands(self):
+        encoding = AtlasEncoding.DMA
+        transfer = ("atlas.dma.transfer_command", "atlas.dma.host_address", "atlas.dma.transfer_in_range")
+        dma = self.family(encoding.transfer, semantics=transfer,
+                           note="The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.")
+        dma("DMA_LOAD_ANY", "Transfer host bytes to VMEM.", funct7=0, operands=encoding.load)
+        dma("DMA_STORE_ANY", "Transfer VMEM bytes to the host.", funct7=1, operands=encoding.store)
+        dma_control = self.family(encoding.control)
+        dma_control("DMA_CONFIG_ANY", "Set the shared upper host address.", immediate=0,
+            operands=encoding.set_base, semantics="atlas.dma.base_after")
+        dma_control("DMA_WAIT_ANY", "Wait for all earlier transfers on the selected channel to complete.", immediate=0x20, rs1=0,
+            operands=encoding.wait, semantics="atlas.dma.channel_complete")
 
-VLOAD_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'unit': 'mreg'}),
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('immediate', 20, 12),
-])
+    def matrix_commands(self):
+        encoding = AtlasEncoding.MXU
+        # VMATMUL starts at zero. VMATMUL_ACC includes the resident accumulator.
+        dot = VariantEquation(("atlas.mxu0.accumulator_lane", "atlas.dot.mxu1"))
+        matrix = InstructionFamily(encoding.command)
+        matrix("VMATPUSH_W", "Load a resident column of weights.", function=0,
+            operands=encoding.push_weight, semantics="atlas.mxu.fp8_row")
+        matrix("VMATPUSH_AFP8", "Seed from FP8.", function=1,
+            operands=encoding.push_fp8, semantics="atlas.mxu.fp8_accumulator_seed")
+        matrix("VMATPUSH_ABF16", "Seed from a wrapped MREG pair.", function=2,
+            operands=encoding.push_bf16, semantics=("atlas.mxu.bf16_pair_register", "atlas.mxu.bf16_seed_row"))
+        matrix("VMATPOP_FP8", "Scale and narrow the accumulator.", function=3,
+            operands=encoding.pop_fp8, semantics="atlas.mxu.fp8_readout")
+        matrix("VMATPOP_BF16", "Write a wrapped MREG pair.", function=4,
+            operands=encoding.pop_bf16, semantics=("atlas.mxu.bf16_pair_register", "atlas.mxu.bf16_readout_half"))
+        matrix("VMATMUL", "Replace the accumulator.", function=5, operands=encoding.matmul, semantics=dot)
+        matrix("VMATMUL_ACC", "Include the resident accumulator.", function=6,
+            operands=encoding.matmul_accumulate, semantics=dot)
+        self.matrix_instructions = self.variants(matrix, encoding.engine, _MXU0=0, _MXU1=1)
 
-VSTORE_WORD_FIELDS = fields([
-    ('source', 7, 6, {'unit': 'mreg'}),
-    ('rs1', 15, 5, {'unit': 'scalar_register'}),
-    ('immediate', 20, 12),
-])
+    def vector_family(self, layout, *, suffix=""):
+        """Associate the encoded mnemonic with its architectural operation."""
+        family = self.family(layout)
 
-DMA_LOAD_ANY_WORD_FIELDS = fields([
-    ('local_address_register', 7, 5, {'unit': 'scalar_register'}),
-    ('channel', 12, 3, {'unit': 'dma_channel'}),
-    ('host_address_register', 15, 5, {'unit': 'scalar_register'}),
-    ('size_register', 20, 5, {'unit': 'scalar_register'}),
-])
+        def declare(op, effect, *, mnemonic=None, semantics=None, **encoding):
+            name = mnemonic or f"V{op.upper()}{suffix}"
+            instruction = family(name, effect, semantics=semantics or f"atlas.{op}.bf16", **encoding)
+            self.vector_operations[instruction.name] = op
 
-DMA_STORE_ANY_WORD_FIELDS = fields([
-    ('host_address_register', 7, 5, {'unit': 'scalar_register'}),
-    ('channel', 12, 3, {'unit': 'dma_channel'}),
-    ('local_address_register', 15, 5, {'unit': 'scalar_register'}),
-    ('size_register', 20, 5, {'unit': 'scalar_register'}),
-])
+        return declare
 
-DMA_CONFIG_ANY_WORD_FIELDS = fields([
-    ('channel', 12, 3, {'unit': 'dma_channel'}),
-    ('host_base_register', 15, 5, {'unit': 'scalar_register'}),
-])
+    def vector_instructions(self):
+        self.vector_operations = {}
+        encoding = AtlasEncoding.VPU
+        binary = self.vector_family(encoding.binary, suffix="_BF16")
+        binary("add", "Lane sum.", funct7=0x00)
+        binary("sub", "Lane difference.", funct7=0x02)
+        binary("mul", "Lane product.", funct7=0x03)
+        binary("minimum", "Lane minimum.", funct7=0x04, mnemonic="VMIN_BF16", semantics="atlas.min.bf16")
+        binary("maximum", "Lane maximum.", funct7=0x06, mnemonic="VMAX_BF16", semantics="atlas.max.bf16")
 
-DMA_WAIT_ANY_WORD_FIELDS = fields([
-    ('channel', 12, 3, {'unit': 'dma_channel'}),
-])
+        unary = self.vector_family(encoding.unary)
 
-VMATPUSH_W_MXU0_WORD_FIELDS = fields([
-    ('source', 13, 6, {'unit': 'mreg'}),
-    ('weight_slot', 7, 1, {'unit': 'mxu_weight_slot'}),
-])
+        def reduction(axis, op, function, effect):
+            name = f"{axis}_{op}"
+            suffix = "_ROW_BF16" if axis == "row" else "_BF16"
+            unary(name, effect, funct7=function, mnemonic=f"VRED{op.upper()}{suffix}", semantics=f"atlas.reduce.{name}.bf16")
 
-VMATPUSH_AFP8_MXU0_WORD_FIELDS = fields([
-    ('source', 13, 6, {'unit': 'mreg'}),
-    ('accumulator', 7, 1, {'unit': 'mxu_accumulator_slot'}),
-])
+        reduction("column", "sum", 0x01, "Sum down columns in FP32, truncate to BF16.")
+        reduction("column", "min", 0x05, "Column minimum.")
+        reduction("column", "max", 0x07, "Column maximum.")
+        reduction("row", "sum", 0x21, "Pairwise FP32 sum rounded to BF16.")
+        reduction("row", "min", 0x24, "Row minimum.")
+        reduction("row", "max", 0x26, "Row maximum.")
+        unary("move", "Copy every BF16 encoding.", mnemonic="VMOV", funct7=0x40, semantics="atlas.vpu.move_bf16_row")
+        unary("reciprocal", "Reciprocal.", mnemonic="VRECIP_BF16", funct7=0x41)
+        unary("exp", "Exponential.", funct7=0x42)
+        unary("exp2", "Base-two exponential.", funct7=0x43)
+        unary("square", "Square.", mnemonic="VSQUARE_BF16", funct7=0x46)
+        unary("cube", "Cube.", mnemonic="VCUBE_BF16", funct7=0x47)
 
-VMATPOP_FP8_MXU0_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'unit': 'mreg'}),
-    ('scale_register', 13, 5, {'unit': 'e8m0_scale_register'}),
-    ('accumulator', 19, 1, {'unit': 'mxu_accumulator_slot'}),
-])
+        convert = self.vector_family(encoding.command)
+        convert("fp8_pack", "Scale and pack BF16 to FP8.", mnemonic="VFP8PACK", funct7=0x44,
+            operands=encoding.pack, semantics="atlas.vpu.fp8_pack")
+        convert("fp8_unpack", "Widen and scale FP8.", mnemonic="VFP8UNPACK", funct7=0x45,
+            operands=encoding.unpack, semantics="atlas.vpu.fp8_unpack")
 
-VMATPOP_BF16_MXU0_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'unit': 'mreg'}),
-    ('accumulator', 19, 1, {'unit': 'mxu_accumulator_slot'}),
-])
+        activation = self.vector_family(encoding.unary)
+        activation("relu", "Clear sign-set BF16 lanes.", funct7=0x48)
+        activation("sin", "Sine.", funct7=0x49)
+        activation("cos", "Cosine.", funct7=0x4a)
+        activation("tanh", "Hyperbolic tangent.", funct7=0x4b)
+        activation("log2", "Base-two logarithm.", funct7=0x4c)
+        activation("sqrt", "Square root.", funct7=0x4d)
 
-VMATMUL_MXU0_WORD_FIELDS = fields([
-    ('activation', 13, 6, {'unit': 'mreg'}),
-    ('accumulator', 7, 1, {'unit': 'mxu_accumulator_slot'}),
-    ('weight_slot', 19, 1, {'unit': 'mxu_weight_slot'}),
-])
+        fill = self.vector_family(encoding.fill)
+        fill("fill_all", "Fill both registers.", mnemonic="VLI_ALL", function=0, semantics="atlas.vpu.fill_bf16_row")
+        fill("fill_row", "Fill row zero of both registers.", mnemonic="VLI_ROW", function=1, semantics="atlas.vpu.fill_first_bf16_row")
+        fill("fill_col", "Fill lane zero in each row.", mnemonic="VLI_COL", function=2,
+            operands=encoding.fill_single, semantics="atlas.vpu.fill_first_bf16_lane")
+        fill("fill_one", "Fill lane zero in row zero.", mnemonic="VLI_ONE", function=3,
+            operands=encoding.fill_single, semantics="atlas.vpu.fill_first_bf16_element")
+        transpose = self.family(AtlasEncoding.transpose)
+        transpose("VTRPOSE_XLU", "Transpose an FP8 tile.", funct7=0x00, semantics="atlas.xlu.transpose_fp8_row")
 
-VADD_BF16_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'step': 2, 'unit': 'mreg'}),
-    ('lhs', 13, 6, {'step': 2, 'unit': 'mreg'}),
-    ('rhs', 19, 6, {'step': 2, 'unit': 'mreg'}),
-])
 
-VREDSUM_BF16_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'step': 2, 'unit': 'mreg'}),
-    ('source', 13, 6, {'step': 2, 'unit': 'mreg'}),
-])
+atlas = AtlasISA()
+ISA = atlas.build()
 
-VFP8PACK_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'unit': 'mreg'}),
-    ('scale_register', 13, 5, {'unit': 'e8m0_scale_register'}),
-    ('source', 19, 6, {'step': 2, 'unit': 'mreg'}),
-])
-
-VFP8UNPACK_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'step': 2, 'unit': 'mreg'}),
-    ('scale_register', 13, 5, {'unit': 'e8m0_scale_register'}),
-    ('source', 19, 6, {'unit': 'mreg'}),
-])
-
-VLI_ALL_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'step': 2, 'unit': 'mreg'}),
-    ('immediate', 16, 16, {'unit': 'bf16_bits'}),
-])
-
-VLI_COL_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'unit': 'mreg'}),
-    ('immediate', 16, 16, {'unit': 'bf16_bits'}),
-])
-
-VTRPOSE_XLU_WORD_FIELDS = fields([
-    ('destination', 7, 6, {'unit': 'mreg'}),
-    ('source', 13, 6, {'unit': 'mreg'}),
-])
-
-ISA = {
-    # Frozen source configuration used to derive these instruction layouts.
-    "configuration_sha256": '01e18826cb2f5ebfb6def36fa8a620e0264791818021a667fa66f92ffe163c9d',
-    "schema": "merlin.design.isa", "target": "atlas", "xlen": 32,
-    "stream": {
-        "delay_slots": 1, "redirect_offset_unit": "instruction_word",
-        "aligned_register_files": ["mreg"],
-        "register_access": {
-            "index_unit": "csr_index",
-            "writable": [0xc00, 0xc01, 0xc10, 0xc11], "read_only": [0xc02, 0xc03],
-            "zero_source_reads": {"CSRRS": "rs1", "CSRRC": "rs1", "CSRRSI": "immediate", "CSRRCI": "immediate"},
-        },
-    },
-    "instructions": [
-    {"id": 'ADD', "priority": 0, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x33,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Add modulo 2^32.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SUB', "priority": 1, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x40000033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Subtract modulo 2^32.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SLL', "priority": 2, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x1033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Shift left by the low five bits.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SLT', "priority": 3, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x2033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Compare signed operands.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SLTU', "priority": 4, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x3033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Compare unsigned operands.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'XOR', "priority": 5, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x4033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Bitwise exclusive or.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SRL', "priority": 6, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x5033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Logical shift right by the low five bits.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SRA', "priority": 7, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x40005033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Arithmetic shift right by the low five bits.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'OR', "priority": 8, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x6033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Bitwise or.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'AND', "priority": 9, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x7033,
-     "operands": ADD_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Bitwise and.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'ADDI', "priority": 10, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x13,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'immediate', 'fields': ['immediate'], 'unit': 'integer', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Add modulo 2^32.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SLTI', "priority": 11, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x2013,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'immediate', 'fields': ['immediate'], 'unit': 'integer', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Compare signed operands.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SLTIU', "priority": 12, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x3013,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'immediate', 'fields': ['immediate'], 'unit': 'integer', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Compare unsigned operands.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'XORI', "priority": 13, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x4013,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'immediate', 'fields': ['immediate'], 'unit': 'integer', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Bitwise exclusive or.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'ORI', "priority": 14, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x6013,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'immediate', 'fields': ['immediate'], 'unit': 'integer', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Bitwise or.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'ANDI', "priority": 15, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x7013,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'immediate', 'fields': ['immediate'], 'unit': 'integer', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Bitwise and.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SLLI', "priority": 16, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x1013,
-     "operands": SLLI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Shift left by the low five bits.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SRLI', "priority": 17, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x5013,
-     "operands": SLLI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Logical shift right by the low five bits.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SRAI', "priority": 18, "encoding": "word",
-     "width": 32, "mask": 0xfe00707f, "match": 0x40005013,
-     "operands": SLLI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Arithmetic shift right by the low five bits.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'BEQ', "priority": 19, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x63,
-     "operands": BEQ_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_4_1', 'immediate_10_5', 'immediate_11', 'immediate_12'], 'unit': 'instruction_word', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Branch if equal.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'BNE', "priority": 20, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x1063,
-     "operands": BEQ_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_4_1', 'immediate_10_5', 'immediate_11', 'immediate_12'], 'unit': 'instruction_word', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Branch if unequal.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'BLT', "priority": 21, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x4063,
-     "operands": BEQ_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_4_1', 'immediate_10_5', 'immediate_11', 'immediate_12'], 'unit': 'instruction_word', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Signed less than.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'BGE', "priority": 22, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x5063,
-     "operands": BEQ_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_4_1', 'immediate_10_5', 'immediate_11', 'immediate_12'], 'unit': 'instruction_word', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Signed greater than or equal.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'BLTU', "priority": 23, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x6063,
-     "operands": BEQ_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_4_1', 'immediate_10_5', 'immediate_11', 'immediate_12'], 'unit': 'instruction_word', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Unsigned less than.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'BGEU', "priority": 24, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x7063,
-     "operands": BEQ_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_4_1', 'immediate_10_5', 'immediate_11', 'immediate_12'], 'unit': 'instruction_word', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Unsigned greater than or equal.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'JAL', "priority": 25, "encoding": "word",
-     "width": 32, "mask": 0x7f, "match": 0x6f,
-     "operands": JAL_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_10_1', 'immediate_11', 'immediate_19_12', 'immediate_20'], 'unit': 'instruction_word', 'minimum': -524288, 'maximum': 524287, 'step': 1, 'signed': True}],
-     "effect": 'Jump relative and link.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'JALR', "priority": 26, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x67,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'instruction_word', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Jump indirect and link.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'DELAY', "priority": 27, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x1067,
-     "operands": DELAY_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Delay the next scalar instruction by the encoded cycle count.',
-    },
-    {"id": 'LUI', "priority": 28, "encoding": "word",
-     "width": 32, "mask": 0x7f, "match": 0x37,
-     "operands": LUI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Load the upper immediate.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'AUIPC', "priority": 29, "encoding": "word",
-     "width": 32, "mask": 0x7f, "match": 0x17,
-     "operands": LUI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Add the upper immediate to the word PC.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'CSRRW', "priority": 30, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x1073,
-     "operands": CSRRW_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Read then replace. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'CSRRS', "priority": 31, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x2073,
-     "operands": CSRRW_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Read then set bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'CSRRC', "priority": 32, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x3073,
-     "operands": CSRRW_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Read then clear bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'CSRRWI', "priority": 33, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x5073,
-     "operands": CSRRWI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Read then replace. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'CSRRSI', "priority": 34, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x6073,
-     "operands": CSRRWI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Read then set bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'CSRRCI', "priority": 35, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x7073,
-     "operands": CSRRWI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Read then clear bits. Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'ECALL', "priority": 36, "encoding": "word",
-     "width": 32, "mask": 0xffffffff, "match": 0x73,
-     "operands": ECALL_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Halt without retiring this instruction, reason 2.',
-    },
-    {"id": 'EBREAK', "priority": 37, "encoding": "word",
-     "width": 32, "mask": 0xffffffff, "match": 0x100073,
-     "operands": ECALL_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Halt without retiring this instruction, reason 3.',
-    },
-    {"id": 'FENCE', "priority": 38, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0xf,
-     "operands": ECALL_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Advance scalar execution without waiting for accelerator completion.',
-    },
-    {"id": 'LB', "priority": 39, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x3,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Load signed byte. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'LH', "priority": 40, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x1003,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Load signed halfword. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'LW', "priority": 41, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x2003,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Load word. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'LBU', "priority": 42, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x4003,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Load unsigned byte. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'LHU', "priority": 43, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x5003,
-     "operands": ADDI_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Load unsigned halfword. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rd', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SELD', "priority": 44, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x6003,
-     "operands": SELD_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Load the low byte into a scale register. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'scale_register', 'register_file': 'e8m0_scale_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SELI', "priority": 45, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x7003,
-     "operands": SELI_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Write the low byte to a scale register.',
-     "register_operands": [{'field': 'scale_register', 'register_file': 'e8m0_scale_register', 'offset': 7, 'width': 5, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'SB', "priority": 46, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x23,
-     "operands": SB_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_low', 'immediate_high'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Store byte. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SH', "priority": 47, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x1023,
-     "operands": SB_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_low', 'immediate_high'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Store halfword. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'SW', "priority": 48, "encoding": "word",
-     "width": 32, "mask": 0x707f, "match": 0x2023,
-     "operands": SB_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate_low', 'immediate_high'], 'unit': 'vmem_byte', 'minimum': -2048, 'maximum': 2047, 'step': 1, 'signed': True}],
-     "effect": 'Store word. Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM.',
-     "register_operands": [{'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'rs2', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'VLOAD', "priority": 49, "encoding": "word",
-     "width": 32, "mask": 0x607f, "match": 0x7,
-     "operands": VLOAD_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_word', 'minimum': -65536, 'maximum': 65504, 'step': 32, 'signed': True}],
-     "effect": 'Load VMEM lines into MREG rows. Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': False}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'VSTORE', "priority": 50, "encoding": "word",
-     "width": 32, "mask": 0x607f, "match": 0x2007,
-     "operands": VSTORE_WORD_FIELDS, "operand_domains": [{'name': 'offset', 'fields': ['immediate'], 'unit': 'vmem_word', 'minimum': -65536, 'maximum': 65504, 'step': 32, 'signed': True}],
-     "effect": 'Store MREG rows into VMEM lines. Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.',
-     "register_operands": [{'field': 'source', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'rs1', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'DMA_LOAD_ANY', "priority": 51, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x7b,
-     "operands": DMA_LOAD_ANY_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Transfer host bytes to VMEM. The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.',
-     "register_operands": [{'field': 'local_address_register', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'host_address_register', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'size_register', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'DMA_STORE_ANY', "priority": 52, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x200007b,
-     "operands": DMA_STORE_ANY_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Transfer VMEM bytes to the host. The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.',
-     "register_operands": [{'field': 'host_address_register', 'register_file': 'scalar_register', 'offset': 7, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'local_address_register', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}, {'field': 'size_register', 'register_file': 'scalar_register', 'offset': 20, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'DMA_CONFIG_ANY', "priority": 53, "encoding": "word",
-     "width": 32, "mask": 0xfff00fff, "match": 0x7f,
-     "operands": DMA_CONFIG_ANY_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Set the shared upper host address.',
-     "register_operands": [{'field': 'host_base_register', 'register_file': 'scalar_register', 'offset': 15, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': True, 'wait_for_readers': True}],
-    },
-    {"id": 'DMA_WAIT_ANY', "priority": 54, "encoding": "word",
-     "width": 32, "mask": 0xffff8fff, "match": 0x200007f,
-     "operands": DMA_WAIT_ANY_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Wait for all earlier transfers on the selected channel to complete.',
-    },
-    {"id": 'VMATPUSH_W_MXU0', "priority": 55, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x77,
-     "operands": VMATPUSH_W_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Load a resident column of weights.',
-     "register_operands": [{'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'weight_slot', 'register_file': 'mxu_weight_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPUSH_AFP8_MXU0', "priority": 56, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x4000077,
-     "operands": VMATPUSH_AFP8_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Seed from FP8.',
-     "register_operands": [{'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPUSH_ABF16_MXU0', "priority": 57, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x8000077,
-     "operands": VMATPUSH_AFP8_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Seed from a wrapped MREG pair.',
-     "register_operands": [{'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPOP_FP8_MXU0', "priority": 58, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0xc000077,
-     "operands": VMATPOP_FP8_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Scale and narrow the accumulator.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'scale_register', 'register_file': 'e8m0_scale_register', 'offset': 13, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPOP_BF16_MXU0', "priority": 59, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x10000077,
-     "operands": VMATPOP_BF16_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Write a wrapped MREG pair.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATMUL_MXU0', "priority": 60, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x14000077,
-     "operands": VMATMUL_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Replace the accumulator.',
-     "register_operands": [{'field': 'activation', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'weight_slot', 'register_file': 'mxu_weight_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATMUL_ACC_MXU0', "priority": 61, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x18000077,
-     "operands": VMATMUL_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Include the resident accumulator.',
-     "register_operands": [{'field': 'activation', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'read_write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'weight_slot', 'register_file': 'mxu_weight_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPUSH_W_MXU1', "priority": 62, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x2000077,
-     "operands": VMATPUSH_W_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Load a resident column of weights.',
-     "register_operands": [{'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'weight_slot', 'register_file': 'mxu_weight_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPUSH_AFP8_MXU1', "priority": 63, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x6000077,
-     "operands": VMATPUSH_AFP8_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Seed from FP8.',
-     "register_operands": [{'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPUSH_ABF16_MXU1', "priority": 64, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0xa000077,
-     "operands": VMATPUSH_AFP8_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Seed from a wrapped MREG pair.',
-     "register_operands": [{'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPOP_FP8_MXU1', "priority": 65, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0xe000077,
-     "operands": VMATPOP_FP8_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Scale and narrow the accumulator.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'scale_register', 'register_file': 'e8m0_scale_register', 'offset': 13, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATPOP_BF16_MXU1', "priority": 66, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x12000077,
-     "operands": VMATPOP_BF16_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Write a wrapped MREG pair.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATMUL_MXU1', "priority": 67, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x16000077,
-     "operands": VMATMUL_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Replace the accumulator.',
-     "register_operands": [{'field': 'activation', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'weight_slot', 'register_file': 'mxu_weight_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMATMUL_ACC_MXU1', "priority": 68, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x1a000077,
-     "operands": VMATMUL_MXU0_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Include the resident accumulator.',
-     "register_operands": [{'field': 'activation', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'accumulator', 'register_file': 'mxu_accumulator_slot', 'offset': 7, 'width': 1, 'access': 'read_write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'weight_slot', 'register_file': 'mxu_weight_slot', 'offset': 19, 'width': 1, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VADD_BF16', "priority": 69, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x57,
-     "operands": VADD_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Lane sum.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'lhs', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'rhs', 'register_file': 'mreg', 'offset': 19, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VSUB_BF16', "priority": 70, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x4000057,
-     "operands": VADD_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Lane difference.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'lhs', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'rhs', 'register_file': 'mreg', 'offset': 19, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMUL_BF16', "priority": 71, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x6000057,
-     "operands": VADD_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Lane product.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'lhs', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'rhs', 'register_file': 'mreg', 'offset': 19, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMIN_BF16', "priority": 72, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x8000057,
-     "operands": VADD_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Lane minimum.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'lhs', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'rhs', 'register_file': 'mreg', 'offset': 19, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMAX_BF16', "priority": 73, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0xc000057,
-     "operands": VADD_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Lane maximum.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'lhs', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'rhs', 'register_file': 'mreg', 'offset': 19, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VREDSUM_BF16', "priority": 74, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x2000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Sum down columns in FP32, truncate to BF16.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VREDMIN_BF16', "priority": 75, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0xa000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Column minimum.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VREDMAX_BF16', "priority": 76, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0xe000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Column maximum.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VREDSUM_ROW_BF16', "priority": 77, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x42000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Pairwise FP32 sum rounded to BF16.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VREDMIN_ROW_BF16', "priority": 78, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x48000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Row minimum.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VREDMAX_ROW_BF16', "priority": 79, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x4c000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Row maximum.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VMOV', "priority": 80, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x80000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Copy every BF16 encoding.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VRECIP_BF16', "priority": 81, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x82000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Reciprocal.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VEXP', "priority": 82, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x84000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Exponential.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VEXP2', "priority": 83, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x86000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Base-two exponential.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VSQUARE_BF16', "priority": 84, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x8c000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Square.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VCUBE_BF16', "priority": 85, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x8e000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Cube.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VFP8PACK', "priority": 86, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x88000057,
-     "operands": VFP8PACK_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Scale and pack BF16 to FP8.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'scale_register', 'register_file': 'e8m0_scale_register', 'offset': 13, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 19, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VFP8UNPACK', "priority": 87, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x8a000057,
-     "operands": VFP8UNPACK_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Widen and scale FP8.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'scale_register', 'register_file': 'e8m0_scale_register', 'offset': 13, 'width': 5, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 19, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VRELU', "priority": 88, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x90000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Clear sign-set BF16 lanes.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VSIN', "priority": 89, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x92000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Sine.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VCOS', "priority": 90, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x94000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Cosine.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VTANH', "priority": 91, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x96000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Hyperbolic tangent.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VLOG2', "priority": 92, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x98000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Base-two logarithm.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VSQRT', "priority": 93, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x9a000057,
-     "operands": VREDSUM_BF16_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Square root.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VLI_ALL', "priority": 94, "encoding": "word",
-     "width": 32, "mask": 0xe07f, "match": 0x5f,
-     "operands": VLI_ALL_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Fill both registers.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VLI_ROW', "priority": 95, "encoding": "word",
-     "width": 32, "mask": 0xe07f, "match": 0x205f,
-     "operands": VLI_ALL_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Fill row zero of both registers.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 2, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VLI_COL', "priority": 96, "encoding": "word",
-     "width": 32, "mask": 0xe07f, "match": 0x405f,
-     "operands": VLI_COL_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Fill lane zero in each row.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VLI_ONE', "priority": 97, "encoding": "word",
-     "width": 32, "mask": 0xe07f, "match": 0x605f,
-     "operands": VLI_COL_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Fill lane zero in row zero.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    {"id": 'VTRPOSE_XLU', "priority": 98, "encoding": "word",
-     "width": 32, "mask": 0xfe00007f, "match": 0x6b,
-     "operands": VTRPOSE_XLU_WORD_FIELDS, "operand_domains": [],
-     "effect": 'Transpose an FP8 tile.',
-     "register_operands": [{'field': 'destination', 'register_file': 'mreg', 'offset': 7, 'width': 6, 'access': 'write', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}, {'field': 'source', 'register_file': 'mreg', 'offset': 13, 'width': 6, 'access': 'read', 'span': 1, 'hardwired_zero': False, 'wait_for_readers': True}],
-    },
-    ],
-    "unresolved": ["Command lifetime and state-effect equations are not yet bound in this public format. Encoding checks do not prove legal scheduling."],
-}
+# Instruction families consumed by the issue unit.
+REGISTER_ARITHMETIC = atlas.register_arithmetic
+IMMEDIATE_ARITHMETIC = atlas.immediate_arithmetic
+IMMEDIATE_SHIFTS = atlas.immediate_shifts
+SCALAR_LOADS, SCALAR_STORES = atlas.loads, atlas.stores
+MATRIX_INSTRUCTIONS = atlas.matrix_instructions
+VECTOR_OPERATIONS = atlas.vector_operations
+CONTROL_TRANSFERS = tuple(insn.name for insn in ISA.instructions if CONTROL_TARGET in insn.semantics)

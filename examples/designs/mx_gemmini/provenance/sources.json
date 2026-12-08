@@ -53,31 +53,31 @@
   "status": "Standalone public descriptions. MX numerical execution, native lowering and hardware bindings are not implemented by this consumer.",
   "files": [
     {
-      "path": "spec/app.py",
+      "path": "spec/public/app.py",
       "source_path": "examples/designs/mx_gemmini/spec/app.py",
       "source_sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6",
       "sha256": "551d31a5cc1faa4a09b1e4ef2fe818f461a267cd6eaa888fa85c55d5c00cf404"
     },
     {
-      "path": "spec/config.py",
+      "path": "spec/public/config.py",
       "source_path": "examples/designs/mx_gemmini/spec/config.py",
       "source_sha256": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870",
       "sha256": "9fc9656cab04153d93898ab0dd71c00af1703d26bce7464023e27c59085fe836"
     },
     {
-      "path": "spec/isa.py",
+      "path": "spec/public/isa.py",
       "source_path": "examples/designs/mx_gemmini/spec/isa.py",
       "source_sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d",
       "sha256": "b3d902673178eb53f139d7733269ef79c1ae13e09d105b378fed513b2ec9babf"
     },
     {
-      "path": "spec/nums.py",
+      "path": "spec/public/nums.py",
       "source_path": "examples/designs/mx_gemmini/spec/nums.py",
       "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
       "sha256": "86170ad0ea7d60ac849ca301ad0db7ae4aa53424b34a6dcf9f1f9cc79afdd894"
     },
     {
-      "path": "spec/sw.py",
+      "path": "spec/public/sw.py",
       "source_path": "examples/designs/mx_gemmini/spec/sw.py",
       "source_sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
       "sha256": "09ca9fd852718887014aa0526850d27a8abb54517690221be2ec58a5d83a028f"
@@ -151,7 +151,8 @@
       "query projection",
       "operand quantization rules"
     ],
-    "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py"
+    "command": "python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py",
+    "authored_word_layouts": 42
   },
   "source_selection": "MX-Gemmini authored specification at 6b3ad220b2685583fd84bd3ff2c3bda1c748c657, assembled from the SpecIR checkout at the recorded commit.",
   "source_dependencies": [
@@ -161,5 +162,47 @@
     }
   ],
   "derived_instruction_catalog_sha256": "8da2d39a988d1f07552018af921d56ea7e4924397877f893b0867ab854de628e",
-  "public_isa_sha256": "9936554587ac768a8051f175cc4efb7063cb32dad9df8ae524b111a5b13e2f8c"
+  "public_isa_sha256": "9936554587ac768a8051f175cc4efb7063cb32dad9df8ae524b111a5b13e2f8c",
+  "authored_files": [
+    {
+      "path": "spec/__init__.py",
+      "source_path": "examples/designs/mx_gemmini/spec/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "spec/app.py",
+      "source_path": "examples/designs/mx_gemmini/spec/app.py",
+      "sha256": "1020e468b71aaf2b91bae51f7215ff5de310341aa1b156ec9d0754727fd491f6"
+    },
+    {
+      "path": "spec/arch.py",
+      "source_path": "examples/designs/mx_gemmini/spec/arch.py",
+      "sha256": "a0c80f866ab721702a4b9b26bebc080bb237574a945e702050ff319c85011a83"
+    },
+    {
+      "path": "spec/config.py",
+      "source_path": "examples/designs/mx_gemmini/spec/config.py",
+      "sha256": "3b4b943cc1aa9bac5476221ebd134a5fceb5d5f9ce55d6820ebbb922eeb36870"
+    },
+    {
+      "path": "spec/isa.py",
+      "source_path": "examples/designs/mx_gemmini/spec/isa.py",
+      "sha256": "d8a3e42289aff1bdef4b8e69c56c3d104d31d9ea867ceee8d373ed4efade869d"
+    },
+    {
+      "path": "spec/nums.py",
+      "source_path": "examples/designs/mx_gemmini/spec/nums.py",
+      "sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a"
+    },
+    {
+      "path": "spec/sw.py",
+      "source_path": "examples/designs/mx_gemmini/spec/sw.py",
+      "sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65"
+    }
+  ],
+  "notices": [
+    "licenses/gemmini.txt",
+    "licenses/mxgen.txt",
+    "licenses/npu-exploration.txt"
+  ]
 }

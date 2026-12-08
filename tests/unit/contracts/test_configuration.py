@@ -61,7 +61,7 @@ def test_out_of_domain_selection_is_rejected():
 def test_derived_configuration_assertions_run_in_the_reader(tmp_path):
     path = tmp_path / "spec"
     shutil.copytree(DESIGNS / "atlas/spec", path)
-    config = path / "config.py"
+    config = path / "public/config.py"
     config.write_text(config.read_text().replace("VMEM_BANK_BYTES = 256 * 1024", "VMEM_BANK_BYTES = 262143"))
     with pytest.raises(ValueError, match="configuration assertion failed"):
         load_design(path)

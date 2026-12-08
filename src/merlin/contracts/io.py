@@ -22,7 +22,10 @@ _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
 
 
 def load_design(directory: str | Path) -> Design:
-    """Read the four design views and their optional shared config.py.
+    """Read public design views and their optional shared config.py.
+
+    A design with authored SpecIR sources stores its public views in public/.
+    Flat directories are also supported, including exported design snapshots.
 
     Allowed source consists of a docstring, assignments, public constructor
     imports, and imports between the selected files. Config assertions and
@@ -33,6 +36,11 @@ def load_design(directory: str | Path) -> Design:
     root = Path(directory)
     if root.is_symlink() or not root.is_dir():
         raise ValueError("select an ordinary directory containing the four views")
+    public = root / "public"
+    if public.exists() or public.is_symlink():
+        if public.is_symlink() or not public.is_dir():
+            raise ValueError(f"{public}: expected an ordinary directory")
+        root = public
     source, hashes = {}, {}
     modules = [*VIEWS]
     if (root / "config.py").exists() or (root / "config.py").is_symlink():

@@ -1,135 +1,52 @@
-"""Selected storage geometry and the weight-stationary matrix programming model."""
+"""Merlin target declarations. The RoCC entry accepts an instruction word and host register values."""
 
-from .nums import OPERAND_BITS, ACCUMULATOR_BITS
+from dataclasses import dataclass
+from functools import partial
 
-from .config import (
-    CONFIG,
-    MESH_DIM,
-    SCRATCHPAD_BANKS,
-    SCRATCHPAD_BANK_ROWS,
-    ACCUMULATOR_BANKS,
-    ACCUMULATOR_BANK_ROWS,
-    SCRATCHPAD_BYTES,
-    ACCUMULATOR_BYTES,
-)
+from lib.protocols.rocc import command, decode_command
+from spec.dsl.intent.isa import InstructionSet
 
-ARRAY_DIM = MESH_DIM
-SCRATCHPAD_ROW_BYTES = ARRAY_DIM * OPERAND_BITS // 8
-ACCUMULATOR_ROW_BYTES = ARRAY_DIM * ACCUMULATOR_BITS // 8
+from .arch import GemminiArchitecture
+from .nums import GemminiNumerics
 
-SOFTWARE = {'schema': 'merlin.design.sw',
- 'target': 'gemmini',
- 'configuration': CONFIG["parameters"],
- 'memories': {'scratchpad': {'bytes': SCRATCHPAD_BYTES,
-                             'banks': SCRATCHPAD_BANKS,
-                             'row_elements': ARRAY_DIM,
-                             'format': 'operand',
-                             'address_unit': {'kind': 'local_row', 'bytes': SCRATCHPAD_ROW_BYTES}},
-              'accumulator': {'bytes': ACCUMULATOR_BYTES,
-                              'banks': ACCUMULATOR_BANKS,
-                              'row_elements': ARRAY_DIM,
-                              'format': 'accumulator',
-                              'address_unit': {'kind': 'local_row', 'bytes': ACCUMULATOR_ROW_BYTES}}},
- 'address_spaces': {'host': {'unit': 'byte', 'bytes_per_unit': 1},
-                    'scratchpad': {'unit': 'local_row', 'bytes_per_unit': SCRATCHPAD_ROW_BYTES},
-                    'accumulator': {'unit': 'local_row', 'bytes_per_unit': ACCUMULATOR_ROW_BYTES}},
- 'mappings': {'matmul': {'operation': 'matmul',
-                         'tile': [ARRAY_DIM, ARRAY_DIM, ARRAY_DIM],
-                         'reduction': 'raw_i8',
-                         'indexing': {'loops': ['m', 'n', 'k'], 'reduce': 'k',
-                                      'lhs': ['m', 'k'], 'rhs': ['k', 'n'], 'out': ['m', 'n']},
-                         'retained_inputs': ['rhs'],
-                         'operand_storage': 'scratchpad',
-                         'result_storage': 'accumulator',
-                         'stages': [{'role': 'load_weights',
-                                     'instruction': 'PRELOAD',
-                                     'controls': [{'field': 'destination_accumulate',
-                                                   'selector': 'accumulate_destination',
-                                                   'payload': 'preload',
-                                                   'register': 'rs2'},
-                                                  {'field': 'destination_is_accumulator',
-                                                   'constant': 1,
-                                                   'payload': 'preload',
-                                                   'register': 'rs2'}]},
-                                    {'role': 'first_product',
-                                     'instruction': 'COMPUTE_PRELOADED',
-                                     'controls': [{'field': 'b_row',
-                                                   'constant': 16383,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_garbage',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_read_full',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_accumulate',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_is_accumulator',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'}]},
-                                    {'role': 'next_product',
-                                     'instruction': 'COMPUTE_PRELOADED',
-                                     'controls': [{'field': 'b_row',
-                                                   'constant': 16383,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_garbage',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_read_full',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_accumulate',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'},
-                                                  {'field': 'b_is_accumulator',
-                                                   'constant': 1,
-                                                   'payload': 'compute',
-                                                   'register': 'rs2'}]},
-                                    {'role': 'readout',
-                                     'instruction': 'MVOUT',
-                                     'controls': [{'field': 'source_is_accumulator',
-                                                   'constant': 1,
-                                                   'payload': 'mvout',
-                                                   'register': 'rs2'},
-                                                  {'field': 'source_read_full',
-                                                   'constant': 1,
-                                                   'payload': 'mvout',
-                                                   'register': 'rs2'}]}],
-                         'transpose_weights': False,
-                         'weight_slots': 1,
-                         'result': {'readout': {'dtype': 'sint', 'bits': 32},
-                                    'application': {'dtype': 'sint', 'bits': 32}}}},
- 'readout_bindings': {
-     'matmul': {
-         'raw': {'bias_preload': ['MVIN', 'move_in', 'rs2', 'destination_is_accumulator', 1],
-                 'control': ['MVOUT', 'mvout', 'rs2', 'source_read_full', 1]},
-         'scaled': {'relu_after_narrow': ['CONFIG', 'store', 'rs1', 'activation', 1],
-                    'control': ['MVOUT', 'mvout', 'rs2', 'source_read_full', 0],
-                    'scale': ['CONFIG', 'store', 'rs2', 'accumulator_scale_bits'],
-                    'scale_columns': ARRAY_DIM},
-     },
- },
- 'programming': {'ingress': 'rocc_ready_valid',
-                 'issue_order': 'dependency_ready_per_queue',
-                 'hazard_policy': 'hardware_reservation_station',
-                 'retirement': 'reservation_tag_completion',
-                 'wait_instructions': [],
-                 'completion': {'buffers': 'platform_host_visibility',
-                                'result_ready': {'unresolved': {'subject': 'machine_binding',
-                                                                'reason': 'Bind the final host memory write '
-                                                                          'and its visibility to the '
-                                                                          'software completion event.'}},
-                                'engine': {'region': 'examples.designs.gemmini.spec.block.issue.Issue.retire',
-                                           'load': 'local rows written',
-                                           'store': 'local rows dispatched'}}},
- 'unresolved': ['Bind the platform host-memory visibility event before claiming completed device execution.']}
+
+@dataclass(frozen=True)
+class GemminiSoftware:
+    architecture: GemminiArchitecture
+    isa: InstructionSet
+    numerics: GemminiNumerics
+
+    @property
+    def decode(self):
+        return partial(decode_command, self.isa)
+
+    @property
+    def operands(self):
+        return partial(command, self.isa)
+
+    @property
+    def host_entry(self):
+        return self.architecture.system.run_host
+
+    @property
+    def decoded_operations(self):
+        """Direct engine entry points for callers that already have row transfers or waves."""
+        s = self.architecture.system
+        return {"row_transfer": s.move, "mesh_waves": s.compute, "loop_waves": s.unroll}
+
+    @property
+    def constraints(self):
+        sp, acc = (self.architecture.storage[k] for k in ("scratchpad", "accumulator"))
+        return {"scratchpad_rows": sp.banks * sp.depth, "accumulator_rows": acc.banks * acc.depth,
+                "scratchpad_row_bytes": sp.data_bits // 8, "accumulator_row_bytes": acc.data_bits // 8,
+                "host_address_unit": "byte", "local_address_unit": "row",
+                "move_out": "source rows use the configured conversion, pooling and host byte stride",
+                "mesh_writeback": "masked scratchpad bytes or accumulator lanes, with optional accumulation",
+                "loop_input": "encoded loop configuration followed by LOOP_WS or LOOP_CONV_WS",
+                "load_completion": "local rows written", "store_completion": "local rows dispatched"}
+
+    @property
+    def semantics(self):
+        """Match weight-stationary dot against the 20-bit wrapping recurrence for this mesh."""
+        return {"weight_stationary_dot": self.numerics.dot, "pe_mac": self.numerics.mac,
+                "output_stationary_readout": self.numerics.shifted_cell_output}

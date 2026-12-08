@@ -1,6 +1,7 @@
 """Public views, typed arithmetic and transfer words without private dependencies."""
 
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,9 +19,15 @@ DESIGNS = ROOT / "examples" / "designs"
 
 @pytest.mark.parametrize("name,count", [("gemmini", 27), ("atlas", 99), ("mx_gemmini", 42)])
 def test_shared_views_and_all_instruction_layouts(name, count):
-    design = load_design(DESIGNS / name / "spec")
+    root = DESIGNS / name / "spec"
+    design = load_design(root)
     assert design.name == name and len(design.isa["instructions"]) == count
     assert set(design.source_hashes) == {"sw.py", "nums.py", "isa.py", "app.py", "config.py"}
+    assert design.source_hashes == {
+        name: sha256((root / "public" / name).read_bytes()).hexdigest()
+        for name in design.source_hashes
+    }
+    assert load_design(root / "public").sha256 == design.sha256
     for mode in design.isa["instructions"]:
         operands = {field["name"]: field.get("minimum", 0) for field in mode["operands"]}
         word = encode(design.isa["instructions"], mode["id"], operands)
@@ -146,8 +153,8 @@ def test_conflicting_views_and_equation_types_are_rejected(tmp_path):
 
 
 def test_no_site_packages_or_specir_are_needed(tmp_path):
-    # Copy only the public reader, reference, generator, views and configuration.
-    # Neither the checkout nor its optional packages are on the isolated path.
+    # Copy the reader, reference, generator and both layouts of the design views.
+    # The isolated interpreter can read the public views without importing SpecIR.
     package = tmp_path / "public" / "merlin"
     package.mkdir(parents=True)
     shutil.copyfile(ROOT / "src/merlin/__init__.py", package / "__init__.py")
@@ -158,10 +165,12 @@ def test_no_site_packages_or_specir_are_needed(tmp_path):
         shutil.copyfile(ROOT / "src/merlin/verification" / name, package / "verification" / name)
     descriptions = tmp_path / "descriptions"
     for name in ("atlas", "gemmini", "mx_gemmini"):
-        folder = descriptions / name / "spec"
+        source = DESIGNS / name / "spec"
+        folder = descriptions / name / "spec" / "public"
         folder.mkdir(parents=True)
         for file in ("sw.py", "isa.py", "nums.py", "app.py", "config.py"):
-            shutil.copyfile(DESIGNS / name / "spec" / file, folder / file)
+            shutil.copyfile(source / "public" / file, folder / file)
+            shutil.copyfile(source / file, folder.parent / file)
     script = '''
 import sys
 from pathlib import Path

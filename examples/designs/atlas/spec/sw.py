@@ -1,65 +1,64 @@
-"""VMEM geometry and the instruction bindings for two matrix arithmetic implementations."""
+"""Merlin can select either matrix instruction sequence for a compatible reduction."""
 
-from .config import CONFIG, TILE, VMEM_BYTES, VMEM_BANKS, VMEM_LINE_BYTES, WEIGHT_SLOTS
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-TILE_MNK = [TILE, TILE, TILE]
-WEIGHT = {'field': 'weight_slot', 'selector': 'weight_slot'}
-ACC = {'field': 'accumulator', 'selector': 'accumulator'}
-RESULT = {'readout': {'dtype': 'bf16.raw', 'bits': 16},
-          'application': {'dtype': 'fp32.raw', 'bits': 32}, 'conversion': 'lib.numerics.e4m3.widen_bf16'}
+from spec.dsl.body import Body
+from spec.dsl.intent.isa import Instruction
+from spec.dsl.intent.programming import RegisterScheduling
 
-SOFTWARE = {'schema': 'merlin.design.sw',
- 'target': 'atlas',
- 'configuration': CONFIG["parameters"],
- 'memories': {'vmem': {'bytes': VMEM_BYTES,
-                       'banks': VMEM_BANKS,
-                       'row_elements': VMEM_LINE_BYTES,
-                       'format': 'operand',
-                         'address_unit': {'kind': 'word', 'bytes': 4}}},
- 'address_spaces': {'host': {'unit': 'byte', 'bytes_per_unit': 1},
-                    'instruction': {'unit': 'word', 'bytes_per_unit': 4},
-                    'scalar': {'unit': 'byte', 'bytes_per_unit': 1},
-                    'vmem_word': {'unit': 'word', 'bytes_per_unit': 4},
-                    'vector': {'unit': 'line', 'bytes_per_unit': VMEM_LINE_BYTES}},
- 'mappings': {
-     'mxu0_matmul': {
-         'operation': 'matmul', 'tile': TILE_MNK, 'reduction': 'fp8_bf16_systolic',
-         'operand_storage': 'vmem', 'result_storage': 'vmem', 'transpose_weights': True,
-         'weight_slots': WEIGHT_SLOTS, 'result': RESULT,
-         'stages': [
-             {'role': 'load_weights', 'instruction': 'VMATPUSH_W_MXU0', 'controls': [WEIGHT]},
-             {'role': 'first_product', 'instruction': 'VMATMUL_MXU0', 'controls': [WEIGHT, ACC]},
-             {'role': 'next_product', 'instruction': 'VMATMUL_ACC_MXU0', 'controls': [WEIGHT, ACC]},
-             {'role': 'readout', 'instruction': 'VMATPOP_BF16_MXU0', 'controls': [ACC]},
-         ]},
-     'mxu1_matmul': {
-         'operation': 'matmul', 'tile': TILE_MNK, 'reduction': 'anchored_dot',
-         'operand_storage': 'vmem', 'result_storage': 'vmem', 'transpose_weights': True,
-         'weight_slots': WEIGHT_SLOTS, 'result': RESULT,
-         'stages': [
-             {'role': 'load_weights', 'instruction': 'VMATPUSH_W_MXU1', 'controls': [WEIGHT]},
-             {'role': 'load_seed', 'instruction': 'VMATPUSH_ABF16_MXU1', 'controls': [ACC]},
-             {'role': 'first_product', 'instruction': 'VMATMUL_MXU1', 'controls': [WEIGHT, ACC]},
-             {'role': 'next_product', 'instruction': 'VMATMUL_ACC_MXU1', 'controls': [WEIGHT, ACC]},
-             {'role': 'readout', 'instruction': 'VMATPOP_BF16_MXU1', 'controls': [ACC]},
-         ]}},
- 'programming': {'ingress': 'host_run_csr',
-                 'issue_order': 'in_order',
-                 'hazard_policy': 'software_scheduled',
-                 'retirement': 'scalar_issue_with_asynchronous_engine_completion',
-                 'wait_instructions': ['DELAY', 'DMA_WAIT_ANY'],
-                 'completion': {'buffers': 'tagged_dma_retirement',
-                                'result_ready': {'region': 'examples.designs.atlas.spec.block.dma.DMA.transfer'},
-                                'scalar_halt': {'byte_offset': 8,
-                                                'mask': 1,
-                                                'read': 'examples.designs.atlas.spec.block.host.AtlasHost.csr_read'},
-                                'visibility': {'unresolved': {'subject': 'platform_memory_contract',
-                                                              'reason': 'Bind the DRAM aperture, cache '
-                                                                        'visibility and bus response '
-                                                                        'guarantees or error recovery. Drain '
-                                                                        'DMA before reset or isolate all '
-                                                                        'pre-reset responses, including on '
-                                                                        'the reset edge.'}}}},
- 'unresolved': ['MREG allocation, register-pair layout and software dependency obligations are not yet '
-                'modeled by the public allocation check.',
-                'Bind platform memory visibility before claiming completed device execution.']}
+from .block.adder_tree import AtlasAdderTree
+from .block.matrix_storage import AtlasMatrixOperands
+from .block.systolic_array import AtlasSystolicArray
+
+if TYPE_CHECKING:
+    from .sys import Atlas
+
+
+@dataclass(frozen=True)
+class MatrixCapability:
+    __spec_derived__ = ("weight_slots", "accumulator_banks")
+    engine: AtlasSystolicArray | AtlasAdderTree
+    operands: AtlasMatrixOperands
+    equation: Body
+    load_weights: Instruction
+    first_product: Instruction
+    next_product: Instruction
+    readout_bf16: Instruction
+
+    @property
+    def weight_slots(self):
+        return self.operands.W.dtype.shape[0]
+
+    @property
+    def accumulator_banks(self):
+        return self.operands.C.banks
+
+
+class AtlasTarget:
+    weight_layout = ("output_column", "reduction_term")
+
+    def __init__(self, core: "Atlas"):
+        config, numerics, isa = core.config, core.nums, core.isa
+        self.isa = isa
+        self.tile = (config.tile,) * 3           # logical M, N, K
+        self.dot = tuple(
+            MatrixCapability(engine, operands, equation, isa[f"VMATPUSH_W_{unit}"],
+                             isa[f"VMATMUL_{unit}"], isa[f"VMATMUL_ACC_{unit}"], isa[f"VMATPOP_BF16_{unit}"])
+            for unit, engine, operands, equation in (
+                ("MXU0", core.mxu0, core.mxu0_operands, numerics.mxu0),
+                ("MXU1", core.mxu1, core.mxu1_operands, numerics.mxu1),
+            )
+        )
+        self.bf16_pack_requires = (numerics.exact_pack, numerics.reciprocal_scales)
+        self.readout_fp32 = numerics.readout_fp32
+        self.vector = tuple(
+            (isa[name], core.vpu.execute, core.vpu.instructions[name])
+            for name in ("VSIN", "VCOS", "VRELU", "VREDSUM_ROW_BF16", "VREDSUM_BF16", "VFP8PACK", "VFP8UNPACK")
+        )
+        self.transpose = (isa["VTRPOSE_XLU"], core.xlu.transpose)
+        self.vector_load = (isa["VLOAD"], core.lsu.vload)
+        self.vector_store = (isa["VSTORE"], core.lsu.vstore)
+        self.mreg_ports = core.mreg.panel.storage.permits_accesses
+        self.mreg_scheduling = RegisterScheduling(isa, "mreg", bypass_pending_readers=(isa["VLOAD"],))
+        self.wait_channel = isa["DMA_WAIT_ANY"]  # waits only for the selected channel

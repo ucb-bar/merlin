@@ -1,71 +1,44 @@
-"""Matrix test requirements and model-output acceptance, with dataset bindings explicit."""
+"""Workloads at the application boundary, independent of the selected tile size."""
 
-APPLICATION = {'schema': 'merlin.design.app',
- 'target': 'atlas',
- 'matmuls': [{'name': 'declared_workload',
-              'mapping': 'mxu0_matmul',
-              'm': 64,
-              'k': 128,
-              'n': 64,
-              'input_bound': None,
-              'seed': 1}],
- 'workloads': [{'id': 'resnet50', 'capture': 'resnet50_v1_5',
-                'phases': ['forward'],
-                'quality': {'unresolved': {'subject': 'numerical_acceptance',
-                                           'reason': 'Define error limits and a held-out evaluation set.'}},
-                'revision': {'unresolved': 'Pin the model checkpoint and revision.'},
-                'dataset': {'unresolved': 'Freeze samples, preprocessing and evaluation split.'}},
-               {'id': 'tiny_llama', 'capture': 'tiny_llama',
-                'phases': ['prefill', 'decode'],
-                'quality': {'unresolved': {'subject': 'numerical_acceptance',
-                                           'reason': 'Define error limits and a held-out evaluation set.'}},
-                'revision': {'unresolved': 'Pin the model checkpoint and revision.'},
-                'dataset': {'unresolved': 'Freeze samples, preprocessing and evaluation split.'}},
-               {'id': 'smolvla', 'capture': 'smolvla',
-                'dependencies': [['prefix', 'denoise', 'context'],
-                 ['denoise', 'denoise', 'action state'],
-                 ['denoise', 'action_decode', 'final action state']],
-                'capture_phases': {'prefix': 'prefix_encode', 'denoise': 'flow_denoise'},
-                'phases': ['prefix', 'denoise', 'action_decode'],
-                'quality': {'unresolved': {'subject': 'numerical_acceptance',
-                                           'reason': 'Define error limits and a held-out evaluation set.'}},
-                'revision': {'unresolved': 'Pin the model checkpoint and revision.'},
-                'dataset': {'unresolved': 'Freeze samples, preprocessing and evaluation split.'}},
-               {'id': 'scaled_dot_product_attention',
-                'kind': 'tensor_case',
-                'phases': ['attention'],
-                'query_shape': [32, 64],
-                'key_shape': [64, 64],
-                'value_shape': [64, 64],
-                'operand_dtype': 'bf16.raw',
-                'operand_bits': 16,
-                'score_dtype': 'fp32.raw',
-                'score_bits': 32,
-                'result_dtype': 'fp32.raw',
-                'seed': 1,
-                'quality': {'unresolved': {'subject': 'maximum_absolute_error',
-                                           'reason': 'Supply an allowed output error.'}}},
-               {'id': 'dot_relu_add_fanout',
-                'role': 'qualification',
-                'phases': ['model'],
-                'observed_phases': [{'id': 'model',
-                                     'invocations': 1,
-                                     'inputs': [{'name': 'activation',
-                                                 'dtype': 'bf16',
-                                                 'shape': [32, 32]},
-                                                {'name': 'weight',
-                                                 'dtype': 'bf16',
-                                                 'shape': [32, 32]},
-                                                {'name': 'residual',
-                                                 'dtype': 'bf16',
-                                                 'shape': [32, 32]}],
-                                     'outputs': [{'name': 'sum',
-                                                  'dtype': 'bf16',
-                                                  'shape': [32, 32]},
-                                                 {'name': 'relu',
-                                                  'dtype': 'bf16',
-                                                  'shape': [32, 32]}]}],
-                'frontend': 'model2mlir'}],
- 'acceptance': {'kind': 'unresolved', 'scope': 'Supply output-quality limits before application admission.'},
- 'unresolved': ['Model checkpoint revisions, evaluation datasets and whole-model qualification remain '
-                'separate from these matrix test cases.']}
+from spec import BF16_FORMAT, E4M3_FORMAT, FP32_FORMAT, Unresolved, application
+from spec.dsl.intent.workloads import (
+    CapturedWorkload, GeneratedInputs, ModelEvaluation, OutputEvaluation, Phase, Tensor, Workload, attention, matrix_product,
+)
+
+
+output_error = OutputEvaluation(Unresolved("maximum_absolute_error", "Supply an allowed output error."))
+generator = GeneratedInputs(seed=1)
+revision = Unresolved("model_revision", "Pin the held-out checkpoint and revision.")
+dataset = Unresolved("application_dataset", "Freeze the split, samples and preprocessing.")
+error_limits = Unresolved("numerical_acceptance", "Supply the held-out error limits.")
+
+
+@application
+class AtlasApplication:
+    # Y[i,j] = sum_k A[i,k] * B[k,j]
+    matmul = matrix_product(m=64, n=64, k=128, inputs=E4M3_FORMAT.dtype, result=FP32_FORMAT.dtype,
+                            generator=generator, evaluation=output_error)
+    # P = row_softmax(Q @ K.T / sqrt(head_dim)), Y = P @ V
+    attention = attention(queries=32, keys=64, head_dim=64, inputs=BF16_FORMAT.dtype,
+                          scores=FP32_FORMAT.dtype, result=FP32_FORMAT.dtype, generator=generator,
+                          evaluation=output_error)
+    dot_relu_add = CapturedWorkload.from_phases(
+        "dot_relu_add_fanout", "qualification", "model2mlir",
+        Phase("model", 1,
+              inputs=tuple(Tensor(name, "bf16", (32, 32)) for name in ("activation", "weight", "residual")),
+              outputs=tuple(Tensor(name, "bf16", (32, 32)) for name in ("sum", "relu"))),
+    )
+    models = tuple(ModelEvaluation(work, revision, dataset, error_limits) for work in (
+        Workload("resnet50", "heldout", "model2mlir", ("forward",)),
+        Workload("tiny_llama", "heldout", "model2mlir", ("prefill", "decode")),
+        Workload("smolvla", "heldout", "model2mlir", ("prefix", "denoise", "action_decode"),
+                 (("prefix", "denoise", "context"), ("denoise", "denoise", "action state"),
+                  ("denoise", "action_decode", "final action state"))),
+    ))
+    performance = {
+        "latency": Unresolved("latency", "Supply a latency budget and units."),
+        "throughput": Unresolved("throughput", "Supply a required output rate and units."),
+        "energy": Unresolved("energy", "Supply an energy budget per completed workload."),
+    }
+    inputs = Unresolved("application_capture_bindings", "Bind inputs, residency and completion boundaries.")
+    quality = error_limits

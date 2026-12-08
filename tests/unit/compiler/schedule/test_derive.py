@@ -45,7 +45,7 @@ def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
     assert geometry_from_machine(m).block == 16
     # without the retained operand nothing says how it computes
     import shutil
-    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec", tmp_path / "spec")
+    spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec" / "public", tmp_path / "spec")
     text = (spec / "sw.py").read_text()
     (spec / "sw.py").write_text(text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):])
     m = from_design(load_design(spec), None)
