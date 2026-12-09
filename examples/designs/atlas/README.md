@@ -97,6 +97,31 @@ generalized-pass implementation remains on
 into the refactored layout. The small row-packing test correction explicitly
 selects MXU0 now that the design declares two mappings.
 
+## Grade the basic tile in an OOT author round
+
+Use the basic capsule produced above. The candidate receives the captured MLIR
+and Merlin's discovery JSON. Its manifest compiler must write a little-endian
+device image and a `compile.json` with schema `merlin.oot.compile`, ABI
+`atlas.mxu0.dram` and an `artifact` path. The grader loads the saved FP8
+operands into Penguin and compares the result with the captured BF16 golden.
+Passing requires MXU0 activity and intact guards.
+
+```sh
+export MERLIN_ATLAS_BIN=/path/to/atlas-mlir/build/bin
+capsule="$TMPDIR/atlas-capsules/basic/capsule"
+merlin oot atlas-capsule /path/to/candidate --capsule "$capsule" --out "$TMPDIR/grade" --sandbox --verdict
+```
+
+To exercise just candidate selection, prepare a starter with DMA and assembly
+already supplied. The author fills in one function. Preparation is local.
+The last command starts one subscription-backed author turn with no helpers.
+
+```sh
+trial="$TMPDIR/mxu0-trial"
+python examples/designs/atlas/experiments/mxu0_loop.py "$capsule" "$trial"
+env -u OPENAI_API_KEY -u CODEX_API_KEY merlin agent run "$trial/config.json" --run-dir "$trial/run"
+```
+
 ## Generate and run the two dialect levels
 
 ```sh

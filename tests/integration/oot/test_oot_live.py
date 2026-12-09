@@ -4,6 +4,7 @@ Each test is skipped when its tool is missing, so the suite runs anywhere.
 """
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -47,7 +48,7 @@ def test_sandboxed_grading_keeps_code_under_test_away_from_hidden_files(tmp_path
     repo = make_compiler(tmp_path / "repo")
     driver = MALICIOUS_DRIVER % {"secret": str(hidden / "answers.txt"), "outside": str(outside)}
     (repo / "tools" / "compile.py").write_text(driver)
-    monkeypatch.setenv("MERLIN_LOOP_DENY", str(hidden))
+    monkeypatch.setenv("MERLIN_LOOP_DENY", os.pathsep.join(map(str, (hidden, hidden / "answers.txt"))))
     try:
         unsandboxed = probe.probe(repo, count=1, seed=1)
         assert "the answers" in unsandboxed.results[0].detail  # without the sandbox the code reads the answers

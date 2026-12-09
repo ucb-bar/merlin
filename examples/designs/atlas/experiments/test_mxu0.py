@@ -42,3 +42,42 @@ def test_captured_programs_in_penguin(tmp_path):
         assert results[name]["checked_words"] == 1024 and results[name]["engine_build"]["pinned"]
     assert [len(results["fusion"][name]) for name in ("two-tiles", "row-packed")] == [2, 1]
     assert results["fusion"]["distinct_weights_refused"]
+
+
+def test_basic_capsule_grading_tier(tmp_path, monkeypatch):
+    atlas_bin = os.environ.get("MERLIN_TEST_ATLAS_BIN")
+    if not atlas_bin:
+        pytest.skip("set MERLIN_TEST_ATLAS_BIN and the pinned Penguin bindings")
+    import numpy as np
+    from merlin.agent.architect import Architect
+    from merlin.agent.config import load_config
+    from merlin.contracts import load_design
+    from merlin.testgen.quantization.floating import capture
+    from mxu0_loop import SPEC, prepare
+    from quantized_tile import _virtual
+
+    monkeypatch.setenv("MERLIN_ATLAS_BIN", atlas_bin)
+    design = load_design(SPEC)
+    capsule, trial = tmp_path / "capsule", tmp_path / "trial"
+    capture(design, "mxu0_matmul", capsule)
+    prepare(capsule, trial)
+    starter = trial / "starter"
+    run = trial / "run"
+    run.mkdir()
+    grader = Architect(load_config(trial / "config.json", run_dir=run)).grader
+    empty = grader.grade(starter, 0, run)
+    assert not empty.passed and "MXU0 mapping required" in empty.summary
+
+    _, _, reference = _virtual(design, capsule)
+    compute, = (line for line in reference.splitlines() if '"atlas.virtual_mxu_matmul"' in line)
+    (starter / "tools/mapping.py").write_text(f"def select_compute(context):\n    return {compute!r}\n")
+    correct = grader.grade(starter, 1, run)
+    assert correct.passed, correct.summary
+    assert correct.metrics["checked_words"] == 1024 and correct.metrics["guard_bytes"] == 64
+
+    with np.load(capsule / "tensors.npz") as data:
+        tensors = dict(data)
+    tensors["result_bf16"][0, 0] ^= 1
+    np.savez(capsule / "tensors.npz", **tensors)
+    wrong = grader.grade(starter, 2, run)
+    assert not wrong.passed and "1 bytes differ" in wrong.summary

@@ -350,7 +350,9 @@ def _jail(deny: tuple[Path, ...]) -> list[str]:
     paths = [*deny, *(Path(p) for p in os.environ.get("MERLIN_LOOP_DENY", "").split(os.pathsep) if p)]
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     paths += sorted(home.glob("auth.json*")) + [home / n for n in ("sessions", "archived_sessions", "history.jsonl")]
-    entries = ", ".join(f'{json.dumps(str(p.resolve()))}="deny"' for p in dict.fromkeys(paths))
+    # Denying a parent already hides its children. A second mount underneath it can fail.
+    roots = {p.resolve() for p in paths}
+    entries = ", ".join(f'{json.dumps(str(p))}="deny"' for p in sorted(roots) if roots.isdisjoint(p.parents))
     profile = f'{{extends=":workspace", filesystem={{{entries}}}, network={{enabled=false}}}}'
     return [
         "codex",

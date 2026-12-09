@@ -4,7 +4,6 @@ import argparse
 import importlib.util
 import json
 import struct
-from dataclasses import replace
 from pathlib import Path
 
 import ml_dtypes
@@ -15,7 +14,7 @@ from xdsl.interpreter import InterpreterFunctions, impl, register_impls
 from xdsl.parser import Parser
 
 from merlin.contracts import load_design
-from merlin.oot import engines
+from merlin.oot.grading.atlas_capsule import execute_tile
 from merlin.oot.engines import declarations
 from merlin.testgen.eqsat import generate
 from merlin.testgen.eqsat.rows import evaluate_rows
@@ -43,35 +42,6 @@ def cases():
     yield "rounding", (a, w)
 
 
-def execute_tile(binary, dest, a, w):
-    """Penguin DRAM ABI of quantized_tile._virtual. Return the actual dense BF16 words."""
-    dest.mkdir()
-    (dest / "a.bin").write_bytes(a)
-    (dest / "w.bin").write_bytes(w)
-    words = np.frombuffer(golden(a, w), "<u2").reshape(32, 2, 16)
-    guard = bytes([0xa5]) * 32
-    (dest / "initial.bin").write_bytes(guard + bytes([0xa5]) * 2048 + guard)
-    (dest / "expected.bin").write_bytes(guard + words.transpose(1, 0, 2).tobytes() + guard)
-    option = declarations.option(DESIGN / "sims", "penguin-functional")
-    option = replace(option, run=option.run | {
-        "args": [*option.run["args"], "--dram", "a.bin@0x90000000", "--dram", "w.bin@0x90000800",
-                 "--dram", "initial.bin@0x90000fe0", "--dump-dram", "actual.bin@0x90000fe0:2112"],
-        "outputs": [{"actual": "actual.bin", "expected": "expected.bin"}],
-    })
-    engine = engines.build(option)
-    pin = declarations.check(engine, None)
-    outcome = engines.Outcome(MAPPING, "matmul", {"m": 32, "n": 32, "k": 32}, False)
-    with engine.hold():
-        engine.execute(None, [engines.Job(binary, dest, "atlas", outcome)], timeout_s=30)
-    if not outcome.passed:
-        raise ValueError(outcome.detail)
-    raw = (dest / "actual.bin").read_bytes()[32:-32]
-    observed = np.frombuffer(raw, "<u2").reshape(2, 32, 16).transpose(1, 0, 2).copy().tobytes()
-    (dest / "readback.bf16le").write_bytes(observed)
-    return observed, {"engine_build": pin, "program_sha256": declarations.sha256(binary),
-                      "checked_words": len(observed) // 2, "guard_bytes": 64, "model_cycles": outcome.cycles}
-
-
 def fusion(design, capsule, binary, out, a, w):
     out.mkdir()
     other = np.frombuffer(a, np.uint8).reshape(32, 32)[::-1, ::-1].tobytes()
@@ -97,7 +67,7 @@ def fusion(design, capsule, binary, out, a, w):
 
         @impl(tile.Tile_mxu0_matmul)
         def matmul(self, interpreter, op, args):
-            raw, report = execute_tile(binary, self.directory / str(len(self.runs)), *args)
+            raw, report = execute_tile(binary, self.directory / str(len(self.runs)), *args, golden(*args), DESIGN)
             self.runs.append(report)
             return (raw,)
 
@@ -132,7 +102,7 @@ def study(atlas_bin, out):
         binary.write_bytes(struct.pack(f"<{len(instructions)}I", *instructions))
         with np.load(capsule / "tensors.npz", allow_pickle=False) as data:
             a, w = (data[k].tobytes() for k in ("lhs_fp8", "rhs_fp8"))
-            actual, report = execute_tile(binary, case / "penguin", a, w)
+            actual, report = execute_tile(binary, case / "penguin", a, w, golden(a, w), DESIGN)
             if actual != data["result_bf16"].astype("<u2").tobytes():
                 raise ValueError(f"{name}: machine result differs from captured framework result")
         words = np.frombuffer(actual, "<u2").reshape(32, 32)
