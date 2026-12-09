@@ -1,0 +1,7 @@
+{
+  "build_dependencies": {
+    "gemmini-rocc-tests": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
+    "riscv-tests": "c84daca8824635b7d896003c78f9c6245997cf7a",
+    "rocc-software": "fddb795a0b52e82f8f4ce9ead9b1428440a62ab0"
+  }
+}

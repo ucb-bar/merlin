@@ -61,6 +61,13 @@ def _label(lifted: dict) -> str:
     return f"{lifted['program']['path']}:{lifted['program']['entry']}"
 
 
+def _complete(lift: dict) -> bool:
+    reason = lift["status"]["reason"]
+    if reason.startswith(("returned from the entry", "the program called ")):
+        return True
+    return lift["program"].get("kind") == "words" and reason in {"ecall", "ebreak", "ran past the last instruction"}
+
+
 def compare(a: dict, b: dict) -> dict:
     """Every axis on which the two lifted kernels differ, and the ones on which they agree."""
     pa, pb = profile(a), profile(b)
@@ -86,7 +93,7 @@ def compare(a: dict, b: dict) -> dict:
             continue
         axis("fields", f"{role}.{name}", sorted(pa["fields"][key]), sorted(pb["fields"][key]))
     stops = {side: lift["status"]["reason"] for side, lift in (("a", a), ("b", b))}
-    complete = all(reason.startswith(("returned from the entry", "the program called ")) for reason in stops.values())
+    complete = _complete(a) and _complete(b)
     coverage = {"complete": complete, "stop": stops, "compared_axes": len(diffs) + len(same), "unknown_axes": unknown}
     return {"a": _label(a), "b": _label(b), "design": a["target"]["design"],
             "same_design": a["target"]["design"] == b["target"]["design"], "differences": diffs,

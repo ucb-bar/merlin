@@ -85,6 +85,33 @@ def test_lift_only_reports_truncation_when_events_were_omitted(setup, limit, kep
     assert (record["status"]["events_kept"], record["status"]["truncated"]) == (kept, truncated)
 
 
+def test_batch_keeps_complete_and_bounded_lifts(setup):
+    tmp, facts, words, target = setup
+    busy = tmp / "busy.hex"
+    busy.write_text("0000006f\n")
+    out = tmp / "batch"
+    assert main(["cca", "batch", "--words", str(words), str(busy), "--budget", "20",
+                 "--target", str(target), "--facts", str(facts), "--out", str(out)]) == 0
+    bounded, complete = json.loads((out / "index.json").read_text())
+    assert bounded["complete"] is False
+    assert complete["complete"] is True
+    assert complete["commands"] == 4
+    assert {row["lift"] for row in (bounded, complete)} == {"kernels/busy/lifted.json", "kernels/kernel/lifted.json"}
+    assert all((out / row["lift"]).is_file() for row in (bounded, complete))
+
+
+def test_json_only_lift_and_comparison(setup):
+    tmp, facts, words, target = setup
+    lifted = tmp / "json-lift"
+    record = api.lift(target=target, facts=facts, out=lifted, words=words, html=False)
+    assert api.load(lifted) == record
+    assert not (lifted / "report.html").exists()
+    comparison = tmp / "json-comparison"
+    result = api.compare(lifted, lifted, comparison, html=False)
+    assert json.loads((comparison / "compare.json").read_text()) == result
+    assert not (comparison / "compare.html").exists()
+
+
 def test_delay_slot_runs_the_next_instruction_before_the_redirect(setup):
     tmp, facts, words, target = setup
     doc = json.loads(target.read_text())
@@ -137,6 +164,8 @@ def test_comparison_distinguishes_unknown_and_missing_fields_from_agreement(setu
 
     tmp, facts, words, target = setup
     baseline = api.lift(target=target, facts=facts, out=tmp / "b", words=words)
+    assert baseline["status"]["reason"] == "ecall"
+    assert compare(baseline, baseline)["coverage"]["complete"]
     candidate = copy.deepcopy(baseline)
     site = next(site for site in candidate["sites"] if site["fields"])
     field = site["fields"][0]
@@ -157,6 +186,24 @@ def test_comparison_distinguishes_unknown_and_missing_fields_from_agreement(setu
     result = compare(baseline, candidate)
     assert any(row["key"] == key and row["b"] == "field not observed"
                for row in result["coverage"]["unknown_axes"])
+
+
+def test_atlas_li_expansion_keeps_source_lines_and_labels(tmp_path):
+    from merlin.tools.cca.lifting import load_words
+
+    source = tmp_path / "program.S"
+    words = tmp_path / "program.hex"
+    source.write_text("entry:\nli x5,0x1800\nnext:\nli x6, -1\nli x7, 0x80000000\necall\n")
+    words.write_text("000022b7\n80028293\nfff00313\n800003b7\n00000073\n")
+    program = load_words(words, source)
+    assert program.symbols == {"entry": 0, "next": 2}
+    assert [program.lines[pc][0] for pc in range(5)] == [
+        f"{source}:{line}" for line in (2, 2, 4, 5, 6)
+    ]
+
+    words.write_text(words.read_text().replace("80028293", "80128293"))
+    mismatched = load_words(words, source)
+    assert not mismatched.lines and not mismatched.symbols
 
 
 def test_roles_must_name_decoded_commands(setup):

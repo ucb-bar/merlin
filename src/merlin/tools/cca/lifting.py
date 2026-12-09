@@ -459,23 +459,52 @@ def load_elf(path: Path, place: dict[str, int] | None = None, *, object_base: in
 
 
 _LABEL = re.compile(r"^\s*[A-Za-z_.][\w.]*:\s*$")
+_ATLAS_LI = re.compile(r"li\s+x([0-9]+)(?:\s*,\s*|\s+)([^\s,]+)", re.IGNORECASE)
+
+
+def _atlas_li_words(source: str) -> tuple[int, ...] | None:
+    """The Atlas assembler's one- or two-word expansion of a literal load."""
+    match = _ATLAS_LI.fullmatch(source)
+    if match is None:
+        return None
+    rd = int(match[1])
+    if rd >= 32:
+        return None
+    try:
+        value = int(match[2], 0) & 0xffffffff
+    except ValueError:
+        return None
+    value -= (value >> 31) << 32
+    low = (value & 0xfff) - ((value >> 11) & 1) * 0x1000
+    if -2048 <= value <= 2047:
+        return ((low & 0xfff) << 20 | rd << 7 | 0x13,)
+    upper = ((value - low) & 0xfffff000) | rd << 7 | 0x37
+    return (upper, (low & 0xfff) << 20 | rd << 15 | rd << 7 | 0x13) if low else (upper,)
 
 
 def load_words(path: Path, source: Path | None = None) -> Program:
-    """One hexadecimal 32-bit word per line, word-addressed from 0, with optional assembly source."""
+    """Load word-addressed hex and map optional assembly, including Atlas literal loads."""
     raw = Path(path).read_text()
     words = [int(line.strip(), 16) for line in raw.splitlines() if line.strip()]
     program = Program(str(path), _sha256(raw.encode()), "words", [], {}, words)
     if source is not None:
-        rows = []
+        rows, symbols = [], {}
+        valid = True
         for number, line in enumerate(Path(source).read_text().splitlines(), 1):
             code = line.split("#")[0].split("//")[0].strip()
-            if code and not _LABEL.match(code):
-                rows.append((f"{source}:{number}", code))
-            elif code.endswith(":"):
-                program.symbols[code[:-1]] = len(rows)
-        if len(rows) == len(words):
+            if not code:
+                continue
+            if _LABEL.fullmatch(code):
+                symbols[code[:-1]] = len(rows)
+                continue
+            expansion = _atlas_li_words(code)
+            size = len(expansion) if expansion else 1
+            if expansion and tuple(words[len(rows):len(rows) + size]) != expansion:
+                valid = False
+            rows.extend([(f"{source}:{number}", code)] * size)
+        if valid and len(rows) == len(words):
             program.lines = dict(enumerate(rows))
+            program.symbols = symbols
     return program
 
 

@@ -247,7 +247,7 @@ def compare(trace: Trace, lifted: dict) -> dict:
 
 def check(*, elf: Path, target: Path, facts: Path, trace: Path, engine: str = "spike", entry: str | None = None,
           registers: dict | None = None, budget: int = 1_000_000_000, max_events: int = 1_000_000,
-          out: Path | None = None, follow: bool = False) -> dict:
+          out: Path | None = None, follow: bool = False, html: bool = True) -> dict:
     """Lift ``elf`` and compare it with the trace of one execution; ``out`` keeps the lift and ``oracle.json``.
 
     ``registers`` are set on top of the ``ENTRY_STATE`` registers the trace shows at the entry. With
@@ -263,7 +263,7 @@ def check(*, elf: Path, target: Path, facts: Path, trace: Path, engine: str = "s
     path = run.path if follow else None
     if out is not None:
         lifted = api.lift(target=target, facts=facts, out=out, elf=elf, entry=entry, registers=registers,
-                          budget=budget, max_events=max_events, path=path)
+                          budget=budget, max_events=max_events, path=path, html=html)
     else:
         lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, max_events=max_events,
                               path=path)

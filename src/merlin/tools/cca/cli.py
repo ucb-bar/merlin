@@ -1,11 +1,11 @@
-"""``merlin cca lift``, ``merlin cca show``, ``merlin cca compare``, ``merlin cca oracle`` and ``merlin cca check``."""
+"""CLI for lifting, comparing, and checking accelerator programs."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from merlin.tools.cca import api, oracle
+from merlin.tools.cca import api, oracle, sources
 
 
 def _register(text: str) -> tuple[str, int]:
@@ -44,6 +44,12 @@ def _object_options(p) -> None:
 
 
 def register(commands) -> None:
+    p = commands.add_parser("assemble", help="assemble a directory of .S files using an upstream Python assembler")
+    p.add_argument("assembler", type=Path, help="trusted Python file exposing assemble(text)")
+    p.add_argument("assembly", type=Path, help="directory containing .S files")
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=_assemble)
+
     p = commands.add_parser("lift", help="recover accelerator commands and their operands from a program")
     given = p.add_mutually_exclusive_group(required=True)
     given.add_argument("--elf", type=Path, help="linked RISC-V executable, or relocatable object (with --entry)")
@@ -63,6 +69,20 @@ def register(commands) -> None:
     _object_options(p)
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_lift)
+
+    p = commands.add_parser("batch", help="lift several programs and write an index of their outcomes")
+    given = p.add_mutually_exclusive_group(required=True)
+    given.add_argument("--elf", type=Path, nargs="+", help="linked executables or relocatable objects")
+    given.add_argument("--words", type=Path, nargs="+", help="files with one hexadecimal instruction per line")
+    p.add_argument("--assembly-dir", type=Path, help="assembly sources named after their word files with .S extension")
+    p.add_argument("--target", type=Path, required=True)
+    p.add_argument("--facts", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--entry", help="entry symbol for ELF inputs")
+    p.add_argument("--set", type=_register, action="append", default=[], metavar="REG=VALUE")
+    p.add_argument("--budget", type=int, default=1_000_000_000, help="scalar instruction limit per program")
+    p.add_argument("--max-events", type=int, default=5_000, help="commands kept individually per program")
+    p.set_defaults(func=_batch)
 
     p = commands.add_parser("show", help="print a lifted program, or one command with its provenance")
     p.add_argument("out", type=Path)
@@ -113,6 +133,13 @@ def register(commands) -> None:
     p.set_defaults(func=_check)
 
 
+def _assemble(args) -> int:
+    failures = sources.assemble_directory(args.assembler, args.assembly, args.out)
+    print(f"assembled {len(list(args.out.glob('*.hex')))} programs; {len(failures)} failures")
+    print(args.out / "assembly-errors.json")
+    return int(bool(failures))
+
+
 def _lift(args) -> int:
     lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
                       source=args.source, entry=args.entry, registers=dict(args.set), budget=args.budget,
@@ -124,6 +151,18 @@ def _lift(args) -> int:
     for a in st["assumptions"]:
         print("assumed " + api.report.assumption_line(a))
     print(f"wrote {args.out / 'lifted.json'} and {args.out / 'report.html'}")
+    return 0
+
+
+def _batch(args) -> int:
+    if args.assembly_dir is not None and args.words is None:
+        raise ValueError("--assembly-dir requires --words")
+    sources = (None if args.assembly_dir is None else
+               {program: args.assembly_dir / program.with_suffix(".S").name for program in args.words})
+    rows = api.lift_batch(args.words or args.elf, target=args.target, facts=args.facts, out=args.out,
+                          kind="words" if args.words else "elf", sources=sources, entry=args.entry,
+                          registers=dict(args.set), budget=args.budget, max_events=args.max_events)
+    print(f"{len(rows)} lifts indexed in {args.out / 'index.json'}")
     return 0
 
 

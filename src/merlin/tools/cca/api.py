@@ -14,6 +14,7 @@ from merlin.tools.cca.lifting import lift as lift_program
 from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
 
 _OBJDUMP_LINE = re.compile(r"^\s*([0-9a-f]+):\s+(\S.*)$")
+_NORMAL_HALTS = {"ecall", "ebreak", "ran past the last instruction"}
 
 
 def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
@@ -46,8 +47,8 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
          source: Path | None = None, entry: str | None = None, registers: dict[str, int] | None = None,
          budget: int = 1_000_000_000, max_events: int = 5_000, assume_branches: dict | None = None,
          assume_jumps: dict | None = None, path: ExecutedPath | None = None, place: dict[str, int] | None = None,
-         buffers: dict | None = None) -> dict:
-    """Write ``lifted.json`` and ``report.html`` to ``out``.
+         buffers: dict | None = None, html: bool = True) -> dict:
+    """Write ``lifted.json`` to ``out``, with ``report.html`` when ``html`` is enabled.
 
     ``elf`` is a linked RISC-V executable, or a relocatable object whose sections ``place`` puts at
     addresses by name (``objects.py``; the rest follow one another). ``words`` is one hexadecimal
@@ -68,7 +69,8 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "lifted.json").write_text(json.dumps(lifted, indent=1) + "\n")
-    (out / "report.html").write_text(report.render(lifted))
+    if html:
+        (out / "report.html").write_text(report.render(lifted))
     return lifted
 
 
@@ -76,7 +78,61 @@ def load(out: Path) -> dict:
     return json.loads((Path(out) / "lifted.json").read_text())
 
 
-def compare(a: Path, b: Path, out: Path | None = None) -> dict:
+def lift_batch(inputs, *, target, facts, out, kind, sources=None, registers=None, entry=None,
+               budget=1_000_000_000, max_events=5_000):
+    """Lift each program and index the bounded outcomes in `index.json`.
+
+    `sources` optionally maps word inputs to their original assembly files.
+    Normal program halts and incomplete execution paths are recorded separately.
+    """
+    if kind not in ("elf", "words") or (sources and kind != "words"):
+        raise ValueError("choose ELF or word input; assembly sources are only used for words")
+    programs = sorted(map(Path, inputs))
+    if not programs or len({program.stem for program in programs}) != len(programs):
+        raise ValueError("batch inputs must have distinct filename stems")
+    sources = {Path(program): source for program, source in (sources or {}).items()}
+    if sources.keys() - set(programs):
+        raise ValueError("assembly source mapping includes an input outside the batch")
+    for path in (*programs, *map(Path, sources.values())):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / "index.json").exists():
+        raise FileExistsError(out / "index.json")
+    (out / "kernels").mkdir()
+    rows = []
+    for program in programs:
+        directory = out / "kernels" / program.stem
+        source = sources.get(program)
+        result = lift(target=target, facts=facts, out=directory, source=source, registers=registers, entry=entry,
+                      budget=budget, max_events=max_events, html=False, **{kind: program})
+        status = result["status"]
+        reason = status["reason"]
+        rows.append({
+            "name": program.name,
+            "input": str(program),
+            "input_sha256": result["program"]["sha256"],
+            "spec_sha256": (result["target"]["spec"] or {}).get("sha256"),
+            "steps": status["steps"],
+            "commands": status["commands"],
+            "events_kept": status["events_kept"],
+            "hardware_loops": sum(status["hardware_loops"].values()),
+            "complete": reason in _NORMAL_HALTS or reason.startswith(("returned from the entry", "the program called ")),
+            "stop_pc": f"0x{status['pc']:x}",
+            "stop": reason,
+            "unknown": status.get("unknown", []),
+            "lift": (directory / "lifted.json").relative_to(out).as_posix(),
+        })
+        if source is not None:
+            rows[-1].update(command_sites_with_source=sum(bool(site["source"]) for site in result["sites"]),
+                            command_sites=len(result["sites"]))
+    (out / "index.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    return rows
+
+
+def compare(a: Path, b: Path, out: Path | None = None, *, html: bool = True) -> dict:
     """Differences between two lifts; for lifts of one design, the RTL capabilities bearing on them."""
     la, lb = load(a), load(b)
     result = comparison.compare(la, lb)
@@ -86,7 +142,8 @@ def compare(a: Path, b: Path, out: Path | None = None) -> dict:
         out = Path(out)
         out.mkdir(parents=True, exist_ok=True)
         (out / "compare.json").write_text(json.dumps(result, indent=1, default=list) + "\n")
-        (out / "compare.html").write_text(report.render_comparison(result))
+        if html:
+            (out / "compare.html").write_text(report.render_comparison(result))
     return result
 
 
