@@ -435,14 +435,19 @@ def jobs_for(programs: int, given: int | None = None) -> int:
 def ordered(work, items, jobs: int, *, cost=None) -> list:
     """``[work(item) for item in items]``, with up to ``jobs`` items at once; results in the items' order.
 
-    Workers are threads: each item's work is subprocesses (the compiler, the linker, the
-    simulator), so the threads only wait. With ``cost`` (item -> number), the costliest items start
-    first. Workers run inside a CPU slot the caller holds (:func:`merlin.common.cpu_pool.carry`).
-    An exception in one item is raised after all finish.
+    Workers are threads: most of each item's work is subprocesses (the compiler, the linker, the
+    simulator), so the threads mostly wait. Some is in-process xDSL work (interface lowering, the
+    reference's parse), so xDSL's implicit builders are made thread-safe before any worker starts
+    (:func:`merlin.compiler.ir.xdsl_io.thread_safe_implicit_builders`). With ``cost`` (item -> number),
+    the costliest items start first. Workers run inside a CPU slot the caller holds
+    (:func:`merlin.common.cpu_pool.carry`). An exception in one item is raised after all finish.
     """
     items, work = list(items), cpu_pool.carry(work)
     if jobs <= 1 or len(items) <= 1:
         return [work(item) for item in items]
+    from merlin.compiler.ir.xdsl_io import thread_safe_implicit_builders
+
+    thread_safe_implicit_builders()
     order = sorted(range(len(items)), key=lambda i: -cost(items[i])) if cost else range(len(items))
     with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="merlin-oot-run") as pool:
         futures = {i: pool.submit(work, items[i]) for i in order}
