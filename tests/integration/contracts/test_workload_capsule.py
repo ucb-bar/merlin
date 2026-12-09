@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -26,5 +27,10 @@ def test_select_only_declared_workload_and_replay_parent_output(tmp_path):
     (folder, origin), = rows
     assert origin["kind"] == "workload_section" and origin["phase"] == "inference"
     assert origin["parent_aten_sites"] and (folder / "program.pt2").is_file()
-    assert (destination / "selection.json").is_file()
-    assert not workload_sections(design, bundle, {}, tmp_path / "absent-witness")
+    (phase,) = json.loads((destination / "selection.json").read_text())["phases"]
+    assert phase["contractions"] == len(phase["chosen"]) + len(phase["skipped"]) + len(phase["rejected"])
+    absent = tmp_path / "absent-witness"
+    assert not workload_sections(design, bundle, {}, absent)
+    (phase,) = json.loads((absent / "selection.json").read_text())["phases"]
+    assert phase["contractions"] == len(phase["rejected"]) and not phase["eligible"]
+    assert any(row["reason"] == "target mapping has no checked registry witness" for row in phase["rejected"])

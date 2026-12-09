@@ -27,12 +27,14 @@ def measure(request):
     manifest = load(repo)
     if manifest.target not in request["designs"]:
         raise ValueError("OOT target does not match the placement")
-    tools = run.Tools.find()
+    tools = run.Tools.find(repo=repo)
     engine = os.environ.get("MERLIN_DISPATCH_ENGINE")
     choice = run.select(
         manifest.target, engine=engine, fidelity=None if engine else "cycle-accurate", tools=tools
     )
     admitted = load_bundle(request["bundle"])
+    if sha256_file(admitted.path / "bundle.json") != request["bundle_sha256"]:
+        raise ValueError("trial bundle differs from the pinned capture")
     captured = load_program(admitted.path, request["program"], io_only=True)
     layouts = [
         WeightLayout(
@@ -46,6 +48,10 @@ def measure(request):
     ]
     arrays = bind_layouts(layouts, captured.arguments)
     source = Path(request["interface"] if manifest.input == IFACE else request["prepared"])
+    hash_key = "interface_sha256" if manifest.input == IFACE else "prepared_sha256"
+    source_hash = request[hash_key]
+    if sha256_file(source) != source_hash:
+        raise ValueError("trial input differs from the pinned interface or prepared source")
     module = ir.parse(source.read_text())
     ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
     text = str(module)
@@ -59,6 +65,7 @@ def measure(request):
                     "trial_sha256": request["trial_sha256"],
                     "regions": request["regions"],
                     "input_sha256": sha256_text(text),
+                    **({"tile_reuse": request["tile_reuse"]} if "tile_reuse" in request else {}),
                 }
             )
         )
@@ -72,7 +79,7 @@ def measure(request):
             repo,
             manifest.compile,
             resolve(repo),
-            Program("forward", text, {}, "dispatch_trial"),
+            Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input == IFACE),
             0,
             0,
             dest / "trial",
@@ -89,14 +96,15 @@ def measure(request):
         if not result.passed:
             raise ValueError(result.detail)
         record = json.loads((dest / "trial/compile/compile.json").read_text())
-        if manifest.input != IFACE and record.get("dispatch_trial_sha256") != request["trial_sha256"]:
-            raise ValueError("prepared-input driver did not acknowledge the selected regions in compile.json")
+        if ((manifest.input != IFACE or request.get("tile_reuse"))
+                and record.get("dispatch_trial_sha256") != request["trial_sha256"]):
+            raise ValueError("driver did not acknowledge the requested selection in compile.json")
     context = {
         "repo": cache.tree_digest(repo, ignore=SNAPSHOT_IGNORE),
         "engine": choice.engine.name,
         "fidelity": choice.engine.fidelity,
         "build": choice.engine_build,
-        "gcc_sha256": sha256_file(tools.bin / "riscv64-unknown-elf-gcc"),
+        "compiler_sha256": sha256_file(tools.cc),
     }
     return {
         "schema": "merlin.dispatch_measurement.v1",
@@ -110,9 +118,15 @@ def measure(request):
     }
 
 
-if __name__ == "__main__":
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: merlin.oot.grading.dispatch_measurement REQUEST.json")
     try:
         receipt = measure(json.loads(Path(sys.argv[1]).read_text()))
     except (OSError, ValueError, RuntimeError) as error:
         sys.exit(str(error))
     print(json.dumps(receipt))
+
+
+if __name__ == "__main__":
+    main()

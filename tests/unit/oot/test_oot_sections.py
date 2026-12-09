@@ -30,6 +30,20 @@ def _signatures(path, granularity="block"):
     return [s.signature for s in cut.partition(_phase(path), granularity).sections]
 
 
+@pytest.mark.parametrize("granularity", cut.GRANULARITIES)
+def test_passthrough_phase_has_no_empty_section(granularity):
+    text = """module {
+      func.func @forward(%input: tensor<4xf32>) -> tensor<4xf32> {
+        return %input : tensor<4xf32>
+      }
+    }"""
+    found = cut.partition(None, granularity, text=text, name="passthrough")
+    assert not found.sections
+    assert found.totals["ops"] == 0
+    edge, = found.boundary_graph()["edges"]
+    assert edge["producer"] == {"argument": 0} and edge["returns"] == [0]
+
+
 def test_blocks_follow_provenance_and_cover_every_op(bundle):
     found = cut.partition(_phase(bundle), "block")
     assert found.granularity == "block"
@@ -41,6 +55,11 @@ def test_blocks_follow_provenance_and_cover_every_op(bundle):
         assert s.roles == ["activation", "state", "state"] and len(s.outputs) == 1
     assert found.sections[-1].name == cut.OUTPUT and found.sections[-1].contractions == 1  # the unattributed head
     assert found.totals["macs"] == 3 * 4 * 8 * 8 + 4 * 8 * 4
+    graph = found.boundary_graph()
+    inter_section = [edge for edge in graph["edges"] if "section" in edge["producer"] and edge["consumers"]]
+    assert [(edge["producer"]["section"], edge["consumers"][0]["section"])
+            for edge in inter_section] == [(0, 1), (1, 2), (2, 3), (3, 4)]
+    assert sum(len(edge["returns"]) for edge in graph["edges"]) == 1
 
 
 def test_signature_excludes_weights_and_scales_but_not_shapes(bundle, tmp_path):

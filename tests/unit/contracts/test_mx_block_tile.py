@@ -1,0 +1,103 @@
+"""Check the selected MX tile ABI and bounded arithmetic."""
+
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from merlin.contracts import load_design
+from merlin.contracts.dialects.virtual import (
+    evaluate_virtual_tile, mx_fp8_tile_signature, virtual_tile_signatures, with_tile_reduction,
+)
+
+
+DESIGN = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec"
+
+
+@pytest.fixture
+def selected():
+    design = load_design(DESIGN)
+    return design, next(iter(design.software["mappings"]))
+
+
+def test_both_mesh_windows_feed_a_scaled_bf16_result(selected):
+    design, mapping = selected
+    signature = mx_fp8_tile_signature(design, mapping)
+    assert signature.shapes == ((16, 33), (33, 16), (16, 16))
+    left = bytearray(16 * 33)
+    right = bytearray(33 * 16)
+    left[32::33] = bytes([127]) * 16
+    right[-16:] = bytes([127]) * 16
+    left[3 * 33 + 32] = 128  # multiply row 3 by 2
+    right[-16 + 5] = 126  # divide column 5 by 2
+    left[3 * 33], right[5] = 0x38, 0xc0  # +1 * -2, first window
+    left[3 * 33 + 17], right[17 * 16 + 5] = 0x40, 0x48  # +2 * +4, second window
+    left[15], right[15 * 16] = 0x01, 0x81  # negative product below 2^-16 flushes
+    expected = bytearray(16 * 16 * 2)
+    cell = (3 * 16 + 5) * 2
+    expected[cell:cell + 2] = bytes.fromhex("c040")  # BF16 +6
+    assert evaluate_virtual_tile(design, mapping, bytes(left), bytes(right)) == bytes(expected)
+
+
+def test_refuses_forged_scale_and_nonfinite_operands(selected):
+    design, mapping = selected
+    a = bytearray(16 * 33)
+    w = bytearray(33 * 16)
+    a[32::33] = w[-16:] = bytes([127]) * 16
+    a[0] = 0x7f
+    with pytest.raises(ValueError, match="nonfinite E4M3FN"):
+        evaluate_virtual_tile(design, mapping, bytes(a), bytes(w))
+    a[0], w[-1] = 0, 255
+    with pytest.raises(ValueError, match="nonfinite E8M0"):
+        evaluate_virtual_tile(design, mapping, bytes(a), bytes(w))
+    a[32], w[-1] = 0, 0
+    with pytest.raises(ValueError, match="combined E8M0 scale"):
+        evaluate_virtual_tile(design, mapping, bytes(a), bytes(w))
+
+
+def test_changed_scale_abi_disables_this_evaluator(selected):
+    original, mapping = selected
+    changed = deepcopy(original)
+    changed.numerics["policy"]["operand_scale"]["bias"] = 126
+    assert mx_fp8_tile_signature(changed, mapping) is None
+
+
+def test_fp6_lut_uses_selected_product_saturation(selected):
+    design, _ = selected
+    mapping = "matmul_fp6_lut"
+    assert virtual_tile_signatures(design)[mapping].shapes == ((1, 736), (1, 736), (32, 32))
+    a, b = bytearray(736), bytearray(736)
+    a[512:544] = b[512:544] = bytes([127]) * 32
+    a[15] = 1  # Use the final lane of the first reduction window.
+    b[15 * 16] = 0x21
+    a[544:556] = (31 << 6).to_bytes(12, "little")  # +28
+    b[544:556] = ((25 << 6) | (24 << 12)).to_bytes(12, "little")  # +10, +8
+    expected = bytes.fromhex("e0436043") + bytes(2044)  # 448 (280 saturates), 224
+    assert evaluate_virtual_tile(design, mapping, bytes(a), bytes(b)) == expected
+
+
+@pytest.mark.parametrize(("mapping", "codebook"), [("matmul_fp4", False), ("matmul_fp6_lut", True)])
+def test_multiblock_packed_tile_uses_separate_row_and_column_scales(selected, mapping, codebook):
+    design, _ = selected
+    expanded, names = with_tile_reduction(design, [mapping], 64)
+    selected_mapping = names[mapping]
+    assert design.software["mappings"][mapping]["tile"] == [32, 32, 32]
+    signature = virtual_tile_signatures(expanded)[selected_mapping]
+    width = 1088 + (192 if codebook else 0)
+    assert signature.shapes == ((1, width), (1, width), (32, 32))
+    a, b = bytearray(width), bytearray(width)
+    a[1024:1088] = b[1024:1088] = bytes([127]) * 64
+    if codebook:
+        a[1100:1112] = (12 << 6).to_bytes(12, "little")  # E3M2 +1 for row pair 1
+        b[1112:1124] = (48 << 6).to_bytes(12, "little")  # E3M2 -2 for column pair 2
+    ca, cb = (1, 1) if codebook else (2, 12)
+    for k in (0, 16, 32, 48):
+        a[64 + k], b[16 * k + 2] = ca, cb  # [2,4] contributes +1 × -2 per mesh window
+    a[1024 + 32 + 2] = 129
+    b[1024 + 32 + 4] = 126
+    expected = bytearray(2048)
+    offset = 2 * (32 * 2 + 4)
+    expected[offset:offset + 2] = bytes.fromhex("40c1")  # -4 -8 = -12
+    assert evaluate_virtual_tile(expanded, selected_mapping, bytes(a), bytes(b)) == bytes(expected)
+    with pytest.raises(ValueError, match="does not fit"):
+        with_tile_reduction(design, [mapping], 8192)

@@ -9,11 +9,10 @@ The layout is the same for both flavors; only the file types inside differ::
       conversion/<a>_to_<b>/   one directory per step: input -> level ... -> llvm
       global-opt/              everything above the dialects (the hooks: merlin.oot.repository.hooks)
         plan.json              merlin.plan: Merlin's transforms and the fusion choices (merlin_iface input)
-        pipeline.json          merlin.oot.pipeline: the repository's own passes, run by its driver
-        fusion/                how this compiler lowers the dispatch forms it accepts
-        passes/                the passes pipeline.json names
+        fusion/                upstream fusion and dispatch policy
         heuristics/knobs.json  merlin.oot.knobs: knobs with domain, default and the facts they rest on
         quantization/schemes.json  merlin.oot.quantization: the recipes this compiler consumes
+      dialect/transforms/      target-specific passes and their staged pipeline
       tools/                   the compiler driver named in compiler.compile
       tests/                   tests per dialect level and per conversion
       experiment/              written by Merlin for each version, never by the author
@@ -41,7 +40,7 @@ from pathlib import Path
 from merlin.oot.repository.manifest import MANIFEST, Manifest, ManifestError, load
 
 REQUIRED = ("README.md", "dialect", "conversion", "global-opt", "tools", "tests")
-GLOBAL_OPT = ("fusion", "passes", "heuristics", "quantization")
+GLOBAL_OPT = ("fusion", "heuristics", "quantization")
 SOURCES = {"cpp": (".cpp", ".h", ".td"), "xdsl": (".py",)}
 _CPP_OP = re.compile(r"^\s*def\s+\w+\s*:\s*\w*Op\b", re.M)
 _XDSL_OP = re.compile(r"^\s*@irdl_op_definition\s*\n\s*class\s+\w+", re.M)
@@ -103,6 +102,8 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
         _library_smells(repo, None, report, [t for t in forbid if t])
         return report
     report.manifest = manifest
+    if not manifest.staged_pipeline and not (repo / "global-opt/passes").is_dir():
+        report.error("global-opt", "global-opt/passes/ is missing")
     _composition(repo, report)
     _hooks(repo, manifest, report, design)
     _flavor_files(repo, manifest, report)

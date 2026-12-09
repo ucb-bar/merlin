@@ -83,6 +83,29 @@ def _metrics(policy, values, references, tokens):
     return result
 
 
+def _aggregate(values, method):
+    functions = {"mean": np.mean, "max": np.max, "min": np.min,
+                 "p90": lambda samples: np.percentile(samples, 90)}
+    return float(functions[method](values))
+
+
+def score_reference_metrics(policy, samples):
+    """Apply absolute application quality thresholds to paired model outputs."""
+    rules = policy["admission"]
+    if not samples or not rules:
+        raise ValueError("reference qualification needs samples and quality thresholds")
+    checks = []
+    for rule in rules:
+        thresholds = set(rule) & {"min", "max"}
+        if len(thresholds) != 1 or {"max_ratio_to_baseline", "max_regression"} & rule.keys():
+            raise ValueError("reference qualification needs an absolute quality threshold")
+        threshold, = thresholds
+        value = _aggregate([sample[rule["metric"]] for sample in samples], rule.get("aggregate", "mean"))
+        ok = value >= rule["min"] if threshold == "min" else value <= rule["max"]
+        checks.append({**rule, "value": value, "pass": bool(ok)})
+    return checks
+
+
 def compare_layer(actual, expected, policy, layer):
     if (
         actual.dtype != expected.dtype
@@ -297,14 +320,8 @@ def score(design, workload_id, manifest):
         rules.append(rule)
     for rule in rules:
         metric, agg = rule["metric"], rule.get("aggregate", "mean")
-        funcs = {
-            "mean": np.mean,
-            "max": np.max,
-            "min": np.min,
-            "p90": lambda a: np.percentile(a, 90),
-        }
         value, base = (
-            float(funcs[agg]([row[role][metric] for row in reports]))
+            _aggregate([row[role][metric] for row in reports], agg)
             for role in ("actual", "baseline")
         )
         if "max_ratio_to_baseline" in rule:

@@ -33,11 +33,17 @@ def binary_schemas():
 
 def screen(operators, shape, batched, widened):
     """Run abstract kernels on storage-free tensors before considering numerical execution."""
+    return matrix_schemas(
+        operators, shape, batched, torch.int32 if widened else torch.int8, torch.int32,
+    )
+
+
+def matrix_schemas(operators, shape, batched, input_dtype, result_dtype):
+    """Find functional schemas whose abstract result has the chosen matrix signature."""
     m, k, n = shape
     prefix = (2,) if batched else ()
-    dtype = torch.int32 if widened else torch.int8
     lhs, rhs = [
-        torch.empty((*prefix, *dims), device="meta", dtype=dtype)
+        torch.empty((*prefix, *dims), device="meta", dtype=input_dtype)
         for dims in ((m, k), (k, n))
     ]
     outcomes = {}
@@ -61,7 +67,7 @@ def screen(operators, shape, batched, widened):
                 isinstance(result, torch.Tensor)
                 and result.device.type == "meta"
                 and result.layout == torch.strided
-                and result.dtype == torch.int32
+                and result.dtype == result_dtype
                 and tuple(result.shape) == (*prefix, m, n)
             ):
                 matches.append(op)

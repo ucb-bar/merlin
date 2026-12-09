@@ -27,6 +27,7 @@ from merlin.compiler.frontend import ir
 
 HOST = "host"
 PREFERENCES = ("largest", "smallest")
+TRIAL_PRIORITIES = ("round_robin", "device_first")
 PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic"}
 
 
@@ -101,10 +102,17 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
     auto = plan.get("automatic")
     if auto is not None:
-        if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "cost_models"}:
-            raise PlacementError("automatic accepts limit, selections and cost_models")
+        if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "cost_models", "priority",
+                                                     "tile_reuse", "unmatched"}:
+            raise PlacementError("automatic accepts limit, selections, cost_models, priority, tile_reuse and unmatched")
+        if auto.get("unmatched", "refuse") not in ("refuse", "default"):
+            raise PlacementError("automatic unmatched is refuse or default")
+        if auto.get("priority", "round_robin") not in TRIAL_PRIORITIES:
+            raise PlacementError("automatic priority is round_robin or device_first")
         if not isinstance(auto.get("cost_models", {}), dict):
             raise PlacementError("cost_models must map a program key to its cycle model")
+        if not isinstance(auto.get("tile_reuse", {}), dict):
+            raise PlacementError("tile_reuse must map a program key to selected residency candidates")
         limit = auto.get("limit", 64)
         if type(limit) is not int or not 1 <= limit <= 4096 or not isinstance(auto.get("selections", {}), dict):
             raise PlacementError("automatic requires a limit in [1,4096] and a selections mapping")

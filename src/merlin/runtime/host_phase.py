@@ -126,10 +126,10 @@ def phase_placement(program, contract, forms):
             "dispatch_candidates": counts}
 
 
-def compile_host(source, directory, count, timeout, *, profile=HostProfile()):
+def compile_host(source, directory, count, timeout, *, profile=HostProfile(), stack_limit=None):
     """Compile the prepared host computation, preserving the same bare-pointer ABI as OOT regions."""
     llvm = directory / "host.llvm.mlir"
-    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16)
+    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16, stack_limit=stack_limit)
     run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
         log=directory / "mlir-opt.log")
     record = {"schema": "merlin.runtime.host-phase.v1", "abi": "merlin.c",

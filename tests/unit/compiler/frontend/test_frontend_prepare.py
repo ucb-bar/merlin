@@ -4,11 +4,41 @@ import pytest
 from conftest import FIXTURES
 
 from merlin.compiler.frontend import FrontendRefusal, ir, open_bundle, prepare
-from merlin.compiler.frontend.quant import QUANTIZE, is_lowered_quantize
+from merlin.compiler.frontend.quant import DEQUANTIZE_CHANNELS, QUANTIZE, is_lowered_quantize
 
 
 def _errors(refusal):
     return {(f.rule, f.stage) for f in refusal.findings if f.severity == "E"}
+
+
+@pytest.mark.parametrize("axis", (0, 1))
+def test_channel_dequantize_indexes_scales_and_subtracts_before_rounding(axis):
+    import numpy as np
+
+    from merlin.compiler.frontend.quant import admission_problems, lower_channel_dequantize
+    from merlin.verification.reference import evaluate
+
+    text = """builtin.module {
+      func.func @forward(%arg: tensor<2x2xi32>, %scale: tensor<2xf32>, %zp: tensor<2xi32>) -> tensor<2x2xf32> {
+        %out = "quant_ext.dequantize_per_channel"(%arg, %scale, %zp) <{axis = 0 : i64}>
+          : (tensor<2x2xi32>, tensor<2xf32>, tensor<2xi32>) -> tensor<2x2xf32>
+        func.return %out : tensor<2x2xf32>
+      }
+    }"""
+    source = ir.parse(text.replace("axis = 0", f"axis = {axis}"))
+    args = (np.array([[2**24 + 1, 23], [2**24 + 4, -5]], np.int32),
+            np.array([0.5, 2.0], np.float32), np.array([2**24, 3], np.int32))
+    expected = np.array([[0.5, 40.0], [2.0, -16.0]], np.float32)
+    if axis == 0:
+        args = (args[0].T.copy(), *args[1:])
+        expected = expected.T
+    np.testing.assert_array_equal(evaluate(source, args)[0], expected, strict=True)
+    assert lower_channel_dequantize(source) == 1
+    source.verify()
+    np.testing.assert_array_equal(evaluate(source, args)[0], expected, strict=True)
+    bad_axis = ir.parse(text.replace("axis = 0", "axis = 2"))
+    bad = next(op for op in bad_axis.walk() if ir.op_name(op) == DEQUANTIZE_CHANNELS)
+    assert "outside shape" in admission_problems(bad)[0]
 
 
 def test_fp32_program_is_prepared_unchanged():

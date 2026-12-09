@@ -34,9 +34,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from merlin.oot.engines import ToolsMissing
+from merlin.oot.grading.input import compile_case
 from merlin.oot.grading.probe import (
     Program,
-    _check_record,
     _jail,
     _run,
     draw,
@@ -219,10 +219,8 @@ def _link(repo, command, plan, program: Program, index: int, seed: int, dest: Pa
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-offload-"))
     try:
         source, compiled = work / f"{program.name}.mlir", work / "out"
-        source.write_text(program.text)
         compiled.mkdir()
-        error = _run(command, repo, {"input": str(source), "out": str(compiled)}, timeout_s, jail, env)
-        error = error or _check_record(plan, compiled)
+        error = compile_case(_run, command, repo, plan, program, source, compiled, timeout_s, jail, env)
         if error:
             return f"compile: {error}"
         if dest.exists():

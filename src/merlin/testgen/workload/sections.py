@@ -66,13 +66,34 @@ def workload_sections(design, bundle_path, support, destination, *, count=3, max
         phase = phases[program.name]
         report = discover(design, program.module, regions_only=True)
         admitted = {}
+        singleton = set()
+        unparameterized = set()
         for region in report["regions"]:
-            if len(region["ops"]) == 1 and region["mapping"] in winners and not region["parameters"]:
-                admitted.setdefault(region["ops"][0], region)
-        available = [s for s in sites(program.module, program.name) if s.index in admitted]
+            if len(region["ops"]) != 1:
+                continue
+            index = region["ops"][0]
+            singleton.add(index)
+            if not region["parameters"]:
+                unparameterized.add(index)
+                if region["mapping"] in winners:
+                    admitted.setdefault(index, region)
+        observed_sites = sites(program.module, program.name)
+        available = [s for s in observed_sites if s.index in admitted]
         chosen, skipped = choose(available, count, 1, max_macs)
-        selections.append({"phase": phase, "eligible": len(available), "chosen": [s.index for s in chosen],
-                           "skipped": skipped, "prepared_sha256": program.prepared_sha256})
+        rejected = []
+        for site in observed_sites:
+            if site.index in admitted:
+                continue
+            if site.index not in singleton:
+                reason = "no singleton target region"
+            elif site.index not in unparameterized:
+                reason = "only parameterized target regions"
+            else:
+                reason = "target mapping has no checked registry witness"
+            rejected.append({**site.describe(), "op_index": site.index, "reason": reason})
+        selections.append({"phase": phase, "contractions": len(observed_sites), "eligible": len(available),
+                           "chosen": [s.index for s in chosen], "skipped": skipped, "rejected": rejected,
+                           "prepared_sha256": program.prepared_sha256})
         if not chosen:
             continue
         indices = {s.index for s in chosen}

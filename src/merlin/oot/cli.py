@@ -25,7 +25,7 @@ from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
 from merlin.oot.grading import versions as grading_versions
 from merlin.oot.repository import layout, scaffold, versions
-from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED
+from merlin.oot.repository.manifest import FLAVORS, INPUTS, PREPARED, ManifestError
 
 UNPINNED = ("accept a simulator build that differs from its pin (verdict marks metrics.engine_build.pinned false); "
             "with --fidelity, the first available option runs whatever its pin state")  # fmt: skip
@@ -89,6 +89,8 @@ def _check(args) -> int:
     if args.forbid_file:
         forbid += [line.strip() for line in args.forbid_file.read_text().splitlines() if line.strip()]
     report = layout.check(_repo(args), forbid=forbid, design=args.design)
+    if args.input and report.manifest and report.manifest.input != args.input:
+        report.error("input", f"this study requires {args.input}; repository declares {report.manifest.input}")
     if args.verdict:
         checks = [{"name": f"{f.severity}/{f.code}", "passed": f.severity != "error", "detail": f.message}
                   for f in report.findings] or [{"name": "layout", "passed": True}]  # fmt: skip
@@ -116,7 +118,7 @@ def _families(args) -> tuple[str, ...] | None:
 def _probe(args) -> int:
     report = probe.probe(
         _repo(args), count=args.count, seed=args.seed, timeout_s=args.timeout, sandbox=args.sandbox,
-        families=_families(args),
+        families=_families(args), design=args.design,
     )  # fmt: skip
     if args.verdict:
         checks = [{"name": r.program, "passed": r.passed, "detail": r.detail} for r in report.results]
@@ -134,12 +136,73 @@ def _probe(args) -> int:
 def _compile(args) -> int:
     try:
         record = probe.compile(_repo(args), args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
-                               bundle=args.bundle, context=args.context)
-    except RuntimeError as exc:
+                               bundle=args.bundle, context=args.context, through=args.through)
+    except (RuntimeError, ManifestError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     for stage in record["stages"]:
         print(f"{stage['level']:<12} {args.out / stage['ir']}")
+    return 0
+
+
+def _dispatch(args) -> int:
+    from merlin.contracts import load_design
+    from merlin.compiler.placement.experiment import DispatchRunner
+    from merlin.oot.repository.dispatch_catalog import choices, publish, read_catalog, replay, tune
+
+    try:
+        design = load_design(args.design)
+        if args.engine is not None and not args.rv64_runner:
+            raise ValueError("--engine requires --rv64-runner")
+        if args.publish:
+            directory, record = publish(args.publish, design, args.repo, catalog=args.catalog,
+                                        limit=args.limit, elements=frozenset(args.element))
+            report = {"catalog": str(directory / "catalog.json"), "programs": record["programs"]}
+        elif args.choice:
+            if not args.program or not args.out:
+                raise ValueError("replaying a dispatch choice requires --program and --out")
+            report = replay(args.repo, args.catalog, design, args.program, args.choice, args.out, bundle=args.bundle)
+        elif args.runner or args.rv64_runner:
+            if not args.out or args.program:
+                raise ValueError("tuning measures the complete catalog and requires --out")
+            options = {"budget": args.budget, "repeats": args.repeats, "timeout": args.timeout}
+            runner = (DispatchRunner.rv64(repository=args.repo, engine=args.engine, **options)
+                      if args.rv64_runner else DispatchRunner(args.runner, **options))
+            report = tune(args.repo, args.catalog, design, args.out, runner, bundle=args.bundle)
+        elif args.admission:
+            from merlin.oot.repository.admission import publish_aten_admission, publish_precision_proposals
+
+            read_catalog(args.repo, args.catalog, design)
+            precision = publish_precision_proposals(args.repo, design, catalog_name=args.catalog)
+            admission = publish_aten_admission(args.repo, design, catalog_name=args.catalog)
+            report = {"admission": admission, "precision_proposals": precision}
+        else:
+            directory, _, record = read_catalog(args.repo, args.catalog, design, bundle=args.bundle)
+            programs = [args.program] if args.program else record["programs"]
+            report = {name: choices(directory, record, name)[0] for name in programs}
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _check_interfaces(args) -> int:
+    from merlin.oot.grading.interface_cases import check_interfaces
+
+    try:
+        variants = {}
+        for name, path in args.variant:
+            if name in variants:
+                raise ValueError(f"duplicate interface variant {name!r}")
+            variants[name] = Path(path)
+        platform = {"arc": args.arc} if args.arc is not None else None
+        report = check_interfaces(args.repo, args.bundle, args.program, variants, args.out, mode=args.mode,
+                                  design=args.design, engine=args.engine, platform=platform, timeout_s=args.timeout)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2))
     return 0
 
 
@@ -548,7 +611,7 @@ def _register_offload(commands) -> None:
 
 
 def _new(args) -> int:
-    levels = [x for x in args.levels.split(",") if x]
+    levels = None if args.levels == "auto" else [x for x in args.levels.split(",") if x]
     try:
         files = scaffold.create(
             args.dest, target=args.target, flavor=args.flavor, levels=levels,
@@ -592,13 +655,28 @@ def _export(args) -> int:
     return 0
 
 
+def _index_preparation(args) -> int:
+    from merlin.oot.repository.preparation import publish
+
+    for path in publish(args.run_dir, config=args.config, quantization=args.quantization, cca=args.cca):
+        print(path)
+    return 0
+
+
 def register(commands) -> None:
+    index = commands.add_parser("index-preparation", help="publish an artifact tree in each prepared OOT repository")
+    index.add_argument("run_dir", type=Path, help="prep run containing experiment-inputs.json")
+    index.add_argument("--config", type=Path, help="study preparation.json pinned by the handoff")
+    index.add_argument("--quantization", type=Path, help="saved Notebook 01a artifact directory")
+    index.add_argument("--cca", type=Path, help="saved Notebook 07 artifact directory with the upstream batch")
+    index.set_defaults(func=_index_preparation)
     check = commands.add_parser("check", help="check the merlin.oot layout and compiler-not-library rules")
     check.add_argument("repo", type=Path, nargs="?")
     check.add_argument(
         "--forbid", action="append", default=[], metavar="NAME", help="a case/model name code must not use"
     )
     check.add_argument("--forbid-file", type=Path, help="one forbidden name per line")
+    check.add_argument("--input", choices=INPUTS, help="require this compiler input")
     check.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     check.add_argument("--design", type=Path,
                        help="check the manifest's families against this design (default: $MERLIN_OOT_DESIGN)")
@@ -612,11 +690,44 @@ def register(commands) -> None:
     lo.add_argument("--check", choices=("final", "each", "none"), default="final",
                     help="the bit-exact check against the prepared program")
     lo.set_defaults(func=_lower)
+    dispatch = commands.add_parser("dispatch", help="publish, inspect, or replay a checked OOT dispatch catalog")
+    dispatch.add_argument("repo", type=Path)
+    dispatch.add_argument("catalog", help="name under the repository's experiment/dispatch directory")
+    dispatch.add_argument("--design", type=Path, required=True)
+    action = dispatch.add_mutually_exclusive_group()
+    action.add_argument("--publish", type=Path, metavar="BUNDLE", help="prepare the catalog for this capture")
+    action.add_argument("--choice", action="append", help="replay a cover or residency ID, repeat to compose choices")
+    action.add_argument("--runner", type=Path, help="measure and confirm choices using a dispatch runner")
+    action.add_argument("--rv64-runner", action="store_true", help="measure choices with the built-in RV64 runner")
+    dispatch.add_argument("--engine", help="simulator for the built-in RV64 runner")
+    action.add_argument("--admission", action="store_true", help="report ATen lineage and conditional precision options")
+    dispatch.add_argument("--program", help="select a program from the catalog")
+    dispatch.add_argument("--out", type=Path, help="output directory for replay")
+    dispatch.add_argument("--bundle", type=Path, help="locate a moved input bundle by its pinned hash")
+    dispatch.add_argument("--limit", type=int, default=64, help="cover limit per component when publishing")
+    dispatch.add_argument("--element", action="append", default=[], help="as-authored extension element type")
+    dispatch.add_argument("--budget", type=int, default=16, help="paired comparisons per program when tuning")
+    dispatch.add_argument("--repeats", type=int, default=3, help="repeated pairs per comparison")
+    dispatch.add_argument("--timeout", type=float, default=300, help="seconds per runner invocation")
+    dispatch.set_defaults(func=_dispatch)
+    verify = commands.add_parser("check-interfaces", help="compile and check MLIR variants on saved inputs")
+    verify.add_argument("repo", type=Path)
+    verify.add_argument("bundle", type=Path)
+    verify.add_argument("--program", required=True)
+    verify.add_argument("--variant", nargs=2, metavar=("NAME", "MLIR"), action="append", required=True)
+    verify.add_argument("--mode", choices=("tile", "image", "rv64"), required=True)
+    verify.add_argument("--design", type=Path)
+    verify.add_argument("--engine", help="declared simulator for RV64 verification")
+    verify.add_argument("--arc", type=Path, help="Atlas Arc installation for image verification")
+    verify.add_argument("--out", type=Path, required=True)
+    verify.add_argument("--timeout", type=float, default=300)
+    verify.set_defaults(func=_check_interfaces)
     pr = commands.add_parser("probe", help="compile unseen programs through every dialect level")
     pr.add_argument("repo", type=Path, nargs="?")
     pr.add_argument("--count", type=int, default=6)
     pr.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed each time")
     pr.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
+    pr.add_argument("--design", type=Path, help="design to use when lowering prepared program families")
     pr.add_argument("--timeout", type=float, default=300.0, help="seconds per program")
     pr.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     pr.add_argument(
@@ -722,12 +833,14 @@ def register(commands) -> None:
     comp.add_argument("--sandbox", action="store_true", help="run the repository's code under codex sandbox")
     comp.add_argument("--context", type=Path, help="context.json emitted for this program by oot lower")
     comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
+    comp.add_argument("--through", choices=("tile",), help="stop at the verified virtual tile stage")
     comp.set_defaults(func=_compile)
     new = commands.add_parser("new", help="create a repository in the merlin.oot layout")
     new.add_argument("dest", type=Path)
     new.add_argument("--target", required=True)
     new.add_argument("--flavor", choices=FLAVORS, required=True)
-    new.add_argument("--levels", required=True, help="dialect levels from the input side down, e.g. tile,isa")
+    new.add_argument("--levels", required=True,
+                     help="levels from the input side down (e.g. tile,isa), or auto to use only generated levels")
     new.add_argument("--extends", type=Path, help="a base repository to inherit (copied to base/<target>-mlir, pinned)")
     new.add_argument("--base-commit", help="the base's commit, when it is not a git checkout")
     new.add_argument("--unit", help="the hardware unit the extension adds (default <target>_unit)")

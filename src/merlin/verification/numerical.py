@@ -204,6 +204,16 @@ def binding_consistency(bundle_dir: str | Path) -> list[dict[str, Any]]:
     bundle_dir = Path(bundle_dir)
     manifest = json.loads((bundle_dir / "bundle.json").read_text())
     records = {p["name"]: p for p in manifest["programs"]}
+    files = {}
+
+    def load_tensor(program, file, key):
+        directory = bundle_dir / program["dir"]
+        path = directory / file
+        if path not in files:
+            read = read_safetensors if path.suffix == ".safetensors" else read_npz
+            files[path] = read(path)
+        return files[path][key]
+
     rows = []
     for binding in manifest.get("bindings", []):
         source, target = binding["from"], binding["to"]
@@ -215,8 +225,8 @@ def binding_consistency(bundle_dir: str | Path) -> list[dict[str, Any]]:
         result = producer["results"][source["result"]]
         argument = [a for a in consumer["arguments"] if a["kind"] == "input"][target["input"]]
         source_file = "reference_fp32.npz" if "reference_fp32.npz" in producer["files"] else result["golden"]
-        produced = read_npz(bundle_dir / producer["dir"] / source_file)[result["key"]]
-        consumed = read_npz(bundle_dir / consumer["dir"] / argument["source"])[argument["key"]]
+        produced = load_tensor(producer, source_file, result["key"])
+        consumed = load_tensor(consumer, argument["source"], argument["key"])
         rows.append({**row, "ok": bool(produced.dtype == consumed.dtype and np.array_equal(produced, consumed))})
     return rows
 

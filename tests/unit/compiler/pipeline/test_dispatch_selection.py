@@ -126,6 +126,10 @@ print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256=r["t
     replay["placement"]["automatic"]["selections"] = {"stale": study["selected"]}
     with pytest.raises(PlacementError, match="matching pinned program"):
         lower(FIXTURE, [DESIGN], replay)
+    replay["placement"]["automatic"]["unmatched"] = "default"
+    (fallback,) = lower(FIXTURE, [DESIGN], replay)
+    assert fallback.dispatch_search["selected"] == study["baseline"]
+    assert fallback.record["check"]["final"]["ok"]
 
 
 def test_runner_refusals_preserve_the_baseline():
@@ -141,6 +145,41 @@ def test_runner_refusals_preserve_the_baseline():
 
     ids, receipt = compare_choices(cs, baseline, measure, 8, 1)
     assert ids == baseline and "no executable" in receipt["comparisons"][0]["refusal"]
+
+
+def test_device_first_prioritizes_coverage_then_consolidation_without_promoting_a_candidate():
+    alternatives = {
+        "incumbent": {"unit": "device", "ops": [0]},
+        "host": {"unit": "host", "ops": [0]},
+        "fused": {"unit": "device", "ops": [0, 1]},
+        "split": {"unit": "device", "ops": [1]},
+    }
+    component = {
+        "class": "example",
+        "sites": ["a"],
+        "baseline": "current",
+        "options": {"current": ["incumbent"], "host-only": ["host"],
+                    "split": ["incumbent", "split"], "fuse": ["fused"]},
+        "complete_for_candidates": True,
+    }
+    selected, report = compare_choices(
+        [component], ["incumbent"], None, 0, 1, alternatives=alternatives, priority="device_first"
+    )
+    assert selected == ["incumbent"]
+    assert [row["option"] for row in report["trial_queue"]] == ["fuse", "split", "host-only"]
+    assert [row["device_op_delta"] for row in report["trial_queue"]] == [1, 1, -1]
+
+    attempted = []
+
+    def measure(ids):
+        attempted.append(ids)
+        return {"cycles": 10}
+
+    selected, _ = compare_choices(
+        [component], ["incumbent"], measure, 1, 1, alternatives=alternatives, priority="device_first"
+    )
+    assert attempted == [["incumbent"], ["fused"]]
+    assert selected == ["incumbent"]
 
 
 @pytest.mark.parametrize("family", ["batch_products", "row_stack"])
@@ -166,6 +205,10 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
     text += "func.return " + ", ".join(f"%result{i}" for i in range(count)) + f" : {types}\n}} }}"
     search = place(text, [DESIGN], {"automatic": {"limit": 2}}).search
     (comp,) = search["components"]
+    group_sizes = [len(row["sites"]) for row in search["alternatives"]
+                   if family in row["signature"].get("parameters", {})]
+    assert sorted(group_sizes) == sorted(length for length in range(2, count + 1)
+                                        for _ in range(count - length + 1))
     # One baseline plus one joint alternative suffices to exercise a long run.
     limited = [cover for cover in comp["options"].values() if len(cover) == 1]
     assert limited and not comp["complete_for_candidates"]
@@ -202,6 +245,26 @@ def test_joint_model_proposal_requires_a_real_whole_program_win():
     selected, report = compare_choices(components, baseline, measure, 1, 2, model_proposal=model)
     assert report["comparisons"][0]["median_ratio"] == 1.2
     assert selected == model and report["confirmation"]["median_ratio"] == 0.81
+
+
+def test_resident_tiles_use_paired_trials_and_confirm_the_combination():
+    from merlin.compiler.placement.experiment import compare_residency
+
+    options = [{"id": "weights_0", "producer": 0, "consumer": 1},
+               {"id": "weights_1", "producer": 1, "consumer": 2}]
+    observed = []
+
+    def measure(ids):
+        observed.append(ids)
+        cycles = 110 if len(ids) == 2 else 70 if ids else 100
+        return {"cycles": cycles}
+
+    selected, report = compare_residency(options, measure, 2, 2)
+
+    assert selected == []
+    assert observed[:4] == [[], ["weights_0"], ["weights_0"], []]
+    assert [row["median_ratio"] for row in report["comparisons"]] == [.7, .7]
+    assert report["confirmation"]["median_ratio"] == 1.1
 
 
 def test_pinned_host_cannot_be_changed_by_automatic_selection():

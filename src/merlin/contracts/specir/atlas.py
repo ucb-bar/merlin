@@ -18,6 +18,12 @@ def bind_profile(record, source):
     )
     matrix_case(record["app"], app.matmul, "declared_workload",
                 operand=E4M3_FORMAT.dtype, result=FP32_FORMAT.dtype)
+    policy = record["nums"]["policy"]
+    policy["subnormal_operand_flush"] = source.nums.MXU0_FLUSH_SUBNORMAL_OPERANDS
+    policy["internal_arithmetic"]["operand_domain"] = {
+        "exponent_range": list(source.nums.MXU0_RAW_OPERAND_EXPONENT_RANGE),
+        "signed_zero": source.nums.MXU0_PRESERVE_SIGNED_ZERO,
+    }
     return source.isa.ISA
 
 

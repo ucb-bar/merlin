@@ -28,6 +28,7 @@ src/merlin/runtime/linalg_numpy.py and dispatch_runtime.py (``_eval_view``).
 from __future__ import annotations
 
 import math
+from collections import ChainMap
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -651,17 +652,12 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
         return np.arange(space[d], dtype=np.int64).reshape(shape)
 
     benv = {id(arg): view for arg, view in zip(block.args, views, strict=True)}
+    body_env = ChainMap(benv, env)
     if not reduced:
         for body in block.ops:
             if body.name == "linalg.yield":
                 break
-            if body.name == "tensor.extract":
-                source = benv[id(body.operands[0])] if id(body.operands[0]) in benv else env[id(body.operands[0])]
-                element = _elem(body.operands[0].type)
-                idx = tuple(np.asarray(benv[id(o)]).astype(np.int64) for o in body.operands[1:])
-                benv[id(body.results[0])] = _load(np.asarray(source)[idx], element)
-                continue
-            benv[id(body.results[0])] = _body_op(body, _Chain(benv, env), index_of=index_of)
+            _eval_body(body, body_env, index_of=index_of)
         results = []
         for value, amap, shape, element in zip(
             block.last_op.operands, maps[len(inputs) :], shapes, elements[len(inputs) :], strict=True
@@ -684,12 +680,7 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
             continue
         if any(_depends_on(r, acc_ids, block) for r in body.results):
             raise LinalgNumpyError("a reduction body that reads its accumulator before combining is not evaluated")
-        if body.name == "tensor.extract":
-            source = env[id(body.operands[0])]
-            idx = tuple(np.asarray(benv[id(o)]).astype(np.int64) for o in body.operands[1:])
-            benv[id(body.results[0])] = _load(np.asarray(source)[idx], _elem(body.operands[0].type))
-            continue
-        benv[id(body.results[0])] = _body_op(body, _Chain(benv, env), index_of=index_of)
+        _eval_body(body, body_env, index_of=index_of)
     results = []
     for (combiner, x), acc_view, amap, shape, element in zip(
         split, views[len(inputs) :], maps[len(inputs) :], shapes, elements[len(inputs) :], strict=True
@@ -737,34 +728,35 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
             benv[id(arg)] = view[index]
         for arg, value in zip(block.args[n_inputs:], carried, strict=True):
             benv[id(arg)] = value
+        body_env = ChainMap(benv, env)
         for body in block.ops:
             if body.name == "linalg.yield":
                 carried = [
                     np.array(np.broadcast_to(benv[id(v)], c.shape)) for v, c in zip(body.operands, carried, strict=True)
                 ]
                 break
-            benv[id(body.results[0])] = _body_op(body, _Chain(benv, env), index_of=index_of)
+            _eval_body(body, body_env, index_of=index_of)
     return [
         _contiguous(_store(_output_from_space(value, amap, shape), element))
         for value, amap, shape, element in zip(carried, maps[n_inputs:], shapes, elements[n_inputs:], strict=True)
     ]
 
 
-class _Chain(dict):
-    """A body environment that falls back to the enclosing function's (a body may read values
-    defined outside it, e.g. a scalar constant or a tensor it extracts from)."""
+def _extract(op, env):
+    source = np.asarray(env[id(op.operands[0])])
+    indices = tuple(np.asarray(env[id(value)], dtype=np.int64) for value in op.operands[1:])
+    return _load(source[indices], _elem(op.operands[0].type))
 
-    def __init__(self, inner: dict, outer: dict):
-        super().__init__()
-        self.inner, self.outer = inner, outer
 
-    def __getitem__(self, key):
-        if key in self.inner:
-            return self.inner[key]
-        return self.outer[key]
-
-    def __contains__(self, key):
-        return key in self.inner or key in self.outer
+def _eval_body(op, env, *, index_of=None):
+    if op.name == "tensor.extract":
+        values = [_extract(op, env)]
+    elif op.name == "scf.for":
+        values = _scf_for(op, env, index_of=index_of)
+    else:
+        values = [_body_op(op, env, index_of=index_of)]
+    for result, value in zip(op.results, values, strict=True):
+        env[id(result)] = value
 
 
 def _reduce(op, env) -> list[np.ndarray]:
@@ -807,27 +799,43 @@ def _ordered_reduce(op, env, dims) -> list[np.ndarray]:
         selection = tuple(at.get(dim, slice(None)) for dim in range(len(shape)))
         arguments = [value[selection] for value in values] + carried
         local = {id(arg): value for arg, value in zip(block.args, arguments, strict=True)}
+        body_env = ChainMap(local, env)
         for body in block.ops:
             if body.name == "linalg.yield":
                 carried = [np.array(local[id(value)]) for value in body.operands]
                 break
-            local[id(body.results[0])] = _body_op(body, _Chain(local, env))
+            _eval_body(body, body_env)
     return [
         _contiguous(_store(value, _elem(result.type), _shape(result.type)))
         for value, result in zip(carried, op.results, strict=True)
     ]
 
 
-def _scf_for(op, env) -> list[Any]:
-    lower, upper, step = (int(env[id(o)]) for o in list(op.operands)[:3])
-    carried = [env[id(o)] for o in list(op.operands)[3:]]
+def _scf_for(op, env, *, index_of=None) -> list[Any]:
+    operands = list(op.operands)
+    bounds = [np.asarray(env[id(o)]) for o in operands[:3]]
+    if any(bound.ndim for bound in bounds):
+        raise LinalgNumpyError("scf.for bounds must be invariant across the parallel linalg body")
+    lower, upper, step = map(int, bounds)
+    if step <= 0:
+        raise LinalgNumpyError("scf.for requires a positive step")
+    iterations = range(lower, upper, step)
+    if len(iterations) > SEQUENTIAL_REDUCTION_LIMIT:
+        raise LinalgNumpyError(f"scf.for exceeds the {SEQUENTIAL_REDUCTION_LIMIT} iteration limit")
+    carried = [env[id(o)] for o in operands[3:]]
     block = op.regions[0].blocks[0]
-    for i in range(lower, upper, step):
-        local = dict(env)
-        local[id(block.args[0])] = i
+    for i in iterations:
+        local = ChainMap({id(block.args[0]): i}, env)
         for arg, value in zip(block.args[1:], carried, strict=True):
             local[id(arg)] = value
-        carried = _region(block, local)
+        if index_of is None:
+            carried = _region(block, local)
+        else:
+            for body in block.ops:
+                if body.name == "scf.yield":
+                    carried = [local[id(value)] for value in body.operands]
+                    break
+                _eval_body(body, local, index_of=index_of)
     return carried
 
 
@@ -848,6 +856,8 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
         return [quantize_per_tensor(op, env)]
     if name == "builtin.unregistered" and op.op_name.data == "quant_ext.dequantize_per_tensor":
         return [_dequantize_per_tensor(op, env)]
+    if name == "builtin.unregistered" and op.op_name.data == "quant_ext.dequantize_per_channel":
+        return [_dequantize_per_channel(op, env)]
     if name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
         from merlin.verification.interface import evaluate_dispatch
 
@@ -880,12 +890,12 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
         element = _elem(init.type)
         return [_contiguous(_store(np.full(_shape(init.type), value), element))]
     if name == "scf.for":
-        return _scf_for(op, dict(env))
+        return _scf_for(op, env)
     if name == "scf.if":
         taken = op.regions[0] if bool(env[id(op.operands[0])]) else op.regions[1]
         if not taken.blocks:
             return []
-        return _region(taken.blocks[0], dict(env))
+        return _region(taken.blocks[0], ChainMap({}, env))
     if name == "tensor.splat":
         element = _elem(op.results[0].type)
         value = env[id(op.operands[0])]
@@ -898,11 +908,7 @@ def evaluate_op(op, env: Mapping[int, Any]) -> list[Any]:
         shape = [int(env[id(next(dynamic))]) if d <= _DYN // 2 else d for d in _shape(rtype)]
         return [np.zeros(shape, storage_dtype(_elem(rtype)))]
     if name == "tensor.extract":
-        source = env[id(op.operands[0])]
-        index = tuple(int(env[id(o)]) for o in op.operands[1:])
-        element = _elem(op.operands[0].type)
-        value = np.asarray(source)[index]
-        return [_load(np.asarray(value), element)[()]]
+        return [_extract(op, env)]
     if name == "tensor.insert":
         scalar = env[id(op.operands[0])]
         element = _elem(op.operands[1].type)
@@ -998,6 +1004,19 @@ def _dequantize_per_tensor(op, env) -> np.ndarray:
     return _contiguous(centered * factor)
 
 
+def _dequantize_per_channel(op, env) -> np.ndarray:
+    """TorchAO applies integer subtraction before multiplying by the channel scale."""
+    value, scales, zero_points = (env[id(operand)] for operand in op.operands)
+    axis = op.properties.get("axis", op.attributes.get("axis")).value.data
+    extent = value.shape[axis]
+    if (scales.shape != (extent,) or zero_points.shape != (extent,) or scales.dtype != np.float32
+            or value.dtype not in (np.int8, np.int32) or zero_points.dtype not in (np.int32, np.int64)):
+        raise ReferenceError("unsupported per-channel dequantization signature")
+    shape = [extent if dim == axis % value.ndim else 1 for dim in range(value.ndim)]
+    centered = value.astype(zero_points.dtype) - zero_points.reshape(shape)
+    return _contiguous(centered.astype(np.float32) * scales.reshape(shape))
+
+
 def quantize_per_tensor(op, env) -> np.ndarray:
     """TorchAO ``quantize_per_tensor``: ``clamp(round_half_even(x * f32(1 / scale)) + zp)``.
 
@@ -1033,6 +1052,7 @@ def last_uses(block) -> dict[int, int]:
 def evaluate(module, arguments: Sequence[np.ndarray], *,
              observe: Callable[[Any, int, list[Any]], None] | None = None,
              substitute: Callable[[Any, int, list[Any], Mapping[int, Any]], list[Any] | None] | None = None,
+             evaluate_bound: Callable[[Any, Mapping[int, Any]], list[Any] | None] | None = None,
              ) -> list[np.ndarray]:
     """Every result of the module's single function with a body, on ``arguments``.
 
@@ -1040,6 +1060,8 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     ``substitute(op, index, results, env)`` may return replacement results for an op,
     which later ops then read (``env`` maps ``id(value)`` to the values computed so far).
     A value is released after its last reader, so intermediates do not accumulate.
+    ``evaluate_bound`` can supply the semantics of a top-level operation bound to
+    an explicit numerical contract. Returning ``None`` uses the standard interpreter.
     """
     functions = [op for op in module.walk() if op.name == "func.func" and op.body.blocks]
     if len(functions) != 1:
@@ -1055,7 +1077,9 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
         if op.name == "func.return":
             return [np.asarray(env[id(o)]) for o in op.operands]
         try:
-            values = evaluate_op(op, env)
+            values = evaluate_bound(op, env) if evaluate_bound is not None else None
+            if values is None:
+                values = evaluate_op(op, env)
         except ReferenceError as error:
             region = op.attributes.get("prov.region_id")
             raise ReferenceError(f"op {index} ({op.name}, {getattr(region, 'data', None)}): {error}") from error

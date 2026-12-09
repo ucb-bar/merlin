@@ -5,6 +5,7 @@ MERLIN_ATLAS_FACTS (atlas-npu AtlasCore) and MERLIN_GEMMINI_MX_FACTS (MxGemminiR
 are joined through each design's cca.json.
 """
 
+import importlib.util
 import os
 from pathlib import Path
 
@@ -12,6 +13,10 @@ import pytest
 
 from merlin.compiler.schedule import from_design, geometry_from_machine
 from merlin.contracts import load_design
+from merlin.contracts.hardware.facts import derive
+from merlin.tools.cca.lifting import load_target
+from merlin.tools.circt.coverage import rtl_coverage
+from merlin.tools.circt.facts import FactSet
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
 
@@ -64,3 +69,52 @@ def test_gemmini_mx_accumulator_rows_are_words_of_two_memories_and_one_command_i
     # the weight-stationary mesh is 16 x 16 PEs of 2 x 2 multipliers: no two-dimensional array fact to compare
     assert m.array_edge == 16 and m.provenance["array_edge.rtl"].startswith("no square two-dimensional RTL compute array")
     assert not m.unknowns
+    assert "rtl:storage.ScalingFactorMem.subs" in m.provenance["storage_resources.scale_memory.banks"]
+    assert not any(memory.name == "scale_memory" for memory in m.memories)
+    assert geometry_from_machine(m).operand_rows == 16384
+
+
+@pytest.mark.parametrize("target, env, memory, fact_id", [
+    ("gemmini", "MERLIN_GEMMINI_FACTS", "scratchpad", "storage.ScratchpadBank.mem"),
+    ("mx_gemmini", "MERLIN_GEMMINI_MX_FACTS", "scratchpad", "storage.ScratchpadBank.mem"),
+    ("atlas", "MERLIN_ATLAS_FACTS", "vmem", "storage.Vmem.banks"),
+])
+def test_experiment_prep_inventory_keeps_rtl_evidence_and_rejects_wrong_banks(target, env, memory, fact_id):
+    facts_dir = os.environ.get(env)
+    if not facts_dir:
+        pytest.skip(f"set {env}")
+    helper = DESIGNS.parent / "tutorials/support/experiment_prep/rtl_controls.py"
+    module = importlib.util.spec_from_file_location("rtl_controls", helper)
+    prep = importlib.util.module_from_spec(module)
+    module.loader.exec_module(prep)
+
+    design_dir = DESIGNS / target
+    design = load_design(design_dir / "spec")
+    rtl = FactSet.read(Path(facts_dir) / "facts.json")
+    binding = load_target(design_dir / "cca.json", rtl)
+    selected = from_design(design, rtl, binding)
+    report = rtl_coverage(design, rtl, binding, selected, derive(design, rtl))
+    assert report["spec_sha256"] == design.sha256
+    assert set(report["isa"]["decoded"]) == {name for name in selected.decoded if selected.decodes(name)}
+    row = next(item for item in report["observations"] if item["fact"] == fact_id)
+    assert row["spec"]["path"] == f"sw.memories.{memory}"
+    assert row["value"]["ports_per_bank"] and row["locations"]
+    assert row["promotion_checks"]
+
+    negative = prep.bank_mismatch_example(design, rtl, memory, fact_id)
+    assert negative["declared_banks"] == selected.memory(memory).banks == negative["observed_banks"]
+    assert negative["negative_control_banks"] == negative["declared_banks"] * 2
+    assert negative["preserved_capacity_bytes"] == row["value"]["total_bytes"]
+    assert rtl.get(fact_id).value["banks"] == row["value"]["banks"]
+    if target == "mx_gemmini":
+        scale = next(item for item in report["observations"] if item["fact"] == "storage.ScalingFactorMem.subs")
+        assert scale["comparison"] == "physical_storage_checked"
+        assert scale["spec"] == {
+            "path": "sw.storage_resources.scale_memory", "bytes": 16384, "banks": 8, "row_bytes": 16,
+            "rows_per_bank": 128,
+        }
+        control = prep.storage_resource_mismatch(design, rtl, "scale_memory")
+        assert control["preserved_capacity_bytes"] == 16384
+        assert control["negative_control_banks"] == 16
+        assert "storage.ScalingFactorMem.subs" in control["hardware_facts_diagnostic"]
+        assert "storage.ScalingFactorMem.subs" in control["diagnostic"]

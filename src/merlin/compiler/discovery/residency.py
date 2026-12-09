@@ -5,7 +5,7 @@ from itertools import groupby, pairwise, product
 from merlin.compiler.frontend.ir import integer_contraction
 
 
-def shared_operand_regions(design, ops, regions, *, limit):
+def shared_operand_regions(design, ops, regions):
     position = {op: i for i, op in enumerate(ops)}
     results = []
     singles = [region for region in regions if len(region["ops"]) == 1]
@@ -58,8 +58,6 @@ def shared_operand_regions(design, ops, regions, *, limit):
                 or left.inputs[index] is not right.inputs[index]
             ):
                 continue
-            if len(results) == limit:
-                return results, False
             results.append(
                 {
                     "ops": first["ops"] + second["ops"],
@@ -73,7 +71,7 @@ def shared_operand_regions(design, ops, regions, *, limit):
                     + second["original_sites"],
                 }
             )
-    return results, True
+    return results
 
 
 def grouped_product_regions(ops, singles):
@@ -104,9 +102,9 @@ def grouped_product_regions(ops, singles):
     def emit(run, mode):
         if len(run) >= 2:
             yield merged(run, mode)
-        if len(run) > 2:
-            for left, right in pairwise(run):
-                yield merged([left, right], mode)
+        for length in range(2, len(run)):
+            for start in range(len(run) - length + 1):
+                yield merged(run[start:start + length], mode)
 
     plumbing = {"arith.constant", "tensor.empty", "tensor.splat", "tensor.cast", "tensor.extract_slice",
                 "tensor.collapse_shape", "tensor.expand_shape", "linalg.fill"}

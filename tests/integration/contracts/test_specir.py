@@ -60,6 +60,7 @@ def test_generate_from_authored_catalog(target, tmp_path):
     native = load_for_generation(spec, source)
     portable = load_design(spec)
     assert isa_digest(native) == isa_digest(portable)
+    assert native.numerics == portable.numerics
     out = tmp_path / "machine"
     assert main(["machine", str(spec), "--specir-source", source, "--out", str(out)]) == 0
     catalog = json.loads((out / "dialect/isa/machine.json").read_text())

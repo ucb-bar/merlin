@@ -17,9 +17,13 @@ def configure(parser) -> None:
     parser.add_argument("--check", choices=CHECKS, default="final",
                         help="compare with the prepared program after the last phase (default), after every "
                              "transform too, or not at all")
-    parser.add_argument("--stages", action="store_true", help="also write normalized.mlir and transformed.mlir")
+    parser.add_argument("--stages", action="store_true", help="also write intermediate IR, including the input to dispatch search")
     parser.add_argument("--auto-dispatch", action="store_true", help="discover representative dispatch comparisons")
-    parser.add_argument("--dispatch-runner", type=Path, help="time checked complete programs using this executable")
+    runners = parser.add_mutually_exclusive_group()
+    runners.add_argument("--dispatch-runner", type=Path, help="time checked complete programs using this executable")
+    runners.add_argument("--dispatch-rv64", action="store_true", help="time programs with the built-in OOT RV64 runner")
+    parser.add_argument("--dispatch-oot", type=Path, help="OOT repository for the built-in RV64 runner")
+    parser.add_argument("--dispatch-engine", help="simulator for the built-in RV64 runner")
     parser.add_argument("--dispatch-budget", type=int, default=16, help="maximum representative comparisons per program")
     parser.add_argument("--dispatch-repeats", type=int, default=3, help="paired measurements per comparison")
     parser.add_argument("--dispatch-timeout", type=float, default=300, help="seconds allowed for one runner invocation")
@@ -31,10 +35,16 @@ def _main(args) -> int:
     from merlin.contracts import load_design
 
     plan = load_plan(args.plan)
-    if args.auto_dispatch or args.dispatch_runner:
+    options = {"budget": args.dispatch_budget, "repeats": args.dispatch_repeats, "timeout": args.dispatch_timeout}
+    runner = None
+    if not args.dispatch_rv64 and (args.dispatch_oot is not None or args.dispatch_engine is not None):
+        raise ValueError("--dispatch-oot and --dispatch-engine require --dispatch-rv64")
+    if args.dispatch_rv64:
+        runner = DispatchRunner.rv64(repository=args.dispatch_oot, engine=args.dispatch_engine, **options)
+    elif args.dispatch_runner:
+        runner = DispatchRunner(args.dispatch_runner, **options)
+    if args.auto_dispatch or runner is not None:
         plan["placement"].setdefault("automatic", {})
-    runner = DispatchRunner(args.dispatch_runner, budget=args.dispatch_budget, repeats=args.dispatch_repeats,
-                            timeout=args.dispatch_timeout) if args.dispatch_runner else None
     lowered = lower(args.bundle, [load_design(d) for d in args.design], plan, check_level=args.check,
                     keep_stages=args.stages, dispatch_runner=runner)
     write(lowered, args.out, plan)
@@ -48,5 +58,8 @@ def _main(args) -> int:
             measured = sum("median_ratio" in trial for trial in study["comparisons"])
             print(f"  dispatch selection {study['status']}, {measured}/{study['comparison_count']} "
                   f"representative comparisons measured")
+            if reuse := study.get("tile_reuse_search"):
+                measured = sum("median_ratio" in trial for trial in reuse["comparisons"])
+                print(f"  tile residency {reuse['status']}, {measured}/{reuse['comparison_count']} comparisons measured")
     print(f"wrote {args.out}")
     return 0

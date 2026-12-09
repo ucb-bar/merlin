@@ -11,7 +11,40 @@ from pathlib import Path
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_file, sha256_text
 
 
-def compare_choices(components, baseline, measure, budget, repeats, *, model_proposal=None):
+def _trial_queue(representatives, groups, alternatives, priority):
+    if priority == "device_first" and alternatives is None:
+        raise ValueError("device_first priority needs the legal dispatch alternatives")
+
+    def device_work(ids):
+        rows = [alternatives[id_] for id_ in ids if alternatives[id_]["unit"] != "host"]
+        return len({op for row in rows for op in row["ops"]}), len(rows)
+
+    queue = []
+    for rep in representatives:
+        key = rep["class"], rep["baseline"]
+        options = groups[key][0]["options"]
+        if alternatives is not None:
+            incumbent_ops, incumbent_dispatches = device_work(options[key[1]])
+        for rank, option in enumerate(rep["alternatives"]):
+            row = {"class": key[0], "baseline": key[1], "option": option, "rank_in_component": rank}
+            if alternatives is not None:
+                ops, dispatches = device_work(options[option])
+                row.update(
+                    device_op_delta=ops - incumbent_ops,
+                    device_dispatch_delta=dispatches - incumbent_dispatches,
+                )
+            queue.append(row)
+    if priority == "device_first":
+        queue.sort(key=lambda row: (
+            -row["device_op_delta"], row["device_dispatch_delta"], row["rank_in_component"],
+        ))
+    else:
+        queue.sort(key=lambda row: row["rank_in_component"])
+    return queue
+
+
+def compare_choices(components, baseline, measure, budget, repeats, *, model_proposal=None,
+                    alternatives=None, priority="round_robin"):
     """measure(ids) times one whole forward. Alternate order and use fresh runs for final acceptance."""
     if type(budget) is not int or budget < 0 or type(repeats) is not int or repeats < 1:
         raise ValueError("dispatch comparison budget must be nonnegative and repeats positive")
@@ -31,10 +64,13 @@ def compare_choices(components, baseline, measure, budget, repeats, *, model_pro
                 "alternatives": [key for key in first["options"] if key != first["baseline"]],
             }
         )
+    queue = _trial_queue(representatives, groups, alternatives, priority)
     report = {
         "representatives": representatives,
+        "priority": priority,
+        "trial_queue": queue,
         "comparisons": [],
-        "comparison_count": sum(len(row["alternatives"]) for row in representatives),
+        "comparison_count": len(queue),
         "status": "awaiting_measurements",
         "repeats": repeats,
         "budget": budget,
@@ -67,9 +103,9 @@ def compare_choices(components, baseline, measure, budget, repeats, *, model_pro
         ]
 
     winners = {}
-    queue = [(rank, rep, opt) for rep in representatives for rank, opt in enumerate(rep["alternatives"])]
-    for _, rep, option in sorted(queue, key=lambda row: row[0])[:budget]:
-        key = rep["class"], rep["baseline"]
+    for row in queue[:budget]:
+        key = row["class"], row["baseline"]
+        option = row["option"]
         first = groups[key][0]
         trial = compare(substitute([(first, option)]))
         report["comparisons"].append({"class": key[0], "baseline": key[1], "option": option, **trial})
@@ -104,16 +140,56 @@ class TrialUnavailable(ValueError):
     """The backend could not execute this candidate exactly within the measurement protocol."""
 
 
+def compare_residency(options, measure, budget, repeats):
+    """Compare each legal retention edge, then confirm the combined requests."""
+    baseline = [f"separate:{row['id']}" for row in options]
+    components = [
+        {"class": row["id"], "baseline": old, "sites": [row["producer"], row["consumer"]],
+         "options": {old: [old], row["id"]: [row["id"]]}, "complete_for_candidates": True}
+        for row, old in zip(options, baseline, strict=True)
+    ]
+    ids = {row["id"] for row in options}
+
+    def selected(choices):
+        return [key for key in choices if key in ids]
+
+    def run(choices):
+        return measure(selected(choices))
+
+    choices, report = compare_choices(components, baseline, run if measure is not None else None,
+                                      budget, repeats)
+    return selected(choices), report
+
+
 class DispatchRunner:
     """Adapter protocol: executable REQUEST.json -> one JSON measurement on stdout."""
 
-    def __init__(self, executable, *, budget=16, repeats=3, timeout=300):
+    def __init__(self, executable, *, budget=16, repeats=3, timeout=300, environment=None):
         self.path = Path(executable).resolve(strict=True)
+        self.command = [str(self.path)]
         self.identity = sha256_file(self.path)
         self.budget, self.repeats, self.timeout = budget, repeats, timeout
         self.context = None
+        self.environment = environment
 
-    def measure(self, bundle, program, units, text, normalized, prepared_text, regions):
+    @classmethod
+    def rv64(cls, *, repository=None, engine=None, **options):
+        """Run the built-in OOT RV64 harness through the adapter protocol."""
+        import os
+        import sys
+
+        from merlin.oot.grading import dispatch_measurement
+
+        environment = os.environ.copy()
+        if repository is not None:
+            environment["MERLIN_DISPATCH_OOT"] = str(Path(repository).resolve(strict=True))
+        if engine is not None:
+            environment["MERLIN_DISPATCH_ENGINE"] = engine
+        runner = cls(dispatch_measurement.__file__, environment=environment, **options)
+        runner.command = [sys.executable, "-m", dispatch_measurement.__name__]
+        return runner
+
+    def measure(self, bundle, program, units, text, normalized, prepared_text, regions, *, tile_reuse=None):
         with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temp:
             directory = Path(temp)
             interface = directory / "interface.mlir"
@@ -136,13 +212,16 @@ class DispatchRunner:
                 "prepared_sha256": sha256_text(prepared_text),
                 "regions": selected,
             }
+            if tile_reuse is not None:
+                request["tile_reuse"] = tile_reuse
             request["trial_sha256"] = canonical_sha256(
                 {k: v for k, v in request.items() if k not in ("bundle", "interface", "prepared")}
             )
             path = directory / "request.json"
             path.write_text(json.dumps(request))
             process = subprocess.run(
-                [str(self.path), str(path)], capture_output=True, text=True, timeout=self.timeout, check=False
+                [*self.command, str(path)], capture_output=True, text=True, timeout=self.timeout,
+                check=False, env=self.environment,
             )
             if process.returncode:
                 raise TrialUnavailable(

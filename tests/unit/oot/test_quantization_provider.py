@@ -5,9 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from merlin.oot.repository.quantization import QuantizationProvider
+from merlin.oot.repository.hooks import admit_recipe
+from merlin.oot.repository.quantization import QuantizationProvider, schemes_for
 from merlin.oot.repository.scaffold import create
-from merlin.oot.repository.scheme_contracts import SCHEMA, contract_digest
+from merlin.oot.repository.scheme_contracts import MULTI_DESIGN, SCHEMA, contract_digest, validate
 
 
 @pytest.fixture
@@ -54,3 +55,27 @@ def test_oot_admission_checks_the_design_mapping_and_digest(provider):
     provider.design.sha256 = "2" * 64
     with pytest.raises(ValueError, match="different design"):
         QuantizationProvider(provider.root, provider.design)
+
+
+def test_multi_design_schemes_admit_only_the_recipes_pinned_to_each_revision(provider):
+    first = provider.recipe("product")
+    second = {**first, "design_sha256": "2" * 64}
+    first_key, second_key = map(contract_digest, (first, second))
+    schemes = {"schema": MULTI_DESIGN, "designs": {
+        first["design_sha256"]: {first_key: "first revision", second_key: "misfiled recipe"},
+        second["design_sha256"]: {},
+    }}
+    assert validate(schemes) == []
+    path = provider.root / "global-opt/quantization/schemes.json"
+    path.write_text(json.dumps(schemes))
+    loaded = schemes_for(provider.root, provider.design)
+    assert admit_recipe(loaded, {"recipe": first}) == []
+    assert admit_recipe(loaded, second)
+    schemes["designs"][second["design_sha256"]][second_key] = "second revision"
+    assert admit_recipe(schemes, second) == []
+    assert admit_recipe(schemes, {**second, "design_sha256": []})
+    provider.design.sha256 = "3" * 64
+    with pytest.raises(ValueError, match="different design"):
+        schemes_for(provider.root, provider.design)
+    assert validate({"schema": MULTI_DESIGN, "designs": {}})
+    assert validate({"schema": MULTI_DESIGN, "designs": {"short": {first_key: "invalid pin"}}})

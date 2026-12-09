@@ -170,6 +170,15 @@ def test_shared_rhs_partitions(design):
     )
     report = discover(design, source)
     assert report["regions"][-1]["parameters"] == {"retain": "rhs"}
+    three = (
+        source.replace("    func.return", op.replace("%result", "%third") + "    func.return", 1)
+        .replace("-> (tensor<17x19xi32>, tensor<17x19xi32>)", "-> (tensor<17x19xi32>, tensor<17x19xi32>, tensor<17x19xi32>)")
+        .replace("return %result, %sibling : tensor<17x19xi32>, tensor<17x19xi32>",
+                 "return %result, %sibling, %third : tensor<17x19xi32>, tensor<17x19xi32>, tensor<17x19xi32>")
+    )
+    limited = discover(design, three, limit=1)
+    assert not limited["complete_for_rules"]
+    assert len([row for row in limited["regions"] if row["parameters"].get("retain") == "rhs"]) == 2
     assert [group["parameters"] for group in report["grouped_products"]] == [{"row_stack": "rhs"}, {"batch_products": 2}]
     space = placement_space(source, report)
     assert space["illustrative_partition"] == [2]

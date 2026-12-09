@@ -181,6 +181,9 @@ def verify(module: Any, designs=None) -> dict[str, Any]:
         if any(op_name(inner).startswith(f"{DIALECT}.") for inner in op.walk()):
             raise InterfaceError(f"{name}: {DIALECT} operations other than dispatch belong inside a dispatch")
         host += 1
+    from .tiles import verify_reuse
+
+    verify_reuse(module, designs)
     return {"dispatches": dispatches, "contractions": contractions, "host_ops": host - 1}
 
 

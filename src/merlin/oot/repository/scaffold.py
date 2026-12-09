@@ -1,10 +1,8 @@
 """Create a new ``merlin.oot`` repository for a target, in either flavor.
 
-The scaffold fixes the structure and the compiler driver; it contains no
-lowering. Every dialect level is declared but has no ops, and every conversion
-fails with "not implemented", so ``merlin oot check`` and ``merlin oot probe``
-fail until the author writes a real compiler. Nothing is target-specific beyond
-the names given here.
+The scaffold fixes the structure and the compiler driver. A design supplies the
+machine dialect and supported virtual tile operations. The design-derived
+interface scaffold imports typed tiles. Physical lowering requires backend code.
 
     merlin oot new --target gemmini --flavor xdsl --levels tile,isa out/oot/gemmini-mlir
 """
@@ -23,6 +21,7 @@ from merlin.oot.repository.manifest import (
     OUTPUT,
     PREPARED,
     SCHEMA,
+    TARGET_PIPELINE,
     load,
     parse,
 )
@@ -70,7 +69,7 @@ def manifest_for(
             for level in levels
         ],
         "conversions": conversions,
-        "global_opt": {"pipeline": "global-opt/pipeline.json"},
+        "target_pipeline": TARGET_PIPELINE,
         "compiler": compiler,
     }
     if input == IFACE:
@@ -93,15 +92,19 @@ def create(
     *,
     target: str,
     flavor: str,
-    levels: list[str],
+    levels: list[str] | None,
     base: Path | None = None,
     base_commit: str | None = None,
     unit: str | None = None,
     design: Path | None = None,
     input: str = PREPARED,
     specir_source: Path | None = None,
+    accepts: tuple[str, ...] = (),
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
+
+    Pass ``levels=None`` to declare only levels generated from ``design``. With
+    explicit levels, any level without generated definitions is a starter stub.
 
     With ``base``, the new repository extends that repository: the base is copied to
     ``base/<base target>-mlir/`` and pinned by commit (its git HEAD, or ``base_commit``)
@@ -113,6 +116,8 @@ def create(
         raise ValueError(f"input {input!r} is not one of {INPUTS}")
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty")
+    if levels is None and design is None:
+        raise ValueError("automatic dialect levels require a design")
     generated = {}
     schemes = SCHEMES
     if specir_source is not None and design is None:
@@ -123,10 +128,12 @@ def create(
         from .scheme_contracts import design_schemes
 
         spec = load_for_generation(design, specir_source)
-        if spec.name != target or flavor != "xdsl" or "isa" not in levels:
+        if spec.name != target or flavor != "xdsl" or (levels is not None and "isa" not in levels):
             raise ValueError("the design needs a matching target and an xDSL isa level")
         schemes = design_schemes(spec)
         generated = machine_files(spec)
+        if levels is None:
+            levels = ["tile", "isa"] if "dialect/tile/tile.py" in generated else ["isa"]
         if "tile" not in levels:
             generated = {p: text for p, text in generated.items() if not p.startswith(("dialect/tile/", "tests/tile/")) and p != "tools/run_tile.py"}
         elif "dialect/tile/tile.py" in generated:
@@ -140,6 +147,20 @@ def create(
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
     raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input)
+    if accepts:
+        raw["accepts"] = list(accepts)
+    if input == IFACE and "dialect/tile/tile.py" in generated:
+        from merlin.contracts.dialects.virtual import virtual_tile_signatures
+        from merlin.contracts.isa.policy import forbidden, instruction_uses
+
+        prohibited = forbidden(spec)
+        mappings = sorted(name for name in virtual_tile_signatures(spec)
+                          if not prohibited.keys() & instruction_uses(spec, name).keys())
+        if mappings:
+            raw["accepts"].append("dispatch_tile")
+            raw["tile_mappings"] = mappings
+            if base is None and levels[0] == "tile":
+                generated.update(_tile_import(spec, mappings))
     for dialect in raw["dialects"]:
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
             dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
@@ -150,9 +171,9 @@ def create(
         MANIFEST: json.dumps(raw, indent=2) + "\n",
         "README.md": _readme(raw),
         ".gitignore": "build/\nout/\n__pycache__/\n*.egg-info/\n",
-        "global-opt/pipeline.json": _json({"schema": "merlin.oot.pipeline", "passes": []}),
+        TARGET_PIPELINE: _json({"schema": "merlin.oot.pipeline", "passes": []}),
         "global-opt/fusion/README.md": FUSION,
-        "global-opt/passes/README.md": PASSES,
+        "dialect/transforms/README.md": PASSES,
         "global-opt/heuristics/README.md": HEURISTICS,
         "global-opt/heuristics/knobs.json": _json({"schema": "merlin.oot.knobs", "knobs": [], "values": {}}),
         "global-opt/quantization/README.md": QUANTIZATION,
@@ -183,6 +204,38 @@ def create(
         path.write_text(text)
         written.append(path)
     return written
+
+
+def _tile_import(spec, mappings):
+    from merlin.compiler.interface.tiles import contract_digest
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+
+    contracts = {name: contract_digest(spec, name) for name in mappings}
+    seeded_mappings = [name for name, signature in virtual_tile_signatures(spec).items() if signature.seeded]
+    resident_weights = []
+    for name in mappings:
+        row = spec.software["mappings"][name]
+        roles = {stage["role"] for stage in row["stages"]}
+        if (row["weight_slots"] and "load_weights" in roles) or "rhs" in row.get("retained_inputs", ()):
+            resident_weights.append(name)
+    path = "conversion/input_to_tile"
+    return {
+        f"{path}/importer.py": Path(__file__).with_name("tile_import.py").read_text(),
+        f"{path}/__init__.py": f'''"""Preserve verified Merlin tile computations in the target's virtual dialect."""
+
+from ...dialect.tile.tile import Tile
+from .importer import import_tiles
+
+CONTRACTS = {contracts!r}
+RESIDENT_WEIGHTS = {tuple(resident_weights)!r}
+SEEDED_MAPPINGS = {tuple(seeded_mappings)!r}
+
+
+def convert(text: str) -> str:
+    return import_tiles(text, tile=Tile, target={spec.name!r}, design_sha256={spec.sha256!r},
+                        contracts=CONTRACTS, resident_weights=RESIDENT_WEIGHTS, seeded_mappings=SEEDED_MAPPINGS)
+''',
+    }
 
 
 def vendor(base: Path, dest: Path, *, commit: str | None = None) -> dict:
@@ -232,7 +285,8 @@ SCHEMES = {
     "bias_domain": ["accumulator", "float"],
     "families": ["contraction"],
 }
-PLAN = {"schema": "merlin.plan", "transforms": [], "placement": {"prefer": "largest", "automatic": {}},
+PLAN = {"schema": "merlin.plan", "transforms": [],
+        "placement": {"prefer": "largest", "automatic": {"priority": "device_first", "unmatched": "default"}},
         "why": "scaffold default: no library transforms; each site takes its largest legal region"}
 
 FUSION = """# Fusion
@@ -245,25 +299,33 @@ lists the dispatch forms this compiler lowers (`dispatch`, `dispatch_bias_relu_s
 
 On prepared input, read the dispatch_search member of MERLIN_DISPATCH_CANDIDATES.
 It lists local exact covers, representative comparison classes, SSA boundaries, and
-readout refusals. Recheck discovery after changing the input. For interface input,
+readout refusals. The device-first queue prefers more covered device operations
+and then fewer dispatches. Recheck discovery after changing the input. For interface input,
 merlin lower --auto-dispatch writes dispatch-search.json and a replayable selected-plan.json.
 Use --dispatch-runner to measure alternative placements on a whole program.
+
+A prepared experiment can retain its input-bound catalog below experiment/dispatch/.
+Use merlin oot dispatch REPO NAME --design SPEC --publish BUNDLE to create it.
+Run the same command without --publish to list choices. Supply --choice and
+--out to replay a choice, or --runner and --out to compare checked alternatives.
+The catalog records the source bundle and design hashes. Use the saved plan only
+on that input. Apply a fresh search when a graph rewrite changes the legal regions.
 
 This directory documents how the compiler lowers each accepted form: where the bias is
 preloaded, how the `relu` and `scale` epilogue map onto the unit's output path, and what
 it does with `resident` operands. Nothing here may depend on a model, case or test name.
 """
-PASSES = """# Global optimization passes
+PASSES = """# Target dialect transformations
 
-Two kinds, run at different times:
+Declare each pass in `pipeline.json` with `name` and `after`. The `after` value
+names the dialect level whose IR the pass consumes. For example, a `tile` pass
+runs after `input_to_tile` and before `tile_to_isa`. Passes at the same level run
+in list order. For xDSL, supply a `module` in `passes/` that exposes `run(text)`.
+For C++, register the pass in the driver's optimizer. The compile receipt
+records the executed pass and conversion names in order.
 
-- **Merlin's library passes** (exact; for example `layout.propagate`, `layout.islands`)
-  are selected in `../plan.json` (`transforms`). Merlin runs and checks them before the
-  compiler receives the program.
-- **This repository's own passes** live here and are listed in order in
-  `../pipeline.json` (`{name, module}` for xDSL: the module exposes `run(text) -> str`;
-  `{name}` for C++: a pass registered in `<target>-opt`). The driver runs them before the
-  first conversion and must report each one in `compile.json` `passes`.
+Merlin runs the shared transformations, fusion and dispatch selection specified
+by `global-opt/plan.json` before giving `merlin_iface` to the target compiler.
 """
 HEURISTICS = """# Heuristics
 
@@ -281,8 +343,9 @@ DERIVED_QUANTIZATION = """# Quantization
 
 Merlin derives [the admissible numerical contracts](schemes.json) from operand formats,
 reduction order, tile mappings, readout bindings and workload quantization policies.
-Each entry pins the numerical recipe as a whole, including the pairing of ranges and
-the order of rounding and saturation. Positive calibration sample counts may vary.
+Each entry pins the arithmetic, including the paired ranges and the order of
+rounding and saturation. Capture-only settings such as calibration count and
+observer epsilon may vary because the compiler consumes explicit scales.
 
 When a bundle contains a recipe, Merlin compares it with these contracts before
 handing the recipe to the OOT compiler. Admission checks input compatibility.
@@ -333,6 +396,17 @@ def _readme(raw: dict) -> str:
         " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
         if raw["input"] == IFACE else ""
     )
+    virtual = ""
+    if raw.get("tile_mappings") and "extends" not in raw and raw["dialects"][0]["level"] == "tile":
+        virtual = """
+The generated [tile importer](conversion/input_to_tile/__init__.py) checks the
+design and mapping hashes and translates bound `merlin_iface.tile`
+operations to the generated virtual dialect. Run
+`merlin oot compile . INTERFACE --through tile --out DIR` for the virtual IR
+receipt. Run `python tools/run_tile.py --help` for the raw buffer options.
+Residency metadata records a request for a later stage. Tile-to-ISA, scheduling
+and code generation need a physical backend.
+"""
     return f"""# {raw["target"]}-mlir
 
 Merlin out-of-tree compiler starter for {raw["target"]} ({raw["flavor"]} flavor, `merlin.oot`).
@@ -350,10 +424,11 @@ Merlin out-of-tree compiler starter for {raw["target"]} ({raw["flavor"]} flavor,
 The generated driver calls each step in `conversion/<from>_to_<to>/`. The starter
 provides conversion entry points. The backend author or agent implements and tests
 the rewrites before running end-to-end compilation.
+{virtual}
 
 ## Global optimization
 
-The OOT driver reads [its pass pipeline](global-opt/pipeline.json). Merlin reads
+The OOT driver reads [its target dialect pipeline](dialect/transforms/pipeline.json). Merlin reads
 [heuristic knobs](global-opt/heuristics/knobs.json) and [quantization schemes](global-opt/quantization/schemes.json).{fusion}
 See `docs/oot-repository-format.md` in the Merlin checkout for the integration contract.
 
@@ -401,17 +476,17 @@ def install(root=ROOT, target=None):
 
 XDSL_DRIVER = '''"""The compiler driver Merlin runs: ``compile.py INPUT --out DIR``.
 
-It runs, in order: this repository's global pipeline (global-opt/pipeline.json),
-its conversions down to its last dialect level, then, when it extends a base, the
-base's own pipeline and whole chain on whatever is left, and finally this
-repository's last conversion to LLVM. The IR after every step goes to ``DIR/ir/``
-and the record of what ran to ``DIR/compile.json``. A conversion module exposes
-``convert(text: str) -> str``; a global pass module exposes ``run(text: str) -> str``.
+It runs each conversion, then the passes declared for its output dialect.
+For a composed compiler it runs the base chain before the final conversion.
+The final IR at each dialect level goes to ``DIR/ir/`` and the execution order
+to ``DIR/compile.json``. Conversions expose ``convert(text)`` and passes
+expose ``run(text)``.
 
 When the last conversion also exposes ``emit(text: str, out: Path) -> str | None``,
 its code generation, the driver calls it on the final IR and records the file it
 wrote in ``out`` as the ``artifact`` (a RISC-V object or assembly defining ``forward``
 with the ``merlin.c`` C signature), which ``merlin oot run`` links and executes.
+Use ``--through tile`` to produce only the checked virtual tile stage.
 """
 
 import argparse
@@ -428,13 +503,20 @@ def plan(root: Path) -> list:
     """(kind, package, entry) in run order, across this repository and its bases."""
     manifest = json.loads((root / "merlin-oot.json").read_text())
     package = _repo.install(root, manifest["target"])
-    pipeline = json.loads((root / manifest["global_opt"]["pipeline"]).read_text())
-    passes = [("pass", package, entry) for entry in pipeline["passes"]]
-    conversions = [("conversion", package, entry) for entry in manifest["conversions"]]
+    staged = "target_pipeline" in manifest
+    pipeline = manifest["target_pipeline"] if staged else manifest["global_opt"]["pipeline"]
+    namespace = "dialect.transforms.passes" if staged else "global_opt.passes"
+    passes = [("pass", f"{package}.{namespace}", entry | {"level": entry.get("after")})
+              for entry in json.loads((root / pipeline).read_text())["passes"]]
     base = manifest.get("extends")
-    if not base:
-        return passes + conversions
-    return passes + conversions[:-1] + plan(root / base["path"]) + conversions[-1:]
+    steps = [] if staged else list(passes)
+    for entry in manifest["conversions"]:
+        if base and entry["to"] == "llvm":
+            steps.extend(plan(root / base["path"]))
+        steps.append(("conversion", package, entry))
+        if staged:
+            steps.extend(step for step in passes if step[2]["after"] == entry["to"])
+    return steps
 
 
 def main() -> int:
@@ -442,7 +524,12 @@ def main() -> int:
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--context", type=Path, help="merlin.oot.context: knobs, quantization recipe")
+    parser.add_argument("--through", choices=("tile",), help="stop at verified virtual tile IR")
     args = parser.parse_args()
+    manifest = json.loads((_repo.ROOT / "merlin-oot.json").read_text())
+    if args.through and (manifest.get("extends") or not manifest.get("tile_mappings")
+                         or manifest["dialects"][0]["level"] != args.through):
+        parser.error("--through tile requires a non-composed compiler with a typed input-to-tile stage")
     context = json.loads(args.context.read_text()) if args.context else {}
     steps = plan(_repo.ROOT)
     text = args.input.read_text()
@@ -450,23 +537,34 @@ def main() -> int:
     passes, stages = [], []
     for index, (kind, package, entry) in enumerate(steps, start=1):
         if kind == "pass":
-            text = importlib.import_module(f"{package}.global_opt.passes.{entry['module']}").run(text)
+            text = importlib.import_module(f"{package}.{entry['module']}").run(text)
             passes.append(entry["name"])
+            level = entry["level"]
+        else:
+            module = importlib.import_module(f"{package}.conversion.{Path(entry['path']).name}")
+            text = module.convert(text)
+            passes.append(entry["pass"])
+            level = entry["to"]
+        if level is None or (index < len(steps) and steps[index][0] == "pass"
+                             and steps[index][2]["level"] == level):
             continue
-        module = importlib.import_module(f"{package}.conversion.{Path(entry['path']).name}")
-        text = module.convert(text)
-        passes.append(entry["pass"])
-        ir = f"ir/{index}-{entry['to']}.mlir"
+        ir = f"ir/{index}-{level}.mlir"
         (args.out / ir).write_text(text)
-        if entry["to"] != "llvm" or index == len(steps):  # one llvm stage: the final one
-            stages.append({"level": entry["to"], "ir": ir})
+        if level != "llvm" or index == len(steps):
+            stages.append({"level": level, "ir": ir})
+        if level == args.through:
+            break
     record = {"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {})}
-    emit = getattr(module, "emit", None)  # the last step is always this repository's conversion to LLVM
-    artifact = emit(text, args.out) if emit is not None else None
-    if artifact:
-        record["artifact"] = artifact
-    record["abi"] = "merlin.c"
+    if args.through:
+        record["through"] = args.through
+        record["physical_residency_claimed"] = False
+    else:
+        emit = getattr(module, "emit", None)  # the last step is this repository's conversion to LLVM
+        artifact = emit(text, args.out) if emit is not None else None
+        if artifact:
+            record["artifact"] = artifact
+        record["abi"] = "merlin.c"
     (args.out / "compile.json").write_text(json.dumps(record, indent=2) + "\\n")
     return 0
 
@@ -487,7 +585,8 @@ def _xdsl(target: str, manifest) -> dict[str, str]:
         "tools/_repo.py": REPO_HELPER.format(pkg=pkg),
         "tools/compile.py": XDSL_DRIVER,
         "global-opt/__init__.py": '"""Global optimization above the dialect levels."""\n',
-        "global-opt/passes/__init__.py": '"""Global passes; each module exposes run(text: str) -> str."""\n',
+        "dialect/transforms/__init__.py": '"""Target dialect transformations."""\n',
+        "dialect/transforms/passes/__init__.py": '"""Target passes; each module exposes run(text)."""\n',
         "dialect/__init__.py": '"""Dialect levels, from the input side down to the machine."""\n',
         "conversion/__init__.py": '"""One module per step of the conversion chain."""\n',
         "pyproject.toml": _pyproject(target, manifest),
@@ -528,7 +627,8 @@ def _pyproject(target: str, manifest) -> str:
         dirs[f"{pkg}.dialect.{d.level}"] = d.path
     for c in manifest.conversions:
         dirs[f"{pkg}.conversion.{Path(c.path).name}"] = c.path
-    dirs[f"{pkg}.global_opt.passes"] = "global-opt/passes"
+    dirs[f"{pkg}.dialect.transforms"] = "dialect/transforms"
+    dirs[f"{pkg}.dialect.transforms.passes"] = "dialect/transforms/passes"
     mapping = "\n".join(f'"{k}" = "{v}"' for k, v in dirs.items())
     return f"""[project]
 name = "{target}-mlir"
@@ -729,13 +829,10 @@ target_link_libraries({target}-opt PRIVATE MLIROptLib MLIRArithDialect MLIRFuncD
 
 CPP_DRIVER = '''"""The compiler driver Merlin runs: ``compile.py INPUT --out DIR``.
 
-It runs ``build/bin/{target}-opt`` once per step, in order: this repository's global
-pipeline (pass names known to {target}-opt), its conversions down to its last
-dialect level, then, when it extends a base, the base's pipeline and whole chain
-(its passes are linked into {target}-opt), and finally this repository's last
-conversion to LLVM. The IR after every step goes to ``DIR/ir/`` and the record of
-what ran to ``DIR/compile.json``. Merlin assembles the final LLVM-dialect stage,
-links the executable and runs it through the declared engine.
+It runs ``build/bin/{target}-opt`` for each conversion and the passes declared
+for the resulting dialect. For a composed compiler it runs the base chain
+before the final conversion. The final IR at each dialect level goes to
+``DIR/ir/`` and the pass order to ``DIR/compile.json``.
 """
 
 import argparse
@@ -750,13 +847,19 @@ OPT = ROOT / "build" / "bin" / "{target}-opt"
 
 def plan(root: Path) -> list:
     manifest = json.loads((root / "merlin-oot.json").read_text())
-    pipeline = json.loads((root / manifest["global_opt"]["pipeline"]).read_text())
-    passes = [("pass", entry["name"], None) for entry in pipeline["passes"]]
-    conversions = [("conversion", entry["pass"], entry["to"]) for entry in manifest["conversions"]]
+    staged = "target_pipeline" in manifest
+    pipeline = manifest["target_pipeline"] if staged else manifest["global_opt"]["pipeline"]
+    passes = [("pass", entry["name"], entry.get("after"))
+              for entry in json.loads((root / pipeline).read_text())["passes"]]
     base = manifest.get("extends")
-    if not base:
-        return passes + conversions
-    return passes + conversions[:-1] + plan(root / base["path"]) + conversions[-1:]
+    steps = [] if staged else list(passes)
+    for entry in manifest["conversions"]:
+        if base and entry["to"] == "llvm":
+            steps.extend(plan(root / base["path"]))
+        steps.append(("conversion", entry["pass"], entry["to"]))
+        if staged:
+            steps.extend(step for step in passes if step[2] == entry["to"])
+    return steps
 
 
 def opt(text: str, name: str) -> str:
@@ -781,7 +884,8 @@ def main() -> int:
     for index, (kind, name, level) in enumerate(steps, start=1):
         text = opt(text, name)
         passes.append(name)
-        if kind == "conversion":
+        if level is not None and (index == len(steps) or steps[index][0] != "pass"
+                                  or steps[index][2] != level):
             ir = f"ir/{{index}}-{{level}}.mlir"
             (args.out / ir).write_text(text)
             if level != "llvm" or index == len(steps):

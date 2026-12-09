@@ -2,6 +2,7 @@
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,13 @@ def _command(accepted, names=None):
 
 def _factset(*facts):
     return FactSet("synthetic", "Top", {}, list(facts))
+
+
+def _scales(*, name="storage.ScalingFactorMem.subs", width=128, depth=128, banks=8):
+    return Fact(name, "storage", "scale memory",
+                {"instances": 1, "banks": banks, "depth": depth, "width": width,
+                 "total_bytes": banks * depth * width // 8},
+                _evidence("ScalingFactorMem", "src/ScaleFactorMem.scala", 105))
 
 
 def _value(facts, *path):
@@ -117,18 +125,43 @@ def test_undeclared_banks_join_the_only_store_of_the_declared_bytes():
                     _evidence("Acc", "src/Acc.scala", 82))
 
     # a 128-byte row held by two 64-byte memories written together is one RTL word
-    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(accumulator(1, 2, 1024)))
+    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), accumulator(1, 2, 1024)))
     assert facts.source(("facts", "memories", "accumulator", "row_bytes")).fact == "storage.Acc.banks"
     assert _value(facts, "memories", "accumulator", "element_bits") == 16
     with pytest.raises(FactDisagreement, match="memories/accumulator/row_bytes: the design states 128"):
-        hardware_facts.derive(_design("mx_gemmini"), _factset(accumulator(2, 1, 512)))
+        hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), accumulator(2, 1, 512)))
 
 
 def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disabled():
-    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_command([v for v in range(128) if v != 28])))
+    facts = hardware_facts.derive(_design("mx_gemmini"),
+                                  _factset(_scales(), _command([v for v in range(128) if v != 28])))
     assert list(facts.not_decoded) == ["MX_READ_SMEM"]
     assert "never accepts" in facts.not_decoded["MX_READ_SMEM"]
     assert "the design marks it disabled: The selected RTL decodes no funct 28" in facts.not_decoded["MX_READ_SMEM"]
+
+
+def test_storage_resources_use_the_named_identity_even_with_equal_capacity():
+    design = _design("mx_gemmini")
+    path = ("storage_resources", "scale_memory")
+    facts = hardware_facts.derive(design, _factset(_scales(name="storage.Other.same_geometry"), _scales()))
+    assert facts.facts["storage_resources"]["scale_memory"] == {
+        "bytes": 16384, "banks": 8, "row_bytes": 16, "rows_per_bank": 128,
+    }
+    for field in ("bytes", "banks", "row_bytes", "rows_per_bank"):
+        assert facts.source(("facts", *path, field)).fact == "storage.ScalingFactorMem.subs"
+        assert hardware_facts.derive(design).source(("facts", *path, field)).fact is None
+
+
+@pytest.mark.parametrize("fact, diagnostic", [
+    (_scales(name="storage.Other.same_geometry"), "missing required RTL storage fact"),
+    (replace(_scales(), kind="operand"), "expected storage"),
+    (_scales(width=64, depth=256), "row_bytes"),
+    (_scales(depth=64, banks=16), "banks"),
+    (_scales(depth=64), "bytes"),
+])
+def test_storage_resources_reject_wrong_or_missing_selected_rtl(fact, diagnostic):
+    with pytest.raises(FactDisagreement, match=diagnostic):
+        hardware_facts.derive(_design("mx_gemmini"), _factset(fact))
 
 
 def test_a_quantity_neither_source_establishes_is_absent_and_refused():

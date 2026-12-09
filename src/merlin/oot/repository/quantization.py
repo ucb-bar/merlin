@@ -6,7 +6,7 @@ from runpy import run_path
 from tempfile import TemporaryDirectory
 
 from . import hooks, manifest
-from .scheme_contracts import SCHEMA
+from .scheme_contracts import SCHEMAS, design_contracts
 
 
 def schemes_for(oot, design):
@@ -16,7 +16,7 @@ def schemes_for(oot, design):
     if backend.target != design.name:
         raise ValueError("quantization provider and design target differ")
     schemes = hooks.load_schemes(root, backend)
-    if schemes.get("schema") == SCHEMA and schemes["design_sha256"] != design.sha256:
+    if schemes.get("schema") in SCHEMAS and design.sha256 not in design_contracts(schemes):
         raise ValueError("OOT numerical contracts were generated from a different design")
     return schemes
 

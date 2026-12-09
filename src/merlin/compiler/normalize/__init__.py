@@ -64,12 +64,13 @@ class Normalized:
                 "weight_layouts": [layout.record() for layout in self.layouts]}
 
 
-def normalize(prepared: Any) -> Normalized:
+def normalize(prepared: Any, *, trace_origins=False) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified."""
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
-    kinds = {a.index: a.kind for a in prepared.program.arguments}
-    names = {a.index: a.name for a in prepared.program.arguments}
+    arguments = prepared.program.arguments if prepared.program is not None else ()
+    kinds = {a.index: a.kind for a in arguments}
+    names = {a.index: a.name for a in arguments}
     rewrites: dict[str, int] = {}
     timing: dict[str, float] = {}
     layouts: list[WeightLayout] = []
@@ -78,12 +79,12 @@ def normalize(prepared: Any) -> Normalized:
         if name == "canonicalize":
             count = canonicalize(function)
         elif name == "eliminate-common":
-            count = eliminate_common(function)
+            count = eliminate_common(function, trace_origins=trace_origins)
         elif name == "bind-weight-layouts":
             layouts = bind_weight_layouts(function, kinds, names)
             count = len(layouts)
         elif name == "fuse-pointwise":
-            count = fuse_pointwise(function)
+            count = fuse_pointwise(function, trace_origins=trace_origins)
         else:
             count = eliminate_dead(function)
         rewrites[name] = rewrites.get(name, 0) + count

@@ -31,6 +31,7 @@ def bind_profile(record, source):
     for key in ("fp4_rounding", "fp6_lut_assignment", "input_scale_direction", "output_scale_direction",
                 "product", "reduction", "tile_accumulation", "kernel_comparison", "quality_metric"):
         record["nums"]["policy"][key] = getattr(math, key)
+    record["nums"]["policy"]["operand_scale"].update(asdict(source.nums.E8M0_SCALE))
     matrix_case(record["app"], app.query_projection, "query_projection",
                 operand=FP32_FORMAT.dtype, result=FP32_FORMAT.dtype)
     return isa

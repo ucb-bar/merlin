@@ -62,3 +62,28 @@ def test_fp32_matmul_checks_initializer_and_ssa_edges():
     assert not ir.fp32_matmul(product)
     nonzero = ir.parse(text.replace("constant 0.0", "constant 1.0"))
     assert not ir.fp32_matmul(next(op for op in nonzero.walk() if op.name == "linalg.matmul"))
+
+
+def test_batched_fp32_product_keeps_the_batch_axis_in_every_map():
+    text = """builtin.module {
+      func.func @f(%a: tensor<2x3x4xf32>, %b: tensor<2x4x5xf32>) -> tensor<2x3x5xf32> {
+        %zero = arith.constant 0.0 : f32
+        %init = tensor.splat %zero : tensor<2x3x5xf32>
+        %out = linalg.generic {
+          indexing_maps = [affine_map<(b, m, n, k) -> (b, m, k)>,
+                           affine_map<(b, m, n, k) -> (b, k, n)>,
+                           affine_map<(b, m, n, k) -> (b, m, n)>],
+          iterator_types = ["parallel", "parallel", "parallel", "reduction"]
+        } ins(%a, %b : tensor<2x3x4xf32>, tensor<2x4x5xf32>) outs(%init : tensor<2x3x5xf32>) {
+        ^bb0(%x: f32, %y: f32, %acc: f32):
+          %term = arith.mulf %x, %y : f32
+          %sum = arith.addf %acc, %term : f32
+          linalg.yield %sum : f32
+        } -> tensor<2x3x5xf32>
+        func.return %out : tensor<2x3x5xf32>
+      }
+    }"""
+    product = next(op for op in ir.parse(text).walk() if op.name == "linalg.generic")
+    assert ir.fp32_batched_matmul(product)
+    wrong = ir.parse(text.replace("(b, k, n)>", "(0, k, n)>"))
+    assert not ir.fp32_batched_matmul(next(op for op in wrong.walk() if op.name == "linalg.generic"))

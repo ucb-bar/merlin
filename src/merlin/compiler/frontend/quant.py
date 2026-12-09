@@ -1,4 +1,4 @@
-"""Admit and lower the one quantization op a model2MLIR int8 program carries.
+"""Admit and lower the quantization ops carried by model2MLIR int8 programs.
 
 ``quant_ext.quantize_per_tensor(x, scale, zero_point) {quant_min, quant_max, output_dtype}``
 means ``clamp(round_half_even(x * f32(1 / scale)) + zero_point, quant_min, quant_max)``:
@@ -29,23 +29,28 @@ from xdsl.dialects.builtin import (
 from xdsl.dialects.linalg import ops as linalg
 from xdsl.ir import Block, Region
 from xdsl.ir.affine import AffineMap
+from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend.ir import element_type, op_name
 
 QUANTIZE = "quant_ext.quantize_per_tensor"
+DEQUANTIZE_CHANNELS = "quant_ext.dequantize_per_channel"
+RECEIVED_OPS = {QUANTIZE, DEQUANTIZE_CHANNELS}
 _OUTPUTS = {"int8": ("i8", -128, 127)}
 _ZERO_POINT_TYPES = ("i32", "i64")
 
 
 def _integer_property(op: Any, name: str) -> int | None:
-    attribute = op.properties.get(name) or op.attributes.get(name)
+    attribute = op.properties.get(name, op.attributes.get(name))
     if not isinstance(attribute, IntegerAttr):
         return None
     return int(attribute.value.data)
 
 
 def admission_problems(op: Any) -> list[str]:
-    """Why ``op`` is not an admitted per-tensor quantize (empty when it is)."""
+    """Return errors for the supported quantization signatures."""
+    if op_name(op) == DEQUANTIZE_CHANNELS:
+        return _channel_problems(op)
     if op_name(op) != QUANTIZE:
         return [f"{op_name(op)} is not {QUANTIZE}"]
     problems = []
@@ -72,6 +77,64 @@ def admission_problems(op: Any) -> list[str]:
     if zero_point.get_shape() != () or element_type(zero_point) not in _ZERO_POINT_TYPES:
         problems.append(f"zero_point must be a rank-0 {'/'.join(_ZERO_POINT_TYPES)} tensor, got {zero_point}")
     return problems
+
+
+def _channel_problems(op):
+    if len(op.operands) != 3 or len(op.results) != 1:
+        return ["channel dequantization needs values, scales, zero points and one result"]
+    value, scale, zp, result = [v.type for v in (*op.operands, *op.results)]
+    if not all(isinstance(t, TensorType) for t in (value, scale, zp, result)):
+        return ["channel dequantization needs tensor operands and result"]
+    if (element_type(value) not in {"i8", "i32"} or element_type(zp) not in _ZERO_POINT_TYPES
+            or element_type(scale) != "f32" or element_type(result) != "f32"):
+        return ["channel dequantization needs i8/i32 values, i32/i64 zero points and f32 scales/result"]
+    shape = value.get_shape()
+    axis = _integer_property(op, "axis")
+    if axis is None or not -len(shape) <= axis < len(shape):
+        return [f"channel axis {axis} is outside shape {shape}"]
+    channels = (shape[axis],)
+    if result.get_shape() != shape or scale.get_shape() != channels or zp.get_shape() != channels:
+        return ["channel dequantization requires one scale and zero point per channel, with unchanged result shape"]
+    bounds = [_integer_property(op, name) for name in ("quant_min", "quant_max")]
+    if any(bound is not None for bound in bounds):
+        low, high = bounds
+        maximum = (1 << (value.element_type.width.data - 1)) - 1
+        if low is None or high is None or not -maximum - 1 <= low < high <= maximum:
+            return ["quant_min and quant_max must be ordered bounds for the input type"]
+    return []
+
+
+def lower_channel_dequantize(module):
+    """Compute ``f32(value - zero_point) * scale`` with per-channel indexing."""
+    operations = [op for op in module.walk() if op_name(op) == DEQUANTIZE_CHANNELS]
+    for op in operations:
+        if problems := _channel_problems(op):
+            raise ValueError(f"unadmitted {DEQUANTIZE_CHANNELS}: {problems}")
+        value, scale, zp = op.operands
+        out = op.results[0].type
+        rank = len(out.get_shape())
+        axis = _integer_property(op, "axis") % rank
+        body = Block(arg_types=[value.type.element_type, f32, zp.type.element_type, f32])
+        x, factor, offset, _ = body.args
+        if x.type != offset.type:
+            extend = arith.ExtSIOp(x, offset.type)
+            body.add_op(extend)
+            x = extend.result
+        centered = arith.SubiOp(x, offset)
+        floating = arith.SIToFPOp(centered.result, f32)
+        scaled = arith.MulfOp(floating.result, factor)
+        body.add_ops([centered, floating, scaled, linalg.YieldOp(scaled.result)])
+        identity = AffineMap.identity(rank)
+        channel = AffineMap(rank, 0, (identity.results[axis],))
+        init = tensor.EmptyOp((), out)
+        lowered = linalg.GenericOp(
+            inputs=(value, scale, zp), outputs=(init.tensor,), body=Region(body),
+            indexing_maps=ArrayAttr([AffineMapAttr(m) for m in (identity, channel, channel, identity)]),
+            iterator_types=ArrayAttr([linalg.IteratorTypeAttr(linalg.IteratorType.PARALLEL)] * rank),
+            result_types=(out,))
+        _carry(lowered, op, "dequantize_per_channel")
+        Rewriter.replace_op(op, [init, lowered])
+    return len(operations)
 
 
 def _carry(new: Any, original: Any, transform: str) -> None:

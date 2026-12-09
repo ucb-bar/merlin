@@ -45,7 +45,7 @@ from merlin.compiler.frontend.residuals import Residual, dependency_slice, produ
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run, eval_seed
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import IFACE, load
+from merlin.oot.repository.manifest import load
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 
@@ -202,8 +202,6 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
     The engine defaults to ``cycle-approx``: a block is a whole layer group, sized for Annotated Spike.
     """
     manifest, plan = load(repo), resolve(repo)
-    if manifest.input == IFACE:
-        raise ValueError("block qualification hands over prepared programs; this repository takes merlin_iface")
     tools = tools or execution.Tools.find(repo=repo)
     if engine is None and fidelity is None:
         fidelity = "cycle-approx"
@@ -243,7 +241,7 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
 
     def one(item) -> execution.Outcome:
         index, b = item
-        case = Program(b.name, b.text, {"macs": b.macs}, "block")
+        case = Program(b.name, b.text, {"macs": b.macs}, "block", design=design, bundle=admitted)
         outcome = execution._one(repo, manifest.compile, plan, case, index, seed, out / b.name, tools=tools,
                                  engine=choice.engine, target=manifest.target, timeout_s=timeout_s, jail=jail,
                                  env=env, isa=isa, inputs=b.inputs, priority=priority)  # fmt: skip

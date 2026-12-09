@@ -1,0 +1,121 @@
+"""Exercise the generated typed importer through the public OOT compiler driver."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from xdsl.dialects import builtin, func
+from xdsl.ir import Block, Region
+
+from merlin.compiler.frontend import ir
+from merlin.compiler.interface.materialize import stamp
+from merlin.compiler.interface.tiles import contract_digest, reuse_options, select_reuse, tile_op, tile_program
+from merlin.contracts import load_design
+from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.oot.grading.probe import compile
+from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.driver import check_compile_record
+from merlin.oot.repository.scaffold import create
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.mark.parametrize("target, mapping", [("atlas", "mxu0_matmul"), ("mx_gemmini", "projection")])
+def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mapping):
+    repo, output = tmp_path / "oot", tmp_path / "output"
+    view = ROOT / "examples/designs" / target / "spec"
+    design = load_design(view)
+    create(repo, target=target, flavor="xdsl", levels=None, design=view, input="merlin_iface")
+    transforms = repo / "dialect/transforms"
+    (transforms / "passes/check_tile.py").write_text(
+        f"def run(text):\n    assert '{target}_tile.{mapping}' in text\n    return text\n"
+    )
+    (transforms / "pipeline.json").write_text(json.dumps({
+        "schema": "merlin.oot.pipeline", "passes": [
+            {"name": "check-tile", "module": "check_tile", "after": "tile"},
+        ],
+    }))
+    original = ir.parse(tile_program(design, mapping))
+    lhs, rhs = [arg.type for arg in ir.entry_function(original).body.block.args]
+    block = Block(arg_types=[lhs, lhs, rhs])
+    tiles = [tile_op(design, mapping, (arg, block.args[2])) for arg in block.args[:2]]
+    outputs = [tile.results[0] for tile in tiles]
+    block.add_ops([*tiles, func.ReturnOp(*outputs)])
+    function = func.FuncOp("forward", ([lhs, lhs, rhs], [result.type for result in outputs]), Region(block))
+    module = builtin.ModuleOp([function])
+    stamp(module, "shared_rhs", {target: design.sha256})
+    options = reuse_options(function, [design], "shared_rhs")
+    assert len(options) == 1
+    select_reuse(module, options, [options[0]["id"]])
+    source = tmp_path / "interface.mlir"
+    selected = ir.print_generic(module)
+    source.write_text(selected)
+    receipt = compile(repo, source, output, through="tile")
+    assert receipt["passes"][-1] == "check-tile"
+    stage = output / receipt["stages"][0]["ir"]
+    assert stage.read_text().count(f'"{target}_tile.{mapping}"') == 2
+    assert options[0]["id"] in stage.read_text()
+    assert receipt["physical_residency_claimed"] is False
+    assert "stopping level" in check_compile_record(resolve(repo), output)
+
+    signature = virtual_tile_signatures(design)[mapping]
+    m, n, k = signature.mnk
+    lhs0 = bytes([0x38]) + bytes(k * m - 1)
+    lhs1 = bytes([0xc0]) + bytes(k * m - 1)
+    weight = bytes([0x38]) + bytes(k * n - 1)
+    if signature.lane_precision:
+        lhs0 = b"".join(lhs0[i:i + k] + bytes([127]) for i in range(0, len(lhs0), k))
+        lhs1 = b"".join(lhs1[i:i + k] + bytes([127]) for i in range(0, len(lhs1), k))
+        weight += bytes([127]) * n
+    arguments = [tmp_path / name for name in ("a0.bin", "a1.bin", "rhs.bin")]
+    for path, data in zip(arguments, (lhs0, lhs1, weight), strict=True):
+        path.write_bytes(data)
+    results = [tmp_path / name for name in ("out0.bin", "out1.bin")]
+    command = [sys.executable, repo / "tools/run_tile.py", stage, "forward"]
+    for option, paths in (("--argument", arguments), ("--result", results)):
+        for path in paths:
+            command.extend((option, path))
+    subprocess.run(command, check=True)
+    assert [path.read_bytes() for path in results] == [
+        code.to_bytes(2, "little") + bytes(2 * (m * n - 1)) for code in (0x3f80, 0xc000)
+    ]
+
+    source.write_text(selected.replace(contract_digest(design, mapping), "0" * 64))
+    with pytest.raises(RuntimeError, match="differs from the generated design"):
+        compile(repo, source, tmp_path / "stale-contract", through="tile")
+    source.write_text(selected.replace("producer = 0 : i64", "producer = 1 : i64"))
+    with pytest.raises(RuntimeError, match="supported residency edge"):
+        compile(repo, source, tmp_path / "invalid-residency", through="tile")
+
+
+def test_generated_driver_preserves_a_seeded_partial(tmp_path):
+    from merlin.contracts.dialects.tile_runner import run_program
+
+    view = ROOT / "examples/designs/atlas/spec"
+    design = load_design(view)
+    mapping = "mxu1_matmul"
+    repo = tmp_path / "oot"
+    create(repo, target=design.name, flavor="xdsl", levels=None, design=view, input="merlin_iface")
+    lhs, rhs = ir.entry_function(ir.parse(tile_program(design, mapping))).function_type.inputs.data
+    block = Block(arg_types=[lhs, rhs, lhs, rhs])
+    first = tile_op(design, mapping, block.args[:2])
+    following = tile_op(design, mapping, [*block.args[2:], first.results[0]])
+    result = following.results[0]
+    block.add_ops([first, following, func.ReturnOp(result)])
+    entry = func.FuncOp("forward", ([arg.type for arg in block.args], [result.type]), Region(block))
+    module = builtin.ModuleOp([entry])
+    stamp(module, "continuation", {design.name: design.sha256})
+    edge, = reuse_options(entry, [design], "continuation")
+    assert edge["kind"] == "retain_rounded_partial"
+    select_reuse(module, [edge], [edge["id"]])
+    source = tmp_path / "interface.mlir"
+    source.write_text(ir.print_generic(module))
+    output = tmp_path / "converted"
+    receipt = compile(repo, source, output, through="tile")
+    stage = output / receipt["stages"][0]["ir"]
+    one = bytes([0x38]) + bytes(1023)
+    (golden,) = run_program(repo, stage, "forward", [one] * 4)
+    assert golden == bytes.fromhex("0040") + bytes(2046)

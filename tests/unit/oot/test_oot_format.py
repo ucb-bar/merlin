@@ -3,15 +3,21 @@
 import copy
 import json
 import os
+from pathlib import Path
 
 import pytest
 from oot_fixtures import make_compiler
 
+from merlin.contracts import load_design
+from merlin.contracts.dialects.machine import isa_digest
+from merlin.contracts.dialects.machine_check import check as check_machine
+from merlin.oot.cli import main
 from merlin.oot.grading import probe
 from merlin.oot.repository import layout, scaffold
 from merlin.oot.repository.manifest import ManifestError, parse
 
 GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"])
+DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
 
 def test_the_scaffold_manifest_is_valid_and_chains_every_level():
@@ -53,6 +59,39 @@ def test_a_fresh_scaffold_fails_until_ops_exist(tmp_path):
     assert {f.code for f in report.errors} == {"dialect"} and len(report.errors) == 2
     result = probe.probe(tmp_path / "r", count=1, seed=1)
     assert not result.passed and "not implemented" in result.results[0].detail
+
+
+@pytest.mark.parametrize(
+    ("target", "mapping"),
+    [("gemmini", "matmul"), ("mx_gemmini", "projection"), ("atlas", "mxu0_matmul")],
+)
+def test_automatic_levels_follow_the_selected_design(tmp_path, target, mapping):
+    repo = tmp_path / target
+    design = DESIGNS / target / "spec"
+    assert main(["new", str(repo), "--target", target, "--flavor", "xdsl", "--levels", "auto",
+                 "--design", str(design), "--input", "merlin_iface"]) == 0
+
+    report = layout.check(repo, design=design)
+    assert report.ok, report.findings
+    assert report.manifest.chain == ["input", "tile", "isa", "llvm"]
+    expected = {mapping}
+    if target == "mx_gemmini":
+        expected.update(("matmul_fp4", "matmul_fp6_lut"))
+    if target == "atlas":
+        expected.add("mxu1_matmul")
+    assert set(report.manifest.tile_mappings) == expected
+    assert "dispatch_tile" in report.manifest.accepts
+    assert (repo / "dialect/tile/Tile.td").is_file()
+    catalog = json.loads((repo / "dialect/isa/machine.json").read_text())
+    assert catalog["isa_sha256"] == isa_digest(load_design(design))
+    assert check_machine(repo)["operations"] == len(catalog["operations"])
+
+
+def test_automatic_levels_require_a_design(tmp_path):
+    repo = tmp_path / "missing"
+    with pytest.raises(ValueError, match="automatic dialect levels require a design"):
+        scaffold.create(repo, target="gemmini", flavor="xdsl", levels=None)
+    assert not repo.exists()
 
 
 def test_a_compiler_passes_check_and_probe(tmp_path):

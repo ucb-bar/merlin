@@ -43,11 +43,14 @@ def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
     m = machine("mx_gemmini")
     assert (m.array_edge, [(u.quantity, u.where) for u in m.unknowns]) == (16, [("memory.banks", "accumulator")])
     assert geometry_from_machine(m).block == 16
-    # without the retained operand nothing says how it computes
+    # A native weight-stationary loop is still evidence when the frontend exposes no retained operand.
     import shutil
     spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec" / "public", tmp_path / "spec")
     text = (spec / "sw.py").read_text()
-    (spec / "sw.py").write_text(text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):])
+    without_retained = text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):]
+    (spec / "sw.py").write_text(without_retained)
+    assert from_design(load_design(spec), None).array_edge == 16
+    (spec / "sw.py").write_text(without_retained.replace('"role": "compute"', '"role": "matmul_command"'))
     m = from_design(load_design(spec), None)
     assert m.array_edge is None
     assert {(u.quantity, u.where) for u in m.unknowns} == {("memory.banks", "accumulator"), ("unit.kind", "compute")}
@@ -83,17 +86,18 @@ def test_rtl_storage_banks_agree_disagree_or_stay_unknown():
     with pytest.raises(GeometryDisagreement, match=r"declares 4 banks .* 8 arrays of 2048 rows"):
         machine("gemmini", facts(("storage.sp", "storage", storage(8, 1, 2048, 128))))
     # an undeclared partition is taken from the RTL when one RTL word is one row
-    derived = machine("mx_gemmini", facts(("storage.acc", "storage", storage(4, 1, 128, 1024))))
+    scales = ("storage.ScalingFactorMem.subs", "storage", storage(1, 8, 128, 128))
+    derived = machine("mx_gemmini", facts(scales, ("storage.acc", "storage", storage(4, 1, 128, 1024))))
     assert (derived.memory("accumulator").banks, derived.memory("accumulator").rows_per_bank) == (4, 128)
     assert derived.provenance["memory.accumulator.banks"] == "rtl:storage.acc (4 instance(s) x 1 bank(s) x 128 x 1024 bits)"
     assert ("memory.banks", "accumulator") not in {(u.quantity, u.where) for u in derived.unknowns}
     # a word held by memories side by side is still one word: one row per word, the instances the banks
-    sliced = machine("mx_gemmini", facts(("storage.acc", "storage", storage(2, 1, 256, 1024, slices=2))))
+    sliced = machine("mx_gemmini", facts(scales, ("storage.acc", "storage", storage(2, 1, 256, 1024, slices=2))))
     assert (sliced.memory("accumulator").banks, sliced.memory("accumulator").rows_per_bank) == (2, 256)
     assert sliced.provenance["memory.accumulator.banks"] == (
         "rtl:storage.acc (2 instance(s) x 1 bank(s) x 256 x 1024 bits, each word 2 memories side by side)")
     # a row spanning several RTL words, or no authored memory of the declared capacity, decides nothing
-    spanning = machine("mx_gemmini", facts(("storage.acc", "storage", storage(2, 2, 256, 512))))
+    spanning = machine("mx_gemmini", facts(scales, ("storage.acc", "storage", storage(2, 2, 256, 512))))
     reason = next(u.reason for u in spanning.unknowns if u.quantity == "memory.banks")
     assert "declared row is 1024 bits" in reason and spanning.memory("accumulator").banks is None
     absent = machine("gemmini", facts(("storage.q", "storage", storage(4, 1, 4096, 128, authored=False))))

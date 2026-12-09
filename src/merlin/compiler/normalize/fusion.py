@@ -14,8 +14,8 @@ when
   single-use pointwise chain leaving a contraction. That chain is where a target
   may absorb the exit into its readout, so its boundaries are left to the target.
 
-The fused op keeps the consumer's provenance and lists the absorbed operations'
-``prov.op`` values in ``prov.fused``.
+The fused op keeps the consumer's region identity and the absorbed operations'
+``prov.op`` values in ``prov.fused``. An origin trace also keeps both ATen call lists.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> i
     return positions[0]
 
 
-def _fuse(producer: GenericOp, consumer: GenericOp, j: int) -> GenericOp:
+def _fuse(producer: GenericOp, consumer: GenericOp, j: int, trace_origins: bool) -> GenericOp:
     p_maps, c_maps = _maps(producer), _maps(consumer)
     to_producer = p_maps[-1].inverse_permutation().compose(c_maps[j])
     inputs = [*consumer.inputs[:j], *producer.inputs, *consumer.inputs[j + 1:]]
@@ -122,10 +122,16 @@ def _fuse(producer: GenericOp, consumer: GenericOp, j: int) -> GenericOp:
                 *(a.data for a in consumer.attributes.get("prov.fused", ArrayAttr([])).data)]
     if absorbed:
         fused.attributes["prov.fused"] = ArrayAttr([StringAttr(s) for s in absorbed])
+    if trace_origins:
+        original_sites = dict.fromkeys(
+            site for part in (producer, consumer) for site in part.attributes.get("prov.original_sites", ())
+        )
+        if original_sites:
+            fused.attributes["prov.original_sites"] = ArrayAttr(original_sites)
     return fused
 
 
-def fuse_pointwise(function: Any) -> int:
+def fuse_pointwise(function: Any, *, trace_origins=False) -> int:
     block = function.body.block
     protected = exit_chains(function)
     count = 0
@@ -143,7 +149,7 @@ def fuse_pointwise(function: Any) -> int:
                 j = _fusable(producer, current, protected)
                 if j is None:
                     continue
-                fused = _fuse(producer, current, j)
+                fused = _fuse(producer, current, j, trace_origins)
                 Rewriter.insert_op(fused, InsertPoint.before(current))
                 for old, new in zip(current.results, fused.results, strict=True):
                     old.replace_all_uses_with(new)

@@ -24,7 +24,7 @@ PASS = "convert-input-to-gemmini-tile"  # produces gemmini_tile
 
 
 def convert(text: str) -> str:
-    signature = re.search(r"function_type = \\((.*?)\\) -> \\((.*?)\\)", text)
+    signature = re.search(r"function_type = \\((.*?)\\) -> (?:\\((.*?)\\)|tensor<[^>]*>)", text)
     shape = ",".join(re.findall(r"tensor<([0-9x]+xi[0-9]+)>", signature.group(0)))
     return '"gemmini_tile.op"() {shape = "%s"} : () -> ()\\n' % shape
 """
@@ -107,7 +107,7 @@ GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=IFACE)
     (lambda m: m.update(accepts=[]), "non-empty"),
     (lambda m: m.update(input="merlin.prepared", accepts=["dispatch"]), "program classes"),
     (lambda m: m.update(fusion={"x": 1}), "unknown keys"),
-    (lambda m: m["global_opt"].update(knobs="k.json"), "fixed paths"),
+    (lambda m: m.update(target_pipeline="global-opt/pipeline.json"), "target_pipeline"),
     (lambda m: m["compiler"]["compile"].append("{recipe}"), "unknown placeholders"),
     (lambda m: m.update(families="systolic"), "families"),
 ])
@@ -122,6 +122,30 @@ def test_an_interface_manifest_defaults_to_the_bare_dispatch():
     raw = copy.deepcopy(GOOD)
     del raw["accepts"]
     assert parse(raw).accepts == ("dispatch",) and parse(GOOD).input == IFACE
+
+
+def test_probe_applies_the_candidate_plan_to_prepared_families(tmp_path):
+    repo = _iface_compiler(tmp_path / "r", accepts=("dispatch",))
+    plan = repo / hooks.PLAN
+    result = probe.probe(repo, count=1, seed=11, families=("matmul_bias",))
+    assert not result.passed and "dispatch_bias" in result.results[0].detail
+    _edit(plan, lambda r: r["placement"].update(prefer="smallest"))
+    result = probe.probe(repo, count=1, seed=11, families=("matmul_bias",))
+    assert result.passed, result.results
+
+
+def test_design_schemes_admit_explicit_epilogues_and_per_channel_weights():
+    from merlin.contracts import load_design
+    from merlin.contracts.numerics.recipes import recipe
+    from merlin.oot.repository.scheme_contracts import design_schemes
+
+    design = load_design(DESIGNS / "gemmini" / "spec")
+    schemes = design_schemes(design)
+    assert not hooks.admit_recipe(schemes, hooks.recipe_of(FIXTURES / "int8"))
+    per_channel = recipe(design, "matmul", calibration_count=8, weight_scale_columns=1)
+    assert not hooks.admit_recipe(schemes, per_channel)
+    per_channel["weight"]["channels_per_scale"] = 2
+    assert hooks.admit_recipe(schemes, per_channel)
 
 
 # ---- check: every hook present and valid -------------------------------------------------------------
@@ -140,11 +164,14 @@ def test_a_scaffold_has_every_hook_and_they_are_valid(tmp_path, flavor, source):
 
 
 @pytest.mark.parametrize(("path", "change", "code", "message"), [
-    ("global-opt/pipeline.json", lambda p: p["passes"].append({"name": "fold"}), "pipeline", "an entry is"),
-    ("global-opt/pipeline.json", lambda p: p["passes"].append({"name": "fold", "module": "fold"}), "pipeline",
+    ("dialect/transforms/pipeline.json", lambda p: p["passes"].append({"name": "fold"}), "pipeline", "an entry is"),
+    ("dialect/transforms/pipeline.json", lambda p: p["passes"].append(
+        {"name": "fold", "module": "fold", "after": "tile"}), "pipeline",
      "passes/fold.py is missing"),
-    ("global-opt/pipeline.json", lambda p: p["passes"].append(
-        {"name": "convert-input-to-gemmini-tile", "module": "x"}), "pipeline", "reuse conversion"),
+    ("dialect/transforms/pipeline.json", lambda p: p["passes"].append(
+        {"name": "convert-input-to-gemmini-tile", "module": "x", "after": "tile"}), "pipeline", "reuse conversion"),
+    ("dialect/transforms/pipeline.json", lambda p: p["passes"].append(
+        {"name": "fold", "module": "fold", "after": "input"}), "pipeline", "target dialect level"),
     ("global-opt/heuristics/knobs.json", lambda k: k["knobs"].append(
         {"name": "tile", "type": "int", "default": 99, "max": 64, "facts": ["mesh rows"]}), "knobs",
      "outside its domain"),
@@ -179,12 +206,13 @@ def test_missing_hooks_are_errors_and_an_unused_plan_is_a_warning(tmp_path):
     assert report.ok and any(f.code == "plan" for f in report.findings)
 
 
-def _without_retained_inputs(tmp_path) -> Path:
-    """The MX-Gemmini description without its stationary operand: no compute organization follows from it."""
+def _without_compute_bindings(tmp_path) -> Path:
+    """Remove both the retained operand and the role of the stationary loop."""
     import shutil
     spec = shutil.copytree(DESIGNS / "mx_gemmini" / "spec" / "public", tmp_path / "spec")
     text = (spec / "sw.py").read_text()
-    (spec / "sw.py").write_text(text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):])
+    sw = text[:text.index("'indexing'")] + text[text.index("'operand_storage'"):]
+    (spec / "sw.py").write_text(sw.replace('"role": "compute"', '"role": "matmul_command"'))
     return spec
 
 
@@ -193,7 +221,7 @@ def test_families_are_checked_against_the_design_traits(tmp_path):
     _edit(repo / "merlin-oot.json", lambda m: m.update(families=["systolic"]))
     assert layout.check(repo, design=DESIGNS / "gemmini" / "spec").ok
     assert layout.check(repo, design=DESIGNS / "mx_gemmini" / "spec").ok
-    found = _codes(repo, design=_without_retained_inputs(tmp_path))
+    found = _codes(repo, design=_without_compute_bindings(tmp_path))
     assert "requires systolic" in found["families"][0]
     warned = layout.check(repo)
     assert warned.ok and any(f.code == "families" for f in warned.findings)
@@ -204,21 +232,27 @@ def test_families_are_checked_against_the_design_traits(tmp_path):
 # ---- what the compile record must say --------------------------------------------------------------
 
 
-def test_the_record_reports_global_passes_in_order_and_the_knobs_handed_over(tmp_path):
+def test_the_record_reports_passes_after_their_dialects_and_the_knobs_handed_over(tmp_path):
     repo = _iface_compiler(tmp_path / "r")
-    for name in ("first", "second"):
-        (repo / "global-opt" / "passes" / f"{name}.py").write_text("def run(text):\n    return text\n")
-    _edit(repo / "global-opt/pipeline.json", lambda p: p.update(
-        passes=[{"name": "first", "module": "first"}, {"name": "second", "module": "second"}]))
+    for name, dialect in (("first", "tile"), ("second", "isa")):
+        (repo / "dialect/transforms/passes" / f"{name}.py").write_text(
+            f"def run(text):\n    assert 'gemmini_{dialect}.' in text\n    return text\n")
+    _edit(repo / "dialect/transforms/pipeline.json", lambda p: p.update(passes=[
+        {"name": "first", "module": "first", "after": "tile"},
+        {"name": "second", "module": "second", "after": "isa"},
+    ]))
     _edit(repo / hooks.KNOBS, lambda k: k.update(
         knobs=[{"name": "tile", "type": "int", "default": 8, "min": 1, "max": 64, "facts": ["design: mesh rows"]}],
         values={"tile": 16}))
     assert layout.check(repo).ok
     loaded = hooks.load(repo, load(repo))
-    good = {"passes": ["first", "second", "convert-input-to-gemmini-tile"], "knobs": {"tile": 16}}
+    input_to_tile, tile_to_isa, isa_to_llvm = [step.pass_name for step in loaded.manifest.conversions]
+    passes = [input_to_tile, "first", tile_to_isa, "second", isa_to_llvm]
+    good = {"passes": passes, "knobs": {"tile": 16}}
     assert hooks.check_record(loaded, good) == ""
-    assert "not reported" in hooks.check_record(loaded, {**good, "passes": ["first"]})
-    assert "order" in hooks.check_record(loaded, {**good, "passes": ["second", "first"]})
+    assert hooks.check_record(loaded, {**good, "through": "tile", "passes": passes[:2]}) == ""
+    assert "stages" in hooks.check_record(loaded, {**good, "passes": ["first"]})
+    assert "order" in hooks.check_record(loaded, {**good, "passes": ["first", input_to_tile, *passes[2:]]})
     assert "handed the driver" in hooks.check_record(loaded, {**good, "knobs": {"tile": 8}})
     assert "must report knobs" in hooks.check_record(loaded, {"passes": good["passes"]})
     # The scaffold driver reads {context}, runs the passes and reports the knobs: the probe passes.

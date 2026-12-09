@@ -22,7 +22,8 @@ def _pointwise(result, source, op, prov, *, out="%e", in_map=ID, attrs=""):
     extra = f', "prov.int8_conversion" = {attrs}' if attrs else ""
     return f"""
   {result} = linalg.generic {{indexing_maps = [{in_map}, {ID}], iterator_types = ["parallel", "parallel"]}}
-      ins({source} : tensor<4x4xf32>) outs({out} : tensor<4x4xf32>) attrs = {{"prov.op" = "{prov}"{extra}}} {{
+      ins({source} : tensor<4x4xf32>) outs({out} : tensor<4x4xf32>)
+      attrs = {{"prov.op" = "{prov}", "prov.original_sites" = ["{prov}"]{extra}}} {{
   ^bb0(%i: f32, %o: f32):
     %n = {op} %i : f32
     linalg.yield %n : f32
@@ -73,6 +74,8 @@ def test_duplicates_merge_across_provenance_but_anchors_stay():
     generics = _ops(normalized, "linalg.generic")
     assert len(generics) == 3
     assert sorted(op.attributes["prov.op"].data for op in generics) == ["first", "quantize", "quantize"]
+    traced = _ops(normalize(prepared, trace_origins=True), "linalg.generic")
+    assert [a.data for a in traced[0].attributes["prov.original_sites"]] == ["first", "second"]
     x = np.random.default_rng(0).standard_normal((4, 4)).astype(np.float32)
     assert _same_values(prepared, normalized, [x])
 
@@ -116,6 +119,8 @@ def test_pointwise_chains_fuse_except_a_contraction_exit():
     generics = _ops(normalized, "linalg.generic")
     assert [op.attributes["prov.op"].data for op in generics] == ["exp", "exit", "exit2"]
     assert [a.data for a in generics[0].attributes["prov.fused"].data] == ["neg"]
+    traced = _ops(normalize(prepared, trace_origins=True), "linalg.generic")
+    assert [a.data for a in traced[0].attributes["prov.original_sites"]] == ["neg", "exp"]
     x = np.random.default_rng(2).standard_normal((4, 4)).astype(np.float32)
     assert _same_values(prepared, normalized, [x])
 

@@ -1,8 +1,39 @@
 """Run generated machine fixtures through registered xDSL and native dialects."""
 
 import importlib.util
+import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+
+def check_generated(directory, build, *, mlir_dir=None, command=None):
+    """Check a generated ISA and tile dialect with the available toolchains.
+
+    An optional command wrapper can retain build and test logs for a caller.
+    """
+    from merlin.common import paths
+
+    directory, build = Path(directory).resolve(), Path(build).resolve()
+    if command is None:
+        def command(_label, *args):
+            return subprocess.run(args, check=True)
+
+    native = None
+    fixtures = directory / "tests/tile"
+    mlir_dir = mlir_dir or paths.mlir_dir()
+    if mlir_dir and shutil.which("cmake") and shutil.which("ninja"):
+        command("configure", "cmake", "-G", "Ninja", "-S", directory / "dialect/isa",
+                "-B", build, f"-DMLIR_DIR={mlir_dir}")
+        command("build", "cmake", "--build", build, "--parallel", "2")
+        native = build / "machine-opt"
+        for fixture in sorted(fixtures.glob("*.mlir")):
+            command(f"type-{fixture.stem}", build / "tile-opt", fixture)
+    report = check(directory, native=native)
+    if fixtures.is_dir():
+        command("tile", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", fixtures)
+    report["tile_witnesses"] = sum(1 for _ in fixtures.glob("*.mlir"))
+    return report
 
 
 def check(directory: Path, native=None):

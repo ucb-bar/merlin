@@ -329,7 +329,7 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
         choices.append(alternatives)
     from .residency import shared_operand_regions
 
-    pairs, pairs_complete = shared_operand_regions(design, ops, regions, limit=None if regions_only else limit)
+    pairs = shared_operand_regions(design, ops, regions)
     base_count = len(regions)
     regions.extend(pairs)
     if regions_only:
@@ -363,7 +363,7 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                 additions.append(updated)
                 plans.append(updated)
             alternatives.extend(additions)
-    return _report(design, regions, plans, pairs_complete, limit, refusals)
+    return _report(design, regions, plans, True, limit, refusals)
 
 
 def _report(design, regions, plans, complete, limit, refusals):

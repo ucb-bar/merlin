@@ -1,0 +1,83 @@
+"""Lower grading programs with the candidate's plan before starting its compiler."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from xdsl.utils.exceptions import ParseError, VerifyException
+
+from merlin.oot import designs
+from merlin.oot.repository import forms, hooks
+from merlin.oot.repository.driver import check_compile_record
+from merlin.oot.repository.manifest import IFACE, PREPARED
+
+
+def design_path(target, explicit=None, env=None) -> Path:
+    selected = explicit or (env or {}).get(designs.ENV) or os.environ.get(designs.ENV)
+    root = Path(selected) if selected else designs.root() / target
+    return (root / "spec" if (root / "spec").is_dir() else root).resolve()
+
+
+def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, jail, env=None):
+    """Invoke a compiler on one case and return its compile error, if any."""
+    values = {"input": str(source), "out": str(out)}
+    lowered, host_only, search_text = None, False, None
+    manifest = getattr(plan, "manifest", None)
+    text = program.text
+    if getattr(manifest, "input", PREPARED) == IFACE and not (program.interface or forms.is_form(program.family)):
+        from merlin.compiler.frontend.prepare import FrontendProgram
+        from merlin.compiler.pipeline import lower_prepared
+        from merlin.contracts import load_design
+
+        try:
+            path = design_path(manifest.target, program.design, env)
+            design = load_design(path)
+            if design.name != manifest.target:
+                raise ValueError(f"{path} declares {design.name}, expected {manifest.target}")
+            controls = hooks.load(repo, manifest)
+            if controls.problems:
+                raise hooks.HookRefusal([message for _, message in controls.problems])
+            recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
+            if problems := hooks.admit_recipe(controls.schemes, recipe):
+                raise hooks.HookRefusal(problems)
+            prepared = FrontendProgram.from_prepared_ir(program.name, program.text, captured=program.captured)
+            lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
+                                     tile_recipe=recipe["recipe"] if recipe else None)
+            if refused := hooks.refused_dispatches(manifest, lowered.text, dialects=prepared.dialects):
+                raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
+            host_only = lowered.placement["dispatches"] == 0
+        except (OSError, ValueError, ParseError, VerifyException) as exc:
+            return f"interface lowering: {exc}"
+        text = lowered.text
+        candidates = None
+        if lowered.dispatch_search is not None:
+            search = source.parent / "dispatch-search.json"
+            search_text = json.dumps(lowered.dispatch_search, indent=2) + "\n"
+            search.write_text(search_text)
+            candidates = str(search)
+        context = source.parent / "context.json"
+        context.write_text(json.dumps(hooks.context(controls, designs={design.name: str(path)},
+                                                    recipe=recipe, candidates=candidates)) + "\n")
+        values["context"] = str(context)
+        env = {**(env or {}), designs.ENV: str(path)}
+    elif getattr(manifest, "input", PREPARED) == IFACE:
+        if program.design or program.family == "dispatch_tile":
+            env = {**(env or {}), designs.ENV: str(design_path(manifest.target, program.design, env))}
+        if program.bundle:
+            values["bundle"] = str(program.bundle.path)
+        if program.interface:
+            host_only = not forms.forms_of(text)
+    source.write_text(text)
+    error = invoke(command, repo, values, timeout_s, jail, env) if env is not None else invoke(
+        command, repo, values, timeout_s, jail)
+    if plan is not None and not error:
+        error = check_compile_record(plan, out, host_only=host_only)
+    if not error and lowered is not None:
+        (out / "input.interface.mlir").write_text(lowered.text)
+        (out / "input.lowering.json").write_text(json.dumps(lowered.record, indent=2) + "\n")
+        (out / "input.placement.json").write_text(json.dumps(lowered.placement, indent=2) + "\n")
+        if search_text is not None:
+            (out / "input.dispatch-search.json").write_text(search_text)
+    return error

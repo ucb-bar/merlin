@@ -11,6 +11,11 @@ from .io import load_design
 
 
 def register(subparsers):
+    from merlin.testgen.workload import contraction_case, corpus
+
+    corpus.configure(subparsers.add_parser("corpus", help="prepare a declared PyTorch test corpus"))
+    contraction_case.configure(subparsers.add_parser(
+        "contraction-case", help="capture and verify shared-weight panels from an application"))
     dispatch = subparsers.add_parser("dispatch", help="enumerate dispatch partitions, boundaries and host operations")
     dispatch.add_argument("spec", type=Path)
     dispatch.add_argument("bundles", nargs="+", type=Path)
@@ -339,6 +344,8 @@ def _inspect(args):
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,
                       "instructions": len(design.isa["instructions"]),
                       "memories": {name: design.memory(name) for name in design.software["memories"]},
+                      **({"storage_resources": design.software["storage_resources"]}
+                         if "storage_resources" in design.software else {}),
                       "mappings": list(design.software["mappings"]),
                       "cases": [row["name"] for row in design.application["matmuls"]],
                       "unresolved": {key: view["unresolved"] for key, view in design.record().items()

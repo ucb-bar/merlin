@@ -1,0 +1,53 @@
+"""Execute contract-bound tiles in the independent interface reference."""
+
+from functools import partial
+
+import numpy as np
+
+from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_tile_signatures
+from merlin.verification.reference import ReferenceError, storage_dtype
+
+
+def evaluator(designs):
+    """Bind evaluators only for mappings with executable numerical semantics."""
+    designs = {design.name: design for design in designs}
+    signatures = {name: virtual_tile_signatures(design) for name, design in designs.items()}
+    return partial(_evaluate, designs, signatures)
+
+
+def _evaluate(designs, signatures, op, env):
+    name = op.op_name.data if op.name == "builtin.unregistered" else op.name
+    if name not in ("m2m_contract.tile", "merlin_iface.tile"):
+        return None
+    unit, mapping = (op.attributes[name].data for name in ("unit", "mapping"))
+    design = designs.get(unit)
+    if design is None:
+        raise ReferenceError(f"no selected design for tile unit {unit}")
+    if op.attributes["design_sha256"].data != design.sha256:
+        raise ReferenceError(f"{unit}.{mapping} has a different selected design")
+    signature = signatures[unit].get(mapping)
+    if signature is None or len(op.operands) not in ((2, 3) if signature.seeded else (2,)) or len(op.results) != 1:
+        raise ReferenceError(f"{unit}.{mapping} has no executable reference for this tile form")
+
+    def operand(value):
+        array = np.asarray(env[id(value)])
+        dtype = np.dtype(storage_dtype(str(value.type.element_type))).newbyteorder("<")
+        if array.dtype != dtype or array.shape != value.type.get_shape():
+            raise ReferenceError(f"{unit}.{mapping} operand differs from its declared tensor type")
+        return array.tobytes()
+
+    types = [value.type for value in (*op.operands, *op.results)]
+    shapes = [*signature.shapes, *([signature.shapes[-1]] if len(op.operands) == 3 else [])]
+    if ([type_.get_shape() for type_ in types] != shapes
+            or [str(type_.element_type) for type_ in types] != [signature.element] * 2 + [signature.result] * (len(types) - 2)):
+        raise ReferenceError(f"{unit}.{mapping} differs from the numerical reference ABI")
+    output = evaluate_virtual_tile(design, mapping, *(operand(value) for value in op.operands))
+    result_type = op.results[0].type
+    dtype = np.dtype(storage_dtype(str(result_type.element_type))).newbyteorder("<")
+    return [np.frombuffer(output, dtype=dtype).reshape(result_type.get_shape())]
+
+
+def exact_words(actual, expected):
+    """Compare stored scalar bits, including the sign of zero."""
+    actual, expected = np.asarray(actual), np.asarray(expected)
+    return actual.shape == expected.shape and actual.dtype == expected.dtype and actual.tobytes() == expected.tobytes()

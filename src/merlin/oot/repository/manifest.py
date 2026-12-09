@@ -14,7 +14,7 @@
        {"from": "input", "to": "tile", "path": "conversion/input_to_tile", "pass": "convert-input-to-gemmini-tile"},
        {"from": "tile",  "to": "isa",  "path": "conversion/tile_to_isa",   "pass": "lower-gemmini-tile-to-isa"},
        {"from": "isa",   "to": "llvm", "path": "conversion/isa_to_llvm",   "pass": "convert-gemmini-isa-to-llvm"}],
-     "global_opt": {"pipeline": "global-opt/pipeline.json"},
+     "target_pipeline": "dialect/transforms/pipeline.json",
      "compiler": {"build": [], "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}"]}}
 
 The chain ``input -> dialects[0] -> ... -> dialects[-1] -> llvm`` must be complete
@@ -62,7 +62,8 @@ FLAVORS = ("cpp", "xdsl")
 PREPARED, IFACE = "merlin.prepared", "merlin_iface"
 INPUTS = (PREPARED, IFACE)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "extends", "units", "operations", "kernels", "summary"}
+        "families", "tile_mappings", "extends", "units", "operations", "kernels", "summary", "target_pipeline"}
+TARGET_PIPELINE = "dialect/transforms/pipeline.json"
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
 KINDS = ("compiler", "kernels")
@@ -141,6 +142,10 @@ class Manifest:
         """``input``, every dialect level in order, then ``llvm``."""
         return [INPUT, *(d.level for d in self.dialects), OUTPUT]
 
+    @property
+    def staged_pipeline(self) -> bool:
+        return "target_pipeline" in self.raw
+
 
 def load(repo: Path) -> Manifest:
     path = repo / MANIFEST
@@ -210,9 +215,15 @@ def parse(raw: dict[str, Any]) -> Manifest:
     if used - PLACEHOLDERS:
         raise ManifestError(f"compiler.compile uses unknown placeholders {sorted(used - PLACEHOLDERS)}; "
                             f"known: {sorted(PLACEHOLDERS)}")
-    global_opt = need(raw, "global_opt", "manifest")
-    if not isinstance(global_opt, dict) or set(global_opt) != {"pipeline"}:
-        raise ManifestError("global_opt is {\"pipeline\": path}; the other hooks live at fixed paths under global-opt/")
+    pipeline = raw.get("target_pipeline")
+    if "target_pipeline" in raw:
+        if pipeline != TARGET_PIPELINE or "global_opt" in raw:
+            raise ManifestError(f"target_pipeline must be {TARGET_PIPELINE!r} and cannot be combined with global_opt")
+    else:
+        global_opt = need(raw, "global_opt", "manifest")
+        if not isinstance(global_opt, dict) or set(global_opt) != {"pipeline"}:
+            raise ManifestError('global_opt is {"pipeline": path}; the other hooks have fixed paths')
+        pipeline = str(global_opt["pipeline"])
     tile_mappings = raw.get("tile_mappings", [])
     if (not isinstance(tile_mappings, list)
             or any(not isinstance(m, str) or not _NAME.fullmatch(m) for m in tile_mappings)
@@ -224,7 +235,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         input=source,
         dialects=dialects,
         conversions=conversions,
-        pipeline=str(global_opt["pipeline"]),
+        pipeline=pipeline,
         compile=compile_argv,
         build=tuple(str(a) for a in compiler.get("build", ())),
         kind="compiler",

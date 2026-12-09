@@ -281,7 +281,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     if not phases:
         raise ValueError(f"no captured phase matching {program!r}")
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
-    cases = [Program("forward", _forward(phase), {}, "whole_phase") for phase in phases]
+    cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase)
+             for phase in phases]
     costs = [_cost(phase) for phase in phases]
     described = []
     for phase, case in zip(phases, cases, strict=True):
@@ -317,7 +318,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         return result | {"bundle_sha256": digest, "workload": admitted.workload, "programs": lanes[index].report.programs,
                          "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
 
-    # Inputs and output oracle live outside the candidate. Only the prepared IR goes to compile.
+    # The capture and output oracle stay outside the candidate workspace.
     jail = _jail((admitted.path, *(lane.out for lane in lanes))) if sandbox else None
     grading = versions.Grading(found_versions, [lane.report for lane in lanes], out=str(out), decorate=decorate)
     versions.execute(lanes, grading, runner, materials, tools=tools, seed=0, timeout_s=timeout_s, jail=jail,

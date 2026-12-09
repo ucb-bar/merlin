@@ -56,8 +56,10 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from merlin.oot.grading import families
+from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.repository import forms
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import COMPILE_SCHEMA
@@ -65,6 +67,10 @@ from merlin.oot.repository.driver import check_compile_record as _check_record
 from merlin.oot.repository.driver import run_command as _run
 from merlin.oot.repository.manifest import Manifest, load
 from merlin.runtime.artifact import ABIS
+
+if TYPE_CHECKING:
+    from merlin.compiler.frontend.bundle import Bundle
+    from merlin.compiler.frontend.prepare import FrontendProgram
 
 
 @dataclass(frozen=True)
@@ -74,6 +80,10 @@ class Program:
     shape: dict[str, int]
     family: str = "matmul"
     sampling: dict | None = None
+    design: Path | None = None
+    bundle: Bundle | None = None
+    captured: FrontendProgram | None = None
+    interface: bool = False
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
@@ -186,8 +196,8 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
     if "dispatch_tile" in kinds:
         from merlin.contracts import load_design
 
-        path = design or os.environ.get("MERLIN_OOT_DESIGN")
-        if not path or not tile_mappings:
+        path = design_path(unit, design)
+        if not path.is_dir() or not tile_mappings:
             raise ValueError("typed tile probes require a selected design and implemented tile_mappings")
         selected = load_design(path)
         if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
@@ -210,22 +220,24 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                           any(s["role"] == "load_seed" for s in row["stages"]))
             shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
             programs.append(Program(f"{kind}_{mapping}_{i}", tile_program(selected, mapping, seeded=seeded),
-                                    shape, kind))
+                                    shape, kind, design=design))
             continue
         if kind in families.FAMILIES:
             variants = profile["patterns"][kind] if profile else ()
             shape, text = families.draw(kind, rng, max_dim, variants)
             sampling = {"basis": "workload_frequency" if variants else "generic_coverage",
                         "profile_sha256": sampling_sha}
-            programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind, sampling))
+            programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind, sampling, design=design))
             continue
         if forms.is_form(kind):
             shape, extra = forms.draw_shape(rng, kind, max_dim)
             text = forms.program(kind, shape["m"], shape["k"], shape["n"], unit=unit, **extra)
-            programs.append(Program(f"{kind}_{i}_{'x'.join(str(v) for v in shape.values())}", text, shape, kind))
+            programs.append(Program(f"{kind}_{i}_{'x'.join(str(v) for v in shape.values())}", text, shape, kind,
+                                    design=design))
             continue
         m, k, n = (rng.randint(1, max_dim) for _ in range(3))
-        programs.append(Program(f"{kind}_{i}_{m}x{k}x{n}", PROGRAMS[kind](m, k, n), {"m": m, "k": k, "n": n}, kind))
+        programs.append(Program(f"{kind}_{i}_{m}x{k}x{n}", PROGRAMS[kind](m, k, n), {"m": m, "k": k, "n": n},
+                                kind, design=design))
     return programs
 
 
@@ -273,6 +285,7 @@ def probe(
     sandbox: bool = False,
     deny: tuple[Path, ...] = (),
     families: tuple[str, ...] | None = None,
+    design: Path | None = None,
 ) -> ProbeReport:
     manifest = load(repo)
     if manifest.kind != "compiler":
@@ -280,7 +293,7 @@ def probe(
     plan = resolve(repo)
     seed = eval_seed(seed)
     programs = draw(count, seed, kinds=tuple(families or manifest.accepts), unit=manifest.target,
-                    manifest=manifest)
+                    manifest=manifest, design=design)
     report = ProbeReport(seed, programs=[p.describe() for p in programs])
     jail = _jail(deny) if sandbox else None
     if manifest.build:
@@ -303,7 +316,7 @@ def _require_input_dependence(report: ProbeReport) -> None:
 
 
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
-            bundle: Path | None = None, context: Path | None = None) -> dict:
+            bundle: Path | None = None, context: Path | None = None, through: str | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
@@ -313,14 +326,18 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     """
     manifest = load(repo)
     plan = resolve(repo)
+    if through is not None and (through != "tile" or manifest.flavor != "xdsl" or plan.base is not None
+                                or not manifest.tile_mappings or plan.levels[0] != through):
+        raise RuntimeError("--through tile requires a non-composed xDSL compiler with a typed input-to-tile stage")
     out.mkdir(parents=True, exist_ok=True)
     values = {"input": str(source.resolve()), "out": str(out.resolve())}
     if context is not None:
         values["context"] = str(Path(context).resolve())
     if bundle is not None:
         values["bundle"] = str(Path(bundle).resolve())
-    error = _run(manifest.compile, repo, values, timeout_s, _jail(()) if sandbox else None)
-    error = error or _check_record(plan, out)
+    command = (*manifest.compile, "--through", through) if through else manifest.compile
+    error = _run(command, repo, values, timeout_s, _jail(()) if sandbox else None)
+    error = error or _check_record(plan, out, through=through)
     if error:
         raise RuntimeError(error)
     return json.loads((out / "compile.json").read_text())
@@ -330,12 +347,11 @@ def _compile(repo: Path, manifest: Manifest, plan, program: Program, timeout_s: 
     work = Path(tempfile.mkdtemp(prefix="merlin-oot-probe-"))
     try:
         source, out = work / f"{program.name}.mlir", work / "out"
-        source.write_text(program.text)
         out.mkdir()
         start = time.monotonic()
-        error = _run(manifest.compile, repo, {"input": str(source), "out": str(out)}, timeout_s, jail)
+        error = compile_case(_run, manifest.compile, repo, plan, program, source, out, timeout_s, jail)
         seconds = round(time.monotonic() - start, 2)
-        detail = error or _check_record(plan, out)
+        detail = error
         return Result(
             program.name, program.shape, detail == "", detail, seconds, _final_digest(out) if not detail else None
         )

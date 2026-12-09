@@ -62,7 +62,7 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings"},
+            "sw": {"readout_bindings", "storage_resources"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256"},
             "nums": {"readouts", "regression"},  # absent budgets select exact comparison
@@ -147,6 +147,21 @@ class Design:
                     or unit["kind"] == "byte" and unit["bytes"] != 1
                     or unit["kind"] == "local_row" and unit["bytes"] != row_bytes):
                 raise ValueError(f"{name}: inconsistent bank/row geometry")
+        resources = self.software.get("storage_resources", {})
+        if not isinstance(resources, dict):
+            raise ValueError("storage_resources must be a dictionary")
+        for name, resource in resources.items():
+            if (not isinstance(name, str) or not name.isidentifier() or name in memories
+                    or not isinstance(resource, dict)
+                    or set(resource) != {"bytes", "banks", "row_bytes", "rtl_fact"}):
+                raise ValueError(f"{name}: invalid physical storage resource")
+            for field in ("bytes", "banks", "row_bytes"):
+                _positive(resource[field], f"{name}.{field}")
+            fact_id = resource["rtl_fact"]
+            if not isinstance(fact_id, str) or not fact_id.startswith("storage.") or not all(fact_id.split(".")):
+                raise ValueError(f"{name}: expected a storage fact id")
+            if resource["bytes"] % (resource["banks"] * resource["row_bytes"]):
+                raise ValueError(f"{name}: inconsistent physical bank/row geometry")
         _positive(self.isa["xlen"], "host register width")
         if self.isa["xlen"] > 64:
             raise ValueError("host register width exceeds the supported domain")

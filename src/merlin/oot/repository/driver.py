@@ -13,19 +13,22 @@ import tempfile
 from pathlib import Path
 
 from merlin.common import cpu_pool
-from merlin.oot.repository.manifest import OUTPUT, load
+from merlin.oot.repository.manifest import IFACE, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
 
 
 @contextlib.contextmanager
-def _compile_env(values, env):
+def _compile_env(repo, values, env):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
     design = environment.get("MERLIN_OOT_DESIGN")
     environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
-    if not design or "input" not in values:
+    if not design or "input" not in values or "context" in values:
+        yield environment
+        return
+    if (repo / MANIFEST).exists() and load(repo).input == IFACE:
         yield environment
         return
     from merlin.compiler.discovery import discover
@@ -37,7 +40,7 @@ def _compile_env(values, env):
     text = source.decode()
     candidates = discover(unit, text)
     # Both views refer to exactly the operations handed to the prepared-input driver.
-    candidates["dispatch_search"] = place(text, [unit], {"automatic": {}}).search
+    candidates["dispatch_search"] = place(text, [unit], {"automatic": {"priority": "device_first"}}).search
     candidates["input_sha256"] = hashlib.sha256(source).hexdigest()
     with tempfile.TemporaryDirectory(prefix="merlin-dispatch-") as temporary:
         path = Path(temporary) / "candidates.json"
@@ -68,7 +71,7 @@ def run_command(
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
     try:
-        with _compile_env(values, env) as environment, _context(argv, repo, values, environment) as values:
+        with _compile_env(repo, values, env) as environment, _context(argv, repo, values, environment) as values:
             command = [*(jail or []), *(a.format(**values) if "{" in a else a for a in argv)]
             proc = subprocess.run(
                 command, check=False, cwd=repo, capture_output=True, text=True, timeout=timeout_s, env=environment
@@ -84,7 +87,7 @@ def run_command(
     return ""
 
 
-def check_compile_record(plan, out: Path) -> str:
+def check_compile_record(plan, out: Path, *, through: str | None = None, host_only: bool = False) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
     try:
         record = json.loads((out / "compile.json").read_text())
@@ -94,20 +97,33 @@ def check_compile_record(plan, out: Path) -> str:
         return f"compile.json is not JSON: {exc}"
     if record.get("schema") != COMPILE_SCHEMA:
         return f"compile.json schema is not {COMPILE_SCHEMA}"
+    if record.get("through") != through:
+        return "compile.json reports a different stopping level than requested"
+    if through and (({"artifact", "abi"} & record.keys()) or record.get("physical_residency_claimed") is not False):
+        return "a virtual tile receipt cannot report a physical artifact, ABI or residency"
     stages = record.get("stages") or []
-    want = plan.levels
+    want = plan.levels[:plan.levels.index(through) + 1] if through else plan.levels
     got = [s.get("level") for s in stages]
     if got != want:
         return f"stages {got} do not follow the chain {want}"
     names = plan.dialects
     for stage in stages:
         path = out / str(stage.get("ir", ""))
-        if not path.is_file() or not path.read_text().strip():
+        if not path.resolve().is_relative_to(out.resolve()) or not path.is_file() or not path.read_text().strip():
             return f"stage {stage['level']}: IR file {stage.get('ir')!r} is missing or empty"
         prefix = "llvm." if stage["level"] == OUTPUT else names[stage["level"]] + "."
-        if not _has_ops(path.read_text(), prefix):
+        if not _has_ops(path.read_text(), prefix) and not (host_only and stage["level"] != OUTPUT):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
     final = (out / str(stages[-1]["ir"])).read_text()
+    from merlin.oot.repository.hooks import check_record, staged_pass_names
+    from merlin.oot.repository.hooks import load as load_hooks
+
+    hooks = load_hooks(plan.root, plan.manifest)
+    if through:
+        passes = staged_pass_names(hooks, through)
+        if record.get("passes") != passes or _has_ops(final, "merlin_iface."):
+            return "the virtual tile receipt does not describe the declared tile conversion"
+        return check_record(hooks, record, plan)
     leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in names.values()))
                 if _has_ops(final, p)]
     if leftover:
@@ -116,10 +132,7 @@ def check_compile_record(plan, out: Path) -> str:
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
-    from merlin.oot.repository.hooks import check_record
-    from merlin.oot.repository.hooks import load as load_hooks
-
-    return check_record(load_hooks(plan.root, plan.manifest), record, plan) or check_artifact(record, out)
+    return check_record(hooks, record, plan) or check_artifact(record, out)
 
 
 def _has_ops(text: str, prefix: str) -> bool:

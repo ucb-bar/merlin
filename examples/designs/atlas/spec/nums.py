@@ -22,6 +22,9 @@ from spec import BF16, FP8, Bool, SInt, UInt, functional, s
 
 
 ZERO_EXPONENT = -1024
+MXU0_RAW_OPERAND_EXPONENT_RANGE = (1, 14)
+MXU0_FLUSH_SUBNORMAL_OPERANDS = True
+MXU0_PRESERVE_SIGNED_ZERO = True
 
 
 # Q16 samples at the 128 BF16 significands in [1, 2).

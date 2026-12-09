@@ -10,17 +10,11 @@ from merlin.contracts.dialects.virtual import virtual_files
 
 def _model(recipe):
     import torch
-    from torchao.float8.float8_utils import to_fp8_saturated
+    from merlin.compiler.quantization.torchao import pack_finite_fp8
 
     class OrderedProduct(torch.nn.Module):
-        def quantize(self, value):
-            finite = value.clamp(-recipe["max_magnitude"], recipe["max_magnitude"])
-            # The halfway value rounds to the even, smallest normal E4M3 significand.
-            normal_or_zero = torch.where(finite.abs() < recipe["flush_below"], finite * 0., finite)
-            return to_fp8_saturated(normal_or_zero, torch.float8_e4m3fn)
-
         def forward(self, lhs, rhs):
-            a, b = self.quantize(lhs), self.quantize(rhs)
+            a, b = pack_finite_fp8(lhs, recipe), pack_finite_fp8(rhs, recipe)
             x, w = a.float(), b.float()
             if not recipe["transpose_weights"]:
                 w = w.transpose(0, 1)

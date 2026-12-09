@@ -77,4 +77,7 @@ def test_numeric_witnesses_and_typed_ssa(generated):
 def test_virtual_derivation_requires_the_numeric_contract():
     design = deepcopy(load_design(SPEC))
     design.numerics["policy"]["reduction_cadence"] = "end"
+    assert "tests/tile/mxu0_matmul.mlir" not in virtual_files(design)
+    assert "tests/tile/mxu1_matmul.mlir" in virtual_files(design)
+    design.numerics["reductions"]["anchored_dot"]["policy"]["accumulation"]["alignment"] = "rne"
     assert not virtual_files(design)

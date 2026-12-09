@@ -58,8 +58,9 @@ from typing import Any
 
 import numpy as np
 
-from merlin.api import load_bundle, prepare
+from merlin.api import load_bundle
 from merlin.common import cache
+from merlin.compiler.frontend import prepare
 from merlin.compiler.frontend import sections as cut
 from merlin.infra.artifacts import file_sha256
 from merlin.verification import reference
@@ -123,10 +124,10 @@ class Survey:
 
 
 def survey(bundle: str | Path, *, granularity: str = "auto", program: str | None = None,
-           occurrences: int = 1) -> Survey:  # fmt: skip
+           occurrences: int = 1, elements: frozenset[str] = frozenset()) -> Survey:  # fmt: skip
     """Partition every prepared phase of ``bundle`` (or ``program`` only) and group its sections by signature."""
     admitted = load_bundle(bundle)
-    phases = [p for p in prepare(admitted) if program in (None, p.name)]
+    phases = [p for p in prepare(admitted, elements=elements) if program in (None, p.name)]
     if not phases:
         raise ValueError(f"{bundle}: no program {program!r}")
     partitions = [cut.partition(p, granularity) for p in phases]

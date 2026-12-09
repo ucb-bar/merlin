@@ -33,9 +33,7 @@ from merlin.compiler.frontend import ir
 from merlin.oot.grading import run as execution
 from merlin.oot.grading import versions
 from merlin.oot.grading.probe import Program, _jail, eval_seed, matmul_program
-from merlin.oot.repository import forms
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import IFACE
 from merlin.verification import reference
 from merlin.verification.numerical import load_program
 
@@ -252,9 +250,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, count, see
     for n, (version, manifest) in enumerate(zip(found_versions, manifests, strict=True)):
         lane_out = Path(places[n]).resolve() if places is not None else out / version.label
         refused = _refused_recipe(version.repo, manifest, admitted.path)
-        programs = [Program(s.name, (forms.program("dispatch", *s.shape, unit=manifest.target)
-                                     if manifest.input == IFACE else matmul_program(*s.shape)),
-                            dict(zip("mkn", s.shape))) for s in chosen]  # fmt: skip
+        programs = [Program(s.name, matmul_program(*s.shape), dict(zip("mkn", s.shape)),
+                            design=design, bundle=admitted) for s in chosen]
         report = execution.RunReport.chosen(choice, seed, [{"name": s.name, **s.describe()} for s in chosen],
                                             str(lane_out))  # fmt: skip
         selected = tools or execution.Tools.find(repo=version.repo)

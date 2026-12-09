@@ -9,6 +9,7 @@ from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import DenseLoopAdapter, DenseLoopStorage, DenseMemoryView, emit_compact_dense, schedule_compact_dense
 from merlin.compiler.target.systolic.dense.verification import verify_compact_dense
 from merlin.compiler.schedule.kernel_ir.ir import Call, Loop, as_expr, evaluate, instances
+from merlin.compiler.schedule.nests.counted import decode_dense_call, encode_dense_call
 from merlin.compiler.target.systolic.planning import DenseProblem, DenseResources, dense_blocks
 
 
@@ -56,6 +57,21 @@ def project(call):
 
 
 ADAPTER = DenseLoopAdapter(encode, project, "neutral-test-config", "source-ordered-test-policy", True, True, 64)
+
+
+def test_reference_counted_encoding_preserves_dense_operands():
+    commands = [
+        Load("lhs", (1, 2), 3, 4, 5, 6, 7, 8),
+        Preload(3, (1, 2), 12, True, 5, 6, 7),
+        Compute(10, (1, 2), 5, 6, True),
+        Store(7, 8, 5, 6, 12),
+    ]
+    for command in commands:
+        encoded = encode_dense_call(command)
+        concrete = replace(encoded, args=tuple((name, evaluate(value, {})) for name, value in encoded.args))
+        assert decode_dense_call(concrete) == command
+    with pytest.raises(ValueError, match="unsupported contiguous block"):
+        encode_dense_call(replace(commands[-1], readout="scaled"))
 
 
 @pytest.mark.parametrize("shape,tile", [

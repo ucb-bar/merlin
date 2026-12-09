@@ -17,7 +17,7 @@ import functools
 import os
 from pathlib import Path
 
-from merlin.common.paths import read_dotenv, repo_root
+from merlin.common.paths import read_dotenv, repo_root, target_env_name
 
 ENV = "MERLIN_OOT_DESIGN"
 DOTENV = ".env"
@@ -48,6 +48,12 @@ def find(target: str, relative: str, design: Path | None = None) -> tuple[Path |
 def directory(target: str, design: Path | None = None) -> Path | None:
     """The first candidate design directory for ``target`` that exists, or None."""
     return next((d for d in candidates(target, design) if d.is_dir()), None)
+
+
+def backend_source(target: str, *, checkout: Path | None = None) -> Path:
+    """Resolve a backend's editable source, with a sibling checkout as the default."""
+    configured = env(target_env_name(target, "OOT_SOURCE"), directory(target))
+    return Path(configured) if configured else (checkout or repo_root()).parent / f"{target.replace('_', '-')}-mlir"
 
 
 @functools.lru_cache(maxsize=32)
@@ -87,4 +93,5 @@ def shipped() -> list[Path]:
     return sorted(p for p in root().iterdir() if (p / "spec").is_dir()) if root().is_dir() else []
 
 
-__all__ = ["DOTENV", "ENV", "ORIGINS", "candidates", "directory", "dotenv", "env", "find", "lookup", "root", "shipped"]
+__all__ = ["DOTENV", "ENV", "ORIGINS", "backend_source", "candidates", "directory", "dotenv", "env", "find",
+           "lookup", "root", "shipped"]

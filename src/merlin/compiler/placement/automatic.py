@@ -69,7 +69,9 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
         ]
         return Placement(updated, new_regions, new_shared, units)
 
-    if "selections" in auto and (benchmark is not None or key not in auto["selections"]):
+    selections = auto.get("selections")
+    if selections is not None and (benchmark is not None
+                                   or key not in selections and auto.get("unmatched", "refuse") == "refuse"):
         raise PlacementError("dispatch replay requires a matching pinned program and no benchmark runner")
     measure, budget, repeats = None, 0, 3
     if benchmark is not None:
@@ -91,11 +93,12 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
                 for rid in c["options"][o]
             ]
     selected, study = compare_choices(
-        components, baseline, measure, budget, repeats, model_proposal=model_proposal
+        components, baseline, measure, budget, repeats, model_proposal=model_proposal,
+        alternatives=by_id, priority=auto.get("priority", "round_robin"),
     )
     study["cost_search"] = cost_report
-    if "selections" in auto:
-        selected = auto["selections"][key]
+    if selections is not None and key in selections:
+        selected = selections[key]
         study["status"] = "replayed"
     output = materialize(selected) if selected != baseline else result
     output.search = {

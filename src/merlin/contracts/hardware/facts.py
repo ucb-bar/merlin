@@ -21,6 +21,7 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``memories.<m>.row_bytes``                                   spec row elements x format bits; RTL width
 ``memories.<m>.element_bits``                                spec format bits; RTL width / row elements
 ``memories.<m>.alignment_rows``                              spec address unit (row-addressed stores only)
+``storage_resources.<r>.{bytes,banks,row_bytes,rows_per_bank}`` spec physical resource; required named RTL fact when RTL is supplied
 ``mappings.<p>.tile.{m,n,k}``                                spec tile; RTL square array edge for n, k
 ``mappings.<p>.element_bits.{lhs,rhs,accumulator,result}``   spec reduction formats; RTL array ports a/b
 ``readouts.<r>.bits``                                        spec ``nums.readouts.<r>.output`` format
@@ -265,6 +266,45 @@ def _storage(memory: dict, facts):
     return next((f for f in stores if f.value["banks"] * f.value["instances"] == memory["banks"]), None)
 
 
+def _storage_resources(table: _Table, design, facts):
+    """Bind physical resources by explicit identity, even if other memories have the same size."""
+    for name, resource in design.software.get("storage_resources", {}).items():
+        path = ("storage_resources", name)
+        base = f"sw.storage_resources.{name}"
+        rows = resource["bytes"] // (resource["banks"] * resource["row_bytes"])
+        if facts is None:
+            for field in ("bytes", "banks", "row_bytes"):
+                table.put((*path, field), resource[field], Source(spec=f"{base}.{field}"))
+            table.put((*path, "rows_per_bank"), rows, Source(spec=base))
+            continue
+        fact_id = resource["rtl_fact"]
+        try:
+            fact = facts.get(fact_id)
+        except KeyError:
+            raise FactDisagreement(f"{base}: missing required RTL storage fact {fact_id}") from None
+        if fact.kind != "storage":
+            raise FactDisagreement(f"{base}: RTL fact {fact_id} has kind {fact.kind!r}; expected storage")
+        value = fact.value
+        rtl = _citation(fact)
+        if value["width"] % 8:
+            raise FactDisagreement(f"{base}: RTL fact {fact_id} has non-byte storage words ({value['width']} bits)")
+        for field, observed in (
+            ("bytes", value["total_bytes"]),
+            ("banks", value["banks"] * value["instances"]),
+            ("row_bytes", value["width"] // 8),
+        ):
+            table.both((*path, field), resource[field], f"{base}.{field}", observed, fact_id, rtl)
+        table.both((*path, "rows_per_bank"), rows, base, value["depth"], fact_id, rtl)
+
+
+def storage_resource_provenance(design, facts) -> dict[str, str]:
+    """Check physical resources and return the source of each fact for a schedule machine."""
+    table = _Table()
+    _storage_resources(table, design, facts)
+    return {path.removeprefix("facts/").replace("/", "."): source.text()
+            for path, source in table.sources.items()}
+
+
 def _arrays(facts):
     return [f for f in (facts.of_kind("compute") if facts is not None else ())
             if len(f.value.get("shape") or ()) == 2]
@@ -452,6 +492,7 @@ def derive(design, factset=None) -> HardwareFacts:
     """The facts document of ``design`` (a :class:`merlin.contracts.Design`), checked against ``factset``."""
     table = _Table()
     _memories(table, design, factset)
+    _storage_resources(table, design, factset)
     _mappings(table, design, factset)
     _readouts(table, design)
     _instructions(table, design, factset)
@@ -475,4 +516,5 @@ def load(design_dir, facts_dir=None) -> HardwareFacts:
     return HardwareFacts(facts.document, origin)
 
 
-__all__ = ["SCHEMA", "FactDisagreement", "HardwareFacts", "Source", "check", "derive", "document", "load"]
+__all__ = ["SCHEMA", "FactDisagreement", "HardwareFacts", "Source", "check", "derive", "document", "load",
+           "storage_resource_provenance"]

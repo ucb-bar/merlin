@@ -8,7 +8,7 @@ kernel taps, the weight's own OIHW layout change), followed by a float epilogue
 (``sitofp``, the activation scale, the per-channel weight scale, the bias add), and the
 blocks add residuals, apply ReLU, quantize back to int8 (``roundeven``, clamp), max-pool,
 average-pool and finish with a fully connected layer. A compiler graded on products alone
-can win every product and still lose the model to that work (see ``docs/model-coverage.md``).
+can win every product and still lose the model to that work (see the Gemmini compiler study grader README).
 
 Each family here writes a program in the same prepared form as the model, op for op, at
 generated extents scaled to fit ``max_dim``:

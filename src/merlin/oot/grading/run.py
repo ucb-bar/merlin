@@ -74,7 +74,11 @@ from pathlib import Path
 
 import numpy as np
 
+from merlin.api import load_bundle
+from merlin.compiler.frontend import Bundle
+from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.common import cache, cpu_pool
+from merlin.common.digest import sha256_text
 from merlin.oot.engines import (
     DEFAULT_FIDELITY,
     MARKER,
@@ -86,25 +90,52 @@ from merlin.oot.engines import (
     read_result,
     select,
 )
+from merlin.oot.grading.input import compile_case
 from merlin.oot.grading.probe import (
     ABIS,
     Program,
-    _check_record,
     _jail,
     _run,
     draw,
     eval_seed,
 )
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import load
+from merlin.oot.repository.manifest import IFACE, load
 from merlin.runtime.abi import Param, prototype, signature
 from merlin.runtime.artifact import link_input
 from merlin.runtime.host_phase import HostProfile
 from merlin.runtime.toolchain import Tools
 from merlin.verification import reference
+from merlin.verification.numerical import load_program
 
 ABI = ABIS[0]
 FLOATS = ("f32", "f64")
+
+
+def run_interfaces(repo, bundle, program, variants, out, *, engine, timeout_s=300):
+    """Compile and execute named interfaces on the same captured inputs and goldens."""
+    repo, out = Path(repo), Path(out)
+    if not variants or any(name in ("", ".", "..") or Path(name).name != name for name in variants):
+        raise ValueError("interface variants must have local directory names")
+    capture = bundle if isinstance(bundle, Bundle) else load_bundle(bundle)
+    capture.program(program)
+    tensors = load_program(capture.path, program, io_only=True)
+    tools = Tools.find(repo=repo)
+    chain = resolve(repo)
+    target = chain.manifest.target
+    choice = select(target, engine=engine, tools=tools)
+    arms = {}
+    out.mkdir(parents=True, exist_ok=False)
+    for name, interface in variants.items():
+        text = Path(interface).read_text()
+        case = Program(program, text, {}, bundle=capture, interface=True)
+        result = _one(repo, chain.manifest.compile, chain, case, 0, 0, out / name,
+                      tools=tools, engine=choice.engine, target=target, timeout_s=timeout_s, jail=None,
+                      env=tools.compile_env(), isa=None, inputs=tensors.arguments, goldens=tensors.goldens)
+        if not result.passed:
+            raise ValueError(f"{target}/{name} on {engine}: {result.detail}")
+        arms[name] = asdict(result) | {"interface_sha256": sha256_text(text)}
+    return choice, arms, sum(tensor.size for tensor in tensors.goldens)
 
 
 # ---- the ABI and the harness ------------------------------------------------------------------
@@ -458,7 +489,8 @@ def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | 
     caller keeps the programs' files (``keep``: a reused outcome has none).
     """
     build = report.engine_build or {}
-    if batch != 1 or not build.get("pinned") or "1" in (os.environ.get("MERLIN_FINAL"), os.environ.get(FRESH_ENV)):
+    if (getattr(manifest, "input", None) == IFACE or batch != 1 or not build.get("pinned")
+            or "1" in (os.environ.get("MERLIN_FINAL"), os.environ.get(FRESH_ENV))):
         return None
     from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 
@@ -634,10 +666,8 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     try:
         # Compile in a temporary directory: sandboxed code may write only there and to the repository.
         source, compiled = work / f"{program.name}.mlir", work / "out"
-        source.write_text(program.text)
         compiled.mkdir()
-        error = _run(command, repo, {"input": str(source), "out": str(compiled)}, timeout_s, jail, env)
-        error = error or _check_record(plan, compiled)
+        error = compile_case(_run, command, repo, plan, program, source, compiled, timeout_s, jail, env)
         if error:
             outcome.detail = f"compile: {error}"
             return outcome, None
@@ -647,17 +677,25 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     finally:
         shutil.rmtree(work, ignore_errors=True)
     record = json.loads((dest / "compile" / "compile.json").read_text())
-    params = signature(program.text)
+    original_params = signature(program.text)
+    interface = dest / "compile" / "input.interface.mlir"
+    params = signature(interface.read_text()) if interface.is_file() else original_params
     try:
         artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
     except ValueError as exc:
         outcome.detail = f"link: {exc}"
         return outcome, None
     if inputs is None:
-        inputs = inputs_for(params, seed, index)
+        inputs = inputs_for(original_params, seed, index)
+    if goldens is None and expected is None:
+        expected = reference.evaluate(reference.parse(program.text), inputs)
+    if interface.is_file():
+        lowering = json.loads((dest / "compile" / "input.lowering.json").read_text())
+        layouts = [WeightLayout(row["argument"], row["name"], tuple(row["permutation"]),
+                                tuple(row["stored_shape"]), tuple(row["bound_shape"]))
+                   for row in lowering["normalized"]["weight_layouts"]]
+        inputs = bind_layouts(layouts, inputs)
     if goldens is None:
-        if expected is None:
-            expected = reference.evaluate(reference.parse(program.text), inputs)
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
         sources = [dest / "harness.c"]
     else:

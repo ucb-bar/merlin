@@ -14,9 +14,8 @@ repository declares                     schema                       Merlin
                                                                      optimization) and the choice among legal
                                                                      alternatives per contraction (fusion), when
                                                                      Merlin lowers a model for this repository
-``global-opt/pipeline.json``            ``merlin.oot.pipeline``   the repository's own passes, run by its driver
-                                                                     after Merlin's phases; each must be reported
-                                                                     in ``compile.json``
+``dialect/transforms/pipeline.json``    ``merlin.oot.pipeline``   target passes, run after the declared dialect
+                                                                     conversion and reported in ``compile.json``
 ``global-opt/quantization/schemes.json`` ``merlin.oot.quantization`` the recipes the compiler consumes; a bundle
                                                                      whose recipe is outside them is refused
                                                                      before lowering
@@ -83,6 +82,7 @@ class Pass:
     name: str
     module: str | None = None
     summary: str = ""
+    after: str = "input"
 
 
 @dataclass(frozen=True)
@@ -148,30 +148,42 @@ def _pipeline(hooks: Hooks) -> None:
     raw = _read(path, hooks, "pipeline")
     if raw is None:
         if not path.is_file():
-            hooks.problems.append(("pipeline", f"the global pipeline {hooks.manifest.pipeline} is missing"))
+            hooks.problems.append(("pipeline", f"the pass pipeline {hooks.manifest.pipeline} is missing"))
         return
-    if not isinstance(raw, dict) or raw.get("schema") != PIPELINE_SCHEMA or set(raw) - {"schema", "passes"}:
+    if (not isinstance(raw, dict) or raw.get("schema") != PIPELINE_SCHEMA
+            or set(raw) - {"schema", "passes"} or not isinstance(raw.get("passes", []), list)):
         hooks.problems.append(("pipeline", f"{hooks.manifest.pipeline} is {{schema: {PIPELINE_SCHEMA}, passes}}"))
         return
     xdsl = hooks.manifest.flavor == "xdsl"
     allowed = {"name", "module", "summary"} if xdsl else {"name", "summary"}
+    staged = hooks.manifest.staged_pipeline
+    stages = {dialect.level for dialect in hooks.manifest.dialects}
+    if staged:
+        allowed.add("after")
     passes = []
     for i, entry in enumerate(raw.get("passes", [])):
         where = f"{hooks.manifest.pipeline} passes[{i}]"
         required = {"name", "module"} if xdsl else {"name"}
+        if staged:
+            required.add("after")
         if not isinstance(entry, dict) or set(entry) - allowed or not required <= set(entry):
-            keys = "{name, module, summary}" if xdsl else "{name, summary}"
+            keys = "{" + ", ".join(sorted(allowed)) + "}"
             hooks.problems.append(("pipeline", f"{where}: an entry is {keys}"))
             continue
-        passes.append(Pass(str(entry["name"]), entry.get("module"), str(entry.get("summary", ""))))
+        after = entry.get("after", "input")
+        if staged and (not isinstance(after, str) or after not in stages):
+            hooks.problems.append(("pipeline", f"{where}: after must name a target dialect level: {sorted(stages)}"))
+            continue
+        passes.append(Pass(str(entry["name"]), entry.get("module"), str(entry.get("summary", "")), after))
         if xdsl:
             module = str(entry["module"])
-            directory = hooks.root / "global-opt" / "passes"
+            directory = path.parent / "passes" if staged else hooks.root / "global-opt/passes"
             source = directory / f"{module}.py"
             if not source.is_file():
                 source = directory / module / "__init__.py"
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", module) or not source.is_file():
-                hooks.problems.append(("pipeline", f"{where}: global-opt/passes/{module}.py is missing"))
+                expected = directory.relative_to(hooks.root) / f"{module}.py"
+                hooks.problems.append(("pipeline", f"{where}: {expected} is missing"))
             elif not re.search(r"^def run\(", source.read_text(), re.M):
                 hooks.problems.append(("pipeline", f"{where}: {source.relative_to(hooks.root)} defines no run(text)"))
     names = [p.name for p in passes]
@@ -180,8 +192,19 @@ def _pipeline(hooks: Hooks) -> None:
     conversions = {c.pass_name for c in hooks.manifest.conversions}
     if conversions & set(names):
         reused = sorted(conversions & set(names))
-        hooks.problems.append(("pipeline", f"global passes may not reuse conversion pass names: {reused}"))
+        hooks.problems.append(("pipeline", f"pipeline passes may not reuse conversion pass names: {reused}"))
     hooks.passes = tuple(passes)
+
+
+def staged_pass_names(hooks: Hooks, through: str | None = None) -> list[str]:
+    """Report conversion and pass names through the selected target dialect."""
+    names = [entry.name for entry in hooks.passes if entry.after == "input"]
+    for conversion in hooks.manifest.conversions:
+        names.append(conversion.pass_name)
+        names.extend(entry.name for entry in hooks.passes if entry.after == conversion.target)
+        if conversion.target == through:
+            break
+    return names
 
 
 def _plan(hooks: Hooks) -> None:
@@ -239,7 +262,7 @@ def _schemes(hooks: Hooks) -> None:
     problems: list[str] = []
     from . import scheme_contracts
 
-    if isinstance(raw, dict) and raw.get("schema") == scheme_contracts.SCHEMA:
+    if isinstance(raw, dict) and raw.get("schema") in scheme_contracts.SCHEMAS:
         problems.extend(scheme_contracts.validate(raw))
     elif not isinstance(raw, dict) or raw.get("schema") != SCHEMES_SCHEMA:
         problems.append(f"schema must be {SCHEMES_SCHEMA}")
@@ -424,6 +447,13 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
         if scheme_contracts.contract_digest(body) in schemes["contracts"]:
             return []
         return [f"The recipe does not match a numerical contract derived from design {schemes['design_sha256']}."]
+    if schemes.get("schema") == scheme_contracts.MULTI_DESIGN:
+        design = body.get("design_sha256") if isinstance(body, dict) else None
+        if isinstance(design, str) and design in schemes["designs"]:
+            if scheme_contracts.contract_digest(body) in schemes["designs"][design]:
+                return []
+            return [f"The recipe does not match a numerical contract derived from design {design}."]
+        return ["The recipe must select a design revision declared by this compiler."]
     problems: list[str] = []
     if body.get("schema") not in schemes["recipes"]:
         problems.append(f"recipe schema {body.get('schema')!r}; this compiler consumes {schemes['recipes']}")
@@ -443,8 +473,20 @@ def admit_forms(accepts: tuple[str, ...], text: str) -> list[dict[str, Any]]:
     return [row for row in forms_of(text) if row["form"] not in accepts]
 
 
+def refused_dispatches(manifest: Manifest, text: str, *, dialects=()) -> list[dict[str, Any]]:
+    from merlin.oot.repository.forms import forms_of
+
+    return [row for row in forms_of(text, dialects=dialects) if not _accepts_dispatch(manifest, row)]
+
+
+def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
+    return row["form"] in manifest.accepts and (
+        row["form"] != "dispatch_tile" or row["mapping"] in manifest.tile_mappings
+    )
+
+
 def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) -> str:
-    """What ``compile.json`` must say about the hooks: every global pass reported in pipeline order, and
+    """What ``compile.json`` must say about the hooks: every pass reported at its declared stage, and
     every declared knob with the value Merlin handed the driver. Returns "" or the problem."""
     reported = [str(p) for p in record.get("passes") or []]
     roots = [hooks]
@@ -453,6 +495,13 @@ def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) 
         roots.append(load(base.root, base.manifest))
         base = base.base
     for owner in roots:
+        if owner.manifest.staged_pipeline:
+            through = record.get("through") if owner is hooks else None
+            names = staged_pass_names(owner, through)
+            positions = [reported.index(name) for name in names if name in reported]
+            if len(positions) != len(names) or positions != sorted(positions):
+                return f"target passes must follow their declared dialect stages and pipeline order: {names}"
+            continue
         names = [p.name for p in owner.passes]
         missing = [n for n in names if n not in reported]
         if missing:
@@ -539,8 +588,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         census: dict[str, int] = {}
         for row in rows:
             census[row["form"]] = census.get(row["form"], 0) + 1
-        refused = [row for row in rows if row["form"] not in manifest.accepts or
-                   row["form"] == "dispatch_tile" and row["mapping"] not in manifest.tile_mappings]
+        refused = [row for row in rows if not _accepts_dispatch(manifest, row)]
         directory = out / result.name
         candidates = str((directory / "dispatch-search.json").resolve()) if result.dispatch_search is not None else None
         driver_context = context(hooks, recipe=recipe, designs=paths, candidates=candidates)

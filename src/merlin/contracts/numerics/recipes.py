@@ -16,6 +16,7 @@ def recipe(
     observer="histogram",
     workload=None,
     quant_format=None,
+    weight_scale_columns=None,
 ):
     """Derive the static stored-weight contraction profile accepted by PT2E."""
     options = {}
@@ -58,7 +59,7 @@ def recipe(
         weight=dict(
             tensor,
             granularity="channel",
-            channels_per_scale=binding["scale_columns"],
+            channels_per_scale=binding["scale_columns"] if weight_scale_columns is None else weight_scale_columns,
             observer="minmax",
             quant_min=weight_min,
             quant_max=weight_max,
@@ -73,6 +74,8 @@ def recipe(
             "bias_domain": "Declared accumulator preload" if preload else "Host bias",
         },
     )
+    if result["weight"]["channels_per_scale"] not in (1, binding["scale_columns"]):
+        raise ValueError("weight scales must be per channel or grouped at the physical readout width")
     # The PT2E integer epilogue commutes accumulator ReLU through a positive
     # calibrated scale; RNE and signed saturation are monotone and preserve zero.
     if preload and "relu_after_narrow" in binding:
@@ -130,7 +133,7 @@ def floating_recipe(design, mapping):
     from ..dialects.virtual import virtual_tile_signatures
 
     signature = virtual_tile_signatures(design).get(mapping)
-    if (signature is None or signature.element != "f8E4M3FN" or signature.result != "bf16"
+    if (signature is None or signature.seeded or signature.element != "f8E4M3FN" or signature.result != "bf16"
             or design.software["mappings"][mapping]["operation"] != "matmul"
             or not design.tile_storage(mapping)["fits"]):
         return None

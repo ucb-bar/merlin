@@ -1,0 +1,95 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from merlin.common.digest import sha256_bytes
+from merlin.contracts import load_design
+from merlin.contracts.machine import isa_digest
+from merlin.runtime.device_image import emit_image_call, link_image_calls
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def compiled(tmp_path):
+    design = load_design(ROOT / "examples/designs/gemmini/spec")
+    interface = tmp_path / "interface.mlir"
+    interface.write_text(f'''module attributes {{merlin_iface.program = "forward",
+        merlin_iface.units = {{gemmini = "{design.sha256}"}}}} {{
+      func.func @forward(%x: tensor<1xi8>) -> tensor<1xi8> {{
+        func.return %x : tensor<1xi8>
+      }}
+    }}''')
+    output = tmp_path / "compiled"
+    output.mkdir()
+    code, abi = b"\x01\0\0\0", b'{"entry": "forward"}'
+    (output / "program.bin").write_bytes(code)
+    (output / "abi.json").write_bytes(abi)
+    receipt = output / "compile.json"
+    receipt.write_text(json.dumps({
+        "schema": "merlin.oot.compile",
+        "input_sha256": sha256_bytes(interface.read_bytes()),
+        "design_sha256": design.sha256,
+        "mapping": "matmul",
+        "device_image": {"path": "program.bin", "abi": "abi.json", "sha256": sha256_bytes(code),
+                         "abi_sha256": sha256_bytes(abi), "isa_sha256": isa_digest(design)},
+    }))
+    return design, interface, receipt
+
+
+def test_relative_image_call_binds_once_and_forwards_live_results(compiled, tmp_path):
+    design, interface, receipt = compiled
+    linked = tmp_path / "linked.mlir"
+    emit_image_call(interface, receipt, linked, design=design)
+    text = linked.read_text()
+    assert 'merlin_runtime.device_image = "compiled/program.bin"' in text
+    assert 'merlin_runtime.compile_receipt = "compiled/compile.json"' in text
+    text = text.replace("func.return %1 : tensor<1xi8>",
+                        "%2 = func.call @forward_image(%1) : (tensor<1xi8>) -> tensor<1xi8>\n"
+                        "    func.return %2 : tensor<1xi8>")
+    assert text.count("func.call") == 2
+    linked.write_text(text)
+
+    bindings = []
+
+    def bind(image, signature):
+        bindings.append(str(signature))
+        return lambda args, value: [bytes([args[0][0] + image.code[0] + value])]
+
+    run = link_image_calls(linked, design=design, bind=bind)
+    assert run([b"\x05"], 2) == (b"\x0b",)
+    assert run([b"\x01"], 0) == (b"\x03",)
+    assert bindings == ["(tensor<1xi8>) -> tensor<1xi8>"]
+
+
+def test_rejects_mismatched_or_changed_image(compiled, tmp_path):
+    design, interface, receipt = compiled
+    linked = tmp_path / "linked.mlir"
+    emit_image_call(interface, receipt, linked, design=design)
+    interface.write_text(interface.read_text() + "\n")
+    with pytest.raises(ValueError, match="different MLIR interface"):
+        emit_image_call(interface, receipt, linked, design=design)
+    (receipt.parent / "program.bin").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="differs from the compile receipt"):
+        link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a changed image"))
+
+
+def test_rejects_replaced_compile_receipt(compiled, tmp_path):
+    design, interface, receipt = compiled
+    linked = tmp_path / "linked.mlir"
+    emit_image_call(interface, receipt, linked, design=design)
+    receipt.write_text(receipt.read_text() + "\n")
+    with pytest.raises(ValueError, match="differs from the linked MLIR"):
+        link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a changed receipt"))
+
+
+def test_rejects_an_image_path_that_disagrees_with_the_receipt(compiled, tmp_path):
+    design, interface, receipt = compiled
+    linked = tmp_path / "linked.mlir"
+    emit_image_call(interface, receipt, linked, design=design)
+    (tmp_path / "other.bin").write_bytes((receipt.parent / "program.bin").read_bytes())
+    linked.write_text(linked.read_text().replace("compiled/program.bin", "other.bin"))
+    with pytest.raises(ValueError, match="differs from the path in the compile receipt"):
+        link_image_calls(linked, design=design, bind=lambda *_: pytest.fail("bound a different image path"))

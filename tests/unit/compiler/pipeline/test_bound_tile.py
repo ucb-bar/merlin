@@ -54,6 +54,55 @@ def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial():
     assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight"]
 
 
+def test_selected_residency_is_verified_against_the_actual_ssa():
+    from xdsl.dialects import func
+
+    from merlin.compiler.interface.tiles import reuse_options, select_reuse, tile_op
+    from merlin.compiler.placement import PlacementError
+
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
+    mapping = "mxu0_matmul"
+    module = ir.parse(tile_program(design, mapping))
+    function = ir.entry_function(module)
+    block = function.body.block
+    first, ret = block.ops
+    second = tile_op(design, mapping, block.args)
+    block.insert_op_before(second, ret)
+    block.erase_op(ret)
+    block.add_op(func.ReturnOp(second.results[0]))
+
+    option, = reuse_options(function, [design], "current")
+    assert option["id"] != reuse_options(function, [design], "other")[0]["id"]
+    with pytest.raises(PlacementError, match="unknown"):
+        select_reuse(module, [option], ["0" * 64])
+    select_reuse(module, [option], [option["id"]])
+    assert verify(module, [design])["dispatches"] == {"atlas": 2}
+
+    second.operands = (block.args[0], block.args[0])
+    with pytest.raises(InterfaceError, match="legal residency edge"):
+        verify(module, [design])
+
+
+def test_reference_resolves_bound_source_and_interface_tiles():
+    import numpy as np
+
+    from merlin.verification import reference
+    from merlin.verification.tile import evaluator, exact_words
+
+    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
+    text = tile_program(design, "mxu0_matmul")
+    inputs = [np.zeros((32, 32), dtype=reference.storage_dtype("f8E4M3FN")) for _ in range(2)]
+    inputs[0][0, 0], inputs[1][0, 0] = 1, -2
+    expected = np.zeros((32, 32), dtype=reference.storage_dtype("bf16"))
+    expected[0, 0] = -2
+    for source in (text.replace(TILE, SOURCE), text):
+        actual, = reference.evaluate(reference.parse(source), inputs, evaluate_bound=evaluator([design]))
+        assert exact_words(actual, expected)
+        mutated = expected.copy()
+        mutated.view(np.uint16)[0, 1] = 0x8000  # Negative zero is a different BF16 word.
+        assert not exact_words(actual, mutated)
+
+
 def test_tile_admission_is_limited_to_verified_values(tmp_path):
     from functools import partial
     from types import SimpleNamespace

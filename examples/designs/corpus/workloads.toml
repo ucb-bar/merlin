@@ -1,0 +1,24 @@
+schema = "merlin.testgen.corpus.v1"
+development = "gemmini"
+fixtures = "workloads.py"
+
+[designs]
+gemmini = "../gemmini/spec"
+atlas = "../atlas/spec"
+mx_gemmini = "../mx_gemmini/spec"
+
+[examples.gemmini]
+build = "gemmini"
+workloads = ["scaled_dot_product_attention"]
+
+[examples.atlas]
+build = "atlas"
+matrix = "declared_workload"
+workloads = ["dot_relu_add_fanout", "scaled_dot_product_attention"]
+source_modules = ["atlas_mlir_native.tile_reference"]
+
+[examples.mx_gemmini]
+build = "mx_gemmini"
+matrix = "query_projection"
+workloads = ["llama31_8b", "llama2_7b", "llama2_13b", "qwen25_7b", "mistral_7b", "tiny", "gpt_oss_20b"]
+requires_mxq = true

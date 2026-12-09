@@ -72,9 +72,11 @@ def test_every_arm_of_the_compiler_experiment_is_gated_on_offload():
 
 def test_the_oot_input_is_a_config_choice(tmp_path):
     config = load_config(EXPERIMENT / "run.json")
-    assert config.oot.input == "merlin.prepared"
+    assert config.oot.input == "merlin_iface"
+    assert config.oot.accepts == ("dispatch", "dispatch_bias")
     raw = json.loads((EXPERIMENT / "run.json").read_text())
-    raw["oot"]["input"] = "merlin_iface"
+    raw["oot"]["input"] = "merlin.prepared"
+    del raw["oot"]["accepts"]
     raw["task"]["paths"]["DESIGN"] = str((EXPERIMENT / "../../spec").resolve())
     for key in ("prompt_file", "instructions_file"):
         raw["task"][key] = str(EXPERIMENT / raw["task"][key])
@@ -82,7 +84,7 @@ def test_the_oot_input_is_a_config_choice(tmp_path):
     for tier in raw["grader"]["tiers"]:
         tier["cwd"] = str((EXPERIMENT / tier["cwd"]).resolve())
     (tmp_path / "run.json").write_text(json.dumps(raw))
-    assert load_config(tmp_path / "run.json").oot.input == "merlin_iface"
+    assert load_config(tmp_path / "run.json").oot.input == "merlin.prepared"
     raw["oot"]["input"] = "linalg"
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with pytest.raises(ConfigError, match="oot.input"):

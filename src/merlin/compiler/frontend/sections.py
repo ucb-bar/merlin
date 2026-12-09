@@ -301,6 +301,62 @@ class Partition:
         block = ir.entry_function(self.module).body.blocks[0]
         return block.args[ref[1]].type if ref[0] == ARGUMENT else self._ops[ref[0]].results[ref[1]].type
 
+    def boundary_graph(self) -> dict[str, Any]:
+        """Index every section's SSA endpoints, including function returns and fan-out."""
+        owner = {}
+        for section in self.sections:
+            for op in section.ops:
+                if op in owner:
+                    raise ValueError(f"{self.program}: operation {op} belongs to more than one section")
+                owner[op] = section
+        expected = {i for i, cheap in enumerate(self._cheap[:-1]) if not cheap}
+        if set(owner) != expected:
+            raise ValueError(f"{self.program}: sections do not partition the non-cheap operations")
+
+        inputs = {(s.index, ref): index for s in self.sections for index, ref in enumerate(s.inputs)}
+        outputs = {(s.index, ref): index for s in self.sections for index, ref in enumerate(s.outputs)}
+        returned = [self._defs[value] for value in self._ops[-1].operands]
+        return_ports: dict[Ref, list[int]] = {}
+        for i, ref in enumerate(returned):
+            return_ports.setdefault(ref, []).append(i)
+        used, produced = set(), set()
+        edges = []
+        for ref, readers in self._users.items():
+            producer = owner.get(ref[0])
+            consumers = {owner[i].index: owner[i] for i in readers if i in owner and owner[i] is not producer}
+            results = return_ports.get(ref, [])
+            if not consumers and not results:
+                continue
+            if producer is None and ref[0] != ARGUMENT:
+                # Cheap definitions are cloned by the section extractor. A direct
+                # return of a cheap value stays in the phase's host glue.
+                if results:
+                    edges.append({"value": list(ref), "type": str(self.value_type(ref)), "producer": {"rematerialized": True},
+                                  "consumers": [], "returns": results})
+                continue
+            source = {"argument": ref[1]}
+            if producer is not None:
+                key = producer.index, ref
+                if key not in outputs:
+                    raise ValueError(f"{self.program}: section {producer.label} omits live result {ref}")
+                produced.add(key)
+                source = {"section": producer.index, "port": outputs[key]}
+            destinations = []
+            for i in sorted(consumers):
+                key = i, ref
+                if key not in inputs:
+                    raise ValueError(f"{self.program}: section {consumers[i].label} omits live input {ref}")
+                used.add(key)
+                destinations.append({"section": i, "port": inputs[key]})
+            edges.append({"value": list(ref), "type": str(self.value_type(ref)), "producer": source,
+                          "consumers": destinations, "returns": results})
+        if used != set(inputs):
+            raise ValueError(f"{self.program}: section has a boundary input with no SSA use")
+        if produced != set(outputs):
+            raise ValueError(f"{self.program}: section has a boundary result with no external SSA use")
+        return {"program": self.program, "granularity": self.granularity,
+                "sections": [s.describe() | {"operation_indices": s.ops} for s in self.sections], "edges": edges}
+
     def describe_ref(self, ref: Ref) -> dict[str, Any]:
         """Where a value comes from: an argument, or an op (with its region id and section)."""
         if ref[0] == ARGUMENT:
@@ -442,6 +498,8 @@ def _op_runs(ops, compute, users, defs, contracting) -> list[tuple[str, bool, li
     conversion that feeds it and no further; in a float program it reaches back to the previous
     contraction. Every other op is the epilogue of the latest contraction before it.
     """
+    if not compute:
+        return []
     holding = [j for j in compute if contracting[j]]
     if not holding:
         return [(OUTPUT, False, list(compute))]
@@ -480,6 +538,8 @@ def _cut_runs(ops, compute, users, defs, contracting) -> list[tuple[str, bool, l
     A value live across more than half the program (a decoder's mask and rotary tables, read by every
     layer) is a broadcast, not dataflow between neighbours: it does not count toward the width.
     """
+    if not compute:
+        return []
     change = [0] * (len(compute) + 1)  # live[p]: values defined before compute[p] and read at or after it
     for p, j in enumerate(compute):
         for r in range(len(ops[j].results)):

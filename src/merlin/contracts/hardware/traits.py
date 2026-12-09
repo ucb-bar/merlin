@@ -84,6 +84,7 @@ def derive(design) -> Traits:
 
     memories = sw.get("memories") or {}
     mappings = sw.get("mappings") or {}
+    instructions = {row["id"]: row for row in design.isa["instructions"]}
     for name, memory in memories.items():
         if (memory.get("banks") or 0) > 1:
             present["banked"] = f"software.memories.{name}.banks"
@@ -97,10 +98,18 @@ def derive(design) -> Traits:
         if result in memories and result != operand:
             present["accumulator"] = f"software.mappings.{key}.result_storage"
 
-        roles = {stage.get("role") for stage in mapping.get("stages") or []}
+        stages = mapping.get("stages") or []
+        roles = {stage.get("role") for stage in stages}
+        native_loop = any(stage.get("role") == "compute" and any(
+            payload["name"] == "loop_ws"
+            for payload in instructions.get(stage.get("instruction"), {}).get("payloads", ())
+        ) for stage in stages)
         retained = mapping.get("retained_inputs") or []
         tile = mapping.get("tile") or []
-        if "load_weights" in roles or retained:
+        if native_loop:
+            evidence = f"software.mappings.{key}.stages.compute"
+            present["systolic"] = present["weight_stationary"] = evidence
+        elif "load_weights" in roles or retained:
             present["systolic"] = f"software.mappings.{key}.stages" if "load_weights" in roles else \
                 f"software.mappings.{key}.retained_inputs"
             if "load_weights" in roles or retained == ["rhs"]:

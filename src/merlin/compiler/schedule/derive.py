@@ -12,6 +12,8 @@ wherever both speak:
   an undeclared one is taken from it. When a row spans several RTL words, the facts do not say
   which arrays it spans.
 - The square stationary tile joins the two-dimensional square RTL compute arrays.
+- Explicit storage resources are checked against their named RTL facts. Resources do not
+  enter the allocatable memory list.
 - With a command binding (a ``merlin cca`` target description), each instruction of the design
   joins the RTL command of equal mask and match (:func:`merlin.tools.cca.lifting.load_target`).
   The machine records which instructions the RTL decodes; one a mapping, a readout or a wait
@@ -38,8 +40,9 @@ from merlin.compiler.schedule.kernel_ir.machine import (
     Unit,
     Unknown,
 )
-from merlin.contracts.isa.policy import ForbiddenInstruction, forbidden, instruction_uses, refuse
+from merlin.contracts.hardware.facts import FactDisagreement, storage_resource_provenance
 from merlin.contracts.hardware.traits import derive as derive_traits
+from merlin.contracts.isa.policy import ForbiddenInstruction, forbidden, instruction_uses, refuse
 from merlin.tools.circt.facts import FactSet
 
 _COMPUTE_KINDS = (("systolic", "systolic"), ("vector", "vector"), ("simt", "simt"), ("scalar", "scalar"))
@@ -242,6 +245,10 @@ def from_design(design, facts=None, commands=None) -> Machine:
         else:
             decoded, decode_provenance = _decoded(design, facts, commands)
             provenance.update(decode_provenance)
+    try:
+        provenance.update(storage_resource_provenance(design, facts))
+    except FactDisagreement as error:
+        raise GeometryDisagreement(str(error)) from error
     return Machine(target=design.name, hazard_resolution=hazard, units=tuple(units), memories=tuple(memories),
                    syncs=syncs, array_edge=edge, decoded=decoded,
                    forbidden={instruction: rule.why() for instruction, rule in policy.items()},

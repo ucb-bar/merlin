@@ -10,11 +10,15 @@
       "src/main/scala/gemmini/ExecuteController.scala",
       "src/main/scala/gemmini/LocalAddr.scala",
       "src/main/scala/gemmini/MxRequantizer.scala",
-      "src/main/scala/gemmini/MxScaleFmt.scala"
+      "src/main/scala/gemmini/MxScaleFmt.scala",
+      "src/main/scala/gemmini/ScaleFactorMem.scala",
+      "src/main/scala/gemmini/Scratchpad.scala",
+      "src/main/scala/gemmini/QuantLut.scala"
     ],
     "submodules": {
       "software/gemmini-rocc-tests": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
-      "npu-exploration": "25d381485454c2c91b458bf1d65df65759294f5d"
+      "npu-exploration": "25d381485454c2c91b458bf1d65df65759294f5d",
+      "mxgen": "646707ecda04f1222e6ce1c673db635da12ee30b"
     }
   },
   "host_abi": {
@@ -50,7 +54,7 @@
   },
   "public_format": "merlin.design",
   "source_commit": "863dd4458ed2629100765a4f3e9b72e3ef36923b",
-  "status": "Standalone public descriptions. MX numerical execution, native lowering and hardware bindings are not implemented by this consumer.",
+  "status": "Standalone compiler views and Rocket LLVM lowering for selected E4M3FN, FP4 E2M1 and FP6 E3M2 LUT K32 tiles.",
   "files": [
     {
       "path": "spec/public/app.py",
@@ -74,20 +78,22 @@
       "path": "spec/public/nums.py",
       "source_path": "examples/designs/mx_gemmini/spec/nums.py",
       "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
-      "sha256": "86170ad0ea7d60ac849ca301ad0db7ae4aa53424b34a6dcf9f1f9cc79afdd894"
+      "sha256": "d36971b58614d303c4a4de6f5c8d80e9bd63367700a9d2582f2520294c68ffe5",
+      "adaptation": "FP4 E2M1 and FP6 E3M2 LUT expose typed packed K32 references. FP6 product saturation follows MxPEOutToRaw in the pinned mxgen/src/main/scala/mxgen/MxFPMul.scala."
     },
     {
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/mx_gemmini/spec/sw.py",
       "source_sha256": "6bfadb5028b3f33775f809d824e4c9730831f5120f9d42f1f91270ec60ce2e65",
-      "sha256": "09ca9fd852718887014aa0526850d27a8abb54517690221be2ec58a5d83a028f"
+      "sha256": "48cba093ec52191dcbf3a149344ee999153087c290f1c5ce879602a288b5b8d9",
+      "adaptation": "The selected DIM=16 scale memory geometry is bound to storage.ScalingFactorMem.subs. ConfigsFP.scala selects 16 KiB and eight banks; Scratchpad.scala instantiates ScalingFactorMem; ScaleFactorMem.scala gives each bank 16-byte rows in this configuration."
     }
   ],
   "interpretation_scope": {
     "loading": "standalone public reader",
     "instruction_layouts": 42,
-    "numerical_execution": "unsupported MX floating-point reference",
-    "hardware_binding": "unresolved"
+    "numerical_execution": "Exact independent references for finite E4M3FN/E8M0, packed FP4 E2M1 and FP6 E3M2 LUT K32 tiles, checked on the selected simulator.",
+    "hardware_binding": "Selected scale memory geometry is checked against CIRCT. Logical scale-window timing follows the target schedule and simulator timing."
   },
   "configuration_agreement": {
     "source_commit": "863dd4458ed2629100765a4f3e9b72e3ef36923b",
@@ -203,10 +209,10 @@
     },
     {
       "path": "spec/nums.py",
-      "sha256": "1736f390a669c7255b3783a5969f1f904b9cad5cf48032b37e757de14a520b37",
+      "sha256": "5062a3ec7e7ac45ab2d986a408cca13d425eed6da2c8fc88b9d3f674f485396e",
       "source_path": "examples/designs/mx_gemmini/spec/nums.py",
       "source_sha256": "17ffdc4011939980c459872b9472a10a6345b1ed3783f7b635cba3e54e0ca70a",
-      "adaptation": "Current SpecIR DSL and class layout."
+      "adaptation": "Current SpecIR DSL and class layout. Product floor and saturation checked against the selected MxGen and libgemmini paths."
     },
     {
       "path": "spec/sw.py",

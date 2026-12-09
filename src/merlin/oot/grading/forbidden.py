@@ -133,6 +133,7 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
 
     ``design`` is a design directory or its ``spec/``, else ``$MERLIN_OOT_DESIGN``; without one, or
     when it forbids nothing, nothing is checked."""
+    from merlin.oot.grading.input import compile_case
     from merlin.oot.grading.probe import PROGRAMS, _jail, _run, draw, eval_seed
     from merlin.oot.repository import forms
     from merlin.oot.repository.composition import resolve
@@ -171,9 +172,8 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
         work = Path(tempfile.mkdtemp(prefix="merlin-oot-forbidden-"))
         try:
             source, out = work / f"{program.name}.mlir", work / "out"
-            source.write_text(program.text)
             out.mkdir()
-            error = _run(manifest.compile, repo, {"input": str(source), "out": str(out)}, left, jail)
+            error = compile_case(_run, manifest.compile, repo, plan, program, source, out, left, jail)
             stages = _stages(out)
             if error or stages is None:
                 findings.append(("warning", CODE, f"not checked against {rules}: compiling {program.name} failed "

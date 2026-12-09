@@ -37,10 +37,10 @@ def emit(text, out):
     driver = repo / "tools/compile.py"
     driver.write_text(
         driver.read_text().replace(
-            "    if artifact:",
-            """    import os
-    record["dispatch_trial_sha256"] = json.loads(Path(os.environ["MERLIN_DISPATCH_SELECTION"]).read_text())["trial_sha256"]
-    if artifact:""",
+            "        if artifact:",
+            """        import os
+        record["dispatch_trial_sha256"] = json.loads(Path(os.environ["MERLIN_DISPATCH_SELECTION"]).read_text())["trial_sha256"]
+        if artifact:""",
         )
     )
     return repo
@@ -57,11 +57,7 @@ def test_compare_real_compiled_arms(tmp_path, monkeypatch):
 
     repo = make_raw_compiler(tmp_path / "compiler")
     monkeypatch.setenv("MERLIN_DISPATCH_OOT", str(repo))
-    path = tmp_path / "measure_oot_dispatch.py"
-    script = (ROOT / "tests/fixtures/oot/measure_dispatch.py").read_text()
-    path.write_text(f"#!{sys.executable}\n" + script.split("\n", 1)[1])
-    path.chmod(0o755)
-    runner = DispatchRunner(path, budget=1, repeats=1)
+    runner = DispatchRunner.rv64(budget=1, repeats=1)
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}, "units": ["gemmini"]}}
     (result,) = lower(
         Path(os.environ["MERLIN_TEST_DISPATCH_BUNDLE"]),
@@ -69,7 +65,9 @@ def test_compare_real_compiled_arms(tmp_path, monkeypatch):
         plan,
         dispatch_runner=runner,
     )
-    samples = result.dispatch_search["comparisons"][0]["samples"]
+    trial = result.dispatch_search["comparisons"][0]
+    assert "refusal" not in trial, trial
+    samples = trial["samples"]
     for arm in ("baseline", "candidate"):
         assert samples[arm][0]["exact"] and samples[arm][0]["elf_sha256"]
     assert samples["baseline"][0]["elf_sha256"] != samples["candidate"][0]["elf_sha256"]
