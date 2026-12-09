@@ -10,9 +10,10 @@ from datetime import datetime, timezone
 from difflib import unified_diff
 from html import escape
 from pathlib import Path
+from textwrap import dedent
 from urllib.parse import quote
 
-from IPython.display import HTML, display
+from IPython.display import HTML, Markdown, display
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
@@ -21,17 +22,20 @@ from merlin.common.paths import repo_root
 
 
 class Run:
-    def __init__(self, name):
+    def __init__(self, name, *, directory=None):
         self.root = repo_root().resolve()
-        self.notebook_dir = Path.cwd().resolve()
+        # A notebook's links are interpreted from its file, regardless of the kernel working directory.
+        self.notebook_dir = self.root / "examples/tutorials"
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-        self.out = self.root / "out/tutorials" / name / timestamp
-        self.out.mkdir(parents=True)
+        if directory is None:
+            self.out = self.root / "out/tutorials" / name / timestamp
+            self.out.mkdir(parents=True)
+        else:
+            self.out = Path(directory).resolve(strict=True)
         recent = self.root.parent / ".tmp"
         scratch = recent if recent.is_dir() else self.out / "scratch"
         scratch.mkdir(exist_ok=True)
         self.env = {"TMPDIR": str(scratch), "PYTHONDONTWRITEBYTECODE": "1"}
-        self.sections = {}
 
     def command(self, label, *args, extra=None, check=True, timeout=600, cwd=None):
         result = subprocess.run(
@@ -54,49 +58,17 @@ class Run:
     def merlin(self, label, *args, **options):
         return self.command(label, sys.executable, "-m", "merlin.cli", *args, **options)
 
-    def artifacts(self, section, entries):
-        """Publish a relative, standalone HTML index and display just this section."""
-        files = [(label, self.out / path) for label, path in entries.items()]
-        for _, file in files:
-            if not file.exists():
-                raise FileNotFoundError(file)
-        self.sections[section] = files
-        index = self.out / "index.html"
-        sections = "".join(
-            f"<section><h2>{escape(title)}</h2>{self._links(items, self.out)}</section>"
-            for title, items in self.sections.items()
-        )
-        name = escape(self.out.parent.name)
-        index.write_text(
-            '<!doctype html><meta charset="utf-8">'
-            f"<title>{name} artifacts</title>"
-            "<style>body{font:16px/1.5 system-ui;margin:2rem auto;max-width:55rem;padding:0 1rem}"
-            "li{margin:.25rem 0}small{opacity:.75}code{overflow-wrap:anywhere}</style>"
-            f"<h1>{name} artifacts</h1><p><code>{self.out.name}</code></p>{sections}",
-            encoding="utf-8",
-        )
-        display(
-            HTML(
-                f"<strong>{escape(section)}</strong>"
-                f"{self._links(files, self.notebook_dir)}"
-                f'<a href="{self._url(index, self.notebook_dir)}">Open run artifact index</a>'
-            )
-        )
-
-    @staticmethod
-    def _url(path, base):
-        return quote(os.path.relpath(path, base))
-
-    def _links(self, entries, base):
-        return (
-            "<ul>"
-            + "".join(
-                f'<li><a href="{self._url(path, base)}">{escape(label)}</a>'
-                f" <small><code>{escape(path.relative_to(self.out).as_posix())}</code></small></li>"
-                for label, path in entries
-            )
-            + "</ul>"
-        )
+    def links(self, **entries):
+        """Display links to files produced by this run."""
+        links = []
+        for label, path in entries.items():
+            path = Path(os.path.abspath(self.out / path))
+            path.relative_to(self.root)
+            if not path.exists():
+                raise FileNotFoundError(path)
+            relative = quote(os.path.relpath(path, self.notebook_dir))
+            links.append(f"[{label.replace('_', ' ')}]({relative})")
+        display(Markdown(" · ".join(links)))
 
 
 def read_json(path):
@@ -113,14 +85,35 @@ def code(text, language="text", *, lines=45):
     excerpt = "\n".join(rows[:lines])
     if not excerpt:
         excerpt = "No changes."
-    formatter = HtmlFormatter(noclasses=True, style="friendly")
+    formatter = HtmlFormatter(
+        style="github-dark",
+        noclasses=True,
+        cssclass="merlin-snippet",
+        cssstyles="padding: 0.6em 0.8em; border-radius: 0.35em",
+        prestyles="color: #e6edf3; background: transparent; margin: 0; overflow-x: auto; white-space: pre",
+    )
     rendered = highlight(excerpt, get_lexer_by_name(language), formatter)
     remainder = (
         f"<small>{len(rows) - lines} more lines in the artifact.</small>"
         if len(rows) > lines
         else ""
     )
-    display(HTML(f'<div style="overflow:auto">{rendered}</div>{remainder}'))
+    display(HTML(f"{rendered}{remainder}"))
+
+
+def excerpt(path, marker, language="text", *, before=0, after=0):
+    """Show a matching line and its immediate context from a generated file."""
+    rows = path.read_text(encoding="utf-8").splitlines()
+    for index, line in enumerate(rows):
+        if marker in line:
+            start = max(0, index - before)
+            end = min(len(rows), index + after + 1)
+            lines = dedent("\n".join(rows[start:end])).splitlines()
+            display(Markdown(f"`{path.name}` · lines {start + 1}–{end}"))
+            code("\n".join(line[:138] + " …" if len(line) > 140 else line for line in lines),
+                 language, lines=len(lines))
+            return
+    raise ValueError(f"{path.name} has no line containing {marker!r}")
 
 
 def diff(before, after, path, *, fromfile="before", tofile="after", preview=45):
