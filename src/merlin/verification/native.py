@@ -36,7 +36,7 @@ def _anchor(module: Any) -> list[str]:
     program also returns its computed value and what its rounding received: a quantize's
     f32 input and inverse scale (kind ``quantize``), or the pre-rounding grid (``grid``).
     Returns the kinds in ``k`` order."""
-    from xdsl.dialects.builtin import FunctionType
+    from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, FunctionType
 
     from merlin.verification.numerical import conversion_index, is_quantize, rounded_operand
 
@@ -66,6 +66,12 @@ def _anchor(module: Any) -> list[str]:
             extra.append(computed)
             kinds.append("unrounded")
     terminator.operands = [*terminator.operands, *extra]
+    # Captures attach attributes to every argument (and may to every result); the appended
+    # arguments and results carry none, and the verifier needs one dictionary per position.
+    if function.arg_attrs is not None:
+        function.arg_attrs = ArrayAttr([*function.arg_attrs, *(DictionaryAttr({}) for _ in marked)])
+    if function.res_attrs is not None:
+        function.res_attrs = ArrayAttr([*function.res_attrs, *(DictionaryAttr({}) for _ in extra)])
     function.function_type = FunctionType.from_lists([a.type for a in block.args],
                                                      [v.type for v in terminator.operands])
     return kinds
