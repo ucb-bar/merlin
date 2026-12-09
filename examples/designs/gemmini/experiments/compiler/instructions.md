@@ -1,1 +1,3 @@
 Use Python with xDSL for dialects and rewrites. Keep `merlin-oot.json`'s chain as scaffolded unless you add a level, and keep `NOTES.md` current. Never emit an instruction the design forbids (`"compiler_use": {'policy': 'forbidden', ...}` on its row in `$DESIGN/isa.py`).
+
+`kernels/` holds read-only CCA lift fixtures produced during preparation. Use them to inspect compiled code and keep compiler inputs and dependencies in the declared conversion chain. Choose shared transformations in `global-opt/plan.json`, and implement reusable lowering and code generation in `conversion/` and `dialect/transforms/`.

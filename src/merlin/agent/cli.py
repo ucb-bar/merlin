@@ -27,8 +27,10 @@ import dataclasses
 import functools
 import json
 import logging
+import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 from merlin.agent import stages
 from merlin.agent.architect import (
@@ -130,6 +132,15 @@ def _run_stages(args: argparse.Namespace) -> int:
 
 @_command
 def _study(args: argparse.Namespace) -> int:
+    if args.prepared_inputs is None:
+        return _run_study(args)
+    from merlin.agent.preflight import prepared_environment
+
+    with patch.dict(os.environ, prepared_environment(args.study, args.prepared_inputs)):
+        return _run_study(args)
+
+
+def _run_study(args: argparse.Namespace) -> int:
     study = load_study(args.study, out=args.out, latest=args.plan or args.report)
     runs, problems = plan(study)
     if args.plan:
@@ -264,6 +275,16 @@ def _doctor(args: argparse.Namespace) -> int:
 
 
 @_command
+def _qualify(args: argparse.Namespace) -> int:
+    from merlin.agent import qualification
+
+    try:
+        return qualification.run(args)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ConfigError(str(error)) from error
+
+
+@_command
 def _final(args: argparse.Namespace) -> int:
     """Grade a stopped run's final tiers again, without agent turns."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -290,6 +311,7 @@ def register(commands) -> None:
     study = commands.add_parser("study", help="run every arm of a study, resuming where it stopped")
     study.add_argument("study", type=Path)
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
+    study.add_argument("--prepared-inputs", type=Path, help="use the pinned environment from a passing prep.json")
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
     study.add_argument("--out", type=Path, help="override the study's output directory (default: the newest unfinished "
@@ -297,6 +319,17 @@ def register(commands) -> None:
     study.add_argument("--parallel", type=_positive, metavar="N",
                        help="runs at once, each in its own process (default: the study's \"parallel\", else 1)")  # fmt: skip
     study.set_defaults(func=_study)
+    qualify = commands.add_parser("qualify", help="screen recipes and verify selected captures on pinned inputs")
+    checks = qualify.add_subparsers(dest="mode", required=True)
+    for name, description, specific in (
+        ("screen", "compare declared recipes on the visible cohort", ("workload", "calibration")),
+        ("quality", "check the deployed PyTorch export against FP32 on the holdout", ("capture", "floating", "deployed")),
+        ("interface", "check the lowered interface against deployed PyTorch on the holdout", ("capture", "lowered")),
+    ):
+        check = checks.add_parser(name, help=description)
+        for option in ("config", "design", "roster", "inputs", "out", *specific):
+            check.add_argument(f"--{option}", type=Path, required=True)
+        check.set_defaults(func=_qualify)
     status = commands.add_parser("status", help="summarize a run directory")
     status.add_argument("run_dir", type=Path)
     status.set_defaults(func=_status)

@@ -60,6 +60,7 @@ TOOLS = (
                     Param("repo", "path", "repository root (default: the workspace)", positional=True),
                     Param("count", "int", "number of programs (default 6)"),
                     Param("seed", "int", "fix the random programs, to reproduce a failure"),
+                    Param("families", "str", "program families to lower with the candidate's plan, comma-separated"),
                 ),
             ),
             Action(

@@ -1,0 +1,141 @@
+{
+  "schema": "merlin.study_preparation.v1",
+  "qualification": {
+    "workload": "resnet50",
+    "mapping": "matmul",
+    "visible_split": "visible",
+    "held_out_split": "sealed",
+    "recipes": [
+      {"id": "device_shared"},
+      {"id": "per_channel", "channels_per_scale": 1}
+    ]
+  },
+  "handoff": {
+    "corpus": {"required": ["numerical/**/lowered/lowering.json"]},
+    "packages": [
+      {
+        "bundle": "resnet50-recipe-validation/capture/bundle.json",
+        "lowering": "oot/gemmini/experiment/dispatch/resnet50-per-channel/lowering.json",
+        "optional": true
+      }
+    ],
+    "evidence": {
+      "qualification": {
+        "required": ["numerical/declared-workloads.json", "workload-coverage.json", "prep.json"],
+        "optional": [
+          "resnet50-held-out-quality.json",
+          "resnet50-recipe-screen/visible.json",
+          "resnet50-recipe-validation/held-out-host.json",
+          "resnet50-recipe-validation/held-out-interface.json"
+        ]
+      },
+      "resnet50_recipe": {
+        "optional": [
+          "resnet50-recipe-validation/capture/bundle.json",
+          "resnet50-recipe-validation/capture/recipe.json",
+          "resnet50-recipe-validation/qualification/bundle.json",
+          "resnet50-aten-lineage/capture/bundle.json",
+          "oot/gemmini/experiment/dispatch/resnet50-per-channel/forward/interface.mlir",
+          "oot/gemmini/experiment/dispatch/resnet50-per-channel/forward/dispatch-search.json",
+          "oot/gemmini/experiment/dispatch/resnet50-per-channel/forward/lowering.json"
+        ]
+      }
+    },
+    "targets": {
+      "gemmini": {
+        "spec": {
+          "required": ["oot/specs/gemmini/app.py", "oot/specs/gemmini/config.py", "oot/specs/gemmini/isa.py",
+                       "oot/specs/gemmini/nums.py", "oot/specs/gemmini/sources.json", "oot/specs/gemmini/sw.py"]
+        },
+        "rtl_facts": {"required": ["rtl/gemmini/facts.json"]},
+        "compiler_manifest": {"required": ["oot/gemmini-native/merlin-oot.json"]},
+        "functional_bundles": {"required": ["dispatch-replay/gemmini/resnet50-k16/bound/bundle/bundle.json"]},
+        "native_checks": {"optional": ["dispatch-replay/gemmini/resnet50-k16/verilator/verification.json"]},
+        "admission_indexes": {"optional": ["oot/gemmini/experiment/dispatch/aten-admission.json"]},
+        "promoted_plans": {
+          "optional": ["dispatch-selection/gemmini/selected-plan.json", "catalog-tuning/gemmini/selected-plan.json"]
+        },
+        "catalog_tuning": {"optional": ["catalog-tuning/gemmini/catalog-tuning.json"]}
+      },
+      "atlas": {
+        "spec": {
+          "required": ["oot/specs/atlas/app.py", "oot/specs/atlas/config.py", "oot/specs/atlas/isa.py",
+                       "oot/specs/atlas/nums.py", "oot/specs/atlas/sources.json", "oot/specs/atlas/sw.py"]
+        },
+        "rtl_facts": {"required": ["rtl/atlas/facts.json"]},
+        "compiler_manifest": {"required": ["oot/atlas/merlin-oot.json"]},
+        "functional_bundles": {
+          "optional": [
+            "dispatch-replay/atlas/resnet50-conv1-k32/bound/bundle/bundle.json",
+            "dispatch-replay/atlas/resnet50-full-k/bound/bundle/bundle.json",
+            "dispatch-replay/atlas/attention*/bound/bundle/bundle.json"
+          ]
+        },
+        "native_checks": {
+          "optional": [
+            "dispatch-replay/atlas/resnet50-conv1-k32/native/*/arc/verification.json",
+            "dispatch-replay/atlas/resnet50-full-k/native/*/arc/verification.json",
+            "dispatch-replay/atlas/attention-batch/native/**/verification.json"
+          ]
+        },
+        "source_operator_registry": {"required": ["numerical/atlas/source-registry/registry.json"]},
+        "admission_indexes": {
+          "optional": ["oot/atlas/experiment/dispatch/aten-admission.json",
+                       "oot/atlas/experiment/dispatch/precision-proposals.json"]
+        },
+        "promoted_plans": {
+          "optional": ["dispatch-selection/atlas/selected-plan.json",
+                       "dispatch-selection/atlas-full-k/selected-plan.json",
+                       "catalog-tuning/atlas*/selected-plan.json"]
+        },
+        "catalog_tuning": {"optional": ["catalog-tuning/atlas*/catalog-tuning.json"]}
+      },
+      "mx_gemmini": {
+        "spec": {
+          "required": ["oot/specs/mx_gemmini/app.py", "oot/specs/mx_gemmini/config.py", "oot/specs/mx_gemmini/isa.py",
+                       "oot/specs/mx_gemmini/nums.py", "oot/specs/mx_gemmini/sources.json", "oot/specs/mx_gemmini/sw.py"]
+        },
+        "rtl_facts": {"required": ["rtl/mx_gemmini/facts.json"]},
+        "compiler_manifest": {"required": ["oot/mx_gemmini/merlin-oot.json"]},
+        "additional_compilers": {
+          "optional": [
+            "dispatch-replay/mx_gemmini/packed-attention-full-k/spec/*.py",
+            "dispatch-replay/mx_gemmini/attention-tail-full-k/spec/*.py",
+            "oot/mx-packed-attention/merlin-oot.json",
+            "oot/mx-attention-tail/merlin-oot.json"
+          ]
+        },
+        "functional_bundles": {
+          "optional": [
+            "dispatch-replay/mx_gemmini/*/bound/bundle/bundle.json",
+            "dispatch-replay/mx_gemmini/*/matmul*/bundle/bundle.json"
+          ]
+        },
+        "native_checks": {
+          "optional": [
+            "dispatch-replay/mx_gemmini/native/verification.json",
+            "dispatch-replay/mx_gemmini/checkpoint-query-k32/native/verification.json",
+            "dispatch-replay/mx_gemmini/attention-batch/native/verification.json",
+            "dispatch-replay/mx_gemmini/*/matmul*/native/verification.json",
+            "numerical/mx-packed-formats/matmul_fp4/rtl/*/verification.json",
+            "numerical/mx-packed-formats/matmul_fp6_lut/rtl/*/verification.json"
+          ]
+        },
+        "packed_cpu_checks": {
+          "optional": ["numerical/mx-packed-formats/packed-format-corpus.json",
+                       "numerical/mx-adapted-upstream-replay.json"]
+        },
+        "source_operator_registry": {"required": ["numerical/mx_gemmini/source-registry/registry.json"]},
+        "admission_indexes": {
+          "optional": ["oot/mx_gemmini/experiment/dispatch/aten-admission.json",
+                       "oot/mx_gemmini/experiment/dispatch/precision-proposals.json"]
+        },
+        "promoted_plans": {
+          "optional": ["dispatch-selection/mx_gemmini/selected-plan.json",
+                       "catalog-tuning/mx_gemmini/selected-plan.json"]
+        },
+        "catalog_tuning": {"optional": ["catalog-tuning/mx_gemmini/catalog-tuning.json"]}
+      }
+    }
+  }
+}

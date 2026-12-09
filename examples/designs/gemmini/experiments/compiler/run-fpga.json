@@ -23,7 +23,8 @@
   "oot": {
     "target": "gemmini",
     "flavor": "xdsl",
-    "input": "merlin.prepared",
+    "input": "merlin_iface",
+    "accepts": ["dispatch", "dispatch_bias"],
     "design_input": "DESIGN",
     "levels": [
       "tile",
@@ -52,6 +53,8 @@
           "-m",
           "merlin.oot",
           "check",
+          "--input",
+          "merlin_iface",
           "--verdict",
           "--forbid",
           "three_panels",

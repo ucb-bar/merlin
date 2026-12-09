@@ -2,15 +2,20 @@
 
 import csv
 import json
+import shutil
 import xml.etree.ElementTree as ET
 
+import numpy as np
 import pytest
 from scripted import EXAMPLE
 
 from merlin.agent import ConfigError, RunError
+from merlin.agent.preflight import check_study_inputs, prepared_environment
 from merlin.agent.state import RoundRecord, RunState
 from merlin.agent.stats import quartiles, wilson
 from merlin.agent.study import arm_config, blocking, load_study, plan, progress_svg, run_study, write_results
+from merlin.common.digest import sha256_file
+from merlin.common.paths import repo_root
 
 
 def _study(tmp_path, arms, **extra):
@@ -30,6 +35,42 @@ def _study(tmp_path, arms, **extra):
     (tmp_path / "run.json").write_text(json.dumps(run))
     (tmp_path / "study.json").write_text(json.dumps({"name": "s", "run": "run.json", "arms": arms, **extra}))
     return load_study(tmp_path / "study.json", out=tmp_path / "out")
+
+
+def test_prepared_study_rejects_stale_inputs(tmp_path):
+    study = _study(tmp_path, [{"level": 1}])
+    fixture = repo_root() / "tests/fixtures/frontend/int8"
+    receipt = tmp_path / "prep.json"
+    environment = {"MERLIN_BUNDLE_RESNET50": "capture", "MERLIN_QUALIFY_BUNDLE": "qualification",
+                   "MERLIN_GEMMINI_FACTS": "facts", "MERLIN_RTL_FACTS": "facts"}
+    absolute = {key: str(tmp_path / value) for key, value in environment.items()}
+    shutil.copytree(fixture, tmp_path / "capture")
+    holdout = shutil.copytree(fixture, tmp_path / "qualification")
+    program = holdout / "programs/forward"
+    with np.load(program / "inputs.npz") as data:
+        inputs = dict(data.items())
+    key = next(key for key, array in inputs.items() if array.dtype.kind == "f")
+    inputs[key] += 1
+    np.savez(program / "inputs.npz", **inputs)
+    manifest_path = holdout / "bundle.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["programs"][0]["files"]["inputs.npz"]["sha256"] = sha256_file(program / "inputs.npz")
+    manifest_path.write_text(json.dumps(manifest))
+    facts = tmp_path / "facts/facts.json"
+    facts.parent.mkdir()
+    facts.write_text("{}\n")
+    record = check_study_inputs(study.path, absolute, facts.parent, "test", 2, 9, 8)
+    assert not record["compiler_preflight_passed"]
+    record = check_study_inputs(study.path, absolute, facts.parent, "test", 0, 9, 8)
+    assert record["compiler_preflight_passed"]
+    receipt.write_text(json.dumps(record | {"environment": environment}))
+    assert prepared_environment(study.path, receipt) == absolute
+    facts.write_text("{}\n\n")
+    with pytest.raises(ConfigError, match="MERLIN_GEMMINI_FACTS changed"):
+        prepared_environment(study.path, receipt)
+    study.run_config.write_text(study.run_config.read_text() + "\n")
+    with pytest.raises(ConfigError, match="configuration changed"):
+        prepared_environment(study.path, receipt)
 
 
 class FakeArchitect:

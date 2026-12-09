@@ -46,7 +46,7 @@ from string import Template
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
 from merlin.common.paths import env as config_env
-from merlin.oot.repository.manifest import INPUTS, PREPARED
+from merlin.oot.repository.manifest import IFACE, INPUTS, PREPARED
 
 __all__ = [
     "BoundInput",
@@ -220,6 +220,7 @@ class OotSpec:
     unit: str | None = None
     design_input: str | None = None
     input: str = PREPARED
+    accepts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -319,6 +320,18 @@ class RunConfig:
                 raise ConfigError("oot.levels must name at least one dialect level")
             if self.oot.input not in INPUTS:
                 raise ConfigError(f"oot.input must be one of {', '.join(INPUTS)}, not {self.oot.input!r}")
+            if self.oot.accepts:
+                from merlin.oot.repository.forms import parse_form
+
+                if self.oot.input != IFACE or len(set(self.oot.accepts)) != len(self.oot.accepts):
+                    raise ConfigError("oot.accepts must list distinct dispatch forms for merlin_iface")
+                try:
+                    for form in self.oot.accepts:
+                        if form == "dispatch_tile":
+                            raise ValueError("dispatch_tile is derived from the design's typed tile mappings")
+                        parse_form(form)
+                except ValueError as exc:
+                    raise ConfigError(f"oot.accepts: {exc}") from exc
         if self.oot and self.oot.design_input and self.oot.design_input not in self.inputs:
             raise ConfigError(f"design_input {self.oot.design_input!r} is missing from task.paths")
         if self.seed is not None and self.workspace_template is not None:
@@ -388,6 +401,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         unit=data.get("unit"),
         design_input=data.get("design_input"),
         input=str(data.get("input", PREPARED)),
+        accepts=tuple(str(form) for form in data.get("accepts", ())),
     )
 
 
