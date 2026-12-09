@@ -118,7 +118,10 @@ if HAS_XDSL:
                 )
                 # ReduceOp's custom printer omits its attribute dictionary entirely.
                 # Keep source provenance and transform contracts on reductions too.
-                if (op.name in {"linalg.yield", "linalg.reduce"} and op.attributes) or attributed_declaration:
+                # Loop metadata on an LLVM branch is an inherent attribute upstream; xDSL's custom form keeps
+                # it in the attribute dictionary, which upstream MLIR (strict properties) refuses to parse.
+                loop_metadata = op.name in {"llvm.br", "llvm.cond_br"} and "loop_annotation" in op.attributes
+                if (op.name in {"linalg.yield", "linalg.reduce"} and op.attributes) or attributed_declaration or loop_metadata:
                     self.print_generic_format = True
                 try:
                     super().print_op(op)

@@ -96,8 +96,8 @@ def native_streams(kernel, bases, tmp_path, emitters=None):
     import subprocess
 
     from xdsl.dialects import llvm
-    from xdsl.printer import Printer
 
+    from merlin.compiler.dialects.xdsl_context import text as module_text
     from merlin.compiler.lower.host.builder import PTR, FnBuilder
     from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
     from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
@@ -168,8 +168,8 @@ def native_streams(kernel, bases, tmp_path, emitters=None):
     ])
     lowered.verify()
     text, ir, library = (tmp_path / f"streams{suffix}" for suffix in (".mlir", ".ll", ".so"))
-    with text.open("w") as stream:
-        Printer(stream=stream).print_op(lowered)
+    # The printer production uses to hand LLVM-dialect text to mlir-translate.
+    text.write_text(module_text(lowered))
     subprocess.run([tools["mlir-translate"], "--mlir-to-llvmir", str(text), "-o", str(ir)],
                    check=True, capture_output=True)
     subprocess.run([tools["clang"], "-O1", "-shared", "-fPIC", "-Wno-override-module", str(harness), str(ir),
