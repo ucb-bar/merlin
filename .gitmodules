@@ -1,4 +1,7 @@
 [submodule "third_party/llvm-project"]
+	# LLVM main (24.0.0git) at eec153d7cb0f (2026-12-09): upstream development branch, not a release.
+	# Chosen over 23.1.x because the buffer-results-to-out-params fix (llvm#220232) is on main only.
+	# Building it needs CMake >= 3.31 (llvm/CMakeLists.txt).
 	path = third_party/llvm-project
 	url = https://github.com/llvm/llvm-project.git
 	shallow = true
