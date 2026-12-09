@@ -122,6 +122,20 @@ python examples/designs/atlas/experiments/mxu0_loop.py "$capsule" "$trial"
 env -u OPENAI_API_KEY -u CODEX_API_KEY merlin agent run "$trial/config.json" --run-dir "$trial/run"
 ```
 
+A fresh one-round author run on 2026-12-09 passed the basic capsule without
+manual edits. The same graded compiler passed the host-padded 7×17 by 17×11
+tail. All 77 live words matched the unpadded product and the other 947 words
+were zero. Each image ran in 3,183 Penguin model cycles and retired 41
+instructions.
+
+For the shared-weight row graph, Merlin discovered one packing candidate.
+The host interpreter executed both alternatives with the author's tile image
+in Penguin. Two dispatches and one packed dispatch produced identical BF16
+outputs. Giving the second product a distinct weight removed the packing
+candidate. Direct compilation of either whole row graph failed because the
+one-tile driver selects only an ordered finite dot. Consuming the row rewrite
+and emitting the surrounding host operations remains open.
+
 ## Generate and run the two dialect levels
 
 ```sh
