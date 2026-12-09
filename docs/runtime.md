@@ -22,6 +22,10 @@ merlin runtime run-oot "$OOT" tests/fixtures/frontend/session-int8 \
 
 The bundle defines three edges. The output of `encode` becomes the first input of `step`. The first `step` invocation reads its initial state and feeds its output back as the second invocation’s state. The final `step` output goes to `head`. The same interface accepts new inputs by phase name and runtime input ordinal. [Host/device assembly with a new seed](../examples/tutorials/08-host-device-ensamble.ipynb) · [Independent numerical test](../tests/integration/runtime/test_native_session_live.py)
 
+`merlin runtime run-host BUNDLE --design SPEC --engine spike --out DIR` compiles every phase for the RV64 CPU with upstream MLIR. The host-only bare-metal path promotes small static buffers to the stack and requires the remaining program to link against the configured runtime. The design selects the execution engine.
+
+`merlin runtime run-elf ELF --target gemmini --engine spike --engine verilator --sha256 DIGEST --out DIR` replays a self-checking harness on each selected pinned engine. It records the shared ELF digest, engine build identities, correctness, and cycles for timed engines in `elf-replay.json`. The executable must report its result using Merlin's harness protocol. [Runtime notebook](../examples/tutorials/10-runtime-and-execution.ipynb)
+
 For an interface-input compiler Merlin uses the selected dispatch forms. For a prepared-input compiler with a design, Merlin asks discovery whether it recognizes a direct, rewrite or conditional device candidate in the phase. It sends a candidate-bearing phase to the OOT and compiles a phase with no recognized candidates on the control CPU. The Gemmini example compiles two projections through the OOT and the final strided slice through upstream MLIR. A bare-metal host phase must be supported by the installed lowering passes and its linked runtime services. Merlin records placement and evidence per phase. [Placement](../src/merlin/runtime/host_phase.py) · [Assembly and execution](../src/merlin/runtime/native.py)
 
 A compiler repository may supply `runtime/host.json` for the native session.
@@ -47,8 +51,15 @@ The generated `session.elf` contains the phase implementations, initial argument
 
 For a backend with native image and host bindings, `assemble_regions` takes ordered operations with SSA reads and writes. It groups consecutive host operations and keeps device calls and explicit intrinsic boundaries in order. `link_regions` checks graph inputs, definitions and returns before binding any call. During execution, each result becomes the next consumer’s input and its slot is released after the final reader. `link_calls` applies the same execution contract across phases and application state updates. [Graph executor](../src/merlin/runtime/graph.py) · [Region and state tests](../tests/unit/runtime/test_graph.py)
 
-Atlas uses this interface for the mixed regions of each phase, and for the prefill/decode cache and denoising loop across phases. The Atlas OOT binds compiled host functions and synchronized NPU image invocations. The Atlas experiment uses its functional instruction model. This execution mode does not require a single RV64 ELF for the Atlas graph. [Atlas bindings](../../atlas-mlir/python/atlas_mlir_native/mixed.py) · [Runtime replay results](../REVIEW.md#executed-programs)
+Atlas uses this interface for the mixed regions of each phase, and for the prefill/decode cache and denoising loop across phases. The Atlas OOT binds compiled host functions and synchronized NPU image invocations. The Atlas experiment uses its functional instruction model. This execution mode does not require a single RV64 ELF for the Atlas graph. [Atlas design and runtime examples](../examples/designs/atlas/README.md)
 
+### Calling an OOT device image from MLIR
+
+`emit_image_call` checks that an OOT compile receipt belongs to the original `merlin_iface` and selected spec. It writes a typed `func.call` whose declaration names the `.bin` and compile receipt using paths relative to the MLIR file. The declaration pins the receipt by SHA-256. The receipt pins the image and ABI hashes, the spec, and the ISA encoding. Keep the MLIR and compile directory together when moving the artifacts.
+
+`image_binder` reads `runtime/device-image.json` from the OOT repository. Its `adapter` is a repo-relative Python file defining `bind_image(image, signature, *, design, **options)`. The adapter checks the typed signature against the generated buffer layout and returns a synchronous call accepting live argument bytes and a runtime context. `link_image_calls` uses the graph runtime to bind those calls, pass their actual results to consumers, and return the final outputs. This entry point supports straight-line MLIR containing device calls. Use the existing mixed-region API when the graph also contains host operations.
+
+The Atlas example compares the binary's register geometry, formats and buffer sizes with its selected spec and native encoder. The OOT adapter runs the binary through CIRCT Arc and reads back BF16 tensors. The notebook swaps two live inputs and checks that the outputs swap. [Atlas binary execution](../examples/tutorials/02b-dispatch-and-native-validation.ipynb#link-the-binary-to-a-typed-mlir-call)
 
 The [host/device assembly notebook](../examples/tutorials/08-host-device-ensamble.ipynb) emits
 a C11 session with typed prefill and decode entries and a checked C cache

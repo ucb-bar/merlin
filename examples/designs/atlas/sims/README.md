@@ -2,11 +2,11 @@
 
 One file per fidelity level. Each file lists every simulator for that level in preference order (`merlin.oot.sims`; see `../../gemmini/sims/README.md` for how a level is chosen). Option names are unique across designs, so `--engine` names one simulator anywhere. An option with `"driver": null` is declared but not runnable: Merlin lists it with its pin state and never chooses it. An option with `unavailable` has a driver but no build yet (an FPGA image not built); it is listed with that reason and never chosen either.
 
-| level | file | options, in order | status on this host |
+| level | file | options, in order | availability |
 |---|---|---|---|
-| functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declared, no driver yet; the checkout matches its pin |
-| cycle-approx | `cycle-approx.json` | `npu-model`: npu_model's tick-based performance model (`scripts/run.py --hardware_config DefaultHardwareConfig`) | declared, no driver yet; the checkout matches its pin |
-| cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` runs and matches its pin (chosen); `atlas-arc` declared, no driver yet |
+| functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declaration only |
+| cycle-approx | `cycle-approx.json` | `npu-model`: npu_model's tick-based performance model (`scripts/run.py --hardware_config DefaultHardwareConfig`) | declaration only |
+| cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` has a driver; `atlas-arc` is declaration only |
 | fpga-sim | `fpga-sim.json` | `firesim-atlas-tl100`: Penguin26 and its bring-up host on a shared F2 image. `firesim-atlas`: historical untethered recipe | TL100 requires the image owner’s manager or a compatible manager with image load permissions |
 
 `verilator-atlas` declares `"concurrency": 4, "cpus": 1` in its `run`: at most four of its runs at once on the host, across every Merlin process, each holding one slot of the host's CPU pool. The SoC is larger than Gemmini's, so the cap is lower (`docs/cpu-pool.md`).
@@ -18,68 +18,19 @@ The RTL comes from two repositories. [atlas-npu](https://github.com/ucb-bar/atla
 Building it once, with the chipyard-1.14.0 conda environment (Verilator 5.022, firtool 1.75.0) and no change to that shared checkout:
 
 ```sh
-git clone git@github.com:ucb-ee194-tapeout/bringup-chipyard.git atlas-chipyard && cd atlas-chipyard
+git clone https://github.com/ucb-ee194-tapeout/bringup-chipyard.git atlas-chipyard && cd atlas-chipyard
 git submodule update --init generators/{testchipip,rocket-chip,boom,rocket-chip-blocks,rocket-chip-inclusive-cache,icenet,constellation,bar-fetchers,shuttle,rerocc,hardfloat,diplomacy,tacit,atlas-npu} \
     tools/{cde,firrtl2,dsptools,rocket-dsp-utils,fixedpoint,DRAMSim2} sims/firesim
 git submodule update --init --recursive generators/saturn
 git -C generators/atlas-npu checkout main && git -C generators/atlas-npu submodule update --init dependencies/fpex dependencies/sp26-fp-units npu-model
 PATH=$CHIPYARD/.conda-env/bin:$CHIPYARD/.conda-env/riscv-tools/bin:$PATH RISCV=$CHIPYARD/.conda-env/riscv-tools \
-    make -C sims/verilator CONFIG=EE290SimConfig -j12      # about 21 minutes
+    make -C sims/verilator CONFIG=EE290SimConfig -j12
 ```
 
-atlas-npu's baremetal tests build with `make -C generators/atlas-npu/baremetal <test>` (the npu-model `uv` environment assembles them; the matmul golden generators also need numpy, numba and torch through `PYTHON=`). On this host `alu_basic` passes in 39 s of wall time, and `perf_mm_mxu0_64x64x64` passes all 1024 DRAM checks in 90 s (65,972 `mcycle`, MXU0 87 % utilised).
 
-## FireSim Penguin26 TL100
+## FPGA simulation
 
-The F2 image `agfi-01801609946571cda` uses a 500 MHz guest chip with no DRAM port.
-Its 32-bit serial TileLink connects to a 100 MHz bring-up host and a 16 GiB FASED
-memory model. The F2 bitstream was built at 30 MHz. The guest-visible and
-DMA-addressable ranges must be qualified separately before linking large programs.
-
-Stage the shared archive locally from the Merlin checkout.
-
-```sh
-python3 examples/designs/atlas/sims/prepare_tl100.py ARCHIVE \
-    --out out/experiments/atlas/tl100/platform \
-    --manager-driver /absolute/manager/path/driver-bundle.tar.gz
-```
-
-The staging command verifies the archive manifest and pinned driver, PMU and
-smoke payload hashes. Add the generated hwdb entry to the image owner's
-us-east-1 FireSim manager at revision `da2a1cbc`. Put the driver and the smoke
-workloads at the paths visible to that manager. The profile reserves the
-`fpga-run-atlas-tl100` wrapper name for this route. The installed west-region
-`fpga-run-elf` wrapper targets a different SoC and hardware configuration.
-
-Launch one `f2.6xlarge` slot using the manager's approved wrapper. Keep the
-run-farm teardown paired with the launch. Begin with the supplied `hello_world`,
-fixed PMU check and pop-NaN diagnostic, followed by a compiled device workload.
-Use CHIP ELFs with `PENGUIN26_EXIT_TOHOST=ON`. Save the hardware summary and
-UART output for each workload. Confirm the run used this profile's AGFI and
-that the guest reports the expected results. The 228-counter header at
-`sw/pmu_check-src/tile_pmu_platform.h` belongs to this image. Set
-`ATLAS_F2_PMU_PLATFORM` to the staged `platform.json` when packaging with
-the Atlas deployment CLI. The standalone `atlascc` checkout wraps this CLI in
-`tools/f2-pmu/build_payload.py`. See the
-[compiler pipeline and replay evidence](../../../../docs/atlas-tl100.md).
-
-Use `+max-cycles=2000000000 +fesvr-step-size=128` for smoke runs. The
-pinned FireSim scheduler parses `max-cycles` through `atoi`. The bundled driver
-also narrows that value to a signed 32-bit integer. A run that needs more
-cycles requires the manager's bounded wall-clock watchdog without a cycle
-plusarg, or a separately verified driver.
-
-After the compiled workload exits, use the manager's observed ELF digest and
-hardware summary to check the UART record against the exact kit.
-
-```sh
-python3 examples/designs/atlas/sims/check_tl100_run.py PLATFORM_DIR KIT_DIR UARTLOG HW_CFG_SUMMARY \
-    --tested-elf-sha256 DIGEST
-```
-
-The check requires the image identity, successful guest completion, every
-ordered PMU event, and the exact output hash. It emits a JSON receipt with both
-guest cycles and FireSim timing.
+The FireSim option in [fpga-sim.json](fpga-sim.json) requires a compatible manager, the declared hardware image, and permission to load it. The deployment scripts check the driver and platform pins and record the ELF identity and UART result. See `prepare_tl100.py --help` and `check_tl100_run.py --help` for their inputs.
 
 ## What a host sets
 

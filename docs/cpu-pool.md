@@ -8,8 +8,7 @@ parallelism from the CPU count, so together they asked for several times the mac
 
 ## What it counts
 
-- **Capacity.** `MERLIN_CPUS`, else the CPUs the process may run on (its affinity; 32 on this
-  machine). Every process on the host should see the same value.
+- **Capacity.** `MERLIN_CPUS`, else the CPUs the process may run on (its affinity). Every process on the host should see the same value.
 - **Slots.** One file per CPU in `<pool>/cpus/slot-<n>`. Holding a slot means holding an exclusive
   `flock` on its file. A process that dies, even by `kill -9`, releases its slots, because the
   kernel drops the lock with its last file descriptor. Nothing has to clean up.
@@ -44,8 +43,7 @@ parallelism from the CPU count, so together they asked for several times the mac
 
 ## Where it is and how to turn it off
 
-The pool lives in `<cache root>/cpu-pool` (see [cache.md](cache.md); on this machine
-`/work/merlin/tasks/merlin-release-clean-20261105/merlin/out/cached/cpu-pool`). Every process that
+The pool lives in `<cache root>/cpu-pool` (see [cache.md](cache.md)). Every process that
 shares a cache therefore shares a pool. `MERLIN_CPU_POOL=<dir>` moves it.
 `MERLIN_CPU_POOL=off` turns it off: slots and limits then never wait.
 
@@ -86,8 +84,4 @@ A simulator declares its host limits in its option's `run` in `examples/designs/
 `concurrency` is the most runs of that engine at once across every Merlin process on the host
 (absent: no cap beyond the pool). `cpus` is how many slots each run holds (default 1; more for a
 multi-threaded Verilator build). `merlin oot sims` prints both. A value that is not a positive
-integer makes the declaration invalid, and `merlin oot sims --check` exits 1. Measured on 32 gsim
-programs of the Gemmini fixture compiler (`--max-dim 32`), with the host also running about 20 CPUs
-of other work, two runs each: 77.0 s and 77.1 s with the previous 8 workers, 72.1 s and 69.6 s
-through the pool (16 gsim runs at once). The cycles were identical. One program takes 53 s on its
-own and starts second, so it sets the floor; with 16 simulators beside it, it slows to about 70 s.
+integer makes the declaration invalid. Use `merlin oot sims --check` to validate the declaration.

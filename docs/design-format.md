@@ -14,6 +14,8 @@ An `ISA` instruction row may also carry `compiler_use`: `{'policy': 'forbidden' 
 
 Address units carry byte sizes. Gemmini local rows contain 16 operand bytes or 64 accumulator bytes. Atlas VMEM operands use four-byte words, while vector storage also has a 32-byte line view. These units are explicit in `SOFTWARE.address_spaces`; consumers must not treat an encoded row, word or line address as a byte address.
 
+`SOFTWARE.storage_resources` optionally declares physical storage controlled by hardware, such as MX-Gemmini's scale memory. Each record gives `bytes`, `banks`, `row_bytes`, and the exact `rtl_fact` identifier in the CIRCT extraction. When RTL is supplied, Merlin requires the named storage fact and compares capacity, bank count, row width and bank depth. The schedule machine records the comparison in its provenance. These resources are outside the allocatable memories used for tile placement. Logical windows, banking conflicts and timing require their own checks.
+
 The enclosing schema is `merlin.design`. Each view carries its own schema (`merlin.design.sw`, `merlin.design.nums`, `merlin.design.isa`, `merlin.design.app`, and `merlin.design.config` for `config.py`) and the same target identity. `merlin.contracts.Design.validate()` checks the cross-references, instruction fields, controls, memory geometry, numerical signatures and test mappings. This is description validation, not a proof of correspondence with RTL.
 
 ## Authoring
@@ -56,40 +58,6 @@ The output is `program.mlir` plus `test.json`. MLIR uses an explicit signed exte
 
 The Gemmini description additionally includes a partial-tile case and the original `64x128` by `128x64` matrix requirement. Whole-model quality policies remain separate from the exact integer checks on these matrix cases. Dataset and checkpoint identities must be fixed before whole-model qualification.
 
-## Use the same files from SpecIR
-
-With SpecIR explicitly available in the selected environment:
-
-```sh
-python tests/integration/contracts/check_shared.py examples/designs/gemmini/spec --specir
-python tests/integration/contracts/check_shared.py examples/designs/atlas/spec --specir
-python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/spec --specir
-```
-
-The example loads the public files through `merlin.contracts.load_design`. It passes instruction and scalar records to the installed SpecIR codecs and compares their results with Merlin's implementations.
-
-Those checks establish that two consumers interpret the public records identically. They do not compare the records against the original authored design. For that second check, run the following in an environment containing both Merlin and the private source:
-
-```sh
-python tests/integration/contracts/check_source.py examples/designs/gemmini/spec --adapter examples/designs/gemmini/provenance/specir.py
-python tests/integration/contracts/check_source.py examples/designs/atlas/spec --adapter examples/designs/atlas/provenance/specir.py
-python tests/integration/contracts/check_source.py examples/designs/mx_gemmini/spec --adapter examples/designs/mx_gemmini/provenance/specir.py
-```
-
-`check_source.py` assembles the selected SpecIR design and compares instruction order, encodings, operand constraints, register effects and payloads alongside the configuration and facts selected by each adapter. It also imports the checked-in authored views and compares their word layouts with the source assembly. Atlas and Gemmini use `spec/isa_encoding.py` to assemble the catalog. Merlin reads Gemmini's encodings directly from the standalone specification.
-
-The report lists public encoding extensions, including Atlas's legacy `DMA_CONFIG_ANY.channel` field and MX-Gemmini's RTL payload subfields. Atlas's base address remains shared. The selected MX RTL has no decoder for `MX_READ_SMEM`, so Merlin marks that form disabled. Separate checks compare Gemmini's scalar equations and the MX native projection packet trace.
-
-To regenerate the machine dialects and a Gemmini reference case from the checked-in designs, run from the Merlin checkout:
-
-```sh
-for target in atlas gemmini mx_gemmini; do
-    merlin design machine "examples/designs/$target/spec" --out "out/tools/design-refresh/$target"
-done
-merlin design generate examples/designs/gemmini/spec --case partial_tiles \
-    --out out/tools/design-refresh/gemmini-cases/partial_tiles
-```
-
 ## Current scope
 
 | Consumer | Gemmini | Atlas | MX-Gemmini |
@@ -97,17 +65,22 @@ merlin design generate examples/designs/gemmini/spec --case partial_tiles \
 | Four-view loading and validation | Supported | Supported | Supported |
 | Instruction/payload records | 27 instructions | 99 instructions | 42 instructions |
 | Raw bounded integer matrix tests | Supported | Not applicable | Not applicable |
-| FP8/BF16 numerical execution | Not applicable | Explicitly unsupported | Explicitly unsupported |
-| Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | No registered arithmetic rule | No registered arithmetic rule |
-| Device compilation and execution | Raw, fused and batched matrix witnesses on Spike | Machine encoding cross-check | Unverified |
+| Floating-point tile checks | — | Ordered E4M3FN to BF16 on MXU1 | Block-scaled E4M3FN, packed FP4 and FP6 LUT to BF16 |
+| Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | Bound MXU1 tiles and partial retention | Bound MX tiles and FP8 shared-weight retention |
+| Device compilation and execution | Selected raw integer tiles and product cases | MXU1 floating tile witnesses on CIRCT Arc | Block-scaled floating tile witnesses on Rocket Verilator |
 
-MX-Gemmini separates floating-point numerical precision from packed operand storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts remain `None` with an explicit requirement, rather than guessed values. The capacity check does not establish bank-conflict freedom, native-loop legality, internal arithmetic layout, or space for scale/codebook windows.
+MX-Gemmini separates floating-point precision from packed storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts are recorded as `None`. The typed packed mapping checks the matrix storage and per-half scale and codebook capacity for multi-block reductions. The Rocket witnesses in [Notebook 02b](../examples/tutorials/02b-dispatch-and-native-validation.ipynb) show complete K64 reductions with block-major scales and one FP6 codebook per row or column pair.
 
 The standalone test runs Python with `-I -S` to load Gemmini's authored spec and the other two portable descriptions, generate a Gemmini integer test, and round-trip a snapshot.
 
 Instruction effects, aliasing, lifetimes and numerical equivalence must be bound and checked before these descriptions can justify fusion. A description's presence or a successful encoding check does not establish those properties. Unresolved requirements stay in their owning views, and unsupported numerical execution raises an error.
 
-The optional integration tests use `SPECIR_SOURCE` for Atlas and Gemmini and `SPECIR_MX_SOURCE` for MX-Gemmini. Set `SPECIR_PYTHON` to override the interpreter. The source revisions and projection scope are recorded in each design's `provenance/sources.json`.
+
+## Compare a spec with elaborated RTL
+
+`merlin circt extract` writes facts and their supporting CIRCT operations and RTL locations. Then run
+`merlin circt coverage FACTS_DIR --design SPEC --cca-target CCA_JSON --out coverage.json`.
+The report records checked spec values, values that lack RTL corroboration, and extracted storage, compute, and packed-input observations that could be bound in the spec. [RTL walkthrough](../examples/tutorials/02a-rtl-and-numerical-validation.ipynb)
 
 ## Export a portable snapshot
 
@@ -124,6 +97,5 @@ merlin oot new "$OUT/oot" --target gemmini --flavor xdsl --levels tile,isa --des
 
 Notebook 02 runs this export and replays the generated tests. Gemmini derives geometry, instruction records, the raw integer equations and workload inputs from the files in `spec/`. The standalone matrix case uses SHAKE256 inputs and checks the result against an independent mathematical product. The partial tile and three-panel cases use fixed seeds.
 
-Atlas and MX-Gemmini also accept `--specir-source` on `export`, `machine`, `generate`, `workload`, `inspect`, `capsules` and `oot new`. The option loads a trusted SpecIR checkout in a child process. The existing target bindings are under `src/merlin/contracts/specir/`.
 
 Gemmini's extended numerical and software views bind accumulator exits to ISA fields and workload regression policies. The runnable commands for machine dialect generation, PyTorch capture, ATen coverage, dispatch analysis and regression are in [Deriving compiler artifacts](design-derivation.md).

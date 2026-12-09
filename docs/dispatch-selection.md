@@ -15,31 +15,57 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
 
 Open `forward/dispatch-search.json`. Each **alternative** records the covered operations, site names, boundary tensor IDs, types, implementation parameters and design identity. Each **component** contains a baseline and compatible covers of the same sites. Each **representative** identifies a class and one occurrence to measure. `complete_for_candidates` says whether the local search exhausted that component's menu. The selected plan pins the input bundle, transformed IR, design, baseline and alternatives. Replay rechecks legality. A manually edited selection is a requested experiment.
 
+`placement.automatic.priority` controls the order of representative trials in the report. Set it to `"device_first"` to try covers with the largest increase in device operations first, with fewer device dispatches as the tie-breaker. Each `trial_queue` row records both changes from the incumbent. The default `"round_robin"` gives each representative class a first trial before its later choices. Both methods keep the incumbent until the measurement gates pass.
+
+An exported replay plan requires an exact program match. For a plan used across a study, set `placement.automatic.unmatched` to `"default"` to use the general placement policy for new programs while still applying pinned selections to matching programs.
+
+## Use an OOT catalog
+
+`merlin oot dispatch` uses the same catalog files as Notebook 02. Publish for a known bundle and selected design ahead of tuning. The catalog records the candidate regions, bounded covers and baseline under `REPO/experiment/dispatch/NAME`. Listing returns program-specific choice IDs. Replay emits the selected interface and checks it. Tuning first checks that the bundle, design, OOT manifest and regenerated baseline still agree with the catalog, then runs the paired measurement protocol.
+
+```sh
+merlin oot dispatch REPO NAME --design SPEC --publish BUNDLE
+merlin oot dispatch REPO NAME --design SPEC --program forward
+merlin oot dispatch REPO NAME --design SPEC --admission
+merlin oot dispatch REPO NAME --design SPEC --program forward --choice ID_A --choice ID_B --out out/replay
+merlin oot dispatch REPO NAME --design SPEC --runner RUNNER --budget 4 --repeats 3 --out out/tuning
+```
+
+An agent can use the listed choices to select legal substitutions without editing backend code. Repeat `--choice` to combine covers of distinct components and compatible residency edges. Merlin checks the composed interface against the saved CPU golden and writes a replayable plan. A guarded change to the program or its numerical policy requires a new catalog. The runner owns the simulator and timing scope. The catalog records independent interface checks and the selected plan records any choices that survived confirmation.
+
+`--admission` writes ATen lineage and conditional precision reports beside a saved catalog. It verifies the selected spec and the catalog's input hashes.
+
+The SmolVLA example in Notebook 02 pads a captured K113 attention reduction to four K32 instructions. It lists the three BF16 partial-residency edges, replays them together, and checks that the paired timing study promotes the same interface. The MX-Gemmini version of the tile uses four scale blocks in a single hardware loop. Its FP6 LUT encoding reserves an exact zero for the padded indices.
+
+For a source tile bound to an executable numerical contract, the report also lists `tile_reuse_candidates`. A plan can select candidate IDs with `placement.automatic.tile_reuse[program_key]`. Merlin rechecks the SSA dependencies and writes the requests as a `merlin_iface.tile_reuse` module attribute. Each tile retains its ordered arithmetic and output. A backend still decides the physical schedule and must verify lifetimes, including packed weights and their scales. The selected interface is checked bit for bit against the saved CPU golden before timing. With a runner, the remaining comparison budget after cover trials measures retention edges against separate tiles. Results appear under `tile_reuse_search`, with a fresh confirmation of the combined requests. The adapter requires a driver acknowledgement for measured reuse.
+
 ## What the compiler proves
 
 - The contraction matcher checks signed operand types, index maps, reduction, initial value, partial-sum bounds and the declared readout. It follows observable SSA uses to match column-bias preload, the rectifier and a uniform scaled, rounded, saturated exit. Rank-two and rank-three identity-indexed epilogues are supported. Failed readout matches identify the operation and failed guard.
 - A retained-operand dispatch requires the same SSA value on a retained side, sufficient target storage and a legal position for the dispatch. A previously computed tensor can qualify if it dominates the products.
-- A row-stacked dispatch groups rank-two raw products with identical RHS. Concatenating the left operands gives one larger matrix product, and slices restore every original output in order. Left operands can have different row counts. A second rule batches independent equal-shape products, including products with different weights. It packs both inputs into rank three, emits one batched contraction and splits the result. Packing and unpacking are visible in the interface and part of the timed forward. Both rules offer adjacent pairs and maximal compatible runs. Early consumers and intervening effects restrict the span.
+- A row-stacked dispatch groups rank-two raw products with identical RHS. Concatenating the left operands gives one larger matrix product, and slices restore every original output in order. Left operands can have different row counts. A second rule batches independent equal-shape products, including products with different weights. It packs both inputs into rank three, emits one batched contraction and splits the result. Packing and unpacking are visible in the interface and part of the timed forward. Both rules offer every contiguous subrun of two or more compatible products. Early consumers and intervening effects restrict the span.
 - A cost comparison groups alternatives by typed scalar operations, indexing, host producers and consumers, SSA aliasing, design, exit, storage and parameters. The group ID identifies a candidate for an experiment. Moving a decision to another site still requires a fresh timing of the combined program.
 
 Merlin derives the legal alternatives in [core discovery](../src/merlin/compiler/discovery/). The [global transformation library](../lib/transformations/global-opt/) can materialize guarded rewrites selected by an agent. The placement and comparison logic lives in `src/merlin/compiler/placement/`. The OOT compiler implements the physical schedule and the ABI.
 
 ## Run measurements
 
-The [fusion and dispatches notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb) checks fusion legality and plan replay. Its optional measurement cell prepares the [integration test adapter](../tests/fixtures/oot/measure_dispatch.py) for a paired run. To use your own timing adapter, point the CLI at its executable.
+The [fusion and dispatches notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb) checks fusion legality and plan replay. Its measurement cell calls Merlin's [RV64 measurement runner](../src/merlin/oot/grading/dispatch_measurement.py). The runner compiles both interfaces and executes them on the declared simulator with the same captured inputs and checked CPU goldens. To use another timing adapter, point the CLI at its executable.
 
 ```sh
-export MERLIN_DISPATCH_OOT=/path/to/compiler
-export MERLIN_DISPATCH_ENGINE=gsim
-merlin lower BUNDLE --design SPEC --dispatch-runner /path/to/timing-runner \
+merlin lower BUNDLE --design SPEC --dispatch-rv64 --dispatch-oot OOT --dispatch-engine gsim \
   --dispatch-budget 16 --dispatch-repeats 3 --out out/dispatch-study
 ```
 
 The budget counts representative comparisons **per program**. Each comparison runs both arms for each repeat, alternating their order. The runner measures a complete forward, including host, packing, device, transfer and synchronization work. The provided adapter uses the existing OOT compile, link, simulator and whole-phase byte-comparison harness. It binds normalized weight layouts and times the emitted RV64 program. A receipt names the ELF, engine fidelity and execution context. The simulator's fidelity determines what its cycle counter establishes.
 
+Use `merlin oot check-interfaces OOT BUNDLE --program PROGRAM --variant NAME FILE --mode rv64 --engine verilator --out DIR` to validate saved candidate interfaces on one captured case. Repeat `--variant` for additional candidates. `--mode tile --design SPEC` checks the generated virtual tile. `--mode image --design SPEC` validates the binary and its typed MLIR call, then invokes the OOT's independent device-image checker. Timing selection and numerical checks have separate receipts.
+
 Merlin first checks each distinct interface against the independent reference interpreter. It compares paired cycle ratios and provisionally transfers winning options to comparable sites. It measures the composed plan against the incumbent in fresh trials. A tie, a regression, or a refused confirmation keeps the incumbent. The report retains the samples, refusals and search limits. Representative search can miss combinations that only help together.
 
-A prepared-input driver receives `MERLIN_DISPATCH_CANDIDATES` during normal OOT compilation, including a `dispatch_search` member for that exact input. During a measured trial it also receives `MERLIN_DISPATCH_SELECTION`. Apply the selected regions to the identified input and include its `trial_sha256` in `compile.json` as `dispatch_trial_sha256`. The adapter requires this acknowledgement and checks the actual outputs. An interface-input driver receives the outlined program directly. The OOT's `global-opt/pipeline.json` continues to describe its own pass order.
+Notebook 02b checks physical shared-RHS choices on Gemmini, Atlas and MX-Gemmini. It also measures Atlas MXU1 retaining the rounded BF16 partial across complete K64 reductions for ResNet-50 and SmolVLA output tiles. The Atlas backend's Arc adapter measures a standalone Atlas interface against its stored BF16 outputs and includes device DMA in the core timing. Set `MERLIN_ATLAS_MEASURE_SPEC`, `ATLAS_MODELIR_ROOT`, `ATLAS_ARC_MODEL` and `ATLAS_ARC_STATE`, then use the backend's `tools/measure_dispatch.py` as `--dispatch-runner`. The Gemmini and MX-Gemmini examples use the RV64 adapter with the generated native backend and `--dispatch-engine verilator` or `--dispatch-engine verilator-mx`. The MX-Gemmini cases also run FP4 and FP6 LUT over a complete K64 TinyLlama attention tile. Both mappings read one E8M0 scale per row or column per K32 group and keep the ordered BF16 accumulator in the device across all four mesh windows.
+
+A prepared-input driver receives `MERLIN_DISPATCH_CANDIDATES` during normal OOT compilation, including a `dispatch_search` member for that exact input. During a measured trial it also receives `MERLIN_DISPATCH_SELECTION`. Apply the selected regions to the identified input and include its `trial_sha256` in `compile.json` as `dispatch_trial_sha256`. The adapter requires this acknowledgement and checks the actual outputs. An interface-input driver receives the outlined program directly. `dialect/transforms/pipeline.json` controls the target passes that run after each dialect conversion.
 
 A custom timing executable accepts a path to a `merlin.dispatch_trial.v1` request. It identifies the bundle, program, normalized bindings, original normalized IR, outlined interface, legal selection and their digests. The executable prints one JSON object with schema `merlin.dispatch_measurement.v1`, the request's `trial_sha256`, a stable `context_sha256` identifying compiler, hardware and timing protocol, a positive integer `cycles`, and `exact: true` after checking execution. Incompatible receipts fail validation. Unavailable or numerically incorrect implementations are recorded as refusals.
 

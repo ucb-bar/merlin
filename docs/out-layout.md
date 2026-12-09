@@ -55,38 +55,9 @@ In code, the places come from `merlin.common.paths`: `models_dir()`, `model_dir(
 goes to `out/experiments/misc/<config name>/`, unless the config says `"design": "<design>"`.
 A `run_dir` in the config, `--run-dir` on the command line, or a study's `"out"` / `--out` still wins.
 
-## Starting an experiment so it lands in the right place
+## Start or resume a run
 
-Put the config in `examples/designs/<design>/experiments/<name>/` and run it without a run directory:
-
-```sh
-merlin agent run examples/designs/gemmini/experiments/compiler/run.json --level 3
-#   -> out/experiments/gemmini/compiler/runs/20261130T142233Z-run/
-merlin agent run examples/designs/gemmini/experiments/compiler/run.json --resume
-#   -> the newest run of that config, continued
-merlin agent study examples/designs/gemmini/experiments/compiler/study.json
-#   -> out/experiments/gemmini/compiler/runs/20261130T150102Z-study/EL1/rep-0/ ...
-```
-
-Each launch is a new run. `merlin agent run --resume` and `merlin agent final` without `--run-dir`
-use the newest run of the config. Starting a study again continues its newest run until that run is
-`done` (every arm finished); after that, starting it again begins a new run. `--plan` and
-`--report` look at the newest run, whatever its status. Runs and studies started before this
-layout, under `out/agent/<name>` and `out/agent/studies/<name>`, are still found when the new place
-holds none.
-
-Python code that starts its own experiments uses `merlin.common.experiment`:
-
-```python
-from merlin.common import experiment
-
-run = experiment.start("gemmini", "compiler", config_path, {"weights": weights_path}, label="sweep")
-...                                   # write into run
-experiment.finish(run, "done")        # end time, status, size; compresses large logs
-```
-
-or `with experiment.recording(run_dir, config_path, inputs) as outcome: ...`, which records
-`failed` when the block raises.
+Run configurations under `examples/designs/<design>/experiments/<name>/` produce an output directory for that design and experiment. `merlin agent run CONFIG --resume` continues the latest run for the configuration. `merlin agent study STUDY --plan` previews the resolved study runs. Use `--run-dir` or the study's `--out` to select a different directory.
 
 ### experiment.json and run.json
 

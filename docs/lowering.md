@@ -82,18 +82,10 @@ There is one module per program, in **generic MLIR**. Upstream `mlir-opt --allow
 | `merlin_iface.dispatch(operands...)` | Runs its body on one unit. The body reads only its block arguments. Attributes: `unit` (a key of `merlin_iface.units`), `mapping` (the unit's mapping the region matched), `sites` (the contractions' `prov.region_id`), `resident` (operands stored in the bundle, so invariant across calls: pack once, keep on the unit), `resident_results` (results read only by later dispatches on the same unit) |
 | `merlin_iface.matmul(lhs, rhs[, bias])` | `i8 x i8 -> i32`, rank 2 or 3 with equal batch dimensions, computed as an exact sum. `bias` is `i32`, one per column, preloaded into the accumulator, and wraps in two's complement |
 | `merlin_iface.commit(acc) {epilogue, scale}` | The accumulator leaving the unit. `epilogue` is an ordered subset of `["relu", "scale"]`. `relu` is `max(acc, 0)` in `i32`. `scale` is `fptosi(min(max(roundeven(f32(acc) * scale), -128), 127))` to `i8`. It may carry `prov.int8_conversion` |
+| `merlin_iface.tile` | Bound tile calculation with a design and mapping contract, including its typed inputs and results |
 | `merlin_iface.yield(values...)` | The body's results |
 
 Everything outside a dispatch runs on the host. The signature is the normalized program's: stored weights are in their bound layouts, and `lowering.json` records the layouts (`normalized.weight_layouts`). Residency is intent; where a value physically lives is the target compiler's decision. `merlin.compiler.interface.verify` enforces these rules on every emitted module.
-
-### Compared with the full-model interface
-
-The previous full-model pipeline (merlin-full-model e7df771e8) emitted one interface module per compute group, using logical tensor names (`W`, `A0`, `Y0`), in a custom assembly that only its own parser read. Command buffers were spliced back into the program by role. Its partition came from four placement deciders that did not always agree (`routing.route_plan`, `system.place`, `compute_groups.TargetOracle`, `group_offload.plan`). It had two exactness proofs and three emitters. `merlin lower` changes this:
-
-- one placement, made from one legality source;
-- one emitter, which writes the whole program in one module;
-- generic MLIR syntax;
-- semantics written down once and implemented independently by the verifier.
 
 ## Outlining rules (materialize)
 
@@ -114,8 +106,7 @@ Outlining is refused, before anything changes, if an intermediate value of the r
 - `lowering.json` (`merlin.lowering`): the phases, the plan digest, unit design digests, normalization rewrites and weight layouts, transforms with rewrite counts, the interface census (dispatches and contractions per unit, host operations), the check, and the time per phase.
 - With `--stages`, inspect `normalized.mlir`, each `transform-NN-PASS.mlir` before cleanup, and
   `transformed.mlir` after cleanup when the plan requests transforms. Each transform record links
-  to its snapshot. A declined transform records the input it left in place. This follows the
-  per-pass inspection in the refactored Merlin tutorial at the `merlin-refactored` source pin.
+  to its snapshot. A declined transform records its reason.
 
 `DIR/plan.json` holds the resolved plan and `DIR/lowering.json` the summary.
 
@@ -128,45 +119,4 @@ The final check runs two programs under the independent numpy interpreter (`merl
 
 Dispatches run through `verification/interface.py`, which implements the semantics above from the definition. Every output must agree bit for bit. So must every recorded int8 conversion an output depends on, including those committed inside a dispatch. `--check each` also compares after every transform. `--check none` skips the comparison, for exploration loops that grade elsewhere.
 
-## Results on the release bundles
-
-These runs use full depth, real weights, and the Gemmini description, with no plan. Times are on one thread of this machine.
-
-| Program | Sites on Gemmini / host | Dispatches | Host ops | Int8 conversions compared | Check | Lower (normalize to emit) | Check time |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| ResNet-50 forward | 54 / 0 | 54 | 1879 | 50 | bit-exact | 4.6 s | 22 s |
-| TinyLlama prefill | 3675 / 0 | 3675 | 16992 | 221 | bit-exact | 71 s | 274 s |
-| TinyLlama decode | 3675 / 0 | 3675 | 17218 | 221 | bit-exact | 76 s | 77 s |
-| SmolVLA prefix_encode | 3134 / 0 | 3134 | 16057 | 328 | bit-exact | 68 s | 736 s |
-| SmolVLA flow_denoise | 2036 / 0 | 2036 | 9746 | 212 | bit-exact | 44 s | 66 s |
-| SmolVLA action_decode | 0 / 0 | 0 | 0 | 0 | bit-exact | 0 s | 0.3 s |
-
-Intake (admitting and preparing every program of the bundle) takes 3 s for ResNet-50, 110 s for TinyLlama and 99 s for SmolVLA. A whole TinyLlama run with its check takes 10 min and needs 4 GB of memory. SmolVLA prefix_encode has 3134 sites rather than its 3259 captured contractions because normalization merges 125 duplicate contractions.
-
-Every dispatch is a bare contraction. The protocol recipes' integer epilogue reaches the contraction's output path as follows:
-
-- a cast;
-- two unit-scale multiplies;
-- for convolutions, a reshape and a transpose;
-- an `f32` bias code added per channel;
-- one multiplier per 16 columns.
-
-Gemmini's description already declares a matching readout:
-- `readout_bindings.matmul.scaled` with `scale_columns = 16`;
-- an `i32` bias preload;
-- `relu_after_narrow`.
-
-The protocol recipes are derived from it. Discovery (`merlin.compiler.discovery.contraction`) only recognizes a uniform scalar scale and an `i32` bias argument, so it offers no fused variant for this IR form.
-
-Matching the form is the next legality rule, and it brings back the previous backend's absorbed epilogues (`bias_add`, `acc_scale_by_column`, `relu`). The rule needs three things:
-- matching through the layout change;
-- a bound, from the stored bias codes and the reduction length, showing that the `f32` bias add equals the unit's `i32` preload;
-- a per-column scale operand on `commit`.
-
-## Not covered yet
-
-- Device regions other than contractions (pooling, residual sums, window means). No design description declares one.
-- Repository side: `merlin oot` repositories accept `merlin_iface` (`"input": "merlin_iface"`). Each one declares its plan (`global-opt/plan.json`), its dispatch forms (`accepts`), its quantization schemes and its knobs; `merlin oot lower` lowers a bundle on those terms ([oot-repository-format.md](oot-repository-format.md#hooks-what-a-repository-declares-and-what-merlin-does-with-it)). No repository yet lowers a whole interface program; the probe and `qualify` hand it single dispatches.
-- Nothing here executes on a unit. The check is the reference interpreter.
-
-[Automatic dispatch selection](dispatch-selection.md) describes representative comparisons, numerical checks, bounded cost search, OOT timing and replay through `merlin lower --auto-dispatch`.
+See [the PyTorch-to-interface notebook](../examples/tutorials/01-pytorch-to-merlin-iface.ipynb) for executed artifacts and [the OOT format](oot-repository-format.md) for target compilation.

@@ -4,7 +4,7 @@ Start with the same four design views used by the compiler. The numerical format
 
 ## Generate and replay
 
-Use the environment containing Merlin, model2MLIR, PyTorch, TorchAO and the floating reference dependency `ml_dtypes`. The two accelerator examples use the same commands. Set `SPEC` to the design directory ending in `spec`, `TARGET` to its declared name, and `OOT` to a new repository directory.
+Use the environment containing Merlin, model2MLIR, PyTorch, TorchAO and the floating reference dependency `ml_dtypes`. The design examples use the same commands. Set `SPEC` to the design directory ending in `spec`, `TARGET` to its declared name, and `OOT` to a new repository directory.
 
 ```sh
 merlin oot new "$OOT" --target "$TARGET" --flavor xdsl --levels tile,isa --design "$SPEC"
@@ -43,7 +43,6 @@ The generated machine tests select the encoder mode for the design. For Atlas, `
 | `tiles/`, `convolutions/`, `floating/` | Applicable numerical cases for row packing, zero-padded patches, and quantized ordered tiles. Each includes executable inputs and output comparisons. |
 | Each program's `candidates.json` and `proof-index.json` | The covered operations, checked guards, e-graph, certificate hash and definition for each candidate. A conditional entry records the remaining assumptions. |
 | Sibling `tests/hardware/` | Results from a concrete OOT and simulator bound to the exact tested input. These runs require the backend and its toolchain. |
-| Sibling `tests/historical-capsules/` in the Gemmini example | Coverage and proof links for the frozen 159-case campaign, with missing source and unmatched programs counted explicitly. |
 
 ## What the proofs establish
 

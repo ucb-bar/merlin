@@ -49,7 +49,7 @@ A base may itself extend another base. A repository may also be a declared kerne
 
    ```json
    {"name": "oot-rvv", "loop": "compiler", "oot": {"target": "rvv", "flavor": "xdsl", "levels": ["vector", "isa"]},
-    "task": {"prompt_file": "task.md", "tools": ["oot"]}, "...": "grader, budget, codex as for any run"}
+    "task": {"prompt_file": "task.md", "tools": ["oot"]}, "loop": "compiler"}
    ```
 
    Every graded round is committed, and the result is tagged `version-<n>` in `<run_dir>/oot.git`. A base should declare `accepts`, `units` and the `operations` it lowers, so extensions can claim or replace them.
@@ -72,10 +72,3 @@ A base may itself extend another base. A repository may also be a declared kerne
 4. **Publish:** `python -m merlin.oot export <run_dir> <dest>` gives a normal repository with every round and version.
 
 Each version records in `experiment/reproduce.json` the base it was built on (source, ref, commit), next to the model, effort, budget and repository commits. `tests/unit/oot/test_oot_composition.py`, `tests/unit/agent/test_agent_compiler.py` and `tests/integration/oot/test_oot_live.py` exercise all of this, including a C++ base and extension built together.
-
-## Relation to iris and kodiak
-
-The `handwritten-implementation` branches of rvv-mlir, iris-mlir and kodiak-mlir compose the same way through `backend.toml` (`merlin.backend_composition.v1`): `base_target`, operations with `add`/`replace`/`alternative`/`disable`, and an RVV submodule pinned by commit. Two things differ:
-
-- **Ownership:** there it was validated by a Merlin function that no longer exists under the name the repositories import. Here Merlin resolves it in core.
-- **What gets composed:** those repositories compose kernel routes over prepared linalg and define no dialects. Here each layer contributes dialect levels to one chain.

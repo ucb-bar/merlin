@@ -30,14 +30,16 @@ python tools/run_tile.py tests/tile/mxu0_matmul.mlir mxu0_matmul activation.bin 
 
 Handwritten Atlas at `4ecd6947` uses opaque virtual FP8 and BF16 tile types and a unit attribute. The generated MXU0 specialization uses ranked MLIR tensors and an implicit unit. The experiment compared type acceptance, ordinary physical stream acceptance and emitted words against the handwritten tools. For numerical execution it compared the generated xDSL result with a separate exact-rational oracle and the donor program running on a CIRCT model of AtlasCore. The generated OOT leaves virtual-to-machine lowering, allocation and schedule timing to the backend. LLVM block target proofs and MXU1 virtual semantics are outside this comparison.
 
+MXU1's generated tile op takes a BF16 seed. The native dispatch notebook compares xDSL execution and Atlas Arc against a PyTorch golden for the full K64 reduction of a live ResNet-50 output tile. It links machine programs and paired timings for reloading and retaining the rounded partial. [Notebook 02b](../../tutorials/02b-dispatch-and-native-validation.ipynb)
+
 ## RTL facts
 
 `merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This is not the revision pinned by the specification.
 
 ```sh
 export MERLIN_FIRTOOL=... MERLIN_CIRCT_OPT=...   # firtool and circt-opt of one CIRCT build
-merlin circt extract --fir path/to/AtlasCore.fir --top AtlasCore --source-root / \
-  --command 'AtlasCore/scalar/decoder:io_instr' --name atlas --out out/tools/circt/atlas
+merlin circt extract --design examples/designs/atlas --fir path/to/AtlasCore.fir \
+  --source-root / --out out/tools/circt/atlas
 merlin circt show out/tools/circt/atlas command.io_instr
 ```
 
