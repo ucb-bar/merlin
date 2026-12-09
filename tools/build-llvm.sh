@@ -2,6 +2,9 @@
 # Build the pinned LLVM/MLIR (third_party/llvm-project) that Merlin's native verification and
 # C++ repositories use: mlir-opt, mlir-translate, clang, FileCheck and MLIR's CMake package.
 #
+# The pin is LLVM main (24.0.0git), whose llvm/CMakeLists.txt requires CMake >= 3.31; an older
+# CMake fails at configure time. Put a newer one on PATH (for example `pip install cmake ninja`).
+#
 # usage: tools/build-llvm.sh [PREFIX]
 #   PREFIX defaults to $MERLIN_OUT_ROOT/toolchains/llvm (out/toolchains/llvm). The build tree is
 #   PREFIX/../llvm-build. Afterwards set MERLIN_MLIR_INSTALL=PREFIX in the root .env.

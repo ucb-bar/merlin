@@ -6,7 +6,7 @@ The repository includes design examples for [Gemmini](examples/designs/gemmini/)
 
 ## Install and try it
 
-Use Python 3.10 or newer. From the repository root:
+Use Python 3.11 or newer. From the repository root:
 
 ```sh
 uv venv .venv

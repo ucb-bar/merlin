@@ -174,7 +174,7 @@ def dispatch_egraph(design, module, report, *, entries=None):
 
     source = original.sym_name.data
     rendered = {}
-    # These two upstream Func operations lack Python classes in xDSL 0.72.
+    # These two upstream Func operations lack Python classes in xDSL 0.75.
     # The function type comes from the same verified source for every outlined clone.
     context = ir.context()
     constant_op = context.get_op("func.constant")
