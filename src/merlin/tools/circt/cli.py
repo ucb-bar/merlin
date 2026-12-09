@@ -5,23 +5,36 @@ from __future__ import annotations
 from pathlib import Path
 
 from merlin.tools.circt import api
+from merlin.tools.circt.configuration import extraction_options
 from merlin.tools.circt.report import listing
 
 
 def register(commands) -> None:
     p = commands.add_parser("extract", help="lower RTL with CIRCT and extract facts with their source lines")
-    given = p.add_mutually_exclusive_group(required=True)
+    given = p.add_mutually_exclusive_group()
     given.add_argument("--fir", type=Path, help="elaborated FIRRTL")
     given.add_argument("--hw", type=Path, help="generic HW IR with locations (skips lowering)")
-    p.add_argument("--top", required=True, help="module whose closure is analyzed")
-    p.add_argument("--source-root", type=Path, required=True, help="directory source locators are relative to")
-    p.add_argument("--command", action="append", default=[], metavar="PATH:PORT",
+    p.add_argument("--design", type=Path, help="design directory containing circt.json")
+    p.add_argument("--input-mode", choices=("auto", "fir", "hw"), help="choose the input for a configured design")
+    p.add_argument("--top", help="module whose closure is analyzed")
+    p.add_argument("--source-root", type=Path, help="directory source locators are relative to")
+    p.add_argument("--command", action="append", metavar="PATH:PORT",
                    help="command source, e.g. Top:io_cmd_bits_* or Top/core/decoder:io_instr (repeatable)")
+    p.add_argument("--packed-input", action="append", metavar="PATH:PORT",
+                   help="indexed packed input group at PATH, with an optional port-prefix wildcard (repeatable)")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--name", help="design name shown in the report")
     p.add_argument("--firtool")
     p.add_argument("--circt-opt")
+    p.add_argument("--no-html", action="store_true", help="write machine-readable facts only")
     p.set_defaults(func=_extract)
+
+    p = commands.add_parser("coverage", help="compare extracted RTL facts with the spec")
+    p.add_argument("facts", type=Path, help="directory written by extract")
+    p.add_argument("--design", type=Path, required=True)
+    p.add_argument("--cca-target", type=Path, required=True, help="CCA machine and command bindings")
+    p.add_argument("--out", type=Path, required=True, help="JSON report path")
+    p.set_defaults(func=_coverage)
 
     p = commands.add_parser("show", help="print a fact with its IR ops and source excerpts")
     p.add_argument("out", type=Path, help="directory written by extract")
@@ -31,13 +44,46 @@ def register(commands) -> None:
 
 
 def _extract(args) -> int:
-    facts = api.extract(top=args.top, out=args.out, source_root=args.source_root, fir=args.fir, hw=args.hw,
-                        commands=args.command, name=args.name, firtool=args.firtool, circt_opt=args.circt_opt)
+    if args.design is not None:
+        options = extraction_options(args.design.name, design=args.design, fir=args.fir, hw=args.hw,
+                                     source_root=args.source_root, mode=args.input_mode,
+                                     firtool=args.firtool, circt_opt=args.circt_opt)
+    else:
+        if not (args.top and args.source_root and (args.fir or args.hw)) or args.input_mode:
+            raise ValueError("pass --design, or supply --top, --source-root and --fir or --hw")
+        options = {"source_root": args.source_root, "fir": args.fir, "hw": args.hw,
+                   "firtool": args.firtool, "circt_opt": args.circt_opt}
+    for key, value in (("top", args.top), ("name", args.name), ("commands", args.command),
+                       ("packed_inputs", args.packed_input)):
+        if value is not None:
+            options[key] = value
+    facts = api.extract(out=args.out, html=not args.no_html, **options)
     kinds = {}
     for f in facts.facts:
         kinds[f.kind] = kinds.get(f.kind, 0) + 1
     print(f"{facts.design}: " + ", ".join(f"{n} {k}" for k, n in kinds.items()))
-    print(f"wrote {args.out / 'facts.json'} and {args.out / 'report.html'}")
+    outputs = [args.out / "facts.json"]
+    if not args.no_html:
+        outputs.append(args.out / "report.html")
+    print("wrote " + " and ".join(map(str, outputs)))
+    return 0
+
+
+def _coverage(args) -> int:
+    from merlin.common.digest import write_pretty_json
+    from merlin.compiler.schedule import from_design
+    from merlin.contracts import load_design
+    from merlin.contracts.hardware.facts import derive
+    from merlin.tools.cca.lifting import load_target
+    from merlin.tools.circt.coverage import rtl_coverage
+
+    facts, _ = api.load(args.facts)
+    design = load_design(args.design)
+    target = load_target(args.cca_target, args.facts)
+    machine = from_design(design, facts, commands=target)
+    hardware = derive(design, facts)
+    write_pretty_json(args.out, rtl_coverage(design, facts, target, machine, hardware), mkdir=True)
+    print(args.out)
     return 0
 
 

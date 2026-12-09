@@ -1,0 +1,5 @@
+{
+  "name": "atlas",
+  "top": "AtlasCore",
+  "commands": ["AtlasCore/scalar/decoder:io_instr"]
+}

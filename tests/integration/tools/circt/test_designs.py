@@ -19,12 +19,13 @@ from merlin.tools.circt import api
 SPECS = Path(__file__).parents[4] / "examples/designs"
 
 
-def _design(name: str, top: str, command: str, tmp_path_factory):
+def _design(name: str, top: str, command: str, tmp_path_factory, *, packed_inputs=()):
     fir, root = os.environ.get(f"MERLIN_{name}_FIR"), os.environ.get(f"MERLIN_{name}_SOURCE_ROOT")
     if not fir or not root:
         pytest.skip(f"set MERLIN_{name}_FIR and MERLIN_{name}_SOURCE_ROOT")
     out = tmp_path_factory.mktemp(name.lower())
-    return api.extract(top=top, out=out, source_root=Path(root), fir=Path(fir), commands=[command])
+    return api.extract(top=top, out=out, source_root=Path(root), fir=Path(fir), commands=[command],
+                       packed_inputs=packed_inputs)
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +35,8 @@ def gemmini(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def gemmini_mx(tmp_path_factory):
-    return _design("GEMMINI_MX", "Gemmini", "Gemmini:io_cmd_bits_*", tmp_path_factory)
+    return _design("GEMMINI_MX", "Gemmini", "Gemmini:io_cmd_bits_*", tmp_path_factory,
+                   packed_inputs=["Gemmini/mx_requantizer/quantLut:io_lut_write_*"])
 
 
 @pytest.fixture(scope="module")
@@ -101,6 +103,17 @@ def test_gemmini_mx_storage_and_mesh(gemmini_mx):
     assert (scales["banks"], scales["total_bytes"]) == (8, 16 * 1024)
     (mesh,) = (f.value for f in gemmini_mx.of_kind("compute"))
     assert (mesh["unit"], mesh["count"], mesh["shape"]) == ("Multiplier2x2", 1024, [16, 16, 2, 2])
+
+
+def test_gemmini_mx_lut_record_layout(gemmini_mx):
+    records = {fact.value["ports"]: fact for fact in gemmini_mx.of_kind("packed_record")}
+    assert set(records) == {f"io_lut_write_{side}_bits_data" for side in ("act_in", "act_out", "weight")}
+    for fact in records.values():
+        assert fact.value["module"] == "QuantLut"
+        assert (fact.value["records"], fact.value["record_bits"]) == (64, 96)
+        assert (fact.value["entries_per_record"], fact.value["entry_bits"]) == (16, 6)
+        assert fact.value["offsets"] == list(range(0, 96, 6))
+        assert all("QuantLut.scala" in str(evidence.rtl[0]) for evidence in fact.evidence[:-1])
 
 
 def test_gemmini_storage_and_mesh(gemmini):

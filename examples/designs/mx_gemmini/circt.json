@@ -1,0 +1,7 @@
+{
+  "name": "gemmini-mx",
+  "top": "Gemmini",
+  "commands": ["Gemmini:io_cmd_bits_*"],
+  "packed_inputs": ["Gemmini/mx_requantizer/quantLut:io_lut_write_*"],
+  "env_target": "gemmini_mx"
+}
