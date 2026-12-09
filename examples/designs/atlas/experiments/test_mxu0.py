@@ -28,3 +28,17 @@ def test_generated_mxu0_in_rust(tmp_path):
     report = verify(Path(oot), tmp_path / "mxu0")
     assert report["engine_build"]["pinned"]
     assert report["outcome"]["passed"] and report["checked_bf16_words"] == 1024
+
+
+def test_captured_programs_in_penguin(tmp_path):
+    atlas_bin = os.environ.get("MERLIN_TEST_ATLAS_BIN")
+    if not atlas_bin:
+        pytest.skip("set MERLIN_TEST_ATLAS_BIN and the pinned Penguin bindings")
+    from penguin_capsules import study
+
+    out = tmp_path / "capsules"
+    results = study(Path(atlas_bin), out)
+    for name in ("basic", "tail", "rounding"):
+        assert results[name]["checked_words"] == 1024 and results[name]["engine_build"]["pinned"]
+    assert [len(results["fusion"][name]) for name in ("two-tiles", "row-packed")] == [2, 1]
+    assert results["fusion"]["distinct_weights_refused"]

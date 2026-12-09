@@ -11,7 +11,7 @@ import subprocess
 
 import numpy as np
 
-from merlin.compiler.discovery.finite_dot import finite_dot_candidates
+from merlin.compiler.discovery import discover
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
@@ -85,15 +85,17 @@ def check_receipt(directory):
     assert report["halted"] and report["inputs_and_guard_preserved"]
 
 
-def execute(design, capsule, out, *, atlas_bin, llvm_bin, linker, core, state):
-    from mlc.backends import cosim_atlas
+def run(*command):
+    return subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE).stdout
 
-    # Tie framework results and quantized operand bytes to the same saved capture.
-    replay(capsule)
+
+def lower_tile(design, capsule, out, atlas_bin, *, pipeline):
+    """Bind the captured recurrence to the generated tile, then compile its physical ABI."""
     mapping, tile, source = _virtual(design, capsule)
     module = ir.parse((capsule / "program.mlir").read_text())
     module.verify()
-    matches = [c for c in finite_dot_candidates(design, module) if c["mapping"] == mapping]
+    candidates = discover(design, module)
+    matches = [c for c in candidates.get("conditional_candidates", ()) if c["mapping"] == mapping]
     if len(matches) != 1:
         raise ValueError("expected one source recurrence matching the virtual tile")
     witness, = matches
@@ -101,15 +103,14 @@ def execute(design, capsule, out, *, atlas_bin, llvm_bin, linker, core, state):
     if list(ops[-1].operands) != [ops[i].results[0] for i in [*witness["operand_ops"], witness["root"]]]:
         raise ValueError("capsule outputs must expose the two actual source operands and their ordered product")
     out.mkdir(parents=True, exist_ok=False)
+    (out / "candidates.json").write_text(json.dumps(candidates, indent=2) + "\n")
     (out / "source-witness.json").write_text(json.dumps(witness, indent=2) + "\n")
     virtual = out / "virtual.mlir"
     virtual.write_text(source)
-    def run(*command):
-        return subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE).stdout
     opt = atlas_bin / "atlas-opt"
     emitter = atlas_bin / "atlas-emit"
     machine = out / "machine.mlir"
-    machine.write_text(run(opt, "--verify-atlas-virtual-stream", "--lower-atlas-virtual-to-machine", virtual))
+    machine.write_text(run(opt, *pipeline, virtual))
     run(opt, "--verify-atlas-generated-schedule", "--verify-atlas-machine-stream", machine, "-o", "/dev/null")
     words = [int(v, 16) for v in run(emitter, machine).splitlines()]
     decoded = [decode(design.isa["instructions"], w) for w in words]
@@ -119,6 +120,17 @@ def execute(design, capsule, out, *, atlas_bin, llvm_bin, linker, core, state):
     if active_stages != [stages["load_weights"], stages["first_product"], stages["readout"]]:
         raise ValueError("physical stream disagrees with the declared weight/product/readout protocol")
     (out / "decoded.json").write_text(json.dumps(decoded, indent=2) + "\n")
+    return mapping, tile, words, active_stages
+
+
+def execute(design, capsule, out, *, atlas_bin, llvm_bin, linker, core, state):
+    from mlc.backends import cosim_atlas
+
+    replay(capsule)
+    mapping, tile, words, active_stages = lower_tile(
+        design, capsule, out, atlas_bin, pipeline=["--verify-atlas-virtual-stream", "--lower-atlas-virtual-to-machine"])
+    opt, emitter = atlas_bin / "atlas-opt", atlas_bin / "atlas-emit"
+    machine = out / "machine.mlir"
     llvm = out / "program.llvm.mlir"
     ll = out / "program.ll"
     obj, elf = out / "program.o", out / "program.elf"

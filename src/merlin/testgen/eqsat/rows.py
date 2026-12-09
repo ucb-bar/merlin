@@ -53,6 +53,16 @@ class _TileRowFunctions(InterpreterFunctions):
         return (b"".join(args),)
 
 
+def evaluate_rows(program, args, tile_functions):
+    """Execute the chosen tile implementation, with row slices and concatenation on the host."""
+    intr = Interpreter(program)
+    intr.register_implementations(FuncFunctions())
+    intr.register_implementations(tile_functions)
+    intr.register_implementations(_TileRowFunctions())
+    function, = program.ops
+    return intr.call_op(function.sym_name.data, args)[0]
+
+
 def tile_row_experiment(design, mapping_name: str, directory: Path, source_path: Path | None = None, inputs=None):
     """Emit a real xDSL e-graph and execute its original and packed virtual-tile choices."""
     mapping = design.software["mappings"][mapping_name]
@@ -98,14 +108,6 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
     if inputs is None:
         return report
 
-    def evaluate(program, args):
-        intr = Interpreter(program)
-        intr.register_implementations(FuncFunctions())
-        intr.register_implementations(tile.TileFunctions())
-        intr.register_implementations(_TileRowFunctions())
-        function, = program.ops
-        return intr.call_op(function.sym_name.data, args)
-
     result_bits = fmt[reduction["result"]]["bits"]
     function, = alternatives[0].ops
     if len(function.function_type.outputs) != 1 or function.function_type.outputs.data[0] != op.results[0].type:
@@ -113,7 +115,7 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
     names = ([f"arg{i}.bin" for i in range(len(function.args))] if source_path else
              ["a0.bin", "a1.bin", "weight.bin"])
     args = tuple((Path(inputs) / name).read_bytes() for name in names)
-    outputs = [evaluate(module, args)[0] for module in alternatives]
+    outputs = [evaluate_rows(module, args, tile.TileFunctions()) for module in alternatives]
     if outputs[0] != outputs[1] or len(outputs[0]) * 8 != m * n * result_bits:
         raise ValueError("row packing changed the output tile")
     (directory / "output.bin").write_bytes(outputs[0])

@@ -49,40 +49,46 @@ functional runs are not performance measurements or RTL validation. Removing
 the delays, changing one expected byte, exhausting the cycle limit, and issuing
 an illegal instruction were each checked to fail.
 
-## Small test set and discovery boundary
+## Captured MXU0 capsules in Penguin
 
-The tutorials' sequence applies: inspect the spec and RTL facts, generate the
-OOT dialects, derive candidates, publish applicable tests, then execute them
-against independent outputs. The existing `merlin design generate` integer
-oracle does not implement Atlas's floating-point reductions. Use
-`merlin.testgen.quantization.floating.capture` for a frontend FP8/BF16 capsule;
-it requires the capsule frontend revision in `sources.lock.json` and TorchAO.
-The first physical case above deliberately starts at the generated tile level.
+Use the pinned `model2mlir-capsules` frontend from `sources.lock.json` and
+its quantization dependencies in a Merlin environment with the
+`float-reference` extra. The run below used Python 3.12, CPU PyTorch 2.10.0,
+TorchAO 0.17.0 and atlas-mlir `794b8706`. The Rust binary uses the separate
+libtorch build described above.
 
-Keep the first study to six cases, rather than a full workload suite:
+```sh
+python examples/designs/atlas/experiments/penguin_capsules.py \
+  --atlas-bin /path/to/atlas-mlir/build/bin "$TMPDIR/atlas-capsules"
+```
 
-| Case | Obligation and current status |
+For each capture, Merlin checks the exported PyTorch function, model2MLIR
+program and generated tile on the same operands. Discovery must find one MXU0
+candidate whose operands and result are the three returned SSA values. The
+existing Atlas adapter binds that tile to the physical ABI. Atlas-mlir compiles
+it with `--atlas-compile` and emits instructions for Penguin. The run checks
+the full BF16 readback against both the captured framework result and an
+independent NumPy oracle, and verifies both output guards.
+
+| Case | Observation |
 | --- | --- |
-| MXU0 basic tile | Generated tile and Rust execution match an independent BF16 oracle; implemented here. |
-| MXU1 basic tile | Needs its own anchored accumulation oracle and virtual semantics; MXU0's rounding rule cannot be reused. |
-| Tail tile | Zero-pad an M=7, N=11, K=17 product; check valid elements and padded output. Follow-up. |
-| Numerical boundary | Preserve per-MAC BF16 rounding and K order; flush exponent-zero inputs and reject exponent 15. First order-sensitive dot executes here; broader boundary coverage is follow-up. |
-| Accepted fusion | Existing `experiments/row_packing.py` derives two half-row tiles with shared weights → one packed tile and checks 1,024 output words in the generated interpreter. |
-| Rejected fusion | Existing row-packing guards reject different weights or invalid slices; reassociating K changes the BF16 result and is not a legal row-packing rule. |
+| Basic | All 1,024 BF16 words match for a finite FP8 input tile. |
+| Tail | A 7×17 by 17×11 product matches its unpadded reference in all 77 live cells. Every padded result word is zero. The host pads the inputs before capture. |
+| Rounding | Two output columns accumulate the same three products in different orders. The machine returns BF16 zero for `256 + 1 − 256` and one for `256 − 256 + 1`. |
+| Shared weights | Merlin generates two equivalent IR programs. One dispatches two matmuls, the other dispatches one. Both produce the same 1,024 expected BF16 words. The interpreter executes the row slices and concatenation on the host. |
+| Distinct weights | The same row-packing rule refuses to fuse the two products when their weight SSA values differ. |
+| MXU1 | Its anchored accumulation requires a separate virtual mapping and oracle. |
 
-`compiler/discovery` reports the row-packing alternative as a rewrite candidate.
-An ordered source FP8/BF16 recurrence can produce an `ordered-finite-dot`
-**conditional** candidate: finite operands and agreement of the rounding step
-remain obligations. These are distinct from directly dispatchable regions in
-the integer partition enumerator. The row-packing example has one rewrite and
-no directly dispatchable regions. Do not interpret that as enumeration of all
-legal Atlas placements. Proof emission also does not mean Lean has checked it.
+Each case saves its capture, conditional candidate, virtual and physical MLIR,
+encoded program, Penguin report and readback. The fusion directory also saves
+the e-graph and both alternatives. `results.json` records the compiler hashes,
+engine pins and executed image hashes. The finite-dot candidate remains
+conditional outside the checked inputs.
 
-The existing spec generates 99 ISA encodings and one executable virtual mapping,
-MXU0; the OOT lowering hooks remain placeholders. RTL extraction uses the
-separate flow below and requires actual elaborated FIRRTL. No fresh Atlas RTL
-elaboration was available for this Rust smoke run, so its success does not
-qualify the historical RTL facts against the selected simulator or spec.
+The scheduled basic image retires 41 instructions and reaches ECALL in 3,183
+Penguin model cycles. With the same compiler revision, the source-order
+`--atlas-compile-unscheduled` image hits a VMEM bank conflict on the second
+DMA load. Use the simulator report to distinguish these outcomes.
 
 This scoped migration uses incremental-migration `33f223214` as its base. No
 compiler components were copied from the mlsys submission branch. The prior
@@ -117,16 +123,21 @@ Handwritten Atlas at `4ecd6947` uses opaque virtual FP8 and BF16 tile types and 
 
 ## RTL facts
 
-`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This is not the revision pinned by the specification.
+`merlin circt extract` lowers the elaborated FIRRTL with CIRCT, keeping the Chisel source locations. It then extracts the instruction decode, operand fields, memories and compute arrays. Each fact cites the CIRCT operation and Scala line it comes from. The values below come from a fresh elaboration of atlas-npu `0079c054` (Chisel 6.7.0), lowered with firtool 1.75.0. This revision matches `REVISION` in `spec/public/config.py`. The capsule study
+elaborated `AtlasCore(AtlasParams(), host, host, data, data)` from bringup-chipyard
+`426a862f` with its pinned fpEX and sp26-fp-units dependencies. The host ports
+use 32-bit data and one source bit, and the data ports use 256-bit data and
+six source bits. Both use 64-bit addresses.
 
 ```sh
 export MERLIN_FIRTOOL=... MERLIN_CIRCT_OPT=...   # firtool and circt-opt of one CIRCT build
 merlin circt extract --fir path/to/AtlasCore.fir --top AtlasCore --source-root / \
   --command 'AtlasCore/scalar/decoder:io_instr' --name atlas --out out/tools/circt/atlas
 merlin circt show out/tools/circt/atlas command.io_instr
+merlin design inspect examples/designs/atlas/spec --facts out/tools/circt/atlas
 ```
 
-The locators in this elaboration are absolute paths without the leading `/`, hence `--source-root /`. The instruction catalog names every `ListLookup` pattern from the `BitPat` definitions in `Instructions.scala`. These cover RV32I, the VPU, the MXU push/pop/matmul operations of both MXUs, and the DMA operations. VMEM is 6 × 8192 × 256 bits (1.5 MiB). MXU0 and MXU1 are each 32 × 32 E4M3 multipliers, and the VPU has 16 lanes.
+The fact-backed design inspection matched all 99 declared encodings against the elaborated decoder. It also checked VMEM geometry and the 32×32 array edge. The locators in this elaboration are absolute paths without the leading `/`, hence `--source-root /`. The instruction catalog names every `ListLookup` pattern from the `BitPat` definitions in `Instructions.scala`. These cover RV32I, the VPU, the MXU push/pop/matmul operations of both MXUs, and the DMA operations. VMEM is 6 × 8192 × 256 bits (1.5 MiB). MXU0 and MXU1 are each 32 × 32 E4M3 multipliers, and the VPU has 16 lanes.
 
 ## Lifting commands from programs (CCA)
 
