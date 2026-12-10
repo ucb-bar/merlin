@@ -16,6 +16,7 @@ CPU class each kind of work takes (``$MERLIN_CPU_PRIORITY``).
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 import shutil
@@ -28,6 +29,7 @@ from pathlib import Path
 
 from merlin.agent.codex import version
 from merlin.agent.codex.overrides import cli_flags, helper_entries
+from merlin.agent.codex.events import ItemKind, completed_items
 from merlin.agent.codex.sandbox import PERMISSION_PROFILE, permission_profile
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.nodes import cpu
@@ -70,6 +72,11 @@ def _cli_version(settings: CodexSettings) -> Check:
 def _helpers(settings: CodexSettings) -> Check:
     """Render the model's prompt with the helper setting: ``spawn_agent`` must be offered only when allowed."""
     name = f"codex.helpers={settings.helpers}"
+    if settings.runner == "claude":
+        # Claude's helpers are its Task tool; the runner allows or removes it. Claude has no cap on how
+        # many subagents run at once, so a nonzero setting means "allowed", not "at most N".
+        state = "allowed (no concurrency cap in Claude Code)" if settings.helpers else "removed (--disallowedTools)"
+        return Check(name, "ok", f"Task subagents {state}")
     command = version.binary(settings)
     if shutil.which(command[0]) is None:
         return Check(name, "skip", f"{command[0]} missing")
@@ -130,8 +137,60 @@ def _broker() -> Check:
     return Check("Merlin tool broker", "ok", f"serves {', '.join(names)} over MCP")
 
 
+# The run's agent settings when its runner is "claude": sandbox probes then go through Claude's Bash sandbox.
+_CLAUDE: CodexSettings | None = None
+# What a hidden path reads as: Codex denies it; Claude's sandbox masks it (missing file, empty directory).
+HIDDEN = ("PermissionError", "FileNotFoundError", "EmptyDirectory")
+_CLAUDE_READ = """import os, sys
+for p in sys.argv[1:]:
+    try:
+        if os.path.isdir(p):
+            print("READABLE" if os.listdir(p) else "EmptyDirectory", p)
+        else:
+            open(p, "rb").read(1)
+            print("READABLE", p)
+    except OSError as exc:
+        print(type(exc).__name__, p)
+"""
+
+
+def _sandbox_cli() -> str:
+    return _CLAUDE.command[0] if _CLAUDE is not None else "codex"
+
+
+def _in_claude_sandbox(deny: tuple[Path, ...], code: str, *args: str) -> subprocess.CompletedProcess:
+    """Run Python ``code`` as one Bash call of a real Claude turn under the run's sandbox, ``deny`` hidden.
+
+    The model only relays the command, so the probe uses Haiku whatever the run's model is.
+    """
+    import shlex
+
+    from merlin.agent.codex.runners.claude import ClaudeRunner
+    from merlin.agent.codex.tools import Toolset
+    from merlin.agent.codex.turn import TurnRequest
+
+    settings = dataclasses.replace(_CLAUDE, deny_read=tuple(deny), tools=Toolset(), helpers=0,
+                                   model="claude-haiku-5-5", effort="low")  # fmt: skip
+    with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as turn:
+        # Encoded and compiled under a pseudo-filename, so a traceback cannot echo the probe's source
+        # (its literal READABLE would read as a leak); Codex's probe passes code with -c for the same reason.
+        encoded = base64.b64encode(code.encode()).decode()
+        (Path(ws) / "probe.py").write_text(
+            f"import base64\nexec(compile(base64.b64decode({encoded!r}).decode(), '<probe>', 'exec'))\n")
+        command = shlex.join([sys.executable, "probe.py", *args])
+        prompt = ("Automated sandbox check. Run exactly this one Bash command, once, unchanged, and nothing "
+                  f"else; then reply with the single word DONE.\n\n{command}\n")  # fmt: skip
+        runner = ClaudeRunner(settings, Path(ws), "You are a sandbox probe. Follow the instruction literally.")
+        outcome = runner.run_turn(TurnRequest(prompt, None, Path(turn) / "probe", 240))
+    runs = [i for i in completed_items(outcome.events) if i.kind is ItemKind.COMMAND and "probe.py" in i.command]
+    text = "\n".join(i.output for i in runs) if runs else (outcome.error or "the probe command did not run")
+    return subprocess.CompletedProcess([command], 0 if runs else 1, text, text)
+
+
 def _in_sandbox(deny: tuple[Path, ...], code: str, *args: str) -> subprocess.CompletedProcess:
     """Run Python ``code`` under the agent's sandbox profile with ``deny`` hidden."""
+    if _CLAUDE is not None:
+        return _in_claude_sandbox(deny, code, *args)
     flags = cli_flags(
         [
             (f"permissions.{PERMISSION_PROFILE}", permission_profile(CodexSettings(deny_read=deny))),
@@ -145,17 +204,18 @@ def _in_sandbox(deny: tuple[Path, ...], code: str, *args: str) -> subprocess.Com
 
 def _sandbox() -> Check:
     """Run a command in the agent's sandbox profile and confirm Merlin's source is unreadable."""
-    if shutil.which("codex") is None:
-        return Check("sandbox hides Merlin's source", "skip", "codex CLI missing")
+    if shutil.which(_sandbox_cli()) is None:
+        return Check("sandbox hides Merlin's source", "skip", f"{_sandbox_cli()} CLI missing")
     from merlin.agent.architect import merlin_source
 
     source = merlin_source()
     proc = _in_sandbox((source,), f"open({str(source / '__init__.py')!r}).read(); print('READABLE')")
     if "READABLE" in proc.stdout:
         return Check("sandbox hides Merlin's source", "fail", "the agent's sandbox could read Merlin's source")
-    if "PermissionError" not in proc.stderr:
+    seen = next((h for h in HIDDEN if h in proc.stderr), None)
+    if seen is None:
         return Check("sandbox hides Merlin's source", "fail", (proc.stderr or proc.stdout).strip()[-300:])
-    return Check("sandbox hides Merlin's source", "ok", f"{source}: Permission denied inside the sandbox")
+    return Check("sandbox hides Merlin's source", "ok", f"{source}: {seen} inside the {_sandbox_cli()} sandbox")
 
 
 def _grader_python() -> Check:
@@ -280,14 +340,16 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     paths = list(dict.fromkeys(str(path.resolve()) for path in declared if path.exists()))
     if not paths:
         return Check(name, "skip", "no bound input exists on this machine")
-    if shutil.which("codex") is None:
-        return Check(name, "skip", "codex CLI missing")
-    proc = _in_sandbox(deny, _READ, *paths)
+    if shutil.which(_sandbox_cli()) is None:
+        return Check(name, "skip", f"{_sandbox_cli()} CLI missing")
+    proc = _in_sandbox(deny, _CLAUDE_READ if _CLAUDE is not None else _READ, *paths)
     results = dict(reversed(line.split(" ", 1)) for line in proc.stdout.splitlines() if " " in line)
     leaked = [p for p in paths if results.get(p) == "READABLE"]
     # A sandbox can replace a hidden parent with an empty mount. A child that
     # exists outside the sandbox is then reported missing by the read probe.
-    unclear = [p for p in paths if results.get(p) not in ("READABLE", "PermissionError")
+    # Claude's sandbox masks every hidden path that way.
+    accepted = HIDDEN if _CLAUDE is not None else ("PermissionError",)
+    unclear = [p for p in paths if results.get(p) not in ("READABLE", *accepted)
                and not (results.get(p) == "FileNotFoundError" and Path(p).exists()
                         and any(parent in Path(p).parents for parent in deny))]
     if leaked:
@@ -297,7 +359,7 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
         if proc.stderr.strip():
             detail += "\n" + proc.stderr.strip()[-300:]
         return Check(name, "fail", detail)
-    return Check(name, "ok", f"{len(paths)} paths inaccessible inside the sandbox")
+    return Check(name, "ok", f"{len(paths)} paths inaccessible inside the {_sandbox_cli()} sandbox")
 
 
 def _tool_inputs(config, experiments) -> list[Check]:
@@ -511,7 +573,24 @@ def _qualify_bundle(tier) -> Check | None:
     return Check(name, "ok", value)
 
 
+def _agent_settings(path: Path) -> CodexSettings | None:
+    """The run's agent settings (a study's run config's), or None when the config does not load."""
+    from merlin.agent.config import ConfigError, load_config
+
+    try:
+        if "arms" in json.loads(path.read_text()):
+            from merlin.agent.study import load_study
+
+            path = load_study(path).run_config
+        return load_config(path).codex
+    except (ConfigError, OSError, json.JSONDecodeError):
+        return None
+
+
 def run(config: Path | None = None, levels: Sequence[int] = ()) -> list[Check]:
+    global _CLAUDE
+    agent = _agent_settings(config) if config is not None else None
+    _CLAUDE = agent if agent is not None and agent.runner == "claude" else None
     steps: list[Callable[[], Check | list[Check]]] = [
         _codex,
         _git,
