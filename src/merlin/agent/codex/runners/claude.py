@@ -297,7 +297,15 @@ class ClaudeRunner:
         status, context = classify(events, completed=completed, timed_out=timed_out, error=judged,
                                    error_code=error_code(judged))  # fmt: skip
         thread_usage = stream.thread_usage()
-        if thread_usage is None:
+        complete = True
+        if thread_usage is None and stream.result is None and stream.streamed_usage() is not None:
+            # Cut off (timeout, kill) before the result message: count the requests the stream showed,
+            # as a lower bound, and carry the thread total forward so the next turn's difference holds.
+            complete = False
+            usage = stream.streamed_usage()
+            thread_usage = (request.thread_usage + usage) if request.thread_usage is not None else (
+                usage if request.thread_id is None else None)
+        elif thread_usage is None:
             usage = None
         elif request.thread_id is None:
             usage = thread_usage
@@ -319,6 +327,7 @@ class ClaudeRunner:
             duration_s=time.monotonic() - start,
             tool_calls=stream.tool_calls(),
             helper_threads=stream.helpers,
+            usage_complete=complete,
         )
 
     def close(self) -> None:
@@ -347,6 +356,9 @@ class ClaudeStream:
         self._pending: dict[str, dict[str, Any]] = {}
         self._counts: dict[str, int] = {}
         self._messages: list[str] = []
+        # Per-request usage from assistant messages, by message id (one request may stream several
+        # messages carrying the same usage): the fallback when a turn ends without a result message.
+        self._requests: dict[str, Usage] = {}
 
     def feed(self, raw: Mapping[str, Any]) -> list[AgentEvent]:
         start = len(self.events)
@@ -381,6 +393,12 @@ class ClaudeStream:
     def _assistant(self, raw: Mapping[str, Any]) -> None:
         message = raw.get("message") or {}
         helper = raw.get("parent_tool_use_id") is not None
+        usage = message.get("usage")
+        if isinstance(usage, Mapping) and message.get("id"):
+            read = int(usage.get("cache_read_input_tokens") or 0)
+            fresh = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
+            self._requests[str(message["id"])] = Usage(input_tokens=fresh + read, cached_input_tokens=read,
+                                                       output_tokens=int(usage.get("output_tokens") or 0))  # fmt: skip
         if raw.get("error"):
             content = message.get("content") or []
             text = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
@@ -434,6 +452,15 @@ class ClaudeStream:
             total = total + Usage(input_tokens=fresh + read, cached_input_tokens=read,
                                   output_tokens=int(data.get("outputTokens") or 0),
                                   reasoning_output_tokens=int(data.get("thinkingTokens") or 0))  # fmt: skip
+        return total
+
+    def streamed_usage(self) -> Usage | None:
+        """The sum of the requests seen in the stream: a lower bound (a request cut off mid-stream is missing)."""
+        if not self._requests:
+            return None
+        total = Usage()
+        for usage in self._requests.values():
+            total = total + usage
         return total
 
     def tool_calls(self) -> dict[str, int]:

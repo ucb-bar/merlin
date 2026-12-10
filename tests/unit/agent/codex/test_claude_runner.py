@@ -114,3 +114,15 @@ def test_claude_temp_root_is_never_masked(tmp_path, monkeypatch):
     assert kept == [(root / "s").resolve(), (tmp_path / "grader").resolve()]
     runner = ClaudeRunner(CodexSettings(runner="claude"), tmp_path / "ws", "")
     assert runner.environment()["GIT_CEILING_DIRECTORIES"] == str(tmp_path.resolve())
+
+
+def test_cut_off_turn_counts_streamed_requests_as_a_lower_bound():
+    stream = claude_runner.ClaudeStream()
+    stream.feed({"type": "system", "subtype": "init", "session_id": "s"})
+    message = {"id": "m1", "content": [{"type": "text", "text": "a"}],
+               "usage": {"input_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 10,
+                         "output_tokens": 7}}
+    stream.feed({"type": "assistant", "parent_tool_use_id": None, "message": message})
+    stream.feed({"type": "assistant", "parent_tool_use_id": None, "message": {**message, "content": []}})
+    assert stream.thread_usage() is None
+    assert stream.streamed_usage() == Usage(input_tokens=115, cached_input_tokens=100, output_tokens=7)
