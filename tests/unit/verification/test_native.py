@@ -53,6 +53,36 @@ def test_anchored_native_check_rejects_a_wrong_conversion_golden(fixture, key, t
     assert not report["ok"] and report["anchored"]["flipped"][0]["max_code_difference"] > 1
 
 
+def test_anchored_native_check_accepts_argument_and_result_attributes(tmp_path):
+    """Regression test: anchoring must extend ``arg_attrs`` and ``res_attrs`` with the signature.
+
+    Bug: ``_anchor`` appended arguments and results but not their attribute dictionaries, so
+    ``mlir-opt`` rejected every current int8 capture (they carry ``prov.arg_*`` on each argument;
+    these fixtures predate that) with "expects argument attribute array to have the same number of
+    elements as the number of function arguments, got 18, but expected 22".
+    """
+    import io
+
+    from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, StringAttr
+    from xdsl.printer import Printer
+
+    from merlin.verification import reference
+
+    bundle = load_bundle(FIXTURES / "int8")
+    (program,) = prepare(bundle)
+    module = reference.parse(program.prepared_text)
+    function = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
+    function.arg_attrs = ArrayAttr([DictionaryAttr({"prov.arg_name": StringAttr(f"arg{i}")})
+                                    for i, _ in enumerate(function.function_type.inputs)])
+    function.res_attrs = ArrayAttr([DictionaryAttr({"prov.result_name": StringAttr(f"out{i}")})
+                                    for i, _ in enumerate(function.function_type.outputs)])
+    text = io.StringIO()
+    Printer(stream=text, print_generic_format=True).print_op(module)
+    report = native_check(bundle.path, program.name, text.getvalue(), tmp_path / "native")
+    assert report["ok"], report
+    assert report["anchored"]["ok"] and report["anchored"]["conversions"] > 0
+
+
 def test_programs_with_more_arguments_than_a_foreign_call_passes_execute(tmp_path):
     from merlin.verification.native import compile_program, execute
 

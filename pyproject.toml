@@ -8,8 +8,10 @@ version = "0.0.0"
 description = "Merlin compiler and development tools"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.10"
-dependencies = ["xdsl==0.72.0", "numpy>=1.26", "pyyaml>=6"]
+requires-python = ">=3.11"
+# xDSL 0.75.0 (2026-11-06): newest release at least a month old at the 2026-12 bump.
+# xDSL 0.74 dropped Python 3.10, hence requires-python >= 3.11.
+dependencies = ["xdsl==0.75.0", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
 float-reference = ["ml-dtypes>=0.5"]
