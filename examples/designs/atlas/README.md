@@ -107,26 +107,44 @@ operands into Penguin and compares the result with the captured BF16 golden.
 Passing requires MXU0 activity and intact guards.
 
 ```sh
-export MERLIN_ATLAS_BIN=/path/to/atlas-mlir/build/bin
 capsule="$TMPDIR/atlas-capsules/basic/capsule"
 merlin oot atlas-capsule /path/to/candidate --capsule "$capsule" --out "$TMPDIR/grade" --sandbox --verdict
 ```
 
-To exercise just candidate selection, prepare a starter with DMA and assembly
-already supplied. The author fills in one function. Preparation is local.
-The last command starts one subscription-backed author turn with no helpers.
+The standalone starter supplies the spec-generated ISA dialect, encoder, and
+capsule ABI. The author implements `lower(context, emit)`, including candidate
+selection, DMA, register allocation, instruction ordering, waits and halt.
+The final command runs one subscription-backed author turn. Use an environment
+without the handwritten atlas-mlir checkout or tools to reproduce the independence test.
 
 ```sh
 trial="$TMPDIR/mxu0-trial"
 python examples/designs/atlas/experiments/mxu0_loop.py "$capsule" "$trial"
-env -u OPENAI_API_KEY -u CODEX_API_KEY merlin agent run "$trial/config.json" --run-dir "$trial/run"
+env -u OPENAI_API_KEY -u CODEX_API_KEY -u MERLIN_ATLAS_BIN merlin agent run "$trial/config.json" --run-dir "$trial/run"
 ```
 
-A fresh one-round author run on 2026-12-09 passed the basic capsule without
-manual edits. The same graded compiler passed the host-padded 7×17 by 17×11
-tail. All 77 live words matched the unpadded product and the other 947 words
-were zero. Each image ran in 3,183 Penguin model cycles and retired 41
-instructions.
+On 2026-12-09 a fresh author passed in one round in a filesystem namespace
+that excluded the atlas-mlir checkouts, both native tools and earlier compiler
+outputs. The device image contained 30 words, including the terminating
+`EBREAK`. Penguin retired 29 instructions and reported 5,072 model cycles.
+All 1,024 BF16 words and both guards matched. Recompiling the graded snapshot
+reproduced SHA-256 `d973b37e23d6103ea075a6f395b68f6fb50d79d060f639595dd7b79f0b5416d8`.
+The same compiler passed the host-padded 7×17 by 17×11 tail, and a one-bit
+change to the basic golden failed the grade. These counts describe the
+conservative schedule for this fixed tile and DRAM layout.
+
+To replay the saved [author lowering](experiments/mxu0_standalone.py) locally
+without an author turn, prepare a fresh starter with the first two lines above
+and run:
+
+```sh
+cp examples/designs/atlas/experiments/mxu0_standalone.py "$trial/starter/tools/mapping.py"
+merlin oot atlas-capsule "$trial/starter" --capsule "$capsule" --out "$trial/replay" --sandbox --verdict
+```
+
+The earlier selection-only experiment at `4e52aa2c7` delegated scheduling and
+encoding to atlas-mlir. That different image retired 41 instructions in
+3,183 Penguin model cycles on the same basic capsule.
 
 For the shared-weight row graph, Merlin discovered one packing candidate.
 The host interpreter executed both alternatives with the author's tile image
