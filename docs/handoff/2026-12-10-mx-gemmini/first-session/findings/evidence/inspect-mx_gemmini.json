@@ -1,0 +1,70 @@
+{
+  "target": "mx_gemmini",
+  "design_sha256": "9fb4f18af2adb5f0dfa42452cea309545a3de2100bbcbe284e55e5366235d2f7",
+  "instructions": 42,
+  "memories": {
+    "scratchpad": {
+      "bytes": 262144,
+      "banks": 4,
+      "row_elements": 16,
+      "format": "packed_byte",
+      "address_unit": {
+        "kind": "local_row",
+        "bytes": 16
+      },
+      "row_bytes": 16,
+      "rows": 16384
+    },
+    "accumulator": {
+      "bytes": 65536,
+      "banks": null,
+      "row_elements": 64,
+      "format": "bf16",
+      "address_unit": {
+        "kind": "local_row",
+        "bytes": 128
+      },
+      "row_bytes": 128,
+      "rows": 512
+    }
+  },
+  "storage_resources": {
+    "scale_memory": {
+      "bytes": 16384,
+      "banks": 8,
+      "row_bytes": 16,
+      "rtl_fact": "storage.ScalingFactorMem.subs"
+    }
+  },
+  "mappings": [
+    "projection",
+    "matmul_fp4",
+    "matmul_fp6_lut"
+  ],
+  "cases": [
+    "query_projection"
+  ],
+  "unresolved": {
+    "sw": [
+      "The source host profile specifies accumulator row capacity but not its bank partition.",
+      "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
+      "Native projection uses separate scale and codebook windows per loop half. See config.py for limits. The physical scale banks do not define the logical window mapping or arbitration. The minimum tile-storage check covers the matrix data tiles.",
+      "The native projection uses hardware-loop instructions. These are description data, not a new Merlin backend.",
+      "Bind the selected MX hardware implementation and memory visibility before claiming device execution."
+    ],
+    "nums": [
+      "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
+      "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need independent numerical qualification."
+    ],
+    "isa": [
+      "Hardware lifecycle, command effects and optional-feature legality are not bound to public executable equations."
+    ],
+    "app": [
+      "FP32 mathematical workload definitions do not establish equivalence to the MX quantized implementation.",
+      "No native FP4/FP6/FP8 numerical test is generated without an independently checked MX arithmetic evaluator."
+    ],
+    "config": [
+      "Instruction field widths describe this selected snapshot. Regenerate and qualify the catalog before selecting another configuration."
+    ]
+  }
+}

@@ -1,0 +1,145 @@
+== Pin diff: gemmini-mx 573c801c..28009625, mxgen 646707ec..51d37b79 (numerics/decoder/config/ISA files) ==
+28009625 fix flags, add last commit to readme for reference
+27e7b964 Merge remote-tracking branch 'origin/master' into gemmini-mx-cleanup
+3018cecd add readme
+fc74ea23 add yaml config reference, and clean up ci
+104b5250 finishing cleanup configs, mxfp6, submodules, readme
+7c323ff2 finish cleanup for pr, all tests passing, and removed unnecessary comments
+338d08d6 bump rocc-tests and spike model
+65144912 fix all plain gemmini tests
+b82d49cc bump gemmini-rocc-tests
+8c3f9923 Merge pull request #392 from ucb-bar/modular
+8f515786 Merge pull request #382 from edvarken/master
+28180b24 Merge pull request #387 from ucb-bar/spike-bump
+2c98ce3e README.md: fix capitalization typo: baremetalC/ to bareMetalC/
+
+-- submodule pins
+160000 commit 646707ecda04f1222e6ce1c673db635da12ee30b	mxgen
+160000 commit 8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5	software/gemmini-rocc-tests
+160000 commit 20961076afc2b83655e534d9b1e9fa3b81c83eeb	software/libgemmini
+160000 commit 51d37b79a2e49a93c171bb6788847610448107bb	mxgen
+160000 commit a8e1f335b223085c8438c61d2f5b7351068df7c2	software/gemmini-rocc-tests
+160000 commit 0b6b830027c71491e5b357c5fcf578801f75b9db	software/libgemmini
+
+-- mxgen diffstat
+ src/main/scala/mxgen/MxFpMulCore.scala             | 16 ++++----
+ src/main/scala/mxgen/MxParameters.scala            | 47 +++++++++++++---------
+ .../scala/mxgen/hardfloat/MxHardfloatFMA.scala     | 10 ++---
+ .../scala/mxgen/hardfloat/MxPerFormatFMA.scala     |  2 +-
+ 4 files changed, 44 insertions(+), 31 deletions(-)
+
+-- mxgen MxFpMulCore NaN change (7868b9f)
+@@ -78,7 +78,9 @@ class MxFpMulCore(val config: MxConfig, lut: Boolean) extends Module {
+       val nz     = if (f.sigWidth > 1) rawSig.orR else false.B
+       val isZero = (rawExp === 0.U) && !nz
+       val isSub  = (rawExp === 0.U) && nz
+-      val isNaN  = if (w == 8) rawExp.andR && nz else false.B
++      // OCP E4M3: only S.1111.111 is NaN (exp 15 with mantissa 1-6 is finite, up to 448)
++      val isNaN  = if (w == 8 && f.expWidth == 4) rawExp.andR && rawSig.andR
++                   else if (w == 8) rawExp.andR && nz else false.B
+       val adjExp: UInt =
+         (Mux(isSub, 1.U(f.expWidth.W), rawExp) -% f.bias.U(f.expWidth.W)) -% 1.U(1.W)
+       (sign, rawSig, isNaN, isZero, isSub, adjExp)
+@@ -126,10 +128,10 @@ class MxFpMulCore(val config: MxConfig, lut: Boolean) extends Module {
+   def dualPred(quad4: Boolean): MxFormat => Boolean   = if (quad4) (_ => true) else (_.sigWidth < 4)
+
+-- gemmini applyE9M0Scale at 573c801c (AccumulatorMem.scala:157-200)
+    val scaleS:  SInt = Cat(0.U(1.W), scale_e9m0).asSInt
+    val expS:    SInt = Cat(0.U(1.W), exp).asSInt
+    // scale = 2^(a+b-254) where a,b are fpe8m0 codes; scaleOffset = (a+b) - 254
+    val scaleOffset: SInt = scaleS - 254.S
+    val newExp: SInt      = expS + scaleOffset
+
+    val maxExp = ((1 << expBits) - 1).S
+
+    val clampedExpS = Wire(SInt(newExp.getWidth.W))
+    when (newExp < 0.S) {
+      clampedExpS := 0.S
+    } .elsewhen (newExp > maxExp) {
+      clampedExpS := maxExp
+    } .otherwise {
+      clampedExpS := newExp
+    }
+    val clampedExp = clampedExpS.asUInt(expBits - 1, 0)
+
+    val isZero  = (exp === 0.U) && (mant === 0.U)
+    val finalExp = Mux(isZero, 0.U(expBits.W), clampedExp)
+    val outUInt = Cat(sign, finalExp, mant)
+    outUInt.asTypeOf(value)
+  }   
+
+-- gemmini applyE9M0Scale at 28009625 (AccumulatorMem.scala:178-191)
+    val scaleOffset: SInt = scaleS - 254.S
+    val newExp: SInt      = expS + scaleOffset
+
+    val maxExp = ((1 << expBits) - 1).S
+
+    // Inf/NaN pass through; zero/subnormal inputs and underflow flush to ±0; overflow saturates to ±Inf
+    val inSpecial = exp.andR
+    val ftz = exp === 0.U || newExp <= 0.S
+    val ovf = newExp >= maxExp
+    val outUInt = Mux(inSpecial, valueUInt,
+      Mux(ftz, Cat(sign, 0.U((expBits + mantBits).W)),
+        Mux(ovf, Cat(sign, ~0.U(expBits.W), 0.U(mantBits.W)), Cat(sign, newExp.asUInt(expBits - 1, 0), mant))))
+    outUInt.asTypeOf(value)
+  }
+
+-- MxScaleFmt.applyBf16 overflow/underflow change (flex scales only)
+-    val ce = Mux(newExp < 0.S, 0.U(8.W), Mux(newExp > 255.S, 255.U(8.W), newExp.asUInt(7, 0)))
++    val res = Mux(newExp <= 0.S, Cat(sign, 0.U(15.W)),
++      Mux(newExp >= 255.S, Cat(sign, "hff".U(8.W), 0.U(7.W)), Cat(sign, newExp.asUInt(7, 0), manOut)))
+
+-- precision lists at 573c801c (ConfigsFP.scala)
+573c801c:src/main/scala/gemmini/ConfigsFP.scala:271:  def prodPrecision(dim: Int): Seq[MxFloat] = Seq.fill(dim)(MxFloat(4, 4, 4, true, false))
+573c801c:src/main/scala/gemmini/ConfigsFP.scala:272:  def accPrecision(dim: Int): Seq[MxFloat] = {
+272:  def accPrecision(dim: Int): Seq[MxFloat] = {
+273-    def bf16 = MxFloat(8, 8, 4, true, false)
+274-    if (dim <= 8) Seq.fill(dim)(bf16)
+275-    else Seq.fill(8)(MxFloat(4, 5, 4, true, false)) ++ Seq.fill(2)(MxFloat(4, 6, 4, true, false)) ++
+276-      Seq.fill(5)(MxFloat(4, 7, 4, true, false)) ++ Seq.fill(dim - 15)(bf16)
+277-  }
+278-
+
+-- GemminiISA diff (-w)
+--- a/src/main/scala/gemmini/GemminiISA.scala
++++ b/src/main/scala/gemmini/GemminiISA.scala
+-  val MX_READ_SMEM   = 28.U     // drain outputs from spad/smem to DRAM
+-  val CONFIG_SCALE_MEM_RS1_ADDR_WIDTH = 33
+-  val CONFIG_QUANT_UPDATE_RS1_ADDR_WIDTH = 16
+-  val CONFIG_SCALE_MEM_READ_ACT_RS1_ADDR_WIDTH = 1
+-  val CONFIG_SCALE_MEM_READ_W_RS1_ADDR_WIDTH = 1
+-  val CONFIG_SCALE_MEM_LOOP_BOUND_WIDTH = 9
+-  val CONFIG_SCALE_MEM_SPACER_WIDTH = 64 - 2 - CONFIG_SCALE_MEM_LOOP_BOUND_WIDTH*3 - CONFIG_SCALE_MEM_RS1_ADDR_WIDTH - CONFIG_QUANT_UPDATE_RS1_ADDR_WIDTH - CONFIG_SCALE_MEM_READ_W_RS1_ADDR_WIDTH - CONFIG_SCALE_MEM_READ_ACT_RS1_ADDR_WIDTH
+-
+-  class ConfigMxQuantRs1 extends Bundle {
+-    val _spacer0 = UInt(CONFIG_SCALE_MEM_SPACER_WIDTH.W)
+-    val mem_direction = UInt(1.W) // 0 for mvin, 1 for mvout
+-    val scale_mem_read_act_sel = UInt(1.W) 
+-    val scale_mem_read_w_sel = UInt(1.W) 
+-    val scale_mem_counter_reset_flag = UInt(1.W) 
+-    val loop_bound_i = UInt(CONFIG_SCALE_MEM_LOOP_BOUND_WIDTH.W)
+-    val loop_bound_j = UInt(CONFIG_SCALE_MEM_LOOP_BOUND_WIDTH.W)
+-    val loop_bound_k = UInt(CONFIG_SCALE_MEM_LOOP_BOUND_WIDTH.W)
+-    val quant_lut_update_granularity = UInt(CONFIG_QUANT_UPDATE_RS1_ADDR_WIDTH.W)
+-    val mem_address = UInt(CONFIG_SCALE_MEM_RS1_ADDR_WIDTH.W)
+-  }
+-
+-- removed items were unused at 573c801c:
+573c801c:src/main/scala/gemmini/GemminiISA.scala:45:  val MX_READ_SMEM   = 28.U     // drain outputs from spad/smem to DRAM
+573c801c:src/main/scala/gemmini/GemminiISA.scala:94:  class ConfigMxQuantRs1 extends Bundle {
+
+-- MxFPMul.scala / MxPE / hardfloat rounding / Mesh resize line: unchanged (not in diffstat; Mesh diff only touches non-MX plumbing)
+0
+== host_abi pin 8fd7183c -> a8e1f335 (rocc-tests)
+include/gemmini.h: pin=present head=present
+include/gemmini_counter.h: pin=present head=present
+include/gemmini_params_dim32_e4m3_vpu.h: pin=present head=absent
+include/gemmini_params_dim4_fp4_e3m2_vpu.h: pin=present head=absent
+include/gemmini_params_dim8_fp4_e3m2_e4m3_vpu.h: pin=present head=absent
+include/gemmini_params_fp4_e3m2_e4m3_vpu.h: pin=present head=absent
+-#define k_MX_READ_SMEM 28
++#define k_LOOP_WS_CONFIG_KMIX 36    // mixed-K loop: rs1 / rs2 = MXFP8 B DRAM base / row stride (the loop's B: low precision)
++#define k_LOOP_WS_CONFIG_KMASK 37   // mixed-K loop: per-K-block mask (1 = low precision), rs1 = bits 63:0, rs2 = 127:64
++#define k_LOOP_WS_CONFIG_KMIX_A 39  // mixed-K loop, act side: rs1 = A base of the plain (kmask 0) K-blocks (E4M3-single, the loop's A stride); rs2[63:62] = their direct FP6 {direct, alt}
++#define k_MX_SCALE_FMT 38           // MX_FLEX_SCALES builds: block-scale formats, see gemmini_mx_scale_fmt
+-- MxFp8AccChainReplay.scala is print-only (no asserts), fixed accFormat (4,5): lines 8-11, 29, 62-73

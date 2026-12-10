@@ -1,0 +1,83 @@
+== Q7 E4M3 0x7F/0xFF decode ==
+-- RTL PE decoder at mxgen 51d37b79: MxFpMulCore.scala:73-87
+    val perFmt = formats.map { f =>
+      val w      = f.bitWidth
+      val sign   = lane(w - 1)
+      val rawExp = lane(w - 2, f.sigWidth - 1)
+      val rawSig = if (f.sigWidth > 1) lane(f.sigWidth - 2, 0) else 0.U(1.W)
+      val nz     = if (f.sigWidth > 1) rawSig.orR else false.B
+      val isZero = (rawExp === 0.U) && !nz
+      val isSub  = (rawExp === 0.U) && nz
+      // OCP E4M3: only S.1111.111 is NaN (exp 15 with mantissa 1-6 is finite, up to 448)
+      val isNaN  = if (w == 8 && f.expWidth == 4) rawExp.andR && rawSig.andR
+                   else if (w == 8) rawExp.andR && nz else false.B
+      val adjExp: UInt =
+        (Mux(isSub, 1.U(f.expWidth.W), rawExp) -% f.bias.U(f.expWidth.W)) -% 1.U(1.W)
+      (sign, rawSig, isNaN, isZero, isSub, adjExp)
+    }
+-- NaN flag ORed over operands, drives MxPEOutToRaw isNaN: MxFpMulCore.scala:331, MxFPMul.scala:209-211,385-404
+  val peIsNaN = nanA || nanW
+-- mxgen 7868b9f (between pin 646707ec and HEAD 51d37b79) changed the NaN rule:
+commit 7868b9fb838354cd9a80001970584e1509ec3f6e
+Author: Nicolas Rakela Herrera <nicorakela@berkeley.edu>
+Date:   Sat Nov 21 12:05:30 2026 -0800
+
+    fix some nan handling e4m3
+
+diff --git a/src/main/scala/mxgen/MxFpMulCore.scala b/src/main/scala/mxgen/MxFpMulCore.scala
+index b523fa1..0f0823f 100644
+--- a/src/main/scala/mxgen/MxFpMulCore.scala
++++ b/src/main/scala/mxgen/MxFpMulCore.scala
+@@ -78,7 +78,9 @@ class MxFpMulCore(val config: MxConfig, lut: Boolean) extends Module {
+       val nz     = if (f.sigWidth > 1) rawSig.orR else false.B
+       val isZero = (rawExp === 0.U) && !nz
+       val isSub  = (rawExp === 0.U) && nz
+-      val isNaN  = if (w == 8) rawExp.andR && nz else false.B
++      // OCP E4M3: only S.1111.111 is NaN (exp 15 with mantissa 1-6 is finite, up to 448)
++      val isNaN  = if (w == 8 && f.expWidth == 4) rawExp.andR && rawSig.andR
++                   else if (w == 8) rawExp.andR && nz else false.B
+       val adjExp: UInt =
+         (Mux(isSub, 1.U(f.expWidth.W), rawExp) -% f.bias.U(f.expWidth.W)) -% 1.U(1.W)
+       (sign, rawSig, isNaN, isZero, isSub, adjExp)
+-- Spike functional model (libgemmini 0b6b830 spike/mx_fp_math.h:227-238) also NaN:
+inline float fp8_e4m3_decode(uint8_t code) {
+  // 0x7F / 0xFF are E4M3 NaN (emitted only for non-finite inputs), not 480.0.
+  if ((code & 0x7F) == 0x7F) return std::nanf("");
+  int s = (code >> 7) & 1;
+  int e = (code >> 3) & 0xF;
+  int m = code & 0x7;
+  int bias = 7;
+  float val;
+  if (e == 0) val = (m / 8.0f) * ldexpf(1.0f, 1 - bias);
+  else val = (1.0f + m / 8.0f) * ldexpf(1.0f, e - bias);
+  return s ? -val : val;
+}
+-- Spike at the pinned libgemmini 20961076 (mx_fp_math.h:233-246) also NaN:
+inline float fp8_e4m3_decode(uint8_t code) {
+  // 0x7F / 0xFF are E4M3 NaN, not 480.0. fp8_e4m3_to_code only ever emits them for a non-finite
+  // input (finite values saturate to 0x7E = 448), so decoding them as a large finite number is
+  // exactly how an overflow would sneak back in as a plausible operand.
+  if ((code & 0x7F) == 0x7F) return std::nanf("");
+  int s = (code >> 7) & 1;
+  int e = (code >> 3) & 0xF;
+  int m = code & 0x7;
+  int bias = 7;
+  float val;
+  if (e == 0) val = (m / 8.0f) * ldexpf(1.0f, 1 - bias);
+  else val = (1.0f + m / 8.0f) * ldexpf(1.0f, e - bias);
+  return s ? -val : val;
+}
+-- npu-exploration/compiler/wire.py:30-39 transcribes an older decoder WITHOUT the NaN check (source of the ±480 claim):
+def fp8_e4m3_decode(code: np.ndarray) -> np.ndarray:
+    """``mx_fp_math.h:232``. 1 sign | 4 exp | 3 mantissa, bias 7; ``e == 0`` is subnormal."""
+    code = np.asarray(code, dtype=np.uint8)
+    s = (code >> 7) & 1
+    e = (code >> 3) & 0xF
+    m = code & 0x7
+    val = np.where(e == 0,
+                   (m / 8.0) * 2.0 ** (1 - 7),
+                   (1.0 + m / 8.0) * 2.0 ** (e.astype(np.int32) - 7))
+    return np.where(s == 1, -val, val).astype(np.float32)
+-- Hardware requantizer emits 0x7F only for non-finite: BF16ScalaRoundToTiny.scala:84, :366
+    Mux(e8.andR, 0x7F.U(8.W),                              // NaN/Inf -> E4M3 NaN, sign dropped
+                   Mux(isNaN || isInf, 0x7F.U(8.W), Cat(sign, 0.U(7.W))))

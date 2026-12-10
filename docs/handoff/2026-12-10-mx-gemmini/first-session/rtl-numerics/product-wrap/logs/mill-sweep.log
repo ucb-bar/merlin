@@ -1,0 +1,775 @@
+Downloading mill 1.1.1 from https://repo1.maven.org/maven2/com/lihaoyi/mill-dist-native-linux-amd64/1.1.1/mill-dist-native-linux-amd64-1.1.1.exe ...
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  2 57.5M    2 1472k    0     0  2512k      0  0:00:23 --:--:--  0:00:23 2511k 41 57.5M   41 24.0M    0     0  15.3M      0  0:00:03  0:00:01  0:00:02 15.3M100 57.5M  100 57.5M    0     0  30.8M      0  0:00:01  0:00:01 --:--:-- 30.8M
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-daemon_3/1.1.1/mill-runner-daemon_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-daemon_3/1.1.1/mill-runner-daemon_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-tabcomplete_3/1.1.1/mill-libs-tabcomplete_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-meta_3/1.1.1/mill-runner-meta_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala-library/3.8.1/scala-library-3.8.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-init_3/1.1.1/mill-libs-init_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle_3/4.4.2/upickle_3-4.4.2.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-idea_3/1.1.1/mill-runner-idea_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala-library/3.8.1/scala-library-3.8.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-server_3/1.1.1/mill-runner-server_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle_3/4.4.2/upickle_3-4.4.2.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-moduledefs_3/0.13.1/mill-moduledefs_3-0.13.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-init_3/1.1.1/mill-libs-init_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/os-lib-watch_3/0.11.8/os-lib-watch_3-0.11.8.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-idea_3/1.1.1/mill-runner-idea_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/os-lib_3/0.11.8/os-lib_3-0.11.8.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-moduledefs_3/0.13.1/mill-moduledefs_3-0.13.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mainargs_3/0.7.8/mainargs_3-0.7.8.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-tabcomplete_3/1.1.1/mill-libs-tabcomplete_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala3-compiler_3/3.8.1/scala3-compiler_3-3.8.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-meta_3/1.1.1/mill-runner-meta_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-eval_3/1.1.1/mill-core-eval_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/os-lib-watch_3/0.11.8/os-lib-watch_3-0.11.8.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp-worker_3/1.1.1/mill-runner-bsp-worker_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-server_3/1.1.1/mill-runner-server_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/scala-sbt/compiler-interface/2.0.0-M13/compiler-interface-2.0.0-M13.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/os-lib_3/0.11.8/os-lib_3-0.11.8.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/sourcecode_3/0.4.4/sourcecode_3-0.4.4.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mainargs_3/0.7.8/mainargs_3-0.7.8.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-script_3/1.1.1/mill-libs-script_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala3-compiler_3/3.8.1/scala3-compiler_3-3.8.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/pprint_3/0.9.6/pprint_3-0.9.6.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-sbt/compiler-interface/2.0.0-M13/compiler-interface-2.0.0-M13.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/fansi_3/0.5.1/fansi_3-0.5.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/sourcecode_3/0.4.4/sourcecode_3-0.4.4.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/unroll-annotation_3/0.2.0/unroll-annotation_3-0.2.0.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/pprint_3/0.9.6/pprint_3-0.9.6.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp_3/1.1.1/mill-runner-bsp_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/fansi_3/0.5.1/fansi_3-0.5.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-launcher_3/1.1.1/mill-runner-launcher_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp-worker_3/1.1.1/mill-runner-bsp-worker_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-eclipse_3/1.1.1/mill-runner-eclipse_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-eval_3/1.1.1/mill-core-eval_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-script_3/1.1.1/mill-libs-script_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/unroll-annotation_3/0.2.0/unroll-annotation_3-0.2.0.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp_3/1.1.1/mill-runner-bsp_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-launcher_3/1.1.1/mill-runner-launcher_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-eclipse_3/1.1.1/mill-runner-eclipse_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util_3/1.1.1/mill-libs-util_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_3/2.12.0/scala-collection-compat_3-2.12.0.pom
+Downloading https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.15.0/jna-5.15.0.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_3/2.4.0/scala-xml_3-2.4.0.pom
+Downloading https://repo1.maven.org/maven2/org/scala-sbt/util-interface/2.0.0-RC8/util-interface-2.0.0-RC8.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-jvm_2.13/2.1.25-M23/coursier-jvm_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-sbt/util-interface/2.0.0-RC8/util-interface-2.0.0-RC8.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/tasty-core_3/3.8.1/tasty-core_3-3.8.1.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_3/2.4.0/scala-xml_3-2.4.0.pom
+Downloading https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.5.27/logback-classic-1.5.27.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_3/2.12.0/scala-collection-compat_3-2.12.0.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upack_3/4.4.2/upack_3-4.4.2.pom
+Downloaded https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.15.0/jna-5.15.0.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/os-zip/0.11.8/os-zip-0.11.8.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/tasty-core_3/3.8.1/tasty-core_3-3.8.1.pom
+Downloading https://repo1.maven.org/maven2/org/scala-sbt/test-interface/1.0/test-interface-1.0.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util_3/1.1.1/mill-libs-util_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib_3/1.1.1/mill-libs-kotlinlib_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-jvm_2.13/2.1.25-M23/coursier-jvm_2.13-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api_3/1.1.1/mill-core-api_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upack_3/4.4.2/upack_3-4.4.2.pom
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/native-terminal/native-terminal-no-ffm/0.0.9.1/native-terminal-no-ffm-0.0.9.1.pom
+Downloaded https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.5.27/logback-classic-1.5.27.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-codesig_3/1.1.1/mill-runner-codesig_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/os-zip/0.11.8/os-zip-0.11.8.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib_3/1.1.1/mill-libs-groovylib_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-sbt/test-interface/1.0/test-interface-1.0.pom
+Downloading https://repo1.maven.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.pom
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/native-terminal/native-terminal-no-ffm/0.0.9.1/native-terminal-no-ffm-0.0.9.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-rpc_3/1.1.1/mill-libs-rpc_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib_3/1.1.1/mill-libs-kotlinlib_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-exec_3/1.1.1/mill-core-exec_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala3-interfaces/3.8.1/scala3-interfaces-3.8.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib_3/1.1.1/mill-libs-groovylib_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal_3/1.1.1/mill-core-internal_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-codesig_3/1.1.1/mill-runner-codesig_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-daemon_3/1.1.1/mill-core-api-daemon_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api_3/1.1.1/mill-core-api_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala3-interfaces/3.8.1/scala3-interfaces-3.8.1.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/jgit/org.eclipse.jgit/6.10.1.202505221210-r/org.eclipse.jgit-6.10.1.202505221210-r.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala3-library_3/3.8.1/scala3-library_3-3.8.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-rpc_3/1.1.1/mill-libs-rpc_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-scalalib_3/1.1.1/mill-libs-scalalib_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/jgit/org.eclipse.jgit/6.10.1.202505221210-r/org.eclipse.jgit-6.10.1.202505221210-r.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-asm/9.9.0-scala-1/scala-asm-9.9.0-scala-1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-exec_3/1.1.1/mill-core-exec_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-server_3/1.1.1/mill-libs-daemon-server_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala3-library_3/3.8.1/scala3-library_3-3.8.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/ujson_3/4.4.2/ujson_3-4.4.2.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal_3/1.1.1/mill-core-internal_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/ch/epfl/scala/bsp4j/2.2.0-M2/bsp4j-2.2.0-M2.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-daemon_3/1.1.1/mill-core-api-daemon_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits_3/4.4.2/upickle-implicits_3-4.4.2.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-asm/9.9.0-scala-1/scala-asm-9.9.0-scala-1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-resolve_3/1.1.1/mill-core-resolve_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/ujson_3/4.4.2/ujson_3-4.4.2.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/geny_3/1.1.1/geny_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-scalalib_3/1.1.1/mill-libs-scalalib_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/ch/epfl/scala/bsp4j/2.2.0-M2/bsp4j-2.2.0-M2.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits_3/4.4.2/upickle-implicits_3-4.4.2.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/geny_3/1.1.1/geny_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-server_3/1.1.1/mill-libs-daemon-server_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-resolve_3/1.1.1/mill-core-resolve_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/ch/qos/logback/logback-parent/1.5.27/logback-parent-1.5.27.pom
+Downloading https://repo1.maven.org/maven2/com/google/code/gson/gson-parent/2.13.2/gson-parent-2.13.2.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/jgit/org.eclipse.jgit-parent/6.10.1.202505221210-r/org.eclipse.jgit-parent-6.10.1.202505221210-r.pom
+Downloaded https://repo1.maven.org/maven2/ch/qos/logback/logback-parent/1.5.27/logback-parent-1.5.27.pom
+Downloaded https://repo1.maven.org/maven2/com/google/code/gson/gson-parent/2.13.2/gson-parent-2.13.2.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/jgit/org.eclipse.jgit-parent/6.10.1.202505221210-r/org.eclipse.jgit-parent-6.10.1.202505221210-r.pom
+Downloading https://repo1.maven.org/maven2/org/jline/jline-native/3.29.0/jline-native-3.29.0.pom
+Downloading https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.pom
+Downloading https://repo1.maven.org/maven2/org/jline/jline/3.30.6/jline-3.30.6.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner_3/1.1.1/mill-libs-javalib-testrunner_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-ksp2-api_3/1.1.1/mill-libs-kotlinlib-ksp2-api_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/guru/nidi/graphviz-java-min-deps/0.18.1/graphviz-java-min-deps-0.18.1.pom
+Downloaded https://repo1.maven.org/maven2/org/jline/jline-native/3.29.0/jline-native-3.29.0.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-cache_2.13/2.1.25-M23/coursier-cache_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/org/jline/jline/3.30.6/jline-3.30.6.pom
+Downloading https://repo1.maven.org/maven2/com/googlecode/javaewah/JavaEWAH/1.2.3/JavaEWAH-1.2.3.pom
+Downloaded https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.jsonrpc/0.20.1/org.eclipse.lsp4j.jsonrpc-0.20.1.pom
+Downloaded https://repo1.maven.org/maven2/guru/nidi/graphviz-java-min-deps/0.18.1/graphviz-java-min-deps-0.18.1.pom
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/is-terminal/0.1.2/is-terminal-0.1.2.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-ksp2-api_3/1.1.1/mill-libs-kotlinlib-ksp2-api_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala-reflect/2.13.18/scala-reflect-2.13.18.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.jsonrpc/0.20.1/org.eclipse.lsp4j.jsonrpc-0.20.1.pom
+Downloading https://repo1.maven.org/maven2/com/github/plokhotnyuk/jsoniter-scala/jsoniter-scala-core_2.13/2.13.5/jsoniter-scala-core_2.13-2.13.5.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner_3/1.1.1/mill-libs-javalib-testrunner_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/ch/qos/logback/logback-core/1.5.27/logback-core-1.5.27.pom
+Downloaded https://repo1.maven.org/maven2/com/googlecode/javaewah/JavaEWAH/1.2.3/JavaEWAH-1.2.3.pom
+Downloading https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-requests_3/0.6.0/sonatype-central-client-requests_3-0.6.0.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-cache_2.13/2.1.25-M23/coursier-cache_2.13-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/requests_3/0.9.3/requests_3-0.9.3.pom
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/is-terminal/0.1.2/is-terminal-0.1.2.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib_3/1.1.1/mill-libs-javalib_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala-reflect/2.13.18/scala-reflect-2.13.18.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/fastparse_3/3.1.1/fastparse_3-3.1.1.pom
+Downloaded https://repo1.maven.org/maven2/ch/qos/logback/logback-core/1.5.27/logback-core-1.5.27.pom
+Downloading https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.9.1/asm-tree-9.9.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/requests_3/0.9.3/requests_3-0.9.3.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-archive-cache_2.13/2.1.25-M23/coursier-archive-cache_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-requests_3/0.6.0/sonatype-central-client-requests_3-0.6.0.pom
+Downloading https://repo1.maven.org/maven2/org/jgrapht/jgrapht-core/1.4.0/jgrapht-core-1.4.0.pom
+Downloaded https://repo1.maven.org/maven2/com/github/plokhotnyuk/jsoniter-scala/jsoniter-scala-core_2.13/2.13.5/jsoniter-scala-core_2.13-2.13.5.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-exec/2.1.25-M23/coursier-exec-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/fastparse_3/3.1.1/fastparse_3-3.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-java11_3/1.1.1/mill-core-api-java11_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/jgrapht/jgrapht-core/1.4.0/jgrapht-core-1.4.0.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-client_3/1.1.1/mill-libs-daemon-client_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-archive-cache_2.13/2.1.25-M23/coursier-archive-cache_2.13-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/versions_2.13/0.5.1/versions_2.13-0.5.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-exec/2.1.25-M23/coursier-exec-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal-cli_3/1.1.1/mill-core-internal-cli_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.9.1/asm-tree-9.9.1.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-core_2.13/2.1.25-M23/coursier-core_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib_3/1.1.1/mill-libs-javalib_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/snakeyaml/snakeyaml-engine/3.0.1/snakeyaml-engine-3.0.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/versions_2.13/0.5.1/versions_2.13-0.5.1.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.generator/0.20.1/org.eclipse.lsp4j.generator-0.20.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-core_2.13/2.1.25-M23/coursier-core_2.13-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-constants/1.1.1/mill-core-constants-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-java11_3/1.1.1/mill-core-api-java11_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-api_3/1.1.1/mill-libs-kotlinlib-api_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-client_3/1.1.1/mill-libs-daemon-client_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits-named-tuples_3/4.4.2/upickle-implicits-named-tuples_3-4.4.2.pom
+Downloaded https://repo1.maven.org/maven2/org/snakeyaml/snakeyaml-engine/3.0.1/snakeyaml-engine-3.0.1.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-util_2.13/2.1.25-M23/coursier-util_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.generator/0.20.1/org.eclipse.lsp4j.generator-0.20.1.pom
+Downloading https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal-cli_3/1.1.1/mill-core-internal-cli_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle-core_3/4.4.2/upickle-core_3-4.4.2.pom
+Downloaded https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.pom
+Downloading https://repo1.maven.org/maven2/commons-codec/commons-codec/1.17.0/commons-codec-1.17.0.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits-named-tuples_3/4.4.2/upickle-implicits-named-tuples_3-4.4.2.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier_2.13/2.1.25-M23/coursier_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-util_2.13/2.1.25-M23/coursier-util_2.13-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-paths/2.1.25-M23/coursier-paths-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle-core_3/4.4.2/upickle-core_3-4.4.2.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib-api_3/1.1.1/mill-libs-groovylib-api_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-constants/1.1.1/mill-core-constants-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-api_3/1.1.1/mill-libs-kotlinlib-api_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-env_2.13/2.1.25-M23/coursier-env_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/commons-codec/commons-codec/1.17.0/commons-codec-1.17.0.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-paths/2.1.25-M23/coursier-paths-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier_2.13/2.1.25-M23/coursier_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-env_2.13/2.1.25-M23/coursier-env_2.13-2.1.25-M23.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib-api_3/1.1.1/mill-libs-groovylib-api_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/slf4j/slf4j-parent/2.0.17/slf4j-parent-2.0.17.pom
+Downloading https://repo1.maven.org/maven2/guru/nidi/graphviz-java-parent/0.18.1/graphviz-java-parent-0.18.1.pom
+Downloading https://repo1.maven.org/maven2/com/google/errorprone/error_prone_parent/2.41.0/error_prone_parent-2.41.0.pom
+Downloading https://repo1.maven.org/maven2/org/jgrapht/jgrapht/1.4.0/jgrapht-1.4.0.pom
+Downloading https://repo1.maven.org/maven2/org/jline/jline-parent/3.29.0/jline-parent-3.29.0.pom
+Downloading https://repo1.maven.org/maven2/org/sonatype/oss/oss-parent/5/oss-parent-5.pom
+Downloaded https://repo1.maven.org/maven2/guru/nidi/graphviz-java-parent/0.18.1/graphviz-java-parent-0.18.1.pom
+Downloading https://repo1.maven.org/maven2/org/ow2/ow2/1.5.1/ow2-1.5.1.pom
+Downloaded https://repo1.maven.org/maven2/org/slf4j/slf4j-parent/2.0.17/slf4j-parent-2.0.17.pom
+Downloading https://repo1.maven.org/maven2/org/apache/commons/commons-parent/69/commons-parent-69.pom
+Downloaded https://repo1.maven.org/maven2/com/google/errorprone/error_prone_parent/2.41.0/error_prone_parent-2.41.0.pom
+Downloaded https://repo1.maven.org/maven2/org/jline/jline-parent/3.29.0/jline-parent-3.29.0.pom
+Downloaded https://repo1.maven.org/maven2/org/sonatype/oss/oss-parent/5/oss-parent-5.pom
+Downloaded https://repo1.maven.org/maven2/org/jgrapht/jgrapht/1.4.0/jgrapht-1.4.0.pom
+Downloaded https://repo1.maven.org/maven2/org/ow2/ow2/1.5.1/ow2-1.5.1.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/commons/commons-parent/69/commons-parent-69.pom
+Downloading https://repo1.maven.org/maven2/org/sonatype/oss/oss-parent/7/oss-parent-7.pom
+Downloading https://repo1.maven.org/maven2/org/apache/apache/31/apache-31.pom
+Downloading https://repo1.maven.org/maven2/org/slf4j/slf4j-bom/2.0.17/slf4j-bom-2.0.17.pom
+Downloading https://repo1.maven.org/maven2/guru/nidi/guru-nidi-parent-pom/1.1.36/guru-nidi-parent-pom-1.1.36.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/apache/31/apache-31.pom
+Downloaded https://repo1.maven.org/maven2/org/slf4j/slf4j-bom/2.0.17/slf4j-bom-2.0.17.pom
+Downloaded https://repo1.maven.org/maven2/guru/nidi/guru-nidi-parent-pom/1.1.36/guru-nidi-parent-pom-1.1.36.pom
+Downloaded https://repo1.maven.org/maven2/org/sonatype/oss/oss-parent/7/oss-parent-7.pom
+Downloading https://repo1.maven.org/maven2/org/junit/junit-bom/5.10.2/junit-bom-5.10.2.pom
+Downloaded https://repo1.maven.org/maven2/org/junit/junit-bom/5.10.2/junit-bom-5.10.2.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner-entrypoint/1.1.1/mill-libs-javalib-testrunner-entrypoint-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/jheaps/jheaps/0.11/jheaps-0.11.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/dependency_2.13/0.3.2/dependency_2.13-0.3.2.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-proxy-setup/2.1.25-M23/coursier-proxy-setup-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib/2.28.0/org.eclipse.xtend.lib-2.28.0.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/dependency_2.13/0.3.2/dependency_2.13-0.3.2.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-container-default/2.1.1/plexus-container-default-2.1.1.pom
+Downloaded https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util-java11_3/1.1.1/mill-libs-util-java11_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-proxy-setup/2.1.25-M23/coursier-proxy-setup-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-api_3/1.1.1/mill-libs-javalib-api_3-1.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/jheaps/jheaps/0.11/jheaps-0.11.pom
+Downloading https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-core_3/0.6.0/sonatype-central-client-core_3-0.6.0.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-container-default/2.1.1/plexus-container-default-2.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/ow2/asm/asm/9.9.1/asm-9.9.1.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib/2.28.0/org.eclipse.xtend.lib-2.28.0.pom
+Downloading https://repo1.maven.org/maven2/com/github/luben/zstd-jni/1.5.7-4/zstd-jni-1.5.7-4.pom
+Downloaded https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-core_3/0.6.0/sonatype-central-client-core_3-0.6.0.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner-entrypoint/1.1.1/mill-libs-javalib-testrunner-entrypoint-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/apache/tika/tika-core/3.2.3/tika-core-3.2.3.pom
+Downloading https://repo1.maven.org/maven2/guru/nidi/graphviz-java/0.18.1/graphviz-java-0.18.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util-java11_3/1.1.1/mill-libs-util-java11_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_2.13/2.13.0/scala-collection-compat_2.13-2.13.0.pom
+Downloaded https://repo1.maven.org/maven2/org/ow2/asm/asm/9.9.1/asm-9.9.1.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-archiver/4.10.1/plexus-archiver-4.10.1.pom
+Downloaded https://repo1.maven.org/maven2/guru/nidi/graphviz-java/0.18.1/graphviz-java-0.18.1.pom
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-api_3/1.1.1/mill-libs-javalib-api_3-1.1.1.pom
+Downloading https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-upickle_3/0.6.0/sonatype-central-client-upickle_3-0.6.0.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/jniutils/windows-jni-utils/0.3.3/windows-jni-utils-0.3.3.pom
+Downloaded https://repo1.maven.org/maven2/com/github/luben/zstd-jni/1.5.7-4/zstd-jni-1.5.7-4.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/tika/tika-core/3.2.3/tika-core-3.2.3.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_2.13/2.13.0/scala-collection-compat_2.13-2.13.0.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-archiver/4.10.1/plexus-archiver-4.10.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/jniutils/windows-jni-utils/0.3.3/windows-jni-utils-0.3.3.pom
+Downloaded https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-upickle_3/0.6.0/sonatype-central-client-upickle_3-0.6.0.pom
+Downloading https://repo1.maven.org/maven2/org/apache/tika/tika-parent/3.2.3/tika-parent-3.2.3.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/23/plexus-23.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/xtext/xtext-dev-bom/2.28.0/xtext-dev-bom-2.28.0.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-containers/2.1.1/plexus-containers-2.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/tika/tika-parent/3.2.3/tika-parent-3.2.3.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/23/plexus-23.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-containers/2.1.1/plexus-containers-2.1.1.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/xtext/xtext-dev-bom/2.28.0/xtext-dev-bom-2.28.0.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/6.5/plexus-6.5.pom
+Downloading https://repo1.maven.org/maven2/org/apache/apache/35/apache-35.pom
+Downloading https://repo1.maven.org/maven2/org/junit/junit-bom/5.13.4/junit-bom-5.13.4.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/6.5/plexus-6.5.pom
+Downloaded https://repo1.maven.org/maven2/org/junit/junit-bom/5.13.4/junit-bom-5.13.4.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/apache/35/apache-35.pom
+Downloading https://repo1.maven.org/maven2/org/testcontainers/testcontainers-bom/1.21.3/testcontainers-bom-1.21.3.pom
+Downloading https://repo1.maven.org/maven2/software/amazon/awssdk/bom/2.33.4/bom-2.33.4.pom
+Downloading https://repo1.maven.org/maven2/org/apache/cxf/cxf-bom/4.0.9/cxf-bom-4.0.9.pom
+Downloading https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bom/1.12.791/aws-java-sdk-bom-1.12.791.pom
+Downloading https://repo1.maven.org/maven2/org/apache/logging/log4j/log4j-bom/2.25.1/log4j-bom-2.25.1.pom
+Downloading https://repo1.maven.org/maven2/io/netty/netty-bom/4.2.6.Final/netty-bom-4.2.6.Final.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/cxf/cxf-bom/4.0.9/cxf-bom-4.0.9.pom
+Downloading https://repo1.maven.org/maven2/com/fasterxml/jackson/jackson-bom/2.20.0/jackson-bom-2.20.0.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/logging/log4j/log4j-bom/2.25.1/log4j-bom-2.25.1.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/jetty/jetty-bom/11.0.26/jetty-bom-11.0.26.pom
+Downloaded https://repo1.maven.org/maven2/org/testcontainers/testcontainers-bom/1.21.3/testcontainers-bom-1.21.3.pom
+Downloaded https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-bom/1.12.791/aws-java-sdk-bom-1.12.791.pom
+Downloaded https://repo1.maven.org/maven2/software/amazon/awssdk/bom/2.33.4/bom-2.33.4.pom
+Downloaded https://repo1.maven.org/maven2/io/netty/netty-bom/4.2.6.Final/netty-bom-4.2.6.Final.pom
+Downloaded https://repo1.maven.org/maven2/com/fasterxml/jackson/jackson-bom/2.20.0/jackson-bom-2.20.0.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/jetty/jetty-bom/11.0.26/jetty-bom-11.0.26.pom
+Downloading https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-pom/1.12.791/aws-java-sdk-pom-1.12.791.pom
+Downloading https://repo1.maven.org/maven2/com/fasterxml/jackson/jackson-parent/2.20/jackson-parent-2.20.pom
+Downloading https://repo1.maven.org/maven2/software/amazon/awssdk/aws-sdk-java-pom/2.33.4/aws-sdk-java-pom-2.33.4.pom
+Downloading https://repo1.maven.org/maven2/org/apache/cxf/cxf/4.0.9/cxf-4.0.9.pom
+Downloaded https://repo1.maven.org/maven2/com/amazonaws/aws-java-sdk-pom/1.12.791/aws-java-sdk-pom-1.12.791.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/cxf/cxf/4.0.9/cxf-4.0.9.pom
+Downloaded https://repo1.maven.org/maven2/software/amazon/awssdk/aws-sdk-java-pom/2.33.4/aws-sdk-java-pom-2.33.4.pom
+Downloaded https://repo1.maven.org/maven2/com/fasterxml/jackson/jackson-parent/2.20/jackson-parent-2.20.pom
+Downloading https://repo1.maven.org/maven2/com/fasterxml/oss-parent/70/oss-parent-70.pom
+Downloaded https://repo1.maven.org/maven2/com/fasterxml/oss-parent/70/oss-parent-70.pom
+Downloading https://repo1.maven.org/maven2/org/tukaani/xz/1.10/xz-1.10.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-io/3.5.1/plexus-io-3.5.1.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/cache-util/2.1.25-M23/cache-util-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/commons-io/commons-io/2.20.0/commons-io-2.20.0.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-utils/4.0.2/plexus-utils-4.0.2.pom
+Downloading https://repo1.maven.org/maven2/io/airlift/aircompressor/0.27/aircompressor-0.27.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-utils/4.0.2/plexus-utils-4.0.2.pom
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/windows-ansi/windows-ansi/0.0.6/windows-ansi-0.0.6.pom
+Downloaded https://repo1.maven.org/maven2/org/tukaani/xz/1.10/xz-1.10.pom
+Downloading https://repo1.maven.org/maven2/org/virtuslab/scala-cli/config_3/1.9.1/config_3-1.9.1.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/cache-util/2.1.25-M23/cache-util-2.1.25-M23.pom
+Downloading https://repo1.maven.org/maven2/org/slf4j/jul-to-slf4j/1.7.30/jul-to-slf4j-1.7.30.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-io/3.5.1/plexus-io-3.5.1.pom
+Downloading https://repo1.maven.org/maven2/org/slf4j/jcl-over-slf4j/1.7.30/jcl-over-slf4j-1.7.30.pom
+Downloaded https://repo1.maven.org/maven2/io/airlift/aircompressor/0.27/aircompressor-0.27.pom
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/concurrent-reference-hash-map/1.1.0/concurrent-reference-hash-map-1.1.0.pom
+Downloaded https://repo1.maven.org/maven2/commons-io/commons-io/2.20.0/commons-io-2.20.0.pom
+Downloading https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.pom
+Downloaded https://repo1.maven.org/maven2/org/virtuslab/scala-cli/config_3/1.9.1/config_3-1.9.1.pom
+Downloading https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.28.0/commons-compress-1.28.0.pom
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/windows-ansi/windows-ansi/0.0.6/windows-ansi-0.0.6.pom
+Downloading https://repo1.maven.org/maven2/javax/inject/javax.inject/1/javax.inject-1.pom
+Downloaded https://repo1.maven.org/maven2/org/slf4j/jul-to-slf4j/1.7.30/jul-to-slf4j-1.7.30.pom
+Downloading https://repo1.maven.org/maven2/org/apache/xbean/xbean-reflect/3.7/xbean-reflect-3.7.pom
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/concurrent-reference-hash-map/1.1.0/concurrent-reference-hash-map-1.1.0.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib.macro/2.28.0/org.eclipse.xtend.lib.macro-2.28.0.pom
+Downloaded https://repo1.maven.org/maven2/org/slf4j/jcl-over-slf4j/1.7.30/jcl-over-slf4j-1.7.30.pom
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_2.13/2.4.0/scala-xml_2.13-2.4.0.pom
+Downloaded https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-classworlds/2.6.0/plexus-classworlds-2.6.0.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.28.0/commons-compress-1.28.0.pom
+Downloading https://repo1.maven.org/maven2/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.28.0/org.eclipse.xtext.xbase.lib-2.28.0.pom
+Downloaded https://repo1.maven.org/maven2/javax/inject/javax.inject/1/javax.inject-1.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/xbean/xbean-reflect/3.7/xbean-reflect-3.7.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib.macro/2.28.0/org.eclipse.xtend.lib.macro-2.28.0.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-classworlds/2.6.0/plexus-classworlds-2.6.0.pom
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_2.13/2.4.0/scala-xml_2.13-2.4.0.pom
+Downloaded https://repo1.maven.org/maven2/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.28.0/org.eclipse.xtext.xbase.lib-2.28.0.pom
+Downloading https://repo1.maven.org/maven2/org/apache/xbean/xbean/3.7/xbean-3.7.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/18/plexus-18.pom
+Downloading https://repo1.maven.org/maven2/org/apache/commons/commons-parent/85/commons-parent-85.pom
+Downloading https://repo1.maven.org/maven2/org/slf4j/slf4j-parent/1.7.30/slf4j-parent-1.7.30.pom
+Downloading https://repo1.maven.org/maven2/io/airlift/airbase/112/airbase-112.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/18/plexus-18.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/xbean/xbean/3.7/xbean-3.7.pom
+Downloaded https://repo1.maven.org/maven2/org/slf4j/slf4j-parent/1.7.30/slf4j-parent-1.7.30.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/commons/commons-parent/85/commons-parent-85.pom
+Downloaded https://repo1.maven.org/maven2/io/airlift/airbase/112/airbase-112.pom
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/5.1/plexus-5.1.pom
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus/5.1/plexus-5.1.pom
+Downloading https://repo1.maven.org/maven2/org/junit/junit-bom/5.13.1/junit-bom-5.13.1.pom
+Downloading https://repo1.maven.org/maven2/org/apache/geronimo/genesis/genesis-java5-flava/2.0/genesis-java5-flava-2.0.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/geronimo/genesis/genesis-java5-flava/2.0/genesis-java5-flava-2.0.pom
+Downloaded https://repo1.maven.org/maven2/org/junit/junit-bom/5.13.1/junit-bom-5.13.1.pom
+Downloading https://repo1.maven.org/maven2/org/junit/junit-bom/5.8.0-M1/junit-bom-5.8.0-M1.pom
+Downloaded https://repo1.maven.org/maven2/org/junit/junit-bom/5.8.0-M1/junit-bom-5.8.0-M1.pom
+Downloading https://repo1.maven.org/maven2/org/apache/geronimo/genesis/genesis-default-flava/2.0/genesis-default-flava-2.0.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/geronimo/genesis/genesis-default-flava/2.0/genesis-default-flava-2.0.pom
+Downloading https://repo1.maven.org/maven2/org/apache/geronimo/genesis/genesis/2.0/genesis-2.0.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/geronimo/genesis/genesis/2.0/genesis-2.0.pom
+Downloading https://repo1.maven.org/maven2/org/apache/apache/6/apache-6.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/apache/6/apache-6.pom
+Downloading https://repo1.maven.org/maven2/org/virtuslab/scala-cli/specification-level_3/1.9.1/specification-level_3-1.9.1.pom
+Downloading https://repo1.maven.org/maven2/commons-codec/commons-codec/1.19.0/commons-codec-1.19.0.pom
+Downloading https://repo1.maven.org/maven2/org/fusesource/jansi/jansi/2.4.1/jansi-2.4.1.pom
+Downloading https://repo1.maven.org/maven2/com/google/guava/guava/30.1-jre/guava-30.1-jre.pom
+Downloading https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.pom
+Downloaded https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.pom
+Downloaded https://repo1.maven.org/maven2/commons-codec/commons-codec/1.19.0/commons-codec-1.19.0.pom
+Downloaded https://repo1.maven.org/maven2/com/google/guava/guava/30.1-jre/guava-30.1-jre.pom
+Downloaded https://repo1.maven.org/maven2/org/virtuslab/scala-cli/specification-level_3/1.9.1/specification-level_3-1.9.1.pom
+Downloaded https://repo1.maven.org/maven2/org/fusesource/jansi/jansi/2.4.1/jansi-2.4.1.pom
+Downloading https://repo1.maven.org/maven2/org/fusesource/fusesource-pom/1.12/fusesource-pom-1.12.pom
+Downloading https://repo1.maven.org/maven2/com/google/guava/guava-parent/30.1-jre/guava-parent-30.1-jre.pom
+Downloaded https://repo1.maven.org/maven2/org/fusesource/fusesource-pom/1.12/fusesource-pom-1.12.pom
+Downloaded https://repo1.maven.org/maven2/com/google/guava/guava-parent/30.1-jre/guava-parent-30.1-jre.pom
+Downloading https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.5.0/checker-qual-3.5.0.pom
+Downloading https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.pom
+Downloading https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3.pom
+Downloading https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.pom
+Downloaded https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.pom
+Downloaded https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.5.0/checker-qual-3.5.0.pom
+Downloaded https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3.pom
+Downloaded https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.pom
+Downloading https://repo1.maven.org/maven2/com/google/guava/guava-parent/26.0-android/guava-parent-26.0-android.pom
+Downloaded https://repo1.maven.org/maven2/com/google/guava/guava-parent/26.0-android/guava-parent-26.0-android.pom
+Downloading https://repo1.maven.org/maven2/org/sonatype/oss/oss-parent/9/oss-parent-9.pom
+Downloaded https://repo1.maven.org/maven2/org/sonatype/oss/oss-parent/9/oss-parent-9.pom
+Downloading https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-core_3/0.6.0/sonatype-central-client-core_3-0.6.0.jar
+Downloading https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-requests_3/0.6.0/sonatype-central-client-requests_3-0.6.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-init_3/1.1.1/mill-libs-init_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/jheaps/jheaps/0.11/jheaps-0.11.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-api_3/1.1.1/mill-libs-kotlinlib-api_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/google/guava/guava/30.1-jre/guava-30.1-jre.jar
+Downloaded https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-requests_3/0.6.0/sonatype-central-client-requests_3-0.6.0.jar
+Downloading https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.5.27/logback-classic-1.5.27.jar
+Downloaded https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-core_3/0.6.0/sonatype-central-client-core_3-0.6.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-tabcomplete_3/1.1.1/mill-libs-tabcomplete_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/jheaps/jheaps/0.11/jheaps-0.11.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/os-zip/0.11.8/os-zip-0.11.8.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-api_3/1.1.1/mill-libs-kotlinlib-api_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upack_3/4.4.2/upack_3-4.4.2.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/os-zip/0.11.8/os-zip-0.11.8.jar
+Downloading https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.jsonrpc/0.20.1/org.eclipse.lsp4j.jsonrpc-0.20.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-init_3/1.1.1/mill-libs-init_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal_3/1.1.1/mill-core-internal_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/ch/qos/logback/logback-classic/1.5.27/logback-classic-1.5.27.jar
+Downloading https://repo1.maven.org/maven2/org/slf4j/jcl-over-slf4j/1.7.30/jcl-over-slf4j-1.7.30.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upack_3/4.4.2/upack_3-4.4.2.jar
+Downloading https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib/2.28.0/org.eclipse.xtend.lib-2.28.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-tabcomplete_3/1.1.1/mill-libs-tabcomplete_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/cache-util/2.1.25-M23/cache-util-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.jsonrpc/0.20.1/org.eclipse.lsp4j.jsonrpc-0.20.1.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-env_2.13/2.1.25-M23/coursier-env_2.13-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/org/slf4j/jcl-over-slf4j/1.7.30/jcl-over-slf4j-1.7.30.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-ksp2-api_3/1.1.1/mill-libs-kotlinlib-ksp2-api_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/google/guava/guava/30.1-jre/guava-30.1-jre.jar
+Downloading https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/cache-util/2.1.25-M23/cache-util-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/javax/inject/javax.inject/1/javax.inject-1.jar
+Downloaded https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib/2.28.0/org.eclipse.xtend.lib-2.28.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits-named-tuples_3/4.4.2/upickle-implicits-named-tuples_3-4.4.2.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-env_2.13/2.1.25-M23/coursier-env_2.13-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/commons-codec/commons-codec/1.19.0/commons-codec-1.19.0.jar
+Downloaded https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner-entrypoint/1.1.1/mill-libs-javalib-testrunner-entrypoint-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/javax/inject/javax.inject/1/javax.inject-1.jar
+Downloading https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits-named-tuples_3/4.4.2/upickle-implicits-named-tuples_3-4.4.2.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-meta_3/1.1.1/mill-runner-meta_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal_3/1.1.1/mill-core-internal_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/concurrent-reference-hash-map/1.1.0/concurrent-reference-hash-map-1.1.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib-ksp2-api_3/1.1.1/mill-libs-kotlinlib-ksp2-api_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-codesig_3/1.1.1/mill-runner-codesig_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-constants/1.1.1/mill-core-constants-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/concurrent-reference-hash-map/1.1.0/concurrent-reference-hash-map-1.1.0.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-core_2.13/2.1.25-M23/coursier-core_2.13-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/commons-codec/commons-codec/1.19.0/commons-codec-1.19.0.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-proxy-setup/2.1.25-M23/coursier-proxy-setup-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner-entrypoint/1.1.1/mill-libs-javalib-testrunner-entrypoint-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-client_3/1.1.1/mill-libs-daemon-client_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-proxy-setup/2.1.25-M23/coursier-proxy-setup-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/org/scala-sbt/util-interface/2.0.0-RC8/util-interface-2.0.0-RC8.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-constants/1.1.1/mill-core-constants-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/virtuslab/scala-cli/config_3/1.9.1/config_3-1.9.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-meta_3/1.1.1/mill-runner-meta_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/fansi_3/0.5.1/fansi_3-0.5.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-client_3/1.1.1/mill-libs-daemon-client_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-classworlds/2.6.0/plexus-classworlds-2.6.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-codesig_3/1.1.1/mill-runner-codesig_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/apache/tika/tika-core/3.2.3/tika-core-3.2.3.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-sbt/util-interface/2.0.0-RC8/util-interface-2.0.0-RC8.jar
+Downloading https://repo1.maven.org/maven2/org/slf4j/jul-to-slf4j/1.7.30/jul-to-slf4j-1.7.30.jar
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-classworlds/2.6.0/plexus-classworlds-2.6.0.jar
+Downloading https://repo1.maven.org/maven2/org/jline/jline/3.30.6/jline-3.30.6.jar
+Downloaded https://repo1.maven.org/maven2/org/virtuslab/scala-cli/config_3/1.9.1/config_3-1.9.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal-cli_3/1.1.1/mill-core-internal-cli_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/fansi_3/0.5.1/fansi_3-0.5.1.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-jvm_2.13/2.1.25-M23/coursier-jvm_2.13-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-core_2.13/2.1.25-M23/coursier-core_2.13-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-server_3/1.1.1/mill-runner-server_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/slf4j/jul-to-slf4j/1.7.30/jul-to-slf4j-1.7.30.jar
+Downloading https://repo1.maven.org/maven2/org/jgrapht/jgrapht-core/1.4.0/jgrapht-core-1.4.0.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-jvm_2.13/2.1.25-M23/coursier-jvm_2.13-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/org/apache/xbean/xbean-reflect/3.7/xbean-reflect-3.7.jar
+Downloaded https://repo1.maven.org/maven2/org/apache/tika/tika-core/3.2.3/tika-core-3.2.3.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-exec_3/1.1.1/mill-core-exec_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-internal-cli_3/1.1.1/mill-core-internal-cli_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.9.1/asm-tree-9.9.1.jar
+Downloaded https://repo1.maven.org/maven2/org/jline/jline/3.30.6/jline-3.30.6.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-cache_2.13/2.1.25-M23/coursier-cache_2.13-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-server_3/1.1.1/mill-runner-server_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mainargs_3/0.7.8/mainargs_3-0.7.8.jar
+Downloaded https://repo1.maven.org/maven2/org/apache/xbean/xbean-reflect/3.7/xbean-reflect-3.7.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/dependency_2.13/0.3.2/dependency_2.13-0.3.2.jar
+Downloaded https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.9.1/asm-tree-9.9.1.jar
+Downloading https://repo1.maven.org/maven2/org/jline/jline-native/3.29.0/jline-native-3.29.0.jar
+Downloaded https://repo1.maven.org/maven2/org/jgrapht/jgrapht-core/1.4.0/jgrapht-core-1.4.0.jar
+Downloading https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-cache_2.13/2.1.25-M23/coursier-cache_2.13-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib_3/1.1.1/mill-libs-groovylib_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mainargs_3/0.7.8/mainargs_3-0.7.8.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits_3/4.4.2/upickle-implicits_3-4.4.2.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/dependency_2.13/0.3.2/dependency_2.13-0.3.2.jar
+Downloading https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-upickle_3/0.6.0/sonatype-central-client-upickle_3-0.6.0.jar
+Downloaded https://repo1.maven.org/maven2/org/jline/jline-native/3.29.0/jline-native-3.29.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api_3/1.1.1/mill-core-api_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/os-lib-watch_3/0.11.8/os-lib-watch_3-0.11.8.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-exec_3/1.1.1/mill-core-exec_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar
+Downloaded https://repo1.maven.org/maven2/com/lumidion/sonatype-central-client-upickle_3/0.6.0/sonatype-central-client-upickle_3-0.6.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner_3/1.1.1/mill-libs-javalib-testrunner_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib_3/1.1.1/mill-libs-groovylib_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-server_3/1.1.1/mill-libs-daemon-server_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits_3/4.4.2/upickle-implicits_3-4.4.2.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp-worker_3/1.1.1/mill-runner-bsp-worker_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/os-lib-watch_3/0.11.8/os-lib-watch_3-0.11.8.jar
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/windows-ansi/windows-ansi/0.0.6/windows-ansi-0.0.6.jar
+Downloaded https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.17/slf4j-api-2.0.17.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle-core_3/4.4.2/upickle-core_3-4.4.2.jar
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/windows-ansi/windows-ansi/0.0.6/windows-ansi-0.0.6.jar
+Downloading https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-testrunner_3/1.1.1/mill-libs-javalib-testrunner_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/fusesource/jansi/jansi/2.4.1/jansi-2.4.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-daemon-server_3/1.1.1/mill-libs-daemon-server_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp_3/1.1.1/mill-runner-bsp_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar
+Downloading https://repo1.maven.org/maven2/org/scala-sbt/test-interface/1.0/test-interface-1.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle-core_3/4.4.2/upickle-core_3-4.4.2.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-archive-cache_2.13/2.1.25-M23/coursier-archive-cache_2.13-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api_3/1.1.1/mill-core-api_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/github/luben/zstd-jni/1.5.7-4/zstd-jni-1.5.7-4.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp-worker_3/1.1.1/mill-runner-bsp-worker_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-sbt/test-interface/1.0/test-interface-1.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/fastparse_3/3.1.1/fastparse_3-3.1.1.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/versions_2.13/0.5.1/versions_2.13-0.5.1.jar
+Downloaded https://repo1.maven.org/maven2/org/fusesource/jansi/jansi/2.4.1/jansi-2.4.1.jar
+Downloading https://repo1.maven.org/maven2/commons-io/commons-io/2.20.0/commons-io-2.20.0.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-archive-cache_2.13/2.1.25-M23/coursier-archive-cache_2.13-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/requests_3/0.9.3/requests_3-0.9.3.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-bsp_3/1.1.1/mill-runner-bsp_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/fastparse_3/3.1.1/fastparse_3-3.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/snakeyaml/snakeyaml-engine/3.0.1/snakeyaml-engine-3.0.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/requests_3/0.9.3/requests_3-0.9.3.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util_3/1.1.1/mill-libs-util_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/versions_2.13/0.5.1/versions_2.13-0.5.1.jar
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/native-terminal/native-terminal-no-ffm/0.0.9.1/native-terminal-no-ffm-0.0.9.1.jar
+Downloaded https://repo1.maven.org/maven2/org/snakeyaml/snakeyaml-engine/3.0.1/snakeyaml-engine-3.0.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-rpc_3/1.1.1/mill-libs-rpc_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-util_2.13/2.1.25-M23/coursier-util_2.13-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/commons-io/commons-io/2.20.0/commons-io-2.20.0.jar
+Downloading https://repo1.maven.org/maven2/org/eclipse/jgit/org.eclipse.jgit/6.10.1.202505221210-r/org.eclipse.jgit-6.10.1.202505221210-r.jar
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/native-terminal/native-terminal-no-ffm/0.0.9.1/native-terminal-no-ffm-0.0.9.1.jar
+Downloading https://repo1.maven.org/maven2/org/scala-sbt/compiler-interface/2.0.0-M13/compiler-interface-2.0.0-M13.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-util_2.13/2.1.25-M23/coursier-util_2.13-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar
+Downloaded https://repo1.maven.org/maven2/com/github/luben/zstd-jni/1.5.7-4/zstd-jni-1.5.7-4.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala3-compiler_3/3.8.1/scala3-compiler_3-3.8.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util_3/1.1.1/mill-libs-util_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/ow2/asm/asm/9.9.1/asm-9.9.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-sbt/compiler-interface/2.0.0-M13/compiler-interface-2.0.0-M13.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-script_3/1.1.1/mill-libs-script_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-daemon_3/1.1.1/mill-core-api-daemon_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/ow2/asm/asm/9.9.1/asm-9.9.1.jar
+Downloading https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar
+Downloaded https://repo1.maven.org/maven2/org/eclipse/jgit/org.eclipse.jgit/6.10.1.202505221210-r/org.eclipse.jgit-6.10.1.202505221210-r.jar
+Downloading https://repo1.maven.org/maven2/com/googlecode/javaewah/JavaEWAH/1.2.3/JavaEWAH-1.2.3.jar
+Downloaded https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.1/failureaccess-1.0.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib-api_3/1.1.1/mill-libs-groovylib-api_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-rpc_3/1.1.1/mill-libs-rpc_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.generator/0.20.1/org.eclipse.lsp4j.generator-0.20.1.jar
+Downloaded https://repo1.maven.org/maven2/com/googlecode/javaewah/JavaEWAH/1.2.3/JavaEWAH-1.2.3.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/jniutils/windows-jni-utils/0.3.3/windows-jni-utils-0.3.3.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-script_3/1.1.1/mill-libs-script_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-eval_3/1.1.1/mill-core-eval_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-daemon_3/1.1.1/mill-core-api-daemon_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-asm/9.9.0-scala-1/scala-asm-9.9.0-scala-1.jar
+Downloaded https://repo1.maven.org/maven2/org/eclipse/lsp4j/org.eclipse.lsp4j.generator/0.20.1/org.eclipse.lsp4j.generator-0.20.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util-java11_3/1.1.1/mill-libs-util-java11_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/jniutils/windows-jni-utils/0.3.3/windows-jni-utils-0.3.3.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-api_3/1.1.1/mill-libs-javalib-api_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-groovylib-api_3/1.1.1/mill-libs-groovylib-api_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/upickle_3/4.4.2/upickle_3-4.4.2.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-asm/9.9.0-scala-1/scala-asm-9.9.0-scala-1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib_3/1.1.1/mill-libs-javalib_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-eval_3/1.1.1/mill-core-eval_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier_2.13/2.1.25-M23/coursier_2.13-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/upickle_3/4.4.2/upickle_3-4.4.2.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_3/2.4.0/scala-xml_3-2.4.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-util-java11_3/1.1.1/mill-libs-util-java11_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-launcher_3/1.1.1/mill-runner-launcher_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib-api_3/1.1.1/mill-libs-javalib-api_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/geny_3/1.1.1/geny_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/geny_3/1.1.1/geny_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/tasty-core_3/3.8.1/tasty-core_3-3.8.1.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier_2.13/2.1.25-M23/coursier_2.13-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-resolve_3/1.1.1/mill-core-resolve_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_3/2.4.0/scala-xml_3-2.4.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-moduledefs_3/0.13.1/mill-moduledefs_3-0.13.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-launcher_3/1.1.1/mill-runner-launcher_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-io/3.5.1/plexus-io-3.5.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/tasty-core_3/3.8.1/tasty-core_3-3.8.1.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala3-library_3/3.8.1/scala3-library_3-3.8.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-moduledefs_3/0.13.1/mill-moduledefs_3-0.13.1.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-exec/2.1.25-M23/coursier-exec-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-javalib_3/1.1.1/mill-libs-javalib_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/guru/nidi/graphviz-java/0.18.1/graphviz-java-0.18.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-resolve_3/1.1.1/mill-core-resolve_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_2.13/2.13.0/scala-collection-compat_2.13-2.13.0.jar
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-io/3.5.1/plexus-io-3.5.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-java11_3/1.1.1/mill-core-api-java11_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala3-library_3/3.8.1/scala3-library_3-3.8.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/os-lib_3/0.11.8/os-lib_3-0.11.8.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-exec/2.1.25-M23/coursier-exec-2.1.25-M23.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-scalalib_3/1.1.1/mill-libs-scalalib_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_2.13/2.13.0/scala-collection-compat_2.13-2.13.0.jar
+Downloading https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.28.0/commons-compress-1.28.0.jar
+Downloaded https://repo1.maven.org/maven2/guru/nidi/graphviz-java/0.18.1/graphviz-java-0.18.1.jar
+Downloading https://repo1.maven.org/maven2/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.28.0/org.eclipse.xtext.xbase.lib-2.28.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/os-lib_3/0.11.8/os-lib_3-0.11.8.jar
+Downloading https://repo1.maven.org/maven2/guru/nidi/graphviz-java-min-deps/0.18.1/graphviz-java-min-deps-0.18.1.jar
+Downloaded https://repo1.maven.org/maven2/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.28.0/org.eclipse.xtext.xbase.lib-2.28.0.jar
+Downloading https://repo1.maven.org/maven2/org/tukaani/xz/1.10/xz-1.10.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-core-api-java11_3/1.1.1/mill-core-api-java11_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib.macro/2.28.0/org.eclipse.xtend.lib.macro-2.28.0.jar
+Downloaded https://repo1.maven.org/maven2/guru/nidi/graphviz-java-min-deps/0.18.1/graphviz-java-min-deps-0.18.1.jar
+Downloading https://repo1.maven.org/maven2/io/airlift/aircompressor/0.27/aircompressor-0.27.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-scalalib_3/1.1.1/mill-libs-scalalib_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/ch/epfl/scala/bsp4j/2.2.0-M2/bsp4j-2.2.0-M2.jar
+Downloaded https://repo1.maven.org/maven2/org/tukaani/xz/1.10/xz-1.10.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/unroll-annotation_3/0.2.0/unroll-annotation_3-0.2.0.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala3-compiler_3/3.8.1/scala3-compiler_3-3.8.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-daemon_3/1.1.1/mill-runner-daemon_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.28.0/commons-compress-1.28.0.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/ujson_3/4.4.2/ujson_3-4.4.2.jar
+Downloaded https://repo1.maven.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib.macro/2.28.0/org.eclipse.xtend.lib.macro-2.28.0.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_3/2.12.0/scala-collection-compat_3-2.12.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/unroll-annotation_3/0.2.0/unroll-annotation_3-0.2.0.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala-library/3.8.1/scala-library-3.8.1.jar
+Downloaded https://repo1.maven.org/maven2/ch/epfl/scala/bsp4j/2.2.0-M2/bsp4j-2.2.0-M2.jar
+Downloading https://repo1.maven.org/maven2/org/virtuslab/scala-cli/specification-level_3/1.9.1/specification-level_3-1.9.1.jar
+Downloaded https://repo1.maven.org/maven2/io/airlift/aircompressor/0.27/aircompressor-0.27.jar
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-container-default/2.1.1/plexus-container-default-2.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/ujson_3/4.4.2/ujson_3-4.4.2.jar
+Downloading https://repo1.maven.org/maven2/io/github/alexarchambault/is-terminal/0.1.2/is-terminal-0.1.2.jar
+Downloaded https://repo1.maven.org/maven2/org/virtuslab/scala-cli/specification-level_3/1.9.1/specification-level_3-1.9.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-idea_3/1.1.1/mill-runner-idea_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-collection-compat_3/2.12.0/scala-collection-compat_3-2.12.0.jar
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-utils/4.0.2/plexus-utils-4.0.2.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-daemon_3/1.1.1/mill-runner-daemon_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/pprint_3/0.9.6/pprint_3-0.9.6.jar
+Downloaded https://repo1.maven.org/maven2/io/github/alexarchambault/is-terminal/0.1.2/is-terminal-0.1.2.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_2.13/2.4.0/scala-xml_2.13-2.4.0.jar
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-container-default/2.1.1/plexus-container-default-2.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib_3/1.1.1/mill-libs-kotlinlib_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/pprint_3/0.9.6/pprint_3-0.9.6.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala-reflect/2.13.18/scala-reflect-2.13.18.jar
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-utils/4.0.2/plexus-utils-4.0.2.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-eclipse_3/1.1.1/mill-runner-eclipse_3-1.1.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/modules/scala-xml_2.13/2.4.0/scala-xml_2.13-2.4.0.jar
+Downloading https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-idea_3/1.1.1/mill-runner-idea_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/com/lihaoyi/sourcecode_3/0.4.4/sourcecode_3-0.4.4.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-libs-kotlinlib_3/1.1.1/mill-libs-kotlinlib_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/org/scala-lang/scala3-interfaces/3.8.1/scala3-interfaces-3.8.1.jar
+Downloaded https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar
+Downloading https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-archiver/4.10.1/plexus-archiver-4.10.1.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala-reflect/2.13.18/scala-reflect-2.13.18.jar
+Downloading https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.5.0/checker-qual-3.5.0.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/sourcecode_3/0.4.4/sourcecode_3-0.4.4.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/coursier-paths/2.1.25-M23/coursier-paths-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/com/lihaoyi/mill-runner-eclipse_3/1.1.1/mill-runner-eclipse_3-1.1.1.jar
+Downloading https://repo1.maven.org/maven2/ch/qos/logback/logback-core/1.5.27/logback-core-1.5.27.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala3-interfaces/3.8.1/scala3-interfaces-3.8.1.jar
+Downloading https://repo1.maven.org/maven2/com/github/plokhotnyuk/jsoniter-scala/jsoniter-scala-core_2.13/2.13.5/jsoniter-scala-core_2.13-2.13.5.jar
+Downloaded https://repo1.maven.org/maven2/org/codehaus/plexus/plexus-archiver/4.10.1/plexus-archiver-4.10.1.jar
+Downloaded https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.5.0/checker-qual-3.5.0.jar
+Downloaded https://repo1.maven.org/maven2/org/scala-lang/scala-library/3.8.1/scala-library-3.8.1.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/coursier-paths/2.1.25-M23/coursier-paths-2.1.25-M23.jar
+Downloaded https://repo1.maven.org/maven2/com/github/plokhotnyuk/jsoniter-scala/jsoniter-scala-core_2.13/2.13.5/jsoniter-scala-core_2.13-2.13.5.jar
+Downloaded https://repo1.maven.org/maven2/ch/qos/logback/logback-core/1.5.27/logback-core-1.5.27.jar
+Downloading https://repo1.maven.org/maven2/io/get-coursier/jvm/indices/index-linux-amd64/0.0.4-125-77e06d/index-linux-amd64-0.0.4-125-77e06d.pom
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/jvm/indices/index-linux-amd64/0.0.4-125-77e06d/index-linux-amd64-0.0.4-125-77e06d.pom
+Downloading https://repo1.maven.org/maven2/io/get-coursier/jvm/indices/index-linux-amd64/0.0.4-125-77e06d/index-linux-amd64-0.0.4-125-77e06d.jar
+Downloaded https://repo1.maven.org/maven2/io/get-coursier/jvm/indices/index-linux-amd64/0.0.4-125-77e06d/index-linux-amd64-0.0.4-125-77e06d.jar
+Downloading https://cdn.azul.com/zulu/bin/zulu21.46.19-ca-jdk21.0.9-linux_x64.tar.gz
+Downloaded https://cdn.azul.com/zulu/bin/zulu21.46.19-ca-jdk21.0.9-linux_x64.tar.gz
+Failed to instantiate [ch.qos.logback.classic.LoggerContext]
+Reported exception:
+java.lang.NullPointerException: Stack trace is imprecise, the top frames are missing and/or have wrong line numbers. To get precise stack traces, build the image with option -H:-ReduceImplicitExceptionStackTraceInformation
+	at ch.qos.logback.core.util.VersionUtil.checkForVersionEquality(VersionUtil.java:183)
+	at ch.qos.logback.classic.util.ContextInitializer.checkVersions(ContextInitializer.java:110)
+	at ch.qos.logback.classic.util.ContextInitializer.autoConfig(ContextInitializer.java:76)
+	at ch.qos.logback.classic.util.ContextInitializer.autoConfig(ContextInitializer.java:67)
+	at ch.qos.logback.classic.spi.LogbackServiceProvider.initializeLoggerContext(LogbackServiceProvider.java:65)
+	at ch.qos.logback.classic.spi.LogbackServiceProvider.initialize(LogbackServiceProvider.java:58)
+	at org.slf4j.LoggerFactory.bind(LoggerFactory.java:201)
+	at org.slf4j.LoggerFactory.performInitialization(LoggerFactory.java:187)
+	at org.slf4j.LoggerFactory.getProvider(LoggerFactory.java:511)
+	at org.slf4j.LoggerFactory.getILoggerFactory(LoggerFactory.java:497)
+	at org.slf4j.LoggerFactory.getLogger(LoggerFactory.java:446)
+	at org.slf4j.LoggerFactory.getLogger(LoggerFactory.java:472)
+	at org.codehaus.plexus.archiver.AbstractUnArchiver.<init>(AbstractUnArchiver.java:49)
+	at org.codehaus.plexus.archiver.tar.TarUnArchiver.<init>(TarUnArchiver.java:46)
+	at org.codehaus.plexus.archiver.tar.TarGZipUnArchiver.<init>(TarGZipUnArchiver.java:31)
+	at coursier.cache.UnArchiver$DefaultUnArchiver.extract(UnArchiver.scala:175)
+	at coursier.cache.ArchiveCache.$anonfun$get0$7(ArchiveCache.scala:178)
+	at coursier.cache.CacheLocks$.loop$1(CacheLocks.scala:96)
+	at coursier.cache.CacheLocks$.withLockOr(CacheLocks.scala:119)
+	at coursier.cache.CacheLocks$.withLockOr(CacheLocks.scala:39)
+	at coursier.cache.ArchiveCache.$anonfun$get0$6(ArchiveCache.scala:195)
+	at coursier.util.Task$.wrap(Task.scala:82)
+	at coursier.util.Task$.$anonfun$delay$2(Task.scala:47)
+	at scala.concurrent.Future$.apply$$anonfun$1(Future.scala:692)
+	at scala.concurrent.impl.Promise$Transformation.run(Promise.scala:503)
+	at java.base@23.0.1/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base@23.0.1/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
+	at java.base@23.0.1/java.lang.Thread.runWith(Thread.java:1588)
+	at java.base@23.0.1/java.lang.Thread.run(Thread.java:1575)
+	at org.graalvm.nativeimage.builder/com.oracle.svm.core.thread.PlatformThreads.threadStartRoutine(PlatformThreads.java:832)
+	at org.graalvm.nativeimage.builder/com.oracle.svm.core.thread.PlatformThreads.threadStartRoutine(PlatformThreads.java:808)
+Picked up JAVA_TOOL_OPTIONS: -Xmx4G -Xss8M -Djava.io.tmpdir=/scratch/grammy/.cache/java_tmp
+./mill test.testOnly mxgen.MxFp8TopWrapSweep mxgen.MxFp8WrapSweep
+build.mill.yaml-67] compile compiling 5 Scala sources to out/mill-build/compile.dest/classes ...
+build.mill.yaml-67] done compiling
+122] compile compiling 35 Scala sources to out/compile.dest/classes ...
+122] done compiling
+128] test.compile compiling 28 Scala sources to out/test/compile.dest/classes ...
+128] done compiling
+135-0]
+135-0] Picked up JAVA_TOOL_OPTIONS: -Xmx4G -Xss8M -Djava.io.tmpdir=/scratch/grammy/.cache/java_tmp
+135-1]
+135-1] Picked up JAVA_TOOL_OPTIONS: -Xmx4G -Xss8M -Djava.io.tmpdir=/scratch/grammy/.cache/java_tmp
+135-1] Running Test Class mxgen.MxFp8TopWrapSweep
+135-0] Running Test Class mxgen.MxFp8WrapSweep
+135-1] MxFp8TopWrapSweep:
+135-1] top-end product sweep at productFormat (4,4)
+135-0] MxFp8WrapSweep:
+135-0] wrap sweep at (8,8)
+135-1] [RTL]   row=15 1 x 1 (control)        lane0=0x3F80 (1.0)
+135-1] [RTL]   row=15 15 x 15 = 225 (control) lane0=0x4360 (224.0)
+135-0] [SWEEP] A=0x38 B=0x38 (2^0    ) out=0x3F80
+135-1] [RTL]   row=15 16 x 16 = 256          lane0=0x43E0 (448.0)
+135-0] [SWEEP] A=0x38 B=0x08 (2^-6   ) out=0x3C80
+135-1] [RTL]   row=15 256 x 1 = 256          lane0=0x43E0 (448.0)
+135-0] [SWEEP] A=0x08 B=0x08 (2^-12  ) out=0x3980
+135-1] [RTL]   row=15 448 x 1 = 448          lane0=0x43E0 (448.0)
+135-0] [SWEEP] A=0x08 B=0x04 (2^-13  ) out=0x3900
+135-1] [RTL]   row=15 256 x 2 = 512          lane0=0x43E0 (448.0)
+135-0] [SWEEP] A=0x08 B=0x02 (2^-14  ) out=0x3880
+135-1] [RTL]   row=15 240 x 240 = 57600      lane0=0x43E0 (448.0)
+135-0] [SWEEP] A=0x08 B=0x01 (2^-15  ) out=0x3800
+135-1] [RTL]   row=15 256 x 256 = 65536      lane0=0x3780 (1.5258789E-5)
+135-0] [SWEEP] A=0x04 B=0x01 (2^-16  ) out=0x3780
+135-1] [RTL]   row=15 448 x 448 = 200704     lane0=0x3840 (4.5776367E-5)
+135-0] [SWEEP] A=0x02 B=0x01 (2^-17  ) out=0x0000
+135-1] [RTL]   row=15 -256 x 256 = -65536    lane0=0xB780 (-1.5258789E-5)
+135-0] [SWEEP] A=0x01 B=0x01 (2^-18  ) out=0x0000
+135-1] [RTL]   row=15 256 x 256 + c=1.0      lane0=0x3F80 (1.0)
+135-0] [SWEEP] A=0x30 B=0x01 (2^-10  ) out=0x3A80
+135-1] [RTL]   row=15 E3M2 (16,1)x(16,1)     lane0=0x43E0 (448.0) lane1=0x4180 (16.0) lane2=0x4180 (16.0) lane3=0x3F80 (1.0)
+135-0] [SWEEP] A=0x28 B=0x01 (2^-11  ) out=0x3A00
+135-1] [RTL]   row=15 E3M2 (20,28)x(16,28)   lane0=0x43E0 (448.0) lane1=0x43E0 (448.0) lane2=0x43E0 (448.0) lane3=0x43E0 (448.0)
+135-1] - should print products at the BF16 row (accFormat (8,8))
+135-0] [SWEEP] A=0x20 B=0x01 (2^-11b ) out=0x3980
+135-0] [SWEEP] A=0x38 B=0x01 (2^-9   ) out=0x3B00
+135-0] [SWEEP] A=0x38 B=0x02 (2^-8   ) out=0x3B80
+135-0] [SWEEP] A=0x38 B=0x04 (2^-7   ) out=0x3C00
+135-0] [SWEEP] A=0x04 B=0x02 (2^-15b ) out=0x3800
+135-0] [SWEEP] A=0x04 B=0x04 (2^-14b ) out=0x3880
+135-0] [SWEEP] A=0x02 B=0x02 (2^-16b ) out=0x3780
+135-0] - should print product out per magnitude
+135-0] Run completed in 2 seconds, 966 milliseconds.
+135-0] Total number of tests run: 1
+135-0] Suites: completed 1, aborted 0
+135-0] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0
+135-0] All tests passed.
+135-1] [RTL]   row=0  16 x 16 = 256          lane0=0x7F80 (Infinity)
+135-1] [RTL]   row=0  256 x 256 = 65536      lane0=0x0000 (0.0)
+135-1] [RTL]   row=0  256 x 256 + c=1.0      lane0=0x3F80 (1.0)
+135-1] - should print products at an E4 row (accFormat (4,5))
+135-1] Run completed in 3 seconds, 240 milliseconds.
+135-1] Total number of tests run: 2
+135-1] Suites: completed 1, aborted 0
+135-1] Tests: succeeded 2, failed 0, canceled 0, ignored 0, pending 0
+135-1] All tests passed.
+135/135, SUCCESS] ./mill test.testOnly mxgen.MxFp8TopWrapSweep mxgen.MxFp8WrapSweep 23s
+exit=0

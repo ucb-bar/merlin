@@ -1,0 +1,270 @@
+{
+  "schema": "merlin.dispatch_candidates",
+  "design_sha256": "42b66787397bb3ac79a6d980d3dcd9a98e9d012ed56fd11a6bf80305963ab8d8",
+  "rules": [
+    "bounded_signed_contraction_and_batch_slices",
+    "broadcast_i32_preload",
+    "positive_scale_relu",
+    "single_use_uniform_scaled_exit",
+    "two_products_shared_tile"
+  ],
+  "regions": [
+    {
+      "mapping": "matmul",
+      "derivation": {
+        "dot": {
+          "equations": {
+            "mac": {
+              "modulus": 1048576,
+              "coefficients": [
+                {
+                  "variables": [
+                    "a",
+                    "b"
+                  ],
+                  "coefficient": 1
+                },
+                {
+                  "variables": [
+                    "previous"
+                  ],
+                  "coefficient": 1
+                }
+              ]
+            },
+            "add": {
+              "modulus": 4294967296,
+              "coefficients": [
+                {
+                  "variables": [
+                    "lhs"
+                  ],
+                  "coefficient": 1
+                },
+                {
+                  "variables": [
+                    "rhs"
+                  ],
+                  "coefficient": 1
+                }
+              ]
+            },
+            "readout": {
+              "modulus": 4294967296,
+              "coefficients": [
+                {
+                  "variables": [
+                    "accumulator"
+                  ],
+                  "coefficient": 1
+                }
+              ]
+            }
+          },
+          "reduction_length": 16,
+          "panel_length": 16,
+          "partial_abs_bound": 262144,
+          "partial_signed_bits": 20,
+          "sum_abs_bound": 262144,
+          "accumulator_signed_bits": 32
+        },
+        "source": {
+          "indexing_maps": [
+            "(d0, d1, d2) -> (d0, d2)",
+            "(d0, d1, d2) -> (d2, d1)",
+            "(d0, d1, d2) -> (d0, d1)"
+          ],
+          "iterators": [
+            "parallel",
+            "parallel",
+            "reduction"
+          ],
+          "initial_value": 0,
+          "equation": {
+            "modulus": 4294967296,
+            "coefficients": [
+              {
+                "variables": [
+                  "acc"
+                ],
+                "coefficient": 1
+              },
+              {
+                "variables": [
+                  "lhs",
+                  "rhs"
+                ],
+                "coefficient": 1
+              }
+            ]
+          }
+        }
+      },
+      "ops": [
+        7
+      ],
+      "exit": "raw",
+      "fields": {
+        "bias_preload": [
+          "MVIN",
+          "move_in",
+          "rs2",
+          "destination_is_accumulator",
+          1
+        ],
+        "control": [
+          "MVOUT",
+          "mvout",
+          "rs2",
+          "source_read_full",
+          1
+        ]
+      },
+      "parameters": {},
+      "original_sites": [],
+      "tile_storage": {
+        "bytes": {
+          "scratchpad": 512,
+          "accumulator": 1024
+        },
+        "fits": true
+      }
+    }
+  ],
+  "partitions": [
+    [],
+    [
+      0
+    ]
+  ],
+  "refusals": [
+    {
+      "root": 7,
+      "start": 7,
+      "exit": "scaled",
+      "mapping": "matmul",
+      "code": "unsupported_consumer",
+      "at": 8,
+      "operation": "func.return",
+      "body": []
+    }
+  ],
+  "complete_for_rules": true,
+  "partition_limit": 256,
+  "device_execution": "unverified",
+  "proof_obligations": {
+    "dispatch": {
+      "regions": [
+        {
+          "definition": "region0",
+          "mapping": "matmul",
+          "ops": [
+            7
+          ],
+          "laws": [
+            "prefix_bounds",
+            "panel_accumulation",
+            "capacity"
+          ],
+          "obligations": {
+            "mapped_reduction": "raw_i8",
+            "exit": "raw",
+            "binding": {
+              "bias_preload": [
+                "MVIN",
+                "move_in",
+                "rs2",
+                "destination_is_accumulator",
+                1
+              ],
+              "control": [
+                "MVOUT",
+                "mvout",
+                "rs2",
+                "source_read_full",
+                1
+              ]
+            },
+            "widths": {
+              "operand": 8,
+              "partial_sum": 20,
+              "accumulator": 32
+            },
+            "tile_k": 16,
+            "products": [
+              {
+                "op": 7,
+                "lhs": {
+                  "argument": 2
+                },
+                "rhs": {
+                  "argument": 3
+                },
+                "lhs_shape": [
+                  16,
+                  16
+                ],
+                "rhs_shape": [
+                  16,
+                  16
+                ]
+              }
+            ],
+            "capacity": [
+              {
+                "memory": "scratchpad",
+                "required": 512,
+                "available": 262144
+              },
+              {
+                "memory": "accumulator",
+                "required": 1024,
+                "available": 65536
+              }
+            ]
+          },
+          "assumptions": [
+            "The source and design scalar equations and signed index maps match the compiler's normalized recurrence.",
+            "The backend implements the declared memory and instruction semantics."
+          ]
+        }
+      ],
+      "grouped_products": [],
+      "partitions": [
+        {
+          "definition": "partition0",
+          "regions": [],
+          "ops": [],
+          "anchors": [],
+          "laws": [
+            "disjoint_members",
+            "sequential_composition"
+          ],
+          "assumptions": [
+            "Each outlined segment preserves its boundary state and effects."
+          ]
+        },
+        {
+          "definition": "partition1",
+          "regions": [
+            0
+          ],
+          "ops": [
+            7
+          ],
+          "anchors": [
+            7
+          ],
+          "laws": [
+            "disjoint_members",
+            "sequential_composition"
+          ],
+          "assumptions": [
+            "Each outlined segment preserves its boundary state and effects."
+          ]
+        }
+      ]
+    },
+    "readouts": []
+  }
+}

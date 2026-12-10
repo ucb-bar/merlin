@@ -1,0 +1,4 @@
+lines=792  nan-input pairs skipped=0
+format / row / exact product bucket         pairs   mismatch
+e4m3 row 0  f) |p| >= 2^16                    396          0
+e4m3 row 15  f) |p| >= 2^16                   396          0

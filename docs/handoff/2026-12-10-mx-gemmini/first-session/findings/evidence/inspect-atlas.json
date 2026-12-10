@@ -1,0 +1,44 @@
+{
+  "target": "atlas",
+  "design_sha256": "9fdd1188c14661126ec163449f41ffb8f63583f05fb3d616dfb672fb160d6340",
+  "instructions": 99,
+  "memories": {
+    "vmem": {
+      "bytes": 1572864,
+      "banks": 6,
+      "row_elements": 32,
+      "format": "operand",
+      "address_unit": {
+        "kind": "word",
+        "bytes": 4
+      },
+      "row_bytes": 32,
+      "rows": 49152
+    }
+  },
+  "mappings": [
+    "mxu0_matmul",
+    "mxu1_matmul"
+  ],
+  "cases": [
+    "declared_workload"
+  ],
+  "unresolved": {
+    "sw": [
+      "MREG allocation, register-pair layout and software dependency obligations are not yet modeled by the public allocation check.",
+      "Bind platform memory visibility before claiming completed device execution."
+    ],
+    "nums": [
+      "Vector numerics and application quality limits are not migrated."
+    ],
+    "isa": [
+      "Command lifetime and state-effect equations are not yet bound in this public format. Encoding checks do not prove legal scheduling."
+    ],
+    "app": [
+      "Model checkpoint revisions, evaluation datasets and whole-model qualification remain separate from these matrix test cases."
+    ],
+    "config": [
+      "Instruction field widths describe this selected snapshot. Regenerate and qualify the catalog before selecting another configuration."
+    ]
+  }
+}

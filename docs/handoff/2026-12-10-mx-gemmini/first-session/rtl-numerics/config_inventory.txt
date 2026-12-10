@@ -1,0 +1,35 @@
+MX-Gemmini config inventory @ gemmini-mx 28009625 (source: chipyard/GemminiConfigs.scala:57-130, src/main/scala/gemmini/ConfigsMx.scala, mxconfigs/*.yaml)
+Base: defaultMxFPConfig (ConfigsMx.scala:59-132): mesh 16x16, sp 256 KiB / 4 banks, acc 64 KiB, dma_buswidth 512, scale_mem 16 KiB, WS, use_mx_scaling, acc rows 128 B (16 x 4 BF16).
+standaloneMxFPConfig (:135-148) = base + acc_banks 2, QuantLut GemminiLUTConfig(), spad_read_delay 4, 32 in flight. acc = 2 banks x 256 rows x 128 B.
+mesh(c, dim) helper (:42-46) sets acc_banks = 1; acc row bytes = 8*dim, so 64 KiB = 1 x 256 rows x 256 B at dim 32, 1 x 1024 rows x 64 B at dim 8.
+Lane precision (accPrecision, :17-23): dim<=8 all BF16; dim 16/32: E4M4x8, E4M5x2, E4M6x5, BF16x(dim-15); product E4M3 (4,4). bf16Arith (:52-54) => ALL rows product+acc BF16 (different numerics!).
+
+Chipyard config | Scala preset | mesh | PE formats / modes | LUT | VPU | acc banks | lane numerics | SoC/bus | intent
+MxGemminiRocketConfig (GemminiConfigs.scala:80) | mxDefault = vpu(standalone) (ConfigsMx:157) | 16 | MxConfig.mxGemmini: FP4, E3M2, E4M3-single; modes 0/4/8 (inferred from MxFloat(3,3,2) via MxFloat.peConfig, Arithmetic.scala:33-37) | QuantLut default | yes (2 units, 8 lanes) | 2 | mixed E4Mx->BF16 | Rocket, sbus 512 | README default
+MxNoLutGemminiRocketConfig (:81) | mxNoLut (:192) | 16 | e4m3sFp4NoLutMx: FP4, E4M3-single, E3M2 widened to E4M3; modes 0/2/6/8 | none | yes | 2 | mixed | Rocket 512 | ablation
+MxNoVpuGemminiRocketConfig (:82) | mxNoVpu (:158) | 16 | = default | QuantLut | no | 2 | mixed | Rocket 512 | ablation
+MxNoFp6 / MxNoFp8 GemminiRocketConfig (:83-84) | (:159-162) | 16 | modes 0/8 resp. 0/4 | QuantLut | yes | 2 | mixed | Rocket 512 | ablation
+MxFp4OnlyGemminiRocketConfig (:87) | mxFp4Only | 16 | FP4 only | QuantLut | yes | 2 | mixed | Rocket 512 | single-format
+MxE3M2OnlyGemminiRocketConfig (:88) | mxE3M2Only | 16 | E3M2 only | QuantLut | yes | 2 | mixed | Rocket 512 | single-format
+MxE4M3OnlyGemminiRocketConfig (:89) | mxE4M3Only (:167) | 16 | e4m3Only: modes 8 (single) + 9 (quad via LUT) (MxParameters.scala:435-438) | lut8 LutFP8E4M3 | yes | 2 | mixed | Rocket, sbus 128 | single-format, smallest PE for FP8
+MxAllGemminiRocketConfig (:92) | mxAll (:170) | 16 | all 5 formats sym, modes 0/4/8/9 | lut8 | yes | 2 | mixed | Rocket 128 | all formats
+MxAllAsymGemminiRocketConfig (:93) | mxAllAsym (:171) | 16 | all 5 formats, all 12 modes (MxConfig.allAsym) | lut8 8/8 | yes | 2 | mixed | Rocket 128 | everything build
+MxDim32AllGemminiRocketConfig (:94) | mxDim32All (:172) | 32 | all sym | lut8 | yes | 1 (mesh()) | E4Mx x15 + BF16 x17 | Rocket 128 | dim 32
+MxDim8AllAsymGemminiRocketConfig (:95) | mxDim8AllAsym (:173) | 8 | all 12 modes | lut8 | yes | 1 | all BF16 lanes | Rocket 128 | small/fast-to-simulate, all formats
+MxE4M3LutBf16Dim32GemminiBoomBw2IF128Config (:98) | e4m3LutBf16Dim32IF128 (:195) | 32 | E4M3 single act x E4M3 quad/FP4 wei (modes 6/8/13) | lut8 128 cb | yes | 2 | ALL BF16 (bf16Arith) | BOOM, 2 DRAM ch | evaluation
+MxE4M3Fp4E3M2LutBf16Dim32...IF128Config (:99) | (:197) | 32 | FP4+E4M3+E3M2 modes 0/2/4/6/8/11/13 | lut8 | yes | 2 | ALL BF16 | BOOM | evaluation
+MxE4M3Fp4E3M2NoLutBf16Dim32...IF128Config (:100) | (:199) | 32 | no-LUT modes 0/2/6/8 | none | yes | 2 | ALL BF16 | BOOM | evaluation
+MxPwrE4M3Fp4E3M2Dim16/Dim32GemminiBoomBw2Config (:103-104) | pwrBase (:203-206) | 16/32 | e4m3Fp4E3M2Mx | lut8 | yes | 2 | ALL BF16 | BOOM | synthesis/power/FireSim
+MxPwrFlexE4M3Fp4E3M2Dim16GemminiBoomBw2Config (:105) | pwrFlexDim16 (:207) | 16 | same + mx_flex_scales | lut8 | yes | 2 | ALL BF16 | BOOM | runtime eXmY scales
+MxDualA8W4Dim8GemminiBoomConfig (:108-113) | a8w4 dim16 (custom3) + dim8 (custom2) (:209-217) | 16+8 | FP4 + E4M3-single modes 0/6/8 | none | yes | 2 | mixed / BF16 | BOOM | dual-Gemmini tile
+MxYamlGemminiRocketConfig (:122) | fromYaml(mx_d16_allfmtx2_asym_lut_vpu_bus128.yaml) (ConfigsMx:259-275) | 16 | all formats asym (= mxAllAsym) | lut8 | yes | standalone 2 | yaml mesh_precision = same schedule | Rocket, sbus 128 (bus_bytes 16) | yaml reference
+mxconfigs/mx_d32_allfmtx2_asym_lut_vpu_bus128.yaml | via YamlGemminiRocket(path) | 32 | all asym | lut | yes | 1 | E4Mx x15 + BF16 x17 | 128-bit | yaml
+mxconfigs/bf16_d16.yaml / BF16Dim16GemminiRocketConfig (:125) | GemminiFPConfigs.bf16Dim(16) | 16 | plain BF16 Gemmini (not MX) | - | - | - | BF16 | Rocket 512 | baseline
+Radiance presets (no chipyard class): e4m3SingleNoLutMxFPConfig (ConfigsMx:153: E4M3-single only, mode 8, no LUT), fp4OnlyMxFPConfig (:154).
+
+MxGemminiRocketConfig: EXISTS at 28009625 (chipyard/GemminiConfigs.scala:80, = MxRocket(mx.mxDefault)); also existed at 573c801c (chipyard/GemminiConfigs.scala:56, different body).
+
+RECOMMENDATION for Merlin (mesh 16, 256 KiB spad / 4 banks, 64 KiB acc = 2 x 256 x 128 B, VPU 8 lanes, 64 codebooks, FP8 E4M3-single projection):
+- MxGemminiRocketConfig (mxDefault) matches: mesh 16, sp 256 KiB/4 banks, acc 64 KiB with acc_banks 2 (standalone, ConfigsMx.scala:145) = 2x256x128 B, VPU lanes = 8, QuantLut GemminiLUTConfig() default, mode 8 = E4M3 single x single, lane schedule E4M4x8/E4M5x2/E4M6x5/BF16. Formats: FP4/E3M2/E4M3 only. Merlin public nums.py declares e5m2/e2m3 alternates: if those matter, use MxAllGemminiRocketConfig (16, sym, modes 0/4/8/9, lut8) or MxAllAsym/MxYaml (16, all 12 modes); both keep acc_banks 2 and the same lane schedule.
+- Do NOT use any BOOM/IF128/Pwr config for Merlin's numerics: bf16Arith makes product and all lanes BF16 (ConfigsMx.scala:52-54,193-194); Merlin's product rule and lane schedule do not hold there. Dim-8 configs have all-BF16 lanes.
+- Small/fast to simulate: MxDim8AllAsymGemminiRocketConfig (8x8, all formats, all-BF16 lanes); MxE4M3OnlyGemminiRocketConfig (16x16, E4M3 only, 128-bit sbus) is the leanest 16x16 FP8 build.

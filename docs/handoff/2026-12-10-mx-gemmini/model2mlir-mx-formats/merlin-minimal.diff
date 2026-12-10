@@ -1,0 +1,111 @@
+diff -ru merlin.orig/compiler/frontend/bundle.py merlin/compiler/frontend/bundle.py
+--- merlin.orig/compiler/frontend/bundle.py	2026-12-08 14:22:19.219986133 -0800
++++ merlin/compiler/frontend/bundle.py	2026-12-08 14:22:19.234986192 -0800
+@@ -29,7 +29,7 @@
+ _MAX_HEADER_BYTES = 16 << 20
+ 
+ # safetensors and numpy dtypes -> MLIR element type spelling used in bundle.json.
+-_SAFETENSORS_DTYPES = {"F64": "f64", "F32": "f32", "F16": "f16", "BF16": "bf16", "F8_E4M3": "f8E4M3FN", "I64": "i64",
++_SAFETENSORS_DTYPES = {"F64": "f64", "F32": "f32", "F16": "f16", "BF16": "bf16", "F8_E4M3": "f8E4M3FN", "F8_E5M2": "f8E5M2", "F8_E8M0": "f8E8M0FNU", "I64": "i64",
+                        "I32": "i32", "I16": "i16", "I8": "i8", "U8": "ui8", "BOOL": "i1"}
+ _NUMPY_DTYPES = {"float64": "f64", "float32": "f32", "float16": "f16", "int64": "i64",
+                  "int32": "i32", "int16": "i16", "int8": "i8", "uint8": "ui8", "bool": "i1"}
+diff -ru merlin.orig/verification/numerical.py merlin/verification/numerical.py
+--- merlin.orig/verification/numerical.py	2026-12-08 14:22:19.223986149 -0800
++++ merlin/verification/numerical.py	2026-12-08 14:22:19.234986192 -0800
+@@ -58,7 +58,7 @@
+     tensors = {}
+     for key, entry in header.items():
+         start, end = entry["data_offsets"]
+-        element = {"F8_E4M3": "f8E4M3FN", "BF16": "bf16"}.get(entry["dtype"])
++        element = {"F8_E4M3": "f8E4M3FN", "F8_E5M2": "f8E5M2", "F8_E8M0": "f8E8M0FNU", "BF16": "bf16"}.get(entry["dtype"])
+         dtype = reference.storage_dtype(element) if element else _SAFETENSORS[entry["dtype"]]
+         if end == start:
+             tensors[key] = np.zeros(entry["shape"], dtype)
+@@ -108,8 +108,11 @@
+                 else read_npz(directory / file)
+         return files[file][key]
+ 
+-    arguments = [tensor(row["source"], row["key"]) for row in record["arguments"]]
+-    goldens = [tensor(row["golden"], row["key"]) for row in record["results"]]
++    def typed(value: np.ndarray, row: dict) -> np.ndarray:  # ui8 codes of a sub-byte element
++        return value.view(reference.storage_dtype(row["element"])) if "element" in row else value
++
++    arguments = [typed(tensor(row["source"], row["key"]), row) for row in record["arguments"]]
++    goldens = [typed(tensor(row["golden"], row["key"]), row) for row in record["results"]]
+     if io_only:
+         return ProgramData(arguments, goldens, None, None)
+     reference_fp32 = conversions = None
+diff -ru merlin.orig/verification/reference.py merlin/verification/reference.py
+--- merlin.orig/verification/reference.py	2026-12-08 14:22:19.223986149 -0800
++++ merlin/verification/reference.py	2026-12-08 14:22:19.235986196 -0800
+@@ -58,6 +58,12 @@
+ }
+ 
+ 
++_ML_DTYPES = {"bf16": "bfloat16", "f8E4M3FN": "float8_e4m3fn", "f8E5M2": "float8_e5m2",
++              "f8E8M0FNU": "float8_e8m0fnu", "f6E3M2FN": "float6_e3m2fn", "f6E2M3FN": "float6_e2m3fn",
++              "f4E2M1FN": "float4_e2m1fn"}
++_NARROW = frozenset(_ML_DTYPES) - {"bf16"}
++
++
+ def _contiguous(x, dtype=None) -> np.ndarray:
+     """``np.ascontiguousarray`` that keeps a rank-0 array rank-0."""
+     array = np.asarray(x, dtype=dtype)
+@@ -69,12 +75,12 @@
+ 
+ 
+ def storage_dtype(element: str):
+-    if element in {"bf16", "f8E4M3FN"}:
++    if element in _ML_DTYPES:
+         try:
+             import ml_dtypes
+         except ImportError as error:
+-            raise ReferenceError("bf16 and f8E4M3FN execution requires ml_dtypes") from error
+-        return ml_dtypes.bfloat16 if element == "bf16" else ml_dtypes.float8_e4m3fn
++            raise ReferenceError(f"{element} execution requires ml_dtypes") from error
++        return getattr(ml_dtypes, _ML_DTYPES[element])
+     if element not in _STORAGE:
+         raise ReferenceError(f"no numpy storage for element type {element!r}")
+     return _STORAGE[element]
+@@ -207,7 +213,7 @@
+         return _store(array, element)
+     data = getattr(value, "value", None)
+     raw = data.data if data is not None and hasattr(data, "data") else value
+-    if element in ("f32", "f16", "f64", "bf16", "f8E4M3FN"):
++    if element in ("f32", "f16", "f64", "bf16") or element in _NARROW:
+         return np.asarray(float(raw), dtype=_compute_dtype(element))[()]
+     if element == "i1":
+         return np.bool_(int(raw) != 0)
+@@ -522,11 +528,11 @@
+     """Scalar fast-math permission belongs to the actual combiner, never provenance/shape."""
+     for combiner, _ in split:
+         element = _elem(combiner.results[0].type)
+-        if element not in {"f16", "f32", "f64", "bf16", "f8E4M3FN"}:
++        if element not in {"f16", "f32", "f64", "bf16"} | _NARROW:
+             continue
+         # NumPy promotes low-precision reduction intermediates. Reassociation does
+         # not authorize changing each source operation's declared precision.
+-        if element in {"f16", "bf16", "f8E4M3FN"}:
++        if element in {"f16", "bf16"} | _NARROW:
+             return True
+         flags = getattr(getattr(combiner, "fastmath", None), "data", ())
+         if not any(getattr(flag, "value", None) == "reassoc" for flag in flags):
+@@ -605,7 +611,7 @@
+     if reduced:
+         contraction = _contraction(op, block, elements)
+         if (contraction is not None and len(outputs) == 1
+-                and not {"bf16", "f8E4M3FN"}.intersection(elements)):
++                and not ({"bf16"} | _NARROW).intersection(elements)):
+             (li, lchain), (ri, rchain), product = contraction
+             benv: dict[int, Any] = {}
+ 
+@@ -863,7 +869,7 @@
+         maps = op.properties.get("indexing_maps")
+         a, b, c = (env[id(o)] for o in op.operands)
+         element = _elem(op.results[0].type)
+-        if any(_elem(v.type) in {"bf16", "f8E4M3FN"} for v in op.operands):
++        if any(_elem(v.type) in {"bf16"} | _NARROW for v in op.operands):
+             raise LinalgNumpyError("low-precision matmul requires an explicit ordered reduction")
+         if maps is not None:
+             identity = [str(m.data) for m in maps.data] == [

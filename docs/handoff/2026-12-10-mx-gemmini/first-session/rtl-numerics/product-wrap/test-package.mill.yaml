@@ -1,0 +1,7 @@
+extends: [build.ScalaTests, TestModule.ScalaTest]
+mvnDeps:
+  - edu.berkeley.cs::chiseltest:6.0.0
+  - org.scalatest::scalatest:3.2.17
+# local (rtl-facts repro): the forked test JVM does not inherit PATH; give it Verilator and the make -j cap shim
+forkEnv:
+  PATH: /scratch/grammy/blast/rtl-facts/mx-product-wrap/bin:/scratch/grammy/miniforge3/envs/verilator/bin:/usr/local/bin:/usr/bin:/bin

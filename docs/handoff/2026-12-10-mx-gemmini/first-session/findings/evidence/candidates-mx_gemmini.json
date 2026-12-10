@@ -1,0 +1,41 @@
+{
+  "schema": "merlin.dispatch_candidates",
+  "design_sha256": "9fb4f18af2adb5f0dfa42452cea309545a3de2100bbcbe284e55e5366235d2f7",
+  "rules": [
+    "bounded_signed_contraction_and_batch_slices",
+    "broadcast_i32_preload",
+    "positive_scale_relu",
+    "single_use_uniform_scaled_exit",
+    "two_products_shared_tile"
+  ],
+  "regions": [],
+  "partitions": [
+    []
+  ],
+  "refusals": [],
+  "complete_for_rules": true,
+  "partition_limit": 256,
+  "device_execution": "unverified",
+  "proof_obligations": {
+    "dispatch": {
+      "regions": [],
+      "grouped_products": [],
+      "partitions": [
+        {
+          "definition": "partition0",
+          "regions": [],
+          "ops": [],
+          "anchors": [],
+          "laws": [
+            "disjoint_members",
+            "sequential_composition"
+          ],
+          "assumptions": [
+            "Each outlined segment preserves its boundary state and effects."
+          ]
+        }
+      ]
+    },
+    "readouts": []
+  }
+}

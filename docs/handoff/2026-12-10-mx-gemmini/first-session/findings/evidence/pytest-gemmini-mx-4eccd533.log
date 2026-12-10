@@ -1,0 +1,89 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /scratch/grammy/blast/merlin-incremental-migration/.venv/bin/python
+rootdir: /scratch/grammy/blast/merlin-incremental-migration
+configfile: pyproject.toml
+plugins: platformdirs-4.14.9, anyio-4.16.0, xdist-3.8.0
+collecting ... collected 43 items / 37 deselected / 6 selected
+
+tests/integration/compiler/test_machine_facts.py::test_gemmini_mx_accumulator_rows_are_words_of_two_memories_and_one_command_is_disabled PASSED [ 16%]
+tests/integration/compiler/test_machine_facts.py::test_experiment_prep_inventory_keeps_rtl_evidence_and_rejects_wrong_banks[mx_gemmini-MERLIN_GEMMINI_MX_FACTS-scratchpad-storage.ScratchpadBank.mem] FAILED [ 33%]
+tests/integration/tools/circt/test_designs.py::test_gemmini_mx_funct_catalog PASSED [ 50%]
+tests/integration/tools/circt/test_designs.py::test_gemmini_mx_rtl_never_decodes_mx_read_smem PASSED [ 66%]
+tests/integration/tools/circt/test_designs.py::test_gemmini_mx_storage_and_mesh FAILED [ 83%]
+tests/integration/tools/circt/test_designs.py::test_gemmini_mx_lut_record_layout PASSED [100%]
+
+=================================== FAILURES ===================================
+_ test_experiment_prep_inventory_keeps_rtl_evidence_and_rejects_wrong_banks[mx_gemmini-MERLIN_GEMMINI_MX_FACTS-scratchpad-storage.ScratchpadBank.mem] _
+
+target = 'mx_gemmini', env = 'MERLIN_GEMMINI_MX_FACTS', memory = 'scratchpad'
+fact_id = 'storage.ScratchpadBank.mem'
+
+    @pytest.mark.parametrize("target, env, memory, fact_id", [
+        ("gemmini", "MERLIN_GEMMINI_FACTS", "scratchpad", "storage.ScratchpadBank.mem"),
+        ("mx_gemmini", "MERLIN_GEMMINI_MX_FACTS", "scratchpad", "storage.ScratchpadBank.mem"),
+        ("atlas", "MERLIN_ATLAS_FACTS", "vmem", "storage.Vmem.banks"),
+    ])
+    def test_experiment_prep_inventory_keeps_rtl_evidence_and_rejects_wrong_banks(target, env, memory, fact_id):
+        facts_dir = os.environ.get(env)
+        if not facts_dir:
+            pytest.skip(f"set {env}")
+        helper = DESIGNS.parent / "tutorials/support/experiment_prep/rtl_controls.py"
+        module = importlib.util.spec_from_file_location("rtl_controls", helper)
+        prep = importlib.util.module_from_spec(module)
+        module.loader.exec_module(prep)
+    
+        design_dir = DESIGNS / target
+        design = load_design(design_dir / "spec")
+        rtl = FactSet.read(Path(facts_dir) / "facts.json")
+        binding = load_target(design_dir / "cca.json", rtl)
+        selected = from_design(design, rtl, binding)
+>       report = rtl_coverage(design, rtl, binding, selected, derive(design, rtl))
+                                                              ^^^^^^^^^^^^^^^^^^^
+
+tests/integration/compiler/test_machine_facts.py:96: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+src/merlin/contracts/hardware/facts.py:496: in derive
+    _mappings(table, design, factset)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+table = <merlin.contracts.hardware.facts._Table object at 0x7c014a400620>
+design = Design(software={'schema': 'merlin.design.sw', 'target': 'mx_gemmini', 'configuration': {'mesh_dim': 16, 'projection':... widths describe this selected snapshot. Regenerate and qualify the catalog before selecting another configuration.']})
+facts = FactSet(design='gemmini-mx', top='Gemmini', inputs={'firrtl': {'path': '/scratch/grammy/blast/rtl-facts/chipyard-mx/si...urceRef(file='generators/gemmini/src/main/scala/gemmini/Controller.scala', line=144, col=7),), instance='Gemmini'),))])
+
+    def _mappings(table: _Table, design, facts):
+        formats = design.numerics["formats"]
+        arrays = _arrays(facts)
+        for name, mapping in design.software["mappings"].items():
+            base = f"sw.mappings.{name}"
+            m, n, k = mapping["tile"]
+            table.put(("mappings", name, "tile", "m"), m, Source(spec=base + ".tile[0]"))
+            array = None
+            if arrays and "rhs" in (mapping.get("retained_inputs") or ()):
+                array = next((f for f in arrays if list(f.value["shape"]) == [k, n]), None)
+                if array is None:
+                    shapes = sorted({tuple(f.value["shape"]) for f in arrays})
+>                   raise FactDisagreement(
+                        f"mappings/{name}/tile: the design's stationary block is {k}x{n} ({base}.tile) but the RTL "
+                        f"compute arrays are {shapes} ({', '.join(f.id for f in arrays)})")
+E                   merlin.contracts.hardware.facts.FactDisagreement: mappings/projection/tile: the design's stationary block is 16x16 (sw.mappings.projection.tile) but the RTL compute arrays are [(2, 8)] (compute.MulFullRawFN.Gemmini.spad)
+
+src/merlin/contracts/hardware/facts.py:353: FactDisagreement
+_______________________ test_gemmini_mx_storage_and_mesh _______________________
+
+gemmini_mx = FactSet(design='Gemmini', top='Gemmini', inputs={'firrtl': {'path': '/scratch/grammy/blast/rtl-facts/chipyard-mx/sims/...urceRef(file='generators/gemmini/src/main/scala/gemmini/Controller.scala', line=144, col=7),), instance='Gemmini'),))])
+
+    def test_gemmini_mx_storage_and_mesh(gemmini_mx):
+        spad = gemmini_mx.get("storage.ScratchpadBank.mem").value
+        assert (spad["instances"], spad["total_bytes"]) == (4, 256 * 1024)
+        acc = gemmini_mx.get("storage.AsymmetricTwoPortSyncMem.banks").value
+        assert acc["total_bytes"] == 64 * 1024
+        # SyncMem.scala writes both chunk memories of one accumulator at io.waddr: a 1024-bit word, 256 deep
+        assert (acc["instances"], acc["banks"], acc["slices"], acc["depth"], acc["width"]) == (2, 1, 2, 256, 1024)
+        scales = gemmini_mx.get("storage.ScalingFactorMem.subs").value
+        assert (scales["banks"], scales["total_bytes"]) == (8, 16 * 1024)
+>       (mesh,) = (f.value for f in gemmini_mx.of_kind("compute"))
+        ^^^^^^^
+E       ValueError: too many values to unpack (expected 1)
+
+tests/integration/tools/circt/test_designs.py:104: ValueError
+============ 2 failed, 4 passed, 37 deselected in 164.51s (0:02:44) ============

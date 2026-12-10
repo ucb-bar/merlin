@@ -1,0 +1,24 @@
+Picked up JAVA_TOOL_OPTIONS: -Xmx4G -Xss8M -Djava.io.tmpdir=/scratch/grammy/.cache/java_tmp
+./mill test.testOnly mxgen.MxFpMulProductDump
+135] test.testOnly
+135] Picked up JAVA_TOOL_OPTIONS: -Xmx4G -Xss8M -Djava.io.tmpdir=/scratch/grammy/.cache/java_tmp
+135] Running Test Class mxgen.MxFpMulProductDump
+135] MxFpMulProductDump:
+135] exhaustive (4,4) product dump
+134/135] ./mill test.testOnly mxgen.MxFpMulProductDump 60s
+135] test.testOnly 58s mxgen.MxFpMulProductDump 57s
+134/135] ./mill test.testOnly mxgen.MxFpMulProductDump 120s
+135] test.testOnly 118s mxgen.MxFpMulProductDump 117s
+135] - should dump the BF16 row
+134/135] ./mill test.testOnly mxgen.MxFpMulProductDump 180s
+135] test.testOnly 178s mxgen.MxFpMulProductDump 177s
+134/135] ./mill test.testOnly mxgen.MxFpMulProductDump 240s
+135] test.testOnly 238s mxgen.MxFpMulProductDump 237s
+135] - should dump an E4 row
+135] Run completed in 4 minutes, 47 seconds.
+135] Total number of tests run: 2
+135] Suites: completed 1, aborted 0
+135] Tests: succeeded 2, failed 0, canceled 0, ignored 0, pending 0
+135] All tests passed.
+135/135, SUCCESS] ./mill test.testOnly mxgen.MxFpMulProductDump 294s
+exit=0

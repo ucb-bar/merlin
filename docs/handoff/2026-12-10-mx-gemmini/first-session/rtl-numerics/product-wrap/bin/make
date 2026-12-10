@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Shim for chiseltest's Verilator backend, which calls `make -j <availableProcessors>` (128 on a26).
+# On the shared host, rewrite any -j / -j N / -jN to -j4.
+args=(); skip=0
+for a in "$@"; do
+  if [ $skip -eq 1 ]; then skip=0; [[ "$a" =~ ^[0-9]+$ ]] && continue; fi
+  case "$a" in
+    -j) args+=("-j4"); skip=1 ;;
+    -j[0-9]*) args+=("-j4") ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec /usr/bin/make "${args[@]}"

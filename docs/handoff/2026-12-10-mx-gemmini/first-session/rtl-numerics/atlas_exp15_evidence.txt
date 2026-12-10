@@ -1,0 +1,169 @@
+== Atlas exponent-15 / 0x7F / subnormal (atlas-npu eee27e21, sp26-fp-units 9a0cc09c = pinned submodule, fpEX ab0cf6f5) ==
+-- atlas-npu pins: git ls-tree HEAD dependencies/
+160000 commit ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4	dependencies/fpex
+160000 commit 9a0cc09c41ab918a3548580185f39cca8d559e0d	dependencies/sp26-fp-units
+-- MXU0 = SystolicArrayTop, MXU1 = InnerProductTreesTop: diplomatic/top/AtlasCore.scala:81-82
+  val mxu0    = Module(new SystolicArrayTop(saP, mregP))
+  val mxu1    = Module(new InnerProductTreesTop(iptP, mregP))
+-- MXU0 default PE arch CustomFMA: atlas/common/SystolicArrayParams.scala:75, AtlasParams.scala:5
+  peArch: PEArchitecture = PEArchitecture.CustomFMA,
+  sa:         SystolicArrayParams     = SystolicArrayParams(),
+-- CustomFMA passes raw FP8 bytes: SystolicArrayParams.scala:57-64
+  /** Custom Fused Multiply-Add for (FP8*FP8)+BF16 operation. */
+  case object CustomFMA extends PEArchitecture {
+    def getMulWidth(): Int = AtlasFPType.E4M3.ieeeWidth
+    def getAddWidth(): Int = AtlasFPType.BF16.ieeeWidth
+    def formatMul(raw: UInt): UInt = raw
+    def formatAdd(raw: UInt): UInt = raw
+    def formatOut(raw: UInt): UInt = raw
+  }
+-- MXU0 PE CustomFMA -> sp26 E4M3FMA: atlas/mxu/sa/PE.scala:97-103
+    case PEArchitecture.CustomFMA =>
+      val fma = Module(new E4M3FMA)
+      fma.io.a := io.act(7, 0)
+      fma.io.b := weight(7, 0)
+      fma.io.addend16 := io.addend
+
+      io.mac := fma.io.out16
+-- MXU1 lane uses the same E4M3Mul: atlas/mxu/ipt/AnchorAccumulationTree.scala:55-62
+  val prod_s0 = Wire(Vec(N, UInt(E4M3ProdFmt.width.W)))
+
+  for (j <- 0 until N) {
+    val mul = Module(new E4M3Mul)
+    mul.io.a := io.act(j)
+    mul.io.b := weightIEEE(j)
+    prod_s0(j) := mul.io.out
+  }
+-- sp26 E4M3Mul.scala (whole): exp field 15 has no special case; exp 0 => zero
+     1	/*
+     2	Lossless E4M3 x E4M3 multiplier.
+     3	
+     4	Input:  two 8-bit OCP E4M3 — S(1) E(4, bias=7) M(3)
+     5	Output: 13-bit custom float — S(1) E(5, bias=13) M(7)
+     6	
+     7	The 13-bit format is the minimum width that preserves every product
+     8	bit of two normal E4M3 significands.
+     9	
+    10	NaN and subnormals silently produce garbage with no architectural side-effects.
+    11	*/
+    12	
+    13	package sp26FPUnits
+    14	
+    15	import chisel3._
+    16	import chisel3.util._
+    17	
+    18	class E4M3Mul extends Module {
+    19	  val io = IO(new Bundle {
+    20	    val a   = Input(UInt(8.W))
+    21	    val b   = Input(UInt(8.W))
+    22	    val out = Output(UInt(13.W))
+    23	  })
+    24	
+    25	  // field extraction
+    26	  val aSign = io.a(7)
+    27	  val aExp  = io.a(6, 3)
+    28	  val aMan  = io.a(2, 0)
+    29	
+    30	  val bSign = io.b(7)
+    31	  val bExp  = io.b(6, 3)
+    32	  val bMan  = io.b(2, 0)
+    33	
+    34	//   // input-class assertions
+    35	//   assert(!(aExp === 15.U && aMan === 7.U), "E4M3Mul: input a is NaN")
+    36	//   assert(!(bExp === 15.U && bMan === 7.U), "E4M3Mul: input b is NaN")
+    37	//   assert(!(aExp === 0.U  && aMan =/= 0.U), "E4M3Mul: input a is subnormal")
+    38	//   assert(!(bExp === 0.U  && bMan =/= 0.U), "E4M3Mul: input b is subnormal")
+    39	
+    40	  // zero detect
+    41	  val aZero  = aExp === 0.U
+    42	  val bZero  = bExp === 0.U
+    43	  val isZero = aZero || bZero
+    44	
+    45	  // sign
+    46	  val outSign = aSign ^ bSign
+    47	
+    48	  // significand multiply
+    49	  val aSig = Mux(isZero, 0.U(4.W), Cat(1.U(1.W), aMan))
+    50	  val bSig = Mux(isZero, 0.U(4.W), Cat(1.U(1.W), bMan))
+    51	  val prodSig = aSig * bSig   // 8 bits
+    52	
+    53	  // normalization
+    54	  val needShift = prodSig(7)
+    55	
+    56	  val outMan = Mux(needShift,
+    57	    prodSig(6, 0),
+    58	    Cat(prodSig(5, 0), 0.U(1.W)))
+    59	
+    60	  // exponent
+    61	  // biased_out = aExp + bExp − 1 + needShift
+    62	  val outExp = (aExp +& bExp) +& needShift - 1.U
+    63	
+    64	  // pack
+    65	  io.out := Mux(isZero,
+    66	    Cat(outSign, 0.U(12.W)),
+    67	    Cat(outSign, outExp(4, 0), outMan))
+    68	}
+-- sp26 E4M3ProdAddBF16.scala:30-36,101-110 (pExp5<=30 -> pExp8<=144; overflow clamp to max finite)
+  // 1. Unpack product
+  val pSign = io.prod13(12)
+  val pExp5 = io.prod13(11, 7)
+  val pMan7 = io.prod13(6, 0)
+  val pZero = (pExp5 === 0.U)
+  val pSig8 = Mux(pZero, 0.U(SIG8.W), Cat(1.U(1.W), pMan7))
+  val pExp8 = (pExp5 + EXP_BIAS_OFFSET.U(8.W))(7, 0)
+  // 11. Overflow clamp (underflow unreachable: pExp8 >= 115, leftShiftAmt <= 10)
+  val overflow = (eRounded > 254.U)
+  val eOut = Mux(overflow, 254.U, eRounded(7, 0))
+  val mOut = Mux(overflow, 0x7F.U(7.W), mantissaOut)
+
+  // 12. Output mux
+  io.out16 := Mux(pZero, outWhenPZero,
+    Mux(aZero, outWhenAZero,
+      Mux(cancelZero, 0.U(16.W),
+        Cat(sMax, eOut, mOut))))
+-- HardFloatFMA/FP32Addition (NOT default) recode E4M3 via hardfloat (exp 15 => inf/NaN): SystolicArrayParams.scala:34-55
+  case object HardFloatFMA extends PEArchitecture {
+    def getMulWidth(): Int = AtlasFPType.BF16.recodedWidth
+    def getAddWidth(): Int = AtlasFPType.BF16.recodedWidth
+    def formatMul(raw: UInt): UInt =
+      FPUtils.convertHardFloat(FPUtils.recodeIEEEToHardFloat(raw, AtlasFPType.E4M3), AtlasFPType.E4M3, AtlasFPType.BF16)
+    def formatAdd(raw: UInt): UInt =
+      FPUtils.recodeIEEEToHardFloat(raw, AtlasFPType.BF16)
+-- FP8 accumulator push path e4m3ToBf16 flushes 0x7F and subnormals to signed zero: atlas/mxu/FPUtils.scala:114-138
+  /**
+   * Dequantize one E4M3 (FP8) value to BF16.
+   *
+   * Subnormals and NaN (exp=15, mant=7) are flushed to signed zero.
+   * Normal values are re-biased: bf16Exp = e4m3Exp + 120, mantissa zero-extended.
+   */
+  def e4m3ToBf16(fp8: UInt): UInt = {
+    val sign = fp8(7)
+    val exp  = fp8(6, 3)
+    val mant = fp8(2, 0)
+
+    val isZero = (exp === 0.U) && (mant === 0.U)
+    val isSub  = (exp === 0.U) && (mant =/= 0.U)
+    val isNaN  = (exp === 0xF.U) && (mant === 0x7.U)
+
+    val bf16 = Wire(UInt(16.W))
+    when(isZero || isSub || isNaN) {
+      bf16 := Cat(sign, 0.U(15.W))
+    }.otherwise {
+      val bf16Exp  = (exp +& 120.U)(7, 0)
+      val bf16Mant = Cat(mant, 0.U(4.W))
+      bf16 := Cat(sign, bf16Exp, bf16Mant)
+    }
+    bf16
+  }
+-- Merlin authored mxu0_domain: examples/designs/atlas/spec/nums.py:110-117
+    def mxu0_domain(activation: FP8, weight: FP8, addend: BF16) -> Bool:
+        """Finite normal operands and signed zeros."""
+        a = activation & 0x7F
+        w = weight & 0x7F
+        c = addend & 0x7FFF
+        return (a == 0 or 0x08 <= a < 0x7F) and (w == 0 or 0x08 <= w < 0x7F) and (
+            c == 0 or 0x0080 <= c < 0x7F80
+        )
+-- Merlin public: spec/public/nums.py:14, :45
+ 'internal_arithmetic': {'operand_domain': {'exponent_range': [1, 14], 'signed_zero': True},
+    "encoding": {"admitted_codes": [[0, 0], [8, 126], [136, 254]], "finite_max": 448,

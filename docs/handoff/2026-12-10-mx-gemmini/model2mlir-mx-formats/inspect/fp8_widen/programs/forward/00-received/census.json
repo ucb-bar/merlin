@@ -1,0 +1,32 @@
+{
+ "arguments": 1,
+ "dialects": {
+  "arith": 1,
+  "func": 2,
+  "linalg": 2,
+  "tensor": 1
+ },
+ "element_types": {
+  "bf16": 2
+ },
+ "families": {
+  "cast": 2
+ },
+ "float_contractions": 0,
+ "func_calls": 0,
+ "int8_conversions": 0,
+ "integer_contraction_shapes": {},
+ "integer_contractions": 0,
+ "op_counts": {
+  "arith.extf": 1,
+  "func.func": 1,
+  "func.return": 1,
+  "linalg.generic": 1,
+  "linalg.yield": 1,
+  "tensor.empty": 1
+ },
+ "ops": 6,
+ "prov_coverage": 1.0,
+ "quantize_ops": 0,
+ "results": 1
+}

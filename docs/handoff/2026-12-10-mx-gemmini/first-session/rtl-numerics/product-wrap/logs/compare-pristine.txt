@@ -1,0 +1,38 @@
+lines=139264  nan-input pairs skipped=2040
+format / row / exact product bucket         pairs   mismatch
+e3m2 row 0  a) p = 0                          252          0
+e3m2 row 0  c) 2^-16 <= |p| < 256            3732          0
+e3m2 row 0  d) 256 <= |p| <= 448               80          0
+e3m2 row 0  e) 448 < |p| < 2^16                32          0
+e3m2 row 15  a) p = 0                         252          0
+e3m2 row 15  c) 2^-16 <= |p| < 256           3732          0
+e3m2 row 15  d) 256 <= |p| <= 448              80         72
+      e.g. a=0x19 b=0x1F p=280  RTL=0x43E0  Spike=0x4380 (256)
+      e.g. a=0x19 b=0x3F p=-280  RTL=0xC3E0  Spike=0xC380 (-256)
+      e.g. a=0x1A b=0x1E p=288  RTL=0x43E0  Spike=0x4390 (288)
+      e.g. a=0x1A b=0x1F p=336  RTL=0x43E0  Spike=0x43A0 (320)
+e3m2 row 15  e) 448 < |p| < 2^16               32          0
+e4m3 row 0  a) p = 0                         1012          0
+e4m3 row 0  b) 0 < |p| < 2^-16                 20          0
+e4m3 row 0  c) 2^-16 <= |p| < 256           51312          0
+e4m3 row 0  d) 256 <= |p| <= 448             2020          0
+e4m3 row 0  e) 448 < |p| < 2^16              9756          0
+e4m3 row 0  f) |p| >= 2^16                    396        396
+      e.g. a=0x72 b=0x7D p=66560  RTL=0x0000  Spike=0x7F80 (inf)
+      e.g. a=0x72 b=0x7E p=71680  RTL=0x0000  Spike=0x7F80 (inf)
+      e.g. a=0x72 b=0xFD p=-66560  RTL=0x0000  Spike=0xFF80 (-inf)
+      e.g. a=0x72 b=0xFE p=-71680  RTL=0x0000  Spike=0xFF80 (-inf)
+e4m3 row 15  a) p = 0                        1012          0
+e4m3 row 15  b) 0 < |p| < 2^-16                20          0
+e4m3 row 15  c) 2^-16 <= |p| < 256          51312          0
+e4m3 row 15  d) 256 <= |p| <= 448            2020       1948
+      e.g. a=0x32 b=0x7D p=260  RTL=0x43E0  Spike=0x4380 (256)
+      e.g. a=0x32 b=0x7E p=280  RTL=0x43E0  Spike=0x4380 (256)
+      e.g. a=0x32 b=0xFD p=-260  RTL=0xC3E0  Spike=0xC380 (-256)
+      e.g. a=0x32 b=0xFE p=-280  RTL=0xC3E0  Spike=0xC380 (-256)
+e4m3 row 15  e) 448 < |p| < 2^16             9756          0
+e4m3 row 15  f) |p| >= 2^16                   396        396
+      e.g. a=0x72 b=0x7D p=66560  RTL=0x3780  Spike=0x43E0 (448)
+      e.g. a=0x72 b=0x7E p=71680  RTL=0x3780  Spike=0x43E0 (448)
+      e.g. a=0x72 b=0xFD p=-66560  RTL=0xB780  Spike=0xC3E0 (-448)
+      e.g. a=0x72 b=0xFE p=-71680  RTL=0xB780  Spike=0xC3E0 (-448)

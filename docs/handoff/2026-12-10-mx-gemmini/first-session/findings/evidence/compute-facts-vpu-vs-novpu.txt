@@ -1,0 +1,6 @@
+28009625 MxGemminiRocketConfig (VPU)
+  accepted functs: 41; funct 33 = VPU_EXEC
+  compute facts: [('compute.Multiplier2x2.Gemmini.ex_controller.mesh.mesh', [16, 16, 2, 2]), ('compute.MulFullRawFN.Gemmini.spad', [2, 8]), ('compute.Vpu.Gemmini.spad', [2])]
+28009625 MxNoVpuGemminiRocketConfig
+  accepted functs: 41; funct 33 = VPU_EXEC
+  compute facts: [('compute.Multiplier2x2.Gemmini.ex_controller.mesh.mesh', [16, 16, 2, 2])]

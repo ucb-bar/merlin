@@ -1,0 +1,68 @@
+--- a/src/main/scala/mxgen/MxFPMul.scala
++++ b/src/main/scala/mxgen/MxFPMul.scala
+@@ -63,6 +63,15 @@
+     val trueExp = Mux(!nDir, expSigned - nExp.zext, expSigned + nExp.zext)
+     trueExp < FLUSH_FLOOR.S
+   }
++  // Top-end mirror of isUnderflow. out_exp keeps only productFmt.exp+1 bits (MxExp AddBit.y), so a product
++  // whose biased exponent is 2^(exp+1) - (2^(exp-1)+1) or more (|p| >= 2^16 for (4,4)) wraps to a tiny value
++  // in MxPEOutToRaw. Read the untruncated signed exponent and saturate every product at or above the binade
++  // MxPEOutToRaw already treats as special (biased exponent 2^exp - 1 = 15 for (4,4)).
++  val SAT_EXP = (1 << productFmt.exp) - 1
++  def isOverflow(expSigned: SInt, nExp: UInt, nDir: Bool): Bool = {
++    val trueExp = Mux(!nDir, expSigned - nExp.zext, expSigned + nExp.zext)
++    trueExp >= SAT_EXP.S
++  }
+ 
+   // latency=2: one reg before the adder + one reg inside MxPEAddRecFN.
+   // fpnew maps `latency` directly to NumPipeRegs.
+@@ -208,7 +217,8 @@
+       val shift_dir = pick(_._3)
+       MxPEOutToRaw(productFmt.exp, productFmt.sig, out_signs(i),
+         Mux(!shift_dir, out_e(i) -% rec_exp, out_e(i) +% rec_exp),
+-        rec_sig, peIsNaN, peZeroW(i) || isUnderflow(expSignedW(i), rec_exp, shift_dir))
++        rec_sig, peIsNaN, peZeroW(i) || isUnderflow(expSignedW(i), rec_exp, shift_dir),
++        isOverflow(expSignedW(i), rec_exp, shift_dir))
+     }) else None
+ 
+     val out2Pairs = config.modesSupported.filter(_.numOutputs == 2)
+@@ -239,7 +249,8 @@
+       val ln = if (config.numActiveOutputLanes >= 4) i * 2 else i   // core lane holding product i (see MxFpMulCore p2Of)
+       MxPEOutToRaw(productFmt.exp, productFmt.sig, out_signs(ln),
+         Mux(!shift_dir, peExpW(ln) -% rec_exp, peExpW(ln) +% rec_exp),
+-        rec_sig, peIsNaN, peZeroW(ln) || isUnderflow(expSignedW(esIdx), rec_exp, shift_dir))
++        rec_sig, peIsNaN, peZeroW(ln) || isUnderflow(expSignedW(esIdx), rec_exp, shift_dir),
++        isOverflow(expSignedW(esIdx), rec_exp, shift_dir))
+     }) else None
+ 
+     val out1_toRec = if (config.needsOut1) Some({
+@@ -248,7 +259,8 @@
+       val n = normalize(out_pe1(prodW - 1, 0), productFmt.sig - 1, prodW)
+       MxPEOutToRaw(productFmt.exp, productFmt.sig, out_signs(0),
+         Mux(!n._3, peExpW(0) -% n._2, peExpW(0) +% n._2),
+-        n._1, peIsNaN, peZeroW(0) || isUnderflow(expSignedW(0), n._2, n._3))
++        n._1, peIsNaN, peZeroW(0) || isUnderflow(expSignedW(0), n._2, n._3),
++        isOverflow(expSignedW(0), n._2, n._3))
+     }) else None
+ 
+     def pipe[T <: chisel3.Data](sig: T, n: Int): T =
+@@ -382,7 +394,8 @@
+   // acc/prod precisions". The previous version renormalized expIn==0 inputs via
+   // CLZ on fractIn, which produced wrong sExp/sig for narrow precisions where the
+   // product is already normalized by normalize() upstream.
+-  def apply(expWidth: Int, sigWidth: Int, sign: UInt, exp: UInt, sig: UInt, inputNaN: Bool, inputZero: Bool): RawFloat = {
++  def apply(expWidth: Int, sigWidth: Int, sign: UInt, exp: UInt, sig: UInt, inputNaN: Bool, inputZero: Bool,
++            overflow: Bool): RawFloat = {
+     val expIn = exp(expWidth, 0)
+     val fractIn = sig(sigWidth-2, 0)
+ 
+@@ -391,7 +404,8 @@
+ 
+     val satExp  = (BigInt(3) << (expWidth - 1)).U((expWidth + 1).W)
+     val satFrac = ((BigInt(1) << (sigWidth - 1)) - 2).U((sigWidth - 1).W)
+-    val saturate      = isSpecial && !inputNaN
++    // overflow: product exponent past the special binade, which the (expWidth+1)-bit exp has already wrapped
++    val saturate      = (isSpecial || (overflow && !inputZero)) && !inputNaN
+     val effectiveZero = inputZero && !inputNaN
+ 
+     val out = Wire(new RawFloat(expWidth, sigWidth))

@@ -1,0 +1,10 @@
+[
+ {
+  "count": 3,
+  "example": "func.func @forward(%0: tensor<6xf8E4M3FN> {prov.arg_name = \"x\", prov.arg_kind = \"input\"}) -> tensor<6xbf16> {\n  %1 = tensor.empty() : tensor<6xbf16>\n  %2 = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%0 : tensor<6xf8E4M3FN>) outs(%1 : tensor<6xbf16>) attrs =  {prov.region_id = \"dtype_cast_0\", prov._pattern_hint = \"dtype_cast\", prov.op = \"dtype_cast\", prov.family = \"cast\", prov.original_sites = [\"to\"], prov.aten = \"aten._to_copy.default\", prov.orig_dtype = \"bfloat16\"} {\n  ^bb0(%3: f8E4M3FN, %4: bf16):\n    %5 = arith.extf %3 : f8E4M3FN to bf16\n    linalg.yield %5 : bf16\n  } -> tensor<6xbf16>\n  func.return %2 : tensor<6xbf16>\n}",
+  "message": "element types outside ['f32', 'f64', 'i1', 'i32', 'i64', 'i8', 'index']",
+  "rule": "C06",
+  "severity": "E",
+  "stage": "received"
+ }
+]
