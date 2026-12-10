@@ -12,6 +12,23 @@ FORMATS = {
     "lane_storage": unsigned(16),
 }
 
+# Structured form of the `product`, `reduction` and `tile_accumulation` policy
+# strings below, as authored in spec/nums.py. One window is one pass of the
+# mesh column (lane = k mod mesh_dim); `unresolved` lists what neither string
+# declares. Consumers must refuse inputs whose result depends on those items.
+LANE_MODEL = {
+    'engine': 'block_scaled_lane_reference',
+    'product': {'rounding': 'truncate', 'fraction_bits': 3, 'exponent_clamp': False},
+    'lane': {'precision': 'lane_precision_by_mesh', 'index': 'k mod mesh_dim',
+             'operand_rounding': 'rne', 'addition': 'exact'},
+    'tile': {'window': 'mesh_dim', 'scale': 'operand_scale product', 'rounding': 'bf16_rne',
+             'accumulation': 'bf16_rne'},
+    'unresolved': ['Lane exponent bias, subnormal and overflow behavior.',
+                   'Whether an exact lane sum is rounded to that lane before the next lane reads it.',
+                   'A product magnitude floor and product overflow saturation.',
+                   'Signed-zero results and nonfinite or out-of-range scale products.'],
+}
+
 NUMERICS = {'schema': 'merlin.design.nums',
  'target': 'mx_gemmini',
  'formats': FORMATS,
@@ -25,7 +42,8 @@ NUMERICS = {'schema': 'merlin.design.nums',
                            'readout': None,
                            'unsupported': 'MX block-scaled floating-point arithmetic and mixed lane '
                                           'precision are not implemented by the public integer reference.'}},
- 'policy': {'selected_projection': PROJECTION,
+ 'policy': {'model': LANE_MODEL,
+            'selected_projection': PROJECTION,
             'projection_formats': [{'name': 'fp8',
                                     'operand': {'name': 'fp8.e4m3.raw', 'bits': 8},
                                     'config_code': 0,
