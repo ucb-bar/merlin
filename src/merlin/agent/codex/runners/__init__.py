@@ -2,6 +2,7 @@
 
 ``exec``  the Codex CLI, one ``codex exec --json`` process per turn
 ``sdk``   the Codex Python SDK, one ``codex app-server`` for the whole run
+``claude`` the Claude Code CLI, one ``claude -p --output-format stream-json`` process per turn
 """
 
 from __future__ import annotations
@@ -19,9 +20,13 @@ def create_runner(settings: CodexSettings, workspace: Path, instructions: str) -
     The runner's ``cli_version`` is the version of the Codex binary it launches; a
     ``settings.cli_version`` pin that does not match raises ConfigError.
     """
-    if settings.runner not in ("exec", "sdk"):
+    if settings.runner not in ("exec", "sdk", "claude"):
         raise ValueError(f"unknown runner {settings.runner!r}")
     cli_version = version.check(settings)
+    if settings.runner == "claude":
+        from merlin.agent.codex.runners.claude import ClaudeRunner
+
+        return ClaudeRunner(settings, workspace, instructions, cli_version)
     if settings.runner == "exec":
         from merlin.agent.codex.runners.exec import CodexExecRunner
 

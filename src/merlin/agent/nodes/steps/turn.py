@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from time import time
 
 from merlin.agent import prompts
-from merlin.agent.codex import TurnOutcome, TurnStatus
+from merlin.agent.codex import EventKind, TurnOutcome, TurnStatus
 from merlin.agent.codex.sandbox import codex_home
 from merlin.agent.codex.session import find_session_file, observe
 from merlin.agent.codex.transcript import write_json
@@ -71,14 +71,29 @@ def run_turn(ctx: RoundContext, session: Session, prompt: str) -> TurnOutcome | 
         return StopReason.QUOTA_EXHAUSTED if quota else StopReason.AGENT_DID_NOT_RUN
     session.keep(outcome)
     if outcome.thread_id:
-        record_toolset(ctx, session, outcome.thread_id)
+        record_toolset(ctx, session, outcome.thread_id, outcome)
     return outcome
 
 
-def record_toolset(ctx: RoundContext, session: Session, thread_id: str) -> None:
-    """Write what Codex exposed in this thread to ``toolsets/<thread>.json``, once per thread."""
+def record_toolset(ctx: RoundContext, session: Session, thread_id: str, outcome: TurnOutcome | None = None) -> None:
+    """Write what the agent was given in this thread to ``toolsets/<thread>.json``, once per thread.
+
+    Codex's list is read back from its session file; the claude runner reports it in the stream's
+    init message, carried on the THREAD_STARTED event.
+    """
     path = ctx.run_dir / "toolsets" / f"{thread_id}.json"
     if path.exists():
+        return
+    reported = next((e.extra for e in (outcome.events if outcome else ())
+                     if e.kind is EventKind.THREAD_STARTED and "tools" in e.extra), None)  # fmt: skip
+    if reported is not None:
+        servers = [s.get("name") for s in reported.get("mcp_servers") or [] if isinstance(s, dict)]
+        write_json(path, {"thread_id": thread_id, "role": session.subagent.role, "tools": reported["tools"],
+                          "skills": [], "unexpected": [], "mcp_servers": reported.get("mcp_servers") or [],
+                          "mcp_connected": servers, "model": reported.get("model")})  # fmt: skip
+        failed = [s for s in reported.get("mcp_servers") or [] if isinstance(s, dict) and s.get("status") != "connected"]
+        if failed:
+            log.warning("thread %s: MCP servers not connected: %s", thread_id, failed)
         return
     found = find_session_file(codex_home(), thread_id)
     seen = observe(found, session.toolset) if found else None

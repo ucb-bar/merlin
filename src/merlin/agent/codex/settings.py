@@ -14,7 +14,7 @@ from typing import Any
 from merlin.agent.codex.tools import SWITCHES, McpServer, Toolset, skill_name
 from merlin.common.text import portable_name
 
-RUNNERS = ("exec", "sdk")
+RUNNERS = ("exec", "sdk", "claude")  # claude: the Claude Code CLI (runners/claude.py)
 SANDBOXES = ("read-only", "workspace-write")
 THREAD_MODES = ("continue", "fresh")
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
