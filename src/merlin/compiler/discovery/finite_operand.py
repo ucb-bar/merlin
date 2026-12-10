@@ -10,7 +10,9 @@ from xdsl.ir import BlockArgument
 from xdsl.ir.affine import AffineMap
 
 from merlin.common.text import identifier
+from merlin.contracts.numerics.recipes import e4m3_operand_bounds
 
+from .certificate import PROVED_E4M3_EXPONENTS
 from .readout_chain import _units
 
 
@@ -55,9 +57,11 @@ def finite_operand_witness(value, recipe, positions):
     are irrelevant. An arbitrary FP8 input or an unrecognized producer returns None.
     """
     ty = value.type
+    exponents = recipe.get("exponent_range")
     if (not isinstance(ty, TensorType) or str(ty.element_type) != "f8E4M3FN"
-            or recipe.get("exponent_range") != [1, 14] or not recipe.get("preserve_signed_zero")
-            or recipe.get("flush_below") != 15 / 1024 or recipe.get("max_magnitude") != 240):
+            or not isinstance(exponents, list) or len(exponents) != 2 or any(type(e) is not int for e in exponents)
+            or not recipe.get("preserve_signed_zero")
+            or any(recipe.get(key) != bound for key, bound in e4m3_operand_bounds(*exponents).items())):
         return None
     dims = ty.get_shape()
     source_block = value.owner.parent_block() if isinstance(value.owner, GenericOp) else None
@@ -131,7 +135,7 @@ def finite_operand_witness(value, recipe, positions):
                 "assumption": "finite binary32 elements", "carrier": "f8E4M3FN",
                 "max_units": _units(recipe["max_magnitude"]), "flush_below_units": _units(recipe["flush_below"]),
                 "outer_clamp_units": _units(limit), "flush_comparison": "strict_less_than",
-                "zero_sign": "source sign from multiplication by positive zero", "exponent_range": [1, 14]}
+                "zero_sign": "source sign from multiplication by positive zero", "exponent_range": list(exponents)}
     except (_Mismatch, IndexError, KeyError):
         return None
 
@@ -139,6 +143,9 @@ def finite_operand_witness(value, recipe, positions):
 def finite_operand_terms(witness, name):
     if not identifier(name):
         raise ValueError("invalid theorem name")
+    if witness["exponent_range"] != list(PROVED_E4M3_EXPONENTS):
+        raise ValueError(f"FiniteOperand.lean is proved for E4M3 exponents {list(PROVED_E4M3_EXPONENTS)}, "
+                         f"not {witness['exponent_range']}")
     bound, threshold, outer = [int(witness[k]) for k in ("max_units", "flush_below_units", "outer_clamp_units")]
     return (f"def {name} := Merlin.FiniteOperand.admissible {bound} {threshold} {outer} "
             f"(by decide) (by decide) (by decide)\n#print axioms {name}")

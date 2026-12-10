@@ -53,11 +53,16 @@ def _grid_term(row):
 
 
 def quantization_certificate(evidence):
+    from merlin.compiler.discovery.certificate import PROVED_E4M3_EXPONENTS
+
     source = files("merlin.compiler.discovery").joinpath("proofs/Quantization.lean").read_text()
     terms = []
     for mapping in evidence["mappings"].values():
         terms.extend(_grid_term(row) for row in mapping["grids"])
         if mapping["floating_recipe"] is not None:
+            if mapping["floating_recipe"]["exponent_range"] != list(PROVED_E4M3_EXPONENTS):
+                raise ValueError(f"Quantization.lean's finiteE4m3 is proved for E4M3 exponents "
+                                 f"{list(PROVED_E4M3_EXPONENTS)} only")
             theorem = mapping["floating_theorem"]
             terms.append(f"def {theorem} := finiteE4m3\n#print axioms {theorem}")
     return "\n".join([source, "namespace Merlin.Replay", "open Merlin.Quantization", *terms, "end Merlin.Replay", ""])

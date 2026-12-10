@@ -9,6 +9,11 @@ from pathlib import Path
 
 LEAN_MLIR_REVISION = "b8c4a771319a044854a4bbb49b8821381ef86ff8"
 PROOFS = files("merlin.compiler.discovery") / "proofs"
+# Biased E4M3 operand exponents assumed by FiniteOperand.lean (admissible), Quantization.lean
+# (finiteE4m3) and FiniteStep.smt2 (IEEE (_ FloatingPoint 4 4) operands). Another declared
+# operand domain needs those artifacts generalized first. Until then the Lean emitters refuse
+# it, and capsule generation stops at quantization_certificate before emitting FiniteStep.smt2.
+PROVED_E4M3_EXPONENTS = (1, 14)
 
 
 def _order(stages):

@@ -9,9 +9,11 @@ def finite_tile_certificate(profile, lhs, rhs, expected):
     if (lhs.shape != (m, k) or cols.shape != (n, k) or expected.shape != (m, n)
             or lhs.dtype.name != "uint8" or cols.dtype.name != "uint8" or expected.dtype.name != "uint16"):
         raise ValueError("captured operands differ from the finite tile signature")
+    low, high = profile["exponent_range"]
     for operand in (lhs, cols):
         exp = (operand >> 3) & 15
-        if ((exp == 15) | ((exp == 0) & ((operand & 7) != 0))).any():
+        normal = (exp >= low) & (exp <= high) & ((operand & 127) != 127)
+        if not (normal | ((exp == 0) & ((operand & 7) == 0))).all():
             raise ValueError("operand outside the finite normal-or-zero quantizer image")
     weights = ", ".join(str(row.tolist()) for row in cols)
     terms = ["set_option maxRecDepth 16384", "set_option maxHeartbeats 8000000",
