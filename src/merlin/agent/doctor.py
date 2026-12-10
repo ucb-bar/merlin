@@ -362,6 +362,22 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     return Check(name, "ok", f"{len(paths)} paths inaccessible inside the {_sandbox_cli()} sandbox")
 
 
+def _grader_sandbox(deny: tuple[Path, ...]) -> Check:
+    """Graders and the broker run the agent's code under ``codex sandbox`` with the run's hidden paths:
+    start it once with exactly those (whatever the agent's runner), so a list bubblewrap cannot mount
+    fails here rather than in every graded compile."""
+    name = "grader sandbox starts with the hidden paths"
+    if shutil.which("codex") is None:
+        return Check(name, "skip", "codex CLI missing")
+    from merlin.oot.grading.probe import _jail
+
+    with tempfile.TemporaryDirectory() as ws:
+        proc = subprocess.run([*_jail(deny), "true"], cwd=ws, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        return Check(name, "fail", (proc.stderr or proc.stdout).strip()[-300:])
+    return Check(name, "ok", f"codex sandbox ran with {len(deny)} hidden paths")
+
+
 def _tool_inputs(config, experiments) -> list[Check]:
     """Per arm: the bound inputs its grant receives exist and work through the broker; once: none is readable."""
     from merlin.agent.architect import (
@@ -412,6 +428,7 @@ def _tool_inputs(config, experiments) -> list[Check]:
     checks.append(_sandbox_hides_inputs(config, deny))
     if config.compiler_profile:
         checks.append(_compiler_imports(config.compiler_profile, deny))
+    checks.append(_grader_sandbox(deny))
     return checks
 
 

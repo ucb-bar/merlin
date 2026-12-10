@@ -483,3 +483,15 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with raises(ConfigError, contains="unknown experiment.feedback"):
         load_config(tmp_path / "run.json")
+
+
+def test_hidden_paths_drop_paths_inside_another_hidden_path(tmp_path, monkeypatch):
+    # codex sandbox (graders, broker) cannot mount a hidden path inside another hidden one.
+    from merlin.agent.architect import hidden_paths
+
+    outer = tmp_path / "prep"
+    monkeypatch.setenv("MERLIN_AGENT_DENY", f"{outer}{os.pathsep}{outer / 'rtl' / 'facts'}")
+    hidden = hidden_paths(load_config(EXAMPLE, run_dir=tmp_path / "run"))
+    assert outer.resolve() in hidden
+    assert (outer / "rtl" / "facts").resolve() not in hidden
+    assert not any(q in p.parents for p in hidden for q in hidden)
