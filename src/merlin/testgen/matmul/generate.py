@@ -16,7 +16,15 @@ def generate_matmul(design, case_name: str, *, max_elements: int = 1_000_000) ->
     mapping = design.software["mappings"][case["mapping"]]
     arithmetic = design.numerics["reductions"][mapping["reduction"]]
     if arithmetic["unsupported"] is not None:
-        raise NotImplementedError(arithmetic["unsupported"])
+        if design.numerics["formats"][arithmetic["operand"]]["kind"] != "floating":
+            raise NotImplementedError(arithmetic["unsupported"])
+        # The integer reference does not apply; a declared block-scaled rule may.
+        from .block_scaled import generate_block_scaled
+
+        try:
+            return generate_block_scaled(design, case, max_elements=max_elements)
+        except NotImplementedError as error:
+            raise NotImplementedError(f"{arithmetic['unsupported']} {error}") from error
     if design.application["acceptance"]["kind"] != "exact_integer":
         raise ValueError("this generator requires an explicit exact-integer policy")
     formats = design.numerics["formats"]

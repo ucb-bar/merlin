@@ -69,12 +69,13 @@ def _elem(t) -> str:
 
 
 def storage_dtype(element: str):
-    if element in {"bf16", "f8E4M3FN"}:
+    if element in {"bf16", "f8E4M3FN", "f8E8M0FNU"}:
         try:
             import ml_dtypes
         except ImportError as error:
-            raise ReferenceError("bf16 and f8E4M3FN execution requires ml_dtypes") from error
-        return ml_dtypes.bfloat16 if element == "bf16" else ml_dtypes.float8_e4m3fn
+            raise ReferenceError(f"{element} execution requires ml_dtypes") from error
+        return {"bf16": ml_dtypes.bfloat16, "f8E4M3FN": ml_dtypes.float8_e4m3fn,
+                "f8E8M0FNU": ml_dtypes.float8_e8m0fnu}[element]
     if element not in _STORAGE:
         raise ReferenceError(f"no numpy storage for element type {element!r}")
     return _STORAGE[element]

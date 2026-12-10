@@ -97,13 +97,20 @@ merlin design generate examples/designs/gemmini/spec --case partial_tiles \
 | Four-view loading and validation | Supported | Supported | Supported |
 | Instruction/payload records | 27 instructions | 99 instructions | 42 instructions |
 | Raw bounded integer matrix tests | Supported | Not applicable | Not applicable |
-| FP8/BF16 numerical execution | Not applicable | Explicitly unsupported | Explicitly unsupported |
+| FP8/BF16 numerical execution | Not applicable | Explicitly unsupported | Declared block-scaled BF16 golden (FP8 projection; FP4/FP6 refused) |
 | Dispatch analysis | Bounded product, epilogue and tile-reuse candidates | No registered arithmetic rule | No registered arithmetic rule |
 | Device compilation and execution | Raw, fused and batched matrix witnesses on Spike | Machine encoding cross-check | Unverified |
 
 MX-Gemmini separates floating-point numerical precision from packed operand storage and host-visible allocation rows. Its source tiling bound budgets 64 BF16 results per accumulator allocation row in the selected 16-lane profile. Unknown bank geometry and weight-slot counts remain `None` with an explicit requirement, rather than guessed values. The capacity check does not establish bank-conflict freedom, native-loop legality, internal arithmetic layout, or space for scale/codebook windows.
 
 The standalone test runs Python with `-I -S` to load Gemmini's authored spec and the other two portable descriptions, generate a Gemmini integer test, and round-trip a snapshot.
+
+MX-Gemmini's projection golden comes from the declared floating-point rules rather than scalar equations. The evaluator accepts the nums view's product, lane, tile and E8M0 rule texts as a closed vocabulary and records the choices the view leaves open in `test.json`. Expected results are exact BF16 bits with +0 and -0 equal. The generator also bounds the golden's distance from the exact product of the same codes using the declared precisions. Inputs that reach undeclared overflow or nonfinite behavior are refused.
+
+```sh
+merlin design generate examples/designs/mx_gemmini/spec --case query_projection --out out/scratch/mx/query_projection
+python -m merlin.testgen.matmul.block_scaled examples/designs/mx_gemmini/spec --out out/scratch/mx/first-examples
+```
 
 Instruction effects, aliasing, lifetimes and numerical equivalence must be bound and checked before these descriptions can justify fusion. A description's presence or a successful encoding check does not establish those properties. Unresolved requirements stay in their owning views, and unsupported numerical execution raises an error.
 

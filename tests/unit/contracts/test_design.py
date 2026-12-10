@@ -163,7 +163,7 @@ def test_no_site_packages_or_specir_are_needed(tmp_path):
     for name in ("contracts", "testgen"):
         shutil.copytree(ROOT / "src/merlin" / name, package / name, ignore=shutil.ignore_patterns("__pycache__"))
     (package / "verification").mkdir()
-    for name in ("__init__.py", "design_reference.py"):
+    for name in ("__init__.py", "design_reference.py", "block_scaled.py"):
         shutil.copyfile(ROOT / "src/merlin/verification" / name, package / "verification" / name)
     descriptions = tmp_path / "examples/designs"
     for name in ("atlas", "gemmini", "mx_gemmini"):
@@ -184,12 +184,15 @@ from merlin.contracts import write_design
 snapshot = write_design(gemmini, Path(sys.argv[2]) / "gemmini-snapshot")
 assert load_design(snapshot).record() == gemmini.record()
 mx = load_design(Path(sys.argv[2]) / "mx_gemmini" / "spec")
+from merlin.testgen.matmul.block_scaled import draw_operands, from_codes
+small = from_codes(mx, "projection", {"name": "small"}, *draw_operands(mx, "projection", 16, 32, 16, 1))
+assert small["checks"]["mathematical_reference"]["within_bound"]
 try:
-    generate_matmul(mx, "query_projection")
+    generate_matmul(load_design(Path(sys.argv[2]) / "atlas" / "spec"), "declared_workload")
 except NotImplementedError:
     pass
 else:
-    raise AssertionError("MX floating-point execution was incorrectly admitted")
+    raise AssertionError("Atlas FP8/BF16 execution was incorrectly admitted")
 assert "spec" not in sys.modules
 assert "lib" not in sys.modules
 assert "numpy" not in sys.modules and "xdsl" not in sys.modules
@@ -214,8 +217,13 @@ def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
     assert projections["fp6"]["elements_per_byte"] == 2 and projections["fp6"]["codebook_bytes"] == 12
     assert projections["fp4"]["elements_per_byte"] == 2 and projections["fp8"]["elements_per_byte"] == 1
     assert len(policy["lane_precision_by_mesh"]["16"]) == 16
-    with pytest.raises(NotImplementedError, match="MX block-scaled"):
-        generate_matmul(design, "query_projection")
+    # The integer reference still refuses; the declared block-scaled golden applies instead.
+    assert "integer reference" in design.numerics["reductions"]["mx_fp8"]["unsupported"]
+    from merlin.testgen.matmul.block_scaled import check_shape
+    from merlin.verification.block_scaled import resolve
+
+    with pytest.raises(ValueError, match="k_multiple"):
+        check_shape(resolve(design, "projection"), 64, 48, 64)
 
 
 def test_mx_scale_addresses_and_disabled_features_are_preserved():
