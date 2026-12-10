@@ -5,7 +5,6 @@ replaces a returned allocation with the first result's out-param and erases it, 
 allocation again for the second result, and ``mlir-opt`` segfaults.
 """
 
-import os
 import subprocess
 
 import numpy as np
@@ -13,15 +12,10 @@ import pytest
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.cse import eliminate_common
-from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.toolchains import ToolNotFound, resolve
+from merlin.runtime.artifact import llvm_tool
+from merlin.runtime.host_phase import HostProfile, compile_host
 from merlin.verification.native import compile_program, execute
-
-try:
-    for _tool in ("mlir-opt", "mlir-translate", "clang"):
-        resolve(_tool)
-except ToolNotFound as missing:  # pragma: no cover - depends on the machine
-    pytest.skip(f"native execution needs {missing}", allow_module_level=True)
 
 DOUBLE = """
     %{v}_init = tensor.empty() : tensor<4xf32>
@@ -62,6 +56,12 @@ PROGRAMS = {
 @pytest.mark.parametrize("name", PROGRAMS)
 def test_native_execution_of_results_sharing_a_buffer(name, tmp_path):
     """The compile path of ``merlin verify --native`` (``merlin.verification.native``)."""
+    try:
+        for tool in ("mlir-opt", "mlir-translate", "clang"):
+            resolve(tool)
+    except ToolNotFound as missing:
+        pytest.skip(str(missing))
+
     compiled = compile_program(PROGRAMS[name], tmp_path)
     x = np.arange(4, dtype=np.float32)
     outputs, _ = execute(compiled, [x], repeats=1)
@@ -69,8 +69,33 @@ def test_native_execution_of_results_sharing_a_buffer(name, tmp_path):
 
 
 @pytest.mark.parametrize("name", PROGRAMS)
-def test_host_phase_lowering_of_results_sharing_a_buffer(name):
-    """The pipeline ``merlin.runtime.host_phase.compile_host`` runs (bare-pointer convention)."""
-    done = subprocess.run([resolve("mlir-opt").path, "-", f"--pass-pipeline={tensor_to_llvm(bare_pointers=True)}",
-                           "-o", os.devnull], input=PROGRAMS[name], capture_output=True, text=True, check=False)
-    assert done.returncode == 0, f"mlir-opt exited with {done.returncode}\n{done.stderr}"
+def test_host_phase_execution_of_results_sharing_a_buffer(name, tmp_path):
+    """Compile through the host runtime and check both caller-owned outputs."""
+    try:
+        cc = resolve("cc").path
+        for tool in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(tool)
+    except ToolNotFound as missing:
+        pytest.skip(str(missing))
+
+    source = tmp_path / "source.mlir"
+    source.write_text(PROGRAMS[name])
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    artifact = compile_host(source, tmp_path, 3, 30, profile=HostProfile(target_triple=triple))
+    runner = tmp_path / "runner.c"
+    runner.write_text("""\
+extern void forward(const float *, float *, float *);
+
+int main(void) {
+  const float input[] = {1, 2, 3, 4};
+  float first[4] = {0}, second[4] = {0};
+  forward(input, first, second);
+  for (int i = 0; i < 4; ++i)
+    if (first[i] != 2 * input[i] || second[i] != first[i])
+      return 1;
+  return 0;
+}
+""")
+    executable = tmp_path / "run"
+    subprocess.run([cc, runner, artifact, "-o", executable], check=True, capture_output=True)
+    subprocess.run([executable], check=True, capture_output=True, timeout=30)

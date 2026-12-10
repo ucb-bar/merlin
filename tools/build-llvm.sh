@@ -15,8 +15,13 @@ out="${MERLIN_OUT_ROOT:-$root/out}"
 prefix="$(realpath -m "${1:-$out/toolchains/llvm}")"
 build="$(dirname "$prefix")/llvm-build"
 
-if [ ! -f "$src/llvm/CMakeLists.txt" ]; then
-  git -C "$root" submodule update --init --depth 1 third_party/llvm-project
+pin=$(git -C "$root" rev-parse HEAD:third_party/llvm-project)
+if [ ! -f "$src/llvm/CMakeLists.txt" ] || [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
+  git -C "$root" submodule update --init --checkout --depth 1 third_party/llvm-project
+fi
+if [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
+  echo "LLVM checkout does not match the pinned revision $pin" >&2
+  exit 1
 fi
 ccache=OFF
 command -v ccache >/dev/null && ccache=ON
@@ -33,5 +38,5 @@ cmake -G Ninja -S "$src/llvm" -B "$build" \
   -DLLVM_CCACHE_BUILD="$ccache" \
   -DLLVM_PARALLEL_LINK_JOBS=8 \
   -DCMAKE_INSTALL_PREFIX="$prefix"
-ninja -C "$build" install
+cmake --build "$build" --target install
 echo "MERLIN_MLIR_INSTALL=$prefix"
