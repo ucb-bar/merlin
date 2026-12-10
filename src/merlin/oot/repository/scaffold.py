@@ -505,14 +505,17 @@ from xdsl.ir import Dialect
 
 {cls} = Dialect("{d.name}", [], [])
 '''
+    produced = {d.level: d.name for d in manifest.dialects}
     for c in manifest.conversions:
         last = c.target == OUTPUT
+        # Like PASS, PRODUCES names what this step emits, as the C++ stub's dependent dialect does.
+        produces = f'PRODUCES = "{produced[c.target]}"\n' if c.target in produced else ""
         files[f"{c.path}/__init__.py"] = f'''"""Conversion `{c.pass_name}`: {c.source} -> {c.target}.
 
 Parse the incoming IR, rewrite it into the `{c.target}` level, and print it.{CODEGEN if last else ""}
 """
 PASS = "{c.pass_name}"
-
+{produces}
 
 def convert(text: str) -> str:
     raise NotImplementedError("{c.pass_name} is not implemented yet")

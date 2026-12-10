@@ -51,6 +51,8 @@ def test_a_fresh_scaffold_fails_until_ops_exist(tmp_path):
     scaffold.create(tmp_path / "r", target="gemmini", flavor="xdsl", levels=["tile", "isa"])
     report = layout.check(tmp_path / "r")
     assert {f.code for f in report.errors} == {"dialect"} and len(report.errors) == 2
+    # Like the C++ stub, each xDSL conversion stub names the dialect it produces.
+    assert ("warning", "conversion") not in {(f.severity, f.code) for f in report.findings}
     result = probe.probe(tmp_path / "r", count=1, seed=1)
     assert not result.passed and "not implemented" in result.results[0].detail
 
