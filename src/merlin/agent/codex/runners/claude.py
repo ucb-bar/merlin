@@ -455,7 +455,12 @@ class ClaudeStream:
         return total
 
     def streamed_usage(self) -> Usage | None:
-        """The sum of the requests seen in the stream: a lower bound (a request cut off mid-stream is missing)."""
+        """The sum of the requests seen in the stream: a lower bound.
+
+        Input and cache counts are each request's own; output is the count stream-json records at the
+        start of a message, far below the real output (the final count is only in the result message).
+        A request cut off mid-stream is missing entirely.
+        """
         if not self._requests:
             return None
         total = Usage()
