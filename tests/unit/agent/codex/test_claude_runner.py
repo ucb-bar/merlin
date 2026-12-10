@@ -104,3 +104,13 @@ def test_argv_isolates_the_session(tmp_path):
     env = runner.environment()
     assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" and env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
     assert not {k for k in env if "KEY" in k or "TOKEN" in k}
+
+
+def test_claude_temp_root_is_never_masked(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "t"))
+    root = claude_runner.claude_tmp_root()
+    kept, dropped = claude_runner.hideable([tmp_path / "t", root, root / "s", tmp_path / "grader"])
+    assert dropped == [(tmp_path / "t").resolve(), root.resolve()]
+    assert kept == [(root / "s").resolve(), (tmp_path / "grader").resolve()]
+    runner = ClaudeRunner(CodexSettings(runner="claude"), tmp_path / "ws", "")
+    assert runner.environment()["GIT_CEILING_DIRECTORIES"] == str(tmp_path.resolve())

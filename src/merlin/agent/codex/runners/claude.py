@@ -90,6 +90,24 @@ _TOOL_KINDS = {
 }
 
 
+def claude_tmp_root() -> Path:
+    """Where Claude Code keeps per-command state (``cwd-*`` files) that sandboxed Bash must write."""
+    return Path(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp") / f"claude-{os.getuid()}"
+
+
+def hideable(paths) -> tuple[list[Path], list[Path]]:
+    """Split hidden paths into those the sandbox can mask and those it must not.
+
+    Masking Claude's temp root (or a directory containing it) makes every Bash call exit 1: the
+    command runs, then writing its ``cwd-*`` file fails on the read-only mask.
+    """
+    root = claude_tmp_root()
+    kept, dropped = [], []
+    for path in dict.fromkeys(Path(p).resolve() for p in paths):
+        (dropped if path == root or path in root.parents else kept).append(path)
+    return kept, dropped
+
+
 def private_claude_files(home: Path) -> list[Path]:
     """Claude's and Codex's credentials, transcripts and memory: never readable by the agent."""
     return [home / ".claude", home / ".claude.json", home / ".codex"]
@@ -97,7 +115,7 @@ def private_claude_files(home: Path) -> list[Path]:
 
 def settings_document(settings: CodexSettings, workspace: Path, home: Path) -> dict[str, Any]:
     """The ``--settings`` JSON: the Bash sandbox and the file tools' permission rules."""
-    hidden = [Path(p).resolve() for p in (*settings.deny_read, *private_claude_files(home))]
+    hidden, _ = hideable((*settings.deny_read, *private_claude_files(home)))
     deny = ["WebFetch", "WebSearch"]
     for path in hidden:
         for tool in ("Read", "Edit"):
@@ -178,6 +196,8 @@ class ClaudeRunner:
         startup_s = max((m.startup_timeout_s for m in self.settings.tools.mcp), default=30.0)
         env["MCP_TOOL_TIMEOUT"] = str(int(timeout_s * 1000))
         env["MCP_TIMEOUT"] = str(int(startup_s * 1000))
+        # Git stops at the workspace: no repository above it (a checkout holding Merlin) is discovered.
+        env["GIT_CEILING_DIRECTORIES"] = str(self.workspace.resolve().parent)
         return env
 
     def _write_inputs(self, turn_dir: Path) -> dict[str, Path]:
@@ -197,6 +217,9 @@ class ClaudeRunner:
         turn_dir.mkdir(parents=True, exist_ok=True)
         (turn_dir / "prompt.md").write_text(request.prompt)
         files = self._write_inputs(turn_dir)
+        _, unmasked = hideable((*self.settings.deny_read, *private_claude_files(self.home)))
+        if unmasked:
+            (turn_dir / "hidden-paths-not-masked.json").write_text(json.dumps([str(p) for p in unmasked], indent=2))
         argv = self.build_argv(request, files)
         (turn_dir / "argv.json").write_text(json.dumps(argv, indent=2))
         before = _top_level(self.workspace)
@@ -247,6 +270,12 @@ class ClaudeRunner:
             except subprocess.TimeoutExpired:
                 timed_out = True
                 _terminate(proc)
+            except BaseException:
+                # Interrupted (SIGTERM raises SystemExit, Ctrl-C): claude runs in its own process
+                # group, so stop it rather than leave it working in the workspace.
+                _terminate(proc)
+                remove_sandbox_stubs(self.workspace, before)
+                raise
             reader.join(timeout=KILL_GRACE_S)
         removed = remove_sandbox_stubs(self.workspace, before)
         if removed:
