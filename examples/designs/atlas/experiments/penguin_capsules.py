@@ -42,23 +42,18 @@ def cases():
     yield "rounding", (a, w)
 
 
-def fusion(design, capsule, binary, out, a, w):
-    out.mkdir()
-    other = np.frombuffer(a, np.uint8).reshape(32, 32)[::-1, ::-1].tobytes()
-    for name, raw in zip(("a0.bin", "a1.bin", "weight.bin"), (a, other, w), strict=True):
-        (out / name).write_bytes(raw)
-    rows = out / "rows"
-    candidates = generate(design, rows, mapping=MAPPING, rule="tile-rows", inputs=out)
-    if candidates["alternatives"] != [2, 1] or not candidates["distinct_weights_refused"]:
-        raise ValueError("expected both shared-weight alternatives and refusal for distinct weights")
-
-    spec = importlib.util.spec_from_file_location("generated_tile", capsule / "dialect/tile/tile.py")
+def row_dialect(repo):
+    spec = importlib.util.spec_from_file_location("generated_tile", repo / "dialect/tile/tile.py")
     tile = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tile)
     ctx = Context()
     for dialect in (builtin.Builtin, func.Func, tensor.Tensor, tile.Tile):
         ctx.load_dialect(dialect)
 
+    return tile, ctx
+
+
+def run_rows(tile, program, args, binary, folder):
     @register_impls
     class PenguinTiles(InterpreterFunctions):
         def __init__(self, directory):
@@ -71,6 +66,24 @@ def fusion(design, capsule, binary, out, a, w):
             self.runs.append(report)
             return (raw,)
 
+    device = PenguinTiles(folder)
+    output = evaluate_rows(program, args, device)
+    (folder / "output.bf16le").write_bytes(output)
+    return output, device.runs
+
+
+def fusion(design, capsule, binary, out, a, w):
+    out.mkdir()
+    other = np.frombuffer(a, np.uint8).reshape(32, 32)[::-1, ::-1].tobytes()
+    for name, raw in zip(("a0.bin", "a1.bin", "weight.bin"), (a, other, w), strict=True):
+        (out / name).write_bytes(raw)
+    rows = out / "rows"
+    candidates = generate(design, rows, mapping=MAPPING, rule="tile-rows", inputs=out)
+    if candidates["alternatives"] != [2, 1] or not candidates["distinct_weights_refused"]:
+        raise ValueError("expected both shared-weight alternatives and refusal for distinct weights")
+
+    tile, ctx = row_dialect(capsule)
+
     # Original source returns the last 16 rows of A0.W and the first 16 of A1.W.
     expected = golden(a, w)[1024:] + golden(other, w)[:1024]
     result = {}
@@ -79,12 +92,10 @@ def fusion(design, capsule, binary, out, a, w):
         folder.mkdir()
         module = Parser(ctx, (rows / f"{name}.mlir").read_text()).parse_module()
         module.verify()
-        device = PenguinTiles(folder)
-        actual = evaluate_rows(module, (a, other, w), device)
-        if actual != expected or len(device.runs) != count:
+        actual, runs = run_rows(tile, module, (a, other, w), binary, folder)
+        if actual != expected or len(runs) != count:
             raise ValueError(f"{name} changed the source result or dispatch count")
-        (folder / "output.bf16le").write_bytes(actual)
-        result[name] = device.runs
+        result[name] = runs
     return {**result, "distinct_weights_refused": True}
 
 

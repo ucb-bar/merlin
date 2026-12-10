@@ -9,14 +9,17 @@ from merlin.oot.repository import scaffold
 SPEC = Path(__file__).resolve().parents[1] / "spec"
 
 
-def prepare(capsule, out):
-    capsule = capsule.resolve()
-    out.mkdir(parents=True, exist_ok=False)
-    starter = out / "starter"
+def create_starter(starter):
     scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"], design=SPEC)
     tools = starter / "tools"
     shutil.copyfile(Path(__file__).with_name("mxu0_driver.py"), tools / "compile.py")
     (tools / "mapping.py").write_text('def lower(context, emit):\n    raise NotImplementedError("MXU0 lowering required")\n')
+
+
+def prepare(capsule, out):
+    capsule = capsule.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    create_starter(out / "starter")
     config = {
         "name": "atlas-mxu0-smoke", "loop": "compiler", "workspace_template": "starter",
         "oot": {"target": "atlas", "flavor": "xdsl", "levels": ["tile", "isa"]},

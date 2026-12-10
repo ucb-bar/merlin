@@ -15,7 +15,7 @@ from merlin.compiler.global_opt.tile_rows import _row_slice, add_row_packing, ex
 from merlin.contracts.dialects.virtual import virtual_files
 
 
-def _generate_input(tile_op, template, shared_rhs=True):
+def row_pair_program(tile_op, template, shared_rhs=True):
     # Offset both slices to exercise index remapping on the packed LHS.
     lhs, rhs = [v.type for v in template.operands]
     out = template.results[0].type
@@ -87,7 +87,7 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
     tile_op = getattr(tile, "Tile_" + mapping_name)
     op = next(item for item in template.walk() if isinstance(item, tile_op))
     source = (Parser(ctx, source_path.read_text()).parse_module() if source_path
-              else _generate_input(tile_op, op))
+              else row_pair_program(tile_op, op))
     source.verify()
     (directory / "source.mlir").write_text(str(source) + "\n")
     matches = add_row_packing(source, ctx, tile_op, (m,n,k))
@@ -101,7 +101,7 @@ def tile_row_experiment(design, mapping_name: str, directory: Path, source_path:
               "tile_mnk": [m,n,k], "operand_bits": fmt[reduction["operand"]]["bits"],
               "result_bits": fmt[reduction["result"]]["bits"], "weight_layout": "N,K" if mapping["transpose_weights"] else "K,N",
               "alternatives": [sum(isinstance(v, tile_op) for v in p.walk()) for p in alternatives]}
-    negative = _generate_input(tile_op, op, shared_rhs=False)
+    negative = row_pair_program(tile_op, op, shared_rhs=False)
     if add_row_packing(negative, ctx, tile_op, (m, n, k)):
         raise ValueError("row packing combined distinct weight operands")
     report["distinct_weights_refused"] = True

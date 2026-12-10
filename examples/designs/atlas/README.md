@@ -146,13 +146,20 @@ The earlier selection-only experiment at `4e52aa2c7` delegated scheduling and
 encoding to atlas-mlir. That different image retired 41 instructions in
 3,183 Penguin model cycles on the same basic capsule.
 
-For the shared-weight row graph, Merlin discovered one packing candidate.
-The host interpreter executed both alternatives with the author's tile image
-in Penguin. Two dispatches and one packed dispatch produced identical BF16
-outputs. Giving the second product a distinct weight removed the packing
-candidate. Direct compilation of either whole row graph failed because the
-one-tile driver selects only an ordered finite dot. Consuming the row rewrite
-and emitting the surrounding host operations remains open.
+A single regression compiles a typed two-matmul row graph through the
+standalone OOT manifest driver. It requests the last 16 rows of the first
+product and the first 16 of the second. The driver emits a host row plan and
+one reusable MXU0 device image. With shared weights, source order launches the
+image twice; enabling Merlin's row-packing pass reduces that to one. With
+distinct weight operands, the same pass keeps two launches. The host
+interpreter executes the slices and concatenation. The test counts completed
+Penguin launches and checks all 1,024 output words against an independent
+ordered BF16 reference in each case. It uses the saved author kernel and runs
+without an author turn.
+
+```sh
+python -m pytest -q examples/designs/atlas/experiments/test_mxu0.py::test_row_pair_dispatches
+```
 
 ## Generate and run the two dialect levels
 

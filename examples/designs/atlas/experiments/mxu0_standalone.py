@@ -25,6 +25,10 @@ def lower(context, emit):
     ):
         raise ValueError("expected operand proofs for arguments 0 and 1 in order")
 
+    emit_tile(emit)
+
+
+def emit_tile(emit):
     # Host registers carry byte addresses. VMEM bases carry word addresses.
     lhs_host, weights_host, result_host = 1, 2, 3
     weights_local, result_local = 4, 5

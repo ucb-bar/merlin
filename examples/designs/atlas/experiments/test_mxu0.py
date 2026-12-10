@@ -78,3 +78,57 @@ def test_basic_capsule_grading_tier(tmp_path, monkeypatch):
     np.savez(capsule / "tensors.npz", **tensors)
     wrong = grader.grade(starter, 2, run)
     assert not wrong.passed and "1 bytes differ" in wrong.summary
+
+
+def test_row_pair_dispatches(tmp_path):
+    """Compile the row pair once per policy/weight binding; count completed Penguin launches."""
+    import json
+    import shutil
+
+    from xdsl.parser import Parser
+    from mxu0_loop import SPEC, create_starter
+    from penguin_capsules import row_dialect, run_rows
+
+    from merlin.oot import designs
+    from merlin.oot.grading.probe import _jail
+    from merlin.oot.repository.driver import run_command
+    from merlin.oot.repository.manifest import load
+    from merlin.testgen.eqsat.rows import row_pair_program
+
+    if not designs.env("MERLIN_PENGUIN_MODEL", SPEC.parent):
+        pytest.skip("set the pinned Penguin bindings for row dispatch execution")
+
+    repo = tmp_path / "oot"
+    create_starter(repo)
+    shutil.copyfile(Path(__file__).with_name("mxu0_standalone.py"), repo / "tools/mapping.py")
+    tile, ctx = row_dialect(repo)
+    template = Parser(ctx, (repo / "tests/tile/mxu0_matmul.mlir").read_text()).parse_module()
+    product = next(op for op in template.walk() if isinstance(op, tile.Tile_mxu0_matmul))
+
+    a, w = inputs()
+    b, v = a[::-1], w[::-1]
+    lhs_rows = golden(a, w)[1024:]
+    shared = lhs_rows + golden(b, w)[:1024]
+    distinct = lhs_rows + golden(b, v)[:1024]
+    assert shared != distinct
+
+    for policy, same_weight, expected_launches in (("source", True, 2), ("pack", True, 1), ("pack", False, 2)):
+        name = f"{policy}-{'shared' if same_weight else 'distinct'}"
+        folder = tmp_path / name
+        folder.mkdir()
+        source = folder / "input.mlir"
+        source.write_text(str(row_pair_program(type(product), product, shared_rhs=same_weight)))
+        out = folder / "compiled"
+        out.mkdir()
+        command = (*load(repo).compile, "--row-policy", policy)
+        error = run_command(command, repo, {"input": str(source), "out": str(out)}, 90,
+                            _jail(()), {"MERLIN_OOT_DESIGN": str(SPEC)})
+        assert not error, f"{name}: {error}"
+        record = json.loads((out / "compile.json").read_text())
+        assert record["abi"] == "atlas.mxu0.rows"
+        plan = Parser(ctx, (out / record["host_plan"]).read_text()).parse_module()
+        plan.verify()
+        args = (a, b, w) if same_weight else (a, b, w, v)
+        actual, runs = run_rows(tile, plan, args, out / record["artifact"], folder)
+        assert actual == (shared if same_weight else distinct), name
+        assert len(runs) == expected_launches, name
