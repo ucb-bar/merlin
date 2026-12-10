@@ -19,7 +19,9 @@ The choice among legal alternatives is the plan's (``merlin.plan``, ``placement`
      "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
-listed as sites too, so the record says why each one stays on the host.
+listed as sites too, so the record says why each one stays on the host. Discovery's conditional
+candidates (a device computation recognized under value hypotheses) are never placed yet; the
+record lists each one with the hypotheses that remain open.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ class Placement:
     units: dict[str, str]  # unit -> design sha256
 
     search: dict[str, Any] | None = None
+    conditional: list[dict[str, Any]] = field(default_factory=list)  # recognized, kept on the host
 
     def record(self) -> dict[str, Any]:
         placed: dict[str, int] = {}
@@ -73,6 +76,7 @@ class Placement:
                 "shared_operand_dispatches": sum(bool(r.keys() & {"retain", "row_stack", "column_stack", "row_batches"})
                                                  for r in self.shared),
                 **({"grouped_dispatches": self.shared} if self.shared else {}),
+                **({"conditional_candidates": self.conditional} if self.conditional else {}),
                 "sites": [s.record() for s in self.sites]}
 
     @property
@@ -97,6 +101,13 @@ def _summary(region: dict[str, Any], variant: int, unit: str) -> dict[str, Any]:
     return {"unit": unit, "variant": variant, "mapping": region["mapping"], "exit": region["exit"],
             "absorbs": len(region["ops"]) - 1, "parameters": region["parameters"],
             **({"contract_sha256": region["contract_sha256"]} if "contract_sha256" in region else {})}
+
+
+def _conditional(unit: str, candidate: dict[str, Any]) -> dict[str, Any]:
+    """A candidate that holds only under hypotheses placement cannot discharge; it stays on the host."""
+    return {"unit": unit, "rule": candidate["rule"], "mapping": candidate["mapping"], "root": candidate["root"],
+            "placed": HOST, "open": list(candidate["requirements"]),
+            "why": "conditional candidate: placement accepts only exact regions, and these hypotheses are open"}
 
 
 def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
@@ -200,9 +211,11 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                                  "sites": [site_name[i]], "mapping": attrs["mapping"], "parameters": {}})
     pairs: list[tuple[str, dict[str, Any]]] = []
     stacks = []
+    conditional = []
     reasons: dict[int, dict[str, list[str]]] = {}  # site -> unit -> distinct refusal codes
     for design, found in discovered:
         refusals.extend(dict(r, unit=design.name) for r in found["refusals"])
+        conditional.extend(_conditional(design.name, c) for c in found.get("conditional_candidates", ()))
         for r in found["refusals"]:
             codes = reasons.setdefault(r["root"], {}).setdefault(design.name, [])
             if r["code"] not in codes:
@@ -314,7 +327,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         covered.update(region["ops"])
         regions.append((unit, region, [sites[i].site for i in region["ops"] if i in sites]))
     units = {d.name: d.sha256 for d in designs}
-    result = Placement(list(sites.values()), regions, shared, units)
+    result = Placement(list(sites.values()), regions, shared, units, conditional=conditional)
     auto = plan["automatic"]
     if auto is None:
         return result

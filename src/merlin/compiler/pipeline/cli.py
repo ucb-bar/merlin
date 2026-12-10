@@ -67,6 +67,9 @@ def _main(args) -> int:
         checked = result.record.get("check", {}).get("final", {}).get("ok")
         print(f"{result.name}: {placement['sites_by_placement']} sites; dispatches {interface['dispatches']}; "
               f"host ops {interface['host_ops']}" + ("; bit-exact" if checked else ""))
+        for candidate in placement.get("conditional_candidates", ()):
+            print(f"  on host: {candidate['unit']}.{candidate['mapping']} at op {candidate['root']} "
+                  f"is conditional on: {'; '.join(candidate['open'])}")
         if result.dispatch_search is not None:
             study = result.dispatch_search
             measured = sum("median_ratio" in trial for trial in study["comparisons"])

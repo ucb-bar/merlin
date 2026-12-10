@@ -71,7 +71,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
             )
             for s in result.sites
         ]
-        return Placement(updated, new_regions, new_shared, units)
+        return Placement(updated, new_regions, new_shared, units, conditional=result.conditional)
 
     selections = auto.get("selections")
     if (covers := auto.get("covers")) is not None:
