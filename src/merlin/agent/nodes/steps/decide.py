@@ -149,7 +149,7 @@ def on_shared_programs(values: Sequence[float | None], verdicts: Sequence[Verdic
                        objective: Objective) -> tuple[list[float | None], int | None]:
     """``values`` (each verdict's ``objective.metric``) taken again over the programs every scored verdict timed.
 
-    A correct program the engine gave no cycle estimate (``metrics.untimed``) counts for correctness only. Each
+    A correct program the engine gave no cycle estimate (``metrics.untimed``) is not timed, so not scored. Each
     verdict's own speedup covers just the programs it timed, so comparing those numbers directly would let an
     untimed program move the comparison: a version whose slowest programs went untimed would be scored on an
     easier set. When the scored verdicts timed different programs, each speedup becomes the geomean of its
@@ -211,7 +211,7 @@ def _after_scored_round(state: RunState, budget: Budget, record: RoundRecord, ob
         state.failing_rounds = 0
         best = state.best_objective["score"] if state.best_objective else None
         now = value
-        if best is not None:  # on the programs both rounds timed: an untimed program counts for correctness only
+        if best is not None:  # on the programs both rounds timed: a program either left untimed is not scored
             try:
                 held = state.round(state.best_objective["round"]).verdict_obj
             except KeyError:

@@ -224,8 +224,8 @@ def objective_brief(state: RunState, config: RunConfig, index: int) -> str | Non
         untimed = _untimed_count(held[0], o)
         if untimed:
             lines.append(f"- {untimed} correct program{'' if untimed == 1 else 's'} had no cycle estimate in the "
-                         "incumbent and count for correctness only. Rounds are compared on the programs both "
-                         "timed, so leaving a program untimed neither raises nor lowers a score.")  # fmt: skip
+                         "incumbent: not timed, not scored. Rounds are compared only on the programs both timed, "
+                         "so leaving a program untimed neither raises nor lowers a score.")  # fmt: skip
         if graded and graded[-1].index != best[0]:
             last = graded[-1]
             value = score(last, o)
@@ -256,7 +256,7 @@ def _score_cell(record, objective) -> str:
     value = score(record, objective)
     if value is not None:
         untimed = _untimed_count(record, objective)
-        return f"{value:.4g}" + (f" ({untimed} untimed)" if untimed else "")
+        return f"{value:.4g}" + (f" ({untimed} not timed)" if untimed else "")
     return "no score" if v.passed and record.audit.get("clean", True) else "regression"
 
 
@@ -492,8 +492,9 @@ def _untimed_lines(metrics: dict[str, Any]) -> list[str]:
     shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
     more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
     return [f"- no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. The engine could not time "
-            "them (for example code it does not model), so they count for correctness only: they are left out of "
-            "the geomean and the speedup, and rounds and versions are compared on the programs both timed."]
+            "them (for example code it does not model): not timed, not scored. They count as correct but are left "
+            "out of the geomean and the speedup, and rounds and versions are compared only on the programs both "
+            "timed."]
 
 
 def _previous(graded, m: Measure) -> list[str]:

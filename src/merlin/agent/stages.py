@@ -1110,7 +1110,7 @@ class StageDriver:
                 if isinstance(untimed, list) and untimed:
                     lines.append(f"- `{tier}` has no cycle estimate for: " + ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
                                  + (f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else "")
-                                 + " (correct; they count for correctness only).")  # fmt: skip
+                                 + " (correct; not timed, not scored).")  # fmt: skip
                 numbers = {k: v for k, v in metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
                 if numbers:
                     lines.append(f"- `{tier}`: " + ", ".join(f"{k} {_number(v)}" for k, v in list(numbers.items())[:8])

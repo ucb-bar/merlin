@@ -344,7 +344,7 @@ def test_programs_without_a_cycle_estimate_are_correct_named_and_left_out_of_the
     metrics = verdict["metrics"]
     assert verdict["passed"] and metrics["untimed"] == ["p1", "p2"] and metrics["untimed_count"] == 2
     assert metrics["speedup_by_program"] == {"p0": 2.0, "p3": 2.0} and metrics["speedup"] == 2.0
-    assert "2 correct with no cycle estimate" in verdict["summary"]
+    assert "2 correct with no cycle estimate (not timed, not scored)" in verdict["summary"]
     assert "untimed" not in execution.verdict(execution.RunReport("e", 1, results=outcomes(5)))["metrics"]
 
 

@@ -176,12 +176,12 @@ def test_an_untimed_program_counts_for_correctness_only_when_rounds_are_compared
                               Objective("perf", metric="cycles")) == ([2.0, 1.8], None)  # fmt: skip
     assert on_shared_programs([2.0, 1.8], [first.verdict_obj, Verdict(True)], Objective("perf")) == ([2.0, 1.8], None)
 
-    # The brief says which round leads, that untimed programs count for correctness only, and how rounds compare.
+    # The brief says which round leads, that untimed programs are not scored, and how rounds compare.
     config = dataclasses.replace(load_config(EXAMPLE), objective=Objective("perf"))
     state = RunState("x", rounds=[first])
     brief = objective_brief(state, config, 1)
-    assert "| 0 | 2 (1 untimed) |" in brief and "Incumbent: round 0" in brief
-    assert "1 correct program had no cycle estimate in the incumbent and count for correctness only" in brief
+    assert "| 0 | 2 (1 not timed) |" in brief and "Incumbent: round 0" in brief
+    assert "1 correct program had no cycle estimate in the incumbent: not timed, not scored" in brief
     # Round 2's own geomean (2.2) is higher only because it timed a fast fourth program; on the 3 both timed it
     # is slower, so round 0 stays the incumbent.
     state.rounds.append(_timed(2, {"p0": 1.98, "p1": 1.98, "p2": 1.98, "p3": 3.0}))
