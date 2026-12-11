@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any
 from merlin.agent import prompts
 from merlin.agent.codex.transcript import clip
 from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, RunConfig
-from merlin.agent.nodes.steps.decide import score
+from merlin.agent.nodes.steps.decide import incumbent, on_shared_programs, score
 from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
 
@@ -213,21 +213,27 @@ def objective_brief(state: RunState, config: RunConfig, index: int) -> str | Non
     if state.rounds:
         lines += ["", f"| round | {o.metric} |", "|---|---|"]
         lines += [f"| {r.index} | {_score_cell(r, o)} |" for r in state.rounds]
-    best = None
-    for r in graded:
-        value = score(r, o)
-        if value is not None and (best is None or value > best[1]):
-            best = (r.index, value)
+    held = incumbent(graded, o)
+    best = (held[0].index, held[1]) if held else None
     lines.append("")
     if best is None:
         lines.append("- Incumbent: none yet. No round has passed every gating tier with a score.")
     else:
         lines.append(f"- Incumbent: round {best[0]}, {o.metric} {best[1]:.4g}. It is the best score so far, "
                      "and the run keeps it as its result.")  # fmt: skip
+        untimed = _untimed_count(held[0], o)
+        if untimed:
+            lines.append(f"- {untimed} correct program{'' if untimed == 1 else 's'} had no cycle estimate in the "
+                         "incumbent and count for correctness only. Rounds are compared on the programs both "
+                         "timed, so leaving a program untimed neither raises nor lowers a score.")  # fmt: skip
         if graded and graded[-1].index != best[0]:
             last = graded[-1]
             value = score(last, o)
             said = f"{o.metric} {value:.4g}, no gain over the incumbent" if value is not None else _score_cell(last, o)
+            if value is not None:
+                (now, then), shared = on_shared_programs([value, best[1]], [last.verdict_obj, held[0].verdict_obj], o)
+                if shared is not None:
+                    said += f" (on the {shared} programs both timed: {now:.4g} against {then:.4g})"
             lines.append(f"- Latest graded round: round {last.index}, {said}.")
         gain = f"{o.min_gain:.0%} over the best" if o.min_gain else "more than the best"
         lines.append(f"- An improvement needs {o.metric} of at least {best[1] + o.min_gain * abs(best[1]):.4g} "
@@ -249,8 +255,16 @@ def _score_cell(record, objective) -> str:
         return "grader error"
     value = score(record, objective)
     if value is not None:
-        return f"{value:.4g}"
+        untimed = _untimed_count(record, objective)
+        return f"{value:.4g}" + (f" ({untimed} untimed)" if untimed else "")
     return "no score" if v.passed and record.audit.get("clean", True) else "regression"
+
+
+def _untimed_count(record, objective) -> int:
+    """How many correct programs of the objective's measure tier had no cycle estimate in ``record``."""
+    metrics = (record.verdict_obj.measured.get(objective.tier) or {}).get("metrics") or {}
+    untimed = metrics.get("untimed")
+    return len(untimed) if isinstance(untimed, list) else 0
 
 
 def _budget_lines(state: RunState, config: RunConfig, index: int) -> list[str]:
@@ -478,8 +492,8 @@ def _untimed_lines(metrics: dict[str, Any]) -> list[str]:
     shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
     more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
     return [f"- no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. The engine could not time "
-            "them (for example code it does not model), so they count as correct but are left out of the geomean "
-            "and the speedup, which covers only the programs both versions were timed on."]
+            "them (for example code it does not model), so they count for correctness only: they are left out of "
+            "the geomean and the speedup, and rounds and versions are compared on the programs both timed."]
 
 
 def _previous(graded, m: Measure) -> list[str]:

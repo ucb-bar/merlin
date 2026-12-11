@@ -84,7 +84,7 @@ from merlin.agent.config import (
     _objective,
 )
 from merlin.agent.nodes import cpu
-from merlin.agent.nodes.steps.decide import StopReason, improves
+from merlin.agent.nodes.steps.decide import StopReason, improves, on_shared_programs
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.study import Job, in_processes
@@ -364,13 +364,19 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
     The contract of ``merlin.oot.grading.versions.select`` (graded versions, gates, metric): versions that
     pass every gate rank first, by the objective's metric (higher is better; one without it after those
     with it), then by checks passed; failing versions follow, by checks passed. Ties keep the given order.
-    ``winner`` is the first passing version, or None when none passes.
+    ``winner`` is the first passing version, or None when none passes. When the passing versions timed
+    different programs, their speedups are compared on the programs all of them timed
+    (:func:`~merlin.agent.nodes.steps.decide.on_shared_programs`), and ``shared_programs`` says how many.
     """
     rows = []
     for order, (label, v) in enumerate(grades.items()):
         lost = failed_gates(v, gates)
         value = metric(v, objective)
         rows.append((label, not lost and not v.error, value, v, lost, order))
+    shared = None
+    if objective is not None:
+        values, shared = on_shared_programs([r[2] if r[1] else None for r in rows], [r[3] for r in rows], objective)
+        rows = [(r[0], r[1], values[i] if r[1] else r[2], *r[3:]) for i, r in enumerate(rows)]
 
     def key(row):
         _, passed, value, v, _, order = row
@@ -388,6 +394,8 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
             reasons[label] = f"fails gate{'s' if len(lost) > 1 else ''} {', '.join(lost)}"
         elif label == winner[0]:
             reasons[label] = "passes every gate" + (f"; best {name} {value:.4g}" if value is not None else "")
+            if shared is not None:
+                reasons[label] += f" on the {shared} programs every passing version timed"
         elif objective is None:
             reasons[label] = f"passes every gate; ranked after {winner[0]} ({v.n_passed} checks pass)"
         else:
@@ -400,6 +408,7 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
         "scores": {r[0]: r[2] for r in rows},
         "checks": {r[0]: f"{r[3].n_passed}/{len(r[3].checks)}" for r in rows},
         "reasons": reasons,
+        **({"shared_programs": shared} if shared is not None else {}),
     }
 
 
@@ -411,7 +420,7 @@ def beats(new: Verdict, old: Verdict | None, gates: Sequence[str], objective: Ob
         return True
     if objective is None:
         return new.progress_key() > old.progress_key()
-    value, best = metric(new, objective), metric(old, objective)
+    (value, best), _ = on_shared_programs([metric(new, objective), metric(old, objective)], [new, old], objective)
     return value is not None and (best is None or (value > best and improves(value, best, objective.min_gain)))
 
 
@@ -1101,7 +1110,7 @@ class StageDriver:
                 if isinstance(untimed, list) and untimed:
                     lines.append(f"- `{tier}` has no cycle estimate for: " + ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
                                  + (f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else "")
-                                 + " (correct, left out of its speedup).")  # fmt: skip
+                                 + " (correct; they count for correctness only).")  # fmt: skip
                 numbers = {k: v for k, v in metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
                 if numbers:
                     lines.append(f"- `{tier}`: " + ", ".join(f"{k} {_number(v)}" for k, v in list(numbers.items())[:8])
@@ -1127,11 +1136,12 @@ def _short_of(new: Verdict, old: Verdict, gates: Sequence[str], objective: Objec
         return f"the integration result fails {', '.join(lost)}"
     if objective is None:
         return "the integration result passes no more checks than the winner"
-    value, best = metric(new, objective), metric(old, objective)
+    (value, best), shared = on_shared_programs([metric(new, objective), metric(old, objective)], [new, old], objective)
     if value is None:
         return f"the integration result has no {objective.metric}"
+    on = f" on the {shared} programs both timed" if shared is not None else ""
     return (f"the integration result's {objective.metric} {value:.4g} is not {objective.min_gain:.0%} above the "
-            f"winner's {best:.4g}")
+            f"winner's {best:.4g}{on}")
 
 
 def _select_seed(name: str, stage: str) -> int:

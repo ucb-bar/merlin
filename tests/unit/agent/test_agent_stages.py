@@ -8,6 +8,7 @@ tiers (:data:`MARK`) that fail when the kernel holds ``# <tier>-fail``.
 """
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -308,6 +309,28 @@ def test_select_ranks_passing_versions_by_the_metric_then_failing_ones():
     crashed = Verdict(True, measured={"perf": {"error": "simulator crashed"}})
     assert stages.grade_error(crashed, stages.Objective("perf")) == "simulator crashed"
     assert stages.grade_error(crashed, None) is None and stages.grade_error(v(True, 1.0), stages.Objective("perf")) is None
+
+
+def test_versions_are_ranked_on_the_programs_every_one_of_them_timed():
+    def v(by_program, untimed=()):
+        speedup = round(math.exp(sum(math.log(x) for x in by_program.values()) / len(by_program)), 3)
+        metrics = {"speedup": speedup, "speedup_by_program": by_program} | ({"untimed": list(untimed)} if untimed else {})
+        return Verdict(True, (Check("public/a", True),), tier="public", measured={"perf": {"metrics": metrics}})
+
+    # arm-0 scores 2.0 on the 2 programs it timed; arm-1 is faster on both of those but timed the slow third too.
+    arms = {"arm-0": v({"p0": 2.0, "p1": 2.0}, untimed=["p2"]), "arm-1": v({"p0": 2.1, "p1": 2.1, "p2": 1.3})}
+    assert arms["arm-1"].measured["perf"]["metrics"]["speedup"] < 2.0
+    chosen = stages.select(arms, ["public"], stages.Objective("perf"))
+    assert chosen["winner"] == "arm-1" and chosen["scores"] == {"arm-1": 2.1, "arm-0": 2.0}
+    assert chosen["shared_programs"] == 2
+    assert chosen["reasons"]["arm-1"] == "passes every gate; best speedup 2.1 on the 2 programs every passing version timed"
+    # The same for an integration result against the winner.
+    objective = stages.Objective("perf", min_gain=0.02)
+    assert stages.beats(arms["arm-1"], arms["arm-0"], ["public"], objective)
+    assert not stages.beats(arms["arm-0"], arms["arm-1"], ["public"], objective)
+    assert "on the 2 programs both timed" in stages._short_of(arms["arm-0"], arms["arm-1"], ["public"], objective)
+    # Versions that timed the same programs keep their own speedups.
+    assert "shared_programs" not in stages.select({"a": v({"p0": 2.0}), "b": v({"p0": 1.5})}, ["public"], objective)
 
 
 def test_each_generation_starts_from_the_last_ones_result_and_the_incumbent_can_stay(tmp_path):

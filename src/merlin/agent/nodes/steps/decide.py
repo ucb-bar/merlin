@@ -24,6 +24,7 @@ import logging
 import math
 from dataclasses import dataclass
 from enum import Enum
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from merlin.agent.config import Budget, Objective
@@ -32,6 +33,7 @@ from merlin.agent.state import RoundRecord, RunState
 
 if TYPE_CHECKING:
     from merlin.agent.nodes.steps.base import RoundContext
+    from merlin.agent.nodes.steps.grade import Verdict
 
 log = logging.getLogger("merlin.agent")
 
@@ -143,6 +145,55 @@ def improves(value: float, best: float | None, min_gain: float) -> bool:
     return best is None or (value > best and value - best >= min_gain * abs(best))
 
 
+def on_shared_programs(values: Sequence[float | None], verdicts: Sequence[Verdict],
+                       objective: Objective) -> tuple[list[float | None], int | None]:
+    """``values`` (each verdict's ``objective.metric``) taken again over the programs every scored verdict timed.
+
+    A correct program the engine gave no cycle estimate (``metrics.untimed``) counts for correctness only. Each
+    verdict's own speedup covers just the programs it timed, so comparing those numbers directly would let an
+    untimed program move the comparison: a version whose slowest programs went untimed would be scored on an
+    easier set. When the scored verdicts timed different programs, each speedup becomes the geomean of its
+    ``speedup_by_program`` over the programs all of them timed, and the count of those programs comes second.
+    Otherwise (the same programs, another metric, or a verdict without per-program speedups) the values come
+    back as given, with None.
+    """
+    values = list(values)
+    if objective.metric != "speedup":
+        return values, None
+    scored = [i for i, value in enumerate(values) if value is not None]
+    per = [((verdicts[i].measured.get(objective.tier) or {}).get("metrics") or {}).get("speedup_by_program")
+           for i in scored]  # fmt: skip
+    if len(scored) < 2 or not all(isinstance(p, dict) and p for p in per):
+        return values, None
+    timed = [{name for name, x in p.items() if isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0}
+             for p in per]  # fmt: skip
+    shared = set.intersection(*timed)
+    if not shared or all(t == shared for t in timed):
+        return values, None
+    for i, p in zip(scored, per):
+        values[i] = round(math.exp(sum(math.log(p[name]) for name in shared) / len(shared)), 4)
+    return values, len(shared)
+
+
+def incumbent(records: Sequence[RoundRecord], objective: Objective) -> tuple[RoundRecord, float] | None:
+    """The best scored round of ``records`` and its score, as :func:`_after_scored_round` keeps it.
+
+    A round replaces the incumbent when it scores higher on the programs both timed; a tie keeps the earlier.
+    """
+    best: tuple[RoundRecord, float] | None = None
+    for record in records:
+        value = score(record, objective)
+        if value is None:
+            continue
+        if best is None:
+            best = (record, value)
+            continue
+        (now, then), _ = on_shared_programs([value, best[1]], [record.verdict_obj, best[0].verdict_obj], objective)
+        if now > then:
+            best = (record, value)
+    return best
+
+
 def _after_scored_round(state: RunState, budget: Budget, record: RoundRecord, objective: Objective) -> StopReason | None:
     verdict = record.verdict_obj
     measured = verdict.measured.get(objective.tier) or {}
@@ -159,8 +210,16 @@ def _after_scored_round(state: RunState, budget: Budget, record: RoundRecord, ob
     else:
         state.failing_rounds = 0
         best = state.best_objective["score"] if state.best_objective else None
-        state.stalled_rounds = 0 if improves(value, best, objective.min_gain) else state.stalled_rounds + 1
-        if best is None or value > best:  # the earlier round keeps a tie
+        now = value
+        if best is not None:  # on the programs both rounds timed: an untimed program counts for correctness only
+            try:
+                held = state.round(state.best_objective["round"]).verdict_obj
+            except KeyError:
+                held = None
+            if held is not None:
+                (now, best), _ = on_shared_programs([value, best], [verdict, held], objective)
+        state.stalled_rounds = 0 if improves(now, best, objective.min_gain) else state.stalled_rounds + 1
+        if best is None or now > best:  # the earlier round keeps a tie
             state.best_objective = {"round": record.index, "score": value}
             state.best_round = record.index
         if objective.target is not None and value >= objective.target:

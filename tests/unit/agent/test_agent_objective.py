@@ -6,6 +6,7 @@ scripted author writes on the kernel's first line (``scored``). The final tier i
 
 import dataclasses
 import json
+import math
 
 import pytest
 from scripted import EXAMPLE, RIGHT, TRUNCATES, WRONG, ScriptedRunner, measure_tier, report, scored
@@ -141,6 +142,53 @@ def test_without_an_objective_the_decisions_are_unchanged():
     state = RunState("x")
     assert after_round(state, Budget(), record(0, True, 1.0), Objective("perf")) is None
     assert state.best_objective == {"round": 0, "score": 1.0} and state.best_round == 0
+
+
+def _timed(i, by_program, untimed=()):
+    """A passing round whose perf tier timed ``by_program`` (speedups) and left ``untimed`` without an estimate."""
+    speedup = round(math.exp(sum(math.log(x) for x in by_program.values()) / len(by_program)), 3)
+    metrics = {"speedup": speedup, "speedup_by_program": by_program} | ({"untimed": list(untimed)} if untimed else {})
+    verdict = Verdict(True, measured={"perf": {"passed": True, "metrics": metrics}}).to_dict()
+    return RoundRecord(i, "completed", "T", verdict, {"clean": True}, None, None, 1.0)
+
+
+def test_an_untimed_program_counts_for_correctness_only_when_rounds_are_compared():
+    from merlin.agent.config import Budget
+    from merlin.agent.nodes.steps.brief import objective_brief
+    from merlin.agent.nodes.steps.decide import on_shared_programs
+
+    # Round 0 left its slowest program untimed: 2.0 on the 3 it timed. Round 1 timed all 4 and is faster on
+    # those 3 (2.1), but the fourth (1.2) pulls its own geomean down to 1.82.
+    first = _timed(0, {"p0": 2.0, "p1": 2.0, "p2": 2.0}, untimed=["p3"])
+    second = _timed(1, {"p0": 2.1, "p1": 2.1, "p2": 2.1, "p3": 1.2})
+    assert second.verdict_obj.measured["perf"]["metrics"]["speedup"] < 2.0
+    state, budget = RunState("x"), Budget(plateau_rounds=2)
+    for record in (first, second):
+        state.rounds.append(record)
+        assert after_round(state, budget, record, Objective("perf")) is None
+    # Compared on the 3 programs both timed, round 1 is 5% faster: it becomes the incumbent, not a stalled round.
+    assert state.best_objective == {"round": 1, "score": second.verdict_obj.measured["perf"]["metrics"]["speedup"]}
+    assert state.stalled_rounds == 0
+    assert on_shared_programs([2.0, 1.82], [first.verdict_obj, second.verdict_obj], Objective("perf")) == ([2.0, 2.1], 3)
+    # The same programs, another metric, or one side without per-program speedups: the values stand.
+    assert on_shared_programs([2.0, 2.0], [first.verdict_obj, first.verdict_obj], Objective("perf")) == ([2.0, 2.0], None)
+    assert on_shared_programs([2.0, 1.8], [first.verdict_obj, second.verdict_obj],
+                              Objective("perf", metric="cycles")) == ([2.0, 1.8], None)  # fmt: skip
+    assert on_shared_programs([2.0, 1.8], [first.verdict_obj, Verdict(True)], Objective("perf")) == ([2.0, 1.8], None)
+
+    # The brief says which round leads, that untimed programs count for correctness only, and how rounds compare.
+    config = dataclasses.replace(load_config(EXAMPLE), objective=Objective("perf"))
+    state = RunState("x", rounds=[first])
+    brief = objective_brief(state, config, 1)
+    assert "| 0 | 2 (1 untimed) |" in brief and "Incumbent: round 0" in brief
+    assert "1 correct program had no cycle estimate in the incumbent and count for correctness only" in brief
+    # Round 2's own geomean (2.2) is higher only because it timed a fast fourth program; on the 3 both timed it
+    # is slower, so round 0 stays the incumbent.
+    state.rounds.append(_timed(2, {"p0": 1.98, "p1": 1.98, "p2": 1.98, "p3": 3.0}))
+    assert state.rounds[-1].verdict_obj.measured["perf"]["metrics"]["speedup"] > 2.0
+    brief = objective_brief(state, config, 3)
+    assert "Incumbent: round 0" in brief
+    assert "on the 3 programs both timed: 1.98 against 2)" in brief
 
 
 # ---- restore_after ---------------------------------------------------------------------------------

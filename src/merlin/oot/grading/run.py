@@ -779,7 +779,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     # cycles and speedups (in metrics) reach the agent only at the performance level.
     summary = f"{correct}/{len(checks)} programs correct on {report.engine} (seed {report.seed})"
     if untimed:
-        summary += f"; {len(untimed)} correct with no cycle estimate (not timed, not scored)"
+        summary += f"; {len(untimed)} correct with no cycle estimate (counted for correctness only)"
     if report.engine_build is not None and not engine_build["pinned"]:
         summary += f"; engine build {engine_build['state']}, not pinned"
     return {"passed": passed, "summary": summary, "checks": checks, "metrics": metrics, "artifacts": artifacts,
