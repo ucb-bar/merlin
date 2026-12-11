@@ -54,6 +54,20 @@ def test_rv64_final_mlir_executes(tmp_path):
     subprocess.run([spike, elf], check=True, capture_output=True, timeout=30)
 
 
+def test_program_over_one_mib_links(tmp_path):
+    # crt's `_start` reaches `_init` in syscalls.o with `j _init`, a JAL spanning +-1 MiB, so the runtime has to be
+    # laid out before a large program (a whole-model forward.o is several MiB of straight-line code).
+    try:
+        tools = Tools.find()
+    except ToolsMissing as error:
+        pytest.skip(str(error))
+    big = tmp_path / "big.S"
+    big.write_text(".text\n.globl big\nbig:\n.fill 0x180000 / 4, 4, 0x00000013\nret\n")  # 1.5 MiB of nops
+    main = tmp_path / "main.c"
+    main.write_text("void big(void);\nint main(void){big(); return 0;}\n")
+    assert tools.link([big, main], tmp_path / "big.elf") == ""
+
+
 def test_entry_and_abi_checks(tmp_path):
     tools_present()
     out, record = returned_stage(tmp_path)

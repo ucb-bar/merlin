@@ -297,6 +297,31 @@ def test_a_local_engine_runs_programs_at_once_and_keeps_their_order(tmp_path, mo
     assert [r.program for r in report.results] == [p["name"] for p in report.programs]
 
 
+def test_startup_objects_link_before_the_candidate(tmp_path, monkeypatch):
+    # crt's `j _init` (a JAL) reaches only +-1 MiB: whole-phase links failed while the program came before syscalls.o.
+    from merlin.runtime import toolchain
+
+    bin_dir, tests = tmp_path / "bin", tmp_path / "riscv-tests"
+    common = tests / "benchmarks" / "common"
+    common.mkdir(parents=True)
+    (tests / "env").mkdir()
+    for name in ("crt.S", "syscalls.c", "test.ld"):
+        (common / name).write_text(name)
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    gcc = bin_dir / toolchain.GCC
+    gcc.write_text(f'#!/bin/sh\necho "$@" >> {calls}\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done\n')
+    gcc.chmod(0o755)
+    monkeypatch.setattr(toolchain, "_RUNTIME", {})
+    tools = toolchain.Tools(bin_dir, tests)
+    assert tools.link([tmp_path / "harness.c", tmp_path / "forward.o"], tmp_path / "a.elf") == ""
+    link = next(line for line in calls.read_text().splitlines() if "-T" in line and " -c " not in f" {line} ").split()
+    crt = next(i for i, a in enumerate(link) if a.endswith("crt.o") or a.endswith("crt.S"))
+    syscalls = next(i for i, a in enumerate(link) if a.endswith("syscalls.o") or a.endswith("syscalls.c"))
+    forward = link.index(str(tmp_path / "forward.o"))
+    assert crt < syscalls < forward < link.index("-lgcc")
+
+
 def test_the_shared_harness_objects_are_compiled_once_and_linked_from_the_cache(tmp_path, monkeypatch):
     from merlin.runtime import toolchain
 

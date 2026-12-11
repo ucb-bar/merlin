@@ -161,7 +161,8 @@ class Tools:
         support = [Path(__file__).with_name("memref_copy.c")] if host else []
         if link_inputs is None:
             link_inputs = ("-lgcc",) if self.native is None else ()
-        inputs = [*support, *self.runtime(), *link_inputs]
+        startup = list(self.runtime())
+        inputs = [*support, *startup, *link_inputs]
         driver = [str(self.cc), *self.cflags, *self._includes()]
         env = self.child_env()
         elf.unlink(missing_ok=True)
@@ -180,8 +181,13 @@ class Tools:
                                            check=True, capture_output=True, text=True, env=env)
                             inputs[i] = obj
                 stage = "link"
-                subprocess.run([*driver, "-T", str(script), *map(str, sources), *map(str, inputs), "-o", str(output)],
-                               check=True, capture_output=True, text=True, env=env)
+                # Startup objects first. The linker script pins crt's `_start` at the start of memory, and it
+                # reaches `_init` in syscalls.o with `j _init`, a JAL spanning +-1 MiB. With the program's
+                # objects first, more than 1 MiB of program code failed with "relocation truncated to fit".
+                first = inputs[len(support):len(support) + len(startup)]
+                rest = inputs[:len(support)] + inputs[len(support) + len(startup):]
+                subprocess.run([*driver, "-T", str(script), *map(str, first), *map(str, sources), *map(str, rest),
+                                "-o", str(output)], check=True, capture_output=True, text=True, env=env)
                 if work is not None:
                     output.replace(elf)
         except subprocess.CalledProcessError as error:

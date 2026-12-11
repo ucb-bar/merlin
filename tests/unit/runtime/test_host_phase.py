@@ -191,8 +191,9 @@ def test_provider_link_preserves_flags_and_compiles_sources(tmp_path, monkeypatc
         obj = command[-1]
         assert command[1:] == [*cflags, "-c", str(runtime / source), "-o", obj]
         objects.append(obj)
-    assert link_command[1:-2] == [*cflags, "-T", str(runtime / "script.ld"), str(main),
-                                 *objects[:-1], *lflags, "-Wl,--start-group", objects[-1], "-Wl,--end-group"]
+    # Startup objects precede the program (crt's short `jal _init` must reach syscalls past a large program).
+    assert link_command[1:-2] == [*cflags, "-T", str(runtime / "script.ld"), *objects[:-1], str(main),
+                                 *lflags, "-Wl,--start-group", objects[-1], "-Wl,--end-group"]
 
 
 def test_provider_startup_rebuilds_after_source_and_header_edits(tmp_path, cc):
