@@ -10,6 +10,23 @@ from merlin.contracts.readout import recipe
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
 
+def test_vector_paths_require_the_bound_lane_and_register_transfers():
+    from merlin.contracts.numerics.recipes import bf16_relu_recipe
+
+    design = load_design(DESIGNS / "atlas/spec")
+    lane, = design.software["vector_bindings"]
+    modes = {op["id"]: op for op in design.isa["instructions"]}
+    assert bf16_relu_recipe(design, "mxu0_matmul")["dispatches"] == ["fused", "separate"]
+    modes[lane["load"]]["compiler_use"] = {"policy": "forbidden", "reason": "load unavailable"}
+    assert bf16_relu_recipe(design) is None
+    assert bf16_relu_recipe(design, "mxu0_matmul")["dispatches"] == ["fused"]
+    lane["clear_if_set"] = 0
+    assert bf16_relu_recipe(design, "mxu0_matmul") is None
+    lane["instruction"] = "missing"
+    with pytest.raises(ValueError, match="vector binding"):
+        design.validate()
+
+
 def test_logical_grids_and_adapter_are_derived_independently():
     design = load_design(DESIGNS / "gemmini/spec")
     result = mapping_formats(design, "matmul")

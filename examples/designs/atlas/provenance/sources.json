@@ -32,7 +32,7 @@
       "path": "spec/public/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
       "source_sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360",
-      "sha256": "fec0ae1367aa42f503484231f0e17ab18ee42dc438f0fd1ea0699ec076ac3012"
+      "sha256": "88f9da1e1342949d45645d2a5672723c77a833d00c4f7af54e136df2d1157335"
     }
   ],
   "notices": [
@@ -153,12 +153,14 @@
     {
       "path": "spec/nums.py",
       "source_path": "examples/designs/atlas/spec/nums.py",
-      "sha256": "e687e230e79ab65e8bf19708d3db84fb0423bb98af0db627693bc832f1ce53ad"
+      "sha256": "35e590c8a82967b941dab8031b4b6d74e991afadd424883a199a364c47909fab",
+      "source_worktree_edits": true
     },
     {
       "path": "spec/sw.py",
       "source_path": "examples/designs/atlas/spec/sw.py",
-      "sha256": "c4cc2915b917ff116e825a5bd6d9697492ffb65071257a4652edbaf307b6f360"
+      "sha256": "ce6612e268b25baad8ce41f6b3f84beec8dad4a414272264805dd1a69c157258",
+      "source_worktree_edits": true
     }
   ],
   "compiler_binding": "src/merlin/contracts/specir/atlas.py"

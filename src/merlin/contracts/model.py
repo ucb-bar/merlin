@@ -62,7 +62,7 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings"},
+            "sw": {"readout_bindings", "vector_bindings"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256"},
             "nums": {"readouts", "regression"},  # absent budgets select exact comparison
@@ -155,6 +155,16 @@ class Design:
             stream_rules(self.isa)
         instructions = {row["id"]: row for row in self.isa["instructions"]}
         validate_forbidden(self.isa["instructions"])
+        vectors = self.software.get("vector_bindings", [])
+        if not isinstance(vectors, list):
+            raise TypeError("expected a list of vector bindings")
+        for binding in vectors:
+            if (not isinstance(binding, dict)
+                    or any(binding.get(role) not in instructions for role in ("instruction", "load", "store"))
+                    or not isinstance(binding.get("operation"), str) or not isinstance(binding.get("dtype"), str)
+                    or not isinstance(binding.get("tile"), list) or len(binding["tile"]) != 2
+                    or any(type(x) is not int or x < 1 for x in binding["tile"])):
+                raise ValueError("vector binding requires compute, load, store, operation, dtype and positive tile dimensions")
         for name, reduction in self.numerics["reductions"].items():
             if set(reduction) - {"policy"} != {"operand", "partial_sum", "accumulator", "result", "mac", "add", "readout", "unsupported"}:
                 raise ValueError(f"{name}: invalid reduction fields")

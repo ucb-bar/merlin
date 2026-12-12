@@ -1,6 +1,21 @@
-"""VMEM geometry and the instruction bindings for two matrix arithmetic implementations."""
+"""VMEM geometry and instruction bindings for matrices and vectors."""
 
-from .config import CONFIG, TILE, VMEM_BYTES, VMEM_BANKS, VMEM_LINE_BYTES, WEIGHT_SLOTS
+from .config import (
+    CONFIG,
+    TILE,
+    VMEM_BANKS,
+    VMEM_BYTES,
+    VMEM_LINE_BYTES,
+    VPU_ROW_LANES,
+    WEIGHT_SLOTS,
+)
+
+# AtlasTarget and AtlasMath.elementwise consume the same instruction and lane parameters.
+VECTOR_LOAD = 'VLOAD'
+VECTOR_STORE = 'VSTORE'
+BF16_RELU = {'instruction': 'VRELU', 'operation': 'relu', 'dtype': 'bf16.raw',
+             'load': VECTOR_LOAD, 'store': VECTOR_STORE,
+             'clear_if_set': 0x8000, 'tile': [TILE, VPU_ROW_LANES]}
 
 TILE_MNK = [TILE, TILE, TILE]
 WEIGHT = {'field': 'weight_slot', 'selector': 'weight_slot'}
@@ -21,6 +36,7 @@ SOFTWARE = {'schema': 'merlin.design.sw',
                     'scalar': {'unit': 'byte', 'bytes_per_unit': 1},
                     'vmem_word': {'unit': 'word', 'bytes_per_unit': 4},
                     'vector': {'unit': 'line', 'bytes_per_unit': VMEM_LINE_BYTES}},
+ 'vector_bindings': [BF16_RELU],
  'mappings': {
      'mxu0_matmul': {
          'operation': 'matmul', 'tile': TILE_MNK, 'reduction': 'fp8_bf16_systolic',

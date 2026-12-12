@@ -166,3 +166,41 @@ def ordered_matrix_recipe(design, mapping):
             and conversion.get("bf16_readout") == {"result": "fp32.raw", "rule": "preserve BF16 bits in FP32 bits 31:16"}):
         return recipe
     return None
+
+
+def bf16_relu_recipe(design, mapping=None):
+    """Find a sign-clearing BF16 lane with a usable register or memory path."""
+    from ..isa.policy import forbidden
+
+    bindings = design.software.get("vector_bindings", ())
+    if not bindings:
+        return None
+    banned = forbidden(design)
+    modes = {op["id"]: op for op in design.isa["instructions"] if op["id"] not in banned}
+
+    def registers(instruction, access):
+        return {(r["register_file"], r["span"]) for r in modes.get(instruction, {}).get("register_operands", ())
+                if r["access"] == access}
+
+    for lane in bindings:
+        if lane["operation"] != "relu" or lane["dtype"] != "bf16.raw" or lane.get("clear_if_set") != 0x8000:
+            continue
+        pairs = registers(lane["instruction"], "read") & registers(lane["instruction"], "write")
+        # A transfer can move a register at a time even when the lane spans a pair.
+        loads = registers(lane["load"], "write")
+        stores = registers(lane["store"], "read")
+        pairs = {(file, span) for file, span in pairs if (file, 1) in stores}
+        choices = []
+        if mapping is not None:
+            spec = design.software["mappings"][mapping]
+            if spec["tile"][:2] != lane["tile"] or spec["result"]["readout"]["dtype"] != lane["dtype"]:
+                continue
+            readout = next((s["instruction"] for s in spec["stages"] if s["role"] == "readout"), None)
+            pairs &= registers(readout, "write")
+            if pairs:
+                choices.append("fused")
+        if any((file, 1) in loads for file, _ in pairs):
+            choices.append("separate")
+        if choices:
+            return {**lane, "dispatches": choices}
+    return None
