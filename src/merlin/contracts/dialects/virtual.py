@@ -1,7 +1,7 @@
 """Generate typed, pre-allocation contraction ops from a mapping and its numerical contract."""
 
-from dataclasses import dataclass
 import inspect
+from dataclasses import dataclass
 
 from ..numerics.arithmetic import bounded_signed_dot
 
@@ -52,18 +52,34 @@ def _bf16_word(units):
     return ((units < 0) << 15) | ((top - 18 + 127) << 7) | (((magnitude << 7) >> top) & 127)
 
 
-def tile_product(activation, weight, m, n, k, transposed):
+def _previous_accumulator(word):
+    """Recover the exact 2^-18 units of a BF16 value produced by earlier FP8 panels."""
+    if word == 0:
+        return 0
+    exponent = (word >> 7) & 255
+    units = ((128 + (word & 127)) << exponent) >> (127 + 7 - 18)
+    if word & 0x8000:
+        units = -units
+    if exponent == 255 or _bf16_word(units) != word:
+        raise ValueError("seed is not a finite BF16 sum on the FP8 product grid")
+    return units
+
+
+def tile_product(activation, weight, m, n, k, transposed, previous=None):
     """Raw FP8 input bytes to row-major little-endian BF16 output bytes."""
     if not isinstance(activation, bytes) or not isinstance(weight, bytes):
         raise ValueError("expected raw FP8 bytes for both operands")
     if len(activation) != m * k or len(weight) != k * n:
         raise ValueError("operand byte counts differ from the declared tiles")
+    if previous is not None and (not isinstance(previous, bytes) or len(previous) != 2 * m * n):
+        raise ValueError("expected a complete prior BF16 tile")
     lhs = [_fp8_units(x) for x in activation]
     rhs = [_fp8_units(x) for x in weight]
     result = bytearray()
     for row in range(m):
         for col in range(n):
-            acc = 0
+            offset = len(result)
+            acc = 0 if previous is None else _previous_accumulator(int.from_bytes(previous[offset:offset + 2], "little"))
             for i in range(k):
                 w = rhs[col * k + i if transposed else i * n + col]
                 acc = _round_acc(acc + lhs[row * k + i] * w)
@@ -130,7 +146,7 @@ def virtual_files(design):
     integer = element == "i8"
     dialect = design.name + "_tile"
     impl = integer_tile_product if integer else tile_product
-    helpers = (integer_tile_product,) if integer else (_fp8_units, _round_acc, _bf16_word, tile_product)
+    helpers = (integer_tile_product,) if integer else (_fp8_units, _round_acc, _bf16_word, _previous_accumulator, tile_product)
     module = [
         f'from xdsl.dialects.builtin import TensorType, {element}, {result}',
         'from xdsl.ir import Dialect',
@@ -150,13 +166,6 @@ def virtual_files(design):
         transposed = signature.transposed
         shapes = signature.shapes
         cls = "Tile_" + name
-        classes.append(cls)
-        module.extend(["@irdl_op_definition", f"class {cls}(IRDLOperation):", f'    name = "{dialect}.{name}"',
-                       f'    lhs = operand_def(TensorType({element}, {shapes[0]}))',
-                       f'    rhs = operand_def(TensorType({element}, {shapes[1]}))',
-                       f'    value = result_def(TensorType({result}, {shapes[2]}))', '    traits = traits_def(Pure())'])
-        impls.extend([f"    @impl({cls})", f"    def eval_{name}(self, interpreter, op, args):",
-                      f"        return ({impl.__name__}(*args, {m}, {n}, {k}, {transposed}),)"])
         types = []
         for index, ((rows, cols), dtype) in enumerate(zip(shapes, [element.upper(), element.upper(), result.upper()], strict=True)):
             ty = f"{cls}_T{index}"
@@ -164,9 +173,25 @@ def virtual_files(design):
             constraint = f"!{ranked}.getEncoding() && {ranked}.getShape() == ::llvm::ArrayRef<int64_t>({{{rows}, {cols}}})"
             td.append(f'def {ty} : RankedTensorOf<[{dtype}], [CPred<"{constraint}">]>;')
             types.append(ty)
-        td.extend([f'def {cls} : Op<Tile, "{name}", [Pure]> {{',
-                   f'  let arguments = (ins {types[0]}:$lhs, {types[1]}:$rhs);',
-                   f'  let results = (outs {types[2]}:$value);', '}'])
+        stages = design.software["mappings"][name]["stages"]
+        continuation = not integer and any(stage["role"] == "next_product" for stage in stages)
+        for suffix in ("", "_acc") if continuation else ("",):
+            operation = cls + suffix
+            classes.append(operation)
+            module.extend(["@irdl_op_definition", f"class {operation}(IRDLOperation):",
+                           f'    name = "{dialect}.{name}{suffix}"',
+                           f'    lhs = operand_def(TensorType({element}, {shapes[0]}))',
+                           f'    rhs = operand_def(TensorType({element}, {shapes[1]}))'])
+            if suffix:
+                module.append(f'    previous = operand_def(TensorType({result}, {shapes[2]}))')
+            module.extend([f'    value = result_def(TensorType({result}, {shapes[2]}))', '    traits = traits_def(Pure())'])
+            args = f"args[0], args[1], {m}, {n}, {k}, {transposed}" + (", args[2]" if suffix else "")
+            impls.extend([f"    @impl({operation})", f"    def eval_{name}{suffix}(self, interpreter, op, args):",
+                          f"        return ({impl.__name__}({args}),)"])
+            seed = f", {types[2]}:$previous" if suffix else ""
+            td.extend([f'def {operation} : Op<Tile, "{name}{suffix}", [Pure]> {{',
+                       f'  let arguments = (ins {types[0]}:$lhs, {types[1]}:$rhs{seed});',
+                       f'  let results = (outs {types[2]}:$value);', '}'])
         lhs, rhs, out = [f'tensor<{r}x{c}x{t}>' for (r, c), t in zip(shapes, [element, element, result], strict=True)]
         files[f"tests/tile/{name}.mlir"] = (
             f'module {{\n  func.func @{name}(%a: {lhs}, %w: {rhs}) -> {out} {{\n'

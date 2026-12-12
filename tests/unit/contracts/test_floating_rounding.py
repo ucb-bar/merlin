@@ -61,3 +61,27 @@ def test_frozen_boundary_rejects_a_final_only_accumulation_golden(tmp_path):
     )
     with pytest.raises(ValueError, match="independent ordered product"):
         read_tile_inputs(path, recipe)
+
+
+def test_generated_continuation_uses_prior_bf16_state(tmp_path):
+    pytest.importorskip("ml_dtypes")
+    from merlin.contracts.dialects.tile_runner import load_tile_dialect
+    from merlin.contracts.dialects.virtual import virtual_files
+    from merlin.testgen.matmul.floating import _wide_operands
+    from merlin.verification.ordered_fp8 import ordered_bf16_words
+
+    design = load_design(
+        Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    )
+    path = tmp_path / "tile.py"
+    path.write_text(virtual_files(design)["dialect/tile/tile.py"])
+    tile, _ = load_tile_dialect(path)
+    m, n, k = design.software["mappings"]["mxu0_matmul"]["tile"]
+    a, w = _wide_operands(m, n, 2 * k, 19, (1, 14))
+    previous = tile.tile_product(a[:, :k].tobytes(), w[:, :k].tobytes(), m, n, k, True)
+    result = tile.tile_product(
+        a[:, k:].tobytes(), w[:, k:].tobytes(), m, n, k, True, previous
+    )
+    assert result == ordered_bf16_words(a, w).astype("<u2").tobytes()
+    assert tile.Tile_mxu0_matmul_acc.name == "atlas_tile.mxu0_matmul_acc"
+    assert not hasattr(tile, "Tile_mxu1_matmul_acc")
