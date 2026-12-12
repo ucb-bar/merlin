@@ -9,38 +9,52 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import groupby
 
+from .view_map import backing_slot
 
-def _check_edges(rows, returns, inputs, read_key, write_key):
-    """Verify SSA before invoking a binder or running a region with device effects."""
+
+def _check_edges(rows, returns, inputs, read_key, write_key, aliases):
+    """Validate logical SSA edges and their backing buffers in program order."""
     writes = [slot for row in rows for slot in row[write_key]]
     if len(set(writes)) != len(writes):
         raise ValueError("multiple definitions of an SSA slot")
+    bases = {backing_slot(slot, aliases) for slot in aliases}
+    if set(aliases).intersection((*writes, *returns, *bases)):
+        raise ValueError("view aliases must be private and name a direct backing slot")
+    targets = {slot: row["target"] for row in rows for slot in row[write_key]}
     if inputs is None:
-        used = {slot for row in rows for slot in row[read_key]}
+        used = {backing_slot(slot, aliases) for row in rows for slot in row[read_key]}
         inputs = (used | set(returns)) - set(writes)
     available = set(inputs)
+    if any(base not in available and targets.get(base) != "device" for base in bases):
+        raise ValueError("a view alias requires a device result or graph input")
     if available.intersection(writes):
         raise ValueError("an SSA result overwrites a graph input")
+    if available.intersection(aliases):
+        raise ValueError("a view alias overwrites a graph input")
     required = set()
     for index, row in enumerate(rows):
-        missing = set(row[read_key]) - available
+        if row["target"] != "device" and any(slot in aliases for slot in row[read_key]):
+            raise ValueError("a view alias requires device readers")
+        reads = {backing_slot(slot, aliases) for slot in row[read_key]}
+        missing = reads - available
         if missing:
             raise ValueError(f"region or operation {index} reads undefined slots {sorted(missing)}")
-        required.update(row[read_key])
+        required.update(reads)
         available.update(row[write_key])
     if missing := set(returns) - available:
         raise ValueError(f"undefined graph returns {sorted(missing)}")
     return (required | set(returns)) - set(writes)
 
 
-def assemble_regions(commands, returns, *, inputs=None):
+def assemble_regions(commands, returns, *, inputs=None, aliases=None):
     """Group consecutive host operations, keeping device and intrinsic calls individually bound."""
     commands, returns = tuple(commands), tuple(returns)
-    _check_edges(commands, returns, inputs, "reads", "writes")
+    aliases = aliases or {}
+    _check_edges(commands, returns, inputs, "reads", "writes", aliases)
     keys = [command["key"] for command in commands]
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate operation identity")
-    last = {slot: i for i, command in enumerate(commands) for slot in command["reads"]}
+    last = {backing_slot(slot, aliases): i for i, command in enumerate(commands) for slot in command["reads"]}
     last.update(dict.fromkeys(returns, len(commands)))
 
     def group(item):
@@ -76,21 +90,29 @@ class _Step:
 class LinkedGraph:
     """Reusable bindings and liveness schedule. Each invocation uses its own SSA frame."""
 
-    def __init__(self, regions, returns, bind, inputs):
+    def __init__(self, regions, returns, bind, inputs, aliases=None):
         regions, returns = tuple(regions), tuple(returns)
-        self._required = _check_edges(regions, returns, inputs, "inputs", "outputs")
+        self.aliases = dict(aliases or {})
+        self._required = _check_edges(regions, returns, inputs, "inputs", "outputs", self.aliases)
         self.region_counts = dict(Counter(r["target"] for r in regions))
-        last = {slot: i for i, r in enumerate(regions) for slot in (*r["inputs"], *r["outputs"])}
+        last = {self.storage(slot): i for i, r in enumerate(regions) for slot in (*r["inputs"], *r["outputs"])}
         keep = set(returns)
         steps = []
         for i, row in enumerate(regions):
             args, results = tuple(row["inputs"]), tuple(row["outputs"])
-            release = tuple(slot for slot in dict.fromkeys(args + results) if last[slot] == i and slot not in keep)
+            storage = dict.fromkeys(self.storage(slot) for slot in args + results)
+            release = tuple(slot for slot in storage if last[slot] == i and slot not in keep)
             steps.append(_Step(bind(row), row["target"], args, results, release))
         self.steps = tuple(steps)
 
+    def storage(self, slot):
+        """Resolve a logical slot to the frame that backs its bytes."""
+        return backing_slot(slot, self.aliases)
+
     def run(self, frame, runtime):
         """Invoke each bound region in order. Region results must be ready for their next reader."""
+        if self.aliases:
+            raise ValueError("view alias bindings require the static pointer ABI")
         if missing := self._required.difference(frame):
             raise ValueError(f"missing graph inputs {sorted(missing)}")
         for step in self.steps:
@@ -102,9 +124,9 @@ class LinkedGraph:
         return frame
 
 
-def link_regions(regions, returns, bind, *, inputs=None):
+def link_regions(regions, returns, bind, *, inputs=None, aliases=None):
     """Bind each region once and validate its external edges against the complete program."""
-    return LinkedGraph(regions, returns, bind, inputs)
+    return LinkedGraph(regions, returns, bind, inputs, aliases)
 
 
 def link_calls(calls, *, inputs, returns):
